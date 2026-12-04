@@ -20,4 +20,4 @@ None. This proposal does not change the existing product contract. Reconcile any
 
 ## Impact
 
-Only repository-local OpenSpec documents. No changes to the old implementation, ABI, dependencies, release, or remotes. Keep this proposal separate from accepted specifications until review. Start with the [review sequence](tasks.md).
+Only repository-local OpenSpec documents. No changes to the old implementation, ABI, dependencies, release, or remotes. Keep this proposal separate from accepted specifications until review. Start with the [design and requirement-by-requirement review](design.md). The [task list](tasks.md) distinguishes completed drafting from pending owner approval.

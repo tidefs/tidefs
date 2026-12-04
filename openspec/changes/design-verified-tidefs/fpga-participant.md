@@ -1,6 +1,6 @@
 # FPGA realization: an immutable-frame verifier and persistence receipt join
 
-**Proposed design; no RTL, proof, synthesis or board result.** Build a hardware implementation of one protocol participant, not a Linux filesystem on a card. Its software twin consumes exactly the same commands and can replace it without changing durable formats or on-wire storage acknowledgments. The first target for feasibility is an [AMD Alveo U250](https://docs.amd.com/r/en-US/ds962-u200-u250) in a Linux PCIe host. This selects a reference platform, not a procurement request, available test board or claim of timing closure. AMD directs new board designs to a newer family on its [U250 support page](https://www.amd.com/en/support/downloads/alveo-downloads.html/accelerators/alveo/u250.html); this proposal uses the documented U250 as a reproducible shell boundary, not a forward procurement choice. No filesystem operation requires the FPGA for correctness.
+**Proposed design; no RTL, proof, synthesis or board result.** Build a hardware implementation of one protocol participant, not a Linux filesystem on a card. Its software twin consumes exactly the same commands and can replace it without changing durable formats or on-wire storage acknowledgments. The first target for feasibility is an [AMD Alveo U250](https://docs.amd.com/r/en-US/ds962-u200-u250) in a Linux PCIe host. This selects a reference platform, not a procurement request, available test board or claim of timing closure. No filesystem operation requires the FPGA for correctness.
 
 ## What the card decides
 
