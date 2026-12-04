@@ -14,6 +14,8 @@ Use a reproducible reference version, not a floating kernel or a claim to suppor
 | virtiofs | Guest Linux VFS and FUSE client, virtqueue transfer to a userspace backend, guest memory ownership, VM lifecycle | That a guest FD is a host FD; that host and guest caches share authority; that ring completion discharges persistence; that DAX or migration is implicit |
 | vhost-user-blk | Guest block driver and virtio-blk device status, vhost-user memory/queue control, TideFS volume completion | That a sector request carries a pathname; that completing a flush on one queue covers all later submissions; that reconnect permits blindly repeating outstanding writes |
 
+The source audit is in the [FUSE inventory](linux-fuse-inventory.md) and [native Linux callback inventory](linux-native-inventory.md). Both describe platform behavior; neither approves a TideFS capability.
+
 ## What the first inventory must cover
 
 | Family | Distinguishing history for review |
