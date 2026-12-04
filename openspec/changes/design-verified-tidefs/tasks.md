@@ -12,7 +12,7 @@
 
 ## 3. Complete the downstream design, not the implementation
 
-- [ ] 3.1 Specify storage, recovery, block exports including vhost-user-blk, distribution, security and operator lifecycle.
-- [ ] 3.2 Design software and FPGA realizations, composition, mixed deployment, trusted boundaries and release gates.
+- [x] 3.1 Specify storage, recovery, block exports including vhost-user-blk, distribution, security and operator lifecycle.
+- [x] 3.2 Design software and FPGA realizations, composition, mixed deployment, trusted boundaries and release gates.
 - [ ] 3.3 Define target-relative performance contracts, two comparable algorithms and experiment designs; review all requirements against their design sections, failure cases and future evidence.
 - [ ] 3.4 Deliver the reviewed design. No remote publication before readiness and operator authorization.
