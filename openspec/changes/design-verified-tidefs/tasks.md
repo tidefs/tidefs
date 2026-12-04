@@ -7,7 +7,7 @@
 ## 2. First design milestone: observable Linux filesystem semantics
 
 - [ ] 2.1 Derive the operation and feature inventory from an identified POSIX edition, Linux VFS, FUSE UAPI and guest interfaces. Classify unsupported and kernel-only behavior as well as requests sent to storage.
-- [ ] 2.2 Define state, allowed observations, failure histories, carrier-specific translations and an independent conformance oracle design. Cover native VFS/kmod, host FUSE and distinct virtiofs guest assumptions. Cross-reference the separate block contract.
+- [x] 2.2 Define state, allowed observations, failure histories, carrier-specific translations and an independent conformance oracle design. Cover native VFS/kmod, host FUSE and distinct virtiofs guest assumptions. Cross-reference the separate block contract.
 - [ ] 2.3 Audit completeness against the source inventories and use old TideFS cases to challenge model adequacy. No runtime-support or proof claims.
 
 ## 3. Complete the downstream design, not the implementation

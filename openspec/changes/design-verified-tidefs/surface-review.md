@@ -16,7 +16,7 @@ Use a reproducible reference version, not a floating kernel or a claim to suppor
 
 The source audit is in the [FUSE inventory](linux-fuse-inventory.md) and [native Linux callback inventory](linux-native-inventory.md). Both describe platform behavior; neither approves a TideFS capability.
 
-The [application model](observable-filesystem.md) and [worked histories and oracle](surface-histories.md) specify candidate shared observations. The [guest interface contracts](guest-interfaces.md) cover virtiofs, vhost-user-blk and reset/flush histories. Profile-by-profile Linux feature admission and the milestone exit audit remain separate.
+The [application model](observable-filesystem.md) and [worked histories and oracle](surface-histories.md) specify candidate shared observations. The [guest interface contracts](guest-interfaces.md) cover virtiofs, vhost-user-blk and reset/flush histories. The [reference mount profiles](mounted-profiles.md) select features and refusal paths. The detailed operation audit and milestone review remain separate.
 
 ## What the first inventory must cover
 
