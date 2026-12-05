@@ -13,6 +13,7 @@ mod receipt;
 mod root;
 pub use pool::{
     AttachedNamespace, AttachedVolume, FileHandle, LocalPool, PoolView, ReadOnlyNamespace,
+    VolumeChunk, VolumeProjection,
 };
 pub use receipt::{LocalReceipt, PreparedFrame, ReceiptSession, WriteBinding};
 pub use root::{PoolTree, RecoveredRoot, RootCopy, RootPair, RootSet, RootStamp};

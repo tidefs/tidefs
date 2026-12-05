@@ -13,6 +13,10 @@ use std::{
 };
 use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 
+#[path = "volume_projection.rs"]
+mod volume_projection;
+pub use volume_projection::{VolumeChunk, VolumeProjection};
+
 #[path = "namespace.rs"]
 mod namespace;
 pub use namespace::{AttachedNamespace, FileHandle, ReadOnlyNamespace};
