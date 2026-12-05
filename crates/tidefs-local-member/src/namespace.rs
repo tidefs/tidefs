@@ -26,6 +26,22 @@ fn rename_action(
     include!("rename_policy.inc")
 }
 type Names = BTreeMap<Vec<u8>, NonZeroU64>;
+enum RenameEffect {
+    Keep,
+    Publish(Option<NonZeroU64>),
+}
+// Only the private directory clone is mutable here. The emitted edit program
+// returns a last-link candidate, never permission to erase a still-linked inode.
+fn stage_rename(
+    names: &mut Names,
+    from: &[u8],
+    to: &[u8],
+    source: NonZeroU64,
+    mode: crate::RenameMode,
+) -> Result<RenameEffect, Error> {
+    let target = names.get(to).copied();
+    include!("rename_edits.inc")
+}
 type Inodes = BTreeMap<NonZeroU64, FileData>;
 #[derive(Clone)]
 pub(super) struct Filesystem {
@@ -371,22 +387,9 @@ impl LocalPool {
         let mut s = fs(&self.catalog, id)?.clone();
         let (source, _) = s.lookup(from)?;
         valid_name(to)?;
-        let target = s.names.get(to).copied();
-        match rename_action(mode, source, target) {
-            Action::Missing => Err(Error::NameNotFound),
-            Action::Exists => Err(Error::NameExists),
-            Action::Keep => Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0),
-            Action::Move => {
-                s.names.remove(from);
-                let displaced = s.names.insert(to.to_vec(), source);
-                self.publish_names(id, s, g, displaced)
-            }
-            Action::Swap => {
-                let dest = target.ok_or(Error::InvalidNamespace)?;
-                s.names.insert(from.to_vec(), dest);
-                s.names.insert(to.to_vec(), source);
-                self.publish_names(id, s, g, None)
-            }
+        match stage_rename(&mut s.names, from, to, source, mode)? {
+            RenameEffect::Keep => Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0),
+            RenameEffect::Publish(displaced) => self.publish_names(id, s, g, displaced),
         }
     }
     fn link_inode(
