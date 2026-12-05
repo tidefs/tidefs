@@ -1,7 +1,7 @@
 # Delegation safety model
 
 Run `proofs/cluster-delegation/check.sh` with Rocq (checked with 9.3) and
-`ocamlc`. No board or cluster is needed. The script rechecks the `.vo` files,
+`ocamlc` plus Python 3. No board or cluster is needed. The script rechecks the `.vo` files,
 audits the listed theorems for assumptions and runs an OCaml handoff using the
 extracted transition functions. It builds outside the checkout.
 
@@ -30,3 +30,12 @@ Rocq proofs use naturals, not wrapping machine words. Neither one proves a
 production codec, persistent restart, root-pin lifetime, quorum, a fair waiting
 queue, RDMA quiescence, or that a stock kernel mediates every cache hit. See
 the [protocol and carrier boundaries](../../openspec/changes/design-verified-tidefs/delegation.md).
+
+`ReturnWire.v` proves that acceptance of a well-shaped record for a pinned leaf
+implies equality of the leaf and of **each** serialized field. `EmitReturn.v`
+renders that layout into the Rust receiver's `return_record.inc`; the checker
+rejects drift. The field-to-Rust projection, LE primitives, certificate
+enrollment, TLS implementation and caller's expectation are trusted here.
+`cargo test --locked -p tidefs-delegation-rpc --test return_tls` exercises
+independently encoded records at the actual TLS receiver over loopback TCP.
+Neither the theorem nor a TLS close establishes that the holder drained its IO.

@@ -105,6 +105,39 @@ reuse. An RDMA completion is not `Returned`, `STORED`, a frame verification,
 or a committed application result. The control messages retain the same meaning
 with a different data carrier.
 
+### Implemented control ingress: `Returned` over TCP
+
+The [return receiver](../../../crates/tidefs-delegation-rpc/src/lib.rs) accepts
+one record on a fresh mutual-TLS 1.3 connection, ALPN `tidefs-return/1`.
+The holder connects to the authority. Before listening for this return, the
+authority must already know the outstanding recall and the exact client leaf
+certificate registered for that cache-domain incarnation. A CA-valid node
+certificate shared by several kernels is **not** a suitable incarnation pin.
+Keys must not be copied to another live holder or restored into a fresh process
+that has forgotten its retirement state. Enrollment and restart enforcement are
+not implemented here. Certificate validity is checked by TLS; expiry cannot
+release a delegation. No 0-RTT or session tickets in this receiver.
+
+The 108-byte record uses magic `TDRP`, major/minor `1/0`, type `0x0103`,
+flags zero, header length 84 and body length 24. After that 20-byte prologue
+come the pool ID, holder ID, holder incarnation, recall correlation, leader
+term and configuration generation in envelope order. The body contains the
+16-byte dataset ID and u64 grant serial. IDs are opaque bytes, integers are
+little-endian. Correlation is a delivery round, **not** a grant ID: on leader
+change, reissue the recall under the new term/round and have the retired holder
+repeat its return. A duplicate cannot return a successor grant. Mode and root
+are fixed by the original committed grant, not taken from a return message.
+
+The receiver compares the full record to the expected bytes and requires TLS
+`close_notify` after it. Closure alone is never a return. A qualified return
+can be matched against the current recall before replicated application; this
+network component never changes ownership. Run it outside the consensus apply
+loop with its own deadline and worker credit. One connection per return is a
+bounded control path, not the bulk data path or a throughput claim. The loopback
+test covers two different holders with certificates signed by the same CA.
+It does not establish that a real mount drained, enrolled its key correctly,
+or committed the resulting handoff. RDMA transport binding remains separate.
+
 ## Sources, evidence and integration order
 
 The [Raft extended paper](https://raft.github.io/raft.pdf) (§§5–8) governs replicated decisions. [RFC 8881 §10.4](https://www.rfc-editor.org/rfc/rfc8881.html#section-10.4) distinguishes recall and return; its lease-expiry policy is **not** adopted.

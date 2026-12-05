@@ -2322,6 +2322,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tidefs-delegation-rpc"
+version = "0.421.0"
+dependencies = [
+ "rcgen",
+ "rustls",
+]
+
+[[package]]
 name = "tidefs-derived-catalog"
 version = "0.421.0"
 dependencies = [
