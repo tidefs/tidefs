@@ -18,33 +18,45 @@ fn size(slots: u64) -> u64 {
 fn replacing_an_open_destination_publishes_one_name_but_preserves_the_old_handle() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
-    let mut p = LocalPool::create_new(&path, ID, size(110)).unwrap();
+    let mut p = LocalPool::create_new(&path, ID, size(80)).unwrap();
     p.create_volume(VOL, B).unwrap();
     p.write_volume(VOL, 4, b"untouched").unwrap();
     p.create_filesystem(FS).unwrap();
-    p.create_file(FS, b"old", b"A0").unwrap();
-    p.create_file(FS, b"tmp", b"B0").unwrap();
+    p.create_file(FS, b"old", b"same").unwrap();
+    p.create_file(FS, b"tmp", b"same").unwrap();
     let old = p.open_file(FS, b"old").unwrap();
     let tmp = p.open_file(FS, b"tmp").unwrap();
-    p.set_file_contents(FS, b"old", b"A1").unwrap();
-    let write = p.set_file_contents(FS, b"tmp", b"B1").unwrap();
+    p.set_file_contents(FS, b"old", b"identical").unwrap();
+    let write = p.set_file_contents(FS, b"tmp", b"identical").unwrap();
     assert_eq!(p.sync_file(&tmp).unwrap(), write);
     let renamed = p.rename_file(FS, b"tmp", b"old").unwrap();
     assert_eq!(p.sync_directory(FS).unwrap(), renamed);
-    assert_eq!(p.read_handle(&old).unwrap(), b"A1");
-    assert_eq!(p.read_handle(&tmp).unwrap(), b"B1");
+    assert_eq!(p.read_handle(&old).unwrap(), b"identical");
+    assert_eq!(p.read_handle(&tmp).unwrap(), b"identical");
     assert!(matches!(p.open_file(FS, b"tmp"), Err(Error::NameNotFound)));
     let newer = p.open_file(FS, b"old").unwrap();
-    assert_eq!(p.read_handle(&newer).unwrap(), b"B1");
-    p.set_file_contents(FS, b"old", b"B2").unwrap();
-    assert_eq!(p.read_handle(&old).unwrap(), b"A1");
-    assert_eq!(p.read_handle(&newer).unwrap(), b"B2");
-    assert_eq!(p.read_handle(&tmp).unwrap(), b"B2");
+    assert_eq!(p.read_handle(&newer).unwrap(), b"identical");
+    // Two files with identical bytes; two independent handles to the winner.
+    // Change its representation from a direct frame to an indirect map.
+    let changed = vec![b'B'; tidefs_canonical_frame::MAX_PAYLOAD + 7];
+    p.set_file_contents(FS, b"old", &changed).unwrap();
+    // A refused second edit cannot install a placement in any open handle.
+    assert!(matches!(
+        p.set_file_contents(
+            FS,
+            b"old",
+            &vec![b'X'; tidefs_local_member::AttachedNamespace::MAX_FILE_BYTES]
+        ),
+        Err(Error::NoSpace)
+    ));
+    assert_eq!(p.read_handle(&old).unwrap(), b"identical");
+    assert_eq!(p.read_handle(&newer).unwrap(), changed);
+    assert_eq!(p.read_handle(&tmp).unwrap(), changed);
     p.close_file(tmp).unwrap();
     drop(p);
     let mut again = LocalPool::import(&path, ID, renamed.generation.get()).unwrap();
     let current = again.open_file(FS, b"old").unwrap();
-    assert_eq!(again.read_handle(&current).unwrap(), b"B2");
+    assert_eq!(again.read_handle(&current).unwrap(), changed);
     assert!(matches!(again.read_handle(&old), Err(Error::StaleHandle)));
     assert!(matches!(again.sync_file(&newer), Err(Error::StaleHandle)));
     assert_eq!(

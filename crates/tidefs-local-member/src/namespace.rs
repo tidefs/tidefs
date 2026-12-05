@@ -215,6 +215,14 @@ impl OpenFiles {
             session: Arc::downgrade(&self.session),
         }
     }
+    fn refresh(
+        &mut self,
+        publication: Result<RootStamp, Error>,
+        old_root: FramePlacement,
+        fresh: FileData,
+    ) -> Result<RootStamp, Error> {
+        include!("pin_refresh.inc")
+    }
     fn same_session(&self, h: &FileHandle) -> bool {
         Weak::ptr_eq(&h.session, &Arc::downgrade(&self.session))
     }
@@ -373,13 +381,8 @@ impl LocalPool {
         let old_root = old.root;
         s.inodes.insert(n, p.clone());
         s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
-        let stamp = self.finish_fs(id, s, g)?;
-        for pin in self.handles.pins.values_mut() {
-            if pin.root == old_root {
-                *pin = p.clone();
-            }
-        }
-        Ok(stamp)
+        let publication = self.finish_fs(id, s, g);
+        self.handles.refresh(publication, old_root, p)
     }
     pub fn rename_file(
         &mut self,
