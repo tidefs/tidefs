@@ -34,18 +34,10 @@ impl Chunk {
         count: usize,
     ) -> Result<Self, Error> {
         let row: &[u8; 64] = row.try_into().map_err(|_| Error::InvalidNamespace)?;
-        let chunk = if row[28..32] == [0; 4] {
-            // Holes carry only a logical length, never an address, revision, or digest.
-            if row[..24] != [0; 24] || row[32..] != [0; 32] {
-                return Err(Error::InvalidNamespace);
-            }
-            Self::Hole(u32::from_le_bytes(row[24..28].try_into().unwrap()))
-        } else {
-            let p = decode_ref_since(row, member, n, revision, |v| key(id, n, v, Kind::Data, i))?;
-            Self::Data(p)
-        };
+        let chunk = include!("chunk_select.inc");
         let len = chunk.len();
-        if !(1..=MAX_PAYLOAD).contains(&len) || (i + 1 < count && len != MAX_PAYLOAD) {
+        let interior = i + 1 < count;
+        if !include!("chunk_span.inc") {
             return Err(Error::InvalidNamespace);
         }
         Ok(chunk)
@@ -54,8 +46,7 @@ impl Chunk {
         match self {
             Self::Data(p) => push_ref(rows, &p),
             Self::Hole(len) => {
-                let mut row = [0; 64];
-                row[24..28].copy_from_slice(&len.to_le_bytes());
+                let row = include!("hole_row.inc");
                 rows.extend_from_slice(&row);
             }
         }
@@ -382,6 +373,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn full_recovery_rejects_an_authenticated_map_with_a_noncanonical_hole() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for dirty in [false, true] {
+            let path = t.path().join(if dirty { "digest-in-hole" } else { "hole" });
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 48).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(id, b"target", b"old").unwrap();
+            let rev = p.revision().unwrap();
+            let mut s = fs(&p.catalog, id).unwrap().clone();
+            let (n, _) = s.lookup(b"target").unwrap();
+            let mut rows = Vec::new();
+            Chunk::Hole(19).encode(&mut rows);
+            if dirty {
+                rows[63] = 1;
+            }
+            let map = Tree::FileChunks.encode(&rows).unwrap();
+            // Authenticate this exact payload. A failed digest check would
+            // test a different failure than accepting a hole with a reference.
+            let root = p
+                .member
+                .persist_frame(key(id, n, rev, Kind::Metadata, 0), &map)
+                .unwrap();
+            s.inodes.get_mut(&n).unwrap().root = root;
+            s.table = p
+                .stage_fs(id, rev, Tree::Inodes, &encode_inodes(&s.inodes).unwrap())
+                .unwrap();
+            p.finish_fs(id, s, rev).unwrap();
+            drop(p);
+            let reader = MemberReader::open(&path, owner).unwrap();
+            assert_eq!(reader.read_frame(&root).unwrap(), map);
+            reader.recover_root(rev.get()).unwrap();
+            let recovered = reader.recover_pool(rev.get());
+            if dirty {
+                assert!(matches!(recovered, Err(Error::InvalidNamespace)));
+            } else {
+                assert_eq!(
+                    recovered.unwrap().read_named_file(id, b"target").unwrap(),
+                    [0; 19]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn recovery_checks_file_revisions_at_each_immediate_parent() {
         #[derive(Clone, Copy, Debug)]
         enum Case {
@@ -506,7 +547,7 @@ mod tests {
         Chunk::Hole(5).encode(&mut row);
         assert!(matches!(decode(&row, 1), Ok(Chunk::Hole(5))));
         assert!(decode(&row, 0).is_err()); // short interior row would shift following bytes
-        for i in [0, 8, 16, 28, 32, 63] {
+        for i in (0..24).chain(28..64) {
             row[i] = 1;
             assert!(decode(&row, 1).is_err());
             row[i] = 0;
