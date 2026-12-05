@@ -158,6 +158,29 @@ impl Reservations {
             holder_leaf: row.client.leaf.clone(),
         })
     }
+    /// Prepare a callback only from the applied row. A closing row can no
+    /// longer produce an offer, even while a new term needs a fresh recall.
+    pub fn callback(&self, scope: Scope, grant: Nz) -> Option<crate::control::Delivery> {
+        use crate::control::{Delivery, Message};
+        let row = self
+            .rows
+            .iter()
+            .find(|r| r.offer.scope == scope && r.offer.serial == grant)?;
+        let message = if row.closing.is_some() {
+            Message::Recall(self.pending(scope, grant)?.recall)
+        } else {
+            let pos = self.pos?;
+            Message::Offer {
+                grant: row.offer,
+                term: pos.term,
+                config: pos.config,
+            }
+        };
+        Some(Delivery {
+            message,
+            holder_leaf: row.client.leaf.clone(),
+        })
+    }
     pub fn propose_return(&self, evidence: &QualifiedReturn<'_>) -> Option<ReservationCommand> {
         let r = &evidence.0.recall;
         let p = self.pending(r.scope, r.grant)?;

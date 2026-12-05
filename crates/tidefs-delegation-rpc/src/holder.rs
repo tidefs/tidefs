@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use super::{Recall, Until, ALPN};
-use rustls::client::Resumption;
+use super::{tls_client, Recall, Until, ALPN};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::fs::{File, OpenOptions};
@@ -64,6 +63,7 @@ impl Gate {
 /// and state directory into another running kernel/VM. No same-incarnation
 /// restart: once started, even a clean exit burns this scoped incarnation.
 pub struct Holder {
+    pub(crate) leaf: CertificateDer<'static>,
     scope: Scope,
     gate: Mutex<Gate>,
     tls: Arc<ClientConfig>,
@@ -79,15 +79,11 @@ impl Holder {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
-        let mut tls =
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .map_err(io::Error::other)?
-                .with_root_certificates(roots)
-                .with_client_auth_cert(chain, key)
-                .map_err(io::Error::other)?;
-        tls.resumption = Resumption::disabled();
-        tls.alpn_protocols = vec![ALPN.to_vec()];
+        let leaf = chain
+            .first()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
+            .clone();
+        let tls = tls_client(roots, chain, key, ALPN)?;
         let parent = File::open(state_dir)?;
         let name = format!(
             "delegation-{:032x}-{:032x}-{:032x}-{:016x}.once",
@@ -105,7 +101,8 @@ impl Holder {
         Ok(Self {
             scope,
             gate: Mutex::default(),
-            tls: Arc::new(tls),
+            leaf,
+            tls,
         })
     }
     pub(crate) fn scope(&self) -> Scope {

@@ -170,6 +170,42 @@ exchange. The integration test reconstructs the table from a complete local
 file prefix with an outstanding reader, then exercises a term change. Neither
 that file nor a single-node flush chooses a quorum or establishes leadership.
 
+### Implemented authority-to-holder callbacks
+
+`Voter::callback(scope, serial)` waits for a leader read barrier, then looks up
+the exact applied row. An open row yields its offer and holder leaf. A closing
+row can only yield its committed recall; after a term/config change, no callback
+is available for that row until the new leader commits a fresh recall. A lookup
+after release yields neither message. The barrier does not reserve the network
+or keep the leader in office. A previously selected offer can arrive after
+recall or return; the holder's retirement floor, not message arrival order,
+prevents it from reopening the gate.
+
+The [dispatcher and inbox](../../../crates/tidefs-delegation-rpc/src/control.rs)
+use a fresh mutual-TLS 1.3 connection, ALPN `tidefs-grant/1`. The sender pins
+the holder leaf **from the reservation**, not from the socket address. The
+optional inbox must use the live holder's leaf (valid for server use); it checks
+three distinct, separately enrolled callback-sender leaves. It takes the
+authority ID and incarnation from this local roster, and the pool, dataset,
+holder and holder incarnation from the live gate. Operating a voter, receiving
+returns, or chaining to the same CA is not callback authority. TLS identifies
+a trusted, non-Byzantine sender; it does not transmit a quorum certificate.
+A holder without an inbox needs no inbound trust roots or listener.
+
+The `TDRP` 1.0 header names the dispatching authority. Its body names the target
+holder (16 bytes), holder incarnation (u64), dataset (16 bytes), and grant serial
+(u64). Recall, type `0x0102`, ends there (132 bytes total); the header carries
+the exact pending recall round, term and configuration. Offer, type `0x0101`,
+adds a mode byte (`1` read, `2` write), a u64 view index, and a 32-byte root
+(173 bytes total). Offer correlation repeats the view index; the envelope term
+and configuration describe the applied lookup, not a new grant. The inbox
+requires exactly one whole record and TLS `close_notify` before changing the
+gate. A sender's successful flush is not acceptance. A recall with pins closes
+admission and reports draining locally. Retry the recall after drain to obtain
+a return permit; only a separate authenticated return and committed release
+can unblock a conflicting writer. Callers supply bounded connection workers,
+deadlines, and retry scheduling; the library does not start a fleet service.
+
 ### Implemented holder gate and return sender
 
 The [holder](../../../crates/tidefs-delegation-rpc/src/holder.rs) takes control

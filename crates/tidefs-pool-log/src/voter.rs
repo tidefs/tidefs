@@ -89,6 +89,17 @@ impl Voter {
             .map(|_| ())
             .map_err(io::Error::other)
     }
+    /// Take a linearizable lookup before dispatch; a delayed result is still
+    /// only the exact old grant/recall, never a new right or proof of return.
+    pub async fn callback(
+        &self,
+        scope: tidefs_delegation_rpc::Scope,
+        serial: std::num::NonZeroU64,
+    ) -> io::Result<tidefs_delegation_rpc::control::Delivery> {
+        self.barrier().await?;
+        self.inspect(|t| t.callback(scope, serial))
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
     /// Only a committed and applied entry yields a decision. A transport/IO
     /// error or timeout is an unknown outcome, never an authorization.
     pub async fn propose(&self, cmd: &ReservationCommand) -> io::Result<(u64, Decision)> {

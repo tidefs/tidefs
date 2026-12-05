@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
-use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
+use rustls::{ClientConfig, RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 
 pub mod authority;
 mod cache;
+pub mod control;
 pub use cache::{CacheReadError, PreparedRead, VolumeCache};
 mod holder;
 pub use holder::{Access, BoundView, GateError, GrantOffer, Holder, ReturnPermit, Scope, Use};
@@ -66,19 +67,7 @@ impl ReturnReceiver {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let verify = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
-            .build()
-            .map_err(io::Error::other)?;
-        let mut config = ServerConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(io::Error::other)?
-            .with_client_cert_verifier(verify)
-            .with_single_cert(chain, key)
-            .map_err(io::Error::other)?;
-        config.alpn_protocols = vec![ALPN.to_vec()];
-        config.send_tls13_tickets = 0;
-        Ok(Self(Arc::new(config)))
+        Ok(Self(tls_server(roots, chain, key, ALPN)?))
     }
 
     /// One record per connection. Require the authenticated TLS end of stream:
@@ -113,6 +102,44 @@ impl ReturnReceiver {
         }
         Ok(QualifiedReturn(pending))
     }
+}
+
+fn tls_server(
+    roots: RootCertStore,
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+    alpn: &[u8],
+) -> io::Result<Arc<ServerConfig>> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verify = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+        .build()
+        .map_err(io::Error::other)?;
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(io::Error::other)?
+        .with_client_cert_verifier(verify)
+        .with_single_cert(chain, key)
+        .map_err(io::Error::other)?;
+    config.alpn_protocols = vec![alpn.to_vec()];
+    config.send_tls13_tickets = 0;
+    Ok(Arc::new(config))
+}
+fn tls_client(
+    roots: RootCertStore,
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+    alpn: &[u8],
+) -> io::Result<Arc<ClientConfig>> {
+    let mut tls =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(io::Error::other)?
+            .with_root_certificates(roots)
+            .with_client_auth_cert(chain, key)
+            .map_err(io::Error::other)?;
+    tls.resumption = rustls::client::Resumption::disabled();
+    tls.alpn_protocols = vec![alpn.to_vec()];
+    Ok(Arc::new(tls))
 }
 
 // A fresh idle timeout on every TLS record would let a trickle keep the recall
