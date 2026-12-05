@@ -178,6 +178,7 @@ impl OpenFiles {
 /// A recovered read-only filesystem, with the shared member lock held for the
 /// entire attachment. Reads always use the authenticated placement, never a path.
 pub struct ReadOnlyNamespace {
+    dataset: DatasetId,
     reader: MemberReader,
     fs: Filesystem,
     stamp: RootStamp,
@@ -195,7 +196,12 @@ impl ReadOnlyNamespace {
             return Err(Error::FilesystemNotFound);
         };
         let stamp = recovered.stamp();
-        Ok(Self { reader, fs, stamp })
+        Ok(Self {
+            reader,
+            fs,
+            stamp,
+            dataset,
+        })
     }
     pub fn stamp(&self) -> RootStamp {
         self.stamp
@@ -217,13 +223,13 @@ impl ReadOnlyNamespace {
     }
     pub fn read_at(&self, n: NonZeroU64, offset: u64, size: u32) -> Result<Vec<u8>, Error> {
         let p = self.fs.inodes.get(&n).ok_or(Error::NameNotFound)?;
-        p.read(&self.reader, offset, size)
+        p.read(&self.reader, self.dataset, n, offset, size)
     }
 }
 impl PoolView<'_> {
     pub fn read_named_file(&self, id: DatasetId, name: &[u8]) -> Result<Vec<u8>, Error> {
-        let (_, p) = fs(&self.catalog, id)?.lookup(name)?;
-        p.read(self.reader, 0, u32::MAX)
+        let (n, p) = fs(&self.catalog, id)?.lookup(name)?;
+        p.read(self.reader, id, n, 0, u32::MAX)
     }
 }
 impl LocalPool {
@@ -418,7 +424,7 @@ impl LocalPool {
         self.member.require_writer()?;
         self.handles
             .placement(h)?
-            .read(self.member.reader(), 0, u32::MAX)
+            .read(self.member.reader(), h.dataset, h.inode, 0, u32::MAX)
     }
     pub fn close_file(&mut self, h: FileHandle) -> Result<(), Error> {
         self.member.require_writer()?;

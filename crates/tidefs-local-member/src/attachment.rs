@@ -90,30 +90,36 @@ impl AttachedNamespace {
     /// Find a matching offset in the verified allocation map; None means no such offset.
     /// A displaced open inode keeps its own map, independent of any replacement name.
     pub fn seek(
-        &self,
+        &mut self,
         n: NonZeroU64,
         offset: u64,
         region: crate::FileRegion,
     ) -> Result<Option<u64>, Error> {
-        let data = match &self.0 {
-            State::Read(v) => v.fs.inodes.get(&n).ok_or(Error::NameNotFound)?,
-            State::Edit { pool, pins, .. } => {
+        match &mut self.0 {
+            State::Read(v) => {
+                v.fs.inodes
+                    .get(&n)
+                    .ok_or(Error::NameNotFound)?
+                    .seek(&v.reader, v.dataset, n, offset, region)
+            }
+            State::Edit { pool, id, pins } => {
                 pool.member.require_writer()?;
                 pool.handles
                     .placement(pins.get(&n).ok_or(Error::NameNotFound)?)?
+                    .seek(pool.member.reader(), *id, n, offset, region)
+                    .inspect_err(|_| pool.member.fenced = true)
             }
-        };
-        Ok(data.seek(offset, region))
+        }
     }
     pub fn read(&mut self, n: NonZeroU64, offset: u64, size: u32) -> Result<Vec<u8>, Error> {
         match &mut self.0 {
             State::Read(v) => v.read_at(n, offset, size),
-            State::Edit { pool, pins, .. } => {
+            State::Edit { pool, pins, id } => {
                 let h = pins.get(&n).ok_or(Error::NameNotFound)?;
                 pool.member.require_writer()?;
                 pool.handles
                     .placement(h)?
-                    .read(pool.member.reader(), offset, size)
+                    .read(pool.member.reader(), *id, n, offset, size)
                     .inspect_err(|_| pool.member.fenced = true)
             }
         }
@@ -176,7 +182,8 @@ impl AttachedNamespace {
             .get(&n)
             .ok_or(Error::DetachedWrite)?;
         if file
-            .seek(offset, crate::FileRegion::Data)
+            .seek(pool.member.reader(), id, n, offset, crate::FileRegion::Data)
+            .inspect_err(|_| pool.member.fenced = true)?
             .is_some_and(|p| p < end)
         {
             pool.edit_inode(

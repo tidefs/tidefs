@@ -92,15 +92,32 @@ impl FileData {
         });
         (1 + children as u64) * BLOCK
     }
-    pub(super) fn seek(&self, offset: u64, region: crate::FileRegion) -> Option<u64> {
+    fn verify_map(&self, reader: &MemberReader, id: DatasetId, n: NonZeroU64) -> Result<(), Error> {
+        include!("live_file_map.inc")
+    }
+    pub(super) fn seek(
+        &self,
+        reader: &MemberReader,
+        id: DatasetId,
+        n: NonZeroU64,
+        offset: u64,
+        region: crate::FileRegion,
+    ) -> Result<Option<u64>, Error> {
+        self.verify_map(reader, id, n)?;
+        Ok(self.seek_verified(offset, region))
+    }
+    fn seek_verified(&self, offset: u64, region: crate::FileRegion) -> Option<u64> {
         include!("sparse_seek.inc")
     }
     pub(super) fn read(
         &self,
         reader: &MemberReader,
+        id: DatasetId,
+        n: NonZeroU64,
         offset: u64,
         size: u32,
     ) -> Result<Vec<u8>, Error> {
+        self.verify_map(reader, id, n)?;
         let len = self.len();
         include!("recovered_read.inc")
     }

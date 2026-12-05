@@ -1082,6 +1082,78 @@ fn mounted_create_reserves_its_name_and_publication_before_appending() {
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_sparse_queries_cannot_use_an_invalidated_chunk_map() {
+    use rustix::fs::{
+        seek,
+        SeekFrom::{Data, Hole},
+    };
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
+    let t = tempfile::tempdir().unwrap();
+    let member = t.path().join("member");
+    let point = t.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    pool.create_file(FS, b"file", b"").unwrap();
+    drop(pool);
+    let mut writer = tidefs_local_member::AttachedNamespace::writable(&member, ID, FS, 0).unwrap();
+    let n = writer.lookup(b"file").unwrap();
+    let end = 2 * MAX_PAYLOAD as u64;
+    writer.write(n, end, b"tail").unwrap();
+    let floor = writer.barrier(Some(n)).unwrap().generation.get();
+    drop(writer);
+    let mut t = t;
+    for (edit, read) in [(false, true), (false, false), (true, true), (true, false)] {
+        let guard = mount(t, edit, floor);
+        let file = fs::File::open(point.join("file")).unwrap();
+        let mut buf = [0xff; 1];
+        assert_eq!(file.read_at(&mut buf, 9).unwrap(), 1);
+        assert_eq!(buf, [0]);
+        assert_eq!(seek(&file, Data(9)).unwrap(), end);
+        let before = fs::read(&member).unwrap();
+        let maps: Vec<_> = before
+            .chunks_exact(FRAME_BYTES)
+            .enumerate()
+            .filter(|(_, b)| {
+                b[..8] == *b"TIDEFRM\0"
+                    && b[HEADER_BYTES..HEADER_BYTES + 8] == *b"TIDELEAF"
+                    && b[HEADER_BYTES + 10..HEADER_BYTES + 12] == 16u16.to_le_bytes()
+            })
+            .map(|(i, _)| (i * FRAME_BYTES + HEADER_BYTES + 24) as u64)
+            .collect();
+        assert_eq!(maps.len(), 1);
+        let at = maps[0];
+        let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+        raw.write_all_at(&[before[at as usize] ^ 1], at).unwrap();
+        raw.sync_all().unwrap();
+        let result = if read {
+            file.read_at(&mut buf, 17).map(|_| ())
+        } else {
+            seek(&file, Hole(17)).map(|_| ()).map_err(io::Error::from)
+        };
+        raw.write_all_at(&before[at as usize..at as usize + 1], at)
+            .unwrap();
+        raw.sync_all().unwrap();
+        assert_eq!(
+            result
+                .expect_err("cached sparse answer survived map damage")
+                .raw_os_error(),
+            Some(5)
+        );
+        if edit {
+            assert_eq!(file.sync_all().unwrap_err().raw_os_error(), Some(5));
+        } else {
+            assert_eq!(seek(&file, Hole(17)).unwrap(), 17);
+        }
+        drop((file, raw));
+        t = unmount(guard);
+        assert!(fs::read(&member).unwrap() == before);
+    }
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_seek_finds_holes_and_allocated_zeros_by_open_inode() {
     use rustix::fs::{
         seek,
