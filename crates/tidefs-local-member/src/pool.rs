@@ -133,6 +133,8 @@ fn verify_map_at(
 ) -> Result<(), Error> {
     include!("volume_map_source.inc")
 }
+#[path = "volume_flush.rs"]
+mod volume_flush;
 #[path = "volume_receipt.rs"]
 mod volume_receipt;
 struct VolumeReview<'a> {
@@ -688,9 +690,15 @@ impl AttachedVolume {
     pub fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<RootStamp, Error> {
         self.owner.write_volume(self.id, offset, bytes)
     }
-    pub fn flush(&self) -> Result<RootStamp, Error> {
-        self.owner.member.require_writer()?;
-        Ok(self.owner.member.head.ok_or(Error::NoPublishedRoot)?.0)
+    /// Sync the held file, then recover this generation without writing. A
+    /// failed barrier or readback fences the export, including later flushes.
+    pub fn flush(&mut self) -> Result<RootStamp, Error> {
+        volume_flush::flush(
+            &mut self.owner.member,
+            self.id,
+            self.capacity,
+            std::fs::File::sync_all,
+        )
     }
 }
 
@@ -699,6 +707,40 @@ mod tests {
     use super::*;
     use crate::VIRGIN;
     use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
+    #[test]
+    fn lost_flush_reply_cannot_reuse_a_success_or_continue_on_the_owner() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let vol = DatasetId([4; 16]);
+        let mut p = LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 32 * BLOCK).unwrap();
+        p.create_volume(vol, 8192).unwrap();
+        drop(p);
+        let mut writer = AttachedVolume::open(&path, id, vol, 0).unwrap();
+        let current = writer.flush().unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let result = volume_flush::flush(&mut writer.owner.member, vol, 8192, |f| {
+            f.sync_all()?;
+            Err(std::io::Error::from_raw_os_error(28))
+        });
+        assert!(matches!(result,Err(Error::Io(e)) if e.raw_os_error()==Some(28)));
+        assert!(matches!(writer.flush(), Err(Error::WriterFenced)));
+        assert!(matches!(
+            writer.write(0, b"retry"),
+            Err(Error::WriterFenced)
+        ));
+        drop(writer);
+        assert_eq!(before, std::fs::read(&path).unwrap());
+        let mut fresh = AttachedVolume::open(&path, id, vol, current.generation.get()).unwrap();
+        assert_eq!(
+            fresh.flush().unwrap().generation.get(),
+            current.generation.get() + 1
+        );
+    }
+
     #[test]
     fn final_label_damage_cannot_acknowledge_a_range_or_flush() {
         let t = tempfile::tempdir().unwrap();

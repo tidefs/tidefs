@@ -615,46 +615,34 @@ impl DataQueueWorker {
         write_payload: Option<&[u8]>,
     ) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
         // Accept all kernel raw flags; FUA handled below for write durability.
-        if desc.count_or_zones == 0 {
-            if desc.start_sector != 0 || raw_flags & UBLK_IO_F_FUA == 0 {
-                return Err(DataQueueWorkerError::ZeroLengthDataOperation);
+        use crate::storage_backend::flush_receipt::{route, Route};
+        match route(
+            desc.count_or_zones == 0,
+            raw_flags & UBLK_IO_F_FUA != 0,
+            desc.start_sector == 0,
+        ) {
+            Route::Invalid => return Err(DataQueueWorkerError::ZeroLengthDataOperation),
+            Route::Ordinary if desc.count_or_zones == 0 => {
+                return Err(DataQueueWorkerError::ZeroLengthDataOperation)
             }
-            return match backend.flush() {
-                Ok(()) => {
-                    let cr = backend.last_committed_root();
-                    self.barrier_audit.record_with_root(
-                        BarrierType::FuaWrite,
-                        BarrierResult::Completed,
-                        cr,
-                    );
-                    self.write_ops += 1;
-                    self.completed_ops += 1;
-                    Ok(DataQueueWorkerResultEntry {
+            Route::Ordinary => {}
+            Route::Barrier => {
+                self.flush_barrier(backend, BarrierType::FuaWrite)?;
+                self.write_ops += 1;
+                self.completed_ops += 1;
+                return Ok(DataQueueWorkerResultEntry {
+                    tag,
+                    request_class: BlockVolumeRequestClass::Write,
+                    completion_class: BlockVolumeCompletionClass::Completed,
+                    io_cmd: UblkSrvIoCmd {
+                        q_id: self.queue_id,
                         tag,
-                        request_class: BlockVolumeRequestClass::Write,
-                        completion_class: BlockVolumeCompletionClass::Completed,
-                        io_cmd: UblkSrvIoCmd {
-                            q_id: self.queue_id,
-                            tag,
-                            result: UBLK_IO_RES_OK,
-                            addr_or_zone_append_lba: 0,
-                        },
-                        byte_count: 0,
-                    })
-                }
-                Err(error) => {
-                    self.error_ops += 1;
-                    self.barrier_audit
-                        .record(BarrierType::FuaWrite, BarrierResult::Failed);
-                    let errno = match error {
-                        BackendError::Io(io) => -io.raw_os_error().unwrap_or(libc::EIO),
-                        BackendError::NoSpace => -libc::ENOSPC,
-                        BackendError::ReadOnly => -libc::EROFS,
-                        _ => -libc::EIO,
-                    };
-                    Err(DataQueueWorkerError::BackingStoreError(errno))
-                }
-            };
+                        result: UBLK_IO_RES_OK,
+                        addr_or_zone_append_lba: 0,
+                    },
+                    byte_count: 0,
+                });
+            }
         }
         let range = match self.project_range(desc) {
             Ok(range) => range,
@@ -694,23 +682,7 @@ impl DataQueueWorker {
                     });
                 }
                 if raw_flags & UBLK_IO_F_FUA != 0 {
-                    if let Err(e) = backend.flush() {
-                        self.error_ops += 1;
-                        self.barrier_audit
-                            .record(BarrierType::FuaWrite, BarrierResult::Failed);
-                        let errno = match e {
-                            BackendError::Io(io) => -io.raw_os_error().unwrap_or(libc::EIO),
-                            BackendError::ReadOnly => -libc::EROFS,
-                            _ => -libc::EIO,
-                        };
-                        return Err(DataQueueWorkerError::BackingStoreError(errno));
-                    }
-                    let cr = backend.last_committed_root();
-                    self.barrier_audit.record_with_root(
-                        BarrierType::FuaWrite,
-                        BarrierResult::Completed,
-                        cr,
-                    );
+                    self.flush_barrier(backend, BarrierType::FuaWrite)?;
                 }
                 self.bytes_written += byte_count as u64;
                 self.write_ops += 1;
@@ -761,53 +733,44 @@ impl DataQueueWorker {
             self.error_ops += 1;
             return Err(error);
         }
-        match backend.flush() {
-            Ok(()) => {
-                self.flush_ops += 1;
-                self.completed_ops += 1;
-                let cr = backend.last_committed_root();
-                self.barrier_audit.record_with_root(
-                    BarrierType::Flush,
-                    BarrierResult::Completed,
-                    cr,
-                );
-                Ok(DataQueueWorkerResultEntry {
-                    tag,
-                    request_class: BlockVolumeRequestClass::Flush,
-                    completion_class: BlockVolumeCompletionClass::Completed,
-                    io_cmd: UblkSrvIoCmd {
-                        q_id: self.queue_id,
-                        tag,
-                        result: UBLK_IO_RES_OK,
-                        addr_or_zone_append_lba: 0,
-                    },
-                    byte_count: 0,
+        self.flush_barrier(backend, BarrierType::Flush)?;
+        self.flush_ops += 1;
+        self.completed_ops += 1;
+        Ok(DataQueueWorkerResultEntry {
+            tag,
+            request_class: BlockVolumeRequestClass::Flush,
+            completion_class: BlockVolumeCompletionClass::Completed,
+            io_cmd: UblkSrvIoCmd {
+                q_id: self.queue_id,
+                tag,
+                result: UBLK_IO_RES_OK,
+                addr_or_zone_append_lba: 0,
+            },
+            byte_count: 0,
+        })
+    }
+
+    fn flush_barrier(
+        &mut self,
+        backend: &mut dyn BlockVolumeStorageBackend,
+        kind: BarrierType,
+    ) -> Result<(), DataQueueWorkerError> {
+        use crate::storage_backend::flush_receipt::{flush_with_root, raw_errno};
+        match flush_with_root(backend) {
+            Ok(root) => {
+                self.barrier_audit
+                    .record_with_root(kind, BarrierResult::Completed, root);
+                Ok(())
+            }
+            Err(error) => {
+                self.error_ops += 1;
+                self.barrier_audit.record(kind, BarrierResult::Failed);
+                Err(match error {
+                    BackendError::Io(e) => DataQueueWorkerError::BackingStoreError(raw_errno(&e)),
+                    BackendError::NoSpace => DataQueueWorkerError::BackingStoreError(-libc::ENOSPC),
+                    BackendError::ReadOnly => DataQueueWorkerError::ReadOnlyVolume,
+                    _ => DataQueueWorkerError::BackingStoreError(-libc::EIO),
                 })
-            }
-            Err(BackendError::Io(e)) => {
-                self.error_ops += 1;
-                self.barrier_audit
-                    .record(BarrierType::Flush, BarrierResult::Failed);
-                let errno = e.raw_os_error().unwrap_or(-libc::EIO);
-                Err(DataQueueWorkerError::BackingStoreError(errno))
-            }
-            Err(BackendError::NoSpace) => {
-                self.error_ops += 1;
-                self.barrier_audit
-                    .record(BarrierType::Flush, BarrierResult::Failed);
-                Err(DataQueueWorkerError::BackingStoreError(-libc::ENOSPC))
-            }
-            Err(BackendError::ReadOnly) => {
-                self.error_ops += 1;
-                self.barrier_audit
-                    .record(BarrierType::Flush, BarrierResult::Failed);
-                Err(DataQueueWorkerError::ReadOnlyVolume)
-            }
-            Err(_) => {
-                self.error_ops += 1;
-                self.barrier_audit
-                    .record(BarrierType::Flush, BarrierResult::Failed);
-                Err(DataQueueWorkerError::BackingStoreError(-libc::EIO))
             }
         }
     }
@@ -1129,6 +1092,7 @@ mod tests {
     struct RawErrBackend {
         geometry: BlockVolumeGeometryRecord,
         errno: i32,
+        permit_write: bool,
     }
 
     impl RawErrBackend {
@@ -1136,6 +1100,7 @@ mod tests {
             Self {
                 geometry: test_geometry(),
                 errno,
+                permit_write: false,
             }
         }
 
@@ -1162,11 +1127,20 @@ mod tests {
             _block_size_bytes: usize,
         ) -> Result<crate::storage_backend::BackendWriteResult, crate::storage_backend::BackendError>
         {
+            if self.permit_write {
+                return Ok(crate::storage_backend::BackendWriteResult {
+                    completion_class: BlockVolumeCompletionClass::Completed,
+                });
+            }
             Err(crate::storage_backend::BackendError::Io(self.raw_error()))
         }
 
         fn flush(&mut self) -> Result<(), crate::storage_backend::BackendError> {
             Err(crate::storage_backend::BackendError::Io(self.raw_error()))
+        }
+
+        fn last_committed_root(&self) -> Option<u64> {
+            panic!("a failed flush must not query a previous root")
         }
 
         fn discard_blocks(
@@ -1881,6 +1855,37 @@ mod tests {
             DataQueueWorkerError::BackingStoreError(-5).linux_errno(),
             -5
         );
+    }
+
+    #[test]
+    fn failed_barriers_never_complete_with_a_byte_count_or_a_stale_root() {
+        let payload = [0x56; 4096];
+        for (raw, expected) in [
+            (libc::ENOSPC, -libc::ENOSPC),
+            (0, -libc::EIO),
+            (i32::MIN, -libc::EIO),
+        ] {
+            let mut backend = RawErrBackend::new(raw);
+            backend.permit_write = true; // Exercise the post-write FUA flush, not a rejected write.
+            let mut worker = DataQueueWorker::new(0, test_geometry());
+            for desc in [
+                io_desc(UBLK_IO_OP_FLUSH, 0, 0, 0, 0),
+                io_desc(UBLK_IO_OP_WRITE, UBLK_IO_F_FUA, 0, 0, 0),
+                io_desc(UBLK_IO_OP_WRITE, UBLK_IO_F_FUA, 0, 8, DEMO_BUFFER_ADDR),
+            ] {
+                let error = worker
+                    .process_one_with_buffers(&mut backend, 0, &desc, None, Some(&payload))
+                    .unwrap_err();
+                assert_eq!(
+                    error.linux_errno(),
+                    expected,
+                    "op_flags={} raw={raw}",
+                    desc.op_flags
+                );
+            }
+            assert_eq!(worker.completed_ops, 0);
+            assert_eq!(worker.barrier_audit.failed_count, 3);
+        }
     }
 
     #[test]
