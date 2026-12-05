@@ -434,6 +434,15 @@ impl LocalPool {
         offset: u64,
         data: &[u8],
     ) -> Result<RootStamp, Error> {
+        self.write_volume_using(id, offset, data, std::fs::File::sync_all)
+    }
+    fn write_volume_using(
+        &mut self,
+        id: DatasetId,
+        offset: u64,
+        data: &[u8],
+        mut sync_data: impl FnMut(&std::fs::File) -> std::io::Result<()>,
+    ) -> Result<RootStamp, Error> {
         let g = self.revision()?;
         let mut catalog = self.catalog.clone();
         let Some(Dataset::Volume(v)) = catalog.get_mut(&id.0) else {
@@ -457,13 +466,7 @@ impl LocalPool {
         // Read old authenticated bytes before staging anything. Only absent
         // extents synthesize zeroes. One new catalog root publishes all pieces.
         let updates = include!("volume_range_plan.inc");
-        for (ord, bytes) in updates {
-            v.chunks.insert(
-                ord,
-                self.member
-                    .persist_frame(key(id, Kind::Data, ord, g), &bytes)?,
-            );
-        }
+        include!("volume_append_batch.inc");
         v.manifest = self.member.persist_frame(
             key(id, Kind::Metadata, 0, g),
             &encode_map(&self.member, id, g.get(), v.capacity, &v.chunks)?,
@@ -527,6 +530,67 @@ mod tests {
     use super::*;
     use crate::VIRGIN;
     use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
+    #[test]
+    fn a_late_data_append_cannot_publish_over_an_earlier_damaged_chunk() {
+        use std::{fs, os::unix::fs::FileExt};
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let vol = DatasetId([4; 16]);
+        // Both prior receipts must survive the third write; the third slot
+        // itself was synchronously reread by write_prepared.
+        for damaged in [0, 1] {
+            let path = t.path().join(format!("member-{damaged}"));
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 48).unwrap();
+            p.create_volume(vol, BLOCK * 3).unwrap();
+            let old = p.write_volume(vol, 0, b"before").unwrap();
+            let first = p.member.next;
+            let before = fs::read(&path).unwrap();
+            let mut writes = 0;
+            let result = p.write_volume_using(vol, 0, &vec![23; 2 * MAX_PAYLOAD + 37], |file| {
+                writes += 1;
+                if writes == 3 {
+                    // A later operation also dirties an already verified slot.
+                    // All three syncs & individual frame readbacks still succeed.
+                    file.write_all_at(
+                        b"!",
+                        first + damaged * BLOCK + tidefs_canonical_frame::HEADER_BYTES as u64,
+                    )?;
+                }
+                file.sync_all()
+            });
+            assert!(matches!(
+                result,
+                Err(Error::Frame(
+                    tidefs_canonical_frame::FrameError::DigestMismatch
+                ))
+            ));
+            assert_eq!(writes, 3);
+            assert_eq!(
+                p.member.next,
+                first + 3 * BLOCK,
+                "the manifest must not be staged"
+            );
+            assert!(matches!(
+                p.write_volume(vol, 0, b"retry"),
+                Err(Error::WriterFenced)
+            ));
+            drop(p);
+            let after = fs::read(&path).unwrap();
+            assert!(before[..first as usize] == after[..first as usize]);
+            let stop = (first + 3 * BLOCK) as usize;
+            assert!(before[stop..] == after[stop..]);
+            let r = MemberReader::open(&path, owner).unwrap();
+            let view = r.recover_pool(old.generation.get()).unwrap();
+            assert_eq!(view.stamp(), old);
+            assert_eq!(view.read_volume(vol, 0, 6).unwrap(), b"before");
+            assert_eq!(view.read_volume(vol, CHUNK, 6).unwrap(), [0; 6]);
+        }
+    }
+
     #[test]
     fn volume_rewrite_refuses_stale_current_chunk_or_hole_before_staging() {
         let t = tempfile::tempdir().unwrap();
