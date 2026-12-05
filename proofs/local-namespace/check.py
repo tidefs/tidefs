@@ -21,11 +21,11 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'LastLink', 'EmitLastLink',
                  'PinSweep', 'EmitPinSweep', 'LookupRefs', 'EmitLookupRefs', 'HandleSerial', 'EmitHandleSerial',
                  'HandleSession', 'EmitHandleSession', 'PinRefresh', 'EmitPinRefresh', 'FileKey', 'EmitFileKey',
-                 'FileRevision', 'EmitFileRevision', 'SparseRow', 'EmitSparseRow'):
+                 'FileRevision', 'EmitFileRevision', 'SparseRow', 'EmitSparseRow', 'SparseRead', 'EmitSparseRead'):
         src = unit + '.v'
         shutil.copyfile(here / src, work / src)
         subprocess.run(['rocq', 'c', '-q', '-output-directory', '.', src], cwd=work, check=True)
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow'], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead'], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines',
@@ -38,8 +38,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'little_width', 'little_bytes', 'little_round_trip', 'u64_capacity', 'object_width', 'object_round_trip',
                 'key_owner', 'key_exact', 'foreign_key_rejected', 'window_exact', 'future_exact', 'before_birth_exact',
                 'file_window_exact', 'cow_window', 'no_future_chunk', 'hole_fields_exact', 'reference_only', 'hole_stride',
-                'little_inverse', 'span_exact', 'unique_hole', 'hole_round_trip']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow.\n' + ''.join(
+                'little_inverse', 'span_exact', 'unique_hole', 'hole_round_trip', 'read_step_bounds', 'clip_slice', 'slice_split',
+                'piece_exact', 'sparse_read_exact', 'sparse_fault_exact']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
@@ -47,6 +48,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     # Strip only Rocq's display wrapper. Never translate or repair the payload.
     for rendered, artifact in [
         ('rename-policy.out', member / 'rename_policy.inc'), ('rename-edits.out', member / 'rename_edits.inc'),
+        ('read-step.out', member / 'read_step.inc'), ('read-piece.out', member / 'read_piece.inc'),
         ('chunk-select.out', member / 'chunk_select.inc'), ('chunk-span.out', member / 'chunk_span.inc'),
         ('hole-row.out', member / 'hole_row.inc'), ('file-revision.out', member / 'file_revision.inc'), ('file-key.out', member / 'file_key.inc'), ('pin-refresh.out', member / 'pin_refresh.inc'), ('handle-inspect.out', member / 'handle_inspect.inc'), ('handle-close.out', member / 'handle_close.inc'),
         ('handle-serial.out', member / 'handle_serial.inc'), ('last-link.out', member / 'last_link.inc'), ('pin-sweep.out', member / 'pin_sweep.inc'),

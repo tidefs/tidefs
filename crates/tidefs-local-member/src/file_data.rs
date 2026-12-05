@@ -112,27 +112,19 @@ impl FileData {
         if offset >= len as u64 || size == 0 {
             return Ok(Vec::new());
         }
-        let start = offset as usize;
-        let end = start.saturating_add(size as usize).min(len);
-        let first = start / MAX_PAYLOAD;
-        let last = (end - 1) / MAX_PAYLOAD;
-        if first == last {
-            let Some(p) = self.data_at(first) else {
-                return Ok(vec![0; end - start]);
-            };
-            let mut data = reader.read_frame(&p)?;
-            let from = start % MAX_PAYLOAD;
-            data.copy_within(from..from + (end - start), 0);
-            data.truncate(end - start);
-            return Ok(data);
-        }
-        let mut out = vec![0; end - start];
-        for i in first..=last {
-            if let Some(p) = self.data_at(i) {
-                let data = reader.read_frame(&p)?;
-                let base = i * MAX_PAYLOAD;
-                let (from, to) = (base.max(start), (base + data.len()).min(end));
-                out[from - start..to - start].copy_from_slice(&data[from - base..to - base]);
+        let mut off = offset as usize;
+        let mut count = (size as usize).min(len - off);
+        let direct = [Chunk::Data(self.root)];
+        let chunks = self.indirect.as_deref().unwrap_or(&direct);
+        let mut out = Vec::with_capacity(count);
+        for chunk in chunks {
+            let width = chunk.len();
+            let (take, next_off, leftover) = include!("read_step.inc");
+            include!("read_piece.inc");
+            off = next_off;
+            count = leftover;
+            if count == 0 {
+                break;
             }
         }
         Ok(out)
