@@ -7,13 +7,13 @@ koika=$(cd "$1" && pwd -P)
 src=$(cd "$(dirname "$0")" && pwd -P)
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/tidefs-receipt-proof.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
-for m in FrameJoin ReceiptRefinement FileProducer ReceiptABI FileDelivery RegisterFrame SlotIdentity SlotCycle ReadPort SlotPort SlotHold; do cp "$src/$m.v" "$scratch/"; done
+for m in FrameJoin ReceiptRefinement FileProducer ReceiptABI FileDelivery RegisterFrame SlotIdentity SlotCycle ReadPort SlotPort SlotHold SlotRelease SlotRetire; do cp "$src/$m.v" "$scratch/"; done
 for m in ReceiptMatch FrameHash FrameCheck FrameVerify VerifyCircuit; do cp "$src/../../gateware/frame/$m.v" "$scratch/"; done
 cd "$scratch"
-for m in FrameJoin ReceiptMatch ReceiptRefinement FileProducer ReceiptABI FileDelivery FrameHash FrameCheck FrameVerify VerifyCircuit RegisterFrame SlotIdentity SlotCycle ReadPort SlotPort SlotHold; do coqc -q -R "$koika" Koika "$m.v"; done
-coqchk -silent -R "$koika" Koika FileDelivery SlotHold
-for thm in match_true_iff latch_exact receipt_tick_refines wire_exact produced_word_is_published compiled_command_word port_identity callback_exact compiled_stall; do
-  printf 'Require Import ReceiptRefinement FileDelivery SlotCycle SlotPort SlotHold.\nPrint Assumptions %s.\n' "$thm" > Audit.v
+for m in FrameJoin ReceiptMatch ReceiptRefinement FileProducer ReceiptABI FileDelivery FrameHash FrameCheck FrameVerify VerifyCircuit RegisterFrame SlotIdentity SlotCycle ReadPort SlotPort SlotHold SlotRelease SlotRetire; do coqc -q -R "$koika" Koika "$m.v"; done
+coqchk -silent -R "$koika" Koika FileDelivery SlotRetire
+for thm in match_true_iff latch_exact receipt_tick_refines wire_exact produced_word_is_published compiled_command_word port_identity callback_exact compiled_stall compiled_retirement; do
+  printf 'Require Import ReceiptRefinement FileDelivery SlotCycle SlotPort SlotHold SlotRetire.\nPrint Assumptions %s.\n' "$thm" > Audit.v
   coqc -q -R "$koika" Koika Audit.v > audit.log
   grep -qx 'Closed under the global context' audit.log || { cat audit.log >&2; exit 1; }
   echo "Checked $thm (closed under the global context)"

@@ -18,6 +18,15 @@ Definition result_is s word :=
   let held := clock s word (noise 57 6 32) in
   (* A bad offered word forces reset in the monitor: it cannot pass a hold. *)
   negb (idle held) && idle (clock held word (noise 0 1 0)).
+(* A take competes with a start, beat, abort and a real receipt. The next
+   idle offer must permit a separate start; a bad offer forces monitor reset
+   and cannot pass this last check. No receipt crosses into the new command. *)
+Definition take_then_reuse s word m t ticket binding record :=
+  let next t ctl := join_input (sample 123 ctl 32 (manifest_word m) t) 1 ticket binding 1 record 1 in
+  let taken := clock s word (next (N.lxor t 1) 7) in
+  let again := clock taken (not_valid 4) (next (N.lxor t 2) 4) in
+  idle taken && negb (Bits.single taken.[ReceiptSeen]) && active again &&
+  negb (Bits.single again.[ReceiptSeen]).
 Definition abort_input t := join_input (sample 0 1 32 0 t) 0 0 0 0 0 1.
 Definition histories m words t ticket binding record foreign damaged_hash :=
   let cmd := sample 0 4 0 (manifest_word m) t in
@@ -43,7 +52,8 @@ Definition histories m words t ticket binding record foreign damaged_hash :=
       (join_input (sample 0 4 0 (manifest_word m) (N.lxor t 1)) 1 ticket binding 0 0 0) in
     (* Tag, ticket, binding or digest mismatch: not even one bit is ignored. *)
     result_is mismatch (joined_output t ticket 5 damaged_hash 0) &&
-    result_is early_result success && Nat.eqb (phase waiting) 4 && keep_waiting waiting foreign &&
+    result_is early_result success && take_then_reuse early_result success m t ticket binding record &&
+    Nat.eqb (phase waiting) 4 && keep_waiting waiting foreign &&
     forallb (fun pos => keep_waiting waiting (N.lxor record (N.shiftl 1 pos)))
       [0;64;128;192;256;511] &&
     result_is (rx_clock foreign_abort (not_valid 0) record) success &&

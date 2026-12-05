@@ -73,8 +73,11 @@ compiled command register across the entire scheduled tick: it holds its old
 word or captures the whole new word on a firing idle, non-reset start.
 The completion proof checks the tag and ticket on the offered word and shows
 that no compiled register changes while valid is set and take and reset are
-clear. Other inputs, including abort, cannot change a stalled completion.
-This does not prove that every transfer implements the abstract return event.
+clear. On a valid take or a reset the compiled slot clears its receipt latch
+and offers only the idle word on the next tick. A simultaneous start is not
+admitted. Reset takes precedence over transfer. This does not prove that
+every admission completes or that every transfer implements the abstract
+return event.
 
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
 and with a receipt for identical bytes written to a second extent. It checks

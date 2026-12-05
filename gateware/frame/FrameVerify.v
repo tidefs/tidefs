@@ -94,15 +94,22 @@ Definition format_offer : expr := {{
   let tag := if held then `name` else |128`d0| in
   let ticket := if held && `mode` then `ticket` else |64`d0| in
   ticket ++ `cut 259 4 {{status}}` ++ tag ++ `cut 0 259 {{status}}` }}.
+(* In an empty slot only start-ready is asserted. Do not consult stale
+   manifest, digest, or error payload registers for the idle offer. *)
+Definition idle_status := Bits.of_N 264 (2^261 + 6*2^256)%N.
+(* Internal control word for destructive reset or an accepted terminal result.
+   Never sent to the caller. No start, beat, receipt or abort survives it. *)
+Definition release_word := Bits.of_N 1726 (2^259)%N.
+Definition release_slot : expr := {{
+  write0(hphase, |3`d0|); write0(BadSize, Ob~0); write0(Refused, Ob~0);
+  write0(Aborted, Ob~0); write0(ReceiptSeen, Ob~0) }}.
 Definition capture : expr := {{
   when (`available` && `bit 258 {{sample}}`) && !(`bit 259 {{sample}}`) do
     write0(Command, `cut 267 945 {{sample}}`) }}.
 Definition advance : expr := with_status {{
   let data := `cut 0 256 {{sample}}` in
-  let take := `bit 256 {{sample}}` in
   let valid := `bit 257 {{sample}}` in
   let start := `bit 258 {{sample}}` in
-  let reset := `bit 259 {{sample}}` in
   let startJoin := `bit 1083 {{sample}}` in
   let newTicket := `cut 1084 64 {{sample}}` in
   let newBinding := `cut 1148 64 {{sample}}` in
@@ -116,18 +123,16 @@ Definition advance : expr := with_status {{
   let accept := ready && valid in
   let wrong := (`cut 261 6 {{sample}}` != |6`d32|) ||
                (`bit 260 {{sample}}` != (read0(Beats) == |8`d127|)) in
-  let stop := reset || abort || refuse || (accept && wrong) in
-  let receiptBit := `ReceiptMatch.receipt_next {{reset || (held && take)}}
+  let stop := abort || refuse || (accept && wrong) in
+  let receiptBit := `ReceiptMatch.receipt_next {{Ob~0}}
     {{pending && !(stop || refuse)}} {{read0(ReceiptSeen)}} {{sample}} {{join}}
     name ticket binding manifest` in
-  (`advance_hash {{stop ++ (idle && start) ++ accept ++ (held && take) ++ data}}`);
+  (`advance_hash {{stop ++ (idle && start) ++ accept ++ Ob~0 ++ data}}`);
   write0(ReceiptSeen, receiptBit);
-  (if reset || (held && take) then
-     (write0(BadSize, Ob~0); write0(Refused, Ob~0); write0(Aborted, Ob~0))
-   else if abort then (write0(Aborted, Ob~1); write0(AbortHasDigest, hashed))
+  (if abort then (write0(Aborted, Ob~1); write0(AbortHasDigest, hashed))
    else if refuse then write0(Refused, Ob~1)
    else when accept && wrong do write0(BadSize, Ob~1));
-  if reset || abort then pass
+  if abort then pass
   else if idle && start then
     (write0(Beats, |8`d0|); write0(BadHeader, Ob~0); write0(BadPadding, Ob~0))
   else when accept && !wrong do
@@ -137,7 +142,10 @@ Definition advance : expr := with_status {{
 Definition sample_sig : tsig string := [("sample",bits_t 1726)].
 Definition status_sig : tsig string := [("status", bits_t 264)].
 Definition status_check sig := tc_action R Sigma tt sig (bits_t 264) (desugar_action tt status_word).
-Definition closed_status := extract_success (status_check []) (eq_refl true <: is_success (status_check []) = true).
+Definition busy_status := extract_success (status_check []) (eq_refl true <: is_success (status_check []) = true).
+Definition available_check := tc_action R Sigma tt [] (bits_t 1) (desugar_action tt available).
+Definition checked_available := extract_success available_check (eq_refl true <: is_success available_check = true).
+Definition closed_status := TypedSyntax.If checked_available (TypedSyntax.Const (tau:=bits_t 264) idle_status) busy_status.
 Definition format_check := tc_action R Sigma tt status_sig (bits_t 455) (desugar_action tt format_offer).
 Definition checked_format := extract_success format_check (eq_refl true <: is_success format_check = true).
 Definition checked_offer := TypedSyntax.Bind "status" closed_status checked_format.
@@ -147,14 +155,20 @@ Definition checked_offer := TypedSyntax.Bind "status" closed_status checked_form
 Definition offer_sig : tsig string := [("offer",bits_t 455)].
 Definition reply_sig : tsig string := ("reply",bits_t 1726)::offer_sig.
 Definition reply_check := tc_action R Sigma tt reply_sig (bits_t 1726) (desugar_action tt {{
-  if `bit 387 {{offer}}` && !(`bit 256 {{reply}}` || `bit 259 {{reply}}`) then fail(1726) else reply }}).
+  if `bit 387 {{offer}}` && !(`bit 256 {{reply}}` || `bit 259 {{reply}}`) then fail(1726)
+  else if `bit 259 {{reply}}` || `bit 387 {{offer}}` then `USugar (UConstBits release_word)` else reply }}).
 Definition checked_reply := extract_success reply_check (eq_refl true <: is_success reply_check = true).
 Definition checked_sample := TypedSyntax.Bind "offer" checked_offer
   (TypedSyntax.Bind "reply" (TypedSyntax.ExternalCall (Sigma:=Sigma) VerifyIO (TypedSyntax.Var (MemberHd ("offer",bits_t 455) []))) checked_reply).
 Definition capture_check := tc_action R Sigma tt sample_sig unit_t (desugar_action tt capture).
 Definition checked_capture := extract_success capture_check (eq_refl true <: is_success capture_check = true).
 Definition advance_check := tc_action R Sigma tt sample_sig unit_t (desugar_action tt advance).
-Definition checked_advance := extract_success advance_check (eq_refl true <: is_success advance_check = true).
+Definition checked_work := extract_success advance_check (eq_refl true <: is_success advance_check = true).
+Definition release_check := tc_action R Sigma tt sample_sig unit_t (desugar_action tt release_slot).
+Definition checked_release := extract_success release_check (eq_refl true <: is_success release_check = true).
+Definition released_check := tc_action R Sigma tt sample_sig (bits_t 1) (desugar_action tt (bit 259 {{sample}})).
+Definition checked_released := extract_success released_check (eq_refl true <: is_success released_check = true).
+Definition checked_advance := TypedSyntax.If checked_released checked_release checked_work.
 (* One atomic scheduled rule, not three independently firing rules. *)
 Definition tick := TypedSyntax.Bind "sample" checked_sample (TypedSyntax.Seq checked_capture checked_advance).
 Inductive rule_id := Tick.

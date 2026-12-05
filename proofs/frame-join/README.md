@@ -98,9 +98,19 @@ single call and its reply against the actual sample action.
 If the caller neither takes nor resets a valid result, `SlotHold.compiled_stall`
 shows that **every** compiled register keeps its value. Thus the same digest,
 status, tag and ticket are offered again, including on the tick a caller first
-asserts take. On take or reset the guard releases the rule; the hold theorem
-does not show that the slot retires exactly once or that the stable bit denotes
-an abstract durable return.
+asserts take.
+
+`SlotRetire.compiled_retirement` checks what the caller sees **after** a
+valid take or a destructive reset. The next word is the idle offer:
+start-ready is set, result-valid is clear, and digest, tag, stable and ticket
+are zero. The internal receipt latch is clear too. `SlotRelease.v` accounts
+for the read and write log, so retirement does not assume the scheduled rule
+fires. A coincident start is ignored; the caller must present it on an idle
+tick. Reset discards a result rather than transferring it.
+
+These are one-tick safety properties. They do not prove that every admitted
+command reaches a terminal result, that tags are fresh across admissions,
+or that every stable-local return has the requisite check and fence.
 
 **Open refinement obligations.** Relate the actual slot registers, accepted beats,
 command/binding map and outstanding storage effects to the abstract slot and
