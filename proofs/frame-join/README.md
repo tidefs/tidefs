@@ -237,6 +237,22 @@ The theorem takes the chunk and block indices from the actual registers. It
 does not show that they track the accepted frame offset or that the chaining
 value came from the required preceding rounds.
 
+## Message words for each compression round
+
+`RoundHistory.leaf_final_round_words` starts at the high-word transfer that
+loads a leaf block. Six committed round steps later, the engine is still in
+compression, with round index 6 (the seventh and final round). For each of
+its 16 message lanes, the theorem identifies the source 32-bit word in the
+original block: apply the BLAKE3 message permutation six times. The prefix
+theorem gives the same result after zero through six committed steps.
+
+The proof counts scheduled verifier updates, not elapsed clocks. A tick on
+which the verifier rule does not fire preserves the message and round index.
+On firing ticks the sampled control must neither release/reset the slot nor
+request an addressed abort. No frame word is accepted during this span.
+This establishes the word order, not the additions, XORs and rotations that
+update the compression state, or the chaining value produced by round 6.
+
 The returned digest is not yet proved to be the BLAKE3 hash of those same
 bytes. An arbitrary state with `ReceiptSeen` set is not proof of a fence.
 
