@@ -1,6 +1,6 @@
 # Portable semantics, software realization and proof boundary
 
-The porting unit is an operation with a typed observation contract, not one Rust crate that must somehow also synthesize to an FPGA. Write the service meaning once, share the checked software core wherever the target permits it, and permit a different circuit schedule behind the same participant contract. Nothing described here has yet been implemented or proved.
+The porting unit is an operation with a typed observation contract, not one Rust crate that must somehow also synthesize to an FPGA. Write the service meaning once, share the checked software core wherever the target permits it, and permit a different circuit schedule behind the same participant contract. The [local frame-join relation](../../../proofs/frame-join/README.md) is a first machine-checked safety projection of the participant contract. It is not a proof of the Rust or Kôika implementations.
 
 ## Canonical semantics and the interpreter
 
