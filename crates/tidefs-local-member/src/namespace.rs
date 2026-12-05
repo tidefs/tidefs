@@ -6,8 +6,11 @@ use std::sync::{Arc, Weak};
 #[path = "attachment.rs"]
 mod attachment;
 pub use attachment::AttachedNamespace;
+#[path = "file_data.rs"]
+mod file_data;
+use file_data::{FileData, FileEdit};
 type Names = BTreeMap<Vec<u8>, NonZeroU64>;
-type Inodes = BTreeMap<NonZeroU64, FramePlacement>;
+type Inodes = BTreeMap<NonZeroU64, FileData>;
 #[derive(Clone)]
 pub(super) struct Filesystem {
     pub(super) manifest: FramePlacement,
@@ -17,10 +20,10 @@ pub(super) struct Filesystem {
     inodes: Inodes,
 }
 impl Filesystem {
-    fn lookup(&self, name: &[u8]) -> Result<(NonZeroU64, FramePlacement), Error> {
+    fn lookup(&self, name: &[u8]) -> Result<(NonZeroU64, &FileData), Error> {
         valid_name(name)?;
         let n = *self.names.get(name).ok_or(Error::NameNotFound)?;
-        Ok((n, *self.inodes.get(&n).ok_or(Error::InvalidNamespace)?))
+        Ok((n, self.inodes.get(&n).ok_or(Error::InvalidNamespace)?))
     }
 }
 fn fs(c: &Catalog, id: DatasetId) -> Result<&Filesystem, Error> {
@@ -54,18 +57,6 @@ pub(super) fn meta_key(id: DatasetId, role: Tree, v: NonZeroU64) -> FrameKey {
         ordinal: 0,
     }
 }
-fn data_key(id: DatasetId, inode: NonZeroU64, v: NonZeroU64) -> FrameKey {
-    let mut obj = [0; 16];
-    obj[..8].copy_from_slice(b"TIDEINO\0");
-    obj[8..].copy_from_slice(&inode.get().to_le_bytes());
-    FrameKey {
-        dataset: id,
-        object: ObjectId(obj),
-        version: v.get(),
-        kind: Kind::Data,
-        ordinal: 0,
-    }
-}
 fn encode_names(names: &Names) -> Result<Vec<u8>, Error> {
     let mut rows = Vec::new();
     for (name, inode) in names {
@@ -82,7 +73,7 @@ fn encode_inodes(inodes: &Inodes) -> Result<Vec<u8>, Error> {
     let mut rows = Vec::new();
     for (ino, p) in inodes {
         rows.extend_from_slice(&ino.get().to_le_bytes());
-        push_ref(&mut rows, p);
+        push_ref(&mut rows, &p.root);
     }
     Tree::Inodes.encode(&rows)
 }
@@ -142,17 +133,7 @@ impl Walk<'_> {
             if !linked.remove(&n) || inodes.last_key_value().is_some_and(|(last, _)| *last >= n) {
                 return Err(Error::InvalidNamespace);
             }
-            let data = decode_ref(
-                &r[8..],
-                self.reader.identity,
-                table.frame.key.version,
-                |v| data_key(id, n, v),
-            )?;
-            if n.get() > data.frame.key.version {
-                return Err(Error::InvalidNamespace);
-            }
-            self.live(data)?;
-            self.reader.read_frame(&data)?;
+            let data = self.file_data(id, n, table.frame.key.version, &r[8..])?;
             inodes.insert(n, data);
         }
         if !linked.is_empty() {
@@ -177,7 +158,7 @@ pub struct FileHandle {
 pub(super) struct OpenFiles {
     session: Arc<()>,
     last: u64,
-    pins: BTreeMap<u64, FramePlacement>,
+    pins: BTreeMap<u64, FileData>,
 }
 impl OpenFiles {
     fn next_serial(&self) -> Result<u64, Error> {
@@ -186,7 +167,7 @@ impl OpenFiles {
         }
         self.last.checked_add(1).ok_or(Error::ProfileLimit)
     }
-    fn pin(&mut self, serial: u64, p: FramePlacement) -> FileHandle {
+    fn pin(&mut self, serial: u64, p: FileData) -> FileHandle {
         self.last = serial;
         self.pins.insert(serial, p);
         FileHandle {
@@ -194,11 +175,11 @@ impl OpenFiles {
             session: Arc::downgrade(&self.session),
         }
     }
-    fn placement(&self, h: &FileHandle) -> Result<FramePlacement, Error> {
+    fn placement(&self, h: &FileHandle) -> Result<&FileData, Error> {
         if !Weak::ptr_eq(&h.session, &Arc::downgrade(&self.session)) {
             return Err(Error::StaleHandle);
         }
-        self.pins.get(&h.serial).copied().ok_or(Error::StaleHandle)
+        self.pins.get(&h.serial).ok_or(Error::StaleHandle)
     }
 }
 /// A recovered read-only filesystem, with the shared member lock held for the
@@ -235,25 +216,19 @@ impl ReadOnlyNamespace {
     pub fn file_info(&self, n: NonZeroU64) -> Result<(u32, u32), Error> {
         let p = self.fs.inodes.get(&n).ok_or(Error::NameNotFound)?;
         Ok((
-            p.frame.payload_len,
+            p.len() as u32,
             self.fs.names.values().filter(|v| **v == n).count() as u32,
         ))
     }
     pub fn read_at(&self, n: NonZeroU64, offset: u64, size: u32) -> Result<Vec<u8>, Error> {
         let p = self.fs.inodes.get(&n).ok_or(Error::NameNotFound)?;
-        if offset >= u64::from(p.frame.payload_len) || size == 0 {
-            return Ok(vec![]);
-        }
-        let bytes = self.reader.read_frame(p)?;
-        let start = offset as usize;
-        let end = (start.saturating_add(size as usize)).min(bytes.len());
-        Ok(bytes[start..end].to_vec())
+        p.read(&self.reader, offset, size)
     }
 }
 impl PoolView<'_> {
     pub fn read_named_file(&self, id: DatasetId, name: &[u8]) -> Result<Vec<u8>, Error> {
         let (_, p) = fs(&self.catalog, id)?.lookup(name)?;
-        self.reader.read_frame(&p)
+        p.read(self.reader, 0, u32::MAX)
     }
 }
 impl LocalPool {
@@ -311,23 +286,30 @@ impl LocalPool {
         id: DatasetId,
         name: &[u8],
         bytes: &[u8],
-    ) -> Result<(RootStamp, FramePlacement), Error> {
+    ) -> Result<(RootStamp, FileData), Error> {
         let g = self.revision()?;
         valid_name(name)?;
         let mut s = fs(&self.catalog, id)?.clone();
         if s.names.contains_key(name) {
             return Err(Error::NameExists);
         }
-        if bytes.len() > MAX_PAYLOAD
-            || s.names.len() >= Tree::Names.limit()
-            || s.inodes.len() >= Tree::Inodes.limit()
-        {
+        if s.names.len() >= Tree::Names.limit() || s.inodes.len() >= Tree::Inodes.limit() {
             return Err(Error::ProfileLimit);
         }
-        self.reserve(6)?;
-        let p = self.member.persist_frame(data_key(id, g, g), bytes)?;
+        let p = self.stage_file_data(
+            id,
+            g,
+            g,
+            None,
+            FileEdit {
+                len: bytes.len(),
+                at: 0,
+                bytes,
+            },
+            5,
+        )?;
         s.names.insert(name.to_vec(), g);
-        s.inodes.insert(g, p);
+        s.inodes.insert(g, p.clone());
         s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;
         s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
         Ok((self.finish_fs(id, s, g)?, p))
@@ -340,28 +322,38 @@ impl LocalPool {
         bytes: &[u8],
     ) -> Result<RootStamp, Error> {
         let (n, _) = fs(&self.catalog, id)?.lookup(name)?;
-        self.replace_inode(id, n, bytes)
+        self.edit_inode(id, n, bytes.len(), 0, bytes)
     }
-    fn replace_inode(
+    fn edit_inode(
         &mut self,
         id: DatasetId,
         n: NonZeroU64,
+        len: usize,
+        offset: usize,
         bytes: &[u8],
     ) -> Result<RootStamp, Error> {
         let g = self.revision()?;
         let mut s = fs(&self.catalog, id)?.clone();
-        let old = *s.inodes.get(&n).ok_or(Error::DetachedWrite)?;
-        if bytes.len() > MAX_PAYLOAD {
-            return Err(Error::ProfileLimit);
-        }
-        self.reserve(5)?;
-        let p = self.member.persist_frame(data_key(id, n, g), bytes)?;
-        s.inodes.insert(n, p);
+        let old = s.inodes.get(&n).ok_or(Error::DetachedWrite)?;
+        let p = self.stage_file_data(
+            id,
+            n,
+            g,
+            Some(old),
+            FileEdit {
+                len,
+                at: offset,
+                bytes,
+            },
+            4,
+        )?;
+        let old_root = old.root;
+        s.inodes.insert(n, p.clone());
         s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
         let stamp = self.finish_fs(id, s, g)?;
         for pin in self.handles.pins.values_mut() {
-            if *pin == old {
-                *pin = p;
+            if pin.root == old_root {
+                *pin = p.clone();
             }
         }
         Ok(stamp)
@@ -432,11 +424,13 @@ impl LocalPool {
         self.member.require_writer()?;
         let (_, p) = fs(&self.catalog, id)?.lookup(name)?;
         let serial = self.handles.next_serial()?;
-        Ok(self.handles.pin(serial, p))
+        Ok(self.handles.pin(serial, p.clone()))
     }
     pub fn read_handle(&self, h: &FileHandle) -> Result<Vec<u8>, Error> {
         self.member.require_writer()?;
-        self.member.reader().read_frame(&self.handles.placement(h)?)
+        self.handles
+            .placement(h)?
+            .read(self.member.reader(), 0, u32::MAX)
     }
     pub fn close_file(&mut self, h: FileHandle) -> Result<(), Error> {
         self.member.require_writer()?;

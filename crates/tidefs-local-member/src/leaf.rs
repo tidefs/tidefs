@@ -14,18 +14,20 @@ pub(super) enum Tree {
     FsRoot = 5,
     Names = 6,
     Inodes = 7,
+    FileChunks = 8,
 }
 impl Tree {
-    pub fn stride(self) -> usize {
+    pub const fn stride(self) -> usize {
         match self {
             Self::Catalog => 96,
+            Self::FileChunks => 64,
             Self::Free | Self::Lifecycle => 16,
             Self::Volume | Self::Inodes => 72,
             Self::Names => 272,
             Self::FsRoot => 128,
         }
     }
-    pub fn limit(self) -> usize {
+    pub const fn limit(self) -> usize {
         (MAX_PAYLOAD - HEADER) / self.stride()
     }
     fn header(self, count: usize) -> Result<[u8; HEADER], Error> {

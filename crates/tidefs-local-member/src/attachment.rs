@@ -13,6 +13,7 @@ enum State {
     },
 }
 impl AttachedNamespace {
+    pub const MAX_FILE_BYTES: usize = file_data::MAX_FILE_BYTES;
     pub fn read_only(
         path: &Path,
         identity: MemberIdentity,
@@ -77,7 +78,7 @@ impl AttachedNamespace {
                 let s = self.fs()?;
                 let h = pins.get(&n).ok_or(Error::NameNotFound)?;
                 Ok((
-                    pool.handles.placement(h)?.frame.payload_len,
+                    pool.handles.placement(h)?.len() as u32,
                     s.names.values().filter(|v| **v == n).count() as u32,
                 ))
             }
@@ -88,19 +89,18 @@ impl AttachedNamespace {
             State::Read(v) => v.read_at(n, offset, size),
             State::Edit { pool, pins, .. } => {
                 let h = pins.get(&n).ok_or(Error::NameNotFound)?;
-                let bytes = pool
-                    .read_handle(h)
-                    .inspect_err(|_| pool.member.fenced = true)?;
-                let start = offset.min(bytes.len() as u64) as usize;
-                let end = start.saturating_add(size as usize).min(bytes.len());
-                Ok(bytes[start..end].to_vec())
+                pool.member.require_writer()?;
+                pool.handles
+                    .placement(h)?
+                    .read(pool.member.reader(), offset, size)
+                    .inspect_err(|_| pool.member.fenced = true)
             }
         }
     }
     fn linked_writer(
         &mut self,
         n: NonZeroU64,
-    ) -> Result<(&mut LocalPool, DatasetId, &FileHandle), Error> {
+    ) -> Result<(&mut LocalPool, DatasetId, usize), Error> {
         let State::Edit { pool, id, pins } = &mut self.0 else {
             return Err(Error::ReadOnly);
         };
@@ -109,39 +109,29 @@ impl AttachedNamespace {
         if !fs(&pool.catalog, *id)?.inodes.contains_key(&n) {
             return Err(Error::DetachedWrite);
         }
-        Ok((pool, *id, h))
+        let len = pool.handles.placement(h)?.len();
+        Ok((pool, *id, len))
     }
     pub fn truncate(&mut self, n: NonZeroU64, size: u64) -> Result<(), Error> {
-        let (pool, id, h) = self.linked_writer(n)?;
-        if size > MAX_PAYLOAD as u64 {
+        let (pool, id, old_len) = self.linked_writer(n)?;
+        if size > Self::MAX_FILE_BYTES as u64 {
             return Err(Error::FileTooLarge);
         }
-        let mut bytes = pool
-            .read_handle(h)
-            .inspect_err(|_| pool.member.fenced = true)?;
-        if bytes.len() == size as usize {
-            return Ok(());
+        if old_len != size as usize {
+            pool.edit_inode(id, n, size as usize, 0, &[])?;
         }
-        bytes.resize(size as usize, 0);
-        pool.replace_inode(id, n, &bytes)?;
         Ok(())
     }
     pub fn write(&mut self, n: NonZeroU64, offset: u64, data: &[u8]) -> Result<(), Error> {
-        let (pool, id, h) = self.linked_writer(n)?;
+        let (pool, id, old_len) = self.linked_writer(n)?;
         if data.is_empty() {
             return Ok(());
         }
         let end = offset
             .checked_add(data.len() as u64)
-            .filter(|v| *v <= MAX_PAYLOAD as u64)
+            .filter(|v| *v <= Self::MAX_FILE_BYTES as u64)
             .ok_or(Error::FileTooLarge)? as usize;
-        pool.reserve(5)?;
-        let mut bytes = pool
-            .read_handle(h)
-            .inspect_err(|_| pool.member.fenced = true)?;
-        bytes.resize(end.max(bytes.len()), 0);
-        bytes[offset as usize..end].copy_from_slice(data);
-        pool.replace_inode(id, n, &bytes)?;
+        pool.edit_inode(id, n, old_len.max(end), offset as usize, data)?;
         Ok(())
     }
     /// Publish an empty file and pin its inode before returning. At the pin limit,
