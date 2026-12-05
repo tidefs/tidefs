@@ -68,7 +68,11 @@ and requires a fresh session ID from its caller.
 
 The [receipt substep proof](../../proofs/frame-join/README.md) applies to the
 `ReceiptMatch.receipt_next` expression which writes `ReceiptSeen`. Its pins
-are the sampled bus and captured fields. `SlotVerdict.port_stable_iff`
+are the sampled bus and captured fields. `ReceiptOrigin.compiled_receipt_origin`
+checks the whole scheduled tick: a newly set latch requires a valid reply
+matching the captured tag, ticket, binding and digest. `file_receipt_edge`
+connects this transition to the file producer under intact delivery and the
+file-fence coverage assumption. `SlotVerdict.port_stable_iff`
 connects the outgoing stable bit to the actual receipt latch, Join mode,
 terminal hash and frame checks. This describes the registers at the port,
 not how a write became durable. A separate theorem checks the

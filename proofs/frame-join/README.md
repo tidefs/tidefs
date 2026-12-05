@@ -85,6 +85,32 @@ actions, including the hash update. `SlotCycle.v` accounts for a failed rule
 throwing away its provisional writes before relating the result to the
 compiled register circuit. It does not assume every start fires.
 
+## Where a newly set receipt latch comes from
+
+`ReceiptCycle.compiled_receipt` checks the next `ReceiptSeen` register in the
+compiled slot. A failed atomic rule leaves it unchanged. A firing rule clears
+it on release; otherwise it retains its old value or accepts a matching
+receipt while the slot is listening. `WriteProjection.v` computes just this
+register’s writes from the lowered action and proves the projection agrees
+with the execution log. Hash updates still run in the actual rule and can
+prevent it from committing.
+
+`ReceiptOrigin.compiled_receipt_origin` starts from a **clear-to-set change**
+in that register. It proves that the external reply asserted receipt-valid,
+the slot was pending in Join mode (not reset or retiring), and all 512 record
+bits matched the captured session, operation, ticket, binding and digest.
+A wrong tag on the abort input does not by itself block a matching receipt;
+an abort accepted for the current command does.
+
+`file_receipt_edge` connects that change to the file adapter’s successful
+write, sync and verified readback. Given intact transport, fence coverage,
+and a captured command representing the pending admission, the resulting
+abstract history contains a legal `Receipt` for **that admission**. The
+producer is not assumed to be the consumer: uniqueness of admitted names
+and equality of the delivered record establish identity. This is a one-tick
+result, not proof that a latch already set at the start of a tick belongs to
+the current admission.
+
 ## Completion identity and backpressure
 
 `SlotPort.port_identity` uses the 455-bit word offered to `VerifyIO`. Whenever
@@ -138,8 +164,8 @@ not evidence of a fence.
 command/binding map and outstanding storage effects to the abstract slot and
 trace. For each admitted concrete execution, each tick or software step must
 stutter or emit legal abstract events, including reset/abort and result transfer.
-The enclosing tick must establish register/tag freshness, the source of each
-matcher input and the meaning of the checked frame; it may not assume the stable result it is meant
+The execution history must establish register/tag freshness, preserve receipt
+ownership across ticks, and establish the meaning of the checked frame; it may not assume the stable result it is meant
 to prove. Justify the mapping of successful file/device fences separately for
 each admitted backing profile. An unknown fence return need not mean the bytes
 are absent. The present projection allows conservative rejection and does not
