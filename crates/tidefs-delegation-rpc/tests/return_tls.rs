@@ -5,27 +5,13 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair,
-};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use tidefs_delegation_rpc::{PendingRecall, QualifiedReturn, Recall, ReturnReceiver, Scope, ALPN};
 
-struct Leaf {
-    cert: CertificateDer<'static>,
-    key: PrivateKeyDer<'static>,
-}
-fn leaf(ca: &Certificate, signer: &KeyPair, usage: ExtendedKeyUsagePurpose) -> Leaf {
-    let mut params = CertificateParams::new(vec!["localhost".into()]).unwrap();
-    params.extended_key_usages.push(usage);
-    let key = KeyPair::generate().unwrap();
-    let cert = params.signed_by(&key, ca, signer).unwrap().der().clone();
-    Leaf {
-        cert,
-        key: PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-    }
-}
+#[path = "support/certs.rs"]
+mod certs;
+use certs::{leaf, Leaf};
 
 fn client(roots: &RootCertStore, leaf: &Leaf) -> Arc<ClientConfig> {
     let mut c = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
