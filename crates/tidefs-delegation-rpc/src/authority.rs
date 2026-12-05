@@ -44,7 +44,7 @@ pub struct ReservationCommand {
     base: u64,
     action: Action,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Decision {
     NoChange,
     Offered(GrantOffer),

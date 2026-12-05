@@ -54,3 +54,43 @@ Bound targets to 3 voters plus one learner in reference experiments. Cap in-flig
 ### Deterministic admission versus node-local failure
 
 Pool-wide quota, snapshot pins and replicated *logical* reservation limits participate in deterministic state-machine decisions. A follower's private ENOSPC, allocator layout or device failure must not make it apply a different short count or errno. It either durably stages the complete entry and acknowledges, or withholds acknowledgment and reports its degraded state. Reserve enough local headroom for the log plus later apply/checkpoint, or stop that voter and repair; a committed logical command is never rolled back just because one follower cannot realize it. The selected reply count is bound to the committed command/result. Thin-provisioned growth outside that envelope is a refusal, not replicated success based on one node's free-space reading.
+
+### Implemented fixed-voter control log
+
+The [pool-log voter](../../../crates/tidefs-pool-log/src/voter.rs) embeds
+OpenRaft 0.9.24 with single-term leaders. It runs one fixed group of voters
+1, 2 and 3. Node 1 can initialize a fresh group; reopening never initializes
+one. The transport must already have authenticated the pool and sending voter.
+Vote and append ingress compare that voter to the message's leader/candidate.
+This check is not transport authentication. An operator must never create two
+fresh groups with the same pool identity, copy voter images, or restore an old
+image over a live one.
+
+The first command family is delegation control for one dataset and a fixed
+logical root. Genesis membership is Raft index zero, not a grant. Later blank
+entries advance the applied cursor; ordinary entries carry the complete `TDLG`
+payload. A grant is the result of a committed, applied record, not a plan made
+from local metrics. A timeout is an unknown outcome. Reopening rebuilds the
+table from the committed prefix, not every entry present in the file. The root
+is provisioned input: **the log does not replicate the referenced data frames**.
+Do not use it to acknowledge a data write, flush, or root availability.
+
+The reference [store](../../../crates/tidefs-pool-log/src/disk.rs) serializes
+votes and log writes, replaces a checksummed whole image, syncs file and parent,
+and only then acknowledges persistence. A failed write fences the live store.
+Only an uncommitted suffix may be truncated. The limits are 1,024 entries and
+8 MiB of serialized image; a full voter stops rather than discarding history.
+Whole-image rewriting is for this bounded control profile, not bulk performance.
+There is no checkpoint install, membership change, automatic replacement, or
+power-loss qualification. The file assumes private operator custody and a local
+filesystem that honors the sync and atomic rename contract.
+
+`cargo test --locked -p tidefs-pool-log` exercises a minority leader with a
+real uncommitted suffix, election by the other majority, catch-up of the old
+leader, and restart of all three voters without bootstrap. After recovery the
+committed reader still prevents the waiting writer from activating. The test
+links the voters through controllable in-process messages and uses separate
+directories on one host. It does not qualify network security, independent
+storage/power domains, or an RDMA carrier. Different local heartbeat tick
+cadences reduce repeated split votes after partition without choosing an election
+winner; no fixed failover time is claimed.

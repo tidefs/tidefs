@@ -150,6 +150,7 @@ members = [
   "crates/tidefs-compression",
   "crates/tidefs-frame",
   "crates/tidefs-canonical-frame",
+  "crates/tidefs-pool-log",
   "crates/tidefs-delegation-rpc",
   "crates/tidefs-local-member",
   "crates/tidefs-incremental-job-core",

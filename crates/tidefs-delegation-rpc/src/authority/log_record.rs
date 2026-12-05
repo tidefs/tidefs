@@ -3,6 +3,13 @@
 use super::*;
 
 impl ReservationCommand {
+    pub fn belongs_to(&self, pool: [u8; 16], dataset: [u8; 16]) -> bool {
+        (self.pool, self.dataset) == (pool, dataset)
+    }
+    /// Structural check for a pool log append; not evidence of commitment or authentication.
+    pub fn valid_payload(pool: [u8; 16], dataset: [u8; 16], b: &[u8]) -> bool {
+        Self::decode(b).is_some_and(|c| c.belongs_to(pool, dataset))
+    }
     pub fn log_payload(&self) -> Vec<u8> {
         let kind = match &self.action {
             Action::Read(_) => 1,
