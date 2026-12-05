@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Lists.List Strings.String.
-Require FileEditReceipt FileEditBytes FileEditAllocation.
+Require FileEditReceipt FileEditBytes FileEditAllocation FileEditScope.
 Import ListNotations.
 Local Open Scope string_scope.
 Definition source := ["// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note";
@@ -8,11 +8,11 @@ Definition source := ["// SPDX-License-Identifier: GPL-2.0-only WITH Linux-sysca
  "use super::*;";
  "pub(super) fn publish(writer:&mut FreshMember, roots:RootSet,id:DatasetId,n:NonZeroU64,fresh:&FileData,edit:FileEdit<'_>,labels:impl FnOnce(&mut FreshMember,RootSet)->Result<RootStamp,Error>)->Result<RootStamp,Error>{";
  "let result=(||{let (stamp,prior_roots)=writer.head.ok_or(Error::NoPublishedRoot)?;let prior=RecoveredRoot{stamp,roots:prior_roots};let next=stamp.generation.checked_add(1).ok_or(Error::RootGenerationExhausted)?;";
- "let written=labels(writer,roots)?;if written.generation!=next{return Err(Error::InvalidRoot);}";
+ "file_edit_scope::check(writer.reader(),prior_roots,roots,id,n)?;let written=labels(writer,roots)?;if written.generation!=next{return Err(Error::InvalidRoot);}";
  "let reader=writer.reader();let mut expected=None;let mut matched=false;";
  "let (view,_)=reader.recover_observing(next.get(),|scan|{volume_flush::held(scan,written,roots)?;if scan.records.first().map(|r|r.root)!=Some(prior){return Err(Error::AmbiguousRoots);}Ok(())},|root,catalog|{";
  "let file=fs(catalog,id)?.inodes.get(&n).ok_or(Error::InvalidNamespace)?;let size=u32::try_from(file.len()).map_err(|_|Error::InvalidNamespace)?;let bytes=file.read(reader,id,n,0,size)?;if bytes.len()!=file.len(){return Err(Error::ReadbackMismatch);}";
  "if root==prior{expected=Some((edit.expected(bytes)?,edit.expected_allocation(file)));}else{if file!=fresh{return Err(Error::InvalidNamespace);}let (expected_bytes,expected_map)=expected.take().ok_or(Error::InvalidNamespace)?;if bytes!=expected_bytes || !expected_map.matches(file){return Err(Error::ReadbackMismatch);}matched=true;}Ok(())})?;";
- "if view.first_free!=writer.next{return Err(Error::InvalidAllocation);}if !matched{return Err(Error::InvalidNamespace);}Ok(written)})();";
+ "if view.first_free!=writer.next{return Err(Error::InvalidAllocation);}if !matched{return Err(Error::InvalidNamespace);}file_edit_scope::check(reader,prior_roots,view.root.roots,id,n)?;Ok(written)})();";
  "result.inspect_err(|_| writer.fenced=true)}"].
 Goal True. Proof. let rec emit xs := lazymatch xs with nil => idtac | ?x :: ?tl => idtac x;emit tl end in let xs := (eval vm_compute in source) in emit xs. exact I. Qed.

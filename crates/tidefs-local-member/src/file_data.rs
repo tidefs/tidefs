@@ -322,6 +322,81 @@ mod tests {
     }
 
     #[test]
+    fn existing_file_edits_cannot_publish_collateral_namespace_changes() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let peer = DatasetId([5; 16]);
+        for fault in ["sibling", "alias", "peer"] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 100 * BLOCK).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_volume(peer, 2 * BLOCK).unwrap();
+            p.write_volume(peer, 0, b"volume").unwrap();
+            p.create_file(id, b"a", b"old").unwrap();
+            let h = p.open_file(id, b"a").unwrap();
+            let n = h.inode;
+            let old = p.handles.placement(&h).unwrap().clone();
+            p.link_inode(id, n, b"alias").unwrap();
+            let tip = p.create_file(id, b"b", b"sibling").unwrap();
+            let g = p.revision().unwrap();
+            let edit = FileEdit::write(3, 0, b"new");
+            let staged = p.stage_file_data(id, n, g, Some(&old), edit).unwrap();
+            // Construct a valid but out-of-scope change after source admission.
+            // The target bytes, holes and root are correct in every candidate.
+            match fault {
+                "sibling" => {
+                    let q = fs(&p.catalog, id).unwrap().lookup(b"b").unwrap().0;
+                    let bad = FileData {
+                        root: p
+                            .member
+                            .persist_frame(key(id, q, g, Kind::Data, 0), b"stolen")
+                            .unwrap(),
+                        indirect: None,
+                    };
+                    let Some(Dataset::Filesystem(s)) = p.catalog.get_mut(&id.0) else {
+                        unreachable!()
+                    };
+                    s.inodes.insert(q, bad);
+                }
+                "alias" => {
+                    let mut s = fs(&p.catalog, id).unwrap().clone();
+                    let b = s.lookup(b"b").unwrap().0;
+                    s.names.insert(b"alias".to_vec(), b);
+                    s.dir = p
+                        .stage_fs(id, g, Tree::Names, &encode_names(&s.names, g).unwrap())
+                        .unwrap();
+                    p.catalog.insert(id.0, Dataset::Filesystem(s));
+                }
+                _ => {
+                    p.catalog.remove(&peer.0);
+                }
+            }
+            let mut labels = false;
+            let result = p.finish_edit(id, n, g, staged, edit, |writer, roots| {
+                labels = true;
+                writer.publish_root(roots)
+            });
+            assert!(result.is_err(), "published collateral {fault}: {result:?}");
+            assert!(!labels, "already wrote labels for {fault}");
+            assert!(p.handles.placement(&h).unwrap() == &old);
+            assert!(matches!(p.read_handle(&h), Err(Error::WriterFenced)));
+            drop(p);
+            let r = MemberReader::open(&path, owner).unwrap();
+            let v = r.recover_pool(tip.generation.get()).unwrap();
+            assert_eq!(v.stamp(), tip);
+            assert_eq!(v.read_named_file(id, b"a").unwrap(), b"old");
+            assert_eq!(v.read_named_file(id, b"alias").unwrap(), b"old");
+            assert_eq!(v.read_named_file(id, b"b").unwrap(), b"sibling");
+            assert_eq!(v.read_volume(peer, 0, 6).unwrap(), b"volume");
+        }
+    }
+
+    #[test]
     fn identical_zero_bytes_cannot_hide_a_wrong_published_allocation() {
         let t = tempfile::tempdir().unwrap();
         let owner = MemberIdentity {

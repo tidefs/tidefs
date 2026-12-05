@@ -20,6 +20,7 @@ pub(super) fn publish(
             .generation
             .checked_add(1)
             .ok_or(Error::RootGenerationExhausted)?;
+        file_edit_scope::check(writer.reader(), prior_roots, roots, id, n)?;
         let written = labels(writer, roots)?;
         if written.generation != next {
             return Err(Error::InvalidRoot);
@@ -68,6 +69,7 @@ pub(super) fn publish(
         if !matched {
             return Err(Error::InvalidNamespace);
         }
+        file_edit_scope::check(reader, prior_roots, view.root.roots, id, n)?;
         Ok(written)
     })();
     result.inspect_err(|_| writer.fenced = true)

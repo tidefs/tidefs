@@ -11,6 +11,8 @@ mod file_data;
 use file_data::{FileData, FileEdit};
 #[path = "file_edit_receipt.rs"]
 mod file_edit_receipt;
+#[path = "file_edit_scope.rs"]
+mod file_edit_scope;
 #[path = "namespace_barrier.rs"]
 mod namespace_barrier;
 // The pure selector comes from the Rocq rename model; see proofs/local-namespace.
