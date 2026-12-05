@@ -6,6 +6,8 @@ use std::sync::{Arc, Weak};
 #[path = "attachment.rs"]
 mod attachment;
 pub use attachment::AttachedNamespace;
+#[path = "exchange.rs"]
+mod exchange;
 #[path = "file_birth.rs"]
 mod file_birth;
 #[path = "file_data.rs"]
@@ -420,10 +422,32 @@ impl LocalPool {
         valid_name(to)?;
         match stage_rename(&mut s.names, from, to, source, mode)? {
             RenameEffect::Keep => Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0),
+            RenameEffect::Publish(_) if mode == crate::RenameMode::Exchange => {
+                self.finish_exchange(id, s, g, [from, to], FreshMember::publish_root)
+            }
             RenameEffect::Publish(displaced) => {
                 self.publish_names(id, s, g, displaced, FreshMember::publish_root)
             }
         }
+    }
+    fn finish_exchange(
+        &mut self,
+        id: DatasetId,
+        s: Filesystem,
+        g: NonZeroU64,
+        names: [&[u8]; 2],
+        labels: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
+    ) -> Result<RootStamp, Error> {
+        let before = fs(&self.catalog, id)?;
+        let identity = |name: &[u8]| before.lookup(name).map(|(n, f)| (n, f.clone()));
+        let request = exchange::Exchange {
+            id,
+            names,
+            files: [identity(names[0])?, identity(names[1])?],
+        };
+        self.publish_names(id, s, g, None, |writer, roots| {
+            request.publish(writer, roots, labels)
+        })
     }
     fn link_inode(
         &mut self,

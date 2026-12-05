@@ -1098,10 +1098,17 @@ fn mounted_unlink_refuses_to_drop_the_last_name_of_an_unreadable_open_file() {
     damaged_name_publication(NameChange::Unlink);
 }
 
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_exchange_refuses_an_unreadable_destination_before_writing_labels() {
+    damaged_name_publication(NameChange::Exchange);
+}
+
 enum NameChange {
     Create,
     Link,
     Unlink,
+    Exchange,
 }
 
 fn damaged_name_publication(change: NameChange) {
@@ -1114,6 +1121,9 @@ fn damaged_name_publication(change: NameChange) {
     let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 80 * 4096).unwrap();
     p.create_filesystem(FS).unwrap();
     let data = vec![0x7d; MAX_PAYLOAD];
+    if matches!(change, NameChange::Exchange) {
+        p.create_file(FS, b"other", b"source").unwrap();
+    }
     let prior = p.create_file(FS, b"sibling", &data).unwrap();
     drop(p);
     let guard = mount(t, true, prior.generation.get());
@@ -1133,7 +1143,16 @@ fn damaged_name_publication(change: NameChange) {
     let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
     raw.write_all_at(b"!", hits[0]).unwrap();
     raw.sync_all().unwrap();
+    let root = fs::File::open(&point).unwrap();
     let publish = |name: &str| match change {
+        NameChange::Exchange => rustix::fs::renameat_with(
+            &root,
+            "other",
+            &root,
+            "sibling",
+            rustix::fs::RenameFlags::EXCHANGE,
+        )
+        .map_err(Into::into),
         NameChange::Unlink => fs::remove_file(point.join("sibling")),
         NameChange::Link => fs::hard_link(point.join("sibling"), point.join(name)),
         NameChange::Create => fs::OpenOptions::new()
@@ -1154,13 +1173,16 @@ fn damaged_name_publication(change: NameChange) {
         Some(5)
     );
     assert_eq!(publish("retry").unwrap_err().raw_os_error(), Some(5));
-    drop((raw, pin));
+    drop((raw, pin, root));
     let _dir = unmount(guard);
     let r = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
     let v = r.recover_pool(prior.generation.get()).unwrap();
     assert_eq!(v.read_named_file(FS, b"sibling").unwrap(), data);
+    if matches!(change, NameChange::Exchange) {
+        assert_eq!(v.read_named_file(FS, b"other").unwrap(), b"source");
+    }
     if !matches!(change, NameChange::Create) {
-        // Both link and unlink must verify the existing file before publishing.
+        // An operation on existing files must verify the damaged operand before publishing.
         let after = fs::read(&member).unwrap();
         let labels = LABEL_AREA_BYTES as usize;
         assert!(after[..labels] == before[..labels]);

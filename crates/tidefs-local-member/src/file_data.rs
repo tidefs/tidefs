@@ -322,6 +322,65 @@ mod tests {
     }
 
     #[test]
+    fn exchange_requires_both_reversed_inodes_and_unchanged_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for fault in ["no swap", "retargeted alias", "label-time damage"] {
+            let path = dir.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 80 * BLOCK).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(id, b"left", b"identical").unwrap();
+            p.create_file(id, b"right", b"identical").unwrap();
+            let h = p.open_file(id, b"left").unwrap();
+            let n = h.inode;
+            let prior = p.link_inode(id, n, b"alias").unwrap();
+            let g = p.revision().unwrap();
+            let mut s = fs(&p.catalog, id).unwrap().clone();
+            let (other, right) = s.lookup(b"right").unwrap();
+            assert_ne!(n, other);
+            let at = right.root.offset + tidefs_canonical_frame::HEADER_BYTES as u64;
+            if fault != "no swap" {
+                s.names.insert(b"left".to_vec(), other);
+                s.names.insert(b"right".to_vec(), n);
+            }
+            if fault == "retargeted alias" {
+                s.names.insert(b"alias".to_vec(), other);
+            }
+            let mut labels = false;
+            let r = p.finish_exchange(id, s, g, [b"left", b"right"], |w, roots| {
+                labels = true;
+                if fault == "label-time damage" {
+                    w.publish_with_damage(roots, at)
+                } else {
+                    w.publish_root(roots)
+                }
+            });
+            assert!(r.is_err(), "acknowledged invalid exchange ({fault}): {r:?}");
+            assert_eq!(labels, fault == "label-time damage");
+            assert_eq!(fs(&p.catalog, id).unwrap().lookup(b"left").unwrap().0, n);
+            assert!(matches!(p.read_handle(&h), Err(Error::WriterFenced)));
+            drop(p);
+            let rd = MemberReader::open(&path, owner).unwrap();
+            if labels {
+                assert!(rd.recover_root(g.get()).is_ok());
+                assert!(rd.recover_pool(g.get()).is_err());
+            } else {
+                let v = rd.recover_pool(prior.generation.get()).unwrap();
+                assert_eq!(v.stamp(), prior);
+                let f = fs(&v.catalog, id).unwrap();
+                assert_eq!(f.lookup(b"left").unwrap().0, n);
+                assert_eq!(f.lookup(b"alias").unwrap().0, n);
+                assert_eq!(f.lookup(b"right").unwrap().0, other);
+            }
+        }
+    }
+
+    #[test]
     fn unlink_checks_which_alias_disappears_and_preserves_every_sibling() {
         let dir = tempfile::tempdir().unwrap();
         let owner = MemberIdentity {
