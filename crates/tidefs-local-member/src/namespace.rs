@@ -215,11 +215,16 @@ impl OpenFiles {
             session: Arc::downgrade(&self.session),
         }
     }
+    fn same_session(&self, h: &FileHandle) -> bool {
+        Weak::ptr_eq(&h.session, &Arc::downgrade(&self.session))
+    }
     fn placement(&self, h: &FileHandle) -> Result<&FileData, Error> {
-        if !Weak::ptr_eq(&h.session, &Arc::downgrade(&self.session)) {
-            return Err(Error::StaleHandle);
-        }
-        self.pins.get(&h.serial).ok_or(Error::StaleHandle)
+        include!("handle_inspect.inc").ok_or(Error::StaleHandle)
+    }
+    fn unpin(&mut self, h: &FileHandle) -> Result<(), Error> {
+        include!("handle_close.inc")
+            .map(|_| ())
+            .ok_or(Error::StaleHandle)
     }
 }
 /// A recovered read-only filesystem, with the shared member lock held for the
@@ -458,9 +463,7 @@ impl LocalPool {
     }
     pub fn close_file(&mut self, h: FileHandle) -> Result<(), Error> {
         self.member.require_writer()?;
-        self.handles.placement(&h)?;
-        self.handles.pins.remove(&h.serial);
-        Ok(())
+        self.handles.unpin(&h)
     }
     // Every successful mutation is already committed to this member. A barrier
     // must still check session and target rather than reporting unconditional success.
@@ -479,6 +482,35 @@ impl LocalPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reimport_rejects_stale_close_even_when_new_file_has_same_serial() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let mut pool =
+            LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 48).unwrap();
+        pool.create_filesystem(id).unwrap();
+        pool.create_file(id, b"old", b"A").unwrap();
+        let floor = pool
+            .create_file(id, b"current", b"B")
+            .unwrap()
+            .generation
+            .get();
+        let old = pool.open_file(id, b"old").unwrap();
+        drop(pool);
+        let mut again = LocalPool::import(&path, owner, floor).unwrap();
+        let current = again.open_file(id, b"current").unwrap();
+        assert_eq!(current.serial, old.serial);
+        assert!(matches!(again.read_handle(&old), Err(Error::StaleHandle)));
+        assert!(matches!(again.sync_file(&old), Err(Error::StaleHandle)));
+        assert!(matches!(again.close_file(old), Err(Error::StaleHandle)));
+        assert_eq!(again.read_handle(&current).unwrap(), b"B");
+        again.close_file(current).unwrap();
+    }
     #[test]
     fn closing_a_handle_frees_capacity_but_never_recycles_its_serial() {
         let t = tempfile::tempdir().unwrap();
