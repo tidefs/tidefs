@@ -3,6 +3,7 @@
 mod binding;
 mod header;
 mod references;
+mod scan;
 mod sector;
 // Preserve the decision tree emitted from the checked mirror policy.
 #[allow(clippy::collapsible_else_if)]
@@ -256,26 +257,14 @@ impl MemberReader {
                 primary: primary.observation(),
                 backup: backup.observation(),
             };
-            records.extend(
-                selection::retain_pair(primary, backup)?
-                    .into_iter()
-                    .flatten(),
-            );
+            for r in selection::retain_pair(primary, backup)?
+                .into_iter()
+                .flatten()
+            {
+                scan::insert(&mut records, r);
+            }
         }
-        records.sort_by_key(|r| r.root.stamp.generation);
-        let tip = records.last().ok_or(Error::NoPublishedRoot)?;
-        if tip.root.stamp.generation.get() < minimum {
-            return Err(Error::RootBelowFloor);
-        }
-        if records.len() > 3 || (records.len() == 1 && tip.root.stamp.generation.get() != 1) {
-            return Err(Error::AmbiguousRoots);
-        }
-        if !records
-            .windows(2)
-            .all(|pair| selection::linked(pair[0], pair[1]))
-        {
-            return Err(Error::AmbiguousRoots);
-        }
+        scan::admit(&records, minimum)?;
         Ok(RetainedRoots {
             roots: records.into_iter().map(|r| r.root).collect(),
             pairs,
