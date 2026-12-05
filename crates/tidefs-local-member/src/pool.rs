@@ -131,12 +131,23 @@ fn verify_map_at(
     id: DatasetId,
     v: &Volume,
 ) -> Result<(), Error> {
+    verified_catalog_at(writer, candidate, id, v).map(|_| ())
+}
+// Return the same authenticated catalog used to follow the selected map.
+fn verified_catalog_at(
+    writer: &FreshMember,
+    candidate: FramePlacement,
+    id: DatasetId,
+    v: &Volume,
+) -> Result<Vec<u8>, Error> {
     include!("volume_map_source.inc")
 }
 #[path = "live_volume_read.rs"]
 mod live_volume_read;
 #[path = "volume_flush.rs"]
 mod volume_flush;
+#[path = "volume_peers.rs"]
+mod volume_peers;
 #[path = "volume_receipt.rs"]
 mod volume_receipt;
 #[path = "volume_scope.rs"]
@@ -539,6 +550,11 @@ impl LocalPool {
         }
         let pool = self.member.member.identity.pool;
         let cat = encode_catalog(&self.member, g, &catalog)?;
+        if let Some(r) = &review {
+            volume_peers::before(&self.member, r.id, &cat)
+                .inspect_err(|_| self.member.fenced = true)?;
+        }
+
         self.reserve(if self.member.head.is_none() { 3 } else { 2 })?;
         let catalog_ref = self
             .member
@@ -872,6 +888,69 @@ mod tests {
             assert_eq!(v.read_volume(id, CHUNK, 1).unwrap(), [0]);
             assert_eq!(v.read_volume(id, at, 1).unwrap(), [0]);
             assert_eq!(v.read_volume(id, 6 * CHUNK, 6).unwrap(), b"suffix");
+        }
+    }
+
+    #[test]
+    fn a_target_write_cannot_publish_stale_peer_catalog_rows() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let fs = DatasetId([3; 16]);
+        let peer = DatasetId([6; 16]);
+        for fault in ["missing filesystem", "stale volume", "resized volume"] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 80 * BLOCK).unwrap();
+            p.create_volume(id, BLOCK * 8).unwrap();
+            p.create_filesystem(fs).unwrap();
+            p.create_file(fs, b"file", b"peer filesystem").unwrap();
+            p.create_volume(peer, 2 * BLOCK).unwrap();
+            let stale = p.catalog[&peer.0].clone();
+            let tip = p.write_volume(peer, 0, b"current peer").unwrap();
+            // Corrupt only the writer's cached peer. The source and candidate
+            // Rust catalogs will agree on the wrong peer; the held disk won't.
+            match fault {
+                "missing filesystem" => {
+                    p.catalog.remove(&fs.0).unwrap();
+                }
+                "stale volume" => {
+                    p.catalog.insert(peer.0, stale);
+                }
+                _ => {
+                    let Some(Dataset::Volume(v)) = p.catalog.get_mut(&peer.0) else {
+                        unreachable!()
+                    };
+                    v.capacity += BLOCK;
+                }
+            }
+            let before = std::fs::read(&path).unwrap();
+            let result = p.write_volume(id, 0, b"target");
+            assert!(
+                matches!(result, Err(Error::InvalidVolume)),
+                "target write accepted {fault}: {result:?}"
+            );
+            assert!(matches!(
+                p.write_volume(id, 0, b"retry"),
+                Err(Error::WriterFenced)
+            ));
+            drop(p);
+            let after = std::fs::read(&path).unwrap();
+            let area = LABEL_AREA_BYTES as usize;
+            assert!(
+                before[..area] == after[..area]
+                    && before[before.len() - area..] == after[after.len() - area..]
+            );
+            let r = MemberReader::open(&path, owner).unwrap();
+            let v = r.recover_pool(0).unwrap();
+            assert_eq!(v.stamp(), tip);
+            assert_eq!(v.read_named_file(fs, b"file").unwrap(), b"peer filesystem");
+            assert_eq!(v.volume_capacity(peer), Some(2 * BLOCK));
+            assert_eq!(v.read_volume(peer, 0, 12).unwrap(), b"current peer");
+            assert_eq!(v.read_volume(id, 0, 6).unwrap(), [0; 6]);
         }
     }
 

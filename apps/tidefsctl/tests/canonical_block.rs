@@ -147,8 +147,15 @@ fn acknowledged_block_write_survives_server_loss_and_torn_takeover() {
     );
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member");
-    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 64 * 4096).unwrap();
+    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 96 * 4096).unwrap();
     p.create_volume(VOL, 128 * 1024).unwrap();
+    let fs_peer = DatasetId([3; 16]);
+    let volume_peer = DatasetId([6; 16]);
+    p.create_filesystem(fs_peer).unwrap();
+    p.create_file(fs_peer, b"kept", b"peer file bytes").unwrap();
+    p.create_volume(volume_peer, 8192).unwrap();
+    p.write_volume(volume_peer, 23, b"peer volume bytes")
+        .unwrap();
     // These neighbors are in the first and last 4032-byte data frames the
     // block write will touch. The intervening data frame starts as a hole.
     let off = 3 * 4096;
@@ -250,6 +257,17 @@ fn acknowledged_block_write_survives_server_loss_and_torn_takeover() {
     );
     drop(dev);
     drop(fresh);
+    let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    let recovered = reader.recover_pool(root.generation.get()).unwrap();
+    assert_eq!(
+        recovered.read_named_file(fs_peer, b"kept").unwrap(),
+        b"peer file bytes"
+    );
+    assert_eq!(recovered.volume_capacity(volume_peer), Some(8192));
+    assert_eq!(
+        recovered.read_volume(volume_peer, 23, 17).unwrap(),
+        b"peer volume bytes"
+    );
 }
 
 // RLIMIT_FSIZE allows a prefix of one real pwrite. Linux kills the CLI on

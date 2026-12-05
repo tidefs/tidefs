@@ -57,8 +57,9 @@ pub(super) fn confirm(
     if source.capacity != target.capacity || review.input.is_empty() {
         return Err(Error::InvalidVolume);
     }
-    verify_map_at(writer, tip.root.roots.catalog, id, target)?;
-    verify_map_at(writer, before.root.roots.catalog, id, source)?;
+    let new_rows = verified_catalog_at(writer, tip.root.roots.catalog, id, target)?;
+    let old_rows = verified_catalog_at(writer, before.root.roots.catalog, id, source)?;
+    volume_peers::check(id, &old_rows, &new_rows)?;
     let offset = review.offset;
     let end = range(source.capacity, offset, review.input.len())?;
     let (first, last) = (offset / CHUNK, (end - 1) / CHUNK);

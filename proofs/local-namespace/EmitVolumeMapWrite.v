@@ -34,7 +34,7 @@ Definition source := "{
     let observed = writer.member.read_frame(&manifest)?;
     let cached = encode_map(writer, id, manifest.frame.key.version, v.capacity, &v.chunks)?;
     if observed != cached { return Err(Error::InvalidVolume); }
-    Ok(())
+    Ok(bytes)
 }".
 Set Printing Width 2000.
 Redirect "volume-map-pack" Eval vm_compute in pack.

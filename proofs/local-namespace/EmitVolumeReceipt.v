@@ -16,7 +16,7 @@ Definition source := ["// SPDX-License-Identifier: GPL-2.0-only WITH Linux-sysca
  "if before.root!=(RecoveredRoot{stamp:prior_stamp,roots:prior_roots}) || *tip!=wanted || !("++paired++"){return Err(Error::AmbiguousRoots);}";
  "cursor(writer,tip.root)?;";
  "let id=review.id;let Some(Dataset::Volume(source))=old.get(&id.0) else{return Err(Error::VolumeNotFound);};let Some(Dataset::Volume(target))=catalog.get(&id.0) else{return Err(Error::VolumeNotFound);};";
- "if source.capacity!=target.capacity || review.input.is_empty(){return Err(Error::InvalidVolume);}verify_map_at(writer,tip.root.roots.catalog,id,target)?;verify_map_at(writer,before.root.roots.catalog,id,source)?;";
+ "if source.capacity!=target.capacity || review.input.is_empty(){return Err(Error::InvalidVolume);}let new_rows=verified_catalog_at(writer,tip.root.roots.catalog,id,target)?;let old_rows=verified_catalog_at(writer,before.root.roots.catalog,id,source)?;volume_peers::check(id,&old_rows,&new_rows)?;";
  "let offset=review.offset;let end=range(source.capacity,offset,review.input.len())?;let (first,last)="++EmitVolumeRange.ends++";";
  "for ord in first..=last{let want=volume_piece(writer.reader(),source,offset,end,review.input,ord)?;let p=target.chunks.get(&ord).ok_or(Error::InvalidVolume)?;if writer.reader().read_frame(p)?!=want{return Err(Error::ReadbackMismatch);}}Ok(())}"].
 Goal True. Proof. let rec emit xs := lazymatch xs with nil => idtac | ?x :: ?tl => idtac x;emit tl end in let xs := (eval vm_compute in source) in emit xs. exact I. Qed.
