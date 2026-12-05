@@ -441,3 +441,236 @@ async fn follower_disconnect_or_wrong_round_is_not_an_append_ack() {
         assert_eq!(ack.is_ok(), clean && !wrong_round && !extra);
     }
 }
+
+// A barrier can refuse a read transiently (especially just after election).
+// Retry only a reported lack of quorum, never a data, permission or gate error.
+async fn read_majority(v: &Voter, h: &Holder, grant: Nz, at: u64, dst: &mut [u8]) -> [u8; 32] {
+    let before = dst.to_vec();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match v.read_volume(h, grant, at, dst).await {
+                Ok(root) => return root,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert_eq!(dst, before);
+                    sleep(Duration::from_millis(30)).await
+                }
+                Err(e) => panic!("read failed: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("read majority unavailable")
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result() {
+    use tidefs_canonical_frame::MAX_PAYLOAD;
+    use tidefs_delegation_rpc::authority::WriteStatus;
+    let tmp = tempfile::tempdir().unwrap();
+    let d = Domain::empty_volume([3; 16], [4; 16]);
+    let (roots, c) = credentials();
+    let open_nodes = |cold: bool| {
+        let (d, tmp, roots, c) = (&d, &tmp, &roots, &c);
+        async move {
+            let mut ls = vec![];
+            for _ in 0..3 {
+                ls.push(TcpListener::bind("127.0.0.1:0").await.unwrap())
+            }
+            let peers: [Peer; 3] = std::array::from_fn(|i| Peer {
+                addr: ls[i].local_addr().unwrap(),
+                name: "localhost".try_into().unwrap(),
+                incarnation: Nz::MIN,
+                leaf: c[i].cert.clone(),
+            });
+            let mut nodes = BTreeMap::new();
+            let mut tasks = BTreeMap::new();
+            for (i, l) in ls.into_iter().enumerate() {
+                let id = i as u64 + 1;
+                let net = VoterNet::new(
+                    d.clone(),
+                    id,
+                    peers.clone(),
+                    roots.clone(),
+                    vec![c[i].cert.clone()],
+                    c[i].key.clone_key(),
+                )
+                .unwrap();
+                let path = tmp.path().join(format!("voter-{id}"));
+                let v = if cold {
+                    // A stopped engine's last storage task may still own the
+                    // exclusive file lock. Never unlink the lock or bootstrap.
+                    timeout(Duration::from_secs(5), async {
+                        loop {
+                            match Voter::reopen(&path, d.clone(), id, net.clone()).await {
+                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                    sleep(Duration::from_millis(20)).await
+                                }
+                                r => break r,
+                            }
+                        }
+                    })
+                    .await
+                    .expect("old store owner did not exit")
+                } else {
+                    Voter::create(&path, d.clone(), id, net.clone()).await
+                }
+                .unwrap();
+                nodes.insert(id, v.clone());
+                tasks.insert(id, tokio::spawn(async move { net.serve(l, v).await }));
+            }
+            (nodes, tasks)
+        }
+    };
+    let (mut nodes, mut tasks) = open_nodes(false).await;
+    nodes[&1].bootstrap().await.unwrap();
+    let first = leader(&nodes).await;
+    let v = &nodes[&first];
+    let client = |i: usize| EnrolledHolder {
+        scope: Scope {
+            pool: d.pool,
+            dataset: d.dataset,
+            holder: [i as u8; 16],
+            incarnation: Nz::MIN,
+        },
+        leaf: c[i].cert.clone(),
+    };
+    let make_holder = |i| {
+        Holder::start(
+            tmp.path(),
+            client(i).scope,
+            roots.clone(),
+            vec![c[i].cert.clone()],
+            c[i].key.clone_key(),
+        )
+        .unwrap()
+    };
+    let w = make_holder(3);
+    let r = make_holder(4);
+    let cmd = v.inspect(|t| t.acquire(client(3), Access::Write).unwrap());
+    let Decision::Waiting(ticket) = v.propose(&cmd).await.unwrap().1 else {
+        panic!("no writer ticket")
+    };
+    let cmd = v.inspect(|t| t.activate_writer(ticket));
+    let Decision::Offered(o) = v.propose(&cmd).await.unwrap().1 else {
+        panic!("no writer")
+    };
+    w.offer(o).unwrap();
+    let at = MAX_PAYLOAD as u64 - 2;
+    let bytes = b"both frames";
+    let mut dst = [0x55; 15];
+    let init = read_majority(v, &w, o.serial, at - 2, &mut dst).await;
+    assert_eq!(init, d.root);
+    assert_eq!(dst, [0; 15]);
+    let mut op = d
+        .prepare_write(&w, o.serial, Nz::MIN, init, at, bytes)
+        .unwrap();
+    let req = op.request().clone();
+    let written = v.write(&req).await.unwrap().outcome();
+    assert_eq!(
+        (written.status, written.count),
+        (WriteStatus::Written, bytes.len() as u32)
+    );
+    assert_ne!(written.root, init);
+    // Lose the reply from the writer's perspective; never complete using an
+    // observed leader, a new term or a successful RPC send.
+    assert!(v.read_volume(&w, o.serial, at, &mut dst).await.is_err());
+    assert!(d
+        .prepare_write(&w, o.serial, Nz::new(2).unwrap(), init, 0, b"racing")
+        .is_err());
+    let task = tasks.remove(&first).unwrap();
+    task.abort();
+    let _ = task.await;
+    nodes.remove(&first).unwrap().stop().await.unwrap();
+    let live = leader(&nodes).await;
+    let v = &nodes[&live];
+    let again = v.write(&req).await.unwrap();
+    assert_eq!(op.resolve(&again).unwrap(), written);
+    let mut expected = [0; 15];
+    expected[2..2 + bytes.len()].copy_from_slice(bytes);
+    assert_eq!(
+        read_majority(v, &w, o.serial, at - 2, &mut dst).await,
+        written.root
+    );
+    assert_eq!(dst, expected);
+    let mut conflict = d
+        .prepare_write(&w, o.serial, Nz::MIN, written.root, at, b"different")
+        .unwrap();
+    assert!(conflict.resolve(&again).is_err());
+    let resp = v.write(conflict.request()).await.unwrap();
+    assert_eq!(
+        conflict.resolve(&resp).unwrap().status,
+        WriteStatus::Conflict
+    );
+    let mut wrong = d
+        .prepare_write(&w, o.serial, Nz::new(2).unwrap(), init, 0, b"stale root")
+        .unwrap();
+    let resp = v.write(wrong.request()).await.unwrap();
+    assert_eq!(wrong.resolve(&resp).unwrap().status, WriteStatus::WrongRoot);
+    let mut late = d
+        .prepare_write(
+            &w,
+            o.serial,
+            Nz::new(3).unwrap(),
+            written.root,
+            at,
+            b"too late",
+        )
+        .unwrap();
+    let close = v.inspect(|t| t.recall(o).unwrap());
+    assert_eq!(v.propose(&close).await.unwrap().1, Decision::Recalling);
+    let p = v.inspect(|t| t.pending(o.scope, o.serial).unwrap());
+    assert!(w.recall(&p.recall).unwrap().is_none());
+    let resp = v.write(late.request()).await.unwrap();
+    let refused = late.resolve(&resp).unwrap();
+    assert_eq!((refused.status, refused.count), (WriteStatus::Closed, 0));
+    assert_eq!(v.write(&req).await.unwrap().outcome(), written);
+    let permit = w.recall(&p.recall).unwrap().unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(3);
+    let rx =
+        ReturnReceiver::new(roots.clone(), vec![c[5].cert.clone()], c[5].key.clone_key()).unwrap();
+    let leaf = &c[5].cert;
+    let release = tokio::task::block_in_place(|| {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tx = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (s, _) = l.accept().unwrap();
+        std::thread::scope(|t| {
+            let job = t.spawn(|| permit.send(tx, "localhost".try_into().unwrap(), leaf, end));
+            let q = rx.receive(s, &p, end).unwrap();
+            job.join().unwrap().unwrap();
+            v.inspect(|t| t.propose_return(&q).unwrap())
+        })
+    });
+    assert_eq!(v.propose(&release).await.unwrap().1, Decision::Released);
+    for (_, t) in tasks {
+        t.abort();
+        let _ = t.await;
+    }
+    for (_, v) in nodes {
+        v.stop().await.unwrap()
+    }
+    let (nodes, tasks) = open_nodes(true).await;
+    let v = &nodes[&leader(&nodes).await];
+    assert_eq!(v.write(&req).await.unwrap().outcome(), written);
+    assert_eq!(v.write(late.request()).await.unwrap().outcome(), refused);
+    let acquire = v.inspect(|t| t.acquire(client(4), Access::Read).unwrap());
+    let Decision::Offered(ro) = v.propose(&acquire).await.unwrap().1 else {
+        panic!("reader")
+    };
+    assert_eq!(ro.view.root_digest, written.root);
+    r.offer(ro).unwrap();
+    assert!(d
+        .prepare_write(&r, ro.serial, Nz::MIN, written.root, 0, b"readonly")
+        .is_err());
+    dst.fill(0x55);
+    assert_eq!(
+        read_majority(v, &r, ro.serial, at - 2, &mut dst).await,
+        written.root
+    );
+    assert_eq!(dst, expected);
+    for (_, t) in tasks {
+        t.abort();
+        let _ = t.await;
+    }
+    for (_, v) in nodes {
+        v.stop().await.unwrap()
+    }
+}
