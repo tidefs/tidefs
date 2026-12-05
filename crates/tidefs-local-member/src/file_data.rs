@@ -156,16 +156,7 @@ fn key(
     kind: Kind,
     ordinal: usize,
 ) -> FrameKey {
-    let mut object = [0; 16];
-    object[..8].copy_from_slice(b"TIDEINO\0");
-    object[8..].copy_from_slice(&inode.get().to_le_bytes());
-    FrameKey {
-        dataset: id,
-        object: ObjectId(object),
-        version: revision.get(),
-        kind,
-        ordinal: ordinal as u64,
-    }
+    include!("file_key.inc")
 }
 impl Walk<'_> {
     pub(super) fn file_data(
@@ -394,6 +385,23 @@ impl LocalPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canonical_file_key_preserves_all_eight_inode_bytes() {
+        let d = DatasetId([0xae; 16]);
+        let k = key(
+            d,
+            NonZeroU64::new(0xfedc_ba98_7654_3210).unwrap(),
+            NonZeroU64::MAX,
+            Kind::Metadata,
+            7,
+        );
+        assert_eq!(k.object.0, *b"TIDEINO\0\x10\x32\x54\x76\x98\xba\xdc\xfe");
+        assert_eq!(
+            (k.dataset, k.version, k.kind, k.ordinal),
+            (d, u64::MAX, Kind::Metadata, 7)
+        );
+    }
 
     #[test]
     fn recovery_never_treats_an_ambiguous_or_missized_descriptor_as_a_hole() {

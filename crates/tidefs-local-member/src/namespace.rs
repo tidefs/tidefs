@@ -553,6 +553,62 @@ mod tests {
         assert_eq!(pool.read_handle(&held[0]).unwrap(), b"A");
     }
     #[test]
+    fn recovery_refuses_a_verified_file_frame_bound_to_a_different_owner() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for wrong_dataset in [false, true] {
+            let path = t
+                .path()
+                .join(if wrong_dataset { "dataset" } else { "inode" });
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 48).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(id, b"target", b"identical").unwrap();
+            p.create_file(id, b"other", b"identical").unwrap();
+            let mut s = fs(&p.catalog, id).unwrap().clone();
+            let (n, original) = s.lookup(b"target").unwrap();
+            let g = p.revision().unwrap();
+            let mut key = original.root.frame.key;
+            key.version = g.get();
+            if wrong_dataset {
+                key.dataset = DatasetId([5; 16]);
+            } else {
+                key.object = s.lookup(b"other").unwrap().1.root.frame.key.object;
+            }
+            // Valid under its own key, in a fresh slot, and with an identical payload.
+            let foreign = p.member.persist_frame(key, b"identical").unwrap();
+            assert_eq!(
+                p.member.reader().read_frame(&foreign).unwrap(),
+                b"identical"
+            );
+            s.inodes.get_mut(&n).unwrap().root = foreign;
+            s.table = p
+                .stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes).unwrap())
+                .unwrap();
+            p.finish_fs(id, s, g).unwrap();
+            drop(p);
+            let reader = MemberReader::open(&path, owner).unwrap();
+            reader.recover_root(g.get()).unwrap();
+            assert!(matches!(
+                reader.recover_pool(g.get()),
+                Err(Error::Frame(
+                    tidefs_canonical_frame::FrameError::HeaderMismatch
+                ))
+            ));
+            drop(reader);
+            assert!(matches!(
+                LocalPool::import(&path, owner, g.get()),
+                Err(Error::Frame(
+                    tidefs_canonical_frame::FrameError::HeaderMismatch
+                ))
+            ));
+        }
+    }
+    #[test]
     fn matching_digests_do_not_make_a_dangling_name_or_an_orphan_inode_valid() {
         let t = tempfile::tempdir().unwrap();
         let owner = MemberIdentity {
