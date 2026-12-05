@@ -9,6 +9,22 @@ pub use attachment::AttachedNamespace;
 #[path = "file_data.rs"]
 mod file_data;
 use file_data::{FileData, FileEdit};
+// The pure selector comes from the Rocq rename model; see proofs/local-namespace.
+enum Action {
+    Missing,
+    Exists,
+    Keep,
+    Move,
+    Swap,
+}
+fn rename_action(
+    mode: crate::RenameMode,
+    source: NonZeroU64,
+    target: Option<NonZeroU64>,
+) -> Action {
+    use crate::RenameMode;
+    include!("rename_policy.inc")
+}
 type Names = BTreeMap<Vec<u8>, NonZeroU64>;
 type Inodes = BTreeMap<NonZeroU64, FileData>;
 #[derive(Clone)]
@@ -356,22 +372,22 @@ impl LocalPool {
         let (source, _) = s.lookup(from)?;
         valid_name(to)?;
         let target = s.names.get(to).copied();
-        if mode == crate::RenameMode::NoReplace && target.is_some() {
-            return Err(Error::NameExists);
+        match rename_action(mode, source, target) {
+            Action::Missing => Err(Error::NameNotFound),
+            Action::Exists => Err(Error::NameExists),
+            Action::Keep => Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0),
+            Action::Move => {
+                s.names.remove(from);
+                let displaced = s.names.insert(to.to_vec(), source);
+                self.publish_names(id, s, g, displaced)
+            }
+            Action::Swap => {
+                let dest = target.ok_or(Error::InvalidNamespace)?;
+                s.names.insert(from.to_vec(), dest);
+                s.names.insert(to.to_vec(), source);
+                self.publish_names(id, s, g, None)
+            }
         }
-        if target == Some(source) {
-            return Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0);
-        }
-        if mode == crate::RenameMode::Exchange {
-            let dest = target.ok_or(Error::NameNotFound)?;
-            s.names.insert(from.to_vec(), dest);
-            s.names.insert(to.to_vec(), source);
-            // No inode loses a link. Publish both name changes under one root.
-            return self.publish_names(id, s, g, None);
-        }
-        s.names.remove(from);
-        let old = s.names.insert(to.to_vec(), source);
-        self.publish_names(id, s, g, old)
     }
     fn link_inode(
         &mut self,
