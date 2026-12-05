@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                  *sector_units, 'RootCatalog', 'EmitRootCatalog', 'SelectedFile',
                  'Abandoned', 'Frontier', 'EmitFrontier', 'LiveGraph', 'EmitLiveGraph', 'FilesystemTrace', 'EmitFilesystemTrace', 'PoolTrace', 'EmitPoolTrace',
                  'Names', 'EmitNames', 'Inodes', 'LinkedRows', 'EmitLinkedRows', 'InodeWriter', 'EmitInodeWriter',
-                 'Manifest', 'ManifestAppend', 'EmitManifestAppend', 'CatalogWrite', 'EmitCatalogWrite', 'VolumeMapWrite', 'EmitVolumeMapWrite', 'VolumeRange', 'EmitVolumeRange', 'VolumeAppend', 'EmitVolumeAppend', 'VolumePublication', 'EmitVolumePublication', 'VolumeCut', 'GenesisScan', 'EmitGenesisScan', 'SelectedRepair', 'RepairAuthority', 'EmitRepair'):
+                 'Manifest', 'ManifestAppend', 'EmitManifestAppend', 'CatalogWrite', 'EmitCatalogWrite', 'VolumeMapWrite', 'EmitVolumeMapWrite', 'VolumeRange', 'EmitVolumeRange', 'VolumeAppend', 'EmitVolumeAppend', 'VolumePublication', 'EmitVolumePublication', 'VolumeCut', 'GenesisScan', 'EmitGenesisScan', 'SelectedRepair', 'RepairAuthority', 'PredecessorCut', 'EmitRepair'):
         src = unit + '.v'
         source = here.parent / 'local-root' if unit in ('RootPublication', 'WriterSchedule', 'EmitRepair', *sector_units) else here
         if unit in ('FrameJoin', 'FileProducer'):
@@ -134,8 +134,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'GenesisScan.scan_retained', 'GenesisScan.genesis_cut', 'GenesisScan.second_cut', 'GenesisScan.ordinary_tip', 'RepairReview.choose_exact', 'RepairReview.only_destination_written',
                 'RepairReview.cut_refines', 'RepairReview.interruption_keeps_tip', 'RepairReview.confirmed_exact', 'SelectedRepair.source_bytes',
                 'SelectedRepair.ready_pair', 'SelectedRepair.repaired_pair', 'SelectedRepair.other_record_refused', 'RepairAuthority.ancestor_exact', 'RepairAuthority.overwrite_valid',
-                'RepairAuthority.refines', 'RepairAuthority.issued_chain', 'RepairAuthority.repair_only_visited']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority.\n' + ''.join(
+                'RepairAuthority.refines', 'RepairAuthority.issued_chain', 'RepairAuthority.repair_only_visited', 'PredecessorCut.predecessor_policy', 'PredecessorCut.verified_previous',
+                'PredecessorCut.repair_available', 'PredecessorCut.rotate_available', 'PredecessorCut.without_primary_is_not_available']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority PredecessorCut.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):

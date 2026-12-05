@@ -71,6 +71,7 @@ pub(super) struct Record {
 pub(super) struct RepairPermit {
     pub(super) selected: Record,
     old_primary: Option<Record>,
+    previous: Option<Record>,
 }
 #[derive(Clone, Copy)]
 enum Slot {
@@ -220,6 +221,26 @@ impl MemberReader {
         permit: RepairPermit,
         mut io: impl FnMut(&File, u64, &Sector, Effect) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        self.ensure_witnesses(&permit, false, &mut io)?;
+        if let Some(selected) = permit.previous {
+            // Rotation starts at the predecessor's backup. Make sure a torn
+            // write there cannot erase its last usable copy. The predecessor
+            // has no permission to overwrite another valid older primary.
+            let prior = RepairPermit {
+                selected,
+                old_primary: None,
+                previous: None,
+            };
+            self.ensure_witnesses(&prior, true, &mut io)?;
+        }
+        Ok(())
+    }
+    fn ensure_witnesses(
+        &self,
+        permit: &RepairPermit,
+        primary_only: bool,
+        io: &mut impl FnMut(&File, u64, &Sector, Effect) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let generation = permit.selected.root.stamp.generation.get();
         let rel = slot_offset(generation);
         let offsets = [rel, self.layout.backup() + rel];
@@ -229,7 +250,7 @@ impl MemberReader {
             self.file.read_exact_at(&mut copies[i], *p)?;
             slots[i] = decode(&copies[i], self.identity, self.layout, generation % 2)?;
         }
-        if let Some((dst, src)) = repair::choose(&permit, slots[0], slots[1])? {
+        if let Some((dst, src)) = repair::choose(permit, slots[0], slots[1], primary_only)? {
             repair::restore(offsets[dst], offsets[src], |p, op| {
                 io(&self.file, p, &copies[src], op)
             })?;

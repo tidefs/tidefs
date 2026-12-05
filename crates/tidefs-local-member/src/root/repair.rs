@@ -12,9 +12,14 @@ pub(super) fn permit(selected: Record, checked: &[Record]) -> RepairPermit {
         [old, _, _] => Some(*old),
         _ => None,
     };
+    let previous = match checked {
+        [p, _] | [_, p, _] => Some(*p),
+        _ => None,
+    };
     RepairPermit {
         selected,
         old_primary,
+        previous,
     }
 }
 fn evidence(permit: &RepairPermit, s: Slot) -> Evidence {
@@ -36,6 +41,7 @@ pub(super) fn choose(
     permit: &RepairPermit,
     primary: Slot,
     backup: Slot,
+    primary_only: bool,
 ) -> Result<Option<(usize, usize)>, Error> {
     use Evidence::*;
     match (evidence(permit, primary), evidence(permit, backup)) {
@@ -43,7 +49,13 @@ pub(super) fn choose(
         (Missing, Exact) => Ok(Some((0, 1))),
         (Missing, TwoBehind) => Err(Error::AmbiguousRoots),
         (Missing, Foreign) => Err(Error::AmbiguousRoots),
-        (Exact, Missing) => Ok(Some((1, 0))),
+        (Exact, Missing) => {
+            if primary_only {
+                Ok(None)
+            } else {
+                Ok(Some((1, 0)))
+            }
+        }
         (Exact, Exact) => Ok(None),
         (Exact, TwoBehind) => Err(Error::AmbiguousRoots),
         (Exact, Foreign) => Err(Error::AmbiguousRoots),
