@@ -712,6 +712,11 @@ fn mounted_seek_finds_holes_and_allocated_zeros_by_open_inode() {
             (Hole(1), 1),
             (Data(0), C),
             (Data(C + 1), C + 1),
+            (Data(2 * C - 1), 2 * C - 1), // final allocated zero is still data
+            (Hole(2 * C - 1), 2 * C),
+            (Hole(2 * C), 2 * C),         // exact boundary is already a hole
+            (Hole(3 * C + 1), 3 * C + 1), // inside the second consecutive hole
+            (Data(3 * C + 1), 4 * C),
             (Hole(C), 2 * C),
             (Data(2 * C), 4 * C),
             (Hole(len - 1), len),

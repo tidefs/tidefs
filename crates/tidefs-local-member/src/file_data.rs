@@ -81,26 +81,7 @@ impl FileData {
         (1 + children as u64) * BLOCK
     }
     pub(super) fn seek(&self, offset: u64, region: crate::FileRegion) -> Option<u64> {
-        let len = self.len() as u64;
-        if offset >= len {
-            return None;
-        }
-        if let Some(chunks) = &self.indirect {
-            let start = offset as usize / MAX_PAYLOAD;
-            for (i, chunk) in chunks.iter().enumerate().skip(start) {
-                let class = match chunk {
-                    Chunk::Data(_) => crate::FileRegion::Data,
-                    Chunk::Hole(_) => crate::FileRegion::Hole,
-                };
-                if region == class {
-                    return Some(offset.max((i * MAX_PAYLOAD) as u64));
-                }
-            }
-        } else if region == crate::FileRegion::Data {
-            return Some(offset);
-        }
-        // Every file has a virtual hole at EOF; EOF itself is not a valid start.
-        (region == crate::FileRegion::Hole).then_some(len)
+        include!("sparse_seek.inc")
     }
     pub(super) fn read(
         &self,
