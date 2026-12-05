@@ -4,7 +4,7 @@
 use super::*;
 use crate::leaf::decode_ref_since;
 
-pub(super) const MAX_FILE_BYTES: usize = Tree::FileChunks.limit() * MAX_PAYLOAD;
+pub(super) const MAX_FILE_BYTES: usize = include!("file_map_limit.inc");
 
 #[derive(Clone, Copy)]
 enum Chunk {
@@ -310,9 +310,10 @@ mod tests {
             DigestInHole,
             ShortInterior,
             EmptyMap,
+            UncountedRow,
         }
         use Case::*;
-        for case in [Tail, DigestInHole, ShortInterior, EmptyMap] {
+        for case in [Tail, DigestInHole, ShortInterior, EmptyMap, UncountedRow] {
             let path = t.path().join(format!("{case:?}"));
             let mut p =
                 LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 48).unwrap();
@@ -337,8 +338,13 @@ mod tests {
                     rows[63] = 1;
                 }
                 EmptyMap => {}
+                UncountedRow => Chunk::Hole(19).encode(&mut rows),
             }
-            let map = Tree::FileChunks.encode(&rows).unwrap();
+            let mut map = Tree::FileChunks.encode(&rows).unwrap();
+            if matches!(case, UncountedRow) {
+                // A valid/checksummed second hole is not part of the declared leaf.
+                Chunk::Hole(19).encode(&mut map);
+            }
             // Authenticate this exact payload. A failed digest check would
             // test a different failure than accepting a hole with a reference.
             let root = p
@@ -360,6 +366,7 @@ mod tests {
                     recovered.unwrap().read_named_file(id, b"target").unwrap(),
                     vec![0; MAX_PAYLOAD + 19]
                 ),
+                UncountedRow => assert!(matches!(recovered, Err(Error::InvalidLeaf))),
                 DigestInHole | ShortInterior | EmptyMap => assert!(
                     matches!(recovered, Err(Error::InvalidNamespace)),
                     "{case:?}"

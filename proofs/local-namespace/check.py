@@ -25,14 +25,21 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                  'SparseSeek', 'EmitSparseSeek', 'FileLength', 'EmitFileLength', 'EditLayout', 'EmitEditLayout',
                  'EditBytes', 'EmitEditBytes', 'EditReuse', 'EmitEditReuse', 'EditPreflight', 'EditRows', 'EmitEditPreflight',
                  'EditReserve', 'EmitEditReserve', 'RootPublication', 'WriterSchedule', 'EditPublication', 'EmitEditPublication',
-                 'FrameJoin', 'FileProducer', 'EditFence', 'EmitEditFence'):
+                 'FrameJoin', 'FileProducer', 'EditFence', 'EmitEditFence', 'Resize', 'Row', 'Recovery', 'Leaf', 'Catalog',
+                 'EmitRow', 'EmitLeaf', 'EmitCatalog', 'FileMapWire', 'EmitFileMapWire'):
         src = unit + '.v'
         source = here.parent / 'local-root' if unit in ('RootPublication', 'WriterSchedule') else here
         if unit in ('FrameJoin', 'FileProducer'):
             source = here.parent / 'frame-join'
+        if unit in ('Row', 'Recovery', 'Leaf', 'EmitRow', 'EmitLeaf'):
+            source = here.parent / 'volume-map'
+        elif unit in ('Catalog', 'EmitCatalog'):
+            source = here.parent / 'catalog'
+        elif unit == 'Resize':
+            source = here.parent / 'local-resize'
         shutil.copyfile(source / src, work / src)
         subprocess.run(['rocq', 'c', '-q', '-output-directory', '.', src], cwd=work, check=True)
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence'], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence', 'EmitLeaf', 'EmitCatalog', 'EmitFileMapWire'], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines',
@@ -56,8 +63,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'prepared_appends', 'reservation_exact', 'spend_exact', 'admitted_suffix', 'byte_budget_exact', 'one_short_no_append', 'old_tail_free',
                 'publication_metadata', 'rotation_upper', 'selected_file_generations', 'older_graph_unchanged', 'edit_cut_graph', 'file_ends_in_seal', 'confirmed_state',
                 'entered_labels_trace', 'evidence_fenced', 'every_append_fenced', 'failed_allocator_no_labels', 'durable_images', 'ordinal_extent', 'prepared_slots', 'prepared_rebuilds', 'same_slot',
-                'sequence_exact', 'indexed_rows', 'row_position', 'owned_row', 'cache_matches_wire', 'misplaced_header']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows.\n' + ''.join(
+                'sequence_exact', 'indexed_rows', 'row_position', 'owned_row', 'cache_matches_wire', 'misplaced_header', 'FileMapWire.hole_fields', 'FileMapWire.data_tag',
+                'slot_roundtrip', 'slot_width', 'rows_roundtrip', 'file_map_roundtrip', 'accepted_leaf_exact']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
@@ -65,7 +73,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     # Strip only Rocq's display wrapper. Never translate or repair the payload.
     for rendered, artifact in [
         ('rename-policy.out', member / 'rename_policy.inc'), ('rename-edits.out', member / 'rename_edits.inc'),
-        ('seal-root.out', member / 'seal_root.inc'), ('birth-publication.out', member / 'birth_publication.inc'), ('edit-publication.out', member / 'edit_publication.inc'),
+        ('file-map-limit.out', member / 'file_map_limit.inc'), ('seal-root.out', member / 'seal_root.inc'), ('birth-publication.out', member / 'birth_publication.inc'), ('edit-publication.out', member / 'edit_publication.inc'),
         ('edit-charge.out', member / 'edit_charge.inc'), ('append-fits.out', member / 'append_fits.inc'),
         ('edit-row.out', member / 'edit_row.inc'), ('edit-preflight.out', member / 'edit_preflight.inc'), ('edit-reuse.out', member / 'edit_reuse.inc'), ('edit-overlap.out', member / 'edit_overlap.inc'), ('edit-bytes.out', member / 'edit_bytes.inc'),
         ('edit-count.out', member / 'edit_count.inc'), ('edit-width.out', member / 'edit_width.inc'),
@@ -86,4 +94,15 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
             artifact.write_bytes(expected)
         elif artifact.read_bytes() != expected:
             raise SystemExit(f'{artifact.name} differs from checked model')
+    # The shared printers emit full modules, including license and final newline.
+    for rendered, name in [('placement', 'leaf_placement.rs'), ('leaf_framing', 'leaf_framing.rs')]:
+        output = (work / (rendered + '.out')).read_text(encoding='ascii')
+        expr = re.fullmatch(r'\s*=\s*"([^"]+\n)"\s*:\s*string\s*', output)
+        if not expr:
+            raise SystemExit('unexpected shared codec output')
+        expected = expr[1].encode('ascii')
+        if args.write:
+            (member / name).write_bytes(expected)
+        elif (member / name).read_bytes() != expected:
+            raise SystemExit(f'{name} differs from shared codec')
     print(f'{len(theorems)} closed theorems; production namespace expressions match')
