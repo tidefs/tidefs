@@ -146,32 +146,7 @@ impl Walk<'_> {
                 indirect: None,
             });
         }
-        let rows = Tree::FileChunks.rows(&bytes)?;
-        let count = rows.len();
-        if count == 0 {
-            return Err(Error::InvalidNamespace);
-        }
-        let mut chunks = Vec::with_capacity(count);
-        for (i, row) in rows.enumerate() {
-            let chunk = Chunk::decode(
-                row,
-                self.reader.identity,
-                id,
-                n,
-                root.frame.key.version,
-                i,
-                count,
-            )?;
-            if let Chunk::Data(p) = chunk {
-                // A single data frame must use the direct representation.
-                if count == 1 {
-                    return Err(Error::InvalidNamespace);
-                }
-                self.live(p)?;
-                self.reader.read_frame(&p)?;
-            }
-            chunks.push(chunk);
-        }
+        let chunks = include!("file_map_scan.inc");
         Ok(FileData {
             root,
             indirect: Some(chunks.into()),
@@ -297,7 +272,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn full_recovery_rejects_an_authenticated_map_with_a_noncanonical_hole() {
+    fn full_recovery_requires_canonical_authenticated_file_maps() {
         let t = tempfile::tempdir().unwrap();
         let owner = MemberIdentity {
             pool: [7; 16],
@@ -311,9 +286,19 @@ mod tests {
             ShortInterior,
             EmptyMap,
             UncountedRow,
+            OneHole,
+            OneData,
         }
         use Case::*;
-        for case in [Tail, DigestInHole, ShortInterior, EmptyMap, UncountedRow] {
+        for case in [
+            Tail,
+            DigestInHole,
+            ShortInterior,
+            EmptyMap,
+            UncountedRow,
+            OneHole,
+            OneData,
+        ] {
             let path = t.path().join(format!("{case:?}"));
             let mut p =
                 LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 48).unwrap();
@@ -338,7 +323,10 @@ mod tests {
                     rows[63] = 1;
                 }
                 EmptyMap => {}
-                UncountedRow => Chunk::Hole(19).encode(&mut rows),
+                UncountedRow | OneHole => Chunk::Hole(19).encode(&mut rows),
+                // This directly reachable, authenticated child is valid. Only
+                // wrapping it as a one-data-row indirect map is noncanonical.
+                OneData => Chunk::Data(s.inodes[&n].root).encode(&mut rows),
             }
             let mut map = Tree::FileChunks.encode(&rows).unwrap();
             if matches!(case, UncountedRow) {
@@ -367,7 +355,11 @@ mod tests {
                     vec![0; MAX_PAYLOAD + 19]
                 ),
                 UncountedRow => assert!(matches!(recovered, Err(Error::InvalidLeaf))),
-                DigestInHole | ShortInterior | EmptyMap => assert!(
+                OneHole => assert_eq!(
+                    recovered.unwrap().read_named_file(id, b"target").unwrap(),
+                    vec![0; 19]
+                ),
+                DigestInHole | ShortInterior | EmptyMap | OneData => assert!(
                     matches!(recovered, Err(Error::InvalidNamespace)),
                     "{case:?}"
                 ),
@@ -539,6 +531,30 @@ mod tests {
             (k.dataset, k.version, k.kind, k.ordinal),
             (d, u64::MAX, Kind::Metadata, 7)
         );
+    }
+
+    #[test]
+    fn accepted_reference_row_reencodes_every_input_byte() {
+        let member = MemberIdentity {
+            pool: [1; 16],
+            member: [2; 16],
+        };
+        let dataset = DatasetId([3; 16]);
+        let mut wire = [0u8; 64];
+        // Syntactically valid reference, not a claim that the address is live.
+        wire[..8].copy_from_slice(&0xfedc_ba98_7654_3000u64.to_le_bytes());
+        wire[8] = 1;
+        wire[16..24].copy_from_slice(&0xfe01_8203_8405_8607u64.to_le_bytes());
+        wire[24..28].copy_from_slice(&0x0c01u32.to_le_bytes());
+        wire[28] = 1;
+        for (i, b) in wire[32..].iter_mut().enumerate() {
+            *b = 255 - 7 * i as u8;
+        }
+        let chunk = Chunk::decode(&wire, member, dataset, NonZeroU64::MIN, u64::MAX, 4, 5).unwrap();
+        assert_eq!(chunk.placement().unwrap().frame.key.ordinal, 4);
+        let mut encoded = Vec::new();
+        chunk.encode(&mut encoded);
+        assert_eq!(encoded, wire);
     }
 
     #[test]

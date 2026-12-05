@@ -65,10 +65,11 @@ Proof. intros B D X Y; rewrite <-(reencode_accepted _ _ _ _ B X); now apply (ree
 
 (* The recovery loop knows the row count up front, before any child reads. *)
 Definition more_than {T P} (lt:T->T->P) threshold n := lt threshold n.
-Definition allowed_data n (c:desc) := match c with Data _=>more_than Nat.ltb 1 n | Hole _=>true end.
-Theorem streaming_form cs : andb (more_than Nat.ltb 0 (length cs)) (forallb (allowed_data (length cs)) cs)=map_form cs.
+Definition minimum (data:bool) := if data then 1 else 0.
+Definition allowed_data n (c:desc) := match c with Data _=>more_than Nat.ltb (minimum true) n | Hole _=>true end.
+Theorem streaming_form cs : andb (more_than Nat.ltb (minimum false) (length cs)) (forallb (allowed_data (length cs)) cs)=map_form cs.
 Proof. assert (All: forall xs n, 2<=n -> forallb (allowed_data n) xs=true).
- { intros xs n N; apply forallb_forall; intros [] _; [apply Nat.ltb_lt; lia|reflexivity]. }
+ { intros xs n N; apply forallb_forall; intros [] _; [apply Nat.ltb_lt; cbn [minimum]; lia|reflexivity]. }
  destruct cs as [|c [|d rest]]; [reflexivity|destruct c;reflexivity|]. rewrite All by (cbn;lia); destruct c; reflexivity. Qed.
 
 Definition scan_slot n c tail := if allowed_data n c then option_map (cons c) tail else None.
@@ -86,7 +87,7 @@ Proof. revert i cs; induction rs; intros i cs; cbn [read_slots]; [intros [= <-];
  destruct (decode_slot _ _ _ _ _); try discriminate; destruct (read_slots _ _ _ _) eqn:T; try discriminate.
  intros [= <-]; cbn [length]; f_equal; eapply IHrs,T. Qed.
 Definition stream_map birth parent b := match Leaf.decode max file_tag stride b with Some rs=>
- let n:=length rs in if more_than Nat.ltb 0 n then scan n birth parent 0 rs else None | None=>None end.
+ let n:=length rs in if more_than Nat.ltb (minimum false) n then scan n birth parent 0 rs else None | None=>None end.
 Theorem stream_exact birth parent b : stream_map birth parent b=decode_map birth parent b.
 Proof. unfold stream_map,decode_map; destruct (Leaf.decode _ _ _ _) as [rs|]; [|reflexivity].
  rewrite scan_refines. destruct (read_slots _ _ _ _) as [cs|] eqn:R.
