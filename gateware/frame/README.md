@@ -96,8 +96,12 @@ return event.
 
 `BeatHistory.stable_after_capture` proves that a stable-local offer requires
 128 committed 32-byte input words since the latest capture. The proof checks
-the external ready, valid, length and final-marker bits; it does not yet
-identify the returned digest with a hash of those words.
+the external ready, valid, length and final-marker bits. Starting in the
+low-word phase, `HashPair.compiled_block_pair` proves that two successive
+accepted words enter the compression message in transfer order. Quiet ticks
+preserve the saved low half; after a gap the high-word phase is required.
+The round function, block sequence and resulting digest are not covered by
+this input-order proof.
 
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
 and with a receipt for identical bytes written to a second extent. It checks

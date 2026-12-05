@@ -203,6 +203,21 @@ previous flags. A later clean word cannot hide an earlier error. The history
 proof indexes words by the number of earlier transfers, so stalls do not
 shift either the header comparison or the padding boundary.
 
+## From two accepted words to one compression block
+
+`HashPair.compiled_block_pair` starts with the compiled slot ready for a low
+word. If two successive ticks accept words, compression starts with bytes
+0–31 from the first transfer and bytes 32–63 from the second. The theorem
+uses the same `Data` events as the frame counter, not a second copy of the
+input stream. `quiet_low` shows that a quiet tick cannot overwrite the saved
+half. `compiled_block_after_wait` allows any number of quiet ticks, provided
+the engine is in the high-word phase at the second transfer. It does not
+assume that reset or abort leaves the engine ready for that transfer.
+
+The proof follows the verifier's packed hash bus to the scheduled writes
+of `LowBeat`, `Message`, and `Phase`. It stops before the first compression
+round. It does not yet link all 64 block loads into a four-chunk tree.
+
 The returned digest is not yet proved to be the BLAKE3 hash of those same
 bytes. An arbitrary state with `ReceiptSeen` set is not proof of a fence.
 
