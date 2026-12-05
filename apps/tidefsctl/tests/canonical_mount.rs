@@ -500,6 +500,59 @@ fn mount_checks_a_predecessor_only_frame_before_writable_takeover() {
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mount_refuses_a_bad_last_chunk_in_a_different_dataset() {
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
+    let dir = tempfile::tempdir().unwrap();
+    let point = dir.path().join("mounted");
+    let member = dir.path().join("member");
+    fs::create_dir(&point).unwrap();
+    let len = 2 * LABEL_AREA_BYTES + 40 * FRAME_BYTES as u64;
+    let mut p = LocalPool::create_new(&member, ID, len).unwrap();
+    p.create_filesystem(FS).unwrap();
+    p.create_file(FS, b"healthy", b"untouched filesystem")
+        .unwrap();
+    let vol = DatasetId([6; 16]); // ordered after the filesystem being mounted
+    p.create_volume(vol, 4 * FRAME_BYTES as u64).unwrap();
+    p.write_volume(vol, 0, b"also healthy").unwrap();
+    let frame = len - LABEL_AREA_BYTES - p.view().unwrap().remaining_append_bytes();
+    let at = 2 * MAX_PAYLOAD as u64;
+    let tip = p.write_volume(vol, at, b"last allocated chunk").unwrap();
+    assert_eq!(
+        p.view().unwrap().read_volume(vol, at, 20).unwrap(),
+        b"last allocated chunk"
+    );
+    drop(p);
+    let mounted = mount(dir, false, tip.generation.get());
+    assert_eq!(
+        fs::read(point.join("healthy")).unwrap(),
+        b"untouched filesystem"
+    );
+    let dir = unmount(mounted);
+    let mut image = fs::read(&member).unwrap();
+    let byte = frame as usize + HEADER_BYTES;
+    assert!(image[byte..].starts_with(b"last allocated chunk"));
+    image[byte] ^= 0x80;
+    fs::write(&member, &image).unwrap();
+    let r = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    assert_eq!(r.recover_root(tip.generation.get()).unwrap().stamp, tip);
+    assert!(matches!(
+        r.recover_pool(tip.generation.get()),
+        Err(tidefs_local_member::Error::Frame(
+            tidefs_canonical_frame::FrameError::DigestMismatch
+        ))
+    ));
+    drop(r);
+    let dir = expect_refused_mount(dir, false, tip.generation.get());
+    let _dir = expect_refused_mount(dir, true, tip.generation.get());
+    assert_eq!(
+        fs::read(&member).unwrap(),
+        image,
+        "refusal changed the member"
+    );
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_hard_links_reopen_as_one_inode_and_last_unlink_preserves_an_open_reader() {
     use std::os::unix::fs::FileExt;
     let dir = tempfile::tempdir().unwrap();

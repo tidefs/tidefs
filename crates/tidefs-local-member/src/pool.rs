@@ -15,6 +15,8 @@ use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 
 #[path = "catalog_row.rs"]
 mod catalog_row;
+#[path = "volume_map_row.rs"]
+mod volume_map_row;
 use catalog_row::valid_capacity;
 #[path = "namespace.rs"]
 mod namespace;
@@ -117,8 +119,7 @@ fn encode_catalog(catalog: &Catalog) -> Result<Vec<u8>, Error> {
 fn encode_map(chunks: &BTreeMap<u64, FramePlacement>) -> Result<Vec<u8>, Error> {
     let mut rows = Vec::new();
     for (ordinal, p) in chunks {
-        rows.extend_from_slice(&ordinal.to_le_bytes());
-        push_ref(&mut rows, p);
+        volume_map_row::append(&mut rows, *ordinal, p);
     }
     Tree::Volume.encode(&rows)
 }
@@ -213,6 +214,9 @@ struct Walk<'a> {
     retained: &'a mut Retained,
 }
 impl Walk<'_> {
+    fn visit_frame(&mut self, p: FramePlacement) -> Result<Vec<u8>, Error> {
+        include!("visit_frame.inc")
+    }
     fn live(&mut self, p: FramePlacement) -> Result<(), Error> {
         include!("live_placement.inc")
     }
@@ -222,71 +226,10 @@ impl Walk<'_> {
         capacity: u64,
         manifest: FramePlacement,
     ) -> Result<Volume, Error> {
-        self.live(manifest)?;
-        let bytes = self.reader.read_frame(&manifest)?;
-        let mut chunks = BTreeMap::new();
-        for row in Tree::Volume.rows(&bytes)? {
-            let ordinal = u64_at(row, 0);
-            if chunks.last_key_value().is_some_and(|(k, _)| *k >= ordinal) {
-                return Err(Error::InvalidVolume);
-            }
-            let p = decode_ref(
-                &row[8..],
-                self.reader.identity,
-                manifest.frame.key.version,
-                |v| key(id, Kind::Data, ordinal, v),
-            )?;
-            if p.frame.payload_len as usize != chunk_len(capacity, ordinal)? {
-                return Err(Error::InvalidVolume);
-            }
-            self.live(p)?;
-            self.reader.read_frame(&p)?;
-            chunks.insert(ordinal, p);
-        }
-        Ok(Volume {
-            capacity,
-            manifest,
-            chunks,
-        })
+        include!("volume_walk.inc")
     }
     fn catalog(&mut self, root: RecoveredRoot) -> Result<Catalog, Error> {
-        for p in root.roots.refs() {
-            self.live(p)?;
-        }
-        let lifecycle = self.reader.read_frame(&root.roots.lifecycle)?;
-        if Tree::Lifecycle.rows(&lifecycle)?.next().is_some() {
-            return Err(Error::InvalidLeaf);
-        }
-        let (revision, bytes) = root.read_catalog(self.reader)?;
-        let mut datasets = Catalog::new();
-        for row in Tree::Catalog.rows(&bytes)? {
-            let (tag, id, capacity, reference) = catalog_row::decode(
-                row,
-                self.reader.identity.pool,
-                datasets.last_key_value().map(|(k, _)| *k),
-            )?;
-            let dataset = match tag {
-                catalog_row::VOLUME => {
-                    let manifest = catalog_row::volume_manifest(
-                        reference,
-                        self.reader.identity,
-                        revision,
-                        id,
-                        capacity,
-                    )?;
-                    Dataset::Volume(self.volume(id, capacity, manifest)?)
-                }
-                1 if capacity == 0 => {
-                    let manifest = decode_ref(reference, self.reader.identity, revision, |v| {
-                        namespace::meta_key(id, Tree::FsRoot, v)
-                    })?;
-                    Dataset::Filesystem(self.filesystem(id, manifest)?)
-                }
-                _ => return Err(Error::InvalidLeaf),
-            };
-            datasets.insert(id.0, dataset);
-        }
-        Ok(datasets)
+        include!("pool_catalog_walk.inc")
     }
 }
 impl MemberReader {

@@ -51,7 +51,7 @@ pub(super) fn decode_ref_since(
     include!("file_revision.inc")?;
     Ok(p)
 }
-fn kind_code(kind: Kind) -> u32 {
+pub(crate) fn kind_code(kind: Kind) -> u32 {
     match kind {
         Kind::Data => 1,
         Kind::Metadata => 2,

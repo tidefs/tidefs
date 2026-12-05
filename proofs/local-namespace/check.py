@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                  'EmitRow', 'EmitLeaf', 'EmitCatalog', 'FileMapWire', 'EmitFileMapWire', 'FileMapCanonical', 'EmitFileMapScan',
                  'Frame', 'EmitFrame', 'RecoveredRead', 'EmitRecoveredRead', 'StagedMap', 'EmitStagedMap', 'EditReadback', 'EmitEditReadback', 'CrashFileView', 'EmitCrashFileView', 'NamespacePath', 'EmitNamespacePath',
                  *sector_units, 'RootCatalog', 'EmitRootCatalog', 'SelectedFile',
-                 'Abandoned', 'Frontier', 'EmitFrontier', 'LiveGraph', 'EmitLiveGraph', 'FilesystemTrace', 'EmitFilesystemTrace'):
+                 'Abandoned', 'Frontier', 'EmitFrontier', 'LiveGraph', 'EmitLiveGraph', 'FilesystemTrace', 'EmitFilesystemTrace', 'PoolTrace', 'EmitPoolTrace'):
         src = unit + '.v'
         source = here.parent / 'local-root' if unit in ('RootPublication', 'WriterSchedule', *sector_units) else here
         if unit in ('FrameJoin', 'FileProducer'):
@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 artifact.write_bytes(expected)
             elif artifact.read_bytes() != expected:
                 raise SystemExit(f'{artifact.name} differs from shared root reader')
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence', 'EmitLeaf', 'EmitCatalog', 'EmitFileMapWire', 'EmitFileMapScan', 'EmitRecoveredRead', 'EmitFrame', 'EmitStagedMap', 'EmitEditReadback', 'EmitCrashFileView', 'EmitNamespacePath', 'SelectedFile', 'EmitLiveGraph', 'EmitFilesystemTrace', *line_modules], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence', 'EmitLeaf', 'EmitCatalog', 'EmitFileMapWire', 'EmitFileMapScan', 'EmitRecoveredRead', 'EmitFrame', 'EmitStagedMap', 'EmitEditReadback', 'EmitCrashFileView', 'EmitNamespacePath', 'SelectedFile', 'EmitLiveGraph', 'EmitFilesystemTrace', 'EmitPoolTrace', *line_modules], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines',
@@ -103,8 +103,10 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'Frontier.root_allocator', 'Frontier.stage_exact', 'Frontier.frontier_exact', 'LiveGraph.safe_exact', 'LiveGraph.add_safe',
                 'LiveGraph.scan_sound', 'generation_sound', 'generation_dead', 'never_resurrected', 'immutable_history', 'recovered_live',
                 'interleaving_exact', 'children_exact', 'file_exact', 'extra_in', 'files_coverage', 'filesystem_coverage', 'visits_refine',
-                'named_placement_allocated', 'enter_fetch']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace.\n' + ''.join(
+                'named_placement_allocated', 'enter_fetch', 'PoolTrace.collect_exact', 'PoolTrace.every_occurrence', 'PoolTrace.volume_exact',
+                'PoolTrace.fold_concat', 'PoolTrace.stream_exact', 'PoolTrace.volume_rows_exact', 'PoolTrace.verify_all',
+                'PoolTrace.selected_every_dataset', 'PoolTrace.unrelated_failure']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
@@ -112,6 +114,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     # Strip only Rocq's display wrapper. Never translate or repair the payload.
     for rendered, artifact in [
         ('rename-policy.out', member / 'rename_policy.inc'), ('rename-edits.out', member / 'rename_edits.inc'),
+        ('pool-catalog-walk.out', member / 'pool_catalog_walk.inc'), ('volume-walk.out', member / 'volume_walk.inc'),
         ('visit-frame.out', member / 'visit_frame.inc'), ('filesystem-walk.out', member / 'filesystem_walk.inc'),
         ('namespace-path.out', member / 'namespace_path.rs'), ('file-root-view.out', member / 'file_root_view.inc'), ('file-map-limit.out', member / 'file_map_limit.inc'), ('live-placement.out', member / 'live_placement.inc'), ('seal-root.out', member / 'seal_root.inc'), ('birth-publication.out', member / 'birth_publication.inc'), ('edit-publication.out', member / 'edit_publication.inc'),
         ('edit-charge.out', member / 'edit_charge.inc'), ('append-fits.out', member / 'append_fits.inc'),
@@ -135,7 +138,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
         elif artifact.read_bytes() != expected:
             raise SystemExit(f'{artifact.name} differs from checked model')
     # The shared printers emit full modules, including license and final newline.
-    for rendered, artifact in [('catalog_row', member / 'catalog_row.rs'), ('placement', member / 'leaf_placement.rs'), ('leaf_framing', member / 'leaf_framing.rs'),
+    for rendered, artifact in [('volume_row', member / 'volume_map_row.rs'), ('catalog_row', member / 'catalog_row.rs'), ('placement', member / 'leaf_placement.rs'), ('leaf_framing', member / 'leaf_framing.rs'),
                                ('frame_read', member / 'frame_read.rs'), ('frame_codec', root / 'crates/tidefs-canonical-frame/src/codec.rs')]:
         output = (work / (rendered + '.out')).read_text(encoding='ascii')
         expr = re.fullmatch(r'\s*=\s*"([^"]+\n)"\s*:\s*string\s*', output)

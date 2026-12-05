@@ -107,9 +107,6 @@ fn encode_inodes(inodes: &Inodes) -> Result<Vec<u8>, Error> {
     Tree::Inodes.encode(&rows)
 }
 impl Walk<'_> {
-    fn visit_frame(&mut self, p: FramePlacement) -> Result<Vec<u8>, Error> {
-        include!("visit_frame.inc")
-    }
     pub(super) fn filesystem(
         &mut self,
         id: DatasetId,
