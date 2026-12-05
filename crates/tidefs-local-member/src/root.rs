@@ -3,6 +3,7 @@
 mod binding;
 mod header;
 mod references;
+mod repair;
 mod scan;
 mod sector;
 // Preserve the decision tree emitted from the checked mirror policy.
@@ -59,10 +60,10 @@ pub struct RecoveredRoot {
     pub roots: RootSet,
 }
 
-#[derive(Clone, Copy)]
-struct Record {
-    root: RecoveredRoot,
-    parent: [u8; 32],
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) struct Record {
+    pub(super) root: RecoveredRoot,
+    pub(super) parent: [u8; 32],
 }
 #[derive(Clone, Copy)]
 enum Slot {
@@ -93,7 +94,7 @@ impl Slot {
     }
 }
 pub(super) struct RetainedRoots {
-    pub roots: Vec<RecoveredRoot>,
+    pub records: Vec<Record>,
     pub pairs: [RootPair; 2],
 }
 fn configuration(id: MemberIdentity) -> [u8; 32] {
@@ -153,10 +154,6 @@ fn sector_io(file: &File, offset: u64, bytes: &Sector, op: Effect) -> Result<(),
     Ok(())
 }
 
-fn store_copy(file: &File, offset: u64, bytes: &Sector) -> Result<(), Error> {
-    writer::single(|op| sector_io(file, offset, bytes, op))
-}
-
 impl FreshMember {
     /// Publish three already-stable metadata frames. The caller owns validation
     /// of their tree-specific contents and the durability of any children.
@@ -208,21 +205,29 @@ impl FreshMember {
 impl MemberReader {
     /// Before recycling the opposite parity, establish two durable witnesses
     /// for the selected tip. Never write the only good witness to repair itself.
-    pub(super) fn stabilize_selected(&self, root: RecoveredRoot) -> Result<(), Error> {
-        let rel = slot_offset(root.stamp.generation.get());
-        let offsets = [self.layout.backup() + rel, rel];
+    pub(super) fn stabilize_selected(&self, selected: Record) -> Result<(), Error> {
+        self.stabilize_using(selected, sector_io)
+    }
+    fn stabilize_using(
+        &self,
+        selected: Record,
+        mut io: impl FnMut(&File, u64, &Sector, Effect) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let generation = selected.root.stamp.generation.get();
+        let rel = slot_offset(generation);
+        let offsets = [rel, self.layout.backup() + rel];
         let mut copies = [[0; FRAME_BYTES]; 2];
-        let mut matches = [false; 2];
+        let mut slots = [Slot::Blank; 2];
         for (i, p) in offsets.iter().enumerate() {
             self.file.read_exact_at(&mut copies[i], *p)?;
-            matches[i] = matches!(decode(&copies[i],self.identity,self.layout,root.stamp.generation.get()%2)?,Slot::Valid(r) if r.root==root);
+            slots[i] = decode(&copies[i], self.identity, self.layout, generation % 2)?;
         }
-        match matches {
-            [true, true] => Ok(()),
-            [true, false] => store_copy(&self.file, offsets[1], &copies[0]),
-            [false, true] => store_copy(&self.file, offsets[0], &copies[1]),
-            [false, false] => Err(Error::AmbiguousRoots),
+        if let Some((dst, src)) = repair::choose(selected, slots[0], slots[1])? {
+            repair::restore(offsets[dst], offsets[src], |p, op| {
+                io(&self.file, p, &copies[src], op)
+            })?;
         }
+        Ok(())
     }
 
     /// Requires a quiescent, exclusively held member file. Select and verify
@@ -230,11 +235,11 @@ impl MemberReader {
     /// optional external freshness floor (0 if unknown), not an on-media hint.
     pub fn recover_root(&self, minimum: u64) -> Result<RecoveredRoot, Error> {
         let roots = self.retained_roots(minimum)?;
-        let tip = roots.roots.last().ok_or(Error::NoPublishedRoot)?;
+        let tip = roots.records.last().ok_or(Error::NoPublishedRoot)?.root;
         for p in tip.roots.refs() {
             self.read_frame(&p)?;
         }
-        Ok(*tip)
+        Ok(tip)
     }
 
     pub(super) fn retained_roots(&self, minimum: u64) -> Result<RetainedRoots, Error> {
@@ -265,16 +270,115 @@ impl MemberReader {
             }
         }
         scan::admit(&records, minimum)?;
-        Ok(RetainedRoots {
-            roots: records.into_iter().map(|r| r.root).collect(),
-            pairs,
-        })
+        Ok(RetainedRoots { records, pairs })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repair_that_damages_its_source_never_returns_an_owner() {
+        use crate::LocalPool;
+        let t = tempfile::tempdir().unwrap();
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [9; 16],
+        };
+        let vol = DatasetId([4; 16]);
+        let size = 2 * crate::LABEL_AREA_BYTES + BLOCK * 28;
+        for (src_is_backup, stale) in [(true, true), (false, false)] {
+            let path = t
+                .path()
+                .join(if src_is_backup { "backup" } else { "primary" });
+            let mut p = LocalPool::create_new(&path, id, size).unwrap();
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            let primary = 2 * BLOCK;
+            let backup = size - crate::LABEL_AREA_BYTES + primary;
+            let mut old = [0; FRAME_BYTES];
+            file.read_exact_at(&mut old, primary).unwrap();
+            p.create_volume(vol, 8192).unwrap();
+            let tip = p.write_volume(vol, 0, b"selected").unwrap();
+            assert_eq!(tip.generation.get(), 3);
+            drop(p);
+            let (src, dst) = if src_is_backup {
+                (backup, primary)
+            } else {
+                (primary, backup)
+            };
+            file.write_all_at(if stale { &old } else { &[0; FRAME_BYTES] }, dst)
+                .unwrap();
+            file.sync_all().unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let failed = LocalPool::import_with_repair(&path, id, 3, |member, selected| {
+                member.stabilize_using(selected, |f, off, b, op| {
+                    sector_io(f, off, b, op)?;
+                    if op == Effect::Write {
+                        assert_eq!(off, dst);
+                        f.write_all_at(b"!", src)?;
+                    }
+                    Ok(())
+                })
+            });
+            assert!(matches!(failed,Err(Error::RootReadback {offset}) if offset==src));
+            // No first-free update and no new takeover generation; the only
+            // changes are the two sectors involved in the attempted repair.
+            let after = std::fs::read(&path).unwrap();
+            let mut expected = before.clone();
+            expected[dst as usize..dst as usize + FRAME_BYTES]
+                .copy_from_slice(&before[src as usize..src as usize + FRAME_BYTES]);
+            expected[src as usize] = b'!';
+            assert!(expected == after);
+            let reader = MemberReader::open(&path, id).unwrap();
+            let v = reader.recover_pool(3).unwrap();
+            assert_eq!(v.stamp(), tip);
+            assert_eq!(v.read_volume(vol, 0, 8).unwrap(), b"selected");
+            drop(v);
+            drop(reader);
+            // A new exclusive import repairs from the opposite surviving copy.
+            drop(LocalPool::import(&path, id, 3).unwrap());
+            let reader = MemberReader::open(&path, id).unwrap();
+            let v = reader.recover_pool(4).unwrap();
+            assert_eq!(v.stamp().generation.get(), 4);
+            assert_eq!(v.read_volume(vol, 0, 8).unwrap(), b"selected");
+        }
+    }
+
+    #[test]
+    fn an_authentic_conflicting_peer_is_not_overwritten_during_takeover() {
+        use crate::LocalPool;
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [9; 16],
+        };
+        let size = 2 * crate::LABEL_AREA_BYTES + BLOCK * 16;
+        let mut p = LocalPool::create_new(&path, id, size).unwrap();
+        p.create_volume(DatasetId([4; 16]), 8192).unwrap();
+        drop(p);
+        let backup = size - crate::LABEL_AREA_BYTES + BLOCK;
+        let mut changed = None;
+        let takeover = LocalPool::import_with_repair(&path, id, 2, |m, r| {
+            // A separately checksummed same-generation descriptor with a
+            // different parent appears after recovery. One matching copy
+            // must not give the new writer permission to erase this evidence.
+            let conflict = encode(id, r.root.stamp.generation, [0xee; 32], r.root.roots);
+            m.file.write_all_at(&conflict, backup)?;
+            m.file.sync_all()?;
+            changed = Some(std::fs::read(&path)?);
+            m.stabilize_selected(r)
+        });
+        assert!(matches!(takeover, Err(Error::AmbiguousRoots)));
+        assert!(std::fs::read(&path).unwrap() == changed.unwrap());
+        let m = MemberReader::open(&path, id).unwrap();
+        assert!(matches!(m.recover_pool(2), Err(Error::AmbiguousRoots)));
+    }
 
     #[test]
     fn uncertain_publication_stops_at_each_effect_and_fences_the_writer() {

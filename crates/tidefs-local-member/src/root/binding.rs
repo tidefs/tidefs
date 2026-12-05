@@ -56,9 +56,9 @@ impl RecoveredRoot {
         Ok((p.frame.key.version, member.read_frame(&p)?))
     }
 }
-pub(crate) fn walk<V>(
-    roots: &[RecoveredRoot],
-    mut visit: impl FnMut(Option<V>, RecoveredRoot) -> Result<V, Error>,
+pub(crate) fn walk<R: Copy, V>(
+    roots: &[R],
+    mut visit: impl FnMut(Option<V>, R) -> Result<V, Error>,
 ) -> Result<V, Error> {
     let mut view = None;
     for &root in roots {

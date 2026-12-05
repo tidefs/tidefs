@@ -24,6 +24,6 @@ Definition source := List.concat [
  ["}; Ok(Slot::Valid(Record{root:RecoveredRoot{stamp:RootStamp{generation,digest},roots},parent}))}";
  "impl RecoveredRoot {"; "pub(crate) fn read_catalog(self, member:&MemberReader)->Result<(u64,Vec<u8>),Error>{";
  read_ref;
- "pub(crate) fn walk<V>(roots:&[RecoveredRoot], mut visit:impl FnMut(Option<V>,RecoveredRoot)->Result<V,Error>)->Result<V,Error>{";
+ "pub(crate) fn walk<R:Copy,V>(roots:&[R], mut visit:impl FnMut(Option<V>,R)->Result<V,Error>)->Result<V,Error>{";
  "let mut view=None; for &root in roots {view=Some(visit(view,root)?);} view.ok_or(Error::NoPublishedRoot)}"]].
 Goal True. Proof. let rec emit xs := lazymatch xs with nil => idtac | ?x :: ?tl => idtac x; emit tl end in let xs := (eval vm_compute in source) in emit xs. exact I. Qed.

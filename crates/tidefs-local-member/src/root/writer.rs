@@ -21,9 +21,3 @@ pub(super) fn publish(
     io(backup, Effect::Readback)?;
     Ok(())
 }
-pub(super) fn single(mut io: impl FnMut(Effect) -> Result<(), Error>) -> Result<(), Error> {
-    io(Effect::Write)?;
-    io(Effect::Flush)?;
-    io(Effect::Readback)?;
-    Ok(())
-}

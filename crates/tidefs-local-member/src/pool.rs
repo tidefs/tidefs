@@ -141,6 +141,7 @@ pub struct PoolView<'a> {
     pairs: [crate::RootPair; 2],
     reader: &'a MemberReader,
     root: RecoveredRoot,
+    parent: [u8; 32],
     first_free: u64,
     catalog: Catalog,
 }
@@ -249,7 +250,8 @@ impl MemberReader {
         let mut frontier = LABEL_AREA_BYTES;
         let mut previous = BTreeSet::new();
         let scanned = self.retained_roots(minimum)?;
-        crate::root::walk(&scanned.roots, |_, root| {
+        crate::root::walk(&scanned.records, |_, record| {
+            let root = record.root;
             let start = allocator_frontier::read(self, root, frontier)?;
             let mut walk = Walk {
                 reader: self,
@@ -266,6 +268,7 @@ impl MemberReader {
                 pairs: scanned.pairs,
                 reader: self,
                 root,
+                parent: record.parent,
                 first_free: start,
                 catalog,
             })
@@ -326,6 +329,16 @@ impl LocalPool {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn import_with_repair(
+        path: &Path,
+        id: MemberIdentity,
+        minimum: u64,
+        stabilize: impl FnOnce(&MemberReader, crate::root::Record) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
+        Self::import_checked_using(path, id, minimum, 0, |_| Ok(()), stabilize)
+    }
+
     fn import_checked(
         path: &Path,
         id: MemberIdentity,
@@ -333,10 +346,29 @@ impl LocalPool {
         mutation_frames: u64,
         admit: impl FnOnce(&Catalog) -> Result<(), Error>,
     ) -> Result<Self, Error> {
+        Self::import_checked_using(
+            path,
+            id,
+            minimum,
+            mutation_frames,
+            admit,
+            MemberReader::stabilize_selected,
+        )
+    }
+
+    fn import_checked_using(
+        path: &Path,
+        id: MemberIdentity,
+        minimum: u64,
+        mutation_frames: u64,
+        admit: impl FnOnce(&Catalog) -> Result<(), Error>,
+        stabilize: impl FnOnce(&MemberReader, crate::root::Record) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
         let member = MemberReader::open_locked(path, id, true)?;
         member.file.sync_all()?;
         let PoolView {
             root,
+            parent,
             first_free,
             catalog,
             ..
@@ -356,7 +388,7 @@ impl LocalPool {
         if (end - next) / BLOCK < mutation_frames + takeover_frames {
             return Err(Error::NoSpace);
         }
-        member.stabilize_selected(root)?;
+        stabilize(&member, crate::root::Record { root, parent })?;
         let mut writer = FreshMember {
             member,
             next,

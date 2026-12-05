@@ -15,8 +15,6 @@ Definition source := List.concat [
    "use super::Error;"; "#[derive(Clone, Copy, Debug, Eq, PartialEq)]";
    "pub(super) enum Effect { Write, Flush, Readback }";
    "pub(super) fn publish(primary:u64, backup:u64, mut io: impl FnMut(u64, Effect) -> Result<(), Error>) -> Result<(), Error> {"];
-  map call LabelReview.program; ["Ok(())"; "}";
-   "pub(super) fn single(mut io: impl FnMut(Effect) -> Result<(), Error>) -> Result<(), Error> {"];
-  map single_call one; ["Ok(())"; "}"]].
+  map call LabelReview.program; ["Ok(())"; "}"]].
 Ltac emit lines := lazymatch lines with nil => idtac | ?line :: ?tail => idtac line; emit tail end.
 Goal True. let lines := eval vm_compute in source in emit lines. exact I. Qed.
