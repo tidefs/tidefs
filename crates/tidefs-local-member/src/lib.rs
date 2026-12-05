@@ -7,7 +7,10 @@
 //! No writable reimport is provided until root selection and allocator recovery
 //! can establish which extents are safe to reuse.
 
+mod leaf;
+mod pool;
 mod root;
+pub use pool::{LocalPool, PoolView};
 pub use root::{PoolTree, RecoveredRoot, RootSet, RootStamp};
 
 use std::fmt;
@@ -53,6 +56,12 @@ pub enum Error {
     WriterFenced,
     NoPublishedRoot,
     InvalidRoot,
+    InvalidLeaf,
+    InvalidAllocation,
+    InvalidVolume,
+    VolumeExists,
+    VolumeNotFound,
+    ProfileLimit,
     AmbiguousRoots,
     RootBelowFloor,
     RootGenerationExhausted,

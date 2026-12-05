@@ -48,7 +48,7 @@ pub struct RootSet {
     pub lifecycle: FramePlacement,
 }
 impl RootSet {
-    fn refs(self) -> [FramePlacement; 3] {
+    pub(super) fn refs(self) -> [FramePlacement; 3] {
         [self.catalog, self.allocator, self.lifecycle]
     }
 }
@@ -265,6 +265,15 @@ impl MemberReader {
     /// the three direct root frames without rewriting media. `minimum` is an
     /// optional external freshness floor (0 if unknown), not an on-media hint.
     pub fn recover_root(&self, minimum: u64) -> Result<RecoveredRoot, Error> {
+        let roots = self.retained_roots(minimum)?;
+        let tip = roots.last().ok_or(Error::NoPublishedRoot)?;
+        for p in tip.roots.refs() {
+            self.read_frame(&p)?;
+        }
+        Ok(*tip)
+    }
+
+    pub(super) fn retained_roots(&self, minimum: u64) -> Result<Vec<RecoveredRoot>, Error> {
         let mut records = Vec::with_capacity(4);
         for parity in 0..2 {
             let rel = slot_offset(parity);
@@ -314,11 +323,7 @@ impl MemberReader {
                 return Err(Error::AmbiguousRoots);
             }
         }
-        // Never try an older descriptor if the selected root's metadata fails.
-        for p in tip.root.roots.refs() {
-            self.read_frame(&p)?;
-        }
-        Ok(tip.root)
+        Ok(records.into_iter().map(|r| r.root).collect())
     }
 }
 

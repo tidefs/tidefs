@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Single-member, append-only allocation. No writable reimport, reclamation,
+//! snapshots or intent replay. Reject trees outside the supported leaf profile.
+use crate::leaf::{decode_ref, push_ref, u64_at, Tree};
+use crate::{
+    Error, FramePlacement, FreshMember, MemberIdentity, MemberReader, PoolTree, RecoveredRoot,
+    RootSet, RootStamp, BLOCK, LABEL_AREA_BYTES,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
+    path::Path,
+};
+use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
+
+const CHUNK: u64 = MAX_PAYLOAD as u64;
+const MAX_IO: usize = 128 * 1024;
+type Directory = BTreeMap<[u8; 16], Volume>;
+#[derive(Clone)]
+struct Volume {
+    capacity: u64,
+    manifest: FramePlacement,
+    chunks: BTreeMap<u64, FramePlacement>,
+}
+
+fn key(id: DatasetId, kind: Kind, ordinal: u64, ver: NonZeroU64) -> FrameKey {
+    let tag = match kind {
+        Kind::Metadata => *b"TIDE:VOL:MAP:v1\0",
+        Kind::Data => *b"TIDE:VOL:RAW:v1\0",
+    };
+    FrameKey {
+        dataset: id,
+        object: ObjectId(tag),
+        kind,
+        version: ver.get(),
+        ordinal,
+    }
+}
+fn valid_capacity(n: u64) -> Result<(), Error> {
+    if n == 0 || n % BLOCK != 0 {
+        Err(Error::InvalidVolume)
+    } else {
+        Ok(())
+    }
+}
+fn chunk_len(capacity: u64, ordinal: u64) -> Result<usize, Error> {
+    let start = ordinal
+        .checked_mul(CHUNK)
+        .filter(|n| *n < capacity)
+        .ok_or(Error::InvalidVolume)?;
+    Ok((capacity - start).min(CHUNK) as usize)
+}
+fn range(capacity: u64, offset: u64, len: usize) -> Result<u64, Error> {
+    if len > MAX_IO {
+        return Err(Error::ProfileLimit);
+    }
+    offset
+        .checked_add(len as u64)
+        .filter(|end| *end <= capacity)
+        .ok_or(Error::InvalidVolume)
+}
+fn encode_catalog(volumes: &Directory) -> Result<Vec<u8>, Error> {
+    let mut rows = Vec::new();
+    for (id, v) in volumes {
+        rows.extend_from_slice(&2u64.to_le_bytes());
+        rows.extend_from_slice(id);
+        rows.extend_from_slice(&v.capacity.to_le_bytes());
+        push_ref(&mut rows, &v.manifest);
+    }
+    Tree::Catalog.encode(&rows)
+}
+fn encode_map(chunks: &BTreeMap<u64, FramePlacement>) -> Result<Vec<u8>, Error> {
+    let mut rows = Vec::new();
+    for (ordinal, p) in chunks {
+        rows.extend_from_slice(&ordinal.to_le_bytes());
+        push_ref(&mut rows, p);
+    }
+    Tree::Volume.encode(&rows)
+}
+fn encode_allocator(start: u64, end: u64) -> Result<Vec<u8>, Error> {
+    if start == end {
+        return Tree::Free.encode(&[]);
+    }
+    let len = end.checked_sub(start).ok_or(Error::NoSpace)?;
+    let mut row = start.to_le_bytes().to_vec();
+    row.extend_from_slice(&len.to_le_bytes());
+    Tree::Free.encode(&row)
+}
+fn free_start(reader: &MemberReader, root: RecoveredRoot) -> Result<u64, Error> {
+    let bytes = reader.read_frame(&root.roots.allocator)?;
+    let mut rows = Tree::Free.rows(&bytes)?;
+    let end = reader.layout.backup();
+    if let Some(row) = rows.next() {
+        let start = u64_at(row, 0);
+        let len = u64_at(row, 8);
+        if rows.next().is_some()
+            || !reader.layout.contains_frame(start)
+            || start.checked_add(len) != Some(end)
+        {
+            return Err(Error::InvalidAllocation);
+        }
+        Ok(start)
+    } else {
+        Ok(end)
+    }
+}
+
+/// The verified live view is tied to the reader that supplied it. Do not mix
+/// a recovered map with a file opened for another member or generation.
+pub struct PoolView<'a> {
+    reader: &'a MemberReader,
+    stamp: RootStamp,
+    first_free: u64,
+    volumes: Directory,
+}
+impl PoolView<'_> {
+    pub fn stamp(&self) -> RootStamp {
+        self.stamp
+    }
+    /// Committed suffix size, not writable admission or post-crash reuse authority.
+    pub fn remaining_append_bytes(&self) -> u64 {
+        self.reader.layout.backup() - self.first_free
+    }
+    pub fn volume_capacity(&self, id: DatasetId) -> Option<u64> {
+        self.volumes.get(&id.0).map(|v| v.capacity)
+    }
+    pub fn read_volume(&self, id: DatasetId, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
+        let volume = self.volumes.get(&id.0).ok_or(Error::VolumeNotFound)?;
+        let end = range(volume.capacity, offset, len)?;
+        let mut out = vec![0; len];
+        let mut pos = offset;
+        while pos < end {
+            let ord = pos / CHUNK;
+            let within = (pos % CHUNK) as usize;
+            let take = (end - pos).min(CHUNK - pos % CHUNK) as usize;
+            if let Some(p) = volume.chunks.get(&ord) {
+                let data = self.reader.read_frame(p)?;
+                let i = (pos - offset) as usize;
+                out[i..i + take].copy_from_slice(&data[within..within + take]);
+            }
+            pos += take as u64;
+        }
+        Ok(out)
+    }
+}
+
+type KeyTuple = ([u8; 16], [u8; 16], u64, u64, u8);
+#[derive(Default)]
+struct Retained {
+    places: BTreeMap<u64, FramePlacement>,
+    identities: BTreeMap<KeyTuple, ([u8; 32], u32)>,
+}
+struct Walk<'a> {
+    reader: &'a MemberReader,
+    frontier: u64,
+    seen: BTreeSet<u64>,
+    previous: &'a BTreeSet<u64>,
+    previous_frontier: u64,
+    retained: &'a mut Retained,
+}
+impl Walk<'_> {
+    fn live(&mut self, p: FramePlacement) -> Result<(), Error> {
+        if p.offset >= self.frontier
+            || (p.offset < self.previous_frontier && !self.previous.contains(&p.offset))
+            || !self.seen.insert(p.offset)
+        {
+            return Err(Error::InvalidAllocation);
+        }
+        if self
+            .retained
+            .places
+            .insert(p.offset, p)
+            .is_some_and(|prior| prior != p)
+        {
+            return Err(Error::InvalidAllocation);
+        }
+        let k = p.frame.key;
+        let identity = (
+            k.dataset.0,
+            k.object.0,
+            k.version,
+            k.ordinal,
+            if k.kind == Kind::Data { 1 } else { 2 },
+        );
+        let contents = (p.frame.digest, p.frame.payload_len);
+        if self
+            .retained
+            .identities
+            .insert(identity, contents)
+            .is_some_and(|prior| prior != contents)
+        {
+            return Err(Error::InvalidLeaf);
+        }
+        Ok(())
+    }
+    fn volume(
+        &mut self,
+        id: DatasetId,
+        capacity: u64,
+        manifest: FramePlacement,
+    ) -> Result<Volume, Error> {
+        self.live(manifest)?;
+        let bytes = self.reader.read_frame(&manifest)?;
+        let mut chunks = BTreeMap::new();
+        for row in Tree::Volume.rows(&bytes)? {
+            let ordinal = u64_at(row, 0);
+            if chunks.last_key_value().is_some_and(|(k, _)| *k >= ordinal) {
+                return Err(Error::InvalidVolume);
+            }
+            let p = decode_ref(
+                &row[8..],
+                self.reader.identity,
+                manifest.frame.key.version,
+                |v| key(id, Kind::Data, ordinal, v),
+            )?;
+            if p.frame.payload_len as usize != chunk_len(capacity, ordinal)? {
+                return Err(Error::InvalidVolume);
+            }
+            self.live(p)?;
+            self.reader.read_frame(&p)?;
+            chunks.insert(ordinal, p);
+        }
+        Ok(Volume {
+            capacity,
+            manifest,
+            chunks,
+        })
+    }
+    fn catalog(&mut self, root: RecoveredRoot) -> Result<Directory, Error> {
+        for p in root.roots.refs() {
+            self.live(p)?;
+        }
+        let lifecycle = self.reader.read_frame(&root.roots.lifecycle)?;
+        if Tree::Lifecycle.rows(&lifecycle)?.next().is_some() {
+            return Err(Error::InvalidLeaf);
+        }
+        let bytes = self.reader.read_frame(&root.roots.catalog)?;
+        let mut vols = Directory::new();
+        for row in Tree::Catalog.rows(&bytes)? {
+            if u64_at(row, 0) != 2 {
+                return Err(Error::InvalidLeaf);
+            }
+            let id = DatasetId(row[8..24].try_into().unwrap());
+            if id.0 == self.reader.identity.pool
+                || vols.last_key_value().is_some_and(|(k, _)| *k >= id.0)
+            {
+                return Err(Error::InvalidVolume);
+            }
+            let capacity = u64_at(row, 24);
+            valid_capacity(capacity)?;
+            let manifest = decode_ref(
+                &row[32..],
+                self.reader.identity,
+                root.roots.catalog.frame.key.version,
+                |v| key(id, Kind::Metadata, 0, v),
+            )?;
+            vols.insert(id.0, self.volume(id, capacity, manifest)?);
+        }
+        Ok(vols)
+    }
+}
+impl MemberReader {
+    /// Validate every retained root, including its transitive volume data. A
+    /// later descriptor cannot declare the predecessor's allocations free.
+    pub fn recover_pool(&self, minimum: u64) -> Result<PoolView<'_>, Error> {
+        let mut retained = Retained::default();
+        let mut frontier = LABEL_AREA_BYTES;
+        let mut previous = BTreeSet::new();
+        let mut view = None;
+        for root in self.retained_roots(minimum)? {
+            let start = free_start(self, root)?;
+            if start < frontier {
+                return Err(Error::InvalidAllocation);
+            }
+            let mut walk = Walk {
+                reader: self,
+                frontier: start,
+                previous: &previous,
+                previous_frontier: frontier,
+                seen: BTreeSet::new(),
+                retained: &mut retained,
+            };
+            let volumes = walk.catalog(root)?;
+            previous = walk.seen;
+            frontier = start;
+            view = Some(PoolView {
+                reader: self,
+                stamp: root.stamp,
+                first_free: start,
+                volumes,
+            });
+        }
+        view.ok_or(Error::NoPublishedRoot)
+    }
+}
+
+/// Writer for a newly created local pool. Only this typed transaction path
+/// establishes the leaf/allocator invariants checked by `recover_pool`.
+pub struct LocalPool {
+    member: FreshMember,
+    volumes: Directory,
+}
+impl LocalPool {
+    pub fn create_new(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
+        // Check before creating anything; three root leaves are mandatory.
+        super::Layout::new(size)?;
+        if size < 2 * LABEL_AREA_BYTES + 3 * BLOCK {
+            return Err(Error::NoSpace);
+        }
+        let mut p = Self {
+            member: FreshMember::create_new(path, id, size)?,
+            volumes: Directory::new(),
+        };
+        p.commit(Directory::new(), NonZeroU64::MIN)?;
+        Ok(p)
+    }
+    fn revision(&self) -> Result<NonZeroU64, Error> {
+        if self.member.fenced {
+            return Err(Error::WriterFenced);
+        }
+        self.member
+            .head
+            .and_then(|(s, _)| s.generation.checked_add(1))
+            .ok_or(Error::RootGenerationExhausted)
+    }
+    fn reserve(&self, frames: u64) -> Result<(), Error> {
+        if self.member.fenced {
+            return Err(Error::WriterFenced);
+        }
+        if frames > (self.member.member.layout.backup() - self.member.next) / BLOCK {
+            Err(Error::NoSpace)
+        } else {
+            Ok(())
+        }
+    }
+    fn commit(&mut self, volumes: Directory, g: NonZeroU64) -> Result<RootStamp, Error> {
+        let pool = self.member.member.identity.pool;
+        let cat = encode_catalog(&volumes)?;
+        self.reserve(if self.member.head.is_none() { 3 } else { 2 })?;
+        let catalog = self
+            .member
+            .persist_frame(PoolTree::Catalog.key(pool, g), &cat)?;
+        let lifecycle = match self.member.head {
+            Some((_, r)) => r.lifecycle,
+            None => self.member.persist_frame(
+                PoolTree::Lifecycle.key(pool, g),
+                &Tree::Lifecycle.encode(&[])?,
+            )?,
+        };
+        let free = encode_allocator(self.member.next + BLOCK, self.member.member.layout.backup())?;
+        let allocator = self
+            .member
+            .persist_frame(PoolTree::Allocator.key(pool, g), &free)?;
+        let stamp = self.member.publish_root(RootSet {
+            catalog,
+            allocator,
+            lifecycle,
+        })?;
+        self.volumes = volumes;
+        Ok(stamp)
+    }
+    pub fn create_volume(&mut self, id: DatasetId, capacity: u64) -> Result<RootStamp, Error> {
+        let g = self.revision()?;
+        valid_capacity(capacity)?;
+        if id.0 == self.member.member.identity.pool {
+            return Err(Error::InvalidVolume);
+        }
+        if self.volumes.contains_key(&id.0) {
+            return Err(Error::VolumeExists);
+        }
+        if self.volumes.len() == Tree::Catalog.limit() {
+            return Err(Error::ProfileLimit);
+        }
+        self.reserve(3)?;
+        let manifest = self
+            .member
+            .persist_frame(key(id, Kind::Metadata, 0, g), &Tree::Volume.encode(&[])?)?;
+        let mut volumes = self.volumes.clone();
+        volumes.insert(
+            id.0,
+            Volume {
+                capacity,
+                manifest,
+                chunks: BTreeMap::new(),
+            },
+        );
+        self.commit(volumes, g)
+    }
+    /// One bounded, all-or-none logical range update in this profile. Does not
+    /// expose device-sector/FUA flags or implement a block frontend by itself.
+    pub fn write_volume(
+        &mut self,
+        id: DatasetId,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<RootStamp, Error> {
+        let g = self.revision()?;
+        let mut volumes = self.volumes.clone();
+        let v = volumes.get_mut(&id.0).ok_or(Error::VolumeNotFound)?;
+        let end = range(v.capacity, offset, data.len())?;
+        if data.is_empty() {
+            return Ok(self.member.head.expect("initialized pool").0);
+        }
+        let first = offset / CHUNK;
+        let last = (end - 1) / CHUNK;
+        let new = (first..=last)
+            .filter(|ord| !v.chunks.contains_key(ord))
+            .count();
+        if new > Tree::Volume.limit() - v.chunks.len() {
+            return Err(Error::ProfileLimit);
+        }
+        self.reserve(last - first + 1 + 3)?;
+        // Read old authenticated bytes before staging anything. Only absent
+        // extents synthesize zeroes. One new catalog root publishes all pieces.
+        let mut updates = Vec::new();
+        let mut pos = offset;
+        for ord in first..=last {
+            let mut bytes = match v.chunks.get(&ord) {
+                Some(p) => self
+                    .member
+                    .member
+                    .read_frame(p)
+                    .inspect_err(|_| self.member.fenced = true)?,
+                None => vec![0; chunk_len(v.capacity, ord)?],
+            };
+            let within = (pos % CHUNK) as usize;
+            let take = (bytes.len() - within).min((end - pos) as usize);
+            let i = (pos - offset) as usize;
+            bytes[within..within + take].copy_from_slice(&data[i..i + take]);
+            pos += take as u64;
+            updates.push((ord, bytes));
+        }
+        for (ord, bytes) in updates {
+            v.chunks.insert(
+                ord,
+                self.member
+                    .persist_frame(key(id, Kind::Data, ord, g), &bytes)?,
+            );
+        }
+        v.manifest = self
+            .member
+            .persist_frame(key(id, Kind::Metadata, 0, g), &encode_map(&v.chunks)?)?;
+        self.commit(volumes, g)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::VIRGIN;
+    use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
+    #[test]
+    fn checksum_valid_allocator_cannot_free_a_transitive_data_frame() {
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let vol = DatasetId([3; 16]);
+        let g = NonZeroU64::MIN;
+        let t = tempfile::tempdir().unwrap();
+        for (start, valid) in [(4, false), (5, true)] {
+            let path = t.path().join(format!("member-{start}"));
+            let size = 2 * LABEL_AREA_BYTES + 8 * BLOCK;
+            let mut w = FreshMember::create_new(&path, id, size).unwrap();
+            // Deliberately put the data frame AFTER all three direct roots.
+            let pos = LABEL_AREA_BYTES + 4 * BLOCK;
+            let mut image = [0; FRAME_BYTES];
+            let data = [42; MAX_PAYLOAD];
+            let expected = FramePlacement {
+                identity: id,
+                offset: pos,
+                allocation_generation: VIRGIN,
+                frame: encode_into(key(vol, Kind::Data, 0, g), &data, &mut image).unwrap(),
+            };
+            let lifecycle = w
+                .persist_frame(
+                    PoolTree::Lifecycle.key(id.pool, g),
+                    &Tree::Lifecycle.encode(&[]).unwrap(),
+                )
+                .unwrap();
+            let allocator = w
+                .persist_frame(
+                    PoolTree::Allocator.key(id.pool, g),
+                    &encode_allocator(LABEL_AREA_BYTES + start * BLOCK, size - LABEL_AREA_BYTES)
+                        .unwrap(),
+                )
+                .unwrap();
+            let chunks = BTreeMap::from([(0, expected)]);
+            let manifest = w
+                .persist_frame(
+                    key(vol, Kind::Metadata, 0, g),
+                    &encode_map(&chunks).unwrap(),
+                )
+                .unwrap();
+            let volumes = BTreeMap::from([(
+                vol.0,
+                Volume {
+                    capacity: BLOCK,
+                    manifest,
+                    chunks,
+                },
+            )]);
+            let catalog = w
+                .persist_frame(
+                    PoolTree::Catalog.key(id.pool, g),
+                    &encode_catalog(&volumes).unwrap(),
+                )
+                .unwrap();
+            assert_eq!(
+                w.persist_frame(expected.frame.key, &data).unwrap(),
+                expected
+            );
+            w.publish_root(RootSet {
+                catalog,
+                allocator,
+                lifecycle,
+            })
+            .unwrap();
+            drop(w);
+            let m = MemberReader::open(&path, id).unwrap();
+            assert!(m.recover_root(1).is_ok());
+            if valid {
+                assert_eq!(
+                    m.recover_pool(1).unwrap().read_volume(vol, 0, 2).unwrap(),
+                    [42; 2]
+                );
+            } else {
+                assert!(matches!(m.recover_pool(1), Err(Error::InvalidAllocation)));
+            }
+        }
+    }
+}
