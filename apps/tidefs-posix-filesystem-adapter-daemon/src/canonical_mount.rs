@@ -186,6 +186,10 @@ mod linux {
     impl Filesystem for Adapter {
         fn init(&mut self, _: &Request<'_>, config: &mut fuser::KernelConfig) -> Result<(), i32> {
             if self.view.is_writable() {
+                // Bound each stable-on-reply transaction even if the kernel offers more pages.
+                config
+                    .set_max_write(64 * 1024)
+                    .map_err(|_| libc::EOPNOTSUPP)?;
                 // Admit the open and its truncate together, never as a size
                 // mutation followed by a separately refusable open.
                 config
@@ -244,7 +248,6 @@ mod linux {
                 || req.uid() != self.uid
                 || req.gid() != self.gid
                 || flags & libc::O_ACCMODE == 3
-                || flags & libc::O_APPEND != 0
             {
                 return r.error(libc::EOPNOTSUPP);
             }
@@ -354,7 +357,7 @@ mod linux {
                 return r.error(libc::EROFS);
             }
             let truncate = flags & libc::O_TRUNC != 0;
-            if mode == 3 || flags & libc::O_APPEND != 0 || (truncate && mode == libc::O_RDONLY) {
+            if mode == 3 || (truncate && mode == libc::O_RDONLY) {
                 return r.error(libc::EOPNOTSUPP);
             }
             if ino == ROOT {
@@ -470,7 +473,7 @@ mod linux {
             off: i64,
             data: &[u8],
             write_flags: u32,
-            flags: i32,
+            _: i32,
             _: Option<u64>,
             r: fuser::ReplyWrite,
         ) {
@@ -484,16 +487,17 @@ mod linux {
             if mode == libc::O_RDONLY {
                 return r.error(libc::EBADF);
             }
-            if flags & libc::O_APPEND != 0
-                || write_flags
-                    & !(fuser::consts::FUSE_WRITE_LOCKOWNER | fuser::consts::FUSE_WRITE_KILL_PRIV)
-                    != 0
+            if write_flags
+                & !(fuser::consts::FUSE_WRITE_LOCKOWNER | fuser::consts::FUSE_WRITE_KILL_PRIV)
+                != 0
             {
                 return r.error(libc::EOPNOTSUPP);
             }
             let Ok(off) = u64::try_from(off) else {
                 return r.error(libc::EINVAL);
             };
+            // The one writable kernel selects the position for the whole append syscall.
+            // Honor its supplied offset for each fragment; don't re-select EOF per WRITE.
             match self.view.write(n, off, data) {
                 Ok(()) => r.written(data.len() as u32),
                 Err(e) => r.error(errno(e)),

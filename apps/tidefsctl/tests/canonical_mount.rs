@@ -856,3 +856,86 @@ fn mounted_exchange_publishes_both_names_without_retargeting_open_descriptors() 
     assert!(!point.join("missing").exists());
     drop(unmount(guard));
 }
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_concurrent_appends_preserve_record_boundaries_and_reported_prefixes() {
+    use std::{
+        io::{Seek, Write},
+        os::unix::fs::{FileExt, OpenOptionsExt},
+        sync::Barrier,
+    };
+    const N: usize = 96 * 1024;
+    for (slots, expect_short) in [(160, false), (90, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member");
+        let point = dir.path().join("mounted");
+        fs::create_dir(&point).unwrap();
+        let mut pool =
+            LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + slots * 4096).unwrap();
+        let floor = pool.create_filesystem(FS).unwrap().generation.get();
+        drop(pool);
+        let guard = mount(dir, true, floor);
+        let path = point.join("log");
+        let alias = point.join("alias");
+        let mut a = fs::OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        a.write_all(b"seed").unwrap();
+        // Linux pwrite on an O_APPEND description appends without moving f_pos.
+        assert_eq!(a.write_at(b"!", 0).unwrap(), 1);
+        assert_eq!(a.stream_position().unwrap(), 4);
+        assert_eq!(fs::read(&path).unwrap(), b"seed!");
+        fs::hard_link(&path, &alias).unwrap();
+        let b = fs::OpenOptions::new().append(true).open(&alias).unwrap();
+        let rec_a: Vec<u8> = (0..N).map(|i| (i % 113) as u8).collect();
+        let rec_b: Vec<u8> = rec_a.iter().map(|b| b + 128).collect();
+        let start = Barrier::new(2);
+        let write_once = |mut f: fs::File, data: &[u8]| {
+            start.wait();
+            // Exactly one syscall, not write_all: a positive short count is observable.
+            let n = f.write(data).unwrap();
+            let pos = f.stream_position().unwrap();
+            if n < data.len() {
+                // The rejected fragment still doesn't fit; a retry must not consume any offset.
+                let err = f.write(&data[n..]).unwrap_err();
+                assert_eq!(err.raw_os_error(), Some(28)); // Linux ENOSPC
+                assert_eq!(f.stream_position().unwrap(), pos);
+            }
+            f.sync_all().unwrap();
+            (n, pos)
+        };
+        let ((na, pa), (nb, pb)) = std::thread::scope(|s| {
+            let left = s.spawn(|| write_once(a, &rec_a));
+            let right = s.spawn(|| write_once(b, &rec_b));
+            (left.join().unwrap(), right.join().unwrap())
+        });
+        if expect_short {
+            assert_eq!(na.max(nb), N);
+            assert!((1..N).contains(&na.min(nb)));
+        } else {
+            assert_eq!((na, nb), (N, N));
+        }
+        let mut want = b"seed!".to_vec();
+        let mut records = [(pa, &rec_a[..na]), (pb, &rec_b[..nb])];
+        records.sort_by_key(|r| r.0);
+        for (pos, record) in records {
+            want.extend_from_slice(record);
+            assert_eq!(pos, want.len() as u64);
+        }
+        let dir = unmount(guard);
+        // Takeover, create, seed, positional append, link; plus >=2 WRITE replies
+        // for each complete 96 KiB syscall (one reply for a short prefix).
+        let guard = mount(dir, false, floor + 5 + if expect_short { 3 } else { 4 });
+        let actual = fs::read(&alias).unwrap();
+        assert_eq!(actual.len(), want.len());
+        assert!(
+            actual == want,
+            "acknowledged records overlap, interleave or contain the wrong prefix"
+        );
+        drop(unmount(guard));
+    }
+}
