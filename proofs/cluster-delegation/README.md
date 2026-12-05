@@ -96,3 +96,10 @@ exact successful completion the corresponding holder pin prevents return. Once
 quarantined, even a later matching report cannot release it. This assumes the
 provider attributes completions correctly; the proof does not verify its DMA,
 the C shim or hardware teardown.
+
+`CommittedWrite.v` uses the reservation table's actual recall transition. A
+closed grant cannot change the root, and a fresh root change requires an open
+writer and the expected old root. An exactly retried, already decided operation
+returns its first outcome even under a different reservation table. The model
+abstracts immutable contents and request digests; it does not prove a BLAKE3
+property, byte-level codec correctness, Raft, or hardware persistence.
