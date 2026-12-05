@@ -68,11 +68,7 @@ impl FileData {
         }
     }
     pub(super) fn len(&self) -> usize {
-        self.indirect
-            .as_ref()
-            .map_or(self.root.frame.payload_len as usize, |c| {
-                (c.len() - 1) * MAX_PAYLOAD + c.last().unwrap().len()
-            })
+        include!("file_length.inc")
     }
     pub(super) fn allocated_bytes(&self) -> u64 {
         let children = self.indirect.as_ref().map_or(0, |c| {
@@ -353,8 +349,16 @@ mod tests {
             member: [8; 16],
         };
         let id = DatasetId([4; 16]);
-        for dirty in [false, true] {
-            let path = t.path().join(if dirty { "digest-in-hole" } else { "hole" });
+        #[derive(Clone, Copy, Debug)]
+        enum Case {
+            Tail,
+            DigestInHole,
+            ShortInterior,
+            EmptyMap,
+        }
+        use Case::*;
+        for case in [Tail, DigestInHole, ShortInterior, EmptyMap] {
+            let path = t.path().join(format!("{case:?}"));
             let mut p =
                 LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 48).unwrap();
             p.create_filesystem(id).unwrap();
@@ -363,9 +367,21 @@ mod tests {
             let mut s = fs(&p.catalog, id).unwrap().clone();
             let (n, _) = s.lookup(b"target").unwrap();
             let mut rows = Vec::new();
-            Chunk::Hole(19).encode(&mut rows);
-            if dirty {
-                rows[63] = 1;
+            match case {
+                Tail | ShortInterior => {
+                    let first = if matches!(case, Tail) {
+                        MAX_PAYLOAD as u32
+                    } else {
+                        19
+                    };
+                    Chunk::Hole(first).encode(&mut rows);
+                    Chunk::Hole(19).encode(&mut rows);
+                }
+                DigestInHole => {
+                    Chunk::Hole(19).encode(&mut rows);
+                    rows[63] = 1;
+                }
+                EmptyMap => {}
             }
             let map = Tree::FileChunks.encode(&rows).unwrap();
             // Authenticate this exact payload. A failed digest check would
@@ -384,13 +400,15 @@ mod tests {
             assert_eq!(reader.read_frame(&root).unwrap(), map);
             reader.recover_root(rev.get()).unwrap();
             let recovered = reader.recover_pool(rev.get());
-            if dirty {
-                assert!(matches!(recovered, Err(Error::InvalidNamespace)));
-            } else {
-                assert_eq!(
+            match case {
+                Tail => assert_eq!(
                     recovered.unwrap().read_named_file(id, b"target").unwrap(),
-                    [0; 19]
-                );
+                    vec![0; MAX_PAYLOAD + 19]
+                ),
+                DigestInHole | ShortInterior | EmptyMap => assert!(
+                    matches!(recovered, Err(Error::InvalidNamespace)),
+                    "{case:?}"
+                ),
             }
         }
     }

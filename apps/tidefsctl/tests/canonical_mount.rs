@@ -641,7 +641,14 @@ fn mounted_sparse_growth_survives_remount_and_reports_only_owned_frames() {
     assert_eq!(fs::read(&path).unwrap(), expected);
     assert_eq!(file.metadata().unwrap().blocks(), 24);
     file.set_len((3 * C + 9) as u64).unwrap(); // both data chunks are beyond new EOF
-    assert_eq!(file.metadata().unwrap().blocks(), 8);
+    let short_eof = (3 * C + 9) as u64;
+    let attr = file.metadata().unwrap();
+    assert_eq!((attr.len(), attr.blocks()), (short_eof, 8));
+    let mut tail = [0xff; 2];
+    assert_eq!(file.read_at(&mut tail, short_eof - 1).unwrap(), 1);
+    assert_eq!(tail, [0, 0xff]);
+    assert_eq!(seek(&file, Hole(short_eof - 1)), Ok(short_eof - 1));
+    assert_eq!(seek(&file, Hole(short_eof)), Err(rustix::io::Errno::NXIO));
     // Five append slots remain: enough to extend a hole, not to fill it.
     assert_eq!(
         file.write_at(b"z", 2 * C as u64)
