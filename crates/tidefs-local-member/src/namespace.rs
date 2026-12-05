@@ -197,14 +197,17 @@ pub(super) struct OpenFiles {
     last: u64,
     pins: BTreeMap<u64, FileData>,
 }
+// A plan is consumed at most once; a failed create may drop it without
+// charging a serial. Plan and installation run under exclusive pool access.
+struct PlannedSerial(u64);
 impl OpenFiles {
-    fn next_serial(&self) -> Result<u64, Error> {
-        if self.pins.len() >= 128 {
-            return Err(Error::ProfileLimit);
-        }
-        self.last.checked_add(1).ok_or(Error::ProfileLimit)
+    const LIMIT: usize = 128;
+    fn next_serial(&self) -> Result<PlannedSerial, Error> {
+        include!("handle_serial.inc")
+            .map(PlannedSerial)
+            .ok_or(Error::ProfileLimit)
     }
-    fn pin(&mut self, serial: u64, p: FileData) -> FileHandle {
+    fn pin(&mut self, PlannedSerial(serial): PlannedSerial, p: FileData) -> FileHandle {
         self.last = serial;
         self.pins.insert(serial, p);
         FileHandle {
@@ -476,6 +479,44 @@ impl LocalPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn closing_a_handle_frees_capacity_but_never_recycles_its_serial() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let mut pool = LocalPool::create_new(
+            &t.path().join("member"),
+            owner,
+            2 * LABEL_AREA_BYTES + BLOCK * 48,
+        )
+        .unwrap();
+        pool.create_filesystem(id).unwrap();
+        pool.create_file(id, b"a", b"A").unwrap();
+        pool.create_file(id, b"b", b"B").unwrap();
+        // Seed the high-water mark; all issuance, close and resolution below
+        // use the ordinary member entrypoints at the actual u64 boundary.
+        pool.handles.last = u64::MAX - OpenFiles::LIMIT as u64 - 1;
+        let mut held = (0..OpenFiles::LIMIT)
+            .map(|_| pool.open_file(id, b"a").unwrap())
+            .collect::<Vec<_>>();
+        assert!(matches!(pool.open_file(id, b"b"), Err(Error::ProfileLimit)));
+        let old = held.pop().unwrap();
+        let stale = FileHandle {
+            session: old.session.clone(),
+            serial: old.serial,
+        };
+        pool.close_file(old).unwrap();
+        let last = pool.open_file(id, b"b").unwrap();
+        assert_eq!(last.serial, u64::MAX);
+        assert!(matches!(pool.read_handle(&stale), Err(Error::StaleHandle)));
+        assert_eq!(pool.read_handle(&last).unwrap(), b"B");
+        pool.close_file(last).unwrap();
+        assert!(matches!(pool.open_file(id, b"b"), Err(Error::ProfileLimit)));
+        assert_eq!(pool.read_handle(&held[0]).unwrap(), b"A");
+    }
     #[test]
     fn matching_digests_do_not_make_a_dangling_name_or_an_orphan_inode_valid() {
         let t = tempfile::tempdir().unwrap();

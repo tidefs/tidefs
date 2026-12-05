@@ -198,7 +198,7 @@ impl AttachedNamespace {
             return Err(Error::ReadOnly);
         };
         pool.member.require_writer()?;
-        if pins.len() >= 128 {
+        if pins.len() >= OpenFiles::LIMIT {
             let live = fs(&pool.catalog, *id)?;
             include!("pin_sweep.inc");
         }
