@@ -225,7 +225,6 @@ impl LocalPool {
         g: NonZeroU64,
         old: Option<&FileData>,
         edit: FileEdit<'_>,
-        metadata_frames: u64,
     ) -> Result<FileData, Error> {
         if edit.len > MAX_FILE_BYTES
             || edit
@@ -244,7 +243,7 @@ impl LocalPool {
         };
         let changes = (0..count).filter(|&i| without_write(i).is_none()).count();
         let indirect = include!("edit_map.inc");
-        self.reserve(metadata_frames + changes as u64 + u64::from(indirect))?;
+        self.reserve(include!("edit_charge.inc"))?;
         let mut load_old = |i| -> Result<Vec<u8>, Error> {
             let Some(p) = prior(i) else {
                 return Ok(Vec::new());

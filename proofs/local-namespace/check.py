@@ -23,11 +23,12 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                  'HandleSession', 'EmitHandleSession', 'PinRefresh', 'EmitPinRefresh', 'FileKey', 'EmitFileKey',
                  'FileRevision', 'EmitFileRevision', 'SparseRow', 'EmitSparseRow', 'SparseRead', 'EmitSparseRead',
                  'SparseSeek', 'EmitSparseSeek', 'FileLength', 'EmitFileLength', 'EditLayout', 'EmitEditLayout',
-                 'EditBytes', 'EmitEditBytes', 'EditReuse', 'EmitEditReuse', 'EditPreflight', 'EmitEditPreflight'):
+                 'EditBytes', 'EmitEditBytes', 'EditReuse', 'EmitEditReuse', 'EditPreflight', 'EmitEditPreflight',
+                 'EditReserve', 'EmitEditReserve'):
         src = unit + '.v'
         shutil.copyfile(here / src, work / src)
         subprocess.run(['rocq', 'c', '-q', '-output-directory', '.', src], cwd=work, check=True)
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight'], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve'], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines',
@@ -47,8 +48,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'full_tail_admitted', 'staged_layout_recovers', 'one_slot_kind', 'edit_slice_bounds', 'full_slice_bounds',
                 'grow_nth', 'patch_length', 'patch_nth', 'bytes_exact', 'staged_byte_at', 'retain_exact', 'hole_exact',
                 'touched_write_allocates', 'partial_punch_allocated', 'stage_exact', 'shortcut_as_rebuild', 'check_coverage', 'union_ordinals',
-                'pass_success', 'pass_reject', 'verified_before_persist', 'failed_preflight_no_write', 'preflight_admits_exactly']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight.\n' + ''.join(
+                'pass_success', 'pass_reject', 'verified_before_persist', 'failed_preflight_no_write', 'preflight_admits_exactly',
+                'prepared_appends', 'reservation_exact', 'spend_exact', 'admitted_suffix', 'byte_budget_exact', 'one_short_no_append', 'old_tail_free']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
@@ -56,6 +58,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     # Strip only Rocq's display wrapper. Never translate or repair the payload.
     for rendered, artifact in [
         ('rename-policy.out', member / 'rename_policy.inc'), ('rename-edits.out', member / 'rename_edits.inc'),
+        ('edit-charge.out', member / 'edit_charge.inc'), ('append-fits.out', member / 'append_fits.inc'),
         ('edit-preflight.out', member / 'edit_preflight.inc'), ('edit-reuse.out', member / 'edit_reuse.inc'), ('edit-overlap.out', member / 'edit_overlap.inc'), ('edit-bytes.out', member / 'edit_bytes.inc'),
         ('edit-count.out', member / 'edit_count.inc'), ('edit-width.out', member / 'edit_width.inc'),
         ('edit-map.out', member / 'edit_map.inc'), ('file-length.out', member / 'file_length.inc'), ('sparse-seek.out', member / 'sparse_seek.inc'), ('read-step.out', member / 'read_step.inc'), ('read-piece.out', member / 'read_piece.inc'),

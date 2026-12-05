@@ -506,10 +506,12 @@ impl LocalPool {
     }
     fn reserve(&self, frames: u64) -> Result<(), Error> {
         self.member.require_writer()?;
-        if frames > (self.member.member.layout.backup() - self.member.next) / BLOCK {
-            Err(Error::NoSpace)
-        } else {
+        let cursor = self.member.next;
+        let limit = self.member.member.layout.backup();
+        if include!("append_fits.inc") {
             Ok(())
+        } else {
+            Err(Error::NoSpace)
         }
     }
     fn commit(&mut self, catalog: Catalog, g: NonZeroU64) -> Result<RootStamp, Error> {

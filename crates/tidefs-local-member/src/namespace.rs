@@ -351,7 +351,7 @@ impl LocalPool {
         if s.names.len() >= Tree::Names.limit() || s.inodes.len() >= Tree::Inodes.limit() {
             return Err(Error::ProfileLimit);
         }
-        let p = self.stage_file_data(id, g, g, None, FileEdit::write(bytes.len(), 0, bytes), 5)?;
+        let p = self.stage_file_data(id, g, g, None, FileEdit::write(bytes.len(), 0, bytes))?;
         s.names.insert(name.to_vec(), g);
         s.inodes.insert(g, p.clone());
         s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;
@@ -377,7 +377,7 @@ impl LocalPool {
         let g = self.revision()?;
         let mut s = fs(&self.catalog, id)?.clone();
         let old = s.inodes.get(&n).ok_or(Error::DetachedWrite)?;
-        let p = self.stage_file_data(id, n, g, Some(old), edit, 4)?;
+        let p = self.stage_file_data(id, n, g, Some(old), edit)?;
         let old_root = old.root;
         s.inodes.insert(n, p.clone());
         s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;

@@ -670,12 +670,17 @@ fn mounted_sparse_growth_survives_remount_and_reports_only_owned_frames() {
     assert_eq!(tail, [0, 0xff]);
     assert_eq!(seek(&file, Hole(short_eof - 1)), Ok(short_eof - 1));
     assert_eq!(seek(&file, Hole(short_eof)), Err(rustix::io::Errno::NXIO));
-    // Five append slots remain: enough to extend a hole, not to fill it.
+    // Five slots remain. Writing into the hole costs six; extending it costs five.
+    let before = fs::read(&member).unwrap();
     assert_eq!(
         file.write_at(b"z", 2 * C as u64)
             .unwrap_err()
             .raw_os_error(),
         Some(28)
+    );
+    assert!(
+        fs::read(&member).unwrap() == before,
+        "ENOSPC consumed append space"
     );
     file.set_len(end as u64).unwrap();
     file.sync_all().unwrap();
@@ -694,6 +699,59 @@ fn mounted_sparse_growth_survives_remount_and_reports_only_owned_frames() {
     drop(file);
     assert_eq!(fs::read(path).unwrap(), vec![0; end]);
     drop(unmount(guard));
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_create_reserves_its_name_and_publication_before_appending() {
+    use std::os::unix::fs::OpenOptionsExt;
+    for available in [5, 6] {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member");
+        let point = dir.path().join("mounted");
+        fs::create_dir(&point).unwrap();
+        let mut pool =
+            LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + (8 + available) * 4096)
+                .unwrap();
+        let floor = pool.create_filesystem(FS).unwrap().generation.get();
+        assert_eq!(
+            pool.view().unwrap().remaining_append_bytes(),
+            available * 4096
+        );
+        drop(pool);
+        let guard = mount(dir, true, floor);
+        let before = fs::read(&member).unwrap();
+        let result = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(point.join("new"));
+        if available == 5 {
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(28));
+            assert!(
+                fs::read(&member).unwrap() == before,
+                "short create changed backing bytes"
+            );
+        } else {
+            result.unwrap().sync_all().unwrap();
+        }
+        let dir = unmount(guard);
+        let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+        let view = reader.recover_pool(floor).unwrap();
+        if available == 5 {
+            assert_eq!(view.remaining_append_bytes(), available * 4096);
+            assert!(matches!(
+                view.read_named_file(FS, b"new"),
+                Err(tidefs_local_member::Error::NameNotFound)
+            ));
+        } else {
+            assert_eq!(view.remaining_append_bytes(), 0);
+            assert!(view.read_named_file(FS, b"new").unwrap().is_empty());
+        }
+        drop(view);
+        drop(reader);
+        drop(dir);
+    }
 }
 
 #[test]
