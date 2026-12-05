@@ -3,6 +3,8 @@
 //! in that leaf is the authenticated data ordinal, not an offset from media.
 use super::*;
 use crate::leaf::decode_ref_since;
+#[path = "file_edit_admission.rs"]
+mod admission;
 
 pub(super) const MAX_FILE_BYTES: usize = include!("file_map_limit.inc");
 
@@ -213,6 +215,10 @@ impl LocalPool {
         {
             return Err(Error::FileTooLarge);
         }
+        if let Some(file) = old {
+            admission::admit(&self.member, &self.catalog, id, n, file)
+                .inspect_err(|_| self.member.fenced = true)?;
+        }
         let count = include!("edit_count.inc");
         let old_count = old.map_or(0, FileData::count);
         let prior = |i| old.and_then(|f| f.data_at(i));
@@ -299,6 +305,47 @@ mod tests {
             assert_eq!(recovered.read_named_file(id, b"edit").unwrap(), b"old");
             assert_eq!(recovered.read_named_file(id, b"kept").unwrap(), contents);
         }
+    }
+
+    #[test]
+    fn an_edit_cannot_reuse_an_authentic_but_retired_file_root() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let mut p = LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 64 * BLOCK).unwrap();
+        p.create_filesystem(id).unwrap();
+        p.create_file(id, b"file", &vec![42; 2 * MAX_PAYLOAD])
+            .unwrap();
+        let (n, old) = fs(&p.catalog, id).unwrap().lookup(b"file").unwrap();
+        let retired = old.clone();
+        let tip = p
+            .edit_inode(id, n, FileEdit::write(2 * MAX_PAYLOAD, 0, b"current"))
+            .unwrap();
+        let Dataset::Filesystem(s) = p.catalog.get_mut(&id.0).unwrap() else {
+            unreachable!()
+        };
+        s.inodes.insert(n, retired);
+        let before = std::fs::read(&path).unwrap();
+        let result = p.edit_inode(
+            id,
+            n,
+            FileEdit::write(2 * MAX_PAYLOAD, MAX_PAYLOAD, b"patch"),
+        );
+        assert!(
+            matches!(result, Err(Error::InvalidNamespace)),
+            "published a partial write over a retired inode: {result:?}"
+        );
+        assert!(matches!(p.sync_directory(id), Err(Error::WriterFenced)));
+        drop(p);
+        assert!(std::fs::read(&path).unwrap() == before);
+        let m = MemberReader::open(&path, owner).unwrap();
+        let v = m.recover_pool(tip.generation.get()).unwrap();
+        assert_eq!(v.stamp(), tip);
+        assert_eq!(&v.read_named_file(id, b"file").unwrap()[..7], b"current");
     }
 
     #[test]

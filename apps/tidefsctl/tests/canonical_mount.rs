@@ -1154,6 +1154,93 @@ fn mounted_sparse_queries_cannot_use_an_invalidated_chunk_map() {
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_file_edits_refuse_damaged_source_metadata_before_appending() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
+    let mut t = tempfile::tempdir().unwrap();
+    let member = t.path().join("member");
+    let point = t.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 80 * 4096).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    let expected = vec![0x42; 2 * MAX_PAYLOAD + 1];
+    let floor = pool
+        .create_file(FS, b"file", &expected)
+        .unwrap()
+        .generation
+        .get();
+    drop(pool);
+    // Last appended leaf of the requested type is the selected version in
+    // this append-only fixture. Neither open nor takeover changes its inode.
+    for (tag, shrink) in [
+        (16u16, false),
+        (7, true),
+        (6, false),
+        (5, true),
+        (1, false),
+        (2, true),
+        (3, false),
+    ] {
+        let guard = mount(t, true, floor);
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(point.join("file"))
+            .unwrap();
+        let before = fs::read(&member).unwrap();
+        let at = before
+            .chunks_exact(FRAME_BYTES)
+            .enumerate()
+            .filter(|(_, b)| {
+                b[..8] == *b"TIDEFRM\0"
+                    && b[HEADER_BYTES..HEADER_BYTES + 8] == *b"TIDELEAF"
+                    && b[HEADER_BYTES + 10..HEADER_BYTES + 12] == tag.to_le_bytes()
+            })
+            .map(|(i, _)| (i * FRAME_BYTES + HEADER_BYTES) as u64)
+            .last()
+            .unwrap();
+        let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+        raw.write_all_at(b"!", at).unwrap();
+        raw.sync_all().unwrap();
+        let result = if shrink {
+            file.set_len(1)
+        } else {
+            file.write_at(b"X", 1).map(|_| ())
+        };
+        raw.write_all_at(&before[at as usize..at as usize + 1], at)
+            .unwrap();
+        raw.sync_all().unwrap();
+        assert_eq!(
+            result
+                .expect_err("cached file edit survived source damage")
+                .raw_os_error(),
+            Some(5),
+            "leaf {tag}"
+        );
+        assert_eq!(
+            file.write_at(b"retry", 0).unwrap_err().raw_os_error(),
+            Some(5)
+        );
+        drop((file, raw));
+        t = unmount(guard);
+        assert!(
+            fs::read(&member).unwrap() == before,
+            "leaf {tag}: edit appended or relabeled"
+        );
+        let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+        assert_eq!(
+            reader
+                .recover_pool(floor)
+                .unwrap()
+                .read_named_file(FS, b"file")
+                .unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_seek_finds_holes_and_allocated_zeros_by_open_inode() {
     use rustix::fs::{
         seek,
