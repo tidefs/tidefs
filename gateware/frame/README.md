@@ -105,8 +105,11 @@ high-word tick: leaf mode, round 0, chaining value or IV, chunk counter,
 64-byte length and flags. These checks use the current block and chunk
 registers. `RoundHistory.leaf_final_round_words` follows that block through
 six uninterrupted, committed round steps. It checks all 16 message lanes at
-entry to the final round, without assuming one step per elapsed clock. The
-mixing arithmetic, block/chunk progression and final digest remain unproved.
+entry to the final round, without assuming one step per elapsed clock.
+`MixLayer.round_executes` separately checks the lowered arithmetic for a
+whole round, for arbitrary state and message words. The scheduled write of
+that result to `MixState`, block/chunk progression and final digest remain
+unproved.
 
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
 and with a receipt for identical bytes written to a second extent. It checks

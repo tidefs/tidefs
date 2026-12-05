@@ -250,8 +250,21 @@ The proof counts scheduled verifier updates, not elapsed clocks. A tick on
 which the verifier rule does not fire preserves the message and round index.
 On firing ticks the sampled control must neither release/reset the slot nor
 request an addressed abort. No frame word is accepted during this span.
-This establishes the word order, not the additions, XORs and rotations that
-update the compression state, or the chaining value produced by round 6.
+This establishes the word order, not the value of the next compression state.
+
+## Arithmetic of one compression round
+
+`MixLayer.round_executes` checks the lowered `FrameHash.one_round` expression
+for every 512-bit state and message. The reference round uses explicit state
+and message indices for the four column calls to G and the four diagonal
+calls. The diagonal calls use the column results. Each G uses addition modulo
+2³², XOR, and right rotations by 16, 12, 8 and 7 bits. `QuarterProof.g_refines`
+checks the same G expression on six arbitrary 32-bit operands.
+
+The theorem evaluates the round expression with its operands supplied as
+local variables. It does not yet show that the scheduled verifier takes
+those operands from `MixState` and `Message` and writes the result back on
+the correct tick. The last-round fold into a chaining value is also open.
 
 The returned digest is not yet proved to be the BLAKE3 hash of those same
 bytes. An arbitrary state with `ReceiptSeen` set is not proof of a fence.
