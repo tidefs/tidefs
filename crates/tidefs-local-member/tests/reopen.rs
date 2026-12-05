@@ -22,6 +22,35 @@ const KEY: FrameKey = FrameKey {
 };
 
 #[test]
+fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut store = FreshMember::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 2 * BLOCK).unwrap();
+    let epoch = NonZeroU64::new(0x0123_4567_89ab_cdef).unwrap();
+    let mut session = store.receipt_session(epoch).unwrap();
+    let abandoned = session.prepare(KEY, b"dropped").unwrap().binding();
+    let a = session.prepare(KEY, b"same").unwrap().persist().unwrap();
+    let b = session.prepare(KEY, b"same").unwrap().persist().unwrap();
+    assert_eq!(a.binding().placement.offset, abandoned.placement.offset);
+    assert_ne!(a.binding().handle, abandoned.handle);
+    assert_ne!(a.binding().placement.offset, b.binding().placement.offset);
+    assert_eq!(a.binding().placement.frame, b.binding().placement.frame);
+    assert_ne!(a.wire(), b.wire());
+    drop(store);
+    let reader = MemberReader::open(&path, ID).unwrap();
+    for r in [a, b] {
+        let binding = r.binding();
+        let record = r.wire();
+        assert_eq!(&record[..8], &epoch.get().to_le_bytes());
+        assert_eq!(&record[8..16], &binding.operation.get().to_le_bytes());
+        assert_eq!(&record[16..24], &binding.ticket.get().to_le_bytes());
+        assert_eq!(&record[24..32], &binding.handle.get().to_le_bytes());
+        assert_eq!(record[32..], binding.placement.frame.digest);
+        assert_eq!(reader.read_frame(&binding.placement).unwrap(), b"same");
+    }
+}
+
+#[test]
 fn reopen_and_verify_frames_without_reusing_or_crossing_label_space() {
     let t = tempfile::tempdir().unwrap();
     let p = t.path().join("member");

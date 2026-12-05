@@ -33,12 +33,47 @@ extent and generations) from wire equality and admission freshness. It does
 not derive a physical fence from wire equality. The environment must justify
 publication of the raw bytes, and the caller must establish the pin relation.
 
+## File-backed producer
+
+`FileProducer.v` models one synchronous call on an already prepared, exclusively
+owned member. Its contract records the first failed call, which later calls did
+not run, whether the writer remains fenced, and the next free offset. The
+`implements_spec` theorem checks the write program against this contract for
+arbitrary I/O replies, not just for executions in which all calls succeed.
+`confirmation_iff` requires successful write and sync, successful readback of
+**exactly the submitted bytes**, and verification against the independent
+reference. Once I/O begins, an error fences the writer without advancing it.
+It does not prove that the bytes were lost. `LocalReceipt` is a candidate for
+this member only; it is not a pool commit.
+
+The Rust member writer compiles the statement sequence emitted by
+`EmitFileProducer.v`. It retains the original image until it has checked the
+separate readback buffer. The same renderer emits `LocalReceipt::wire`'s byte
+order from `ReceiptABI.v`. `FileDelivery.wire_exact` proves that those 64 bytes
+fill the gateware fields without truncation, padding or byte reversal.
+`produced_word_is_published` establishes the `published` premise of the matcher
+for a confirmed write, with these boundaries:
+
+- The session authority must give the command a fresh name, retain its full
+  binding, and admit it before delivery. Transport must carry the actual record.
+- `sync_all` returning success must cover the submitted write to the stated
+  extent and generation. Neither a cached readback nor matching bytes prove
+  that a device honored its fence. The proof does not qualify a backing store.
+- The small statement/byte renderer, Rust language and library primitives,
+  compiler, and the wrappers that bind them to a locked descriptor, reference
+  and bounded extent are trusted here. The proof does not verify general Rust,
+  the canonical verifier, the host kernel or the physical device.
+
+Run `proofs/frame-join/check-producer.py` to compile and kernel-check the
+producer model, audit its theorems and compare its output byte-for-byte with
+both Rust includes. No Kôika installation is needed for this check.
+
 **Open refinement obligations.** Relate the actual slot registers, accepted beats,
 command/binding map and outstanding storage effects to the abstract slot and
 trace. For each admitted concrete execution, each tick or software step must
 stutter or emit legal abstract events, including reset/abort and result transfer.
-The bridge must establish register/tag freshness, exact receipt decoding and the
-meaning of the checked frame; it may not assume the stable result it is meant
+The enclosing tick must establish register/tag freshness, the source of each
+matcher input and the meaning of the checked frame; it may not assume the stable result it is meant
 to prove. Justify the mapping of successful file/device fences separately for
 each admitted backing profile. An unknown fence return need not mean the bytes
 are absent. The present projection allows conservative rejection and does not

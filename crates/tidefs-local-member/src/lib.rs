@@ -9,10 +9,12 @@
 mod import;
 mod leaf;
 mod pool;
+mod receipt;
 mod root;
 pub use pool::{
     AttachedNamespace, AttachedVolume, FileHandle, LocalPool, PoolView, ReadOnlyNamespace,
 };
+pub use receipt::{LocalReceipt, PreparedFrame, ReceiptSession, WriteBinding};
 pub use root::{PoolTree, RecoveredRoot, RootCopy, RootPair, RootSet, RootStamp};
 
 use std::fmt;
@@ -56,6 +58,8 @@ pub enum Error {
     InvalidOffset,
     NoSpace,
     WriterFenced,
+    ReceiptIdExhausted,
+    ReadbackMismatch,
     MemberBusy,
     UnsupportedBacking,
     NoPublishedRoot,
@@ -281,36 +285,36 @@ impl FreshMember {
         key: FrameKey,
         payload: &[u8],
     ) -> Result<FramePlacement, Error> {
-        self.persist_with(key, payload, File::sync_all)
+        let mut bytes = [0; FRAME_BYTES];
+        let placement = self.prepare_image(key, payload, &mut bytes)?;
+        self.write_prepared(placement, &bytes, File::sync_all)
     }
 
-    fn persist_with(
-        &mut self,
+    fn prepare_image(
+        &self,
         key: FrameKey,
         payload: &[u8],
-        sync: impl FnOnce(&File) -> io::Result<()>,
+        bytes: &mut [u8; FRAME_BYTES],
     ) -> Result<FramePlacement, Error> {
         self.require_writer()?;
-        let offset = self.next;
-        if !self.member.layout.contains_frame(offset) {
+        if !self.member.layout.contains_frame(self.next) {
             return Err(Error::NoSpace);
         }
-        let mut bytes = [0; FRAME_BYTES];
-        let frame = encode_into(key, payload, &mut bytes)?;
-        self.fenced = true;
-        let file = &self.member.file;
-        file.write_all_at(&bytes, offset)?;
-        sync(file)?;
-        file.read_exact_at(&mut bytes, offset)?;
-        verify(&frame, &bytes)?;
-        self.next = offset + BLOCK;
-        self.fenced = false;
         Ok(FramePlacement {
             identity: self.member.identity,
-            offset,
+            offset: self.next,
             allocation_generation: VIRGIN,
-            frame,
+            frame: encode_into(key, payload, bytes)?,
         })
+    }
+
+    fn write_prepared(
+        &mut self,
+        placement: FramePlacement,
+        image: &[u8; FRAME_BYTES],
+        sync: impl FnOnce(&File) -> io::Result<()>,
+    ) -> Result<FramePlacement, Error> {
+        include!("write_prepared.inc")
     }
 }
 
@@ -338,7 +342,9 @@ mod tests {
         };
         // Complete the real file sync but report an error to the writer. It
         // must not issue a receipt, retry the slot, or assume missing bytes.
-        let err = writer.persist_with(key, b"maybe", |file| {
+        let mut session = writer.receipt_session(NonZeroU64::MIN).unwrap();
+        let prepared = session.prepare(key, b"maybe").unwrap();
+        let err = prepared.persist_with(|file| {
             file.sync_all()?;
             Err(io::Error::other("injected lost barrier outcome"))
         });
