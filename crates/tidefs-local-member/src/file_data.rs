@@ -153,6 +153,7 @@ impl Walk<'_> {
         include!("file_root_view.inc")
     }
 }
+#[derive(Clone, Copy)]
 pub(super) struct FileEdit<'a> {
     len: usize,
     at: usize,
@@ -183,6 +184,9 @@ impl<'a> FileEdit<'a> {
             EditOp::Write(b) => b.len(),
             EditOp::Punch(span) => span,
         }
+    }
+    pub(super) fn expected(&self, mut prior: Vec<u8>) -> Result<Vec<u8>, Error> {
+        include!("file_edit_expected.inc")
     }
     fn bounds(&self, i: usize) -> (usize, std::ops::Range<usize>) {
         let base = i * MAX_PAYLOAD;
@@ -304,6 +308,83 @@ mod tests {
             assert_eq!(recovered.stamp(), tip, "{fault} published a new root");
             assert_eq!(recovered.read_named_file(id, b"edit").unwrap(), b"old");
             assert_eq!(recovered.read_named_file(id, b"kept").unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn readable_staged_file_is_not_a_receipt_for_a_different_edit() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let c = MAX_PAYLOAD;
+        let initial: Vec<u8> = (0..2 * c + 7).map(|i| (1 + i % 239) as u8).collect();
+        for fault in [
+            "within write",
+            "outside write",
+            "punch",
+            "extension gap",
+            "truncate",
+        ] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 80 * BLOCK).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(id, b"file", &initial).unwrap();
+            let h = p.open_file(id, b"file").unwrap();
+            let old = p.handles.placement(&h).unwrap().clone();
+            let n = h.inode;
+            let g = p.revision().unwrap();
+            let len = initial.len();
+            let patch = b"abcdef";
+            let mut wrong = initial.clone();
+            let edit = match fault {
+                "within write" | "outside write" => {
+                    wrong[c - 3..c + 3].copy_from_slice(patch);
+                    wrong[if fault == "within write" { c } else { len - 1 }] ^= 1;
+                    FileEdit::write(len, c - 3, patch)
+                }
+                "punch" => {
+                    wrong[c - 3..c + 3].fill(0);
+                    wrong[c] = 1;
+                    FileEdit::punch(len, c - 3, 6)
+                }
+                "extension gap" => {
+                    wrong.resize(len + 31, 0);
+                    wrong[len + 10] = 1;
+                    wrong[len + 30] = 0x4d;
+                    FileEdit::write(len + 31, len + 30, b"M")
+                }
+                _ => {
+                    wrong.truncate(c + 1);
+                    FileEdit::write(c, 0, &[])
+                }
+            };
+            // Valid frames, map, inode and labels; only the claimed operation is wrong.
+            let staged = p
+                .stage_file_data(
+                    id,
+                    n,
+                    g,
+                    Some(&old),
+                    FileEdit::write(wrong.len(), 0, &wrong),
+                )
+                .unwrap();
+            let reply = p.finish_edit(id, n, g, staged, edit, FreshMember::publish_root);
+            assert!(
+                matches!(reply, Err(Error::ReadbackMismatch)),
+                "acknowledged wrong bytes ({fault}): {reply:?}"
+            );
+            assert!(p.handles.placement(&h).unwrap() == &old);
+            assert!(fs(&p.catalog, id).unwrap().inodes.get(&n) == Some(&old));
+            assert!(matches!(p.read_handle(&h), Err(Error::WriterFenced)));
+            drop(p);
+            let reader = MemberReader::open(&path, owner).unwrap();
+            let view = reader.recover_pool(g.get()).unwrap();
+            assert_eq!(view.stamp().generation, g);
+            assert_eq!(view.read_named_file(id, b"file").unwrap(), wrong);
         }
     }
 

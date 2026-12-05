@@ -353,10 +353,25 @@ impl LocalPool {
         publish: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<RootStamp, Error> {
         let g = self.revision()?;
+        let old = fs(&self.catalog, id)?
+            .inodes
+            .get(&n)
+            .ok_or(Error::DetachedWrite)?
+            .clone();
+        let p = self.stage_file_data(id, n, g, Some(&old), edit)?;
+        self.finish_edit(id, n, g, p, edit, publish)
+    }
+    fn finish_edit(
+        &mut self,
+        id: DatasetId,
+        n: NonZeroU64,
+        g: NonZeroU64,
+        p: FileData,
+        edit: FileEdit<'_>,
+        publish: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
+    ) -> Result<RootStamp, Error> {
         let mut s = fs(&self.catalog, id)?.clone();
-        let old = s.inodes.get(&n).ok_or(Error::DetachedWrite)?;
-        let p = self.stage_file_data(id, n, g, Some(old), edit)?;
-        let old_root = old.root;
+        let old_root = s.inodes.get(&n).ok_or(Error::DetachedWrite)?.root;
         s.inodes.insert(n, p.clone());
         let publication: Result<RootStamp, Error> = include!("edit_publication.inc");
         self.handles.refresh(publication, old_root, p)

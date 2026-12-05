@@ -7,6 +7,7 @@ pub(super) fn publish(
     id: DatasetId,
     n: NonZeroU64,
     fresh: &FileData,
+    edit: FileEdit<'_>,
     labels: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
 ) -> Result<RootStamp, Error> {
     let result = (|| {
@@ -23,17 +24,46 @@ pub(super) fn publish(
         if written.generation != next {
             return Err(Error::InvalidRoot);
         }
-        let (view, _) = writer.reader().recover_checked(next.get(), |scan| {
-            volume_flush::held(scan, written, roots)?;
-            if scan.records.first().map(|r| r.root) != Some(prior) {
-                return Err(Error::AmbiguousRoots);
-            }
-            Ok(())
-        })?;
+        let reader = writer.reader();
+        let mut expected = None;
+        let mut matched = false;
+        let (view, _) = reader.recover_observing(
+            next.get(),
+            |scan| {
+                volume_flush::held(scan, written, roots)?;
+                if scan.records.first().map(|r| r.root) != Some(prior) {
+                    return Err(Error::AmbiguousRoots);
+                }
+                Ok(())
+            },
+            |root, catalog| {
+                let file = fs(catalog, id)?
+                    .inodes
+                    .get(&n)
+                    .ok_or(Error::InvalidNamespace)?;
+                let size = u32::try_from(file.len()).map_err(|_| Error::InvalidNamespace)?;
+                let bytes = file.read(reader, id, n, 0, size)?;
+                if bytes.len() != file.len() {
+                    return Err(Error::ReadbackMismatch);
+                }
+                if root == prior {
+                    expected = Some(edit.expected(bytes)?);
+                } else {
+                    if file != fresh {
+                        return Err(Error::InvalidNamespace);
+                    }
+                    if expected.as_deref() != Some(bytes.as_slice()) {
+                        return Err(Error::ReadbackMismatch);
+                    }
+                    matched = true;
+                }
+                Ok(())
+            },
+        )?;
         if view.first_free != writer.next {
             return Err(Error::InvalidAllocation);
         }
-        if fs(&view.catalog, id)?.inodes.get(&n) != Some(fresh) {
+        if !matched {
             return Err(Error::InvalidNamespace);
         }
         Ok(written)

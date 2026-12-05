@@ -283,6 +283,15 @@ impl MemberReader {
         minimum: u64,
         check: impl FnOnce(&crate::root::RetainedRoots) -> Result<(), Error>,
     ) -> Result<(PoolView<'_>, crate::root::RepairPermit), Error> {
+        self.recover_observing(minimum, check, |_, _| Ok(()))
+    }
+    // Observe catalogs from the same checked walk, including the predecessor.
+    fn recover_observing(
+        &self,
+        minimum: u64,
+        check: impl FnOnce(&crate::root::RetainedRoots) -> Result<(), Error>,
+        mut observe: impl FnMut(RecoveredRoot, &Catalog) -> Result<(), Error>,
+    ) -> Result<(PoolView<'_>, crate::root::RepairPermit), Error> {
         let mut retained = Retained::default();
         let mut frontier = LABEL_AREA_BYTES;
         let mut previous = BTreeSet::new();
@@ -300,6 +309,7 @@ impl MemberReader {
                 retained: &mut retained,
             };
             let catalog = walk.catalog(root)?;
+            observe(root, &catalog)?;
             previous = walk.seen;
             frontier = start;
             Ok((
