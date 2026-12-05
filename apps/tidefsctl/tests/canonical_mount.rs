@@ -643,6 +643,83 @@ fn mounted_sparse_growth_survives_remount_and_reports_only_owned_frames() {
     let guard = mount(dir, false, floor + 6);
     let attr = fs::metadata(&path).unwrap();
     assert_eq!((attr.len(), attr.blocks()), (end as u64, 8));
+    let file = fs::File::open(&path).unwrap();
+    use rustix::fs::{
+        seek,
+        SeekFrom::{Data, Hole},
+    };
+    assert_eq!(seek(&file, Hole(37)), Ok(37));
+    assert_eq!(seek(&file, Data(37)), Err(rustix::io::Errno::NXIO));
+    drop(file);
     assert_eq!(fs::read(path).unwrap(), vec![0; end]);
+    drop(unmount(guard));
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_seek_finds_holes_and_allocated_zeros_by_open_inode() {
+    use rustix::fs::{
+        seek,
+        SeekFrom::{Current, Data, Hole},
+    };
+    use rustix::io::Errno;
+    use std::os::unix::fs::FileExt;
+    const C: u64 = tidefs_canonical_frame::MAX_PAYLOAD as u64;
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 50 * 4096).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    pool.create_file(FS, b"sparse", &[]).unwrap();
+    let floor = pool
+        .create_file(FS, b"replacement", b"dense")
+        .unwrap()
+        .generation
+        .get();
+    drop(pool);
+    let path = point.join("sparse");
+    let guard = mount(dir, true, floor);
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    for whence in [Data(0), Hole(0)] {
+        assert_eq!(seek(&file, whence), Err(Errno::NXIO));
+    }
+    file.write_all_at(&[0], C + 7).unwrap(); // data at chunk granularity, including explicit zeros
+    file.write_all_at(b"x", 4 * C + 2).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    let dir = unmount(guard);
+    let check = |file: &fs::File| {
+        let len = 4 * C + 3;
+        for (whence, want) in [
+            (Hole(1), 1),
+            (Data(0), C),
+            (Data(C + 1), C + 1),
+            (Hole(C), 2 * C),
+            (Data(2 * C), 4 * C),
+            (Hole(len - 1), len),
+        ] {
+            assert_eq!(seek(file, whence), Ok(want), "{whence:?}");
+        }
+        for whence in [Hole(len), Data(len), Hole(len + 1), Data(len + 1)] {
+            assert_eq!(seek(file, whence), Err(Errno::NXIO), "{whence:?}");
+        }
+        assert_eq!(seek(file, Current(0)), Ok(len)); // failed seeks leave position unchanged
+    };
+    let guard = mount(dir, false, floor + 3);
+    check(&fs::File::open(&path).unwrap());
+    let dir = unmount(guard);
+    let guard = mount(dir, true, floor + 3);
+    let old = fs::File::open(&path).unwrap();
+    fs::rename(point.join("replacement"), &path).unwrap();
+    check(&old); // displaced inode, no names
+    let dense = fs::File::open(&path).unwrap();
+    assert_eq!(seek(&dense, Data(1)), Ok(1));
+    assert_eq!(seek(&dense, Hole(1)), Ok(5));
+    drop((old, dense));
     drop(unmount(guard));
 }

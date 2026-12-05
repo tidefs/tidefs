@@ -46,6 +46,13 @@ pub struct FramePlacement {
     pub frame: FrameRef,
 }
 
+/// Allocation class for finding a logical file offset. Written zeros are data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileRegion {
+    Data,
+    Hole,
+}
+
 #[derive(Debug)]
 pub enum Error {
     Io(io::Error),

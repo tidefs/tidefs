@@ -69,7 +69,7 @@ mod linux {
         os::unix::ffi::OsStrExt,
         time::{Duration, UNIX_EPOCH},
     };
-    use tidefs_local_member::{AttachedNamespace, Error};
+    use tidefs_local_member::{AttachedNamespace, Error, FileRegion};
     const ROOT: u64 = 1;
     struct Adapter {
         view: AttachedNamespace,
@@ -375,6 +375,32 @@ mod linux {
             }
             self.handles.insert(fh, Open::File { ino, mode });
             r.opened(fh, fuser::consts::FOPEN_DIRECT_IO)
+        }
+        fn lseek(
+            &mut self,
+            _: &Request<'_>,
+            ino: u64,
+            fh: u64,
+            off: i64,
+            whence: i32,
+            r: fuser::ReplyLseek,
+        ) {
+            let region = match whence {
+                libc::SEEK_DATA => FileRegion::Data,
+                libc::SEEK_HOLE => FileRegion::Hole,
+                _ => return r.error(libc::EINVAL),
+            };
+            let Ok(off) = u64::try_from(off) else {
+                return r.error(libc::EINVAL);
+            };
+            match self
+                .file(ino, fh)
+                .and_then(|(n, _)| self.view.seek(n, off, region).map_err(errno))
+            {
+                Ok(Some(pos)) => r.offset(pos as i64),
+                Ok(None) => r.error(libc::ENXIO),
+                Err(e) => r.error(e),
+            }
         }
         fn read(
             &mut self,

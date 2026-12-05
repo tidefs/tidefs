@@ -87,6 +87,24 @@ impl AttachedNamespace {
             }
         }
     }
+    /// Find a matching offset in the verified allocation map; None means no such offset.
+    /// A displaced open inode keeps its own map, independent of any replacement name.
+    pub fn seek(
+        &self,
+        n: NonZeroU64,
+        offset: u64,
+        region: crate::FileRegion,
+    ) -> Result<Option<u64>, Error> {
+        let data = match &self.0 {
+            State::Read(v) => v.fs.inodes.get(&n).ok_or(Error::NameNotFound)?,
+            State::Edit { pool, pins, .. } => {
+                pool.member.require_writer()?;
+                pool.handles
+                    .placement(pins.get(&n).ok_or(Error::NameNotFound)?)?
+            }
+        };
+        Ok(data.seek(offset, region))
+    }
     pub fn read(&mut self, n: NonZeroU64, offset: u64, size: u32) -> Result<Vec<u8>, Error> {
         match &mut self.0 {
             State::Read(v) => v.read_at(n, offset, size),
