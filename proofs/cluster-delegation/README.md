@@ -75,3 +75,11 @@ previously committed slot and its replayed reservation decisions. It assumes
 Raft selects the commit boundary and a successful atomic image replacement
 survives recovery. It does not verify OpenRaft, host `fsync`, the disk codec
 or a physical cluster. See the pool-log tests for the executable boundary.
+
+`VoterReply.v` checks reply attribution for a fixed roster: one accepted reply
+cannot identify two distinct call contexts, two distinct roster slots cannot
+use the same TLS leaf if pins are unique, and a partial acknowledgement cannot
+advance beyond the predecessor and entries in its request. The model assumes
+TLS supplies the authentic leaf and the decoder supplies the envelope fields.
+The socket and codec tests check those boundaries; the proof does not verify
+TLS, the Rust parser, or OpenRaft.
