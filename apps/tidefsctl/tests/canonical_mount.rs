@@ -257,3 +257,63 @@ fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
     drop(m);
     drop(dir);
 }
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_hard_links_reopen_as_one_inode_and_last_unlink_preserves_an_open_reader() {
+    use std::os::unix::fs::FileExt;
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 56 * 4096).unwrap();
+    p.create_filesystem(FS).unwrap();
+    p.create_file(FS, b"old", b"keep").unwrap();
+    let floor = p.create_file(FS, b"a", b"hello").unwrap().generation.get();
+    drop(p);
+    let a = point.join("a");
+    let b = point.join("b");
+    let guard = mount(dir, true, floor);
+    let ino = fs::metadata(&a).unwrap().ino();
+    fs::hard_link(&a, &b).unwrap();
+    assert_eq!(
+        fs::hard_link(&a, &b).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    fs::rename(&a, &b).unwrap(); // Same inode: neither name is removed.
+    let writer = fs::OpenOptions::new().write(true).open(&b).unwrap();
+    writer.write_all_at(b"!", 4).unwrap();
+    writer.sync_data().unwrap();
+    drop(writer);
+    assert_eq!(fs::read(&a).unwrap(), b"hell!");
+    fs::File::open(&point).unwrap().sync_all().unwrap();
+    let dir = unmount(guard);
+
+    let guard = mount(dir, true, floor + 3);
+    let reader = fs::File::open(&b).unwrap();
+    for path in [&a, &b] {
+        let attr = fs::metadata(path).unwrap();
+        assert_eq!((attr.ino(), attr.nlink()), (ino, 2));
+    }
+    fs::remove_file(&b).unwrap();
+    assert_eq!(reader.metadata().unwrap().nlink(), 1);
+    assert_eq!(fs::read(&a).unwrap(), b"hell!");
+    fs::remove_file(&a).unwrap();
+    assert_eq!(reader.metadata().unwrap().nlink(), 0);
+    let mut bytes = [0; 5];
+    reader.read_exact_at(&mut bytes, 0).unwrap();
+    assert_eq!(&bytes, b"hell!");
+    fs::File::open(&point).unwrap().sync_all().unwrap();
+    drop(reader);
+    let dir = unmount(guard);
+
+    let guard = mount(dir, false, floor + 6);
+    for path in [&a, &b] {
+        assert_eq!(
+            fs::metadata(path).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+    assert_eq!(fs::read(point.join("old")).unwrap(), b"keep");
+    drop(unmount(guard));
+}
