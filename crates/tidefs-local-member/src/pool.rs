@@ -13,9 +13,20 @@ use std::{
 };
 use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 
+#[path = "namespace.rs"]
+mod namespace;
+pub use namespace::FileHandle;
+use namespace::{Filesystem, OpenFiles};
+
 const CHUNK: u64 = MAX_PAYLOAD as u64;
 const MAX_IO: usize = 128 * 1024;
-type Directory = BTreeMap<[u8; 16], Volume>;
+type Catalog = BTreeMap<[u8; 16], Dataset>;
+#[derive(Clone)]
+enum Dataset {
+    Volume(Volume),
+    Filesystem(Filesystem),
+}
+
 #[derive(Clone)]
 struct Volume {
     capacity: u64,
@@ -59,13 +70,17 @@ fn range(capacity: u64, offset: u64, len: usize) -> Result<u64, Error> {
         .filter(|end| *end <= capacity)
         .ok_or(Error::InvalidVolume)
 }
-fn encode_catalog(volumes: &Directory) -> Result<Vec<u8>, Error> {
+fn encode_catalog(catalog: &Catalog) -> Result<Vec<u8>, Error> {
     let mut rows = Vec::new();
-    for (id, v) in volumes {
-        rows.extend_from_slice(&2u64.to_le_bytes());
+    for (id, dataset) in catalog {
+        let (tag, capacity, manifest) = match dataset {
+            Dataset::Volume(v) => (2u64, v.capacity, &v.manifest),
+            Dataset::Filesystem(fs) => (1u64, 0, &fs.manifest),
+        };
+        rows.extend_from_slice(&tag.to_le_bytes());
         rows.extend_from_slice(id);
-        rows.extend_from_slice(&v.capacity.to_le_bytes());
-        push_ref(&mut rows, &v.manifest);
+        rows.extend_from_slice(&capacity.to_le_bytes());
+        push_ref(&mut rows, manifest);
     }
     Tree::Catalog.encode(&rows)
 }
@@ -111,7 +126,7 @@ pub struct PoolView<'a> {
     reader: &'a MemberReader,
     root: RecoveredRoot,
     first_free: u64,
-    volumes: Directory,
+    catalog: Catalog,
 }
 impl PoolView<'_> {
     pub fn stamp(&self) -> RootStamp {
@@ -122,10 +137,15 @@ impl PoolView<'_> {
         self.reader.layout.backup() - self.first_free
     }
     pub fn volume_capacity(&self, id: DatasetId) -> Option<u64> {
-        self.volumes.get(&id.0).map(|v| v.capacity)
+        match self.catalog.get(&id.0)? {
+            Dataset::Volume(v) => Some(v.capacity),
+            _ => None,
+        }
     }
     pub fn read_volume(&self, id: DatasetId, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
-        let volume = self.volumes.get(&id.0).ok_or(Error::VolumeNotFound)?;
+        let Some(Dataset::Volume(volume)) = self.catalog.get(&id.0) else {
+            return Err(Error::VolumeNotFound);
+        };
         let end = range(volume.capacity, offset, len)?;
         let mut out = vec![0; len];
         let mut pos = offset;
@@ -226,7 +246,7 @@ impl Walk<'_> {
             chunks,
         })
     }
-    fn catalog(&mut self, root: RecoveredRoot) -> Result<Directory, Error> {
+    fn catalog(&mut self, root: RecoveredRoot) -> Result<Catalog, Error> {
         for p in root.roots.refs() {
             self.live(p)?;
         }
@@ -235,28 +255,36 @@ impl Walk<'_> {
             return Err(Error::InvalidLeaf);
         }
         let bytes = self.reader.read_frame(&root.roots.catalog)?;
-        let mut vols = Directory::new();
+        let mut datasets = Catalog::new();
         for row in Tree::Catalog.rows(&bytes)? {
-            if u64_at(row, 0) != 2 {
-                return Err(Error::InvalidLeaf);
-            }
+            let tag = u64_at(row, 0);
             let id = DatasetId(row[8..24].try_into().unwrap());
             if id.0 == self.reader.identity.pool
-                || vols.last_key_value().is_some_and(|(k, _)| *k >= id.0)
+                || datasets.last_key_value().is_some_and(|(k, _)| *k >= id.0)
             {
                 return Err(Error::InvalidVolume);
             }
             let capacity = u64_at(row, 24);
-            valid_capacity(capacity)?;
-            let manifest = decode_ref(
-                &row[32..],
-                self.reader.identity,
-                root.roots.catalog.frame.key.version,
-                |v| key(id, Kind::Metadata, 0, v),
-            )?;
-            vols.insert(id.0, self.volume(id, capacity, manifest)?);
+            let revision = root.roots.catalog.frame.key.version;
+            let dataset = match tag {
+                2 => {
+                    valid_capacity(capacity)?;
+                    let manifest = decode_ref(&row[32..], self.reader.identity, revision, |v| {
+                        key(id, Kind::Metadata, 0, v)
+                    })?;
+                    Dataset::Volume(self.volume(id, capacity, manifest)?)
+                }
+                1 if capacity == 0 => {
+                    let manifest = decode_ref(&row[32..], self.reader.identity, revision, |v| {
+                        namespace::meta_key(id, Tree::FsRoot, v)
+                    })?;
+                    Dataset::Filesystem(self.filesystem(id, manifest)?)
+                }
+                _ => return Err(Error::InvalidLeaf),
+            };
+            datasets.insert(id.0, dataset);
         }
-        Ok(vols)
+        Ok(datasets)
     }
 }
 impl MemberReader {
@@ -280,14 +308,14 @@ impl MemberReader {
                 seen: BTreeSet::new(),
                 retained: &mut retained,
             };
-            let volumes = walk.catalog(root)?;
+            let catalog = walk.catalog(root)?;
             previous = walk.seen;
             frontier = start;
             view = Some(PoolView {
                 reader: self,
                 root,
                 first_free: start,
-                volumes,
+                catalog,
             });
         }
         view.ok_or(Error::NoPublishedRoot)
@@ -298,7 +326,8 @@ impl MemberReader {
 /// establishes the leaf/allocator invariants checked by `recover_pool`.
 pub struct LocalPool {
     member: FreshMember,
-    volumes: Directory,
+    catalog: Catalog,
+    handles: OpenFiles,
 }
 impl LocalPool {
     pub fn create_new(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
@@ -309,9 +338,10 @@ impl LocalPool {
         }
         let mut p = Self {
             member: FreshMember::create_new(path, id, size)?,
-            volumes: Directory::new(),
+            catalog: Catalog::new(),
+            handles: OpenFiles::default(),
         };
-        p.commit(Directory::new(), NonZeroU64::MIN)?;
+        p.commit(Catalog::new(), NonZeroU64::MIN)?;
         Ok(p)
     }
     /// Borrow the current verified view without acquiring a competing shared lock.
@@ -328,7 +358,7 @@ impl LocalPool {
         let PoolView {
             root,
             first_free,
-            volumes,
+            catalog,
             ..
         } = member.recover_pool(minimum)?;
         let generation = root
@@ -360,7 +390,8 @@ impl LocalPool {
         writer.publish_root(roots)?;
         Ok(Self {
             member: writer,
-            volumes,
+            catalog,
+            handles: OpenFiles::default(),
         })
     }
 
@@ -379,11 +410,11 @@ impl LocalPool {
             Ok(())
         }
     }
-    fn commit(&mut self, volumes: Directory, g: NonZeroU64) -> Result<RootStamp, Error> {
+    fn commit(&mut self, catalog: Catalog, g: NonZeroU64) -> Result<RootStamp, Error> {
         let pool = self.member.member.identity.pool;
-        let cat = encode_catalog(&volumes)?;
+        let cat = encode_catalog(&catalog)?;
         self.reserve(if self.member.head.is_none() { 3 } else { 2 })?;
-        let catalog = self
+        let catalog_ref = self
             .member
             .persist_frame(PoolTree::Catalog.key(pool, g), &cat)?;
         let lifecycle = match self.member.head {
@@ -398,11 +429,11 @@ impl LocalPool {
             .member
             .persist_frame(PoolTree::Allocator.key(pool, g), &free)?;
         let stamp = self.member.publish_root(RootSet {
-            catalog,
+            catalog: catalog_ref,
             allocator,
             lifecycle,
         })?;
-        self.volumes = volumes;
+        self.catalog = catalog;
         Ok(stamp)
     }
     pub fn create_volume(&mut self, id: DatasetId, capacity: u64) -> Result<RootStamp, Error> {
@@ -411,26 +442,26 @@ impl LocalPool {
         if id.0 == self.member.member.identity.pool {
             return Err(Error::InvalidVolume);
         }
-        if self.volumes.contains_key(&id.0) {
+        if self.catalog.contains_key(&id.0) {
             return Err(Error::VolumeExists);
         }
-        if self.volumes.len() == Tree::Catalog.limit() {
+        if self.catalog.len() == Tree::Catalog.limit() {
             return Err(Error::ProfileLimit);
         }
         self.reserve(3)?;
         let manifest = self
             .member
             .persist_frame(key(id, Kind::Metadata, 0, g), &Tree::Volume.encode(&[])?)?;
-        let mut volumes = self.volumes.clone();
-        volumes.insert(
+        let mut catalog = self.catalog.clone();
+        catalog.insert(
             id.0,
-            Volume {
+            Dataset::Volume(Volume {
                 capacity,
                 manifest,
                 chunks: BTreeMap::new(),
-            },
+            }),
         );
-        self.commit(volumes, g)
+        self.commit(catalog, g)
     }
     /// One bounded, all-or-none logical range update in this profile. Does not
     /// expose device-sector/FUA flags or implement a block frontend by itself.
@@ -441,8 +472,10 @@ impl LocalPool {
         data: &[u8],
     ) -> Result<RootStamp, Error> {
         let g = self.revision()?;
-        let mut volumes = self.volumes.clone();
-        let v = volumes.get_mut(&id.0).ok_or(Error::VolumeNotFound)?;
+        let mut catalog = self.catalog.clone();
+        let Some(Dataset::Volume(v)) = catalog.get_mut(&id.0) else {
+            return Err(Error::VolumeNotFound);
+        };
         let end = range(v.capacity, offset, data.len())?;
         if data.is_empty() {
             return Ok(self.member.head.expect("initialized pool").0);
@@ -486,7 +519,7 @@ impl LocalPool {
         v.manifest = self
             .member
             .persist_frame(key(id, Kind::Metadata, 0, g), &encode_map(&v.chunks)?)?;
-        self.commit(volumes, g)
+        self.commit(catalog, g)
     }
 }
 
@@ -540,11 +573,11 @@ mod tests {
                 .unwrap();
             let volumes = BTreeMap::from([(
                 vol.0,
-                Volume {
+                Dataset::Volume(Volume {
                     capacity: BLOCK,
                     manifest,
                     chunks,
-                },
+                }),
             )]);
             let catalog = w
                 .persist_frame(

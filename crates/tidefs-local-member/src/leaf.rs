@@ -11,13 +11,18 @@ pub(super) enum Tree {
     Free = 2,
     Lifecycle = 3,
     Volume = 4,
+    FsRoot = 5,
+    Names = 6,
+    Inodes = 7,
 }
 impl Tree {
     pub fn stride(self) -> usize {
         match self {
             Self::Catalog => 96,
             Self::Free | Self::Lifecycle => 16,
-            Self::Volume => 72,
+            Self::Volume | Self::Inodes => 72,
+            Self::Names => 272,
+            Self::FsRoot => 128,
         }
     }
     pub fn limit(self) -> usize {

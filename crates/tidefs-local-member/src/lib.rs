@@ -10,7 +10,7 @@ mod import;
 mod leaf;
 mod pool;
 mod root;
-pub use pool::{LocalPool, PoolView};
+pub use pool::{FileHandle, LocalPool, PoolView};
 pub use root::{PoolTree, RecoveredRoot, RootSet, RootStamp};
 
 use std::fmt;
@@ -61,6 +61,13 @@ pub enum Error {
     InvalidLeaf,
     InvalidAllocation,
     InvalidVolume,
+    InvalidNamespace,
+    InvalidName,
+    NameExists,
+    NameNotFound,
+    DatasetExists,
+    FilesystemNotFound,
+    StaleHandle,
     VolumeExists,
     VolumeNotFound,
     ProfileLimit,
