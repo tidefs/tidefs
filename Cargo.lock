@@ -3480,6 +3480,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tidefs-rdma-stage"
+version = "0.421.0"
+dependencies = [
+ "cc",
+ "rcgen",
+ "rustls",
+ "tempfile",
+ "tidefs-canonical-frame",
+ "tidefs-delegation-rpc",
+ "tidefs-local-member",
+]
+
+[[package]]
 name = "tidefs-rebalance-planner"
 version = "0.421.0"
 dependencies = [

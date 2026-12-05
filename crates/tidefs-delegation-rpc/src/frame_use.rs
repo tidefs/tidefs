@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! One asynchronous immutable-frame fill against a pinned volume map. The
+//! transport owns this until its last device access has completed. Dropping it
+//! with an uncertain result intentionally leaves the holder pin outstanding.
+use crate::{Access, CacheReadError, Holder, Use};
+use std::num::NonZeroU64;
+use tidefs_canonical_frame::{verify, FrameRef};
+use tidefs_local_member::VolumeProjection;
+#[must_use = "an abandoned asynchronous fill retains its grant pin"]
+pub struct FrameUse<'a> {
+    pin: Use<'a>,
+    expected: FrameRef,
+}
+impl<'a> FrameUse<'a> {
+    pub fn begin(
+        holder: &'a Holder,
+        grant: NonZeroU64,
+        map: &VolumeProjection<'_>,
+        ordinal: u64,
+    ) -> Result<Self, CacheReadError> {
+        let expected = map
+            .chunk(ordinal)?
+            .ok_or(CacheReadError::Range)?
+            .reference();
+        let scope = holder.scope();
+        if (scope.pool, scope.dataset) != (map.pool(), map.dataset().0) {
+            return Err(CacheReadError::WrongView);
+        }
+        let pin = holder.begin(grant, Access::Read)?;
+        if pin.read_view().map(|v| v.root_digest) != Some(map.digest()) {
+            pin.complete()?;
+            return Err(CacheReadError::WrongView);
+        }
+        Ok(Self { pin, expected })
+    }
+    pub fn expected(&self) -> FrameRef {
+        self.expected
+    }
+    /// Call only after the transport has retrieved the exact receive completion.
+    /// A rejected result is discarded; nothing is copied on any validation error.
+    pub fn publish(self, frame: &[u8], dst: &mut [u8]) -> Result<(), CacheReadError> {
+        let result = match verify(&self.expected, frame) {
+            Ok(bytes) if bytes.len() == dst.len() => self
+                .pin
+                .publish_read(|| dst.copy_from_slice(bytes))
+                .map_err(Into::into),
+            Ok(_) => Err(CacheReadError::Range),
+            Err(_) => Err(CacheReadError::InvalidFrame),
+        };
+        self.pin.complete()?;
+        result
+    }
+    /// Called only on proven local quiescence. Not a return or durable ack.
+    pub fn finish(self) -> Result<(), CacheReadError> {
+        Ok(self.pin.complete()?)
+    }
+}

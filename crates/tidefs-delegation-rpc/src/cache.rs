@@ -13,6 +13,7 @@ const CACHE_FRAMES: usize = 32;
 pub enum CacheReadError {
     Gate(GateError),
     WrongView,
+    InvalidFrame,
     Range,
     Member(Error),
     Poisoned,

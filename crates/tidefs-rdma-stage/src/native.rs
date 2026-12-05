@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::*;
+use std::{
+    ffi::{c_int, c_void},
+    ptr::{self, NonNull},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+// The C ABI always copies exactly 4096 bytes; fail compilation on a format change.
+const _: () = assert!(FRAME_BYTES == 4096);
+unsafe extern "C" {
+    fn tds_open(out: *mut *mut c_void, retained: *mut c_int) -> c_int;
+    fn tds_pair(s: *mut c_void, b: *mut c_void) -> c_int;
+    fn tds_close(s: *mut c_void) -> c_int;
+    fn tds_qpn(s: *mut c_void) -> u32;
+    fn tds_post(s: *mut c_void, id: u64, src: *const u8) -> c_int;
+    fn tds_poll(s: *mut c_void, id: *mut u64, qp: *mut u32, op: *mut u32, len: *mut u32) -> c_int;
+    fn tds_copy(s: *mut c_void, dst: *mut u8);
+}
+// Quarantine consumes budget until process exit. Device failure is not a way
+// to allocate more registered memory or unpin a grant by reconnecting.
+static ENDPOINTS: AtomicUsize = AtomicUsize::new(0);
+struct Native {
+    raw: NonNull<c_void>,
+    retained: bool,
+}
+impl Native {
+    fn open() -> io::Result<Self> {
+        ENDPOINTS
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < 16).then_some(n + 1)
+            })
+            .map_err(|_| io::ErrorKind::WouldBlock)?;
+        let mut p = ptr::null_mut();
+        let mut retained = 0;
+        // SAFETY: two initialized, writable outputs; C owns the allocation on success.
+        let e = unsafe { tds_open(&mut p, &mut retained) };
+        if e != 0 {
+            if retained == 0 {
+                ENDPOINTS.fetch_sub(1, Ordering::Relaxed);
+            }
+            return Err(io::Error::from_raw_os_error(e));
+        }
+        Ok(Self {
+            raw: NonNull::new(p).expect("provider returned null stage"),
+            retained: false,
+        })
+    }
+}
+impl Lane<'_> {
+    /// Two local endpoints on the first adapter, port 1, GID index 0. No TCP fallback.
+    pub fn local_pair() -> io::Result<(Self, Self)> {
+        let a = Native::open()?;
+        let b = Native::open()?;
+        for (s, t) in [(&a, &b), (&b, &a)] {
+            // SAFETY: both allocated, distinct and idle; no WR can exist during setup.
+            let e = unsafe { tds_pair(s.raw.as_ptr(), t.raw.as_ptr()) };
+            if e != 0 {
+                return Err(io::Error::from_raw_os_error(e));
+            }
+        }
+        Ok((Self::new(Box::new(a)), Self::new(Box::new(b))))
+    }
+}
+impl Port for Native {
+    fn qp(&self) -> u32 {
+        // SAFETY: allocation lives until drop.
+        unsafe { tds_qpn(self.raw.as_ptr()) }
+    }
+    fn post(&mut self, id: u64, src: Option<&[u8; FRAME_BYTES]>) -> io::Result<()> {
+        // SAFETY: exclusive lane with one idle staging slot. Source is copied synchronously.
+        let e = unsafe {
+            tds_post(
+                self.raw.as_ptr(),
+                id,
+                src.map_or(ptr::null(), |b| b.as_ptr()),
+            )
+        };
+        if e != 0 {
+            Err(io::Error::from_raw_os_error(e))
+        } else {
+            Ok(())
+        }
+    }
+    fn poll(&mut self) -> io::Result<Option<Completion>> {
+        let (mut id, mut qp, mut op, mut len) = (0, 0, 0, 0); // SAFETY: live CQ and distinct writable scalar outputs.
+        match unsafe { tds_poll(self.raw.as_ptr(), &mut id, &mut qp, &mut op, &mut len) } {
+            0 => Ok(None),
+            1 => Ok(Some(Completion {
+                id,
+                qp,
+                op: match op {
+                    1 => Some(Op::Send),
+                    2 => Some(Op::Recv),
+                    _ => None,
+                },
+                len,
+            })),
+            _ => Err(io::Error::other("provider CQ failure")),
+        }
+    }
+    fn copy(&self, out: &mut [u8; FRAME_BYTES]) {
+        // SAFETY: private caller validated a successful full receive; no repost yet.
+        unsafe { tds_copy(self.raw.as_ptr(), out.as_mut_ptr()) }
+    }
+    fn quarantine(&mut self) {
+        self.retained = true
+    }
+}
+impl Drop for Native {
+    fn drop(&mut self) {
+        // SAFETY: Lane quarantines pending work before field destruction. C preserves dependencies on cleanup failure.
+        if !self.retained && unsafe { tds_close(self.raw.as_ptr()) } == 0 {
+            ENDPOINTS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}

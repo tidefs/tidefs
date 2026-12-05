@@ -18,6 +18,8 @@ pub mod authority;
 mod cache;
 pub mod control;
 pub use cache::{CacheReadError, PreparedRead, VolumeCache};
+mod frame_use;
+pub use frame_use::FrameUse;
 mod holder;
 pub use holder::{Access, BoundView, GateError, GrantOffer, Holder, ReturnPermit, Scope, Use};
 

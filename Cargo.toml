@@ -151,6 +151,7 @@ members = [
   "crates/tidefs-frame",
   "crates/tidefs-canonical-frame",
   "crates/tidefs-pool-log",
+  "crates/tidefs-rdma-stage",
   "crates/tidefs-delegation-rpc",
   "crates/tidefs-local-member",
   "crates/tidefs-incremental-job-core",

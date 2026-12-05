@@ -267,6 +267,56 @@ safe; dropping an unresolved device operation is not. Cached bytes can outlive
 their grant, but every later lookup must independently resolve its current map.
 This covers neither a guest buffer delivered asynchronously nor kernel cache hits.
 
+### Implemented two-sided frame staging (local RC pair only)
+
+[`tidefs-rdma-stage`](../../../crates/tidefs-rdma-stage/src/lib.rs) posts one
+4096-byte canonical frame per work request. `Lane::local_pair` constructs both
+queue pairs in the same process, on port 1 of the first verbs adapter and GID
+index 0. No API accepts a peer-supplied QP number, address or rkey. This is a
+local data path, not authenticated cross-host RDMA. No fallback substitutes a
+TCP send, and neither posting nor send completion is an application receipt.
+The optional `verbs` feature requires real provider headers and linkage; when
+it is off, there is no native staging API.
+
+Each lane has its own QP, completion queue and registered frame. It admits
+one outstanding signaled SEND or one RECV. No caller buffer is registered;
+the receiver posts into private staging. Both ends take a read-grant pin and
+derive the expected frame from a recovered volume map matching the grant's
+pool, dataset and root. The sender checks all canonical bytes before posting.
+The receiver verifies them after completion and rechecks the grant under the
+admission lock before copying payload to the caller. A short frame or bad
+digest leaves the destination unchanged. Recall may discard a completed fill:
+local DMA quiescence permits releasing its pin, not publishing the old answer.
+
+The actual CQ must report success for the local QP, the unique pending work
+ID and its operation. One request at a time and a private CQ avoid cross-lane
+completion attribution. Work IDs never wrap. An empty poll changes nothing.
+An ambiguous post, CQ failure, inconsistent completion or dropping a pending
+lane retains the pin, buffer, memory registration and provider dependencies.
+No success is inferred from timeout, QP teardown, process restart or a later
+completion. Up to 16 live **or quarantined** native endpoints can be allocated
+per process; exhausting that budget refuses new lanes. This trades availability
+for safety. There is no administrative unfence and no evidence that a stopped
+process has drained a device.
+
+`cargo test --locked -p tidefs-rdma-stage --features verbs` exercises actual
+holder gates and recovered frames with **scripted** completions. The separate
+native provider check is opt-in and fails, rather than passing on a missing
+device:
+
+```sh
+cargo test --locked -p tidefs-rdma-stage --features verbs --lib \
+  tests::native_provider_transfers_frame_and_recall_waits_for_matching_receive \
+  -- --ignored --exact
+```
+
+On the development Mac the native shim compiled against the installed SDK and
+linked `librdma`. The provider enumerated zero HCAs; the explicit check failed
+at open with `ENODEV`, before registration or transfer. Linux/SoftRoCE and RNIC
+operation, error flush, device reset, cross-host authentication and fencing
+remain unqualified. The shim uses no one-sided operations and registers only its own host staging memory,
+not caller, guest or FPGA pages.
+
 ## Sources, evidence and integration order
 
 The [Raft extended paper](https://raft.github.io/raft.pdf) (§§5–8) governs replicated decisions. [RFC 8881 §10.4](https://www.rfc-editor.org/rfc/rfc8881.html#section-10.4) distinguishes recall and return; its lease-expiry policy is **not** adopted.
