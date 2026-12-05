@@ -42,6 +42,7 @@ pub enum GateError {
     NoGrant,
     ReadOnly,
     AtCapacity,
+    InvalidRange,
     Poisoned,
 }
 
@@ -144,7 +145,7 @@ impl Holder {
         if o.mode == Access::Read && mode == Access::Write {
             return Err(GateError::ReadOnly);
         }
-        if g.pins == 128 {
+        if g.pins == 128 || (o.mode == Access::Write && g.pins != 0) {
             return Err(GateError::AtCapacity);
         }
         g.pins += 1;
@@ -199,6 +200,32 @@ impl Use<'_> {
             return Err(GateError::Retired);
         }
         publish();
+        Ok(())
+    }
+    /// Identity of the actual local gate, not a user-supplied holder ID.
+    pub fn principal(&self) -> (Scope, &CertificateDer<'static>) {
+        (self.holder.scope, &self.holder.leaf)
+    }
+    /// Copy an authority-read result only while this grant still admits it.
+    /// Writers serialize all local uses; unknown writes keep that gate pinned.
+    pub fn publish_committed(
+        &self,
+        root: [u8; 32],
+        src: &[u8],
+        dst: &mut [u8],
+    ) -> Result<(), GateError> {
+        if src.len() != dst.len() || src.len() > tidefs_canonical_frame::MAX_PAYLOAD {
+            return Err(GateError::InvalidRange);
+        }
+        let g = self.holder.lock()?;
+        if g.stopped >= self.serial.get()
+            || !g.active.is_some_and(|o| {
+                o.serial == self.serial && (o.mode == Access::Write || o.view.root_digest == root)
+            })
+        {
+            return Err(GateError::Retired);
+        }
+        dst.copy_from_slice(src);
         Ok(())
     }
     pub fn complete(self) -> Result<(), GateError> {

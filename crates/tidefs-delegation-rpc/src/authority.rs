@@ -45,7 +45,22 @@ pub struct ReservationCommand {
     action: Action,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum WriteStatus {
+    Written,
+    Closed,
+    WrongRoot,
+    Conflict,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WriteOutcome {
+    pub index: Nz,
+    pub root: [u8; 32],
+    pub count: u32,
+    pub status: WriteStatus,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Decision {
+    Write(WriteOutcome),
     NoChange,
     Offered(GrantOffer),
     Waiting(Nz),
@@ -119,6 +134,23 @@ impl Reservations {
     }
     pub fn cancel_writer(&self, ticket: Nz) -> ReservationCommand {
         self.cmd(Action::Cancel(ticket))
+    }
+    /// Caller must recheck inside committed apply (or an authority read barrier).
+    pub fn open_leaf(
+        &self,
+        scope: Scope,
+        grant: Nz,
+        mode: Access,
+    ) -> Option<&CertificateDer<'static>> {
+        self.rows
+            .iter()
+            .find(|r| {
+                r.offer.scope == scope
+                    && r.offer.serial == grant
+                    && r.closing.is_none()
+                    && (mode == Access::Read || r.offer.mode == Access::Write)
+            })
+            .map(|r| &r.client.leaf)
     }
     /// Outstanding reservations include closing rows, not just holders still accepting work.
     pub fn blockers(&self) -> impl Iterator<Item = GrantOffer> + '_ {

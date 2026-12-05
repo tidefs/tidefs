@@ -16,25 +16,17 @@ impl PoolView<'_> {
         let Some(Dataset::Volume(volume)) = self.catalog.get(&dataset.0) else {
             return Err(Error::VolumeNotFound);
         };
-        let mut h = blake3::Hasher::new();
-        h.update(b"TIDEFS:VOLUME:READ-MAP:v1\0");
-        h.update(&self.reader.identity.pool);
-        h.update(&dataset.0);
-        h.update(&volume.capacity.to_le_bytes());
-        h.update(&(volume.chunks.len() as u64).to_le_bytes());
-        for (ordinal, p) in &volume.chunks {
-            // Dataset, raw-volume object, data kind and ordinal are derived by
-            // the recovered map walker. The digest covers the complete frame.
-            h.update(&ordinal.to_le_bytes());
-            h.update(&p.frame.key.version.to_le_bytes());
-            h.update(&p.frame.payload_len.to_le_bytes());
-            h.update(&p.frame.digest);
-        }
+        let digest = tidefs_canonical_frame::volume_root(
+            self.reader.identity.pool,
+            dataset,
+            volume.capacity,
+            volume.chunks.values().map(|p| &p.frame),
+        );
         Ok(VolumeProjection {
             reader: self.reader,
             volume,
             dataset,
-            digest: *h.finalize().as_bytes(),
+            digest,
         })
     }
 }

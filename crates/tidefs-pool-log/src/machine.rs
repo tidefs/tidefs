@@ -16,6 +16,7 @@ struct Applied {
     last: Option<Id>,
     members: Members,
     table: Reservations,
+    volume: Option<volume::Volume>,
 }
 #[derive(Clone)]
 pub struct Machine(Arc<Mutex<Applied>>);
@@ -23,11 +24,30 @@ impl Machine {
     pub fn from_genesis(domain: Domain) -> Self {
         let table = Reservations::from_genesis(domain.pool, domain.dataset);
         Self(Arc::new(Mutex::new(Applied {
+            volume: domain.has_volume().then(volume::Volume::default),
             domain,
             last: None,
             members: Members::default(),
             table,
         })))
+    }
+    pub(super) fn read(
+        &self,
+        pin: &tidefs_delegation_rpc::Use<'_>,
+        grant: Nz,
+        at: u64,
+        n: usize,
+    ) -> std::io::Result<([u8; 32], Vec<u8>)> {
+        let s = self.0.lock().unwrap();
+        let (scope, leaf) = pin.principal();
+        if s.table
+            .open_leaf(scope, grant, tidefs_delegation_rpc::Access::Read)
+            != Some(leaf)
+        {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let volume = s.volume.as_ref().ok_or(std::io::ErrorKind::Unsupported)?;
+        Ok((volume.root(&s.domain), volume.read(at, n)?))
     }
     /// Local applied projection for planning proposals / diagnostics only. A
     /// former leader's view is not read authority, nor a successful acquire.
@@ -92,17 +112,37 @@ impl RaftStateMachine<Types> for Machine {
                         .ok_or_else(|| failure(ErrorVerb::Write, "zero term"))?,
                     config: Nz::MIN,
                 };
-                let root = s.domain.root;
-                match rec {
-                    Some(r) => s.table.apply_committed_payload(pos, root, &r.payload),
-                    None => s.table.apply_committed(pos, root, None),
+                let Applied {
+                    domain,
+                    table,
+                    volume,
+                    ..
+                } = &mut *s;
+                let root = volume.as_ref().map_or(domain.root, |v| v.root(domain));
+                if let Some(record) = rec.as_ref().filter(|r| r.payload.starts_with(b"TWRT")) {
+                    table.apply_committed(pos, root, None).map_err(|e| {
+                        failure(
+                            ErrorVerb::Write,
+                            format_args!("invalid write position: {e:?}"),
+                        )
+                    })?;
+                    volume
+                        .as_mut()
+                        .ok_or_else(|| failure(ErrorVerb::Write, "no volume genesis"))?
+                        .apply(domain, table, pos.index, &record.payload)
+                        .map_err(|e| failure(ErrorVerb::Write, e))?
+                } else {
+                    match rec {
+                        Some(r) => table.apply_committed_payload(pos, root, &r.payload),
+                        None => table.apply_committed(pos, root, None),
+                    }
+                    .map_err(|e| {
+                        failure(
+                            ErrorVerb::Write,
+                            format_args!("invalid reservation apply: {e:?}"),
+                        )
+                    })?
                 }
-                .map_err(|e| {
-                    failure(
-                        ErrorVerb::Write,
-                        format_args!("invalid reservation apply: {e:?}"),
-                    )
-                })?
             };
             s.last = Some(id);
             out.push(d);

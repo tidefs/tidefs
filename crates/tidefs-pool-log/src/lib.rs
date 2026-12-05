@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 #![forbid(unsafe_code)]
-//! Fixed three-voter, full-log (no compaction) delegation control profile.
+//! Three-voter full log: dataset delegations and bounded inline volume writes.
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use tidefs_delegation_rpc::authority::{Decision, ReservationCommand};
 pub mod transport;
+mod volume;
+pub use volume::{PendingWrite, WriteReply, WriteRequest, VOLUME_BYTES};
 const MAX_BATCH: usize = 16;
 const MAX_ENTRIES: usize = 1024;
 const MAX_PAYLOAD: usize = 20 * 1024;
@@ -42,7 +44,8 @@ impl Domain {
                     && e.log_id.leader_id.term != 0
                     && r.domain == *self
                     && r.payload.len() <= MAX_PAYLOAD
-                    && ReservationCommand::valid_payload(self.pool, self.dataset, &r.payload)
+                    && (ReservationCommand::valid_payload(self.pool, self.dataset, &r.payload)
+                        || (self.has_volume() && volume::Entry::decode(self, &r.payload).is_some()))
             }
         }
     }

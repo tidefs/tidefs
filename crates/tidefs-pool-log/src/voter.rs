@@ -8,6 +8,16 @@ use openraft::{
 use std::{collections::BTreeSet, io, path::Path, sync::Arc};
 use tidefs_delegation_rpc::authority::Reservations;
 
+// Cancellation can only happen during the consensus barrier. No buffers or
+// publication are handed to an asynchronous worker by this read path.
+struct LocalRead<'a>(Option<tidefs_delegation_rpc::Use<'a>>);
+impl Drop for LocalRead<'_> {
+    fn drop(&mut self) {
+        if let Some(pin) = self.0.take() {
+            let _ = pin.complete();
+        }
+    }
+}
 /// The deployment supplies an authenticated transport binding the three peer
 /// IDs to this pool. No raw membership/snapshot/initialize API for clients.
 #[derive(Clone)]
@@ -83,11 +93,17 @@ impl Voter {
         self.core.metrics().borrow().clone()
     }
     pub async fn barrier(&self) -> io::Result<()> {
+        use openraft::error::{CheckIsLeaderError, RaftError};
         self.core
             .ensure_linearizable()
             .await
             .map(|_| ())
-            .map_err(io::Error::other)
+            .map_err(|e| match &e {
+                RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(_)) => {
+                    io::Error::new(io::ErrorKind::WouldBlock, e)
+                }
+                _ => io::Error::other(e),
+            })
     }
     /// Take a linearizable lookup before dispatch; a delayed result is still
     /// only the exact old grant/recall, never a new right or proof of return.
@@ -112,6 +128,61 @@ impl Voter {
             .await
             .map_err(io::Error::other)?;
         Ok((r.log_id.index, r.data))
+    }
+    /// Submit the same immutable request on retry. Only a committed response
+    /// is evidence for resolving the holder pin. A lost response is unknown.
+    pub async fn write(&self, request: &WriteRequest) -> io::Result<WriteReply> {
+        if !self.domain.has_volume()
+            || volume::Entry::decode(&self.domain, &request.payload).is_none()
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let r = self
+            .core
+            .client_write(Record {
+                domain: self.domain.clone(),
+                payload: request.payload.clone(),
+            })
+            .await
+            .map_err(io::Error::other)?;
+        let Decision::Write(outcome) = r.data else {
+            return Err(io::Error::other("missing write decision"));
+        };
+        Ok(WriteReply {
+            digest: *blake3::hash(&request.payload).as_bytes(),
+            outcome,
+        })
+    }
+    /// A mediated read: no unmanaged caller may observe a writer's current
+    /// state or ignore its pending operation. Take the pin before the barrier so
+    /// a writer cannot slip in between consensus validation and observation.
+    pub async fn read_volume(
+        &self,
+        h: &tidefs_delegation_rpc::Holder,
+        grant: std::num::NonZeroU64,
+        at: u64,
+        dst: &mut [u8],
+    ) -> io::Result<[u8; 32]> {
+        let pin = h
+            .begin(grant, tidefs_delegation_rpc::Access::Read)
+            .map_err(|e| io::Error::other(format!("holder read: {e:?}")))?;
+        let mut held = LocalRead(Some(pin));
+        self.barrier().await?;
+        let pin = held.0.as_ref().unwrap();
+        let out = self
+            .applied
+            .read(pin, grant, at, dst.len())
+            .and_then(|(root, b)| {
+                pin.publish_committed(root, &b, dst)
+                    .map_err(|e| io::Error::other(format!("read publication: {e:?}")))?;
+                Ok(root)
+            });
+        held.0
+            .take()
+            .unwrap()
+            .complete()
+            .map_err(|_| io::Error::other("holder gate"))?;
+        out
     }
     pub(crate) fn matches(&self, id: u64, domain: &Domain) -> bool {
         self.node == id && &self.domain == domain

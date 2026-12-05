@@ -213,12 +213,13 @@ events from a caller trusted to supply **committed** offers and authenticated
 recalls. The assignment binds a dataset, immutable grant identity, mode and
 initial view. Read-only grants can keep that view; an exclusive writer must
 resolve its current state and pending results, not serve its initial root as
-current after a write. The holder pins at most 128 operations. Each successful
+current after a write. A reader can pin up to 128 operations; a writer admits only one use at a time. Each successful
 admission yields a non-copyable token: only explicit completion on its originating
 holder consumes the pin. Dropping a token, timing out or losing a worker leaves
 the grant pinned. An adapter must complete after its **last** visible or device
-side effect, not when it posts I/O. No mount, DMA or write-quorum adapter is
-covered by that assumption yet.
+side effect, not when it posts I/O. The two-sided staging lane below and the
+[inline write path](cluster-protocol.md#implemented-inline-volume-writes) use
+this gate; the stock mount does not.
 
 Recall advances the retirement floor under the same lock as admission. The
 holder can return an older grant while a strictly newer grant has active uses;

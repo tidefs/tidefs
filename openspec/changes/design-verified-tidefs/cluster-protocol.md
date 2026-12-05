@@ -72,8 +72,8 @@ entries advance the applied cursor; ordinary entries carry the complete `TDLG`
 payload. A grant is the result of a committed, applied record, not a plan made
 from local metrics. A timeout is an unknown outcome. Reopening rebuilds the
 table from the committed prefix, not every entry present in the file. The root
-is provisioned input: **the log does not replicate the referenced data frames**.
-Do not use it to acknowledge a data write, flush, or root availability.
+is provisioned input: for arbitrary roots the log does not replicate the referenced
+data. The inline volume below has a known empty starting state instead.
 
 The reference [store](../../../crates/tidefs-pool-log/src/disk.rs) serializes
 votes and log writes, replaces a checksummed whole image, syncs file and parent,
@@ -122,7 +122,7 @@ submitted an append, losing the reply need not undo that append.
 little-endian integers and explicit tags, not an OpenRaft object dump. A log
 ID is `(term,index)`; optional IDs have a one-byte presence flag. Append carries
 at most 16 consecutive entries with exact IDs: fixed genesis membership,
-blank barrier, or a length-prefixed `TDLG` payload. A partial acknowledgement
+blank barrier, or a length-prefixed `TDLG` or `TWRT` payload. A partial acknowledgement
 may match the supplied predecessor or one of these exact IDs, not an arbitrary
 index. Body length is checked before allocation (384 KiB cap). The listener
 bounds active calls and gives each a two-second deadline. One handshake per
@@ -136,5 +136,46 @@ writer until the holder drains, returns over TLS, and the release commits over
 the voter sockets. The authority delivers offers and recalls over a separate pinned TLS connection. Replaying a captured offer after retirement cannot reopen the reader, and the writer enters its gate only after receiving its own offer. A second
 check with the correct follower leaf rejects an otherwise successful reply
 with the wrong correlation, an extra byte or missing TLS close. These tests
-share one process and host; they do not establish deployment isolation, data
-replication, hardware durability or RDMA fencing.
+share one process and host; they do not establish independent failure domains,
+hardware durability or RDMA fencing.
+
+### Implemented inline volume writes
+
+`Domain::empty_volume(pool, dataset)` starts a 32 KiB sparse volume. Only its
+canonical empty-map root admits `TWRT` entries. The fixed genesis root in the
+transport envelope identifies the log; it is **not** the current volume root.
+No external data is needed to reconstruct this volume from its committed log.
+An arbitrary nonempty root still admits delegation control only.
+
+A [write entry](../../../crates/tidefs-pool-log/src/volume.rs) carries a `TWRT`
+v1 header, pool and dataset, holder and incarnation, grant serial, operation ID,
+BLAKE3 fingerprint of the enrolled leaf, expected current root, offset and
+1–4,032 bytes of data. Operation IDs are scoped to that holder, leaf and grant.
+The leader submits the complete operand to the same Raft log as recalls. Apply
+first looks up the operation. An exact retry returns the saved decision, even
+after release. Reusing the ID with different bytes returns `Conflict` and does
+not replace the saved result. For a first attempt, apply checks for an open
+writer with the matching credential, then checks the expected root. A refusal
+changes no data and records the result. A successful write replaces at most
+two canonical frames and records its count, root and original log index. The
+full log bounds both storage and the result table; there is no eviction or
+checkpoint protocol. The logical map digest is shared with the file-backed
+volume reader and excludes physical placement.
+
+`PendingWrite` keeps the holder pin until the caller supplies the committed
+reply for the exact request. Keep the token and retry after an unknown outcome;
+dropping it does not free the grant. A writer serializes local reads and writes.
+`read_volume` takes a grant pin, obtains a leader barrier, checks the applied
+row and verifies the requested frames before copying under the holder gate.
+The client write API is a **trusted in-process adapter**, not a network parser:
+a leaf fingerprint in an incoming packet would not prove identity. The
+voter-to-voter replication in `socket_quorum` uses authenticated sockets.
+
+The `inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result`
+test writes across a frame boundary, withholds the reply from the writer, stops
+the leader and reconciles on the surviving majority. A second request prepared
+before recall but applied after it is refused. After stopping and reopening all
+three voters without bootstrap, the original decisions and post-handoff read
+bytes match. This covers one-host restart from separate voter files. It does
+not implement a mounted block frontend, client write RPC, arbitrary-volume
+import, flush/FUA, external bulk-frame placement, or multi-host power-loss recovery.
