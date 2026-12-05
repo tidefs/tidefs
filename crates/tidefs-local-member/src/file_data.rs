@@ -240,21 +240,7 @@ impl LocalPool {
         let prior = |i| old.and_then(|f| f.data_at(i));
         let without_write = |i| -> Option<Chunk> {
             let (size, overlap) = edit.bounds(i);
-            if !overlap.is_empty() {
-                if matches!(edit.op, EditOp::Punch(_))
-                    && (prior(i).is_none() || overlap.len() == size)
-                {
-                    return Some(Chunk::Hole(size as u32));
-                }
-                return None;
-            }
-            match prior(i) {
-                Some(p) if p.frame.payload_len as usize == size => Some(Chunk::Data(p)),
-                p if size != 0 && p.is_none_or(|p| p.frame.payload_len == 0) => {
-                    Some(Chunk::Hole(size as u32))
-                }
-                _ => None,
-            }
+            include!("edit_reuse.inc")
         };
         let changes = (0..count).filter(|&i| without_write(i).is_none()).count();
         let indirect = include!("edit_map.inc");

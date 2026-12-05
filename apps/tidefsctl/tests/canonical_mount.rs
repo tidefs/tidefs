@@ -773,6 +773,9 @@ fn mounted_punch_keeps_size_and_edges_and_publishes_only_whole_holes() {
     let point = dir.path().join("mounted");
     fs::create_dir(&point).unwrap();
     let mut expected: Vec<_> = (0..4 * C + 19).map(|i| (1 + i % 239) as u8).collect();
+    // The partial punch below erases the first frame's only nonzero byte.
+    expected[..C].fill(0);
+    expected[C - 1] = 0xff;
     let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 41 * 4096).unwrap();
     pool.create_filesystem(FS).unwrap();
     pool.create_file(FS, b"large", &expected).unwrap();
@@ -817,6 +820,10 @@ fn mounted_punch_keeps_size_and_edges_and_publishes_only_whole_holes() {
     let guard = mount(dir, false, floor + 4);
     assert_eq!(fs::read(&alias).unwrap(), expected);
     assert_eq!(fs::metadata(&path).unwrap().blocks(), 32);
+    let reopened = fs::File::open(&path).unwrap();
+    assert_eq!(seek(&reopened, Data((C - 1) as u64)), Ok((C - 1) as u64));
+    assert_eq!(seek(&reopened, Hole((C - 1) as u64)), Ok(C as u64));
+    drop(reopened);
     let small = fs::File::open(point.join("tiny")).unwrap();
     assert_eq!(seek(&small, Hole(1)), Ok(1));
     assert_eq!(seek(&small, Data(0)), Err(Errno::NXIO));
