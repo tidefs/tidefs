@@ -43,6 +43,11 @@ fn stage_rename(
     include!("rename_edits.inc")
 }
 type Inodes = BTreeMap<NonZeroU64, FileData>;
+// Restricted to the private filesystem clone: a name edit must never retarget
+// a live open handle. A true result requires a replacement inode-table frame.
+fn prune_last_link(names: &Names, inodes: &mut Inodes, candidate: Option<NonZeroU64>) -> bool {
+    include!("last_link.inc")
+}
 #[derive(Clone)]
 pub(super) struct Filesystem {
     pub(super) manifest: FramePlacement,
@@ -428,11 +433,10 @@ impl LocalPool {
         g: NonZeroU64,
         displaced: Option<NonZeroU64>,
     ) -> Result<RootStamp, Error> {
-        let remove = displaced.filter(|old| !s.names.values().any(|n| n == old));
-        self.reserve(if remove.is_some() { 5 } else { 4 })?;
+        let table_changed = prune_last_link(&s.names, &mut s.inodes, displaced);
+        self.reserve(if table_changed { 5 } else { 4 })?;
         s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;
-        if let Some(n) = remove {
-            s.inodes.remove(&n);
+        if table_changed {
             s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
         }
         self.finish_fs(id, s, g)

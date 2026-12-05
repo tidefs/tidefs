@@ -16,20 +16,22 @@ args = parser.parse_args()
 
 with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     work = Path(tmp)
-    for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects'):
+    for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'LastLink', 'EmitLastLink'):
         src = unit + '.v'
         shutil.copyfile(here / src, work / src)
         subprocess.run(['rocq', 'c', '-q', '-output-directory', '.', src], cwd=work, check=True)
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects'], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink'], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
-                'edits_refine', 'compiled_rename_refines']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects.\n' + ''.join(
+                'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
+                'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
         raise SystemExit('unexpected proof assumptions:\n' + audit)
     # Strip only Rocq's display wrapper. Never translate or repair the payload.
-    for rendered, source in [('rename-policy.out', 'rename_policy.inc'), ('rename-edits.out', 'rename_edits.inc')]:
+    for rendered, source in [('rename-policy.out', 'rename_policy.inc'), ('rename-edits.out', 'rename_edits.inc'),
+                             ('last-link.out', 'last_link.inc')]:
         artifact = destination / source
         output = (work / rendered).read_text(encoding='ascii')
         expr = re.fullmatch(r'\s*=\s*"([^"]+)"\s*:\s*string\s*', output)
@@ -42,4 +44,4 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
             artifact.write_bytes(expected)
         elif artifact.read_bytes() != expected:
             raise SystemExit(f'{artifact.name} differs from checked model')
-    print(f'{len(theorems)} closed theorems; production rename selector and edits match')
+    print(f'{len(theorems)} closed theorems; production namespace expressions match')
