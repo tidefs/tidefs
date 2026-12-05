@@ -2673,6 +2673,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tidefs-local-member"
+version = "0.421.0"
+dependencies = [
+ "blake3",
+ "libc",
+ "tempfile",
+ "tidefs-canonical-frame",
+]
+
+[[package]]
 name = "tidefs-local-object-store"
 version = "0.421.0"
 dependencies = [

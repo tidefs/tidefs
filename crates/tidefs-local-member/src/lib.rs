@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#![forbid(unsafe_code)]
+#![cfg(unix)]
+
+//! Local member I/O on regular files. Requires exclusive operator custody of the
+//! file and its containing directory: the label checks identity, not ownership.
+//! No writable reimport is provided until root selection and allocator recovery
+//! can establish which extents are safe to reuse.
+
+use std::fmt;
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::num::NonZeroU64;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::path::Path;
+use tidefs_canonical_frame::{encode_into, verify, FrameError, FrameKey, FrameRef, FRAME_BYTES};
+
+const BLOCK: u64 = FRAME_BYTES as u64;
+pub const LABEL_AREA_BYTES: u64 = 1 << 20;
+const LABEL_DIGEST: usize = FRAME_BYTES - 32;
+const VIRGIN: NonZeroU64 = NonZeroU64::MIN;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MemberIdentity {
+    pub pool: [u8; 16],
+    pub member: [u8; 16],
+}
+
+/// A candidate manifest entry, not proof of a committed root. On read this
+/// entire reference must come from an independently trusted parent or caller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FramePlacement {
+    pub identity: MemberIdentity,
+    pub offset: u64,
+    pub allocation_generation: NonZeroU64,
+    pub frame: FrameRef,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Io(io::Error),
+    Frame(FrameError),
+    NotRegularFile,
+    InvalidCapacity,
+    LabelMismatch { offset: u64 },
+    WrongMember,
+    UnsupportedAllocationGeneration,
+    InvalidOffset,
+    NoSpace,
+    WriterFenced,
+}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+impl From<FrameError> for Error {
+    fn from(e: FrameError) -> Self {
+        Self::Frame(e)
+    }
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "member I/O: {e}"),
+            other => write!(f, "member storage: {other:?}"),
+        }
+    }
+}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        if let Self::Io(e) = self {
+            Some(e)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    size: u64,
+}
+
+impl Layout {
+    fn new(size: u64) -> Result<Self, Error> {
+        if size < 2 * LABEL_AREA_BYTES + BLOCK || size > i64::MAX as u64 || size % BLOCK != 0 {
+            return Err(Error::InvalidCapacity);
+        }
+        Ok(Self { size })
+    }
+
+    fn backup(self) -> u64 {
+        self.size - LABEL_AREA_BYTES
+    }
+
+    fn contains_frame(self, offset: u64) -> bool {
+        offset % BLOCK == 0 && (LABEL_AREA_BYTES..self.backup()).contains(&offset)
+    }
+}
+
+// Identity sector v1. This is not a root slot or a topology vote. Remainder of
+// each 1 MiB label area is reserved for roots and topology transitions.
+fn identity_label(id: MemberIdentity, layout: Layout) -> [u8; FRAME_BYTES] {
+    let mut label = [0; FRAME_BYTES];
+    label[..8].copy_from_slice(b"TIDEMEM\0");
+    label[8..10].copy_from_slice(&1u16.to_le_bytes());
+    label[16..32].copy_from_slice(&id.pool);
+    label[32..48].copy_from_slice(&id.member);
+    label[48..56].copy_from_slice(&layout.size.to_le_bytes());
+    let digest = blake3::hash(&label[..LABEL_DIGEST]);
+    label[LABEL_DIGEST..].copy_from_slice(digest.as_bytes());
+    label
+}
+
+fn check_labels(file: &File, id: MemberIdentity, layout: Layout) -> Result<(), Error> {
+    let expected = identity_label(id, layout);
+    let mut bytes = [0; FRAME_BYTES];
+    for offset in [0, layout.backup()] {
+        file.read_exact_at(&mut bytes, offset)?;
+        if bytes != expected {
+            return Err(Error::LabelMismatch { offset });
+        }
+    }
+    Ok(())
+}
+
+/// Read-only frame access. Reads never trust an on-media payload length, promote
+/// a staging write to committed state, or repair a damaged label implicitly.
+pub struct MemberReader {
+    file: File,
+    identity: MemberIdentity,
+    layout: Layout,
+}
+
+impl MemberReader {
+    pub fn open(path: &Path, expected: MemberIdentity) -> Result<Self, Error> {
+        // Do not block opening a FIFO or follow a replaced final symlink before
+        // checking the opened object's type. Ancestor custody is still required.
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(Error::NotRegularFile);
+        }
+        let layout = Layout::new(meta.len())?;
+        check_labels(&file, expected, layout)?;
+        Ok(Self {
+            file,
+            identity: expected,
+            layout,
+        })
+    }
+
+    pub fn read_frame(&self, reference: &FramePlacement) -> Result<Vec<u8>, Error> {
+        if reference.identity != self.identity {
+            return Err(Error::WrongMember);
+        }
+        if reference.allocation_generation != VIRGIN {
+            return Err(Error::UnsupportedAllocationGeneration);
+        }
+        if !self.layout.contains_frame(reference.offset) {
+            return Err(Error::InvalidOffset);
+        }
+        let mut bytes = [0; FRAME_BYTES];
+        self.file.read_exact_at(&mut bytes, reference.offset)?;
+        Ok(verify(&reference.frame, &bytes)?.to_vec())
+    }
+}
+
+/// Fresh, sequentially allocated member. No destructive format-existing API and
+/// no rewind/reuse. A failed initialization may leave a file for inspection.
+pub struct FreshMember {
+    member: MemberReader,
+    next: u64,
+    fenced: bool,
+}
+
+impl FreshMember {
+    pub fn create_new(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
+        let layout = Layout::new(size)?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(parent)?;
+        let file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)?;
+        file.set_len(size)?;
+        let label = identity_label(id, layout);
+        file.write_all_at(&label, layout.backup())?;
+        file.write_all_at(&label, 0)?;
+        file.sync_all()?;
+        check_labels(&file, id, layout)?;
+        directory.sync_all()?;
+        Ok(Self {
+            member: MemberReader {
+                file,
+                identity: id,
+                layout,
+            },
+            next: LABEL_AREA_BYTES,
+            fenced: false,
+        })
+    }
+
+    /// Write one new immutable frame, sync this file and verify readback.
+    /// A returned placement covers this member only, not a file/volume transaction.
+    /// An error after I/O starts leaves the outcome unknown and fences this handle.
+    pub fn persist_frame(
+        &mut self,
+        key: FrameKey,
+        payload: &[u8],
+    ) -> Result<FramePlacement, Error> {
+        self.persist_with(key, payload, File::sync_all)
+    }
+
+    fn persist_with(
+        &mut self,
+        key: FrameKey,
+        payload: &[u8],
+        sync: impl FnOnce(&File) -> io::Result<()>,
+    ) -> Result<FramePlacement, Error> {
+        if self.fenced {
+            return Err(Error::WriterFenced);
+        }
+        let offset = self.next;
+        if !self.member.layout.contains_frame(offset) {
+            return Err(Error::NoSpace);
+        }
+        let mut bytes = [0; FRAME_BYTES];
+        let frame = encode_into(key, payload, &mut bytes)?;
+        self.fenced = true;
+        let file = &self.member.file;
+        file.write_all_at(&bytes, offset)?;
+        sync(file)?;
+        file.read_exact_at(&mut bytes, offset)?;
+        verify(&frame, &bytes)?;
+        self.next = offset + BLOCK;
+        self.fenced = false;
+        Ok(FramePlacement {
+            identity: self.member.identity,
+            offset,
+            allocation_generation: VIRGIN,
+            frame,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tidefs_canonical_frame::{DatasetId, Kind, ObjectId, HEADER_BYTES};
+
+    #[test]
+    fn lost_flush_result_fences_writer_even_if_bytes_reached_the_backing_file() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [1; 16],
+            member: [2; 16],
+        };
+        let mut writer =
+            FreshMember::create_new(&path, id, 2 * LABEL_AREA_BYTES + 2 * BLOCK).unwrap();
+        let key = FrameKey {
+            kind: Kind::Data,
+            object: ObjectId([3; 16]),
+            version: 1,
+            ordinal: 0,
+            dataset: DatasetId([4; 16]),
+        };
+        // Complete the real file sync but report an error to the writer. It
+        // must not issue a receipt, retry the slot, or assume missing bytes.
+        let err = writer.persist_with(key, b"maybe", |file| {
+            file.sync_all()?;
+            Err(io::Error::other("injected lost barrier outcome"))
+        });
+        assert!(matches!(err, Err(Error::Io(_))));
+        assert!(matches!(
+            writer.persist_frame(key, b"other"),
+            Err(Error::WriterFenced)
+        ));
+        let mut data = [0; 5];
+        File::open(path)
+            .unwrap()
+            .read_exact_at(&mut data, LABEL_AREA_BYTES + HEADER_BYTES as u64)
+            .unwrap();
+        assert_eq!(&data, b"maybe");
+    }
+}

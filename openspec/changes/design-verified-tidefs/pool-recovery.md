@@ -10,6 +10,12 @@ Each admitted member has a pool UUID, member UUID and format ID; paths are locat
 
 One COW catalog root reaches device topology, dataset descriptors, namespace and inode trees, sparse file/volume range maps, snapshots/clones, quotas/reservations, operator intents and the allocator. Every running procedure has a stable operation ID. Data frames are immutable; reference manifests map arbitrary logical intervals to typed frames and offsets. Copy-on-write of a partial range preserves excluded bytes or zero-fills holes. Two overlapping logical writes publish in a legal pool transaction order. The initial local profile admits either one nonredundant member or one two-member mirror with distinct failure domains. No stripes, erasure coding or hot spares in this format profile. A cluster's failure budget is separate from the number of copies within a local pool.
 
+### Format 1 member identity sector
+
+Both 1 MiB label areas start with an identical 4096-byte sector. Offsets: 0–7 `TIDEMEM` plus NUL; 8–9 version u16 LE (=1); 10–15 zero; 16–31 pool ID; 32–47 member ID; 48–55 capacity in bytes u64 LE; 56–4063 zero; 4064–4095 BLAKE3-256 of bytes 0–4063. This immutable sector identifies a member; it does not select a root, authenticate custody, or grant write access. Root slots and topology records occupy separate sectors. A mismatched identity or capacity, including disagreement between copies, disallows ordinary open in the initial single-member profile.
+
+The [regular-file member path](../../../crates/tidefs-local-member/src/lib.rs) allocates only never-used slots, generation 1, between the two label areas. It returns a placement only after file sync and verified readback; on uncertain I/O it stops further writes. Opening for frame reads requires a separately trusted placement. This mechanism alone neither locates a committed root nor grants writable reimport. Tests using regular files do not establish controller power-loss behavior.
+
 ## The commit path
 
 1. Acquire exclusive pool ownership before writing. Local direct-attached device ownership is an environmental assumption enforced by exclusive OS/driver admission. Refuse shared writable SAN/multi-host attachment unless a proven hardware fence prevents the previous host from writing. A label epoch does not stop rogue block I/O.
