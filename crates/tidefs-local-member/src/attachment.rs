@@ -138,6 +138,20 @@ impl AttachedNamespace {
         pool.rename_file(*id, from, to)?;
         Ok(())
     }
+    pub fn link(&mut self, n: NonZeroU64, name: &[u8]) -> Result<(), Error> {
+        let State::Edit { pool, id, .. } = &mut self.0 else {
+            return Err(Error::ReadOnly);
+        };
+        pool.link_inode(*id, n, name)?;
+        Ok(())
+    }
+    pub fn unlink(&mut self, name: &[u8]) -> Result<(), Error> {
+        let State::Edit { pool, id, .. } = &mut self.0 else {
+            return Err(Error::ReadOnly);
+        };
+        pool.unlink_file(*id, name)?;
+        Ok(())
+    }
     pub fn barrier(&self, node: Option<NonZeroU64>) -> Result<RootStamp, Error> {
         match &self.0 {
             State::Read(v) => {

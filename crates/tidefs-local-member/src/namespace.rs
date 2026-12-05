@@ -359,7 +359,45 @@ impl LocalPool {
         }
         s.names.remove(from);
         let old = s.names.insert(to.to_vec(), source);
-        let remove = old.filter(|old| !s.names.values().any(|n| n == old));
+        self.publish_names(id, s, g, old)
+    }
+    fn link_inode(
+        &mut self,
+        id: DatasetId,
+        n: NonZeroU64,
+        name: &[u8],
+    ) -> Result<RootStamp, Error> {
+        let g = self.revision()?;
+        valid_name(name)?;
+        let mut s = fs(&self.catalog, id)?.clone();
+        // A detached inode may still have an open pin, but not a nameable link.
+        if !s.inodes.contains_key(&n) {
+            return Err(Error::NameNotFound);
+        }
+        if s.names.contains_key(name) {
+            return Err(Error::NameExists);
+        }
+        if s.names.len() >= Tree::Names.limit() {
+            return Err(Error::NoSpace);
+        }
+        s.names.insert(name.to_vec(), n);
+        self.publish_names(id, s, g, None)
+    }
+    fn unlink_file(&mut self, id: DatasetId, name: &[u8]) -> Result<RootStamp, Error> {
+        let g = self.revision()?;
+        valid_name(name)?;
+        let mut s = fs(&self.catalog, id)?.clone();
+        let old = s.names.remove(name).ok_or(Error::NameNotFound)?;
+        self.publish_names(id, s, g, Some(old))
+    }
+    fn publish_names(
+        &mut self,
+        id: DatasetId,
+        mut s: Filesystem,
+        g: NonZeroU64,
+        displaced: Option<NonZeroU64>,
+    ) -> Result<RootStamp, Error> {
+        let remove = displaced.filter(|old| !s.names.values().any(|n| n == old));
         self.reserve(if remove.is_some() { 5 } else { 4 })?;
         s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;
         if let Some(n) = remove {
