@@ -515,6 +515,18 @@ impl LocalPool {
         }
     }
     fn commit(&mut self, catalog: Catalog, g: NonZeroU64) -> Result<RootStamp, Error> {
+        self.commit_using(catalog, g, FreshMember::persist_frame)
+    }
+    fn commit_using(
+        &mut self,
+        catalog: Catalog,
+        g: NonZeroU64,
+        persist_allocator: impl FnOnce(
+            &mut FreshMember,
+            FrameKey,
+            &[u8],
+        ) -> Result<FramePlacement, Error>,
+    ) -> Result<RootStamp, Error> {
         let pool = self.member.member.identity.pool;
         let cat = encode_catalog(&catalog)?;
         self.reserve(if self.member.head.is_none() { 3 } else { 2 })?;
@@ -529,14 +541,7 @@ impl LocalPool {
             )?,
         };
         let free = encode_allocator(self.member.next + BLOCK, self.member.member.layout.backup())?;
-        let allocator = self
-            .member
-            .persist_frame(PoolTree::Allocator.key(pool, g), &free)?;
-        let stamp = self.member.publish_root(RootSet {
-            catalog: catalog_ref,
-            allocator,
-            lifecycle,
-        })?;
+        let stamp = include!("seal_root.inc")?;
         self.catalog = catalog;
         Ok(stamp)
     }
@@ -674,6 +679,49 @@ mod tests {
     use super::*;
     use crate::VIRGIN;
     use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
+    #[test]
+    fn lost_allocator_flush_reply_preserves_both_root_labels_and_the_previous_catalog() {
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let fs = DatasetId([4; 16]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("member");
+        let mut p = LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 32 * BLOCK).unwrap();
+        p.create_filesystem(fs).unwrap();
+        let old = p.create_file(fs, b"kept", b"old bytes").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut changed = p.catalog.clone();
+        assert!(changed.remove(&fs.0).is_some());
+        let mut lost = None;
+        let rev = p.revision().unwrap();
+        let fail = p.commit_using(changed, rev, |writer, key, payload| {
+            let mut image = [0; FRAME_BYTES];
+            let placement = writer.prepare_image(key, payload, &mut image)?;
+            lost = Some((placement, payload.to_vec()));
+            writer.write_prepared(placement, &image, |file| {
+                file.sync_all()?;
+                Err(std::io::Error::other("lost allocator flush reply"))
+            })
+        });
+        assert!(matches!(fail, Err(Error::Io(_))));
+        assert!(p.catalog.contains_key(&fs.0));
+        assert!(matches!(p.revision(), Err(Error::WriterFenced)));
+        assert_eq!(p.member.head.unwrap().0, old);
+        drop(p);
+        let after = std::fs::read(&path).unwrap();
+        let labels = LABEL_AREA_BYTES as usize;
+        assert!(after[..labels] == before[..labels]);
+        assert!(after[after.len() - labels..] == before[before.len() - labels..]);
+        let r = MemberReader::open(&path, id).unwrap();
+        let (placement, expected) = lost.unwrap();
+        assert_eq!(placement.frame.key, PoolTree::Allocator.key(id.pool, rev));
+        assert_eq!(r.read_frame(&placement).unwrap(), expected);
+        let view = r.recover_pool(old.generation.get()).unwrap();
+        assert_eq!(view.stamp(), old);
+        assert_eq!(view.read_named_file(fs, b"kept").unwrap(), b"old bytes");
+    }
     #[test]
     fn checksum_valid_allocator_cannot_free_a_transitive_data_frame() {
         let id = MemberIdentity {
