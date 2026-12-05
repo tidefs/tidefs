@@ -592,10 +592,9 @@ impl LocalPool {
         if data.is_empty() {
             return Ok(self.member.head.expect("initialized pool").0);
         }
-        // Authenticate the source map before using even a cached absence. A
-        // retained old frame can be authentic without being the current one.
-        let held = self.member.head.ok_or(Error::NoPublishedRoot)?.1.catalog;
-        verify_map_at(&self.member, held, id, v).inspect_err(|_| self.member.fenced = true)?;
+        // A final receipt cannot prevent an append through stale authority.
+        // Verify the source root, allocator and map before staging any data.
+        volume_receipt::admit(&self.member, id, v).inspect_err(|_| self.member.fenced = true)?;
         let (first, last) = include!("volume_range_ends.inc");
         let new = (first..=last)
             .filter(|ord| !v.chunks.contains_key(ord))
@@ -718,6 +717,47 @@ mod tests {
             fresh.flush().unwrap().generation.get(),
             current.generation.get() + 1
         );
+    }
+
+    #[test]
+    fn volume_staging_refuses_a_cursor_on_either_side_of_the_published_frontier() {
+        let t = tempfile::tempdir().unwrap();
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let vol = DatasetId([4; 16]);
+        for ahead in [false, true] {
+            let path = t.path().join(if ahead { "gap" } else { "occupied" });
+            let mut p =
+                LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 48 * BLOCK).unwrap();
+            p.create_volume(vol, 3 * BLOCK).unwrap();
+            let tip = p.write_volume(vol, 0, b"held").unwrap();
+            let before = std::fs::read(&path).unwrap();
+            // Perfectly readable labels, allocation frame and map. Arithmetic
+            // headroom alone admits either cursor, including the live allocator.
+            let cursor = p.member.next;
+            p.member.next = if ahead {
+                cursor + BLOCK
+            } else {
+                cursor - BLOCK
+            };
+            assert!(matches!(
+                p.write_volume(vol, 0, b"stale"),
+                Err(Error::InvalidAllocation)
+            ));
+            p.member.next = cursor;
+            assert!(matches!(
+                p.write_volume(vol, 0, b"retry"),
+                Err(Error::WriterFenced)
+            ));
+            drop(p);
+            assert!(std::fs::read(&path).unwrap() == before);
+            let m = MemberReader::open(&path, id).unwrap();
+            let v = m.recover_pool(0).unwrap();
+            assert_eq!(v.stamp(), tip);
+            assert_eq!(v.read_volume(vol, 0, 4).unwrap(), b"held");
+        }
     }
 
     #[test]

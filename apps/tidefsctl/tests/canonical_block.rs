@@ -359,52 +359,75 @@ fn offline_status(member: &Path, floor: u64) -> std::process::Output {
 
 #[test]
 #[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
-fn direct_block_write_returns_io_error_when_its_predecessor_witness_is_lost() {
+fn direct_block_write_refuses_preexisting_label_or_allocator_damage_without_appending() {
     use std::os::unix::fs::OpenOptionsExt;
+    use tidefs_canonical_frame::HEADER_BYTES;
     assert_eq!(
         std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
         Ok("1")
     );
     let t = tempfile::tempdir().unwrap();
-    let path = t.path().join("member");
-    let mut pool = LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
-    let created = pool.create_volume(VOL, 128 * 1024).unwrap();
-    drop(pool);
-    let (server, dev, sys) = attach(&path, created.generation.get());
-    let old = created.generation.get() + 1;
-    let raw = OpenOptions::new().write(true).open(&path).unwrap();
-    raw.write_all_at(b"!", (1 + old % 2) * 4096).unwrap();
-    raw.sync_all().unwrap();
-    drop(raw);
-    // Buffered writes can return before the kernel submits the request. Use
-    // O_DIRECT so this result belongs to this ublk I/O, not page-cache admission.
-    let direct = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(rustix::fs::OFlags::DIRECT.bits() as i32)
-        .open(Path::new("/dev").join(sys.file_name().unwrap()))
-        .unwrap();
-    #[repr(align(4096))]
-    struct Page([u8; 4096]);
-    let page = Page([0x51; 4096]);
-    assert_eq!(
-        direct.write_at(&page.0, 0).unwrap_err().raw_os_error(),
-        Some(5)
-    );
-    assert_eq!(
-        direct.write_at(&page.0, 4096).unwrap_err().raw_os_error(),
-        Some(5)
-    );
-    drop(direct);
-    drop(dev);
-    drop(server);
-    // The failed acknowledgement is not a rollback. A fresh reader can use
-    // the surviving old copy; the rejected retry published no second update.
-    let r = tidefs_local_member::MemberReader::open(&path, ID).unwrap();
-    let v = r.recover_pool(old + 1).unwrap();
-    assert_eq!(v.stamp().generation.get(), old + 1);
-    assert_eq!(v.read_volume(VOL, 0, 4096).unwrap(), page.0);
-    assert_eq!(v.read_volume(VOL, 4096, 4096).unwrap(), [0; 4096]);
+    for fault in ["label", "allocator"] {
+        let path = t.path().join(fault);
+        let mut pool = LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
+        let created = pool.create_volume(VOL, 128 * 1024).unwrap();
+        drop(pool);
+        let allocator = tidefs_local_member::MemberReader::open(&path, ID)
+            .unwrap()
+            .recover_root(created.generation.get())
+            .unwrap()
+            .roots
+            .allocator
+            .offset;
+        let (server, dev, sys) = attach(&path, created.generation.get());
+        let held = created.generation.get() + 1;
+        let at = if fault == "label" {
+            (1 + held % 2) * 4096
+        } else {
+            allocator + HEADER_BYTES as u64
+        };
+        let before = fs::read(&path).unwrap();
+        let mut damaged = before.clone();
+        damaged[at as usize] ^= 1;
+        let raw = OpenOptions::new().write(true).open(&path).unwrap();
+        raw.write_all_at(&damaged[at as usize..at as usize + 1], at)
+            .unwrap();
+        raw.sync_all().unwrap();
+        // Bypass page-cache admission: this reply belongs to the kernel request.
+        let direct = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::DIRECT.bits() as i32)
+            .open(Path::new("/dev").join(sys.file_name().unwrap()))
+            .unwrap();
+        #[repr(align(4096))]
+        struct Page([u8; 4096]);
+        let page = Page([0x51; 4096]);
+        assert_eq!(
+            direct.write_at(&page.0, 0).unwrap_err().raw_os_error(),
+            Some(5)
+        );
+        assert!(
+            fs::read(&path).unwrap() == damaged,
+            "write changed the member despite preexisting {fault} damage"
+        );
+        raw.write_all_at(&before[at as usize..at as usize + 1], at)
+            .unwrap();
+        raw.sync_all().unwrap();
+        assert_eq!(
+            direct.write_at(&page.0, 4096).unwrap_err().raw_os_error(),
+            Some(5)
+        );
+        drop(raw);
+        drop(direct);
+        drop(dev);
+        drop(server);
+        assert!(fs::read(&path).unwrap() == before);
+        let r = tidefs_local_member::MemberReader::open(&path, ID).unwrap();
+        let v = r.recover_pool(held).unwrap();
+        assert_eq!(v.stamp().generation.get(), held);
+        assert_eq!(v.read_volume(VOL, 0, 8192).unwrap(), [0; 8192]);
+    }
 }
 
 #[test]
