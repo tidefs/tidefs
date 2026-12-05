@@ -263,11 +263,15 @@ fn edit_session_binds_io_to_inodes_and_validates_before_taking_ownership() {
         w.write(b, u64::MAX, b"!"),
         Err(Error::FileTooLarge)
     ));
-    assert!(matches!(w.rename(b"b", b"a", true), Err(Error::NameExists)));
+    assert!(matches!(
+        w.rename(b"b", b"a", tidefs_local_member::RenameMode::NoReplace),
+        Err(Error::NameExists)
+    ));
     assert_eq!(w.barrier(None).unwrap(), stamp);
     w.write(b, 3, b"!").unwrap();
     let file_floor = w.barrier(Some(b)).unwrap();
-    w.rename(b"b", b"a", false).unwrap();
+    w.rename(b"b", b"a", tidefs_local_member::RenameMode::Replace)
+        .unwrap();
     let renamed = w.barrier(None).unwrap();
     assert!(renamed.generation > file_floor.generation);
     assert_eq!(w.info(a).unwrap(), (1, 0, B));

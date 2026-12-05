@@ -69,7 +69,7 @@ mod linux {
         os::unix::ffi::OsStrExt,
         time::{Duration, UNIX_EPOCH},
     };
-    use tidefs_local_member::{AttachedNamespace, Error, FileRegion};
+    use tidefs_local_member::{AttachedNamespace, Error, FileRegion, RenameMode};
     const ROOT: u64 = 1;
     struct Adapter {
         view: AttachedNamespace,
@@ -553,10 +553,13 @@ mod linux {
             if parent != ROOT || newparent != ROOT {
                 return r.error(libc::ENOTDIR);
             }
-            if flags & !libc::RENAME_NOREPLACE != 0 {
-                return r.error(libc::EOPNOTSUPP);
-            }
-            match self.view.rename(from.as_bytes(), to.as_bytes(), flags != 0) {
+            let mode = match flags {
+                0 => RenameMode::Replace,
+                libc::RENAME_NOREPLACE => RenameMode::NoReplace,
+                libc::RENAME_EXCHANGE => RenameMode::Exchange,
+                _ => return r.error(libc::EOPNOTSUPP),
+            };
+            match self.view.rename(from.as_bytes(), to.as_bytes(), mode) {
                 Ok(()) => r.ok(),
                 Err(e) => r.error(errno(e)),
             }

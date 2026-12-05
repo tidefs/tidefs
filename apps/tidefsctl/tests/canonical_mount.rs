@@ -803,3 +803,56 @@ fn mounted_punch_keeps_size_and_edges_and_publishes_only_whole_holes() {
     drop(small);
     drop(unmount(guard));
 }
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_exchange_publishes_both_names_without_retargeting_open_descriptors() {
+    use rustix::fs::{renameat_with, RenameFlags as F};
+    use rustix::io::Errno;
+    use std::os::unix::fs::FileExt;
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 28 * 4096).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    pool.create_file(FS, b"a", b"A").unwrap();
+    let floor = pool.create_file(FS, b"b", b"B").unwrap().generation.get();
+    drop(pool);
+    let guard = mount(dir, true, floor);
+    let root = fs::File::open(&point).unwrap();
+    let a = fs::File::open(point.join("a")).unwrap();
+    let b = fs::File::open(point.join("b")).unwrap();
+    let (a_ino, b_ino) = (a.metadata().unwrap().ino(), b.metadata().unwrap().ino());
+    fs::hard_link(point.join("a"), point.join("alias")).unwrap();
+    let exchange = |x: &str, y: &str| renameat_with(&root, x, &root, y, F::EXCHANGE);
+    assert_eq!(exchange("a", "missing"), Err(Errno::NOENT));
+    assert_eq!(
+        renameat_with(&root, "a", &root, "b", F::NOREPLACE),
+        Err(Errno::EXIST)
+    );
+    exchange("a", "b").unwrap();
+    let mut buf = [0; 1];
+    a.read_exact_at(&mut buf, 0).unwrap();
+    assert_eq!(&buf, b"A");
+    b.read_exact_at(&mut buf, 0).unwrap();
+    assert_eq!(&buf, b"B");
+    exchange("b", "alias").unwrap(); // same inode, no space needed
+    assert_eq!(exchange("a", "b"), Err(Errno::NOSPC)); // no slots for another publication
+    root.sync_all().unwrap();
+    drop((a, b, root));
+    let dir = unmount(guard);
+    let guard = mount(dir, false, floor + 3);
+    for (name, ino, nlink, byte) in [
+        ("a", b_ino, 1, b'B'),
+        ("b", a_ino, 2, b'A'),
+        ("alias", a_ino, 2, b'A'),
+    ] {
+        let p = point.join(name);
+        let attr = fs::metadata(&p).unwrap();
+        assert_eq!((attr.ino(), attr.nlink()), (ino, nlink));
+        assert_eq!(fs::read(p).unwrap(), [byte]);
+    }
+    assert!(!point.join("missing").exists());
+    drop(unmount(guard));
+}

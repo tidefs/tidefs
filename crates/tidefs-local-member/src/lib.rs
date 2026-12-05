@@ -46,6 +46,14 @@ pub struct FramePlacement {
     pub frame: FrameRef,
 }
 
+/// Single-directory rename operation. Exchange requires two existing names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenameMode {
+    Replace,
+    NoReplace,
+    Exchange,
+}
+
 /// Allocation class for finding a logical file offset. Written zeros are data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileRegion {

@@ -342,12 +342,32 @@ impl LocalPool {
         from: &[u8],
         to: &[u8],
     ) -> Result<RootStamp, Error> {
+        self.rename_with(id, from, to, crate::RenameMode::Replace)
+    }
+    fn rename_with(
+        &mut self,
+        id: DatasetId,
+        from: &[u8],
+        to: &[u8],
+        mode: crate::RenameMode,
+    ) -> Result<RootStamp, Error> {
         let g = self.revision()?;
         let mut s = fs(&self.catalog, id)?.clone();
         let (source, _) = s.lookup(from)?;
         valid_name(to)?;
-        if s.names.get(to) == Some(&source) {
+        let target = s.names.get(to).copied();
+        if mode == crate::RenameMode::NoReplace && target.is_some() {
+            return Err(Error::NameExists);
+        }
+        if target == Some(source) {
             return Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0);
+        }
+        if mode == crate::RenameMode::Exchange {
+            let dest = target.ok_or(Error::NameNotFound)?;
+            s.names.insert(from.to_vec(), dest);
+            s.names.insert(to.to_vec(), source);
+            // No inode loses a link. Publish both name changes under one root.
+            return self.publish_names(id, s, g, None);
         }
         s.names.remove(from);
         let old = s.names.insert(to.to_vec(), source);
