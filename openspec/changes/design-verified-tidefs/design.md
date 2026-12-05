@@ -1,6 +1,6 @@
-# Verified TideFS: design proposed for owner review
+# Verified TideFS: integrated design baseline
 
-**Decision requested:** approve or amend [requirements revision 2](requirements.md), which adds the integrated-product acceptance conditions to revision 1 (`79260823`). Approval sets the requirements baseline. It does not publish this proposal, authorize implementation, or assert that proofs or measurements exist. This change is local and unarchived. The README remains the authority for claims about the existing repository.
+**Requirements decision:** the owner directed implementation of [revision 2](requirements.md) as reviewed at `f4622e1b`. The milestones below are acceptance targets, not claims about the existing repository. The README remains the authority for current product claims.
 
 ## Context and scope
 

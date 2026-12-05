@@ -2,7 +2,7 @@
 
 - [x] 1.1 Identify operator instructions, design-note inputs and the legacy product boundary.
 - [x] 1.2 Audit coverage across those sources and reconcile conflicting requirements with recommended dispositions.
-- [ ] 1.3 Obtain the project owner's final approval of [requirements revision 2](requirements.md), including the integrated-product finish line. Record amendments and repeat review if scope changes.
+- [x] 1.3 Obtain the project owner's final approval of [requirements revision 2](requirements.md), including the integrated-product finish line. Record amendments and repeat review if scope changes.
 
 ## 2. First design milestone: observable Linux filesystem semantics
 
@@ -15,4 +15,4 @@
 - [x] 3.1 Specify storage, recovery, block exports including vhost-user-blk, distribution, security and operator lifecycle.
 - [x] 3.2 Design software and FPGA realizations, composition, mixed deployment, trusted boundaries and release gates.
 - [x] 3.3 Define target-relative performance contracts, two comparable algorithms and experiment designs; review all requirements against their design sections, failure cases and future evidence.
-- [ ] 3.4 Deliver the reviewed design. No remote publication before readiness and operator authorization.
+- [x] 3.4 Deliver the reviewed design (`f4622e1b`; owner directed implementation on December 5). No remote publication before readiness and operator authorization.

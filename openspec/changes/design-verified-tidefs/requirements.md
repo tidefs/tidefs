@@ -1,8 +1,8 @@
 # Requirements audit for owner review — revision 2
 
-**Disposition: proposed, not approved.** The designer owns this audit and recommends the baseline below. Only the project owner approves it. Approval selects the design obligations, not a Linux release, performance result, supported product, public push, or implementation start.
+**Owner decision, December 5, 2026: proceed with revision 2.** The owner responded to the review of `f4622e1b` by directing work on the integrated goal. The approved rows R01–R23 are those in that commit, unchanged below. The earlier design-only direction applied to preparing the design; the new direction authorizes local implementation. It does not authorize publication or waive the target-hardware gates. Do not access `~/ai`. New TideFS commits use `snajpa@snajpa.net` for both author and committer.
 
-Revision 2 retains R01–R21 from revision 1 (`79260823`) and adds R22–R23 from the owner’s December 5 clarification: host ublk is a distinct required interface, integrated gateware is mandatory for product completion, and meaningful implementation validation awaits suitable hardware. This is a proposed baseline, not a record of approval.
+Revision 2 retains R01–R21 from revision 1 (`79260823`) and adds R22–R23: a host ublk interface, physical gateware in the live product path, and meaningful implementation validation on suitable hardware.
 
 ## Inputs and precedence
 
@@ -58,4 +58,4 @@ Read the following as a list of obligations on the **completed design**, not a l
 
 Note §§1–3 → R01/R15–17/R19; §§4–6 → R06–09/R17; §7 → R16–17; §8 → R02–03/R10–11/R14; §9 → R18–19; §§10–11 → R06–07/R15–19; §12 → R11/R16/R18/R20; §§13–15 → reconciliation decisions and milestone order. §§16–17 are terminology and reading references, not extra product commitments. README canonical shape/surfaces/exclusions → R03–05/R15; required final behavior → R08–14; current pilot → R02/R11/R20. The two guest interfaces and owner-only approval come from the owner, not the research note.
 
-**Review request:** approve this revision, or amend named rows. Approval covers the requirements and recommended dispositions, not a conclusion that any exists today. The designer owns the downstream choices and audits them against this baseline. Material changes to the baseline return to the owner; implementation and remote publication remain separate decisions.
+Material scope changes return to the owner for a new decision. Approval of this baseline is not evidence that a storage path, proof, or board result exists.
