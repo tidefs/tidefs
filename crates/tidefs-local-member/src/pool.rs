@@ -266,10 +266,18 @@ impl MemberReader {
         &self,
         minimum: u64,
     ) -> Result<(PoolView<'_>, crate::root::RepairPermit), Error> {
+        self.recover_checked(minimum, |_| Ok(()))
+    }
+    fn recover_checked(
+        &self,
+        minimum: u64,
+        check: impl FnOnce(&crate::root::RetainedRoots) -> Result<(), Error>,
+    ) -> Result<(PoolView<'_>, crate::root::RepairPermit), Error> {
         let mut retained = Retained::default();
         let mut frontier = LABEL_AREA_BYTES;
         let mut previous = BTreeSet::new();
         let scanned = self.retained_roots(minimum)?;
+        check(&scanned)?;
         let (view, selected) = crate::root::walk(&scanned.records, |_, record| {
             let root = record.root;
             let start = allocator_frontier::read(self, root, frontier)?;
@@ -389,6 +397,43 @@ impl LocalPool {
         stabilize: impl FnOnce(&MemberReader, crate::root::RepairPermit) -> Result<(), Error>,
         stage: impl FnOnce(&mut FreshMember, NonZeroU64) -> Result<FramePlacement, Error>,
     ) -> Result<Self, Error> {
+        Self::import_using(
+            path,
+            id,
+            minimum,
+            mutation_frames,
+            admit,
+            (stabilize, stage, FreshMember::publish_root),
+        )
+    }
+    #[cfg(test)]
+    pub(crate) fn import_with_publication(
+        path: &Path,
+        id: MemberIdentity,
+        minimum: u64,
+        publish: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
+    ) -> Result<Self, Error> {
+        Self::import_using(
+            path,
+            id,
+            minimum,
+            0,
+            |_| Ok(()),
+            (MemberReader::stabilize_selected, stage_takeover, publish),
+        )
+    }
+    fn import_using(
+        path: &Path,
+        id: MemberIdentity,
+        minimum: u64,
+        mutation_frames: u64,
+        admit: impl Fn(&Catalog) -> Result<(), Error>,
+        (stabilize, stage, publish): (
+            impl FnOnce(&MemberReader, crate::root::RepairPermit) -> Result<(), Error>,
+            impl FnOnce(&mut FreshMember, NonZeroU64) -> Result<FramePlacement, Error>,
+            impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
+        ),
+    ) -> Result<Self, Error> {
         let member = MemberReader::open_locked(path, id, true)?;
         member.file.sync_all()?;
         let (
@@ -425,11 +470,20 @@ impl LocalPool {
             roots.allocator = stage(&mut writer, generation)?;
         }
         takeover_budget::review(budget, &writer, root.roots.allocator, roots.allocator)?;
-        let catalog =
-            takeover_graph::catalog(writer.reader(), wanted, previous, first_free, admit)?;
+        drop(takeover_graph::catalog(
+            writer.reader(),
+            wanted,
+            previous,
+            first_free,
+            &admit,
+        )?);
         // The takeover generation also consumes the abandoned writer's next
         // logical revision. Never return an owner before both slots acknowledge it.
-        writer.publish_root(roots)?;
+        let stamp = publish(&mut writer, roots)?;
+        // A post-publication error does not roll back an already visible
+        // generation. Drop the locked writer rather than handing it out.
+        let catalog =
+            takeover_graph::owner(writer.reader(), wanted, roots, stamp, writer.next, admit)?;
         Ok(Self {
             member: writer,
             catalog,

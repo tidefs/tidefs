@@ -104,6 +104,7 @@ impl Slot {
 pub(super) struct RetainedRoots {
     pub records: Vec<Record>,
     pub pairs: [RootPair; 2],
+    pub mirrors: [Option<Record>; 2],
 }
 fn configuration(id: MemberIdentity) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
@@ -272,6 +273,7 @@ impl MemberReader {
 
     pub(super) fn retained_roots(&self, minimum: u64) -> Result<RetainedRoots, Error> {
         let mut records = Vec::with_capacity(4);
+        let mut mirrors = [None; 2];
         let mut pairs = [RootPair {
             primary: RootCopy::Blank,
             backup: RootCopy::Blank,
@@ -286,6 +288,12 @@ impl MemberReader {
             };
             let primary = load(rel)?;
             let backup = load(self.layout.backup() + rel)?;
+            // RootCopy only records the generation. The ownership check needs
+            // agreement of the complete records observed by this same scan.
+            mirrors[index] = match (primary, backup) {
+                (Slot::Valid(a), Slot::Valid(b)) if a == b => Some(a),
+                _ => None,
+            };
             *pair = RootPair {
                 primary: primary.observation(),
                 backup: backup.observation(),
@@ -298,7 +306,11 @@ impl MemberReader {
             }
         }
         scan::admit(&records, minimum)?;
-        Ok(RetainedRoots { records, pairs })
+        Ok(RetainedRoots {
+            records,
+            pairs,
+            mirrors,
+        })
     }
 }
 
@@ -482,6 +494,97 @@ mod tests {
         assert!(std::fs::read(&path).unwrap() == changed.unwrap());
         let m = MemberReader::open(&path, id).unwrap();
         assert!(matches!(m.recover_pool(2), Err(Error::AmbiguousRoots)));
+    }
+
+    #[test]
+    fn a_completed_label_write_that_damages_the_graph_or_parent_never_grants_ownership() {
+        use crate::{LocalPool, LABEL_AREA_BYTES};
+        use tidefs_canonical_frame::FrameError;
+        let t = tempfile::tempdir().unwrap();
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let vol = DatasetId([3; 16]);
+        let size = 2 * LABEL_AREA_BYTES + 48 * BLOCK;
+        for damage_parent in [false, true] {
+            let path = t.path().join(if damage_parent { "label" } else { "graph" });
+            let mut p = LocalPool::create_new(&path, id, size).unwrap();
+            p.create_volume(vol, 8192).unwrap();
+            let marker = b"unique-takeover-receipt-payload";
+            let tip = p.write_volume(vol, 0, marker).unwrap();
+            drop(p);
+            let g = tip.generation.get();
+            let before = std::fs::read(&path).unwrap();
+            let damage = if damage_parent {
+                slot_offset(g)
+            } else {
+                let mut hits = before
+                    .windows(marker.len())
+                    .enumerate()
+                    .filter(|(_, b)| *b == marker);
+                let pos = hits.next().unwrap().0;
+                assert!(hits.next().is_none());
+                pos as u64
+            };
+            let primary = slot_offset(g + 1);
+            let result = LocalPool::import_with_publication(&path, id, g, |w, refs| {
+                w.publish_using(refs, |f, off, b, op| {
+                    sector_io(f, off, b, op)?;
+                    if off == primary && op == Effect::Write {
+                        f.write_all_at(b"!", damage)?;
+                    }
+                    Ok(())
+                })
+            });
+            assert!(
+                result.is_err(),
+                "label writes acknowledged without a usable final member"
+            );
+            if damage_parent {
+                assert!(matches!(result, Err(Error::AmbiguousRoots)));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(Error::Frame(FrameError::DigestMismatch))
+                ));
+            }
+            // Refusal is not rollback: both new labels made it to the file.
+            let r = MemberReader::open(&path, id).unwrap();
+            let visible = r.recover_root(g + 1).unwrap();
+            assert_eq!(visible.stamp.generation.get(), g + 1);
+            if damage_parent {
+                assert_eq!(
+                    r.recover_pool(g + 1)
+                        .unwrap()
+                        .read_volume(vol, 0, marker.len())
+                        .unwrap(),
+                    marker
+                );
+            } else {
+                assert!(matches!(
+                    r.recover_pool(g + 1),
+                    Err(Error::Frame(FrameError::DigestMismatch))
+                ));
+            }
+            drop(r);
+            if !damage_parent {
+                let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+                f.write_all_at(&before[damage as usize..damage as usize + 1], damage)
+                    .unwrap();
+                f.sync_all().unwrap();
+            }
+            let writer = LocalPool::import(&path, id, g + 1).unwrap();
+            assert_eq!(writer.view().unwrap().stamp().generation.get(), g + 2);
+            assert_eq!(
+                writer
+                    .view()
+                    .unwrap()
+                    .read_volume(vol, 0, marker.len())
+                    .unwrap(),
+                marker
+            );
+        }
     }
 
     #[test]
