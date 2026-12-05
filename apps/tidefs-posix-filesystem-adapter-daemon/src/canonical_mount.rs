@@ -257,13 +257,11 @@ mod linux {
                 Ok(fh) => fh,
                 Err(e) => return r.error(e),
             };
-            let node = match self.view.create(name.as_bytes(), |n| {
-                self.lookups.contains_key(&n.get())
-                    || self
-                        .handles
-                        .values()
-                        .any(|o| matches!(o, Open::File {ino, ..} if *ino == n.get()))
-            }) {
+            let (lookups, handles) = (&self.lookups, &self.handles);
+            let node = match self
+                .view
+                .create(name.as_bytes(), |n| include!("pin_external.inc"))
+            {
                 Ok(n) => n.get(),
                 Err(e) => return r.error(errno(e)),
             };

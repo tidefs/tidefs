@@ -200,13 +200,7 @@ impl AttachedNamespace {
         pool.member.require_writer()?;
         if pins.len() >= 128 {
             let live = fs(&pool.catalog, *id)?;
-            pins.retain(|n, h| {
-                if live.inodes.contains_key(n) || referenced(*n) {
-                    return true;
-                }
-                pool.handles.pins.remove(&h.serial);
-                false
-            });
+            include!("pin_sweep.inc");
         }
         let serial = pool.handles.next_serial()?;
         let (stamp, p) = pool.insert_file(*id, name, &[])?;
