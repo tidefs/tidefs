@@ -133,7 +133,7 @@ loopback listeners, separate voter files and distinct certificates. It stops
 the leader after granting a reader, waits for the remaining majority to elect,
 and pins an outstanding read across recall. The successor cannot activate the
 writer until the holder drains, returns over TLS, and the release commits over
-the voter sockets. The test drives offer/recall delivery locally. A second
+the voter sockets. The authority delivers offers and recalls over a separate pinned TLS connection. Replaying a captured offer after retirement cannot reopen the reader, and the writer enters its gate only after receiving its own offer. A second
 check with the correct follower leaf rejects an otherwise successful reply
 with the wrong correlation, an extra byte or missing TLS close. These tests
 share one process and host; they do not establish deployment isolation, data

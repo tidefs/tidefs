@@ -8,6 +8,7 @@ use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, 
 use std::{collections::BTreeMap, num::NonZeroU64 as Nz, time::Duration};
 use tidefs_delegation_rpc::{
     authority::{Decision, EnrolledHolder},
+    control::{AuthorityPin, Delivery, Dispatcher, Inbox, Received},
     Access, Holder, ReturnReceiver, Scope,
 };
 use tidefs_pool_log::{
@@ -26,7 +27,7 @@ struct Cred {
     cert: CertificateDer<'static>,
     key: PrivateKeyDer<'static>,
 }
-fn credentials() -> (RootCertStore, [Cred; 6]) {
+fn credentials() -> (RootCertStore, [Cred; 9]) {
     let key = KeyPair::generate().unwrap();
     let mut cp = CertificateParams::default();
     cp.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -47,6 +48,25 @@ fn credentials() -> (RootCertStore, [Cred; 6]) {
         }
     });
     (roots, creds)
+}
+// Independent sender and receiver decisions. Successful flush is intentionally
+// insufficient; assert the actual holder outcome (or refusal) on the other end.
+fn push(
+    inbox: &Inbox<'_>,
+    tx: &Dispatcher,
+    d: &Delivery,
+) -> (std::io::Result<()>, std::io::Result<Received>) {
+    tokio::task::block_in_place(|| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (peer, _) = l.accept().unwrap();
+        std::thread::scope(|t| {
+            let w = t.spawn(|| tx.send(d, s, "localhost".try_into().unwrap(), deadline));
+            let result = inbox.receive(peer, deadline);
+            (w.join().unwrap(), result)
+        })
+    })
 }
 async fn leader(nodes: &BTreeMap<u64, Voter>) -> u64 {
     timeout(Duration::from_secs(8), async {
@@ -189,7 +209,43 @@ async fn only_enrolled_socket_peers_can_elect_and_preserve_a_reservation() {
         c[3].key.clone_key(),
     )
     .unwrap();
-    holder.offer(reader).unwrap();
+    let callback_pins: [AuthorityPin; 3] = std::array::from_fn(|i| AuthorityPin {
+        incarnation: Nz::new(i as u64 + 71).unwrap(),
+        leaf: c[6 + i].cert.clone(),
+    });
+    let callback_sender = |id: u64, k: usize| {
+        Dispatcher::new(
+            Nz::new(id).unwrap(),
+            callback_pins[id as usize - 1].incarnation,
+            roots.clone(),
+            vec![c[k].cert.clone()],
+            c[k].key.clone_key(),
+        )
+        .unwrap()
+    };
+    let inbox = Inbox::new(
+        &holder,
+        callback_pins.clone(),
+        Nz::MIN,
+        roots.clone(),
+        vec![c[3].cert.clone()],
+        c[3].key.clone_key(),
+    )
+    .unwrap();
+    let old_dispatch = callback_sender(old, old as usize + 5);
+    let old_offer = r.callback(reader.scope, reader.serial).await.unwrap();
+    // Neither a CA-valid voter key nor another control key claiming this ID is accepted.
+    for wrong in [old as usize - 1, 6 + (old as usize % 3)] {
+        assert!(push(&inbox, &callback_sender(old, wrong), &old_offer)
+            .1
+            .is_err());
+    }
+    assert!(holder.begin(reader.serial, Access::Read).is_err());
+    assert!(matches!(
+        push(&inbox, &old_dispatch, &old_offer),
+        (Ok(()), Ok(Received::Offered))
+    ));
+    assert!(holder.begin(reader.serial, Access::Write).is_err());
     let in_flight = holder.begin(reader.serial, Access::Read).unwrap();
     let task = tasks.remove(&old).unwrap();
     task.abort();
@@ -207,11 +263,21 @@ async fn only_enrolled_socket_peers_can_elect_and_preserve_a_reservation() {
     let recall = r.inspect(|t| t.recall(reader).unwrap());
     assert_eq!(r.propose(&recall).await.unwrap().1, Decision::Recalling);
     let pending = r.inspect(|t| t.pending(reader.scope, reader.serial).unwrap());
-    assert!(holder.recall(&pending.recall).unwrap().is_none());
+    let new_dispatch = callback_sender(new, new as usize + 5);
+    let recalling = r.callback(reader.scope, reader.serial).await.unwrap();
+    assert!(matches!(
+        push(&inbox, &new_dispatch, &recalling),
+        (Ok(()), Ok(Received::Draining))
+    ));
+    assert!(holder.begin(reader.serial, Access::Read).is_err());
+    assert!(push(&inbox, &old_dispatch, &old_offer).1.is_err());
     in_flight.complete().unwrap();
-    let permit = holder.recall(&pending.recall).unwrap().unwrap();
+    let (Ok(()), Ok(Received::Ready(permit))) = push(&inbox, &new_dispatch, &recalling) else {
+        panic!("no drained return")
+    };
     let end = std::time::Instant::now() + Duration::from_secs(3);
-    let rx = ReturnReceiver::new(roots, vec![c[5].cert.clone()], c[5].key.clone_key()).unwrap();
+    let rx =
+        ReturnReceiver::new(roots.clone(), vec![c[5].cert.clone()], c[5].key.clone_key()).unwrap();
     let server = c[5].cert.clone();
     let node = r.clone();
     let release = tokio::task::spawn_blocking(move || {
@@ -235,6 +301,37 @@ async fn only_enrolled_socket_peers_can_elect_and_preserve_a_reservation() {
         panic!("handoff failed")
     };
     assert_eq!((next.scope, next.mode), (client(9).scope, Access::Write));
+    assert!(r.callback(reader.scope, reader.serial).await.is_err());
+    assert!(push(&inbox, &old_dispatch, &old_offer).1.is_err());
+    let writer = Holder::start(
+        dir.path(),
+        next.scope,
+        roots.clone(),
+        vec![c[4].cert.clone()],
+        c[4].key.clone_key(),
+    )
+    .unwrap();
+    let target = Inbox::new(
+        &writer,
+        callback_pins,
+        Nz::MIN,
+        roots,
+        vec![c[4].cert.clone()],
+        c[4].key.clone_key(),
+    )
+    .unwrap();
+    let offered = r.callback(next.scope, next.serial).await.unwrap();
+    let (sent, applied) = push(&inbox, &new_dispatch, &offered);
+    assert!(sent.is_err() && applied.is_err());
+    assert!(matches!(
+        push(&target, &new_dispatch, &offered),
+        (Ok(()), Ok(Received::Offered))
+    ));
+    writer
+        .begin(next.serial, Access::Write)
+        .unwrap()
+        .complete()
+        .unwrap();
     for (_, task) in tasks {
         task.abort();
         let _ = task.await;
