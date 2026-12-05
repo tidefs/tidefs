@@ -59,3 +59,5 @@ Read the following as a list of obligations on the **completed design**, not a l
 Note §§1–3 → R01/R15–17/R19; §§4–6 → R06–09/R17; §7 → R16–17; §8 → R02–03/R10–11/R14; §9 → R18–19; §§10–11 → R06–07/R15–19; §12 → R11/R16/R18/R20; §§13–15 → reconciliation decisions and milestone order. §§16–17 are terminology and reading references, not extra product commitments. README canonical shape/surfaces/exclusions → R03–05/R15; required final behavior → R08–14; current pilot → R02/R11/R20. The two guest interfaces and owner-only approval come from the owner, not the research note.
 
 Material scope changes return to the owner for a new decision. Approval of this baseline is not evidence that a storage path, proof, or board result exists.
+
+For review after revision 2: [tiered placement and configurable backing stores](tiered-storage.md). This candidate requirement does not amend the approved rows above.
