@@ -139,11 +139,20 @@ impl From<std::io::Error> for BackendError {
     }
 }
 
+#[path = "canonical_volume.rs"]
+mod canonical_volume;
+pub use canonical_volume::CanonicalVolumeBackend;
+
 /// Abstraction over a block-volume storage backend.
 ///
 /// The backend translates block-number ranges into reads and writes against
 /// the concrete storage layer (file image, object store, or future backends).
 pub trait BlockVolumeStorageBackend {
+    /// A fixed-size fresh-device session: no kernel recovery or request reissue
+    /// after server loss. The reported byte ceiling applies to all requests.
+    fn fresh_only_max_io(&self) -> Option<u32> {
+        None
+    }
     /// Maintain any external writer authority while the ublk owner is live.
     /// Implementations must fence their data path before returning an error.
     fn maintain_writer_authority(&mut self) -> Result<(), BackendError> {

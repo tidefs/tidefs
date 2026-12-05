@@ -146,22 +146,30 @@ impl PoolView<'_> {
         let Some(Dataset::Volume(volume)) = self.catalog.get(&id.0) else {
             return Err(Error::VolumeNotFound);
         };
-        let end = range(volume.capacity, offset, len)?;
-        let mut out = vec![0; len];
-        let mut pos = offset;
-        while pos < end {
-            let ord = pos / CHUNK;
-            let within = (pos % CHUNK) as usize;
-            let take = (end - pos).min(CHUNK - pos % CHUNK) as usize;
-            if let Some(p) = volume.chunks.get(&ord) {
-                let data = self.reader.read_frame(p)?;
-                let i = (pos - offset) as usize;
-                out[i..i + take].copy_from_slice(&data[within..within + take]);
-            }
-            pos += take as u64;
-        }
-        Ok(out)
+        read_range(self.reader, volume, offset, len)
     }
+}
+fn read_range(
+    reader: &MemberReader,
+    volume: &Volume,
+    offset: u64,
+    len: usize,
+) -> Result<Vec<u8>, Error> {
+    let end = range(volume.capacity, offset, len)?;
+    let mut out = vec![0; len];
+    let mut pos = offset;
+    while pos < end {
+        let ord = pos / CHUNK;
+        let within = (pos % CHUNK) as usize;
+        let take = (end - pos).min(CHUNK - pos % CHUNK) as usize;
+        if let Some(p) = volume.chunks.get(&ord) {
+            let data = reader.read_frame(p)?;
+            let i = (pos - offset) as usize;
+            out[i..i + take].copy_from_slice(&data[within..within + take]);
+        }
+        pos += take as u64;
+    }
+    Ok(out)
 }
 
 type KeyTuple = ([u8; 16], [u8; 16], u64, u64, u8);
@@ -529,6 +537,56 @@ impl LocalPool {
             .member
             .persist_frame(key(id, Kind::Metadata, 0, g), &encode_map(&v.chunks)?)?;
         self.commit(catalog, g)
+    }
+}
+
+/// Exclusive fixed-size export. No reopen/replay of old kernel requests.
+pub struct AttachedVolume {
+    owner: LocalPool,
+    id: DatasetId,
+    capacity: u64,
+}
+impl AttachedVolume {
+    pub const MAX_IO_BYTES: usize = MAX_IO;
+    pub fn open(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        minimum: u64,
+    ) -> Result<Self, Error> {
+        let owner =
+            LocalPool::import_checked(path, identity, minimum, |cat| match cat.get(&id.0) {
+                Some(Dataset::Volume(_)) => Ok(()),
+                _ => Err(Error::VolumeNotFound),
+            })?;
+        let Some(Dataset::Volume(v)) = owner.catalog.get(&id.0) else {
+            return Err(Error::VolumeNotFound);
+        };
+        let capacity = v.capacity;
+        Ok(Self {
+            owner,
+            id,
+            capacity,
+        })
+    }
+    pub fn capacity(&self) -> u64 {
+        self.capacity
+    }
+    pub fn read(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
+        self.owner.member.require_writer()?;
+        range(self.capacity, offset, len)?;
+        let Some(Dataset::Volume(v)) = self.owner.catalog.get(&self.id.0) else {
+            return Err(Error::VolumeNotFound);
+        };
+        read_range(self.owner.member.reader(), v, offset, len)
+            .inspect_err(|_| self.owner.member.fenced = true)
+    }
+    pub fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<RootStamp, Error> {
+        self.owner.write_volume(self.id, offset, bytes)
+    }
+    pub fn flush(&self) -> Result<RootStamp, Error> {
+        self.owner.member.require_writer()?;
+        Ok(self.owner.member.head.ok_or(Error::NoPublishedRoot)?.0)
     }
 }
 

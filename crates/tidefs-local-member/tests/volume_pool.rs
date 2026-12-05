@@ -94,6 +94,8 @@ fn corrupt_reachable_data_is_not_a_hole_or_a_valid_pool() {
     p.create_volume(VOL, BLOCK).unwrap();
     p.write_volume(VOL, 0, b"only allocated data here").unwrap();
     drop(p);
+    let mut exported = tidefs_local_member::AttachedVolume::open(&path, ID, VOL, 0).unwrap();
+    let last = exported.flush().unwrap();
     // Locate the actual data frame independently from allocator order.
     let f = OpenOptions::new()
         .read(true)
@@ -113,8 +115,18 @@ fn corrupt_reachable_data_is_not_a_hole_or_a_valid_pool() {
     assert_eq!(damaged, 1);
     f.sync_all().unwrap();
     drop(f);
+    assert!(matches!(
+        exported.read(1, 1),
+        Err(Error::Frame(FrameError::DigestMismatch))
+    ));
+    assert!(matches!(exported.flush(), Err(Error::WriterFenced)));
+    assert!(matches!(
+        exported.write(17, b"no"),
+        Err(Error::WriterFenced)
+    ));
+    drop(exported);
     let m = MemberReader::open(&path, ID).unwrap();
-    assert!(m.recover_root(0).is_ok());
+    assert_eq!(m.recover_root(0).unwrap().stamp, last);
     assert!(matches!(
         m.recover_pool(0),
         Err(Error::Frame(FrameError::DigestMismatch))

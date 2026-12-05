@@ -52,6 +52,12 @@ pub enum BlockCommand {
     Attach {
         /// Named volume target in <pool>/<volume> form.
         target: String,
+        /// Use the canonical file-member format. Target is POOL_ID/VOLUME_ID (32 hex each).
+        #[arg(long, requires = "devices")]
+        canonical_member: Option<String>,
+        /// Reject an older recovered canonical root before taking writer ownership.
+        #[arg(long, requires = "canonical_member")]
+        minimum_generation: Option<u64>,
 
         /// Offline pool member devices. Omit only for a reachable live owner.
         #[arg(long, value_name = "DEVICE", num_args = 1..)]
@@ -115,6 +121,8 @@ pub fn handle_block(cmd: BlockCommand) {
     match cmd {
         BlockCommand::Attach {
             target,
+            canonical_member,
+            minimum_generation,
             devices,
             nr_hw_queues,
             queue_depth,
@@ -128,6 +136,33 @@ pub fn handle_block(cmd: BlockCommand) {
             #[cfg(feature = "cluster")]
             cluster_trusted_authority_identity,
         } => {
+            if let Some(member) = canonical_member {
+                let result = (|| -> Result<(), String> {
+                    let _guard = super::authz::require_local_only("block attach");
+                    #[cfg(feature = "cluster")]
+                    if cluster
+                        || cluster_authority_addr.is_some()
+                        || cluster_node_credential.is_some()
+                        || cluster_trusted_authority_identity.is_some()
+                    {
+                        return Err("canonical block attach refuses cluster options".into());
+                    }
+                    attach_canonical(
+                        &target,
+                        &member,
+                        &devices,
+                        nr_hw_queues,
+                        queue_depth,
+                        drain_deadline_secs,
+                        minimum_generation.unwrap_or(0),
+                    )
+                })();
+                if let Err(e) = result {
+                    eprintln!("tidefsctl block attach: {e}");
+                    process::exit(1);
+                }
+                return;
+            }
             if let Err(err) = handle_attach(
                 &target,
                 &devices,
@@ -160,6 +195,65 @@ pub fn handle_block(cmd: BlockCommand) {
 }
 
 // ── Attach ────────────────────────────────────────────────────────────
+
+fn attach_canonical(
+    target: &str,
+    member: &str,
+    devices: &[PathBuf],
+    nr_hw_queues: u16,
+    queue_depth: u16,
+    drain_deadline_secs: u64,
+    minimum: u64,
+) -> Result<(), String> {
+    let [path] = devices else {
+        return Err("canonical attach requires exactly one --devices path".into());
+    };
+    if nr_hw_queues != 1
+        || !(1..=64).contains(&queue_depth)
+        || !(1..=300).contains(&drain_deadline_secs)
+    {
+        return Err(
+            "canonical attach requires one queue, depth 1..64, and a drain deadline of 1..300 seconds"
+                .into(),
+        );
+    }
+    let (p, v) = target.split_once('/').ok_or("expected POOL_ID/VOLUME_ID")?;
+    fn id(s: &str) -> Result<[u8; 16], String> {
+        if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("expected a 32-hex ID".into());
+        }
+        let mut b = [0; 16];
+        for (i, out) in b.iter_mut().enumerate() {
+            *out = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|e| e.to_string())?;
+        }
+        Ok(b)
+    }
+    use tidefs_block_volume_adapter_daemon as daemon;
+    let mut backend = daemon::storage_backend::CanonicalVolumeBackend::open(
+        path,
+        id(p)?,
+        id(member)?,
+        id(v)?,
+        minimum,
+    )
+    .map_err(|e| e.to_string())?;
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let signals = daemon::signal_shutdown::install_signal_shutdown_thread(
+        "canonical block attach",
+        Arc::clone(&shutdown),
+    )?;
+    let res = daemon::ublk_control_open::run_ublk_live_device(
+        None,
+        &mut backend,
+        shutdown,
+        false,
+        1,
+        queue_depth,
+        drain_deadline_secs,
+    );
+    signals.finish();
+    res.map(|_| ()).map_err(|e| e.to_string())
+}
 
 fn handle_attach(
     raw_target: &str,
