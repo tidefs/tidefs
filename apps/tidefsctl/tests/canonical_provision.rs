@@ -310,3 +310,63 @@ fn status_distinguishes_blank_torn_and_whole_first_use_labels() {
     check(&one, &one, &torn2, &two, "2", Ok(2));
     check(&one, &one, &two, &two, "3", Err("RootBelowFloor"));
 }
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn offline_volume_create_reserves_torn_data_but_not_trailing_zero_extents() {
+    use std::{fs::OpenOptions, os::unix::fs::FileExt};
+    use tidefs_local_member::{LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+    let t = tempfile::tempdir().unwrap();
+    let id = MemberIdentity {
+        pool: [0xaa; 16],
+        member: [0xbb; 16],
+    };
+    let size = 2 * LABEL_AREA_BYTES + 136 * 4096;
+    let end = size - LABEL_AREA_BYTES;
+    for (name, full) in [("room", false), ("full", true)] {
+        let path = t.path().join(name);
+        let p = LocalPool::create_new(&path, id, size).unwrap();
+        let start = end - p.view().unwrap().remaining_append_bytes();
+        drop(p);
+        let f = OpenOptions::new().write(true).open(&path).unwrap();
+        // A sparse gap before the torn byte and allocated but zero-filled
+        // blocks after it: extent allocation alone gives the wrong answer.
+        let mark = if full {
+            end - 1
+        } else {
+            start + 2 * 128 * 1024
+        };
+        f.write_all_at(b"!", start + 1).unwrap();
+        f.write_all_at(b"?", mark).unwrap();
+        if !full {
+            f.write_all_at(&[0; 8192], end - 8192).unwrap();
+        }
+        f.sync_all().unwrap();
+        drop(f);
+        let before = fs::read(&path).unwrap();
+        let target = format!("{POOL}/{}", "dd".repeat(16));
+        let opts = ["--devices", name, "--canonical-member", MEMBER, "--json"];
+        let got = cli(
+            t.path(),
+            &[&["volume", "create", &target, "--size", "8192"][..], &opts].concat(),
+        );
+        let after = fs::read(&path).unwrap();
+        if full {
+            assert!(!got.status.success());
+            let why: Value = serde_json::from_slice(&got.stdout).unwrap();
+            assert!(why["error"].as_str().unwrap().contains("NoSpace"), "{why}");
+            assert!(before == after);
+        } else {
+            report(got);
+            let next = (mark / 4096 + 1) * 4096;
+            assert!(before[start as usize..next as usize] == after[start as usize..next as usize]);
+            // Exactly one takeover allocator and three volume creation frames.
+            let status = report(cli(
+                t.path(),
+                &[&["pool", "status", POOL][..], &opts].concat(),
+            ));
+            assert_eq!(status["committed_append_bytes"], end - next - 4 * 4096);
+            assert_eq!(status["datasets"][0]["volume_capacity_bytes"], 8192);
+        }
+    }
+}

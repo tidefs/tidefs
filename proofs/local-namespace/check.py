@@ -24,6 +24,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     root_rs = {'EmitHeader': 'header.rs', 'EmitReferences': 'references.rs', 'EmitSector': 'sector.rs',
                'EmitSelection': 'selection.rs', 'EmitWriter': 'writer.rs', 'EmitRepair': 'repair.rs', 'EmitGenesisScan': 'scan.rs', 'EmitRootCatalog': 'binding.rs'}
     line_modules = {u: member / 'root' / rs for u, rs in root_rs.items()}
+    line_modules['EmitImportScan'] = member / 'import_scan.rs'
+    line_modules['EmitImportExtent'] = member / 'import_extent.rs'
     line_modules['EmitFrontier'] = member / 'allocator_frontier.rs'
     line_modules['EmitNames'] = member / 'directory_names.rs'
     for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'LastLink', 'EmitLastLink',
@@ -37,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                  'EmitRow', 'EmitLeaf', 'EmitCatalog', 'FileMapWire', 'EmitFileMapWire', 'FileMapCanonical', 'EmitFileMapScan',
                  'Frame', 'EmitFrame', 'RecoveredRead', 'EmitRecoveredRead', 'StagedMap', 'EmitStagedMap', 'EditReadback', 'EmitEditReadback', 'CrashFileView', 'EmitCrashFileView', 'NamespacePath', 'EmitNamespacePath',
                  *sector_units, 'RootCatalog', 'EmitRootCatalog', 'SelectedFile',
-                 'Abandoned', 'Frontier', 'EmitFrontier', 'LiveGraph', 'EmitLiveGraph', 'FilesystemTrace', 'EmitFilesystemTrace', 'PoolTrace', 'EmitPoolTrace',
+                 'Abandoned', 'ImportScan', 'ImportExtent', 'EmitImportScan', 'EmitImportExtent', 'Frontier', 'EmitFrontier', 'LiveGraph', 'EmitLiveGraph', 'FilesystemTrace', 'EmitFilesystemTrace', 'PoolTrace', 'EmitPoolTrace',
                  'Names', 'EmitNames', 'Inodes', 'LinkedRows', 'EmitLinkedRows', 'InodeWriter', 'EmitInodeWriter',
                  'Manifest', 'ManifestAppend', 'EmitManifestAppend', 'CatalogWrite', 'EmitCatalogWrite', 'VolumeMapWrite', 'EmitVolumeMapWrite', 'VolumeRange', 'EmitVolumeRange', 'VolumeAppend', 'EmitVolumeAppend', 'VolumePublication', 'EmitVolumePublication', 'VolumeCut', 'GenesisScan', 'EmitGenesisScan', 'SelectedRepair', 'RepairAuthority', 'PredecessorCut', 'EmitRepair'):
         src = unit + '.v'
@@ -52,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
             source = here.parent / 'canonical-frame'
         elif unit in ('RootCatalog', 'EmitRootCatalog'):
             source = here.parent / 'root-catalog'
-        elif unit in ('Abandoned', 'Frontier', 'EmitFrontier', 'LiveGraph', 'EmitLiveGraph'):
+        elif unit in ('Abandoned', 'ImportScan', 'ImportExtent', 'EmitImportScan', 'EmitImportExtent', 'Frontier', 'EmitFrontier', 'LiveGraph', 'EmitLiveGraph'):
             source = here.parent / 'local-allocator'
         elif unit in ('Names', 'EmitNames'):
             source = here.parent / 'directory-names'
@@ -109,6 +111,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'manifest_pair_roundtrip', 'split_manifest_exact', 'lookup_origin', 'catalog_origin', 'metadata_image', 'wrong_metadata_role',
                 'rows_origin', 'selected_inode_origin', 'selected_prefix', 'old_name_and_bytes', 'RootCatalog.selected_catalog',
                 'SelectedFile.last_view', 'stop_before_tip', 'bad_retained_refuses', 'no_previous_name', 'sector_named_read',
+                'ImportScan.checked_import', 'ImportScan.admitted_available', 'ImportScan.same_as_full_read',
+                'ImportExtent.seek_legal', 'ImportExtent.seek_holes', 'ImportExtent.dense_without_holes', 'ImportExtent.hard_error_refuses',
+                'ImportExtent.data_position_refines', 'ImportExtent.hole_position_refines', 'ImportExtent.import_on_file', 'ImportExtent.torn_byte_preserved',
                 'Frontier.root_allocator', 'Frontier.stage_exact', 'Frontier.frontier_exact', 'LiveGraph.safe_exact', 'LiveGraph.add_safe',
                 'LiveGraph.scan_sound', 'generation_sound', 'generation_dead', 'never_resurrected', 'immutable_history', 'recovered_live',
                 'interleaving_exact', 'children_exact', 'file_exact', 'extra_in', 'files_coverage', 'filesystem_coverage', 'visits_refine',
@@ -136,7 +141,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'SelectedRepair.ready_pair', 'SelectedRepair.repaired_pair', 'SelectedRepair.other_record_refused', 'RepairAuthority.ancestor_exact', 'RepairAuthority.overwrite_valid',
                 'RepairAuthority.refines', 'RepairAuthority.issued_chain', 'RepairAuthority.repair_only_visited', 'PredecessorCut.predecessor_policy', 'PredecessorCut.verified_previous',
                 'PredecessorCut.repair_available', 'PredecessorCut.rotate_available', 'PredecessorCut.without_primary_is_not_available']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority PredecessorCut.\n' + ''.join(
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority PredecessorCut ImportExtent ImportScan.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
