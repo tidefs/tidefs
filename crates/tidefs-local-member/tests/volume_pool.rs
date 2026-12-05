@@ -69,8 +69,7 @@ fn refusing_a_write_under_space_pressure_keeps_the_old_volume_and_frontier() {
         Err(Error::NoSpace)
     ));
     {
-        let m = MemberReader::open(&path, ID).unwrap();
-        let v = m.recover_pool(0).unwrap();
+        let v = p.view().unwrap();
         assert_eq!(v.stamp(), created);
         assert_eq!(v.remaining_append_bytes(), 4 * BLOCK);
         assert_eq!(

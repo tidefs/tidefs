@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Single-member, append-only allocation. No writable reimport, reclamation,
+//! Single-member, append-only allocation. No reclamation,
 //! snapshots or intent replay. Reject trees outside the supported leaf profile.
 use crate::leaf::{decode_ref, push_ref, u64_at, Tree};
 use crate::{
@@ -109,13 +109,13 @@ fn free_start(reader: &MemberReader, root: RecoveredRoot) -> Result<u64, Error> 
 /// a recovered map with a file opened for another member or generation.
 pub struct PoolView<'a> {
     reader: &'a MemberReader,
-    stamp: RootStamp,
+    root: RecoveredRoot,
     first_free: u64,
     volumes: Directory,
 }
 impl PoolView<'_> {
     pub fn stamp(&self) -> RootStamp {
-        self.stamp
+        self.root.stamp
     }
     /// Committed suffix size, not writable admission or post-crash reuse authority.
     pub fn remaining_append_bytes(&self) -> u64 {
@@ -285,7 +285,7 @@ impl MemberReader {
             frontier = start;
             view = Some(PoolView {
                 reader: self,
-                stamp: root.stamp,
+                root,
                 first_free: start,
                 volumes,
             });
@@ -294,7 +294,7 @@ impl MemberReader {
     }
 }
 
-/// Writer for a newly created local pool. Only this typed transaction path
+/// Writer for a newly created or exclusively imported local pool. Only this typed transaction path
 /// establishes the leaf/allocator invariants checked by `recover_pool`.
 pub struct LocalPool {
     member: FreshMember,
@@ -314,19 +314,65 @@ impl LocalPool {
         p.commit(Directory::new(), NonZeroU64::MIN)?;
         Ok(p)
     }
-    fn revision(&self) -> Result<NonZeroU64, Error> {
-        if self.member.fenced {
-            return Err(Error::WriterFenced);
+    /// Borrow the current verified view without acquiring a competing shared lock.
+    pub fn view(&self) -> Result<PoolView<'_>, Error> {
+        self.member.require_writer()?;
+        self.member.reader().recover_pool(0)
+    }
+
+    /// Open an existing regular-file pool on one host. The owner must control
+    /// the inode and directory and exclude noncooperating I/O and network mounts.
+    pub fn import(path: &Path, id: MemberIdentity, minimum: u64) -> Result<Self, Error> {
+        let member = MemberReader::open_locked(path, id, true)?;
+        member.file.sync_all()?;
+        let PoolView {
+            root,
+            first_free,
+            volumes,
+            ..
+        } = member.recover_pool(minimum)?;
+        let generation = root
+            .stamp
+            .generation
+            .checked_add(1)
+            .ok_or(Error::RootGenerationExhausted)?;
+        let end = member.layout.backup();
+        let next = crate::import::after_abandoned(&member.file, first_free, end)?;
+        if next != first_free && next == end {
+            return Err(Error::NoSpace);
         }
+        member.stabilize_selected(root)?;
+        let mut writer = FreshMember {
+            member,
+            next,
+            head: Some((root.stamp, root.roots)),
+            fenced: false,
+            owner_pid: std::process::id(),
+        };
+        let mut roots = root.roots;
+        if next != first_free {
+            let free = encode_allocator(next + BLOCK, end)?;
+            roots.allocator =
+                writer.persist_frame(PoolTree::Allocator.key(id.pool, generation), &free)?;
+        }
+        // The takeover generation also consumes the abandoned writer's next
+        // logical revision. Never return an owner before both slots acknowledge it.
+        writer.publish_root(roots)?;
+        Ok(Self {
+            member: writer,
+            volumes,
+        })
+    }
+
+    fn revision(&self) -> Result<NonZeroU64, Error> {
+        self.member.require_writer()?;
         self.member
             .head
             .and_then(|(s, _)| s.generation.checked_add(1))
             .ok_or(Error::RootGenerationExhausted)
     }
     fn reserve(&self, frames: u64) -> Result<(), Error> {
-        if self.member.fenced {
-            return Err(Error::WriterFenced);
-        }
+        self.member.require_writer()?;
         if frames > (self.member.member.layout.backup() - self.member.next) / BLOCK {
             Err(Error::NoSpace)
         } else {

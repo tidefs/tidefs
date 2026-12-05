@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Format 1 single-member root descriptors. No writable recovery or mirror voting.
+//! Format 1 single-member root descriptors. No mirror voting.
 use super::{
     Error, FramePlacement, FreshMember, Layout, MemberIdentity, MemberReader, BLOCK, VIRGIN,
 };
@@ -218,9 +218,7 @@ impl FreshMember {
         roots: RootSet,
         mut store: impl FnMut(&File, u64, &Sector) -> Result<(), Error>,
     ) -> Result<RootStamp, Error> {
-        if self.fenced {
-            return Err(Error::WriterFenced);
-        }
+        self.require_writer()?;
         let (generation, parent) = match self.head {
             None => (NonZeroU64::MIN, [0; 32]),
             Some((prior, prior_roots)) => {
@@ -261,6 +259,25 @@ impl FreshMember {
 }
 
 impl MemberReader {
+    /// Before recycling the opposite parity, establish two durable witnesses
+    /// for the selected tip. Never write the only good witness to repair itself.
+    pub(super) fn stabilize_selected(&self, root: RecoveredRoot) -> Result<(), Error> {
+        let rel = slot_offset(root.stamp.generation.get());
+        let offsets = [self.layout.backup() + rel, rel];
+        let mut copies = [[0; FRAME_BYTES]; 2];
+        let mut matches = [false; 2];
+        for (i, p) in offsets.iter().enumerate() {
+            self.file.read_exact_at(&mut copies[i], *p)?;
+            matches[i] = matches!(decode(&copies[i],self.identity,self.layout,root.stamp.generation.get()%2)?,Slot::Valid(r) if r.root==root);
+        }
+        match matches {
+            [true, true] => Ok(()),
+            [true, false] => store_copy(&self.file, offsets[1], &copies[0]),
+            [false, true] => store_copy(&self.file, offsets[0], &copies[1]),
+            [false, false] => Err(Error::AmbiguousRoots),
+        }
+    }
+
     /// Requires a quiescent, exclusively held member file. Select and verify
     /// the three direct root frames without rewriting media. `minimum` is an
     /// optional external freshness floor (0 if unknown), not an on-media hint.

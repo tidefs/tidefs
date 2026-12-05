@@ -13,6 +13,7 @@ description = "File-backed local member I/O for TideFS immutable frames"
 
 [dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
 blake3 = { version = "=1.5.5", default-features = false, features = ["pure"] }
 tidefs-canonical-frame = { path = "../tidefs-canonical-frame" }
 

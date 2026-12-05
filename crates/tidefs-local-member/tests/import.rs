@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#![cfg(unix)]
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::fs::FileExt,
+    path::Path,
+    process::{Command, Stdio},
+};
+use tidefs_canonical_frame::{DatasetId, FRAME_BYTES};
+use tidefs_local_member::{Error, LocalPool, MemberIdentity, MemberReader, LABEL_AREA_BYTES};
+const B: u64 = FRAME_BYTES as u64;
+const ID: MemberIdentity = MemberIdentity {
+    pool: [7; 16],
+    member: [8; 16],
+};
+const V: DatasetId = DatasetId([3; 16]);
+fn size(slots: u64) -> u64 {
+    2 * LABEL_AREA_BYTES + slots * B
+}
+fn raw(path: &Path) -> File {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap()
+}
+fn sector(f: &File, offset: u64) -> [u8; FRAME_BYTES] {
+    let mut b = [0; FRAME_BYTES];
+    f.read_exact_at(&mut b, offset).unwrap();
+    b
+}
+
+#[test]
+fn competing_process_is_excluded_until_the_owner_dies() {
+    // Re-enter this one test as the owner. Its stdout marker means import AND
+    // write returned, not just that the process started. stdin EOF unblocks it
+    // if the parent fails before sending SIGKILL.
+    let arg = "TIDEFS_TEST_LOCAL_OWNER_MEMBER";
+    if let Some(path) = std::env::var_os(arg) {
+        let path = Path::new(&path);
+        // Never import an externally supplied existing image as a test fixture.
+        let mut initial = LocalPool::create_new(path, ID, size(32)).unwrap();
+        initial.create_volume(V, B).unwrap();
+        drop(initial);
+        let mut p = LocalPool::import(path, ID, 2).unwrap();
+        p.write_volume(V, 0, b"held by child").unwrap();
+        println!("TIDEFS-OWNER-READY");
+        std::io::stdout().flush().unwrap();
+        let _ = std::io::stdin().read_exact(&mut [0]);
+        drop(p);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    let alias = dir.path().join("another-name");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "competing_process_is_excluded_until_the_owner_dies",
+            "--nocapture",
+        ])
+        .env(arg, &path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ready = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .any(|s| s.contains("TIDEFS-OWNER-READY"));
+    assert!(ready);
+    fs::hard_link(&path, &alias).unwrap();
+    assert!(matches!(
+        LocalPool::import(&alias, ID, 0),
+        Err(Error::MemberBusy)
+    ));
+    assert!(matches!(
+        MemberReader::open(&path, ID),
+        Err(Error::MemberBusy)
+    ));
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    let a = MemberReader::open(&path, ID).unwrap();
+    let b = MemberReader::open(&alias, ID).unwrap();
+    let child_stamp = a.recover_pool(0).unwrap().stamp();
+    assert_eq!(b.recover_root(0).unwrap().stamp, child_stamp);
+    drop(a);
+    assert!(matches!(
+        LocalPool::import(&path, ID, 0),
+        Err(Error::MemberBusy)
+    ));
+    drop(b);
+    let mut successor = LocalPool::import(&alias, ID, child_stamp.generation.get()).unwrap();
+    assert_eq!(
+        successor.view().unwrap().stamp().generation.get(),
+        child_stamp.generation.get() + 1
+    );
+    assert_eq!(
+        successor.view().unwrap().read_volume(V, 0, 13).unwrap(),
+        b"held by child"
+    );
+    let final_stamp = successor.write_volume(V, 8, b"owner").unwrap();
+    drop(successor);
+    let m = MemberReader::open(&path, ID).unwrap();
+    assert_eq!(
+        m.recover_pool(final_stamp.generation.get())
+            .unwrap()
+            .read_volume(V, 0, 13)
+            .unwrap(),
+        b"held by owner"
+    );
+}
+
+#[test]
+fn reserves_unpublished_frames_and_torn_bytes_even_after_a_second_import_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    let sz = size(96);
+    let mut p = LocalPool::create_new(&path, ID, sz).unwrap();
+    let old = p.create_volume(V, B).unwrap();
+    let frontier = sz - LABEL_AREA_BYTES - p.view().unwrap().remaining_append_bytes();
+    let delta = (1 + (old.generation.get() + 1) % 2) * B;
+    let f = raw(&path);
+    let descriptors = [sector(&f, delta), sector(&f, sz - LABEL_AREA_BYTES + delta)];
+    // Save the old descriptors, then cut BOTH copies of the new root off: the
+    // genuine data/map/metadata still occupy the purportedly free suffix.
+    p.write_volume(V, 0, b"not committed in this image")
+        .unwrap();
+    drop(p);
+    for (off, s) in [delta, sz - LABEL_AREA_BYTES + delta]
+        .into_iter()
+        .zip(&descriptors)
+    {
+        f.write_all_at(s, off).unwrap();
+    }
+    let torn = frontier + 35 * B;
+    f.write_all_at(b"torn", torn + 17).unwrap();
+    f.sync_all().unwrap();
+    let mut original = vec![0; 36 * FRAME_BYTES];
+    f.read_exact_at(&mut original, frontier).unwrap();
+    assert!(original.iter().any(|b| *b != 0));
+    let owner = LocalPool::import(&path, ID, old.generation.get()).unwrap();
+    let view = owner.view().unwrap();
+    assert_eq!(view.read_volume(V, 0, 3).unwrap(), [0; 3]);
+    assert_eq!(
+        view.remaining_append_bytes(),
+        sz - LABEL_AREA_BYTES - (torn + 2 * B)
+    );
+    drop(owner);
+    // Reconstruct another interruption after the recovery allocator reached
+    // the file but BEFORE its root was published. Do not reuse that frame either.
+    let abandoned_allocator = sector(&f, torn + B);
+    assert!(abandoned_allocator.iter().any(|b| *b != 0));
+    for (off, s) in [delta, sz - LABEL_AREA_BYTES + delta]
+        .into_iter()
+        .zip(&descriptors)
+    {
+        f.write_all_at(s, off).unwrap();
+    }
+    f.sync_all().unwrap();
+    let mut again = LocalPool::import(&path, ID, old.generation.get()).unwrap();
+    assert_eq!(
+        again.view().unwrap().remaining_append_bytes(),
+        sz - LABEL_AREA_BYTES - (torn + 3 * B)
+    );
+    let stamp = again.write_volume(V, 0, b"new").unwrap();
+    drop(again);
+    let mut after = vec![0; original.len()];
+    f.read_exact_at(&mut after, frontier).unwrap();
+    assert_eq!(after, original);
+    assert_eq!(sector(&f, torn + B), abandoned_allocator);
+    let m = MemberReader::open(&path, ID).unwrap();
+    assert_eq!(
+        m.recover_pool(stamp.generation.get())
+            .unwrap()
+            .read_volume(V, 0, 4)
+            .unwrap(),
+        b"new\0"
+    );
+}
+
+#[test]
+fn lone_new_backup_is_replicated_before_the_successor_rotates_slots() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("member");
+    let sz = size(20);
+    let mut p = LocalPool::create_new(&path, ID, sz).unwrap();
+    p.create_volume(V, B).unwrap();
+    let f = raw(&path);
+    let pos = 2 * B;
+    let old = sector(&f, pos);
+    let latest = p.write_volume(V, 0, b"backup published").unwrap();
+    drop(p);
+    let new = sector(&f, pos);
+    assert_ne!(old, new);
+    f.write_all_at(&old, pos).unwrap();
+    f.sync_all().unwrap();
+    let p = LocalPool::import(&path, ID, latest.generation.get()).unwrap();
+    assert_eq!(
+        p.view().unwrap().read_volume(V, 0, 16).unwrap(),
+        b"backup published"
+    );
+    assert_eq!(sector(&f, pos), new);
+    assert_eq!(sector(&f, sz - LABEL_AREA_BYTES + pos), new);
+}
+
+#[test]
+fn refused_import_does_not_change_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    let sz = size(12);
+    let mut p = LocalPool::create_new(&path, ID, sz).unwrap();
+    let g = p.create_volume(V, B).unwrap();
+    drop(p);
+    let f = raw(&path);
+    f.write_all_at(b"x", sz - LABEL_AREA_BYTES - 1).unwrap();
+    f.sync_all().unwrap();
+    let image = fs::read(&path).unwrap();
+    assert!(matches!(
+        LocalPool::import(&path, ID, g.generation.get() + 1),
+        Err(Error::RootBelowFloor)
+    ));
+    assert!(matches!(
+        LocalPool::import(&path, ID, 0),
+        Err(Error::NoSpace)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), image);
+    let m = MemberReader::open(&path, ID).unwrap();
+    assert_eq!(m.recover_pool(0).unwrap().stamp(), g);
+}

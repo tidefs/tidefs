@@ -55,7 +55,7 @@ fn discovers_the_published_set_not_the_last_staged_frames() {
     let mut w = create(&p);
     let a = roots(&mut w, 1);
     assert!(matches!(
-        read(&p).recover_root(0),
+        w.reader().recover_root(0),
         Err(Error::NoPublishedRoot)
     ));
     let first = w.publish_root(a).unwrap();

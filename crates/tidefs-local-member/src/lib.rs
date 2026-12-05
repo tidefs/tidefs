@@ -4,9 +4,9 @@
 
 //! Local member I/O on regular files. Requires exclusive operator custody of the
 //! file and its containing directory: the label checks identity, not ownership.
-//! No writable reimport is provided until root selection and allocator recovery
-//! can establish which extents are safe to reuse.
+//! Writable reimport is limited to the validated local, append-only leaf profile.
 
+mod import;
 mod leaf;
 mod pool;
 mod root;
@@ -54,6 +54,8 @@ pub enum Error {
     InvalidOffset,
     NoSpace,
     WriterFenced,
+    MemberBusy,
+    UnsupportedBacking,
     NoPublishedRoot,
     InvalidRoot,
     InvalidLeaf,
@@ -154,17 +156,25 @@ pub struct MemberReader {
 
 impl MemberReader {
     pub fn open(path: &Path, expected: MemberIdentity) -> Result<Self, Error> {
+        Self::open_locked(path, expected, false)
+    }
+
+    fn open_locked(path: &Path, expected: MemberIdentity, writer: bool) -> Result<Self, Error> {
         // Do not block opening a FIFO or follow a replaced final symlink before
         // checking the opened object's type. Ancestor custody is still required.
         let file = OpenOptions::new()
             .read(true)
+            .write(writer)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
             .open(path)?;
         let meta = file.metadata()?;
         if !meta.is_file() {
             return Err(Error::NotRegularFile);
         }
-        let layout = Layout::new(meta.len())?;
+        import::local_backing(&file)?;
+        import::lock(&file, writer)?;
+        // Re-read size under the lock: creation may have overlapped the first stat.
+        let layout = Layout::new(file.metadata()?.len())?;
         check_labels(&file, expected, layout)?;
         Ok(Self {
             file,
@@ -196,9 +206,22 @@ pub struct FreshMember {
     next: u64,
     head: Option<(RootStamp, RootSet)>,
     fenced: bool,
+    owner_pid: u32,
 }
 
 impl FreshMember {
+    fn require_writer(&self) -> Result<(), Error> {
+        if self.fenced || self.owner_pid != std::process::id() {
+            Err(Error::WriterFenced)
+        } else {
+            Ok(())
+        }
+    }
+    /// A quiescent read through the writer's own locked open description.
+    pub fn reader(&self) -> &MemberReader {
+        &self.member
+    }
+
     pub fn create_new(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
         let layout = Layout::new(size)?;
         let parent = path
@@ -209,12 +232,15 @@ impl FreshMember {
             .read(true)
             .custom_flags(libc::O_DIRECTORY)
             .open(parent)?;
+        import::local_backing(&directory)?;
         let file = OpenOptions::new()
             .create_new(true)
             .read(true)
             .write(true)
             .mode(0o600)
             .open(path)?;
+        import::local_backing(&file)?;
+        import::lock(&file, true)?;
         file.set_len(size)?;
         let label = identity_label(id, layout);
         file.write_all_at(&label, layout.backup())?;
@@ -231,6 +257,7 @@ impl FreshMember {
             next: LABEL_AREA_BYTES,
             head: None,
             fenced: false,
+            owner_pid: std::process::id(),
         })
     }
 
@@ -251,9 +278,7 @@ impl FreshMember {
         payload: &[u8],
         sync: impl FnOnce(&File) -> io::Result<()>,
     ) -> Result<FramePlacement, Error> {
-        if self.fenced {
-            return Err(Error::WriterFenced);
-        }
+        self.require_writer()?;
         let offset = self.next;
         if !self.member.layout.contains_frame(offset) {
             return Err(Error::NoSpace);
