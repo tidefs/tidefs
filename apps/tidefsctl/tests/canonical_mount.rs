@@ -233,8 +233,15 @@ fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
 fn mounted_punch_refuses_to_drop_a_corrupt_chunk() {
     use rustix::fs::{fallocate, FallocateFlags as F};
     check_corrupt_file_operation(|f, off| {
-        fallocate(f, F::PUNCH_HOLE | F::KEEP_SIZE, off, 4096).map_err(Into::into)
+        // The first chunk needs new bytes, then preflight reaches the corrupt second chunk.
+        fallocate(f, F::PUNCH_HOLE | F::KEEP_SIZE, off - 1, 4096).map_err(Into::into)
     });
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_shrink_checks_discarded_tail_before_writing_a_direct_root() {
+    check_corrupt_file_operation(|f, _| f.set_len(1));
 }
 
 fn check_corrupt_file_operation(op: impl FnOnce(&fs::File, u64) -> io::Result<()>) {
@@ -284,7 +291,8 @@ fn check_corrupt_file_operation(op: impl FnOnce(&fs::File, u64) -> io::Result<()
     raw.write_all_at(b"!", locations[0] + 5).unwrap();
     raw.sync_all().unwrap();
     drop(raw);
-    // Reading an unchanged byte or dropping the entire frame must detect the damage.
+    let before = fs::read(&member).unwrap();
+    // No earlier prepared frame may have reached disk, even outside the published root.
     for err in [
         op(&f, MAX_PAYLOAD as u64).unwrap_err(),
         f.sync_all().unwrap_err(),
@@ -292,6 +300,10 @@ fn check_corrupt_file_operation(op: impl FnOnce(&fs::File, u64) -> io::Result<()
     ] {
         assert_eq!(err.raw_os_error(), Some(5), "expected Linux EIO, got {err}");
     }
+    assert!(
+        fs::read(&member).unwrap() == before,
+        "failed operation changed backing bytes"
+    );
     drop(f);
     let dir = unmount(guard);
     let m = tidefs_local_member::MemberReader::open(&member, ID).unwrap();

@@ -245,32 +245,22 @@ impl LocalPool {
         let changes = (0..count).filter(|&i| without_write(i).is_none()).count();
         let indirect = include!("edit_map.inc");
         self.reserve(metadata_frames + changes as u64 + u64::from(indirect))?;
-        let read_old = |member: &mut FreshMember, p: FramePlacement| {
-            member
+        let mut load_old = |i| -> Result<Vec<u8>, Error> {
+            let Some(p) = prior(i) else {
+                return Ok(Vec::new());
+            };
+            self.member
                 .reader()
                 .read_frame(&p)
-                .inspect_err(|_| member.fenced = true)
+                .inspect_err(|_| self.member.fenced = true)
         };
-        // Verify dropped data as well as replaced data before staging anything.
-        for i in 0..old_count {
-            if i >= count || matches!(without_write(i), Some(Chunk::Hole(_))) {
-                if let Some(p) = prior(i) {
-                    read_old(&mut self.member, p)?;
-                }
-            }
-        }
-        let mut prepare = |i| -> Result<_, Error> {
-            let prior = prior(i)
-                .map(|p| read_old(&mut self.member, p))
-                .transpose()?
-                .unwrap_or_default();
-            Ok(edit.chunk(i, prior))
-        };
+        // Preflight buffers every changed payload before either representation can persist it.
+        let mut updates = include!("edit_preflight.inc");
         if !indirect {
             let root = if let Some(Chunk::Data(p)) = without_write(0) {
                 p
             } else {
-                let data = prepare(0)?;
+                let data = updates.next().unwrap();
                 self.member
                     .persist_frame(key(id, n, g, Kind::Data, 0), &data)?
             };
@@ -279,11 +269,6 @@ impl LocalPool {
                 indirect: None,
             });
         }
-        let updates = (0..count)
-            .filter(|&i| without_write(i).is_none())
-            .map(prepare)
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut updates = updates.into_iter();
         let mut chunks = Vec::with_capacity(count);
         let mut rows = Vec::with_capacity(count * 64);
         for i in 0..count {
