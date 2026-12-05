@@ -7,6 +7,7 @@ mod sector;
 // Preserve the decision tree emitted from the checked mirror policy.
 #[allow(clippy::collapsible_else_if)]
 mod selection;
+mod writer;
 use super::{
     Error, FramePlacement, FreshMember, Layout, MemberIdentity, MemberReader, BLOCK, VIRGIN,
 };
@@ -15,6 +16,7 @@ pub(super) use binding::walk;
 use sector::{decode, encode, CHECKSUM};
 use std::{fs::File, num::NonZeroU64, os::unix::fs::FileExt};
 use tidefs_canonical_frame::{DatasetId, FrameKey, FrameRef, Kind, ObjectId, FRAME_BYTES};
+use writer::Effect;
 
 type Sector = [u8; FRAME_BYTES];
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -135,27 +137,35 @@ fn follows(old: RootSet, new: RootSet, generation: NonZeroU64) -> bool {
         .all(|(a, b)| b.frame.key.version == generation.get() || a.frame == b.frame)
 }
 
-fn store_copy(file: &File, offset: u64, bytes: &Sector) -> Result<(), Error> {
-    file.write_all_at(bytes, offset)?;
-    file.sync_all()?;
-    let mut check = [0; FRAME_BYTES];
-    file.read_exact_at(&mut check, offset)?;
-    if check != *bytes {
-        return Err(Error::RootReadback { offset });
+fn sector_io(file: &File, offset: u64, bytes: &Sector, op: Effect) -> Result<(), Error> {
+    match op {
+        Effect::Write => file.write_all_at(bytes, offset)?,
+        Effect::Flush => file.sync_all()?,
+        Effect::Readback => {
+            let mut check = [0; FRAME_BYTES];
+            file.read_exact_at(&mut check, offset)?;
+            if check != *bytes {
+                return Err(Error::RootReadback { offset });
+            }
+        }
     }
     Ok(())
+}
+
+fn store_copy(file: &File, offset: u64, bytes: &Sector) -> Result<(), Error> {
+    writer::single(|op| sector_io(file, offset, bytes, op))
 }
 
 impl FreshMember {
     /// Publish three already-stable metadata frames. The caller owns validation
     /// of their tree-specific contents and the durability of any children.
     pub fn publish_root(&mut self, roots: RootSet) -> Result<RootStamp, Error> {
-        self.publish_using(roots, store_copy)
+        self.publish_using(roots, sector_io)
     }
     fn publish_using(
         &mut self,
         roots: RootSet,
-        mut store: impl FnMut(&File, u64, &Sector) -> Result<(), Error>,
+        mut perform: impl FnMut(&File, u64, &Sector, Effect) -> Result<(), Error>,
     ) -> Result<RootStamp, Error> {
         self.require_writer()?;
         let (generation, parent) = match self.head {
@@ -181,12 +191,9 @@ impl FreshMember {
         }
         let bytes = encode(self.member.identity, generation, parent, roots);
         let offset = slot_offset(generation.get());
-        store(
-            &self.member.file,
-            self.member.layout.backup() + offset,
-            &bytes,
-        )?;
-        store(&self.member.file, offset, &bytes)?;
+        writer::publish(offset, self.member.layout.backup() + offset, |pos, op| {
+            perform(&self.member.file, pos, &bytes, op)
+        })?;
         let stamp = RootStamp {
             generation,
             digest: bytes[CHECKSUM..].try_into().unwrap(),
@@ -281,7 +288,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lost_primary_receipt_fences_all_writes_but_the_new_root_can_survive() {
+    fn uncertain_publication_stops_at_each_effect_and_fences_the_writer() {
+        for fault in 0..7 {
+            check_publication_fault(fault);
+        }
+    }
+
+    fn check_publication_fault(fault: usize) {
         let t = tempfile::tempdir().unwrap();
         let path = t.path().join("member");
         let id = MemberIdentity {
@@ -299,20 +312,48 @@ mod tests {
             allocator: stage(PoolTree::Allocator),
             lifecycle: stage(PoolTree::Lifecycle),
         };
-        let mut offsets = Vec::new();
-        let result = w.publish_using(set, |f, offset, b| {
-            offsets.push(offset);
-            store_copy(f, offset, b)?;
-            if offsets.len() == 2 {
-                return Err(std::io::Error::other("lost return after primary sync").into());
+        w.publish_root(set).unwrap();
+        let base = w.publish_root(set).unwrap();
+        let primary = 2 * BLOCK; // generation 3 reuses the odd sectors
+        let backup = size - crate::LABEL_AREA_BYTES + primary;
+        let mut before = [0; FRAME_BYTES];
+        w.member.file.read_exact_at(&mut before, primary).unwrap();
+        use Effect::*;
+        let schedule = [
+            (backup, Write),
+            (backup, Flush),
+            (backup, Readback),
+            (primary, Write),
+            (primary, Flush),
+            (primary, Readback),
+            (backup, Readback),
+        ];
+        let mut seen = Vec::new();
+        let result = w.publish_using(set, |f, pos, bytes, op| {
+            seen.push((pos, op));
+            if (fault == 2 && seen.len() == 3) || (fault == 6 && seen.len() == 4) {
+                // The primary write can damage the already confirmed backup.
+                // No injected error: let the real readback notice the mismatch.
+                f.write_all_at(b"!", backup)?;
+            }
+            sector_io(f, pos, bytes, op)?;
+            if seen.len() == fault + 1 && fault != 2 && fault != 6 {
+                return Err(std::io::Error::other("lost operation receipt").into());
             }
             Ok(())
         });
-        assert!(matches!(result, Err(Error::Io(_))));
-        assert_eq!(
-            offsets,
-            [size - crate::LABEL_AREA_BYTES + 2 * BLOCK, 2 * BLOCK]
-        );
+        if fault == 2 || fault == 6 {
+            assert!(matches!(result, Err(Error::RootReadback {offset}) if offset == backup));
+        } else {
+            assert!(matches!(result, Err(Error::Io(_))));
+        }
+        assert_eq!(seen, schedule[..=fault]);
+        assert_eq!(w.head.unwrap().0, base); // no success published to this caller
+        if fault < 3 {
+            let mut after = [0; FRAME_BYTES];
+            w.member.file.read_exact_at(&mut after, primary).unwrap();
+            assert_eq!(before, after);
+        }
         assert!(matches!(w.publish_root(set), Err(Error::WriterFenced)));
         assert!(matches!(
             w.persist_frame(set.catalog.frame.key, b"retry"),
@@ -320,6 +361,13 @@ mod tests {
         ));
         drop(w);
         let reader = MemberReader::open(&path, id).unwrap();
-        assert_eq!(reader.recover_root(1).unwrap().roots, set);
+        let recovered = reader.recover_root(base.generation.get()).unwrap();
+        assert_eq!(recovered.roots, set);
+        // This is a process reopen, not power loss: complete but unacknowledged
+        // bytes remain visible, except where we deliberately damaged the backup.
+        assert_eq!(
+            recovered.stamp.generation.get(),
+            if fault == 2 { 2 } else { 3 }
+        );
     }
 }

@@ -20,9 +20,9 @@ args = parser.parse_args()
 with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     work = Path(tmp)
     sector_units = ('RetainedSelection', 'RootHeader', 'RootReferences', 'RootSector',
-                    'EmitHeader', 'EmitReferences', 'EmitSector', 'EmitSelection')
+                    'EmitHeader', 'EmitReferences', 'EmitSector', 'EmitSelection', 'LabelReview', 'EmitWriter')
     root_rs = {'EmitHeader': 'header.rs', 'EmitReferences': 'references.rs', 'EmitSector': 'sector.rs',
-               'EmitSelection': 'selection.rs', 'EmitRootCatalog': 'binding.rs'}
+               'EmitSelection': 'selection.rs', 'EmitWriter': 'writer.rs', 'EmitRootCatalog': 'binding.rs'}
     line_modules = {u: member / 'root' / rs for u, rs in root_rs.items()}
     line_modules['EmitFrontier'] = member / 'allocator_frontier.rs'
     line_modules['EmitNames'] = member / 'directory_names.rs'
@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                  *sector_units, 'RootCatalog', 'EmitRootCatalog', 'SelectedFile',
                  'Abandoned', 'Frontier', 'EmitFrontier', 'LiveGraph', 'EmitLiveGraph', 'FilesystemTrace', 'EmitFilesystemTrace', 'PoolTrace', 'EmitPoolTrace',
                  'Names', 'EmitNames', 'Inodes', 'LinkedRows', 'EmitLinkedRows', 'InodeWriter', 'EmitInodeWriter',
-                 'Manifest', 'ManifestAppend', 'EmitManifestAppend', 'CatalogWrite', 'EmitCatalogWrite', 'VolumeMapWrite', 'EmitVolumeMapWrite', 'VolumeRange', 'EmitVolumeRange', 'VolumeAppend', 'EmitVolumeAppend', 'VolumePublication', 'EmitVolumePublication'):
+                 'Manifest', 'ManifestAppend', 'EmitManifestAppend', 'CatalogWrite', 'EmitCatalogWrite', 'VolumeMapWrite', 'EmitVolumeMapWrite', 'VolumeRange', 'EmitVolumeRange', 'VolumeAppend', 'EmitVolumeAppend', 'VolumePublication', 'EmitVolumePublication', 'VolumeCut'):
         src = unit + '.v'
         source = here.parent / 'local-root' if unit in ('RootPublication', 'WriterSchedule', *sector_units) else here
         if unit in ('FrameJoin', 'FileProducer'):
@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 artifact.write_bytes(expected)
             elif artifact.read_bytes() != expected:
                 raise SystemExit(f'{artifact.name} differs from shared root reader')
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence', 'EmitLeaf', 'EmitCatalog', 'EmitFileMapWire', 'EmitFileMapScan', 'EmitRecoveredRead', 'EmitFrame', 'EmitStagedMap', 'EmitEditReadback', 'EmitCrashFileView', 'EmitNamespacePath', 'SelectedFile', 'EmitLiveGraph', 'EmitFilesystemTrace', 'EmitPoolTrace', 'EmitLinkedRows', 'EmitInodeWriter', 'EmitManifestAppend', 'EmitCatalogWrite', 'EmitVolumeMapWrite', 'EmitVolumeRange', 'EmitVolumeAppend', 'EmitVolumePublication', *line_modules], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence', 'EmitLeaf', 'EmitCatalog', 'EmitFileMapWire', 'EmitFileMapScan', 'EmitRecoveredRead', 'EmitFrame', 'EmitStagedMap', 'EmitEditReadback', 'EmitCrashFileView', 'EmitNamespacePath', 'SelectedFile', 'EmitLiveGraph', 'EmitFilesystemTrace', 'EmitPoolTrace', 'EmitLinkedRows', 'EmitInodeWriter', 'EmitManifestAppend', 'EmitCatalogWrite', 'EmitVolumeMapWrite', 'EmitVolumeRange', 'EmitVolumeAppend', 'EmitVolumePublication', 'VolumeCut', *line_modules], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines',
@@ -129,8 +129,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'VolumeRange.bytes_after', 'VolumeRange.input_failure', 'VolumeRange.plan_succeeds', 'VolumeRange.sparse_after', 'VolumeRange.placement_readback', 'VolumeAppend.confirmed', 'VolumeAppend.receipt_exact',
                 'VolumeAppend.prefix_unchanged', 'VolumeAppend.final_frames', 'VolumeAppend.appended_byte',
                 'VolumeAppend.review_earlier', 'VolumeAppend.stage_passes_review', 'VolumePublication.suffix_before', 'VolumePublication.suffix_byte',
-                'VolumePublication.agree_exact', 'VolumePublication.preview_catalog', 'VolumePublication.selected_updates', 'VolumePublication.selected_range']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication.\n' + ''.join(
+                'VolumePublication.agree_exact', 'VolumePublication.preview_catalog', 'VolumePublication.selected_updates', 'VolumePublication.selected_range', 'LabelReview.reviewed_cut', 'LabelReview.final_observations',
+                'LabelReview.pair_exact', 'LabelReview.ack_iff', 'VolumeCut.retained', 'VolumeCut.exact_tip', 'VolumeCut.admitted_chain', 'VolumeCut.interrupted_range']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):

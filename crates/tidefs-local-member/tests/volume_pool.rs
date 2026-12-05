@@ -182,9 +182,18 @@ fn interrupted_two_chunk_write_reopens_as_whole_old_or_whole_new_bytes() {
     file.read_exact_at(&mut current, primary).unwrap();
     // The complete new subtree is already staged in every case below. Only
     // the root copies differ. This is a regular-file protocol cut, not a power cut.
+    let blank = [0; FRAME_BYTES];
+    let mut torn = prior;
+    torn[..88].copy_from_slice(&current[..88]);
+    assert_ne!(torn, prior);
+    assert_ne!(torn, current);
     for (a, b, stamp, expected) in [
         (&prior, &prior, before, &old),
+        (&prior, &blank, before, &old),
+        (&prior, &torn, before, &old),
         (&prior, &current, after, &new),
+        (&blank, &current, after, &new),
+        (&torn, &current, after, &new),
         (&current, &current, after, &new),
     ] {
         file.write_all_at(a, primary).unwrap();
