@@ -19,6 +19,8 @@ mod file_edit_receipt;
 mod file_edit_scope;
 #[path = "hard_link.rs"]
 mod hard_link;
+#[path = "move_receipt.rs"]
+mod move_receipt;
 #[path = "name_publication.rs"]
 mod name_publication;
 #[path = "namespace_barrier.rs"]
@@ -425,10 +427,40 @@ impl LocalPool {
             RenameEffect::Publish(_) if mode == crate::RenameMode::Exchange => {
                 self.finish_exchange(id, s, g, [from, to], FreshMember::publish_root)
             }
-            RenameEffect::Publish(displaced) => {
-                self.publish_names(id, s, g, displaced, FreshMember::publish_root)
-            }
+            RenameEffect::Publish(displaced) => self.finish_move(
+                id,
+                s,
+                g,
+                ([from, to], mode, displaced),
+                FreshMember::publish_root,
+            ),
         }
+    }
+    fn finish_move(
+        &mut self,
+        id: DatasetId,
+        s: Filesystem,
+        g: NonZeroU64,
+        request: ([&[u8]; 2], crate::RenameMode, Option<NonZeroU64>),
+        labels: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
+    ) -> Result<RootStamp, Error> {
+        let (names, mode, displaced) = request;
+        let before = fs(&self.catalog, id)?;
+        let identity = |name: &[u8]| before.lookup(name).map(|(n, f)| (n, f.clone()));
+        let source = identity(names[0])?;
+        let victim = match identity(names[1]) {
+            Ok(v) => Some(v),
+            Err(Error::NameNotFound) => None,
+            Err(e) => return Err(e),
+        };
+        let request = move_receipt::Move {
+            id,
+            names,
+            mode,
+            source,
+            victim,
+        };
+        self.publish_names(id, s, g, displaced, |w, r| request.publish(w, r, labels))
     }
     fn finish_exchange(
         &mut self,

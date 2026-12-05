@@ -322,6 +322,97 @@ mod tests {
     }
 
     #[test]
+    fn move_checks_source_identity_victim_alias_and_late_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for fault in [
+            "wrong source",
+            "lost victim alias",
+            "late victim damage",
+            "valid retained victim",
+        ] {
+            let path = dir.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 96 * BLOCK).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(id, b"src", b"identical").unwrap();
+            p.create_file(id, b"other", b"identical").unwrap();
+            p.create_file(id, b"dst", b"victim").unwrap();
+            let h = p.open_file(id, b"dst").unwrap();
+            let k = h.inode;
+            let n = fs(&p.catalog, id).unwrap().lookup(b"src").unwrap().0;
+            let mut prior = p.link_inode(id, n, b"src-alias").unwrap();
+            if fault == "lost victim alias" || fault == "valid retained victim" {
+                prior = p.link_inode(id, k, b"victim-alias").unwrap();
+            }
+            let g = p.revision().unwrap();
+            let mut s = fs(&p.catalog, id).unwrap().clone();
+            let at =
+                s.inodes.get(&k).unwrap().root.offset + tidefs_canonical_frame::HEADER_BYTES as u64;
+            let other = s.lookup(b"other").unwrap().0;
+            s.names.remove(b"src".as_slice());
+            s.names.insert(
+                b"dst".to_vec(),
+                if fault == "wrong source" { other } else { n },
+            );
+            if fault == "lost victim alias" {
+                s.names.remove(b"victim-alias".as_slice());
+            }
+            let mut labels = false;
+            let r = p.finish_move(
+                id,
+                s,
+                g,
+                ([b"src", b"dst"], crate::RenameMode::Replace, Some(k)),
+                |w, roots| {
+                    labels = true;
+                    if fault == "late victim damage" {
+                        w.publish_with_damage(roots, at)
+                    } else {
+                        w.publish_root(roots)
+                    }
+                },
+            );
+            if fault == "valid retained victim" {
+                let stamp = r.unwrap();
+                assert!(labels);
+                assert_eq!(p.read_handle(&h).unwrap(), b"victim");
+                drop(p);
+                let rd = MemberReader::open(&path, owner).unwrap();
+                let v = rd.recover_pool(stamp.generation.get()).unwrap();
+                let live = fs(&v.catalog, id).unwrap();
+                assert_eq!(live.lookup(b"dst").unwrap().0, n);
+                assert_eq!(live.lookup(b"victim-alias").unwrap().0, k);
+                assert!(matches!(live.lookup(b"src"), Err(Error::NameNotFound)));
+                continue;
+            }
+            assert!(r.is_err(), "acknowledged invalid move ({fault}): {r:?}");
+            assert_eq!(labels, fault == "late victim damage");
+            assert_eq!(fs(&p.catalog, id).unwrap().lookup(b"dst").unwrap().0, k);
+            assert!(matches!(p.read_handle(&h), Err(Error::WriterFenced)));
+            drop(p);
+            let rd = MemberReader::open(&path, owner).unwrap();
+            if labels {
+                assert!(rd.recover_root(g.get()).is_ok());
+                assert!(rd.recover_pool(g.get()).is_err());
+            } else {
+                let v = rd.recover_pool(prior.generation.get()).unwrap();
+                assert_eq!(v.stamp(), prior);
+                let live = fs(&v.catalog, id).unwrap();
+                assert_eq!(live.lookup(b"src").unwrap().0, n);
+                assert_eq!(live.lookup(b"dst").unwrap().0, k);
+                if fault == "lost victim alias" {
+                    assert_eq!(live.lookup(b"victim-alias").unwrap().0, k);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn exchange_requires_both_reversed_inodes_and_unchanged_aliases() {
         let dir = tempfile::tempdir().unwrap();
         let owner = MemberIdentity {

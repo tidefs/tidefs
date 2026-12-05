@@ -1104,11 +1104,18 @@ fn mounted_exchange_refuses_an_unreadable_destination_before_writing_labels() {
     damaged_name_publication(NameChange::Exchange);
 }
 
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_replace_refuses_to_hide_damage_to_an_open_destination() {
+    damaged_name_publication(NameChange::Replace);
+}
+
 enum NameChange {
     Create,
     Link,
     Unlink,
     Exchange,
+    Replace,
 }
 
 fn damaged_name_publication(change: NameChange) {
@@ -1121,13 +1128,13 @@ fn damaged_name_publication(change: NameChange) {
     let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 80 * 4096).unwrap();
     p.create_filesystem(FS).unwrap();
     let data = vec![0x7d; MAX_PAYLOAD];
-    if matches!(change, NameChange::Exchange) {
+    if matches!(change, NameChange::Exchange | NameChange::Replace) {
         p.create_file(FS, b"other", b"source").unwrap();
     }
     let prior = p.create_file(FS, b"sibling", &data).unwrap();
     drop(p);
     let guard = mount(t, true, prior.generation.get());
-    let pin = if matches!(change, NameChange::Unlink) {
+    let pin = if matches!(change, NameChange::Unlink | NameChange::Replace) {
         Some(fs::File::open(point.join("sibling")).unwrap())
     } else {
         None
@@ -1145,6 +1152,7 @@ fn damaged_name_publication(change: NameChange) {
     raw.sync_all().unwrap();
     let root = fs::File::open(&point).unwrap();
     let publish = |name: &str| match change {
+        NameChange::Replace => fs::rename(point.join("other"), point.join("sibling")),
         NameChange::Exchange => rustix::fs::renameat_with(
             &root,
             "other",
@@ -1178,7 +1186,7 @@ fn damaged_name_publication(change: NameChange) {
     let r = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
     let v = r.recover_pool(prior.generation.get()).unwrap();
     assert_eq!(v.read_named_file(FS, b"sibling").unwrap(), data);
-    if matches!(change, NameChange::Exchange) {
+    if matches!(change, NameChange::Exchange | NameChange::Replace) {
         assert_eq!(v.read_named_file(FS, b"other").unwrap(), b"source");
     }
     if !matches!(change, NameChange::Create) {
