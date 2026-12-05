@@ -321,6 +321,65 @@ fn check_corrupt_file_operation(op: impl FnOnce(&fs::File, u64) -> io::Result<()
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_recovery_never_splices_a_new_file_into_an_old_root() {
+    use tidefs_canonical_frame::{FRAME_BYTES as B, MAX_PAYLOAD as C};
+    let mut dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let len = 2 * LABEL_AREA_BYTES + 40 * B as u64;
+    let backup = (len - LABEL_AREA_BYTES) as usize;
+    let mut pool = LocalPool::create_new(&member, ID, len).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    let old = b"previous direct frame";
+    let prior = pool.create_file(FS, b"cut", old).unwrap();
+    let start = backup - pool.view().unwrap().remaining_append_bytes() as usize;
+    let before = fs::read(&member).unwrap();
+    let new: Vec<u8> = (0..2 * C + 11).map(|i| (1 + i % 239) as u8).collect();
+    let tip = pool.set_file_contents(FS, b"cut", &new).unwrap();
+    let end = backup - pool.view().unwrap().remaining_append_bytes() as usize;
+    drop(pool);
+    let complete = fs::read(&member).unwrap();
+    assert_eq!(end - start, 8 * B); // three data frames, map, inode table, manifest, catalog, allocator
+    let primary = (1 + (tip.generation.get() % 2) as usize) * B;
+    // Rewrite only this unmounted test fixture. A read-only reopen must see the
+    // exact old or new bytes and the corresponding allocation, never a mixture.
+    let check = |dir: tempfile::TempDir, image: &[u8], published: bool| {
+        fs::write(&member, image).unwrap();
+        let guard = mount(dir, false, prior.generation.get());
+        let path = point.join("cut");
+        let want: &[u8] = if published { &new } else { old };
+        let attr = fs::metadata(&path).unwrap();
+        assert_eq!(
+            (attr.len(), attr.blocks()),
+            (want.len() as u64, if published { 32 } else { 8 })
+        );
+        assert_eq!(fs::read(path).unwrap(), want);
+        unmount(guard)
+    };
+    for torn in (start..end).step_by(B) {
+        let mut image = before.clone();
+        image[start..torn + B / 2].copy_from_slice(&complete[start..torn + B / 2]);
+        dir = check(dir, &image, false);
+    }
+    let mut image = before;
+    image[start..end].copy_from_slice(&complete[start..end]);
+    dir = check(dir, &image, false);
+    for (offset, whole, published) in [
+        (backup + primary, false, false),
+        (backup + primary, true, true),
+        (primary, false, true),
+        (primary, true, true),
+    ] {
+        let n = if whole { B } else { B / 2 };
+        image[offset..offset + n].copy_from_slice(&complete[offset..offset + n]);
+        dir = check(dir, &image, published);
+    }
+    drop(dir);
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_hard_links_reopen_as_one_inode_and_last_unlink_preserves_an_open_reader() {
     use std::os::unix::fs::FileExt;
     let dir = tempfile::tempdir().unwrap();

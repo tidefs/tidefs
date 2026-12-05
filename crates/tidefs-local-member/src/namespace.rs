@@ -354,9 +354,8 @@ impl LocalPool {
         let p = self.stage_file_data(id, g, g, None, FileEdit::write(bytes.len(), 0, bytes))?;
         s.names.insert(name.to_vec(), g);
         s.inodes.insert(g, p.clone());
-        s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;
-        s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
-        Ok((self.finish_fs(id, s, g)?, p))
+        let stamp = include!("birth_publication.inc")?;
+        Ok((stamp, p))
     }
     /// Replace the bytes of a linked regular file, retaining its object identity.
     pub fn set_file_contents(
@@ -380,8 +379,7 @@ impl LocalPool {
         let p = self.stage_file_data(id, n, g, Some(old), edit)?;
         let old_root = old.root;
         s.inodes.insert(n, p.clone());
-        s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
-        let publication = self.finish_fs(id, s, g);
+        let publication: Result<RootStamp, Error> = include!("edit_publication.inc");
         self.handles.refresh(publication, old_root, p)
     }
     pub fn rename_file(
