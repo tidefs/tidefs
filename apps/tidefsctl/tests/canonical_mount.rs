@@ -468,3 +468,60 @@ fn mounted_create_on_an_empty_filesystem_and_recover_its_first_file() {
     );
     drop(unmount(guard));
 }
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_truncate_keeps_inode_identity_and_never_resurrects_discarded_bytes() {
+    use std::os::unix::fs::FileExt;
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 64 * 4096).unwrap();
+    p.create_filesystem(FS).unwrap();
+    let floor = p
+        .create_file(FS, b"original", b"abcdef")
+        .unwrap()
+        .generation
+        .get();
+    drop(p);
+    let guard = mount(dir, true, floor);
+    let path = point.join("original");
+    let alias = point.join("alias");
+    fs::hard_link(&path, &alias).unwrap();
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let ino = file.metadata().unwrap().ino();
+    file.set_len(2).unwrap();
+    file.set_len(6).unwrap();
+    assert_eq!(fs::read(&alias).unwrap(), b"ab\0\0\0\0");
+    assert_eq!(file.set_len(4033).unwrap_err().raw_os_error(), Some(27)); // EFBIG
+    let held = (1..128)
+        .map(|_| fs::File::open(&alias).unwrap())
+        .collect::<Vec<_>>();
+    let trunc = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&alias)
+    };
+    assert_eq!(trunc().unwrap_err().raw_os_error(), Some(24)); // EMFILE, before truncating
+    drop(held);
+    assert_eq!(fs::read(&path).unwrap(), b"ab\0\0\0\0");
+    drop(trunc().unwrap());
+    assert_eq!(file.metadata().unwrap().len(), 0);
+    file.write_all_at(b"x", 3).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    let dir = unmount(guard);
+    let guard = mount(dir, false, floor + 6);
+    for path in [path, alias] {
+        let attr = fs::metadata(&path).unwrap();
+        assert_eq!((attr.ino(), attr.nlink(), attr.len()), (ino, 2, 4));
+        assert_eq!(fs::read(path).unwrap(), b"\0\0\0x");
+    }
+    drop(unmount(guard));
+}
