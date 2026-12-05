@@ -68,3 +68,10 @@ transition. This proof assumes the committed stream rather than constructing
 it. `cargo test --locked -p tidefs-delegation-rpc --test authority_handoff`
 checks the Rust path with two real loopback TLS returns, a blocked writer,
 record replay into a new table and a changed recall round.
+
+`CommittedPrefix.v` checks the local log rule: append, truncation outside the
+committed prefix, monotonic commit advancement and restart preserve every
+previously committed slot and its replayed reservation decisions. It assumes
+Raft selects the commit boundary and a successful atomic image replacement
+survives recovery. It does not verify OpenRaft, host `fsync`, the disk codec
+or a physical cluster. See the pool-log tests for the executable boundary.
