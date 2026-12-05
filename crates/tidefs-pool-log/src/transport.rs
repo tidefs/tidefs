@@ -28,11 +28,8 @@ use tokio::{
 };
 use tokio_rustls::{
     rustls::{
-        self,
-        client::Resumption,
         pki_types::{CertificateDer, PrivateKeyDer, ServerName},
-        server::WebPkiClientVerifier,
-        ClientConfig, RootCertStore, ServerConfig,
+        RootCertStore,
     },
     TlsAcceptor, TlsConnector,
 };
@@ -94,33 +91,14 @@ impl VoterNet {
             id: me,
             incarnation: local.incarnation.get(),
         };
-        let prov = Arc::new(rustls::crypto::ring::default_provider());
-        let verify =
-            WebPkiClientVerifier::builder_with_provider(Arc::new(roots.clone()), prov.clone())
-                .build()
-                .map_err(io::Error::other)?;
-        let mut srv = ServerConfig::builder_with_provider(prov.clone())
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(io::Error::other)?
-            .with_client_cert_verifier(verify)
-            .with_single_cert(chain.clone(), key.clone_key())
-            .map_err(io::Error::other)?;
-        srv.alpn_protocols = vec![ALPN.to_vec()];
-        srv.send_tls13_tickets = 0;
-        let mut cli = ClientConfig::builder_with_provider(prov)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(io::Error::other)?
-            .with_root_certificates(roots)
-            .with_client_auth_cert(chain, key)
-            .map_err(io::Error::other)?;
-        cli.alpn_protocols = vec![ALPN.to_vec()];
-        cli.resumption = Resumption::disabled();
+        let accept = crate::tls::server(ALPN, roots.clone(), chain.clone(), key.clone_key())?;
+        let connect = crate::tls::client(ALPN, roots, chain, key)?;
         Ok(Self(Arc::new(Inner {
             domain,
             me,
             peers,
-            accept: Arc::new(srv).into(),
-            connect: Arc::new(cli).into(),
+            accept,
+            connect,
             round: AtomicU64::new(1),
             egress: Semaphore::new(12),
         })))

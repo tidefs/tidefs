@@ -31,6 +31,17 @@ impl Machine {
             table,
         })))
     }
+    pub(super) fn ingress(
+        &self,
+        req: &WriteRequest,
+        leaf: &[u8],
+    ) -> std::io::Result<Option<WriteReply>> {
+        let s = self.0.lock().unwrap();
+        s.volume
+            .as_ref()
+            .ok_or(std::io::ErrorKind::Unsupported)?
+            .ingress(&s.domain, &s.table, req, leaf)
+    }
     pub(super) fn read(
         &self,
         pin: &tidefs_delegation_rpc::Use<'_>,

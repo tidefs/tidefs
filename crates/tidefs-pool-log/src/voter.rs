@@ -153,6 +153,16 @@ impl Voter {
             outcome,
         })
     }
+    pub(crate) async fn peer_write(
+        &self,
+        req: &WriteRequest,
+        leaf: &[u8],
+    ) -> io::Result<WriteReply> {
+        if let Some(reply) = self.applied.ingress(req, leaf)? {
+            return Ok(reply);
+        }
+        self.write(req).await
+    }
     /// A mediated read: no unmanaged caller may observe a writer's current
     /// state or ignore its pending operation. Take the pin before the barrier so
     /// a writer cannot slip in between consensus validation and observation.

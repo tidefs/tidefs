@@ -60,11 +60,52 @@ impl<'a> Entry<'a> {
         })
     }
 }
+impl Entry<'_> {
+    pub(super) fn scope(&self, d: &Domain) -> Scope {
+        Scope {
+            pool: d.pool,
+            dataset: d.dataset,
+            holder: self.key.owner,
+            incarnation: self.key.inc,
+        }
+    }
+    pub(super) fn fields(&self) -> (Nz, Nz, [u8; 32], u64, &[u8]) {
+        (self.key.grant, self.key.op, self.before, self.at, self.data)
+    }
+}
 /// Clone this immutable request to retry an unknown transport outcome. Raw
 /// committed-log decoding is private, not an external client authentication API.
 #[derive(Clone)]
 pub struct WriteRequest {
     pub(super) payload: Vec<u8>,
+}
+impl WriteRequest {
+    // The local gate or authenticated server provides the leaf, not the wire.
+    pub(super) fn from_peer(
+        s: Scope,
+        leaf: &[u8],
+        grant: Nz,
+        op: Nz,
+        before: [u8; 32],
+        at: u64,
+        data: &[u8],
+    ) -> io::Result<Self> {
+        if data.is_empty() || !range(at, data.len()) {
+            return Err(invalid());
+        }
+        let mut b = MAGIC.to_vec();
+        b.extend(s.pool);
+        b.extend(s.dataset);
+        b.extend(s.holder);
+        for n in [s.incarnation, grant, op] {
+            b.extend(n.get().to_le_bytes())
+        }
+        b.extend(blake3::hash(leaf).as_bytes());
+        b.extend(before);
+        b.extend(at.to_le_bytes());
+        b.extend(data);
+        Ok(Self { payload: b })
+    }
 }
 pub struct WriteReply {
     pub(super) digest: [u8; 32],
@@ -110,7 +151,8 @@ impl Domain {
         self.root == Self::empty_volume(self.pool, self.dataset).root
     }
     /// Trusted local-holder adapter. The grant's real holder supplies its credential;
-    /// callers cannot provide a claimed peer identity. Remote writes need separate ingress.
+    /// callers cannot provide a claimed peer identity. The socket ingress derives
+    /// the same immutable log record from TLS and the logical wire operands.
     pub fn prepare_write<'a>(
         &self,
         h: &'a Holder,
@@ -131,20 +173,10 @@ impl Domain {
             pin.complete().map_err(|_| invalid())?;
             return Err(invalid());
         }
-        let mut b = MAGIC.to_vec();
-        b.extend(s.pool);
-        b.extend(s.dataset);
-        b.extend(s.holder);
-        for n in [s.incarnation, grant, op] {
-            b.extend(n.get().to_le_bytes())
-        }
-        b.extend(blake3::hash(leaf).as_bytes());
-        b.extend(before);
-        b.extend(at.to_le_bytes());
-        b.extend(data);
+        let request = WriteRequest::from_peer(s, leaf, grant, op, before, at, data)?;
         Ok(PendingWrite {
             pin: Some(pin),
-            request: WriteRequest { payload: b },
+            request,
         })
     }
 }
@@ -185,6 +217,37 @@ impl Volume {
             done += count
         }
         Ok(b)
+    }
+    /// Look up the immutable outcome under the actual peer key. Returning an
+    /// exact decision is safe on any applied replica; an absence proves nothing.
+    pub(super) fn ingress(
+        &self,
+        d: &Domain,
+        t: &Reservations,
+        req: &WriteRequest,
+        leaf: &[u8],
+    ) -> io::Result<Option<WriteReply>> {
+        let e = Entry::decode(d, &req.payload).ok_or_else(invalid)?;
+        let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
+        if &e.key.leaf != blake3::hash(leaf).as_bytes() {
+            return Err(denied());
+        }
+        let digest = *blake3::hash(&req.payload).as_bytes();
+        if let Some((hash, outcome)) = self.results.get(&e.key) {
+            if hash == &digest {
+                return Ok(Some(WriteReply {
+                    digest,
+                    outcome: *outcome,
+                }));
+            }
+        }
+        if t.writer_leaf(e.scope(d), e.key.grant)
+            .is_some_and(|l| l.as_ref() == leaf)
+        {
+            Ok(None)
+        } else {
+            Err(denied())
+        }
     }
     /// Under the apply mutex. All validation/staging precedes changing the map.
     pub(super) fn apply(

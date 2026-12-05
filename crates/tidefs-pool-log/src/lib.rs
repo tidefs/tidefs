@@ -4,8 +4,10 @@
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use tidefs_delegation_rpc::authority::{Decision, ReservationCommand};
+mod tls;
 pub mod transport;
 mod volume;
+pub mod write_rpc;
 pub use volume::{PendingWrite, WriteReply, WriteRequest, VOLUME_BYTES};
 const MAX_BATCH: usize = 16;
 const MAX_ENTRIES: usize = 1024;

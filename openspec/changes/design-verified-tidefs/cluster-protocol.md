@@ -167,15 +167,50 @@ reply for the exact request. Keep the token and retry after an unknown outcome;
 dropping it does not free the grant. A writer serializes local reads and writes.
 `read_volume` takes a grant pin, obtains a leader barrier, checks the applied
 row and verifies the requested frames before copying under the holder gate.
-The client write API is a **trusted in-process adapter**, not a network parser:
-a leaf fingerprint in an incoming packet would not prove identity. The
-voter-to-voter replication in `socket_quorum` uses authenticated sockets.
+The trusted local adapter and the socket write service construct the same log
+entry. They never accept an asserted credential fingerprint as evidence.
 
-The `inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result`
-test writes across a frame boundary, withholds the reply from the writer, stops
-the leader and reconciles on the surviving majority. A second request prepared
-before recall but applied after it is refused. After stopping and reopening all
-three voters without bootstrap, the original decisions and post-handoff read
-bytes match. This covers one-host restart from separate voter files. It does
-not implement a mounted block frontend, client write RPC, arbitrary-volume
-import, flush/FUA, external bulk-frame placement, or multi-host power-loss recovery.
+### Authenticated holder write RPC
+
+[`Client` and `Server`](../../../crates/tidefs-pool-log/src/write_rpc.rs)
+use one mutually authenticated TLS 1.3 connection per call, ALPN
+`tidefs-write/1`. Configure one distinct write-service leaf and incarnation per
+voter, separate from the voter transport and holder credentials. A client pins
+the target name and leaf. The server takes the holder leaf from the verified
+session. TLS admission alone does not permit a write. The caller chooses a
+voter explicitly; this service does not discover a leader or follow redirects.
+
+The `0x0301` request and `0x0302` decision use the 84-byte envelope. Term is
+zero: this RPC claims no leadership term. Configuration is fixed at 1. The
+request names the holder and incarnation in the envelope, then the dataset,
+target voter and service incarnation, grant, operation ID, expected root,
+offset and 1–4,032 bytes. There is no `TWRT` field or peer-supplied log record.
+The server reconstructs the log record from those operands and the TLS leaf.
+A complete request must end with an authenticated half-close before lookup or
+submission. The reply binds voter, service incarnation, round, dataset and a
+digest of that exact log request. It returns the decision index, root, byte
+count and status. A successful count must equal the requested count; a refusal
+must report zero. Trailing bytes, a bare FIN or a transport timeout do not
+resolve a pending operation. Both directions have a three-second call deadline;
+each service has 24 incoming call slots and each client has 12 outgoing slots.
+
+A replica can answer an **exact saved decision** from its applied prefix, even
+after the writer returns. This neither appends an entry nor claims that the
+replica knows the current root. If no exact decision is available, the local
+table must still have the matching writer row and leaf before the server may
+submit. A recalling row can submit for a committed refusal, not for authority
+to change data. The committed apply check remains decisive. A missing row on
+a lagging replica is not a definitive rejection. Keep the token and retry at
+the leader. A different certificate cannot retrieve the original result, even
+if it knows every logical operand.
+
+`inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result`
+uses an independent client encoder to write across a frame boundary and close
+without reading the reply. The holder stays pinned through leader loss. A retry
+on the surviving majority returns the original index. A write prepared before
+recall but applied after it changes no bytes. After restarting every voter,
+exact retries with the original certificate recover both decisions without any
+new log entries. A new reader then sees the committed bytes. The endpoints and
+separate files are on one host. Reads still use a local adapter; client journal
+recovery, mounted block frontends, arbitrary-volume import, flush/FUA, external
+bulk frames and independent power-failure testing are not covered.

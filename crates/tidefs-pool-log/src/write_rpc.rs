@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Authenticated one-call streams. No client-supplied WAL bytes or claimed
+//! credential fingerprint reach the state machine. A missing reply is unknown.
+mod wire;
+use crate::{tls, transport::Peer, Domain, Voter, WriteReply, WriteRequest};
+use std::{
+    io,
+    num::NonZeroU64 as Nz,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+    task::JoinSet,
+    time::timeout,
+};
+use tokio_rustls::{
+    rustls::{
+        pki_types::{CertificateDer, PrivateKeyDer},
+        RootCertStore,
+    },
+    TlsAcceptor, TlsConnector,
+};
+pub const ALPN: &[u8] = b"tidefs-write/1";
+const LIMIT: Duration = Duration::from_secs(3);
+fn denied() -> io::Error {
+    io::ErrorKind::PermissionDenied.into()
+}
+fn index(id: u64) -> io::Result<usize> {
+    if (1..=3).contains(&id) {
+        Ok(id as usize - 1)
+    } else {
+        Err(denied())
+    }
+}
+/// The trusted roster (slot 1, 2, 3) is for this domain and this RPC role,
+/// not voter transport credentials. The caller chooses which slot to try.
+pub struct Client {
+    domain: Domain,
+    peers: [Peer; 3],
+    tls: TlsConnector,
+    round: AtomicU64,
+    calls: Semaphore,
+}
+impl Client {
+    pub fn new(
+        domain: Domain,
+        peers: [Peer; 3],
+        roots: RootCertStore,
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+    ) -> io::Result<Self> {
+        if !domain.has_volume()
+            || peers.iter().enumerate().any(|(i, p)| {
+                p.leaf.is_empty()
+                    || Some(&p.leaf) == chain.first()
+                    || peers[..i]
+                        .iter()
+                        .any(|q| q.leaf == p.leaf || q.addr == p.addr)
+            })
+        {
+            return Err(denied());
+        }
+        Ok(Self {
+            domain,
+            peers,
+            tls: tls::client(ALPN, roots, chain, key)?,
+            round: AtomicU64::new(1),
+            calls: Semaphore::new(12),
+        })
+    }
+    pub async fn write(&self, id: u64, req: &WriteRequest) -> io::Result<WriteReply> {
+        let p = &self.peers[index(id)?];
+        let _credit = self
+            .calls
+            .try_acquire()
+            .map_err(|_| io::ErrorKind::WouldBlock)?;
+        let round = Nz::new(
+            self.round
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |r| r.checked_add(1))
+                .map_err(|_| io::Error::other("round exhausted"))?,
+        )
+        .unwrap();
+        timeout(LIMIT, async {
+            let tcp = TcpStream::connect(p.addr).await?;
+            tcp.set_nodelay(true)?;
+            let mut s = self.tls.connect(p.name.clone(), tcp).await?;
+            let conn = s.get_ref().1;
+            if conn.alpn_protocol() != Some(ALPN)
+                || conn.peer_certificates().and_then(|c| c.first()) != Some(&p.leaf)
+            {
+                return Err(denied());
+            }
+            let size = wire::send_call(&mut s, &self.domain, req, id, p.incarnation, round).await?;
+            wire::recv_reply(
+                &mut s,
+                &self.domain,
+                id,
+                p.incarnation,
+                round,
+                *blake3::hash(&req.payload).as_bytes(),
+                size,
+            )
+            .await
+        })
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)?
+    }
+}
+/// Dedicated endpoint identity provisioned for one fixed voter. The outer TLS
+/// verifier admits a CA, not writes: only matching row or history may proceed.
+pub struct Server {
+    domain: Domain,
+    id: u64,
+    inc: Nz,
+    tls: TlsAcceptor,
+}
+impl Server {
+    pub fn new(
+        domain: Domain,
+        id: u64,
+        inc: Nz,
+        roots: RootCertStore,
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+    ) -> io::Result<Self> {
+        index(id)?;
+        if !domain.has_volume() {
+            return Err(denied());
+        }
+        Ok(Self {
+            domain,
+            id,
+            inc,
+            tls: tls::server(ALPN, roots, chain, key)?,
+        })
+    }
+    pub async fn serve(self, l: TcpListener, v: Voter) -> io::Result<()> {
+        if !v.matches(self.id, &self.domain) {
+            return Err(denied());
+        }
+        let server = Arc::new(self);
+        let mut workers = JoinSet::new();
+        loop {
+            let (tcp, _) = l.accept().await?;
+            while workers.try_join_next().is_some() {}
+            if workers.len() >= 24 {
+                drop(tcp);
+                continue;
+            }
+            let (s, v) = (server.clone(), v.clone());
+            workers.spawn(async move {
+                let _ = timeout(LIMIT, s.receive(tcp, &v)).await;
+            });
+        }
+    }
+    async fn receive(&self, tcp: TcpStream, v: &Voter) -> io::Result<()> {
+        tcp.set_nodelay(true)?;
+        let mut s = self.tls.accept(tcp).await?;
+        let conn = s.get_ref().1;
+        if conn.alpn_protocol() != Some(ALPN) {
+            return Err(denied());
+        }
+        let leaf = conn
+            .peer_certificates()
+            .and_then(|c| c.first())
+            .ok_or_else(denied)?
+            .clone();
+        let (round, req) = wire::recv_call(&mut s, &self.domain, self.id, self.inc, &leaf).await?;
+        let reply = v.peer_write(&req, &leaf).await?;
+        wire::send_reply(&mut s, &self.domain, self.id, self.inc, round, &reply).await
+    }
+}

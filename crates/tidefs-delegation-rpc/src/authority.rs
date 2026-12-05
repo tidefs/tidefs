@@ -152,6 +152,16 @@ impl Reservations {
             })
             .map(|r| &r.client.leaf)
     }
+    /// Includes a recalling writer so that already dispatched writes can get a
+    /// committed refusal. This check is for routing, never for applying data.
+    pub fn writer_leaf(&self, scope: Scope, grant: Nz) -> Option<&CertificateDer<'static>> {
+        self.rows
+            .iter()
+            .find(|r| {
+                r.offer.scope == scope && r.offer.serial == grant && r.offer.mode == Access::Write
+            })
+            .map(|r| &r.client.leaf)
+    }
     /// Outstanding reservations include closing rows, not just holders still accepting work.
     pub fn blockers(&self) -> impl Iterator<Item = GrantOffer> + '_ {
         self.rows.iter().map(|r| r.offer)
