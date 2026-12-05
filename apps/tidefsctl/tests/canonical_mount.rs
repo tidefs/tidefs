@@ -225,7 +225,7 @@ fn mounted_replace_survives_killed_writer_and_fresh_writable_takeover() {
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
     use std::os::unix::fs::FileExt;
-    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
     const DATA: &[u8] = b"private-test-corruption-marker";
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member");
@@ -233,7 +233,9 @@ fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
     fs::create_dir(&point).unwrap();
     let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 20 * 4096).unwrap();
     p.create_filesystem(FS).unwrap();
-    let baseline = p.create_file(FS, b"old", DATA).unwrap();
+    let mut contents = vec![0x31; MAX_PAYLOAD];
+    contents.extend_from_slice(DATA);
+    let baseline = p.create_file(FS, b"old", &contents).unwrap();
     drop(p);
     let guard = mount(dir, true, baseline.generation.get());
     let f = fs::OpenOptions::new()
@@ -242,7 +244,7 @@ fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
         .open(point.join("old"))
         .unwrap();
     let mut b = [0; 1];
-    f.read_exact_at(&mut b, 0).unwrap();
+    f.read_exact_at(&mut b, MAX_PAYLOAD as u64).unwrap();
     assert_eq!(b, [DATA[0]]);
     // Fault injection goes through the *test-owned backing file*, not the mount.
     // Search only this tiny image and require exactly one matching data frame.
@@ -258,6 +260,7 @@ fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
         raw.read_exact_at(&mut image, start).unwrap();
         if &image[..8] == b"TIDEFRM\0"
             && image[10..12] == [1, 0]
+            && image[40..48] == 1u64.to_le_bytes()
             && image[HEADER_BYTES..].starts_with(DATA)
         {
             locations.push(start + HEADER_BYTES as u64);
@@ -270,7 +273,7 @@ fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
     // The requested byte itself is unchanged: accepting it from a cache or
     // validating only that range would conceal the damaged frame.
     for err in [
-        f.read_at(&mut b, 0).unwrap_err(),
+        f.read_at(&mut b, MAX_PAYLOAD as u64).unwrap_err(),
         f.sync_all().unwrap_err(),
         fs::rename(point.join("old"), point.join("new")).unwrap_err(),
     ] {
@@ -498,7 +501,12 @@ fn mounted_truncate_keeps_inode_identity_and_never_resurrects_discarded_bytes() 
     file.set_len(2).unwrap();
     file.set_len(6).unwrap();
     assert_eq!(fs::read(&alias).unwrap(), b"ab\0\0\0\0");
-    assert_eq!(file.set_len(4033).unwrap_err().raw_os_error(), Some(27)); // EFBIG
+    assert_eq!(
+        file.set_len(tidefs_local_member::AttachedNamespace::MAX_FILE_BYTES as u64 + 1)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(27)
+    ); // EFBIG
     let held = (1..128)
         .map(|_| fs::File::open(&alias).unwrap())
         .collect::<Vec<_>>();
@@ -523,5 +531,63 @@ fn mounted_truncate_keeps_inode_identity_and_never_resurrects_discarded_bytes() 
         assert_eq!((attr.ino(), attr.nlink(), attr.len()), (ino, 2, 4));
         assert_eq!(fs::read(path).unwrap(), b"\0\0\0x");
     }
+    drop(unmount(guard));
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_ranges_cross_data_frames_and_reopen_without_partial_enospc() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::MAX_PAYLOAD as C;
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 60 * 4096).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    let floor = pool
+        .create_file(FS, b"file", b"base")
+        .unwrap()
+        .generation
+        .get();
+    drop(pool);
+    let guard = mount(dir, true, floor);
+    let path = point.join("file");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let ino = file.metadata().unwrap().ino();
+    let payload: Vec<u8> = (0..3 * C + 9).map(|i| (i % 251) as u8).collect();
+    file.write_all_at(&payload, (C - 2) as u64).unwrap();
+    let mut expected = b"base".to_vec();
+    expected.resize(C - 2, 0);
+    expected.extend_from_slice(&payload);
+    file.write_all_at(b"cross", (2 * C - 1) as u64).unwrap();
+    expected[2 * C - 1..2 * C + 4].copy_from_slice(b"cross");
+    // Growing to the admitted file limit needs more frames than the member has.
+    assert_eq!(
+        file.set_len(tidefs_local_member::AttachedNamespace::MAX_FILE_BYTES as u64)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(28)
+    );
+    file.sync_all().unwrap();
+    drop(file);
+    let dir = unmount(guard);
+    let guard = mount(dir, true, floor + 3);
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(C as u64).unwrap(); // indirect -> direct, retaining the exact first frame
+    file.set_len((C + 7) as u64).unwrap(); // direct -> indirect, discarded tail must not return
+    file.sync_all().unwrap();
+    drop(file);
+    let dir = unmount(guard);
+    let guard = mount(dir, false, floor + 6);
+    expected.truncate(C);
+    expected.resize(C + 7, 0);
+    assert_eq!(fs::metadata(&path).unwrap().ino(), ino);
+    assert_eq!(fs::read(path).unwrap(), expected);
     drop(unmount(guard));
 }

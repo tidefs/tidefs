@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 #![cfg(unix)]
 use std::{fs::OpenOptions, os::unix::fs::FileExt};
-use tidefs_canonical_frame::{DatasetId, FrameError, FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
+use tidefs_canonical_frame::{DatasetId, FrameError, FRAME_BYTES, HEADER_BYTES};
 use tidefs_local_member::{Error, LocalPool, MemberIdentity, MemberReader, LABEL_AREA_BYTES};
 const B: u64 = FRAME_BYTES as u64;
 const ID: MemberIdentity = MemberIdentity {
@@ -133,8 +133,12 @@ fn refusal_preserves_both_names_handles_and_allocator() {
         ));
     }
     assert!(matches!(
-        p.set_file_contents(FS, b"a", &[0; MAX_PAYLOAD + 1]),
-        Err(Error::ProfileLimit)
+        p.set_file_contents(
+            FS,
+            b"a",
+            &vec![0; tidefs_local_member::AttachedNamespace::MAX_FILE_BYTES + 1]
+        ),
+        Err(Error::FileTooLarge)
     ));
     assert_eq!(p.rename_file(FS, b"a", b"a").unwrap(), g);
     assert!(matches!(
@@ -278,4 +282,37 @@ fn edit_session_binds_io_to_inodes_and_validates_before_taking_ownership() {
     assert!(matches!(ro.info(a), Err(Error::NameNotFound)));
     assert_eq!(ro.entries().unwrap(), [(b"a".to_vec(), b)]);
     assert_eq!(ro.read(b, 0, 16).unwrap(), b"Bx\0!");
+}
+
+#[test]
+fn a_one_byte_overwrite_of_a_full_indirect_file_only_needs_one_new_data_frame() {
+    use tidefs_local_member::AttachedNamespace as Ns;
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut expected = vec![0x67; Ns::MAX_FILE_BYTES];
+    let frames = expected.len().div_ceil(tidefs_canonical_frame::MAX_PAYLOAD) as u64;
+    // Genesis + empty filesystem (8), file insertion (data + 6), and exactly
+    // one partial overwrite (data + map + inode table + fs root + catalog + allocator).
+    let mut p = LocalPool::create_new(&path, ID, size(8 + frames + 6 + 6)).unwrap();
+    p.create_filesystem(FS).unwrap();
+    p.create_file(FS, b"full", &expected).unwrap();
+    assert_eq!(p.view().unwrap().remaining_append_bytes(), 6 * B);
+    drop(p);
+    let mut w = Ns::writable(&path, ID, FS, 0).unwrap();
+    let n = w.lookup(b"full").unwrap();
+    assert!(matches!(
+        w.write(n, expected.len() as u64, b"x"),
+        Err(Error::FileTooLarge)
+    ));
+    let i = expected.len() / 2;
+    w.write(n, i as u64, b"z").unwrap();
+    expected[i] = b'z';
+    let committed = w.barrier(Some(n)).unwrap();
+    assert!(matches!(w.write(n, 1, b"x"), Err(Error::NoSpace)));
+    drop(w);
+    let m = MemberReader::open(&path, ID).unwrap();
+    let v = m.recover_pool(committed.generation.get()).unwrap();
+    assert_eq!(v.stamp(), committed);
+    assert_eq!(v.remaining_append_bytes(), 0);
+    assert_eq!(v.read_named_file(FS, b"full").unwrap(), expected);
 }
