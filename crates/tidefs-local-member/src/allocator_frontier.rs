@@ -31,7 +31,7 @@ pub(super) fn stage(
         &free,
     )
 }
-fn decode(layout: Layout, bytes: &[u8]) -> Result<u64, Error> {
+pub(super) fn decode(layout: Layout, bytes: &[u8]) -> Result<u64, Error> {
     let mut rows = Tree::Free.rows(bytes)?;
     let end = layout.backup();
     let Some(row) = rows.next() else {

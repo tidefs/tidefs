@@ -23,6 +23,19 @@ mod namespace;
 pub use namespace::{AttachedNamespace, FileHandle, ReadOnlyNamespace};
 use namespace::{Filesystem, OpenFiles};
 
+#[path = "takeover_budget.rs"]
+mod takeover_budget;
+#[cfg(test)]
+#[path = "takeover_budget_tests.rs"]
+mod takeover_budget_tests;
+
+fn stage_takeover(
+    writer: &mut FreshMember,
+    generation: NonZeroU64,
+) -> Result<FramePlacement, Error> {
+    allocator_frontier::stage(writer, generation, FreshMember::persist_frame)
+}
+
 const CHUNK: u64 = MAX_PAYLOAD as u64;
 const MAX_IO: usize = 128 * 1024;
 type Catalog = BTreeMap<[u8; 16], Dataset>;
@@ -344,7 +357,7 @@ impl LocalPool {
         minimum: u64,
         stabilize: impl FnOnce(&MemberReader, crate::root::RepairPermit) -> Result<(), Error>,
     ) -> Result<Self, Error> {
-        Self::import_checked_using(path, id, minimum, 0, |_| Ok(()), stabilize)
+        Self::import_checked_using(path, id, minimum, 0, |_| Ok(()), stabilize, stage_takeover)
     }
 
     fn import_checked(
@@ -361,6 +374,7 @@ impl LocalPool {
             mutation_frames,
             admit,
             MemberReader::stabilize_selected,
+            stage_takeover,
         )
     }
 
@@ -371,6 +385,7 @@ impl LocalPool {
         mutation_frames: u64,
         admit: impl FnOnce(&Catalog) -> Result<(), Error>,
         stabilize: impl FnOnce(&MemberReader, crate::root::RepairPermit) -> Result<(), Error>,
+        stage: impl FnOnce(&mut FreshMember, NonZeroU64) -> Result<FramePlacement, Error>,
     ) -> Result<Self, Error> {
         let member = MemberReader::open_locked(path, id, true)?;
         member.file.sync_all()?;
@@ -384,20 +399,15 @@ impl LocalPool {
             permit,
         ) = member.recover_for_import(minimum)?;
         admit(&catalog)?;
-        let generation = root
-            .stamp
-            .generation
-            .checked_add(1)
-            .ok_or(Error::RootGenerationExhausted)?;
         let end = member.layout.backup();
-        if mutation_frames != 0 && generation.get() == u64::MAX {
-            return Err(Error::RootGenerationExhausted);
-        }
-        let next = crate::import::after_abandoned(&member.file, first_free, end)?;
-        let takeover_frames = u64::from(next != first_free);
-        if (end - next) / BLOCK < mutation_frames + takeover_frames {
-            return Err(Error::NoSpace);
-        }
+        let budget = takeover_budget::plan(
+            root.stamp.generation,
+            mutation_frames,
+            first_free,
+            end,
+            || crate::import::after_abandoned(&member.file, first_free, end),
+        )?;
+        let (generation, next, rewrite_allocator) = budget.into_parts();
         stabilize(&member, permit)?;
         let mut writer = FreshMember {
             member,
@@ -407,10 +417,10 @@ impl LocalPool {
             owner_pid: std::process::id(),
         };
         let mut roots = root.roots;
-        if next != first_free {
-            roots.allocator =
-                allocator_frontier::stage(&mut writer, generation, FreshMember::persist_frame)?;
+        if rewrite_allocator {
+            roots.allocator = stage(&mut writer, generation)?;
         }
+        takeover_budget::review(budget, &writer, root.roots.allocator, roots.allocator)?;
         // The takeover generation also consumes the abandoned writer's next
         // logical revision. Never return an owner before both slots acknowledge it.
         writer.publish_root(roots)?;

@@ -323,7 +323,12 @@ fn offline_volume_create_reserves_torn_data_but_not_trailing_zero_extents() {
     };
     let size = 2 * LABEL_AREA_BYTES + 136 * 4096;
     let end = size - LABEL_AREA_BYTES;
-    for (name, full) in [("room", false), ("full", true)] {
+    for (name, remaining) in [
+        ("room", None),
+        ("exact", Some(4)),
+        ("one-short", Some(3)),
+        ("full", Some(0)),
+    ] {
         let path = t.path().join(name);
         let p = LocalPool::create_new(&path, id, size).unwrap();
         let start = end - p.view().unwrap().remaining_append_bytes();
@@ -331,14 +336,15 @@ fn offline_volume_create_reserves_torn_data_but_not_trailing_zero_extents() {
         let f = OpenOptions::new().write(true).open(&path).unwrap();
         // A sparse gap before the torn byte and allocated but zero-filled
         // blocks after it: extent allocation alone gives the wrong answer.
-        let mark = if full {
-            end - 1
-        } else {
-            start + 2 * 128 * 1024
-        };
+        let mark = remaining.map_or(start + 2 * 128 * 1024, |n| end - n * 4096 - 1);
+        if matches!(remaining, Some(3 | 4)) {
+            // Single backup witness: one frame short must refuse *before*
+            // primary repair. Exact fit must both repair and create.
+            f.write_all_at(b"!", 2 * 4096).unwrap();
+        }
         f.write_all_at(b"!", start + 1).unwrap();
         f.write_all_at(b"?", mark).unwrap();
-        if !full {
+        if remaining != Some(0) {
             f.write_all_at(&[0; 8192], end - 8192).unwrap();
         }
         f.sync_all().unwrap();
@@ -351,7 +357,7 @@ fn offline_volume_create_reserves_torn_data_but_not_trailing_zero_extents() {
             &[&["volume", "create", &target, "--size", "8192"][..], &opts].concat(),
         );
         let after = fs::read(&path).unwrap();
-        if full {
+        if remaining.is_some_and(|n| n < 4) {
             assert!(!got.status.success());
             let why: Value = serde_json::from_slice(&got.stdout).unwrap();
             assert!(why["error"].as_str().unwrap().contains("NoSpace"), "{why}");

@@ -18,7 +18,7 @@ Definition source := List.concat [
  "let layout=writer.member.layout;let offset=writer.next;if !layout.contains_frame(offset){return Err(Error::NoSpace);}";
  "let start=offset.checked_add(BLOCK).ok_or(Error::NoSpace)?;";
  "let free=encode(start,layout.backup())?;persist(writer,PoolTree::Allocator.key(writer.member.identity.pool,generation),&free)}";
- "fn decode(layout:Layout,bytes:&[u8])->Result<u64,Error>{let mut rows=Tree::Free.rows(bytes)?;let end=layout.backup();";
+ "pub(super) fn decode(layout:Layout,bytes:&[u8])->Result<u64,Error>{let mut rows=Tree::Free.rows(bytes)?;let end=layout.backup();";
  "let Some(row)=rows.next() else{return Ok(end);};if rows.next().is_some(){return Err(Error::InvalidAllocation);}";
  get "start" 0;get "len" word;"if "++String.concat " || " (map guard checks)++" {return Err(Error::InvalidAllocation);} Ok(start)}";
  "pub(super) fn read(reader:&MemberReader,root:RecoveredRoot,previous:u64)->Result<u64,Error>{";
