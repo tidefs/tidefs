@@ -16,8 +16,7 @@ Definition file_root := "{
         _ => return Err(Error::InvalidNamespace),
     };
     let root = decode_ref_since(raw, self.reader.identity, n, revision, |v| key(id, n, v, kind, 0))?;
-    self.live(root)?;
-    let bytes = self.reader.read_frame(&root)?;
+    let bytes = self.visit_frame(root)?;
     let indirect = match kind {
         Kind::Data => None,
         Kind::Metadata => {

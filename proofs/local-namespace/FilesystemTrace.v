@@ -122,3 +122,12 @@ Proof. rewrite interleaving_exact. destruct (dry _ _ _ _ _) as [[[] ps]|] eqn:Wa
  unfold NamespacePath.resolve in Named;rewrite T,D,I in Named. apply NamespacePath.lookup_origin in Named as (d&i&_&J&_&_&->).
  apply Reach;right;eauto. Qed.
 End Allocator.
+
+Inductive effect := Admit | Verify.
+Definition frame_effects := [Admit; Verify].
+Definition eval_frame {S} (admit:S->placement->option S) (read:placement->option (list N)) s p effects :=
+ match effects with [Admit; Verify]=>match admit s p with Some next=>option_map (fun bytes=>(bytes,next)) (read p) | None=>None end | _=>None end.
+Lemma enter_fetch hash disk m size {S A} admit (s:S) p (next:list N->job A) :
+ run hash disk m size admit s (@Fetch A p next)=match eval_frame admit (fetch hash disk m size) s p frame_effects with
+ | Some (b,s')=>run hash disk m size admit s' (next b) | None=>None end.
+Proof. cbn [eval_frame frame_effects run]. destruct (admit s p);[destruct (fetch _ _ _ _ p)|];reflexivity. Qed.

@@ -107,19 +107,23 @@ fn encode_inodes(inodes: &Inodes) -> Result<Vec<u8>, Error> {
     Tree::Inodes.encode(&rows)
 }
 impl Walk<'_> {
+    fn visit_frame(&mut self, p: FramePlacement) -> Result<Vec<u8>, Error> {
+        include!("visit_frame.inc")
+    }
     pub(super) fn filesystem(
         &mut self,
         id: DatasetId,
         manifest: FramePlacement,
     ) -> Result<Filesystem, Error> {
-        self.live(manifest)?;
-        let desc = self.reader.read_frame(&manifest)?;
-        let (dir, table) = table_refs(id, self.reader.identity, manifest.frame.key.version, &desc)?;
-        self.live(dir)?;
-        self.live(table)?;
+        include!("filesystem_walk.inc")
+    }
+    fn directory_rows(
+        dir: FramePlacement,
+        bytes: &[u8],
+    ) -> Result<(Names, BTreeSet<NonZeroU64>), Error> {
         let mut names = Names::new();
         let mut linked = BTreeSet::new();
-        for row in Tree::Names.rows(&self.reader.read_frame(&dir)?)? {
+        for row in Tree::Names.rows(bytes)? {
             let len = u16::from_le_bytes(row[..2].try_into().unwrap()) as usize;
             if len > 255 || row[2..8].iter().chain(&row[8 + len..264]).any(|b| *b != 0) {
                 return Err(Error::InvalidNamespace);
@@ -139,8 +143,17 @@ impl Walk<'_> {
             names.insert(name.to_vec(), inode);
             linked.insert(inode);
         }
+        Ok((names, linked))
+    }
+    fn inode_rows(
+        &mut self,
+        id: DatasetId,
+        table: FramePlacement,
+        bytes: &[u8],
+        mut linked: BTreeSet<NonZeroU64>,
+    ) -> Result<Inodes, Error> {
         let mut inodes = Inodes::new();
-        for r in Tree::Inodes.rows(&self.reader.read_frame(&table)?)? {
+        for r in Tree::Inodes.rows(bytes)? {
             let n = NonZeroU64::new(u64_at(r, 0)).ok_or(Error::InvalidNamespace)?;
             if !linked.remove(&n) || inodes.last_key_value().is_some_and(|(last, _)| *last >= n) {
                 return Err(Error::InvalidNamespace);
@@ -151,13 +164,7 @@ impl Walk<'_> {
         if !linked.is_empty() {
             return Err(Error::InvalidNamespace);
         }
-        Ok(Filesystem {
-            manifest,
-            dir,
-            table,
-            names,
-            inodes,
-        })
+        Ok(inodes)
     }
 }
 /// Local session token, not a Linux FD or an on-media identifier.

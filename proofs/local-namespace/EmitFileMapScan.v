@@ -15,8 +15,7 @@ Definition scan := "{
         let chunk = Chunk::decode(row, self.reader.identity, id, n, root.frame.key.version, i, count)?;
         if let Chunk::Data(p) = chunk {
             if " ++ refuse true ++ " { return Err(Error::InvalidNamespace); }
-            self.live(p)?;
-            self.reader.read_frame(&p)?;
+            self.visit_frame(p)?;
         }
         chunks.push(chunk);
     }

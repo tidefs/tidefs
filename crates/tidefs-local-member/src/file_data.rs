@@ -199,6 +199,95 @@ mod tests {
     use super::*;
 
     #[test]
+    fn linked_sparse_file_cannot_reintroduce_an_unallocated_last_chunk() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let mut p = LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 50 * BLOCK).unwrap();
+        p.create_filesystem(id).unwrap();
+        p.create_file(id, b"a", b"first").unwrap();
+        let n = fs(&p.catalog, id).unwrap().lookup(b"a").unwrap().0;
+        p.link_inode(id, n, b"b").unwrap();
+        let at = 2 * MAX_PAYLOAD;
+        p.edit_inode(id, n, FileEdit::write(at + 1, at, b"X"))
+            .unwrap();
+        let stale = fs(&p.catalog, id)
+            .unwrap()
+            .lookup(b"a")
+            .unwrap()
+            .1
+            .data_at(2)
+            .unwrap();
+        let prev = p
+            .edit_inode(id, n, FileEdit::write(at + 1, at, b"Y"))
+            .unwrap();
+        let view = p.view().unwrap();
+        for name in [b"a", b"b"] {
+            let bytes = view.read_named_file(id, name).unwrap();
+            assert_eq!(bytes[at], b'Y');
+            assert!(bytes[MAX_PAYLOAD..at].iter().all(|&b| b == 0));
+        }
+        // Publish an otherwise valid map with the final data row from the
+        // previous edit. The inode root and both metadata tables are valid.
+        let mut s = fs(&p.catalog, id).unwrap().clone();
+        let g = p.revision().unwrap();
+        let mut cs = s.inodes[&n].indirect.as_ref().unwrap().to_vec();
+        assert!(matches!(
+            cs.as_slice(),
+            [Chunk::Data(_), Chunk::Hole(_), Chunk::Data(_)]
+        ));
+        cs[2] = Chunk::Data(stale);
+        let mut rows = Vec::new();
+        for c in &cs {
+            c.encode(&mut rows);
+        }
+        let root = p
+            .member
+            .persist_frame(
+                key(id, n, g, Kind::Metadata, 0),
+                &Tree::FileChunks.encode(&rows).unwrap(),
+            )
+            .unwrap();
+        s.inodes.insert(
+            n,
+            FileData {
+                root,
+                indirect: Some(cs.into()),
+            },
+        );
+        s.table = p
+            .stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes).unwrap())
+            .unwrap();
+        let tip = p.finish_fs(id, s, g).unwrap();
+        drop(p);
+        let r = MemberReader::open(&path, owner).unwrap();
+        assert_eq!(r.recover_root(prev.generation.get()).unwrap().stamp, tip);
+        assert_eq!(r.read_frame(&stale).unwrap(), b"X");
+        assert_eq!(
+            Tree::FileChunks
+                .rows(&r.read_frame(&root).unwrap())
+                .unwrap()
+                .len(),
+            3
+        );
+        drop(r);
+        let unchanged = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            LocalPool::import(&path, owner, prev.generation.get()),
+            Err(Error::InvalidAllocation)
+        ));
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            unchanged,
+            "refusal published a takeover"
+        );
+    }
+
+    #[test]
     fn full_recovery_requires_canonical_authenticated_file_maps() {
         let t = tempfile::tempdir().unwrap();
         let owner = MemberIdentity {

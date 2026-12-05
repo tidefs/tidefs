@@ -7,8 +7,7 @@
         _ => return Err(Error::InvalidNamespace),
     };
     let root = decode_ref_since(raw, self.reader.identity, n, revision, |v| key(id, n, v, kind, 0))?;
-    self.live(root)?;
-    let bytes = self.reader.read_frame(&root)?;
+    let bytes = self.visit_frame(root)?;
     let indirect = match kind {
         Kind::Data => None,
         Kind::Metadata => {
@@ -21,8 +20,7 @@
         let chunk = Chunk::decode(row, self.reader.identity, id, n, root.frame.key.version, i, count)?;
         if let Chunk::Data(p) = chunk {
             if count <= 1 { return Err(Error::InvalidNamespace); }
-            self.live(p)?;
-            self.reader.read_frame(&p)?;
+            self.visit_frame(p)?;
         }
         chunks.push(chunk);
     }
