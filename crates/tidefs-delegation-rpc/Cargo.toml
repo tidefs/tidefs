@@ -15,4 +15,5 @@ description = "Authenticate a revision-2 cluster delegation return against a pen
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }

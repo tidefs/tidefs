@@ -2327,6 +2327,7 @@ version = "0.421.0"
 dependencies = [
  "rcgen",
  "rustls",
+ "tempfile",
 ]
 
 [[package]]

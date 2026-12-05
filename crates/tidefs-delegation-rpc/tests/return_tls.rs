@@ -151,3 +151,158 @@ fn return_binds_cache_domain_and_committed_recall() {
         io::ErrorKind::InvalidData
     );
 }
+
+#[test]
+fn returned_waits_for_matching_holder_work_and_cannot_reopen_after_restart() {
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    use tidefs_delegation_rpc::{Access, BoundView, GateError, GrantOffer, Holder};
+
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::default();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let endpoint = leaf(&ca, &ca_key, ExtendedKeyUsagePurpose::ServerAuth);
+    let reader = leaf(&ca, &ca_key, ExtendedKeyUsagePurpose::ClientAuth);
+    let mut roots = RootCertStore::empty();
+    roots.add(ca.der().clone()).unwrap();
+    let rx = ReturnReceiver::new(roots.clone(), vec![endpoint.cert.clone()], endpoint.key).unwrap();
+    let nz = |x| NonZeroU64::new(x).unwrap();
+    let scope = Scope {
+        pool: [1; 16],
+        dataset: [2; 16],
+        holder: [3; 16],
+        incarnation: nz(1),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let start = || {
+        Holder::start(
+            dir.path(),
+            scope,
+            roots.clone(),
+            vec![reader.cert.clone()],
+            reader.key.clone_key(),
+        )
+    };
+    let h = start().unwrap();
+    let r = Recall {
+        scope,
+        grant: nz(4),
+        correlation: nz(5),
+        term: nz(6),
+        config: nz(7),
+    };
+    let o = GrantOffer {
+        scope,
+        serial: r.grant,
+        mode: Access::Read,
+        view: BoundView {
+            applied_index: nz(8),
+            root_digest: [9; 32],
+        },
+    };
+    let old = Recall {
+        grant: nz(1),
+        ..r.clone()
+    };
+    assert!(h.recall(&old).unwrap().is_some());
+    assert_eq!(
+        h.offer(GrantOffer {
+            serial: old.grant,
+            ..o
+        }),
+        Err(GateError::Retired)
+    );
+    h.offer(o).unwrap();
+    let first = h.begin(o.serial, Access::Read).unwrap();
+    assert_eq!(first.read_view(), Some(o.view));
+    assert!(matches!(
+        h.begin(o.serial, Access::Write),
+        Err(GateError::ReadOnly)
+    ));
+    let (mut control, mut worker) = UnixStream::pair().unwrap();
+    worker
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let second = h.begin(o.serial, Access::Read).unwrap();
+    std::thread::scope(|s| {
+        let pending = s.spawn(move || {
+            worker.read_exact(&mut [0]).unwrap();
+            second.complete().unwrap();
+        });
+        let foreign = Recall {
+            scope: Scope {
+                incarnation: nz(2),
+                ..scope
+            },
+            ..r.clone()
+        };
+        assert!(matches!(h.recall(&foreign), Err(GateError::ForeignScope)));
+        assert!(h.recall(&r).unwrap().is_none());
+        first.complete().unwrap();
+        assert!(h.recall(&r).unwrap().is_none());
+        assert!(matches!(
+            h.begin(o.serial, Access::Read),
+            Err(GateError::Retired)
+        ));
+        // A late recall for an older grant is returnable even while the newer one drains.
+        assert!(h.recall(&old).unwrap().is_some());
+        control.write_all(&[1]).unwrap();
+        pending.join().unwrap();
+    });
+    let p = PendingRecall {
+        recall: r.clone(),
+        holder_leaf: reader.cert.clone(),
+    };
+    let permit = h.recall(&r).unwrap().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    for wrong_route in [true, false, false] {
+        let send_socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (recv_socket, _) = listener.accept().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        std::thread::scope(|s| {
+            let t = s.spawn(|| {
+                permit.send(
+                    send_socket,
+                    "localhost".try_into().unwrap(),
+                    if wrong_route {
+                        &reader.cert
+                    } else {
+                        &endpoint.cert
+                    },
+                    deadline,
+                )
+            });
+            let result = rx.receive(recv_socket, &p, deadline);
+            let sent = t.join().unwrap();
+            if wrong_route {
+                assert_eq!(sent.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+                assert!(result.is_err());
+            } else {
+                sent.unwrap();
+                assert!(result.unwrap().matches(&p));
+            }
+        });
+    }
+    let w = GrantOffer {
+        serial: nz(5),
+        mode: Access::Write,
+        ..o
+    };
+    h.offer(w).unwrap();
+    {
+        let lost = h.begin(w.serial, Access::Write).unwrap();
+        assert!(lost.read_view().is_none());
+        // Drop without completion: a possibly submitted write may still run.
+    }
+    assert!(h
+        .recall(&Recall {
+            grant: w.serial,
+            ..r
+        })
+        .unwrap()
+        .is_none());
+    assert_eq!(start().err().unwrap().kind(), io::ErrorKind::AlreadyExists);
+    drop(h);
+    assert_eq!(start().err().unwrap().kind(), io::ErrorKind::AlreadyExists);
+}
