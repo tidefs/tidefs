@@ -4,12 +4,12 @@ Require Import FrameVerify ReadPort RegisterFrame WriteProjection SlotPort SlotI
  ReceiptTree ReceiptWrite ReceiptCycle ReceiptLifetime BeatWrite EventCycle BeatHistory HashLoadTree HashLoad.
 Local Notation state := (ContextEnv.(env_t) (fun r => bits (width r))).
 Local Notation regs := (ContextEnv.(env_t) R).
-Definition load_reg h := match h with FrameHash.LowBeat | FrameHash.Message | FrameHash.Phase => true | _ => false end.
-Lemma load_framed h : load_reg h = true -> untouched (Hash h) low_capture = true /\ untouched (Hash h) low_sample = true.
-Proof. destruct h; try discriminate; split; vm_compute; reflexivity. Qed.
+(* The sample and command capture do not write any hash register. *)
+Lemma hash_framed h : untouched (Hash h) low_capture = true /\ untouched (Hash h) low_sample = true.
+Proof. destruct h; split; vm_compute; reflexivity. Qed.
 Section HashCycle.
 Context (s:state) (io:forall p, CSig_denote (lower_Sigma Sigma p)) (h:FrameHash.reg) (pl:@plan unit string reg port (lower_R R) (lower_Sigma Sigma) [1726]).
-Context (Tree:hash_plan_of h _ _ low_advance = pl) (Load:load_reg h = true).
+Context (Tree:hash_plan_of h _ _ low_advance = pl).
 Local Opaque low_advance low_capture low_sample.
 Lemma fired_load out : fire s io = Some out -> latest_write out (Hash h) = projected h s (bus s io) pl None.
 Proof. intro F. destruct (fired_sample s io _ F) as (j & Sample & _). unfold fire in F. rewrite rule_shape in F.
@@ -17,7 +17,7 @@ Proof. intro F. destruct (fired_sample s io _ F) as (j & Sample & _). unfold fir
    "sample" low_sample low_capture low_advance out F) as (l & b & k & ctx & v & g & A & B & C).
  change (input s io = Some(l,b,CtxEmpty)) in A. rewrite Sample in A. injection A as <- <-.
  rewrite (capture_context s io _ _ _ _ B) in C.
- destruct (load_framed _ Load) as [Cap Sam].
+ destruct (hash_framed h) as [Cap Sam].
  pose proof (@frame_write unit string reg port _ (lower_R R) (lower_Sigma Sigma) (Hash h) ContextEnv s io
    _ _ low_capture Cap _ log_empty j k _ _ B) as K.
  pose proof (@frame_write unit string reg port _ (lower_R R) (lower_Sigma Sigma) (Hash h) ContextEnv s io
@@ -36,7 +36,7 @@ Proof. unfold LoweredSemantics.interp_cycle. rewrite getenv_commit_update.
  - now rewrite latest_write_empty.
 Qed.
 End HashCycle.
-Lemma compiled_load (s:regs) (io:responder) h pl : hash_plan_of h _ _ low_advance = pl -> load_reg h = true ->
+Lemma compiled_load (s:regs) (io:responder) h pl : hash_plan_of h _ _ low_advance = pl ->
  (compiled_state s io).[Hash h] = let r := lower_r s in let i := lower_sigma io in
  match fire r i with Some _ => match projected h r (bus r i) pl None with Some v => v | None => r.[Hash h] end | None => r.[Hash h] end.
-Proof. intros T L. rewrite circuit_cycle. exact (hash_cycle _ _ _ _ T L). Qed.
+Proof. intro T. rewrite circuit_cycle. exact (hash_cycle _ _ _ _ T). Qed.

@@ -100,8 +100,11 @@ the external ready, valid, length and final-marker bits. Starting in the
 low-word phase, `HashPair.compiled_block_pair` proves that two successive
 accepted words enter the compression message in transfer order. Quiet ticks
 preserve the saved low half; after a gap the high-word phase is required.
-The round function, block sequence and resulting digest are not covered by
-this input-order proof.
+`LeafStart.compiled_leaf_start` checks the compression setup on that same
+high-word tick: leaf mode, round 0, chaining value or IV, chunk counter,
+64-byte length and flags. These checks use the current block and chunk
+registers; the round function, counter progression and final digest remain
+to be proved.
 
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
 and with a receipt for identical bytes written to a second extent. It checks

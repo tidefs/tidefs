@@ -6,25 +6,25 @@ Definition phase (s:regs) := s.[hphase].
 Definition saved_low (s:regs) := s.[Hash FrameHash.LowBeat].
 Definition message (s:regs) := s.[Hash FrameHash.Message].
 Local Opaque low_advance fire classify projected low_plan msg_plan phase_plan.
-Lemma data_commit (s:regs) io w h pl v : hash_plan_of h _ _ low_advance = pl -> load_reg h = true -> event s io = Data w ->
+Lemma data_commit (s:regs) io w h pl v : hash_plan_of h _ _ low_advance = pl -> event s io = Data w ->
  (forall b, classify (lower_r s) b = Data w -> projected h (lower_r s) b pl None = Some v) -> (compiled_state s io).[Hash h] = v.
-Proof. intros Tree Load Data Select. rewrite (compiled_load _ _ _ _ Tree Load). cbv zeta. unfold event,tick_event in Data.
+Proof. intros Tree Data Select. rewrite (compiled_load _ _ _ _ Tree). cbv zeta. unfold event,tick_event in Data.
  destruct (fire (lower_r s) (lower_sigma io)); [rewrite (Select _ Data); reflexivity|discriminate]. Qed.
 Lemma compiled_low (s:regs) io w : event s io = Data w -> phase s = Bits.of_nat 3 1 -> let next := compiled_state s io in
  saved_low next = w /\ phase next = Bits.of_nat 3 2.
 Proof. intros D P. pose proof (eq_trans (lower_r_eqn s hphase) P) as H. split.
- - apply (data_commit _ _ _ _ _ _ low_tree eq_refl D). intros b C. exact (low_store _ _ _ _ C H).
- - apply (data_commit _ _ _ _ _ _ phase_tree eq_refl D). intros b C. exact (low_phase _ _ _ _ C H).
+ - apply (data_commit _ _ _ _ _ _ low_tree D). intros b C. exact (low_store _ _ _ _ C H).
+ - apply (data_commit _ _ _ _ _ _ phase_tree D). intros b C. exact (low_phase _ _ _ _ C H).
 Qed.
 Lemma compiled_high (s:regs) io w : event s io = Data w -> phase s = Bits.of_nat 3 2 -> let next := compiled_state s io in
  message next = vect_app (saved_low s) w /\ phase next = Bits.of_nat 3 3.
 Proof. intros D P. pose proof (eq_trans (lower_r_eqn s hphase) P) as H. split.
- - apply (data_commit _ _ _ _ _ _ msg_tree eq_refl D). intros b C. refine (eq_trans (high_message _ _ _ _ C H) _).
+ - apply (data_commit _ _ _ _ _ _ msg_tree D). intros b C. refine (eq_trans (high_message _ _ _ _ C H) _).
    exact (f_equal (fun v => Some (vect_app v w)) (lower_r_eqn s (Hash FrameHash.LowBeat))).
- - apply (data_commit _ _ _ _ _ _ phase_tree eq_refl D). intros b C. exact (high_phase _ _ _ _ C H).
+ - apply (data_commit _ _ _ _ _ _ phase_tree D). intros b C. exact (high_phase _ _ _ _ C H).
 Qed.
 Lemma quiet_low (s:regs) io : event s io = Quiet -> saved_low (compiled_state s io) = saved_low s.
-Proof. intro Q. unfold saved_low. rewrite (compiled_load _ _ _ _ low_tree eq_refl). cbv zeta. unfold event,tick_event in Q.
+Proof. intro Q. unfold saved_low. rewrite (compiled_load _ _ _ _ low_tree). cbv zeta. unfold event,tick_event in Q.
  destruct (fire (lower_r s) (lower_sigma io)); [rewrite low_hold by (intros w; rewrite Q; discriminate)|]; exact (lower_r_eqn s (Hash FrameHash.LowBeat)). Qed.
 (* Histories are newest first, as in frame_words and run_ticks. *)
 Fixpoint quiet_span (s:regs) (h:list responder) := match h with [] => True | io::t =>

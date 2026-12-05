@@ -218,6 +218,25 @@ The proof follows the verifier's packed hash bus to the scheduled writes
 of `LowBeat`, `Message`, and `Phase`. It stops before the first compression
 round. It does not yet link all 64 block loads into a four-chunk tree.
 
+## State at the first compression round
+
+`LeafStart.compiled_leaf_start` describes the tick that accepts the high word
+of a leaf block. The compiled slot starts round 0 in leaf mode, with the
+saved low word and the accepted high word as its message. `LeafSeed.leaf_seed`
+specifies all 16 initial 32-bit lanes, from low to high:
+
+| Lanes | Value |
+| --- | --- |
+| 0–7 | Full BLAKE3 IV for block 0; otherwise the prior chaining value |
+| 8–11 | First four IV words |
+| 12–13 | Chunk index, zero-extended to 64 bits |
+| 14 | Block length: 64 bytes |
+| 15 | `CHUNK_START` (1) for block 0, `CHUNK_END` (2) for block 15, zero otherwise |
+
+The theorem takes the chunk and block indices from the actual registers. It
+does not show that they track the accepted frame offset or that the chaining
+value came from the required preceding rounds.
+
 The returned digest is not yet proved to be the BLAKE3 hash of those same
 bytes. An arbitrary state with `ReceiptSeen` set is not proof of a fence.
 
