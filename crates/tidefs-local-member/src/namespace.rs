@@ -373,10 +373,10 @@ impl LocalPool {
         publish: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<RootStamp, Error> {
         let mut s = fs(&self.catalog, id)?.clone();
-        let old_root = s.inodes.get(&n).ok_or(Error::DetachedWrite)?.root;
+        let old = s.inodes.get(&n).ok_or(Error::DetachedWrite)?.clone();
         s.inodes.insert(n, p.clone());
         let publication: Result<RootStamp, Error> = include!("edit_publication.inc");
-        self.handles.refresh(publication, old_root, p)
+        self.handles.refresh(publication, old.root, p)
     }
     pub fn rename_file(
         &mut self,

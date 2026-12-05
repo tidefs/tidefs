@@ -1200,17 +1200,16 @@ fn mounted_write_reports_io_error_if_recovery_cannot_read_the_untouched_tail() {
     );
     drop((raw, file));
     let _t = unmount(guard);
+    // The writable mount published a takeover before `before` was captured.
+    // The failing write may have staged frames, but neither label area may change.
+    let after = fs::read(&member).unwrap();
+    let labels = LABEL_AREA_BYTES as usize;
+    assert!(after[..labels] == before[..labels]);
+    assert!(after[after.len() - labels..] == before[before.len() - labels..]);
     let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
-    let observed = reader
-        .recover_pool(initial.generation.get())
-        .unwrap()
-        .read_named_file(FS, b"file")
-        .unwrap();
-    data[1..6].copy_from_slice(b"patch");
-    assert_eq!(
-        observed, data,
-        "a failed post-publication receipt is not a rollback"
-    );
+    let view = reader.recover_pool(initial.generation.get()).unwrap();
+    assert_eq!(view.stamp().generation.get(), initial.generation.get() + 1);
+    assert_eq!(view.read_named_file(FS, b"file").unwrap(), data);
 }
 
 #[test]

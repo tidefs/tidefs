@@ -140,7 +140,7 @@ fn key(
 ) -> FrameKey {
     include!("file_key.inc")
 }
-fn root_ref(
+pub(super) fn root_ref(
     raw: &[u8],
     member: MemberIdentity,
     id: DatasetId,
@@ -423,6 +423,7 @@ mod tests {
                 p.edit_inode(id, n, FileEdit::punch(2 * c, 0, c)).unwrap();
             }
             let old = p.handles.placement(&h).unwrap().clone();
+            let prior = p.member.head.unwrap().0;
             let g = p.revision().unwrap();
             let (edit, wrong) = match fault {
                 "moved hole" => (FileEdit::punch(2 * c, 0, c), FileEdit::punch(2 * c, c, c)),
@@ -440,7 +441,12 @@ mod tests {
                 ),
             };
             let staged = p.stage_file_data(id, n, g, Some(&old), wrong).unwrap();
-            let reply = p.finish_edit(id, n, g, staged, edit, FreshMember::publish_root);
+            let mut labels = false;
+            let reply = p.finish_edit(id, n, g, staged, edit, |writer, roots| {
+                labels = true;
+                writer.publish_root(roots)
+            });
+            assert!(!labels, "wrote labels for {fault}");
             assert!(
                 matches!(reply, Err(Error::ReadbackMismatch)),
                 "acknowledged wrong sparse map ({fault}): {reply:?}"
@@ -449,17 +455,18 @@ mod tests {
             assert!(matches!(p.read_handle(&h), Err(Error::WriterFenced)));
             drop(p);
             let reader = MemberReader::open(&path, owner).unwrap();
-            let v = reader.recover_pool(g.get()).unwrap();
-            assert_eq!(v.stamp().generation, g);
-            assert_eq!(v.read_named_file(id, b"file").unwrap(), zeros);
-            if fault == "moved hole" {
-                let f = fs(&v.catalog, id).unwrap().inodes.get(&n).unwrap();
-                assert_eq!(f.allocated_bytes(), 2 * BLOCK);
-                assert_eq!(
-                    f.seek(&reader, id, n, 0, crate::FileRegion::Hole).unwrap(),
-                    Some(c as u64)
-                );
-            }
+            let v = reader.recover_pool(prior.generation.get()).unwrap();
+            assert_eq!(v.stamp(), prior);
+            let f = fs(&v.catalog, id).unwrap().inodes.get(&n).unwrap();
+            assert!(f == &old, "reopened a different allocation for {fault}");
+            assert_eq!(
+                v.read_named_file(id, b"file").unwrap(),
+                if fault == "grow empty" {
+                    &[][..]
+                } else {
+                    &zeros[..]
+                }
+            );
         }
     }
 
@@ -488,6 +495,7 @@ mod tests {
             let h = p.open_file(id, b"file").unwrap();
             let old = p.handles.placement(&h).unwrap().clone();
             let n = h.inode;
+            let prior = p.member.head.unwrap().0;
             let g = p.revision().unwrap();
             let len = initial.len();
             let patch = b"abcdef";
@@ -514,7 +522,7 @@ mod tests {
                     FileEdit::write(c, 0, &[])
                 }
             };
-            // Valid frames, map, inode and labels; only the claimed operation is wrong.
+            // Valid staged frames, map and inode; only the claimed operation is wrong.
             let staged = p
                 .stage_file_data(
                     id,
@@ -524,7 +532,12 @@ mod tests {
                     FileEdit::write(wrong.len(), 0, &wrong),
                 )
                 .unwrap();
-            let reply = p.finish_edit(id, n, g, staged, edit, FreshMember::publish_root);
+            let mut labels = false;
+            let reply = p.finish_edit(id, n, g, staged, edit, |writer, roots| {
+                labels = true;
+                writer.publish_root(roots)
+            });
+            assert!(!labels, "wrote labels for {fault}");
             assert!(
                 matches!(reply, Err(Error::ReadbackMismatch)),
                 "acknowledged wrong bytes ({fault}): {reply:?}"
@@ -534,9 +547,9 @@ mod tests {
             assert!(matches!(p.read_handle(&h), Err(Error::WriterFenced)));
             drop(p);
             let reader = MemberReader::open(&path, owner).unwrap();
-            let view = reader.recover_pool(g.get()).unwrap();
-            assert_eq!(view.stamp().generation, g);
-            assert_eq!(view.read_named_file(id, b"file").unwrap(), wrong);
+            let view = reader.recover_pool(prior.generation.get()).unwrap();
+            assert_eq!(view.stamp(), prior);
+            assert_eq!(view.read_named_file(id, b"file").unwrap(), initial);
         }
     }
 

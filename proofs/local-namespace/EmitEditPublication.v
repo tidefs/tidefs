@@ -8,7 +8,7 @@ Definition append_table t := match t with
 Definition render birth := "{
     " ++ String.concat "
     " (map append_table (tables birth)) ++ "
-    " ++ (if birth then "self.finish_fs(id, s, g)" else "self.finish_fs_using(id, s, g, |writer, roots| file_edit_receipt::publish(writer, roots, id, n, &p, edit, publish))") ++ "
+    " ++ (if birth then "self.finish_fs(id, s, g)" else "self.finish_fs_using(id, s, g, |writer, roots| file_edit_receipt::publish(writer, roots, id, n, (&old, &p), edit, publish))") ++ "
 }".
 Set Printing Width 2000.
 Redirect "birth-publication" Eval vm_compute in render true.
