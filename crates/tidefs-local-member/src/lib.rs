@@ -7,6 +7,9 @@
 //! No writable reimport is provided until root selection and allocator recovery
 //! can establish which extents are safe to reuse.
 
+mod root;
+pub use root::{PoolTree, RecoveredRoot, RootSet, RootStamp};
+
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -48,6 +51,12 @@ pub enum Error {
     InvalidOffset,
     NoSpace,
     WriterFenced,
+    NoPublishedRoot,
+    InvalidRoot,
+    AmbiguousRoots,
+    RootBelowFloor,
+    RootGenerationExhausted,
+    RootReadback { offset: u64 },
 }
 
 impl From<io::Error> for Error {
@@ -176,6 +185,7 @@ impl MemberReader {
 pub struct FreshMember {
     member: MemberReader,
     next: u64,
+    head: Option<(RootStamp, RootSet)>,
     fenced: bool,
 }
 
@@ -210,6 +220,7 @@ impl FreshMember {
                 layout,
             },
             next: LABEL_AREA_BYTES,
+            head: None,
             fenced: false,
         })
     }

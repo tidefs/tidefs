@@ -16,6 +16,23 @@ Both 1 MiB label areas start with an identical 4096-byte sector. Offsets: 0–7 
 
 The [regular-file member path](../../../crates/tidefs-local-member/src/lib.rs) allocates only never-used slots, generation 1, between the two label areas. It returns a placement only after file sync and verified readback; on uncertain I/O it stops further writes. Opening for frame reads requires a separately trusted placement. This mechanism alone neither locates a committed root nor grants writable reimport. Tests using regular files do not establish controller power-loss behavior.
 
+### Format 1 root slots: single-member profile
+
+The [root publisher and reader](../../../crates/tidefs-local-member/src/root.rs) use a 4 KiB descriptor at relative offset `4096 × (1 + generation mod 2)` in each label area. Generation starts at 1 and never wraps. The backup-area descriptor is written, synced and reread before the primary descriptor is touched; the primary receives the same treatment before the caller gets a root stamp. A failed or lost publication result fences this writer. A complete unacknowledged descriptor may survive. Unreferenced staged frames do not select a root.
+
+| Bytes (end exclusive) | Format 1 contents |
+|---|---|
+| 0–16 | Eight bytes `TIDEROOT`, u16 LE version 1, six zero bytes. |
+| 16–56 | Pool ID (16 bytes), member ID (16), topology epoch u64 LE (=1). |
+| 56–104 | Generation u64 LE, previous generation u64 LE, previous descriptor digest (32 bytes). Genesis has previous generation zero and an all-zero previous digest. |
+| 104–136 | BLAKE3-256 of ASCII `TideFS single-member topology v1`, NUL, pool ID and member ID, in that order. This binds the configuration; it is not external freshness evidence. |
+| 136–328 | Three 64-byte direct metadata references in catalog, allocator, lifecycle order. Each carries byte offset u64, allocation generation u64 (=1), tree revision u64, payload length u32, kind u16 (=2), two zero bytes and the 32-byte frame digest. Integers are LE; member ID is implicit. |
+| 328–4096 | Reserved zeros through byte 4063, then BLAKE3-256 of bytes 0–4063. This digest and generation form the root stamp. |
+
+Each reference names a distinct frame in the member's data area. Its key is metadata, dataset scope = pool ID, ordinal 0, with a 16-byte object ID consisting of `TIDE:POOL:v1`, three zero bytes, and role byte 1, 2 or 3. Changed tree contents require the current descriptor generation as revision; an unchanged tree may retain its previous frame identity. The publisher checks the three direct frames before writing a descriptor. **This layer does not validate tree payloads or their descendants.** The higher-level transaction must enforce those invariants before exposing filesystem or volume operations.
+
+Read-only selection requires a quiescent member under exclusive custody. Check canonical encoding, slot parity, IDs, topology, and the predecessor links among retained generations. A partial rotation may leave the primary at generation *g*, the backup at *g+2*, and *g+1* in the other slot. Conflicting same-generation digests or a damaged pair without a surviving candidate are grounds to refuse. Verify all three frames of the selected root; do not retry an older generation if one fails. A supplied independent minimum generation rules out an older view. Without such a witness the reader cannot detect replacement of an entire coherent history. `NoPublishedRoot` is a refusal to import, **not** permission to format a member. The [file-image tests](../../../crates/tidefs-local-member/tests/root_recovery.rs) reconstruct interruption points from real descriptors; they do not simulate controller power loss.
+
 ## The commit path
 
 1. Acquire exclusive pool ownership before writing. Local direct-attached device ownership is an environmental assumption enforced by exclusive OS/driver admission. Refuse shared writable SAN/multi-host attachment unless a proven hardware fence prevents the previous host from writing. A label epoch does not stop rogue block I/O.
