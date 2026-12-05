@@ -239,6 +239,18 @@ fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_full_overwrite_does_not_hide_a_bad_source_frame() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::MAX_PAYLOAD;
+    check_corrupt_file_operation(|f, off| {
+        // Every replacement byte is supplied; none comes from the old frame.
+        // Nevertheless preflight must refuse the corrupt source before appending.
+        f.write_at(&[0x76; MAX_PAYLOAD], off).map(|_| ())
+    });
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_punch_refuses_to_drop_a_corrupt_chunk() {
     use rustix::fs::{fallocate, FallocateFlags as F};
     check_corrupt_file_operation(|f, off| {
@@ -686,6 +698,11 @@ fn mounted_ranges_cross_data_frames_and_reopen_after_changing_layout() {
         .open(&path)
         .unwrap();
     assert_eq!(fs::read(&path).unwrap(), expected);
+    // Start in the intervening hole, enter the newly allocated tail and cross
+    // EOF. A short read must leave the caller's remaining buffer untouched.
+    let mut clipped = [0xa5; 7];
+    assert_eq!(file.read_at(&mut clipped, (6 * C - 2) as u64).unwrap(), 5);
+    assert_eq!(clipped, [0, 0, 0, 0, b'!', 0xa5, 0xa5]);
     assert_eq!(
         rustix::fs::seek(&file, rustix::fs::SeekFrom::Hole((4 * C) as u64)).unwrap(),
         (5 * C) as u64

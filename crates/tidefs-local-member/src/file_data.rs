@@ -207,15 +207,6 @@ impl LocalPool {
         let changes = (0..count).filter(|&i| without_write(i).is_none()).count();
         let indirect = include!("edit_map.inc");
         self.reserve(include!("edit_charge.inc"))?;
-        let mut load_old = |i| -> Result<Vec<u8>, Error> {
-            let Some(p) = prior(i) else {
-                return Ok(Vec::new());
-            };
-            self.member
-                .reader()
-                .read_frame(&p)
-                .inspect_err(|_| self.member.fenced = true)
-        };
         let plan = include!("edit_preflight.inc");
         let mut materialize =
             |i, entry: &PreparedChunk<'_>| -> Result<Chunk, Error> { include!("edit_row.inc") };

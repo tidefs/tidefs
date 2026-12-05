@@ -116,3 +116,13 @@ Proof. intro k; intros T Layout Slot D. unfold fresh,Frame.writer. fold k.
  apply (proj2 (Frame.member_read_exact hash disk m sz m 1 a (Frame.Ref k (length bs) (hash (Frame.image k bs))) bs Layout T)); apply (Frame.slot_exact _ _ Layout) in Slot.
  split; [reflexivity|split; [reflexivity|]]. destruct Slot as [M [Lo Hi]]. split; [exact M|split; [exact Lo|split; [exact Hi|]]].
  exists (Frame.image k bs); repeat split; assumption || reflexivity. Qed.
+
+Definition allocated (prior:nat->option Row.row) i := match prior i with Some _=>true | None=>false end.
+Definition verified read (prior:nat->option Row.row) i := match load read (prior i) with Some _=>true | None=>false end.
+Theorem bad_source_no_append read prior next ids i r : In i ids -> prior i=Some r -> next i<>Some EditReuse.Retain -> read r=None ->
+ let events:=EditPreflight.run (allocated prior) (verified read prior) next ids in
+ (forall j, ~ In (EditPreflight.Persist j) events) /\ ~ In EditPreflight.Publish events.
+Proof. intros I P Change E; cbv zeta; apply EditPreflight.failed_preflight_no_write.
+ destruct (forallb _ _) eqn:G; [|reflexivity]. apply (proj1 (forallb_forall _ _)) with (x:=i) in G; auto.
+ unfold EditPreflight.safe,EditPreflight.required,allocated,verified in G. rewrite P,(failed_load _ _ E) in G.
+ destruct (next i) as [[]|]; cbn in G; congruence. Qed.
