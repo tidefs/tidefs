@@ -82,18 +82,10 @@ fn valid_name(name: &[u8]) -> Result<(), Error> {
         Ok(())
     }
 }
-pub(super) fn meta_key(id: DatasetId, role: Tree, v: NonZeroU64) -> FrameKey {
-    let mut obj = [0; 16];
-    obj[..10].copy_from_slice(b"TIDE:FS:v1");
-    obj[15] = role as u8;
-    FrameKey {
-        dataset: id,
-        object: ObjectId(obj),
-        version: v.get(),
-        kind: Kind::Metadata,
-        ordinal: 0,
-    }
-}
+#[path = "namespace_path.rs"]
+mod path;
+pub(super) use path::meta_key;
+use path::{encode_fsroot, table_refs};
 fn encode_names(names: &Names) -> Result<Vec<u8>, Error> {
     let mut rows = Vec::new();
     for (name, inode) in names {
@@ -114,12 +106,6 @@ fn encode_inodes(inodes: &Inodes) -> Result<Vec<u8>, Error> {
     }
     Tree::Inodes.encode(&rows)
 }
-fn encode_fsroot(dir: FramePlacement, table: FramePlacement) -> Result<Vec<u8>, Error> {
-    let mut row = Vec::new();
-    push_ref(&mut row, &dir);
-    push_ref(&mut row, &table);
-    Tree::FsRoot.encode(&row)
-}
 impl Walk<'_> {
     pub(super) fn filesystem(
         &mut self,
@@ -128,18 +114,7 @@ impl Walk<'_> {
     ) -> Result<Filesystem, Error> {
         self.live(manifest)?;
         let desc = self.reader.read_frame(&manifest)?;
-        let mut rows = Tree::FsRoot.rows(&desc)?;
-        let root = rows.next().ok_or(Error::InvalidNamespace)?;
-        if rows.next().is_some() {
-            return Err(Error::InvalidNamespace);
-        }
-        let edge = |role, raw: &[u8]| {
-            decode_ref(raw, self.reader.identity, manifest.frame.key.version, |v| {
-                meta_key(id, role, v)
-            })
-        };
-        let dir = edge(Tree::Names, &root[..64])?;
-        let table = edge(Tree::Inodes, &root[64..])?;
+        let (dir, table) = table_refs(id, self.reader.identity, manifest.frame.key.version, &desc)?;
         self.live(dir)?;
         self.live(table)?;
         let mut names = Names::new();
@@ -605,6 +580,48 @@ mod tests {
                 ))
             ));
         }
+    }
+    #[test]
+    fn import_refuses_an_authentic_inode_table_under_the_directory_frame_key() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let mut p = LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 32).unwrap();
+        p.create_filesystem(id).unwrap();
+        let previous = p.create_file(id, b"kept", b"old").unwrap();
+        let g = p.revision().unwrap();
+        let mut s = fs(&p.catalog, id).unwrap().clone();
+        let payload = encode_inodes(&s.inodes).unwrap();
+        // Both the address and digest in the manifest are correct. The leaf
+        // payload is also an inode table: only the frame's object is wrong.
+        let wrong = p.stage_fs(id, g, Tree::Names, &payload).unwrap();
+        s.table = wrong;
+        let tip = p.finish_fs(id, s, g).unwrap();
+        drop(p);
+        let r = MemberReader::open(&path, owner).unwrap();
+        assert_eq!(
+            r.recover_root(previous.generation.get()).unwrap().stamp,
+            tip
+        );
+        assert_eq!(r.read_frame(&wrong).unwrap(), payload);
+        assert_eq!(Tree::Inodes.rows(&payload).unwrap().len(), 1);
+        drop(r);
+        let unchanged = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            LocalPool::import(&path, owner, previous.generation.get()),
+            Err(Error::Frame(
+                tidefs_canonical_frame::FrameError::HeaderMismatch
+            ))
+        ));
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            unchanged,
+            "failed import published a takeover"
+        );
     }
     #[test]
     fn matching_digests_do_not_make_a_dangling_name_or_an_orphan_inode_valid() {
