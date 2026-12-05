@@ -577,8 +577,11 @@ fn mounted_ranges_cross_data_frames_and_reopen_after_changing_layout() {
     let mut expected = b"base".to_vec();
     expected.resize(C - 2, 0);
     expected.extend_from_slice(&payload);
-    file.write_all_at(b"cross", (2 * C - 1) as u64).unwrap();
-    expected[2 * C - 1..2 * C + 4].copy_from_slice(b"cross");
+    // One edit uses a partial first frame, a borrowed middle, and a partial last.
+    let at = 2 * C - 1;
+    let patch: Vec<u8> = (0..C + 5).map(|i| (253 - i % 241) as u8).collect();
+    file.write_all_at(&patch, at as u64).unwrap();
+    expected[at..at + patch.len()].copy_from_slice(&patch);
     file.sync_all().unwrap();
     drop(file);
     let dir = unmount(guard);

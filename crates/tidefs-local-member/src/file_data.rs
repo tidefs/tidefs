@@ -206,28 +206,13 @@ impl<'a> FileEdit<'a> {
     fn bounds(&self, i: usize) -> (usize, std::ops::Range<usize>) {
         let base = i * MAX_PAYLOAD;
         let size = include!("edit_width.inc");
-        let overlap = self.at.max(base)..(self.at + self.span()).min(base + size);
+        let overlap = include!("edit_overlap.inc");
         (size, overlap)
     }
     fn chunk(&self, i: usize, mut prior: Vec<u8>) -> std::borrow::Cow<'a, [u8]> {
         let base = i * MAX_PAYLOAD;
         let (size, overlap) = self.bounds(i);
-        if let EditOp::Write(bytes) = self.op {
-            if overlap.start == base && overlap.end == base + size {
-                return std::borrow::Cow::Borrowed(&bytes[base - self.at..base - self.at + size]);
-            }
-        }
-        prior.resize(size, 0);
-        if !overlap.is_empty() {
-            let dest = &mut prior[overlap.start - base..overlap.end - base];
-            match self.op {
-                EditOp::Punch(_) => dest.fill(0),
-                EditOp::Write(bytes) => {
-                    dest.copy_from_slice(&bytes[overlap.start - self.at..overlap.end - self.at])
-                }
-            }
-        }
-        std::borrow::Cow::Owned(prior)
+        include!("edit_bytes.inc")
     }
 }
 impl LocalPool {
