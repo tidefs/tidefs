@@ -149,6 +149,7 @@ members = [
   "crates/tidefs-compaction",
   "crates/tidefs-compression",
   "crates/tidefs-frame",
+  "crates/tidefs-canonical-frame",
   "crates/tidefs-incremental-job-core",
   "crates/tidefs-replicated-object-store",
   "crates/tidefs-orphan-index",

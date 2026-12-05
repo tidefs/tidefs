@@ -2087,6 +2087,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tidefs-canonical-frame"
+version = "0.421.0"
+dependencies = [
+ "blake3",
+]
+
+[[package]]
 name = "tidefs-checksum-tree"
 version = "0.421.0"
 dependencies = [
