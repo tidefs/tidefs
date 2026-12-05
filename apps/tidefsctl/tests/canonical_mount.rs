@@ -51,10 +51,9 @@ const ID: MemberIdentity = MemberIdentity {
     member: [8; 16],
 };
 const FS: DatasetId = DatasetId([4; 16]);
-fn mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
+fn start_mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
     let point = dir.path().join("mounted");
     let member = dir.path().join("member");
-    let before_mount_dev = fs::metadata(&point).unwrap().dev();
     let child = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
         .args(["pool", "mount", &"07".repeat(16)])
         .arg(&point)
@@ -75,10 +74,15 @@ fn mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
         .arg(&member)
         .spawn()
         .unwrap();
-    let mut guard = MountGuard {
+    MountGuard {
         child,
         dir: Some(dir),
-    };
+    }
+}
+fn mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
+    let point = dir.path().join("mounted");
+    let before_mount_dev = fs::metadata(&point).unwrap().dev();
+    let mut guard = start_mount(dir, edit, floor);
     let wait = Instant::now() + Duration::from_secs(10);
     while fs::metadata(&point).unwrap().dev() == before_mount_dev {
         assert!(
@@ -385,7 +389,7 @@ fn mounted_recovery_never_splices_a_new_file_into_an_old_root() {
         image[start..torn + B / 2].copy_from_slice(&complete[start..torn + B / 2]);
         dir = check(dir, &image, false);
     }
-    let mut image = before;
+    let mut image = before.clone();
     image[start..end].copy_from_slice(&complete[start..end]);
     dir = check(dir, &image, false);
     for (offset, whole, published) in [
@@ -398,7 +402,50 @@ fn mounted_recovery_never_splices_a_new_file_into_an_old_root() {
         image[offset..offset + n].copy_from_slice(&complete[offset..offset + n]);
         dir = check(dir, &image, published);
     }
-    drop(dir);
+    // A fully written suffix with a bad child is unreachable from the old
+    // labels. Publishing just the complete backup label makes the same bad
+    // child mandatory, even though the old generation still meets the floor.
+    let mut damaged = before;
+    damaged[start..end].copy_from_slice(&complete[start..end]);
+    damaged[start + B + tidefs_canonical_frame::HEADER_BYTES] ^= 0x80;
+    dir = check(dir, &damaged, false);
+    let label = backup + primary;
+    damaged[label..label + B].copy_from_slice(&complete[label..label + B]);
+    fs::write(&member, damaged).unwrap();
+    let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    assert_eq!(
+        reader.recover_root(prior.generation.get()).unwrap().stamp,
+        tip
+    );
+    assert!(matches!(
+        reader.recover_pool(prior.generation.get()),
+        Err(tidefs_local_member::Error::Frame(
+            tidefs_canonical_frame::FrameError::DigestMismatch
+        ))
+    ));
+    drop(reader);
+    let dev = fs::metadata(&point).unwrap().dev();
+    let mut rejected = start_mount(dir, false, prior.generation.get());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert_eq!(
+            fs::metadata(&point).unwrap().dev(),
+            dev,
+            "mounted a damaged tip or fell back"
+        );
+        if let Some(exit) = rejected.child.try_wait().unwrap() {
+            assert!(!exit.success());
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "damaged tip did not refuse mount"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(!point.join("cut").exists());
+    // The failed helper exited without mounting, so no unmount is needed.
+    drop(rejected.dir.take());
 }
 
 #[test]

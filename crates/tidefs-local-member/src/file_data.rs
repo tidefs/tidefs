@@ -112,27 +112,7 @@ impl Walk<'_> {
         revision: u64,
         raw: &[u8],
     ) -> Result<FileData, Error> {
-        let kind = match raw.get(28..32) {
-            Some([1, 0, 0, 0]) => Kind::Data,
-            Some([2, 0, 0, 0]) => Kind::Metadata,
-            _ => return Err(Error::InvalidNamespace),
-        };
-        let root = decode_ref_since(raw, self.reader.identity, n, revision, |v| {
-            key(id, n, v, kind, 0)
-        })?;
-        self.live(root)?;
-        let bytes = self.reader.read_frame(&root)?;
-        if kind == Kind::Data {
-            return Ok(FileData {
-                root,
-                indirect: None,
-            });
-        }
-        let chunks = include!("file_map_scan.inc");
-        Ok(FileData {
-            root,
-            indirect: Some(chunks.into()),
-        })
+        include!("file_root_view.inc")
     }
 }
 pub(super) struct FileEdit<'a> {
