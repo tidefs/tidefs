@@ -110,8 +110,27 @@ fn encode_map(
 ) -> Result<Vec<u8>, Error> {
     include!("volume_map_pack.inc")
 }
-fn verify_map_source(writer: &FreshMember, id: DatasetId, v: &Volume) -> Result<(), Error> {
+fn verify_map_at(
+    writer: &FreshMember,
+    candidate: FramePlacement,
+    id: DatasetId,
+    v: &Volume,
+) -> Result<(), Error> {
     include!("volume_map_source.inc")
+}
+struct VolumeReview<'a> {
+    id: DatasetId,
+    updates: &'a [(u64, Vec<u8>)],
+}
+impl VolumeReview<'_> {
+    fn verify(
+        &self,
+        writer: &FreshMember,
+        candidate: FramePlacement,
+        catalog: &Catalog,
+    ) -> Result<(), Error> {
+        include!("volume_publication_review.inc")
+    }
 }
 #[path = "allocator_frontier.rs"]
 mod allocator_frontier;
@@ -378,12 +397,13 @@ impl LocalPool {
         }
     }
     fn commit(&mut self, catalog: Catalog, g: NonZeroU64) -> Result<RootStamp, Error> {
-        self.commit_using(catalog, g, FreshMember::persist_frame)
+        self.commit_using(catalog, g, None, FreshMember::persist_frame)
     }
     fn commit_using(
         &mut self,
         catalog: Catalog,
         g: NonZeroU64,
+        review: Option<VolumeReview<'_>>,
         persist_allocator: impl FnOnce(
             &mut FreshMember,
             FrameKey,
@@ -434,7 +454,13 @@ impl LocalPool {
         offset: u64,
         data: &[u8],
     ) -> Result<RootStamp, Error> {
-        self.write_volume_using(id, offset, data, std::fs::File::sync_all)
+        self.write_volume_using(
+            id,
+            offset,
+            data,
+            std::fs::File::sync_all,
+            FreshMember::persist_frame,
+        )
     }
     fn write_volume_using(
         &mut self,
@@ -442,6 +468,11 @@ impl LocalPool {
         offset: u64,
         data: &[u8],
         mut sync_data: impl FnMut(&std::fs::File) -> std::io::Result<()>,
+        persist_allocator: impl FnOnce(
+            &mut FreshMember,
+            FrameKey,
+            &[u8],
+        ) -> Result<FramePlacement, Error>,
     ) -> Result<RootStamp, Error> {
         let g = self.revision()?;
         let mut catalog = self.catalog.clone();
@@ -454,7 +485,8 @@ impl LocalPool {
         }
         // Authenticate the source map before using even a cached absence. A
         // retained old frame can be authentic without being the current one.
-        verify_map_source(&self.member, id, v).inspect_err(|_| self.member.fenced = true)?;
+        let held = self.member.head.ok_or(Error::NoPublishedRoot)?.1.catalog;
+        verify_map_at(&self.member, held, id, v).inspect_err(|_| self.member.fenced = true)?;
         let (first, last) = include!("volume_range_ends.inc");
         let new = (first..=last)
             .filter(|ord| !v.chunks.contains_key(ord))
@@ -471,7 +503,15 @@ impl LocalPool {
             key(id, Kind::Metadata, 0, g),
             &encode_map(&self.member, id, g.get(), v.capacity, &v.chunks)?,
         )?;
-        self.commit(catalog, g)
+        self.commit_using(
+            catalog,
+            g,
+            Some(VolumeReview {
+                id,
+                updates: &updates,
+            }),
+            persist_allocator,
+        )
     }
 }
 
@@ -531,6 +571,68 @@ mod tests {
     use crate::VIRGIN;
     use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
     #[test]
+    fn allocator_append_damage_is_refused_before_either_root_label_changes() {
+        use std::{fs, os::unix::fs::FileExt};
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let vol = DatasetId([4; 16]);
+        // Damage a first or last staged data frame, or the new map that
+        // would select them. All three are below the direct catalog root.
+        for damaged in [0, 2, 3] {
+            let path = t.path().join(format!("member-{damaged}"));
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 48).unwrap();
+            p.create_volume(vol, BLOCK * 3).unwrap();
+            let old = p.write_volume(vol, 0, b"before").unwrap();
+            let first = p.member.next;
+            let before = fs::read(&path).unwrap();
+            let result = p.write_volume_using(
+                vol,
+                0,
+                &vec![23; 2 * MAX_PAYLOAD + 37],
+                fs::File::sync_all,
+                |w, k, b| {
+                    let a = w.persist_frame(k, b)?;
+                    assert_eq!(a.offset, first + 5 * BLOCK);
+                    w.member.file.write_all_at(
+                        b"!",
+                        first + damaged * BLOCK + tidefs_canonical_frame::HEADER_BYTES as u64,
+                    )?;
+                    w.member.file.sync_all()?;
+                    Ok(a)
+                },
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::Frame(
+                        tidefs_canonical_frame::FrameError::DigestMismatch
+                    ))
+                ),
+                "slot {damaged}: {result:?}"
+            );
+            assert_eq!(p.member.head.unwrap().0, old);
+            assert!(matches!(
+                p.write_volume(vol, 0, b"retry"),
+                Err(Error::WriterFenced)
+            ));
+            drop(p);
+            let after = fs::read(&path).unwrap();
+            assert!(before[..first as usize] == after[..first as usize]);
+            let stop = (first + 6 * BLOCK) as usize;
+            assert!(before[stop..] == after[stop..]);
+            let r = MemberReader::open(&path, owner).unwrap();
+            let view = r.recover_pool(old.generation.get()).unwrap();
+            assert_eq!(view.stamp(), old);
+            assert_eq!(view.read_volume(vol, 0, 6).unwrap(), b"before");
+            assert_eq!(view.read_volume(vol, CHUNK, 6).unwrap(), [0; 6]);
+        }
+    }
+
+    #[test]
     fn a_late_data_append_cannot_publish_over_an_earlier_damaged_chunk() {
         use std::{fs, os::unix::fs::FileExt};
         let t = tempfile::tempdir().unwrap();
@@ -550,18 +652,24 @@ mod tests {
             let first = p.member.next;
             let before = fs::read(&path).unwrap();
             let mut writes = 0;
-            let result = p.write_volume_using(vol, 0, &vec![23; 2 * MAX_PAYLOAD + 37], |file| {
-                writes += 1;
-                if writes == 3 {
-                    // A later operation also dirties an already verified slot.
-                    // All three syncs & individual frame readbacks still succeed.
-                    file.write_all_at(
-                        b"!",
-                        first + damaged * BLOCK + tidefs_canonical_frame::HEADER_BYTES as u64,
-                    )?;
-                }
-                file.sync_all()
-            });
+            let result = p.write_volume_using(
+                vol,
+                0,
+                &vec![23; 2 * MAX_PAYLOAD + 37],
+                |file| {
+                    writes += 1;
+                    if writes == 3 {
+                        // A later operation also dirties an already verified slot.
+                        // All three syncs & individual frame readbacks still succeed.
+                        file.write_all_at(
+                            b"!",
+                            first + damaged * BLOCK + tidefs_canonical_frame::HEADER_BYTES as u64,
+                        )?;
+                    }
+                    file.sync_all()
+                },
+                FreshMember::persist_frame,
+            );
             assert!(matches!(
                 result,
                 Err(Error::Frame(
@@ -769,7 +877,7 @@ mod tests {
         assert!(changed.remove(&fs.0).is_some());
         let mut lost = None;
         let rev = p.revision().unwrap();
-        let fail = p.commit_using(changed, rev, |writer, key, payload| {
+        let fail = p.commit_using(changed, rev, None, |writer, key, payload| {
             let mut image = [0; FRAME_BYTES];
             let placement = writer.prepare_image(key, payload, &mut image)?;
             lost = Some((placement, payload.to_vec()));

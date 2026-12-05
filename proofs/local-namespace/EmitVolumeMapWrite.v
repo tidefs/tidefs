@@ -17,8 +17,8 @@ Definition pack := "{
     Tree::Volume.encode(&rows)
 }".
 Definition source := "{
-    let (stamp, roots) = writer.head.ok_or(Error::NoPublishedRoot)?;
-    let (revision, bytes) = (RecoveredRoot { stamp, roots }).read_catalog(&writer.member)?;
+    let revision = candidate.frame.key.version;
+    let bytes = writer.member.read_frame(&candidate)?;
     let mut previous = None;
     let mut selected = None;
     for row in Tree::Catalog.rows(&bytes)? {

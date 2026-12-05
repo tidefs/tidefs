@@ -3,10 +3,10 @@
 {
     let mut staged = Vec::with_capacity(updates.len());
     let mut image = [0; tidefs_canonical_frame::FRAME_BYTES];
-    for (ord, bytes) in updates {
-        let expected = self.member.prepare_image(key(id, Kind::Data, ord, g), &bytes, &mut image)?;
+    for (ord, bytes) in &updates {
+        let expected = self.member.prepare_image(key(id, Kind::Data, *ord, g), bytes, &mut image)?;
         let p = self.member.write_prepared(expected, &image, &mut sync_data)?;
-        staged.push((ord, bytes, p));
+        staged.push((*ord, bytes.as_slice(), p));
     }
     let earlier = staged.len().saturating_sub(1);
     for (_, bytes, p) in staged.iter().take(earlier) {

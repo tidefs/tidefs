@@ -6,7 +6,8 @@ Definition render := "{
     " ++ String.concat "
     " (finish_with
     "let allocator = allocator_frontier::stage(&mut self.member, g, persist_allocator)?;"
-    "self.member.publish_root(RootSet { catalog: catalog_ref, allocator, lifecycle })") ++ "
+    "if let Some(review) = review { review.verify(&self.member, catalog_ref, &catalog).inspect_err(|_| self.member.fenced = true)?; }
+    self.member.publish_root(RootSet { catalog: catalog_ref, allocator, lifecycle })") ++ "
 }".
 Set Printing Width 2000.
 Redirect "seal-root" Eval vm_compute in render.
