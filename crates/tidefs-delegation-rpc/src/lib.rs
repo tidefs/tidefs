@@ -14,6 +14,8 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 
+mod cache;
+pub use cache::{CacheReadError, PreparedRead, VolumeCache};
 mod holder;
 pub use holder::{Access, BoundView, GateError, GrantOffer, Holder, ReturnPermit, Scope, Use};
 

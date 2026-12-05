@@ -50,3 +50,12 @@ does not show that an adapter called `complete` at the right I/O boundary.
 The TLS integration test holds a worker in an actual socket read across recall,
 then sends and retries the permit only after completion. It also checks refusal
 to start a second holder with the same scope in the original state directory.
+
+`CachePublish.v` proves that after recall, no sequence of later holder events
+can authorize publication of a staged read for that or an older grant. A
+permitted publication must match the view and a resident read grant. The
+proof models the locked decision, not the hash function or compilation of the
+Rust lock and copy. `cargo test --locked -p tidefs-delegation-rpc --test
+volume_cache` exercises the implementation on three real member files: it
+checks placement-independent logical identity, a verified warm hit, refusal
+after recall, and that discarded fills cannot mask a later media error.

@@ -2328,6 +2328,8 @@ dependencies = [
  "rcgen",
  "rustls",
  "tempfile",
+ "tidefs-canonical-frame",
+ "tidefs-local-member",
 ]
 
 [[package]]

@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use crate::{Access, GateError, Holder, Use};
+use std::{
+    collections::VecDeque,
+    num::NonZeroU64,
+    sync::{Arc, Mutex},
+};
+use tidefs_canonical_frame::{FrameRef, MAX_PAYLOAD};
+use tidefs_local_member::{AttachedVolume, Error, VolumeProjection};
+
+const CACHE_FRAMES: usize = 32;
+#[derive(Debug)]
+pub enum CacheReadError {
+    Gate(GateError),
+    WrongView,
+    Range,
+    Member(Error),
+    Poisoned,
+}
+impl From<GateError> for CacheReadError {
+    fn from(e: GateError) -> Self {
+        Self::Gate(e)
+    }
+}
+impl From<Error> for CacheReadError {
+    fn from(e: Error) -> Self {
+        Self::Member(e)
+    }
+}
+struct Entry {
+    pool: [u8; 16],
+    frame: FrameRef,
+    data: Arc<[u8]>,
+}
+
+/// Bounded FIFO of verified immutable payloads, with no lookup by mutable
+/// offset, path or naked digest. Never lends unpinned cache memory to callers.
+pub struct VolumeCache {
+    frames: Mutex<VecDeque<Entry>>,
+}
+impl Default for VolumeCache {
+    fn default() -> Self {
+        Self {
+            frames: Mutex::new(VecDeque::with_capacity(CACHE_FRAMES)),
+        }
+    }
+}
+impl VolumeCache {
+    /// Stage a bounded synchronous range read. Hits, holes and empty requests
+    /// go through the same admission gate as a member read. No implicit retries.
+    pub fn prepare<'a>(
+        &'a self,
+        holder: &'a Holder,
+        serial: NonZeroU64,
+        map: &VolumeProjection<'_>,
+        offset: u64,
+        len: usize,
+    ) -> Result<PreparedRead<'a>, CacheReadError> {
+        let pin = holder.begin(serial, Access::Read)?;
+        let mut staged = PreparedRead {
+            cache: self,
+            pin: Some(pin),
+            bytes: Vec::new(),
+            fills: Vec::new(),
+        };
+        let s = holder.scope();
+        if s.pool != map.pool()
+            || s.dataset != map.dataset().0
+            || staged
+                .pin
+                .as_ref()
+                .and_then(Use::read_view)
+                .map(|v| v.root_digest)
+                != Some(map.digest())
+        {
+            return Err(CacheReadError::WrongView);
+        }
+        if len > AttachedVolume::MAX_IO_BYTES
+            || offset
+                .checked_add(len as u64)
+                .is_none_or(|end| end > map.capacity())
+        {
+            return Err(CacheReadError::Range);
+        }
+        staged.bytes.resize(len, 0);
+        let mut at = 0;
+        while at < len {
+            let pos = offset + at as u64;
+            let within = (pos % MAX_PAYLOAD as u64) as usize;
+            let n = (MAX_PAYLOAD - within).min(len - at);
+            if let Some(chunk) = map.chunk(pos / MAX_PAYLOAD as u64)? {
+                let frame = chunk.reference();
+                let hit = self
+                    .frames
+                    .lock()
+                    .map_err(|_| CacheReadError::Poisoned)?
+                    .iter()
+                    .find(|e| e.pool == s.pool && e.frame == frame)
+                    .map(|e| e.data.clone());
+                let data = match hit {
+                    Some(d) => d,
+                    None => {
+                        let data: Arc<[u8]> = chunk.read_verified()?.into();
+                        staged.fills.push(Entry {
+                            pool: s.pool,
+                            frame,
+                            data: data.clone(),
+                        });
+                        data
+                    }
+                };
+                staged.bytes[at..at + n].copy_from_slice(&data[within..within + n]);
+            }
+            at += n;
+        }
+        Ok(staged)
+    }
+}
+
+/// All media I/O has finished. The private bytes have not yet been published.
+/// Dropping discards all private results; there is no queued I/O to abandon.
+#[must_use = "publish to the synchronous caller, or discard the read"]
+pub struct PreparedRead<'a> {
+    cache: &'a VolumeCache,
+    pin: Option<Use<'a>>,
+    bytes: Vec<u8>,
+    fills: Vec<Entry>,
+}
+impl PreparedRead<'_> {
+    pub fn publish(mut self, dst: &mut [u8]) -> Result<(), CacheReadError> {
+        if dst.len() != self.bytes.len() {
+            return Err(CacheReadError::Range);
+        }
+        let mut frames = self
+            .cache
+            .frames
+            .lock()
+            .map_err(|_| CacheReadError::Poisoned)?;
+        self.pin
+            .as_ref()
+            .expect("pin until drop")
+            .publish_read(|| {
+                for e in self.fills.drain(..) {
+                    if frames
+                        .iter()
+                        .any(|entry| entry.pool == e.pool && entry.frame == e.frame)
+                    {
+                        continue;
+                    }
+                    if frames.len() == CACHE_FRAMES {
+                        frames.pop_front();
+                    }
+                    frames.push_back(e);
+                }
+                dst.copy_from_slice(&self.bytes);
+            })?;
+        Ok(())
+    }
+}
+impl Drop for PreparedRead<'_> {
+    fn drop(&mut self) {
+        if let Some(pin) = self.pin.take() {
+            let _ = pin.complete();
+        }
+    }
+}

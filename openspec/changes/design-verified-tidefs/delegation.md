@@ -168,6 +168,36 @@ safety rather than restoring unknown in-flight uses. It does not survive cloning
 or rolling back the host and keys, prove filesystem barriers on target hardware,
 or provide an external fence. Provisioning must budget markers across incarnations.
 
+### Implemented read-only volume cache
+
+The [delegated volume read](../../../crates/tidefs-delegation-rpc/src/cache.rs)
+serves a synchronous caller's byte buffer. Before looking in the cache (including
+for an empty request or a hole), it takes an operation pin on the read grant and
+checks the pool, dataset and logical read-map digest. A writer's initial view is
+not a current read grant. The authority must supply the digest for its committed
+applied index; a local member digest is not evidence that the index committed.
+
+The [map projection](../../../crates/tidefs-local-member/src/volume_projection.rs)
+is available only from a recovered volume. The BLAKE3 preimage is the ASCII tag
+`TIDEFS:VOLUME:READ-MAP:v1` followed by NUL, the 16-byte pool and dataset IDs,
+u64 capacity, u64 allocated chunk count, then `(u64 ordinal, u64 frame version,
+u32 payload length, 32-byte frame digest)` for each allocated chunk in ascending
+ordinal order. Integers are little-endian. All entries use the existing raw
+volume data object and format-1 chunk geometry. The pool recovery walk checks
+frame identities and lengths; capacity and absent entries determine holes.
+Unlike the physical pool root stamp, this identity excludes member addresses,
+allocator state, and unrelated datasets. It is not a pool checkpoint.
+
+The cache retains at most 32 immutable, verified frame payloads, keyed by pool
+and full `FrameRef`. A miss reads and verifies the whole member frame. A staged
+range (at most 128 KiB) and any fills remain private. Under the same holder lock
+that closes admission on recall, publication rechecks the grant and view, installs
+the fills and copies the result. If recall wins, it does neither. No device I/O
+runs under this lock. Discarding a private result after synchronous I/O drains is
+safe; dropping an unresolved device operation is not. Cached bytes can outlive
+their grant, but every later lookup must independently resolve its current map.
+This covers neither a guest buffer delivered asynchronously nor kernel cache hits.
+
 ## Sources, evidence and integration order
 
 The [Raft extended paper](https://raft.github.io/raft.pdf) (§§5–8) governs replicated decisions. [RFC 8881 §10.4](https://www.rfc-editor.org/rfc/rfc8881.html#section-10.4) distinguishes recall and return; its lease-expiry policy is **not** adopted.

@@ -108,6 +108,9 @@ impl Holder {
             tls: Arc::new(tls),
         })
     }
+    pub(crate) fn scope(&self) -> Scope {
+        self.scope
+    }
     fn lock(&self) -> Result<MutexGuard<'_, Gate>, GateError> {
         self.gate.lock().map_err(|_| GateError::Poisoned)
     }
@@ -150,6 +153,7 @@ impl Holder {
         g.pins += 1;
         Ok(Use {
             holder: self,
+            serial,
             read_view: (o.mode == Access::Read).then_some(o.view),
         })
     }
@@ -177,6 +181,7 @@ impl Holder {
 #[must_use = "a lost use token leaves its grant pinned"]
 pub struct Use<'a> {
     holder: &'a Holder,
+    serial: NonZeroU64,
     read_view: Option<BoundView>,
 }
 impl Use<'_> {
@@ -184,6 +189,20 @@ impl Use<'_> {
     /// instead resolve its latest committed state and any outstanding mutation.
     pub fn read_view(&self) -> Option<BoundView> {
         self.read_view
+    }
+    // Keep the final bounded memory copy and cache installation atomic with
+    // admission closure. Internal callers must not perform I/O or wait here.
+    pub(crate) fn publish_read(&self, publish: impl FnOnce()) -> Result<(), GateError> {
+        let g = self.holder.lock()?;
+        if self.serial.get() <= g.stopped
+            || !g.active.is_some_and(|o| {
+                o.mode == Access::Read && o.serial == self.serial && Some(o.view) == self.read_view
+            })
+        {
+            return Err(GateError::Retired);
+        }
+        publish();
+        Ok(())
     }
     pub fn complete(self) -> Result<(), GateError> {
         let mut g = self.holder.lock()?;
