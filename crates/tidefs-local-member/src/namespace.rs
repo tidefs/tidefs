@@ -17,8 +17,12 @@ mod file_edit_receipt;
 mod file_edit_scope;
 #[path = "hard_link.rs"]
 mod hard_link;
+#[path = "name_publication.rs"]
+mod name_publication;
 #[path = "namespace_barrier.rs"]
 mod namespace_barrier;
+#[path = "unlink.rs"]
+mod unlink;
 // The pure selector comes from the Rocq rename model; see proofs/local-namespace.
 enum Action {
     Missing,
@@ -263,6 +267,7 @@ impl LocalPool {
         let bytes = include!("manifest_append.inc")?;
         self.stage_fs(id, generation, Tree::FsRoot, &bytes)
     }
+    #[cfg(test)]
     fn finish_fs(
         &mut self,
         id: DatasetId,
@@ -415,7 +420,9 @@ impl LocalPool {
         valid_name(to)?;
         match stage_rename(&mut s.names, from, to, source, mode)? {
             RenameEffect::Keep => Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0),
-            RenameEffect::Publish(displaced) => self.publish_names(id, s, g, displaced),
+            RenameEffect::Publish(displaced) => {
+                self.publish_names(id, s, g, displaced, FreshMember::publish_root)
+            }
         }
     }
     fn link_inode(
@@ -471,7 +478,31 @@ impl LocalPool {
         valid_name(name)?;
         let mut s = fs(&self.catalog, id)?.clone();
         let old = s.names.remove(name).ok_or(Error::NameNotFound)?;
-        self.publish_names(id, s, g, Some(old))
+        self.finish_unlink(id, s, g, old, name, FreshMember::publish_root)
+    }
+    fn finish_unlink(
+        &mut self,
+        id: DatasetId,
+        s: Filesystem,
+        g: NonZeroU64,
+        n: NonZeroU64,
+        name: &[u8],
+        labels: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
+    ) -> Result<RootStamp, Error> {
+        let file = fs(&self.catalog, id)?
+            .inodes
+            .get(&n)
+            .ok_or(Error::NameNotFound)?
+            .clone();
+        let removal = unlink::Removal {
+            id,
+            inode: n,
+            name,
+            file: &file,
+        };
+        self.publish_names(id, s, g, Some(n), |writer, roots| {
+            removal.publish(writer, roots, labels)
+        })
     }
     fn publish_names(
         &mut self,
@@ -479,6 +510,7 @@ impl LocalPool {
         mut s: Filesystem,
         g: NonZeroU64,
         displaced: Option<NonZeroU64>,
+        publish: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<RootStamp, Error> {
         let table_changed = prune_last_link(&s.names, &mut s.inodes, displaced);
         self.reserve(if table_changed { 5 } else { 4 })?;
@@ -491,7 +523,7 @@ impl LocalPool {
                 &encode_linked_inodes(self.member.member.identity, id, g, &s.names, &s.inodes)?,
             )?;
         }
-        self.finish_fs(id, s, g)
+        self.finish_fs_using(id, s, g, publish)
     }
     pub fn open_file(&mut self, id: DatasetId, name: &[u8]) -> Result<FileHandle, Error> {
         self.member.require_writer()?;

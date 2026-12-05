@@ -1083,16 +1083,28 @@ fn mounted_create_reserves_its_name_and_publication_before_appending() {
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_create_does_not_return_a_handle_if_recovery_cannot_read_a_sibling() {
-    damaged_name_publication(false);
+    damaged_name_publication(NameChange::Create);
 }
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_link_refuses_an_unreadable_source_before_writing_labels() {
-    damaged_name_publication(true);
+    damaged_name_publication(NameChange::Link);
 }
 
-fn damaged_name_publication(link: bool) {
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_unlink_refuses_to_drop_the_last_name_of_an_unreadable_open_file() {
+    damaged_name_publication(NameChange::Unlink);
+}
+
+enum NameChange {
+    Create,
+    Link,
+    Unlink,
+}
+
+fn damaged_name_publication(change: NameChange) {
     use std::os::unix::fs::{FileExt, OpenOptionsExt};
     use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
     let t = tempfile::tempdir().unwrap();
@@ -1105,6 +1117,11 @@ fn damaged_name_publication(link: bool) {
     let prior = p.create_file(FS, b"sibling", &data).unwrap();
     drop(p);
     let guard = mount(t, true, prior.generation.get());
+    let pin = if matches!(change, NameChange::Unlink) {
+        Some(fs::File::open(point.join("sibling")).unwrap())
+    } else {
+        None
+    };
     let before = fs::read(&member).unwrap();
     let hits: Vec<_> = before
         .chunks_exact(FRAME_BYTES)
@@ -1116,18 +1133,16 @@ fn damaged_name_publication(link: bool) {
     let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
     raw.write_all_at(b"!", hits[0]).unwrap();
     raw.sync_all().unwrap();
-    let publish = |name: &str| {
-        if link {
-            fs::hard_link(point.join("sibling"), point.join(name))
-        } else {
-            fs::OpenOptions::new()
-                .create_new(true)
-                .read(true)
-                .write(true)
-                .mode(0o600)
-                .open(point.join(name))
-                .map(drop)
-        }
+    let publish = |name: &str| match change {
+        NameChange::Unlink => fs::remove_file(point.join("sibling")),
+        NameChange::Link => fs::hard_link(point.join("sibling"), point.join(name)),
+        NameChange::Create => fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(point.join(name))
+            .map(drop),
     };
     let result = publish("new");
     raw.write_all_at(&data[..1], hits[0]).unwrap();
@@ -1139,13 +1154,13 @@ fn damaged_name_publication(link: bool) {
         Some(5)
     );
     assert_eq!(publish("retry").unwrap_err().raw_os_error(), Some(5));
-    drop(raw);
+    drop((raw, pin));
     let _dir = unmount(guard);
     let r = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
     let v = r.recover_pool(prior.generation.get()).unwrap();
     assert_eq!(v.read_named_file(FS, b"sibling").unwrap(), data);
-    if link {
-        // Unlike create, link must verify this existing file before publishing.
+    if !matches!(change, NameChange::Create) {
+        // Both link and unlink must verify the existing file before publishing.
         let after = fs::read(&member).unwrap();
         let labels = LABEL_AREA_BYTES as usize;
         assert!(after[..labels] == before[..labels]);

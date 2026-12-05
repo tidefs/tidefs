@@ -322,6 +322,71 @@ mod tests {
     }
 
     #[test]
+    fn unlink_checks_which_alias_disappears_and_preserves_every_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for fault in ["wrong alias", "collateral rename", "late damage"] {
+            let path = dir.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 80 * BLOCK).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(id, b"victim", b"keep pinned").unwrap();
+            let mut prior = p.create_file(id, b"sibling", b"keep named").unwrap();
+            let h = p.open_file(id, b"victim").unwrap();
+            let n = h.inode;
+            if fault == "wrong alias" {
+                prior = p.link_inode(id, n, b"alias").unwrap();
+            }
+            let g = p.revision().unwrap();
+            let mut s = fs(&p.catalog, id).unwrap().clone();
+            let at =
+                s.inodes.get(&n).unwrap().root.offset + tidefs_canonical_frame::HEADER_BYTES as u64;
+            s.names
+                .remove(if fault == "wrong alias" {
+                    b"alias".as_slice()
+                } else {
+                    b"victim".as_slice()
+                })
+                .unwrap();
+            if fault == "collateral rename" {
+                let k = s.names.remove(b"sibling".as_slice()).unwrap();
+                s.names.insert(b"changed".to_vec(), k);
+            }
+            let mut labels = false;
+            let r = p.finish_unlink(id, s, g, n, b"victim", |w, roots| {
+                labels = true;
+                if fault == "late damage" {
+                    w.publish_with_damage(roots, at)
+                } else {
+                    w.publish_root(roots)
+                }
+            });
+            assert!(r.is_err(), "acknowledged invalid unlink ({fault}): {r:?}");
+            assert_eq!(labels, fault == "late damage");
+            assert_eq!(fs(&p.catalog, id).unwrap().lookup(b"victim").unwrap().0, n);
+            assert!(matches!(p.read_handle(&h), Err(Error::WriterFenced)));
+            drop(p);
+            let rd = MemberReader::open(&path, owner).unwrap();
+            if labels {
+                assert!(rd.recover_root(g.get()).is_ok());
+                assert!(rd.recover_pool(g.get()).is_err());
+            } else {
+                let v = rd.recover_pool(prior.generation.get()).unwrap();
+                assert_eq!(v.stamp(), prior);
+                assert_eq!(v.read_named_file(id, b"victim").unwrap(), b"keep pinned");
+                assert_eq!(v.read_named_file(id, b"sibling").unwrap(), b"keep named");
+                if fault == "wrong alias" {
+                    assert_eq!(v.read_named_file(id, b"alias").unwrap(), b"keep pinned");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hard_link_refuses_a_misdirected_name_and_a_label_time_read_failure() {
         let t = tempfile::tempdir().unwrap();
         let owner = MemberIdentity {

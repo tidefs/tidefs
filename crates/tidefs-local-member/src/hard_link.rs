@@ -41,47 +41,27 @@ impl Link<'_> {
         roots: RootSet,
         labels: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<RootStamp, Error> {
-        let result = (|| {
-            let (stamp, prior_roots) = writer.head.ok_or(Error::NoPublishedRoot)?;
-            let prior = RecoveredRoot {
-                stamp,
-                roots: prior_roots,
-            };
-            let next = stamp
-                .generation
-                .checked_add(1)
-                .ok_or(Error::RootGenerationExhausted)?;
-            self.check(writer.reader(), prior_roots, roots)?;
-            let written = labels(writer, roots)?;
-            if written.generation != next {
-                return Err(Error::InvalidRoot);
-            }
-            let reader = writer.reader();
-            let (view, _) = reader.recover_checked(next.get(), |scan| {
-                volume_flush::held(scan, written, roots)?;
-                if scan.records.first().map(|r| r.root) != Some(prior) {
-                    return Err(Error::AmbiguousRoots);
+        name_publication::checked(
+            writer,
+            roots,
+            labels,
+            |reader, old, new| self.check(reader, old, new).map(drop),
+            |view, prior_roots| {
+                let s = fs(&view.catalog, self.id)?;
+                let (inode, recovered) = s.lookup(self.name)?;
+                if inode != self.inode || recovered != self.file {
+                    return Err(Error::InvalidNamespace);
+                }
+                let source = Link {
+                    file: recovered,
+                    ..*self
+                }
+                .check(view.reader, prior_roots, view.root.roots)?;
+                if s.lookup(&source)? != (inode, recovered) {
+                    return Err(Error::InvalidNamespace);
                 }
                 Ok(())
-            })?;
-            if view.first_free != writer.next {
-                return Err(Error::InvalidAllocation);
-            }
-            let s = fs(&view.catalog, self.id)?;
-            let (inode, recovered) = s.lookup(self.name)?;
-            if inode != self.inode || recovered != self.file {
-                return Err(Error::InvalidNamespace);
-            }
-            let source = Link {
-                file: recovered,
-                ..*self
-            }
-            .check(reader, prior_roots, view.root.roots)?;
-            if s.lookup(&source)? != (inode, recovered) {
-                return Err(Error::InvalidNamespace);
-            }
-            Ok(written)
-        })();
-        result.inspect_err(|_| writer.fenced = true)
+            },
+        )
     }
 }
