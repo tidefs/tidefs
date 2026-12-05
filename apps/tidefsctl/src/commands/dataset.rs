@@ -1110,7 +1110,7 @@ fn create_canonical_dataset(
     member: &str,
 ) -> Result<(), String> {
     use super::pool::canonical_id;
-    use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, NewDataset};
+    use tidefs_local_member::{DatasetId, DatasetSpec, LocalPool, MemberIdentity};
     let Some([path]) = args.devices.as_deref() else {
         return Err("canonical create requires exactly one member path".into());
     };
@@ -1121,8 +1121,8 @@ fn create_canonical_dataset(
     let dataset = DatasetId(canonical_id(&target.dataset)?);
     // The command parser requires --size for volumes and does not define it for filesystems.
     let new = match args.size {
-        None => NewDataset::Filesystem,
-        Some(capacity) => NewDataset::Volume { capacity },
+        None => DatasetSpec::Filesystem,
+        Some(capacity) => DatasetSpec::Volume { capacity },
     };
     let stamp = LocalPool::create_dataset_offline(
         path,

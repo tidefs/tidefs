@@ -265,8 +265,8 @@ impl LocalPool {
     }
     pub fn create_filesystem(&mut self, id: DatasetId) -> Result<RootStamp, Error> {
         let g = self.revision()?;
-        NewDataset::Filesystem.admit(&self.catalog, self.member.member.identity.pool, id)?;
-        self.reserve(NewDataset::Filesystem.frames())?;
+        DatasetSpec::Filesystem.admit(&self.catalog, self.member.member.identity.pool, id)?;
+        self.reserve(DatasetSpec::Filesystem.creation_frames())?;
         let dir = self.stage_fs(id, g, Tree::Names, &Tree::Names.encode(&[])?)?;
         let table = self.stage_fs(id, g, Tree::Inodes, &Tree::Inodes.encode(&[])?)?;
         let manifest = self.stage_fs(id, g, Tree::FsRoot, &encode_fsroot(dir, table)?)?;

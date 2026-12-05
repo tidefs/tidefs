@@ -11,7 +11,7 @@ mod leaf;
 mod pool;
 mod root;
 pub use pool::{
-    AttachedNamespace, AttachedVolume, FileHandle, LocalPool, NewDataset, PoolView,
+    AttachedNamespace, AttachedVolume, DatasetSpec, FileHandle, LocalPool, PoolView,
     ReadOnlyNamespace,
 };
 pub use root::{PoolTree, RecoveredRoot, RootCopy, RootPair, RootSet, RootStamp};

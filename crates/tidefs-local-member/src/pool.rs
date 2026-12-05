@@ -22,14 +22,14 @@ const CHUNK: u64 = MAX_PAYLOAD as u64;
 const MAX_IO: usize = 128 * 1024;
 type Catalog = BTreeMap<[u8; 16], Dataset>;
 
-/// Initial contents of a new dataset. A sparse volume reserves no data frames.
+/// Dataset type and logical geometry. Volume capacity is not allocated space.
 #[derive(Clone, Copy)]
-pub enum NewDataset {
+pub enum DatasetSpec {
     Filesystem,
     Volume { capacity: u64 },
 }
-impl NewDataset {
-    fn frames(self) -> u64 {
+impl DatasetSpec {
+    fn creation_frames(self) -> u64 {
         // Dataset leaves plus the catalog and allocator for the new root.
         match self {
             Self::Filesystem => 5,
@@ -173,6 +173,22 @@ impl PoolView<'_> {
     }
     pub fn stamp(&self) -> RootStamp {
         self.root.stamp
+    }
+    /// Full member length, including both label areas.
+    pub fn member_bytes(&self) -> u64 {
+        self.reader.layout.size
+    }
+    /// Dataset inventory at this verified root, in ascending raw ID order.
+    pub fn datasets(&self) -> impl ExactSizeIterator<Item = (DatasetId, DatasetSpec)> + '_ {
+        self.catalog.iter().map(|(id, d)| {
+            let spec = match d {
+                Dataset::Filesystem(_) => DatasetSpec::Filesystem,
+                Dataset::Volume(v) => DatasetSpec::Volume {
+                    capacity: v.capacity,
+                },
+            };
+            (DatasetId(*id), spec)
+        })
     }
     /// Committed suffix size, not writable admission or post-crash reuse authority.
     pub fn remaining_append_bytes(&self) -> u64 {
@@ -415,14 +431,15 @@ impl LocalPool {
         member: MemberIdentity,
         minimum: u64,
         id: DatasetId,
-        new: NewDataset,
+        new: DatasetSpec,
     ) -> Result<RootStamp, Error> {
-        let mut writer = Self::import_checked(path, member, minimum, new.frames(), |catalog| {
-            new.admit(catalog, member.pool, id)
-        })?;
+        let mut writer =
+            Self::import_checked(path, member, minimum, new.creation_frames(), |catalog| {
+                new.admit(catalog, member.pool, id)
+            })?;
         match new {
-            NewDataset::Filesystem => writer.create_filesystem(id),
-            NewDataset::Volume { capacity } => writer.create_volume(id, capacity),
+            DatasetSpec::Filesystem => writer.create_filesystem(id),
+            DatasetSpec::Volume { capacity } => writer.create_volume(id, capacity),
         }
     }
 
@@ -523,9 +540,9 @@ impl LocalPool {
     }
     pub fn create_volume(&mut self, id: DatasetId, capacity: u64) -> Result<RootStamp, Error> {
         let g = self.revision()?;
-        let new = NewDataset::Volume { capacity };
+        let new = DatasetSpec::Volume { capacity };
         new.admit(&self.catalog, self.member.member.identity.pool, id)?;
-        self.reserve(new.frames())?;
+        self.reserve(new.creation_frames())?;
         let manifest = self
             .member
             .persist_frame(key(id, Kind::Metadata, 0, g), &Tree::Volume.encode(&[])?)?;

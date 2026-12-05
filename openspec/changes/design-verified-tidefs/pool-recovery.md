@@ -64,6 +64,8 @@ Run only in a disposable guest with no existing ublk exports, `prlimit` from uti
 
 ### Read-only status of a canonical member
 
+The verified catalog lists each filesystem and volume by its 32-digit ID. `volume_capacity_bytes` is the volume's logical size, including holes; it is not a reservation. `member_bytes` includes label areas. `committed_append_bytes` is the unused suffix described by the committed allocator. Interrupted writes can occupy part of that suffix, so it is not a promise of writable capacity. Status does not scan for abandoned writes or take ownership.
+
 `tidefsctl pool status POOL_ID --canonical-member MEMBER_ID --devices MEMBER_FILE [--minimum-generation N] [--json]` takes a shared lock and verifies the retained graphs before reporting a generation and root digest. It does not repair slots, advance ownership, or fall back to another format. A writer holding the file, conflicting descriptors, a damaged reachable frame, or a root below the requested floor produces an error rather than a partial success report.
 
 `root_slots` lists the primary and backup descriptors for even and odd generations. `valid` carries a generation; `damaged` means the checksum failed and the generation field is not evidence; `blank` means all zeros. `root_copies_match` compares descriptor copies, not disks or replicas. For the captured cut it is false: the even primary still holds generation 4, its backup is damaged, and both odd copies hold generation 5. Status verifies generation 5 without rewriting any bytes; it refuses a floor of 6. A later writable import can publish generation 6 normally.

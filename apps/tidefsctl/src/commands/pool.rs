@@ -2461,7 +2461,7 @@ fn canonical_status(
     minimum: u64,
     json: bool,
 ) -> Result<(), String> {
-    use tidefs_local_member::{MemberIdentity, MemberReader, RootCopy};
+    use tidefs_local_member::{DatasetSpec, MemberIdentity, MemberReader, RootCopy};
     let [path] = devices else {
         return Err("canonical status requires exactly one member path".into());
     };
@@ -2489,7 +2489,14 @@ fn canonical_status(
     let digest = blake3::Hash::from_bytes(stamp.digest).to_hex();
     let pairs = view.root_pairs();
     let redundant = pairs.iter().all(|p| p.primary == p.backup);
+    let datasets = view
+        .datasets()
+        .map(|(id, spec)| (format!("{:032x}", u128::from_be_bytes(id.0)), spec));
     if json {
+        let rows: Vec<_> = datasets.map(|(id, spec)| match spec {
+            DatasetSpec::Filesystem => serde_json::json!({"dataset_id":id,"type":"filesystem"}),
+            DatasetSpec::Volume { capacity } => serde_json::json!({"dataset_id":id,"type":"volume","volume_capacity_bytes":capacity}),
+        }).collect();
         let slots: Vec<_> = pairs.into_iter().enumerate().map(|(parity,p)| {
             serde_json::json!({"parity":parity, "primary":slot(p.primary), "backup":slot(p.backup)})
         }).collect();
@@ -2497,11 +2504,26 @@ fn canonical_status(
             "format":"canonical-member-v1",
             "pool_id":pool.to_ascii_lowercase(), "member_id":member.to_ascii_lowercase(),
             "generation":stamp.generation.get(), "root_digest":digest.as_str(),
-            "root_copies_match":redundant, "root_slots":slots
+            "root_copies_match":redundant, "root_slots":slots,
+            "member_bytes":view.member_bytes(), "committed_append_bytes":view.remaining_append_bytes(), "datasets":rows
         });
         println!("{report}");
     } else {
         println!("Canonical member {member} of pool {pool} (offline, read-only)\nVerified generation: {}\nRoot digest: {}",stamp.generation,digest);
+        println!(
+            "Member size: {} bytes\nCommitted append space: {} bytes (before writable recovery)",
+            view.member_bytes(),
+            view.remaining_append_bytes()
+        );
+        println!("Datasets: {}", datasets.len());
+        for (id, spec) in datasets {
+            match spec {
+                DatasetSpec::Filesystem => println!("  filesystem {id}"),
+                DatasetSpec::Volume { capacity } => {
+                    println!("  volume {id}: {capacity} logical bytes")
+                }
+            }
+        }
         for (i, p) in pairs.iter().enumerate() {
             println!(
                 "Parity {i}: primary {}, backup {}",
