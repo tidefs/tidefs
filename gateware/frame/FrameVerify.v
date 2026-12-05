@@ -124,7 +124,8 @@ Definition advance : expr := with_status {{
   let wrong := (`cut 261 6 {{sample}}` != |6`d32|) ||
                (`bit 260 {{sample}}` != (read0(Beats) == |8`d127|)) in
   let stop := abort || refuse || (accept && wrong) in
-  let receiptBit := `ReceiptMatch.receipt_next {{Ob~0}}
+  (* Command capture starts a new receipt lifetime, even for an identical word. *)
+  let receiptBit := `ReceiptMatch.receipt_next {{idle && start}}
     {{pending && !(stop || refuse)}} {{read0(ReceiptSeen)}} {{sample}} {{join}}
     name ticket binding manifest` in
   (`advance_hash {{stop ++ (idle && start) ++ accept ++ Ob~0 ++ data}}`);

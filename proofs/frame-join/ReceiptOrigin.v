@@ -12,6 +12,7 @@ Lemma rise_sample (s:state) word b : Bits.single s.[ReceiptSeen] = false ->
 Proof. unfold sample_word. destruct (valid 259 b || valid 387 word) eqn:C.
  - intros _ H. change (false=true) in H. discriminate.
  - apply Bool.orb_false_iff in C as [R V]. unfold receipt_value. intros H. rewrite R,H.
+   destruct (open_slot s && valid 258 b); [discriminate|].
    cbn [orb]. rewrite Bool.andb_true_iff. tauto.
 Qed.
 Theorem compiled_receipt_origin s io : edge s io -> let r := lower_r s in let b := incoming s io in

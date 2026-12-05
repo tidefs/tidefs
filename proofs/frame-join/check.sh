@@ -7,13 +7,13 @@ koika=$(cd "$1" && pwd -P)
 src=$(cd "$(dirname "$0")" && pwd -P)
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/tidefs-receipt-proof.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
-for m in FrameJoin ReceiptRefinement FileProducer ReceiptABI FileDelivery RegisterFrame SlotIdentity SlotCycle ReadPort SlotPort SlotHold SlotRelease SlotRetire SlotStable SlotVerdict WriteProjection ReceiptTree ReceiptWrite ReceiptCycle ReceiptOrigin; do cp "$src/$m.v" "$scratch/"; done
+for m in FrameJoin ReceiptRefinement FileProducer ReceiptABI FileDelivery RegisterFrame SlotIdentity SlotCycle ReadPort SlotPort SlotHold SlotRelease SlotRetire SlotStable SlotVerdict WriteProjection ReceiptTree ReceiptWrite ReceiptCycle ReceiptOrigin ReceiptLifetime; do cp "$src/$m.v" "$scratch/"; done
 for m in ReceiptMatch FrameHash FrameCheck FrameVerify VerifyCircuit; do cp "$src/../../gateware/frame/$m.v" "$scratch/"; done
 cd "$scratch"
-for m in FrameJoin ReceiptMatch ReceiptRefinement FileProducer ReceiptABI FileDelivery FrameHash FrameCheck FrameVerify VerifyCircuit RegisterFrame SlotIdentity SlotCycle ReadPort SlotPort SlotHold SlotRelease SlotRetire SlotStable SlotVerdict WriteProjection ReceiptTree ReceiptWrite ReceiptCycle ReceiptOrigin; do coqc -q -R "$koika" Koika "$m.v"; done
-coqchk -silent -R "$koika" Koika ReceiptOrigin
-for thm in match_true_iff latch_exact receipt_tick_refines wire_exact produced_word_is_published compiled_command_word port_identity callback_exact compiled_stall compiled_retirement port_stable_iff stable_payload compiled_receipt compiled_receipt_origin receipt_edge_refines file_receipt_edge; do
-  printf 'Require Import ReceiptRefinement FileDelivery SlotCycle SlotPort SlotHold SlotRetire SlotVerdict ReceiptCycle ReceiptOrigin.\nPrint Assumptions %s.\n' "$thm" > Audit.v
+for m in FrameJoin ReceiptMatch ReceiptRefinement FileProducer ReceiptABI FileDelivery FrameHash FrameCheck FrameVerify VerifyCircuit RegisterFrame SlotIdentity SlotCycle ReadPort SlotPort SlotHold SlotRelease SlotRetire SlotStable SlotVerdict WriteProjection ReceiptTree ReceiptWrite ReceiptCycle ReceiptOrigin ReceiptLifetime; do coqc -q -R "$koika" Koika "$m.v"; done
+coqchk -silent -R "$koika" Koika ReceiptLifetime
+for thm in match_true_iff latch_exact receipt_tick_refines wire_exact produced_word_is_published compiled_command_word port_identity callback_exact compiled_stall compiled_retirement port_stable_iff stable_payload compiled_receipt compiled_receipt_origin receipt_edge_refines file_receipt_edge capture_is_write compiled_capture_clears stable_receipt_history; do
+  printf 'Require Import ReceiptRefinement FileDelivery SlotCycle SlotPort SlotHold SlotRetire SlotVerdict ReceiptCycle ReceiptOrigin ReceiptLifetime.\nPrint Assumptions %s.\n' "$thm" > Audit.v
   coqc -q -R "$koika" Koika Audit.v > audit.log
   grep -qx 'Closed under the global context' audit.log || { cat audit.log >&2; exit 1; }
   echo "Checked $thm (closed under the global context)"

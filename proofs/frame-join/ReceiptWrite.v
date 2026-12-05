@@ -23,10 +23,13 @@ Definition receipt_listens (s:state) (b:bits 1726) :=
  let stop := (abort || refuse) || ((ready && valid 257 b) && wrong) in
  pending s && negb (stop || refuse).
 Definition receipt_value (s:state) (b:bits 1726) := if valid 259 b then false else
+ if open_slot s && valid 258 b then false else
  flag s ReceiptSeen || (receipt_listens s b && receipt_matches s b).
 Local Opaque Bits.slice vect_extend_end beq_dec Bits.unsigned_gt vect_app.
 Lemma receipt_projection_exact (s:state) b old : receipt_projection s b old = Some (Ob~(receipt_value s b)).
 Proof.
- change ((if valid 259 b then Some (Ob~0) else Some (Ob~(flag s ReceiptSeen || (receipt_listens s b && receipt_matches s b)))) = Some (Ob~(receipt_value s b))).
- unfold receipt_value. destruct (valid 259 b); reflexivity.
+ change ((if valid 259 b then Some (Ob~0) else
+   Some (if open_slot s && valid 258 b then Ob~0 else Ob~(flag s ReceiptSeen || (receipt_listens s b && receipt_matches s b)))) =
+   Some (Ob~(receipt_value s b))).
+ unfold receipt_value. destruct (valid 259 b), (open_slot s && valid 258 b); reflexivity.
 Qed.

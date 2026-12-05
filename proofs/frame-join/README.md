@@ -89,7 +89,7 @@ compiled register circuit. It does not assume every start fires.
 
 `ReceiptCycle.compiled_receipt` checks the next `ReceiptSeen` register in the
 compiled slot. A failed atomic rule leaves it unchanged. A firing rule clears
-it on release; otherwise it retains its old value or accepts a matching
+it on release or command capture; otherwise it retains its old value or accepts a matching
 receipt while the slot is listening. `WriteProjection.v` computes just this
 register’s writes from the lowered action and proves the projection agrees
 with the execution log. Hash updates still run in the actual rule and can
@@ -107,9 +107,24 @@ write, sync and verified readback. Given intact transport, fence coverage,
 and a captured command representing the pending admission, the resulting
 abstract history contains a legal `Receipt` for **that admission**. The
 producer is not assumed to be the consumer: uniqueness of admitted names
-and equality of the delivered record establish identity. This is a one-tick
-result, not proof that a latch already set at the start of a tick belongs to
-the current admission.
+and equality of the delivered record establish identity.
+
+## Receipt lifetime across compiled ticks
+
+`ReceiptLifetime.stable_receipt_history` starts with a clear receipt latch and
+allows an arbitrary finite sequence of port responses. If the last state
+**offers stable-local**, the history contains a tick when a valid receipt
+matched the command and set the latch. From that tick through the offer there
+was no command capture, reset, or accepted result. The 945-bit command word
+at the receipt tick equals the one producing the offer; the incoming record
+matches its session, operation, ticket, binding and digest.
+
+`capture_is_write` identifies capture by an actual committed register write,
+not by a change in the command bits. `compiled_capture_clears` proves that
+even recapturing an identical command clears the latch in that tick. A receipt
+on the start tick cannot qualify the new command. This rules out inheriting
+a latched receipt; it does not authenticate a subsequently replayed packet or
+make reuse of a session/operation identity safe.
 
 ## Completion identity and backpressure
 
@@ -164,9 +179,8 @@ not evidence of a fence.
 command/binding map and outstanding storage effects to the abstract slot and
 trace. For each admitted concrete execution, each tick or software step must
 stutter or emit legal abstract events, including reset/abort and result transfer.
-The execution history must establish register/tag freshness, preserve receipt
-ownership across ticks, and establish the meaning of the checked frame; it may not assume the stable result it is meant
-to prove. Justify the mapping of successful file/device fences separately for
+The execution history must still establish tag freshness at admission and show
+that the count, error flags and hash describe exactly the accepted frame bytes. Justify the mapping of successful file/device fences separately for
 each admitted backing profile. An unknown fence return need not mean the bytes
 are absent. The present projection allows conservative rejection and does not
 specify every error, the physical crash state of the disk, quorum publication

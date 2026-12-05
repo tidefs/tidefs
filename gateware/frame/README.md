@@ -42,7 +42,9 @@ Verify uses ticket zero; Join needs a nonzero session, operation, ticket and
 binding handle. The tag packs session low, operation high. For Join, the rule
 compares the entire receipt against the captured session, operation, ticket,
 handle and expected digest. A receipt can arrive on any tick **after** admission
-while the command is pending. A mismatch is ignored. A match is remembered,
+while the command is pending. Capture clears the receipt latch, even for an
+identical command word; a receipt on the start tick is ignored. A mismatch
+on a later tick is ignored. A match is remembered,
 but cannot override bad frame bytes. When hashing succeeds first, the slot waits
 without exposing a result, even if the caller asserts `take`. It cannot accept
 another command while waiting. The storage adapter, not this slot, earns the
@@ -72,7 +74,10 @@ are the sampled bus and captured fields. `ReceiptOrigin.compiled_receipt_origin`
 checks the whole scheduled tick: a newly set latch requires a valid reply
 matching the captured tag, ticket, binding and digest. `file_receipt_edge`
 connects this transition to the file producer under intact delivery and the
-file-fence coverage assumption. `SlotVerdict.port_stable_iff`
+file-fence coverage assumption. Starting with a clear latch,
+`ReceiptLifetime.stable_receipt_history` shows that no capture, reset or
+accepted result separates the matching receipt from a stable-local offer.
+`SlotVerdict.port_stable_iff`
 connects the outgoing stable bit to the actual receipt latch, Join mode,
 terminal hash and frame checks. This describes the registers at the port,
 not how a write became durable. A separate theorem checks the
