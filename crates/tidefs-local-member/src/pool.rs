@@ -73,7 +73,7 @@ struct Volume {
 
 fn key(id: DatasetId, kind: Kind, ordinal: u64, ver: NonZeroU64) -> FrameKey {
     let tag = match kind {
-        Kind::Metadata => *b"TIDE:VOL:MAP:v1\0",
+        Kind::Metadata => crate::frame_read::VOLUME_MAP_NAME,
         Kind::Data => *b"TIDE:VOL:RAW:v1\0",
     };
     FrameKey {

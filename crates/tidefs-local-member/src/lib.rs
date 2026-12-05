@@ -6,6 +6,7 @@
 //! file and its containing directory: the label checks identity, not ownership.
 //! Writable reimport is limited to the validated local, append-only leaf profile.
 
+mod frame_read;
 mod import;
 mod leaf;
 mod pool;
@@ -147,10 +148,6 @@ impl Layout {
     fn backup(self) -> u64 {
         self.size - LABEL_AREA_BYTES
     }
-
-    fn contains_frame(self, offset: u64) -> bool {
-        offset % BLOCK == 0 && (LABEL_AREA_BYTES..self.backup()).contains(&offset)
-    }
 }
 
 // Identity sector v1. This is not a root slot or a topology vote. Remainder of
@@ -214,21 +211,6 @@ impl MemberReader {
             identity: expected,
             layout,
         })
-    }
-
-    pub fn read_frame(&self, reference: &FramePlacement) -> Result<Vec<u8>, Error> {
-        if reference.identity != self.identity {
-            return Err(Error::WrongMember);
-        }
-        if reference.allocation_generation != VIRGIN {
-            return Err(Error::UnsupportedAllocationGeneration);
-        }
-        if !self.layout.contains_frame(reference.offset) {
-            return Err(Error::InvalidOffset);
-        }
-        let mut bytes = [0; FRAME_BYTES];
-        self.file.read_exact_at(&mut bytes, reference.offset)?;
-        Ok(verify(&reference.frame, &bytes)?.to_vec())
     }
 }
 

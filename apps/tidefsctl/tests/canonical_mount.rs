@@ -225,7 +225,16 @@ fn mounted_replace_survives_killed_writer_and_fresh_writable_takeover() {
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
     use std::os::unix::fs::FileExt;
-    check_corrupt_file_operation(|f, off| f.read_at(&mut [0; 1], off).map(|_| ()));
+    check_corrupt_file_operation(|f, off| {
+        // The middle frame is bad. Its neighbors still verify independently.
+        let mut b = [0; 1];
+        f.read_exact_at(&mut b, off - 1).unwrap();
+        assert_eq!(&b, b"1");
+        f.read_exact_at(&mut b, 2 * off).unwrap();
+        assert_eq!(&b, b"T");
+        // Returning just the good prefix would hide the overlapping frame error.
+        f.read_at(&mut [0; 2], off - 1).map(|_| ())
+    });
 }
 
 #[test]
@@ -256,6 +265,8 @@ fn check_corrupt_file_operation(op: impl FnOnce(&fs::File, u64) -> io::Result<()
     p.create_filesystem(FS).unwrap();
     let mut contents = vec![0x31; MAX_PAYLOAD];
     contents.extend_from_slice(DATA);
+    contents.resize(2 * MAX_PAYLOAD, 0x4c);
+    contents.extend_from_slice(b"Tail");
     let baseline = p.create_file(FS, b"old", &contents).unwrap();
     drop(p);
     let guard = mount(dir, true, baseline.generation.get());

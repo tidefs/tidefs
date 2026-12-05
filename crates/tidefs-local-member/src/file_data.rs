@@ -92,25 +92,7 @@ impl FileData {
         size: u32,
     ) -> Result<Vec<u8>, Error> {
         let len = self.len();
-        if offset >= len as u64 || size == 0 {
-            return Ok(Vec::new());
-        }
-        let mut off = offset as usize;
-        let mut count = (size as usize).min(len - off);
-        let direct = [Chunk::Data(self.root)];
-        let chunks = self.indirect.as_deref().unwrap_or(&direct);
-        let mut out = Vec::with_capacity(count);
-        for chunk in chunks {
-            let width = chunk.len();
-            let (take, next_off, leftover) = include!("read_step.inc");
-            include!("read_piece.inc");
-            off = next_off;
-            count = leftover;
-            if count == 0 {
-                break;
-            }
-        }
-        Ok(out)
+        include!("recovered_read.inc")
     }
 }
 fn key(
