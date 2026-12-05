@@ -75,6 +75,7 @@ mod linux {
         view: AttachedNamespace,
         next: u64,
         handles: BTreeMap<u64, Open>,
+        lookups: BTreeMap<u64, u64>,
         uid: u32,
         gid: u32,
     }
@@ -86,7 +87,7 @@ mod linux {
         match e {
             Error::NameNotFound => libc::ENOENT,
             Error::InvalidName => libc::EINVAL,
-            Error::NoSpace => libc::ENOSPC,
+            Error::NoSpace | Error::ProfileLimit => libc::ENOSPC,
             Error::FileTooLarge => libc::EFBIG,
             Error::NameExists => libc::EEXIST,
             Error::ReadOnly => libc::EROFS,
@@ -105,14 +106,24 @@ mod linux {
             self.view.info(n).map_err(errno)?;
             Ok(n)
         }
-        fn register(&mut self, open: Open) -> Result<u64, i32> {
+        fn allocate_handle(&mut self) -> Result<u64, i32> {
             if self.handles.len() >= 128 {
                 return Err(libc::EMFILE);
             }
             let n = self.next.checked_add(1).ok_or(libc::EOVERFLOW)?;
             self.next = n;
+            Ok(n)
+        }
+        fn register(&mut self, open: Open) -> Result<u64, i32> {
+            let n = self.allocate_handle()?;
             self.handles.insert(n, open);
             Ok(n)
+        }
+        fn remember(&mut self, ino: u64) {
+            if self.view.is_writable() {
+                let refs = self.lookups.entry(ino).or_default();
+                *refs = refs.saturating_add(1);
+            }
         }
         fn file(&self, ino: u64, fh: u64) -> Result<(NonZeroU64, i32), i32> {
             match self.handles.get(&fh) {
@@ -137,7 +148,10 @@ mod linux {
                 let (len, links) = self.view.info(self.inode(node)?).map_err(errno)?;
                 (false, u64::from(len), links)
             };
-            Ok(FileAttr {
+            Ok(self.file_attr(node, size, links, dir))
+        }
+        fn file_attr(&self, node: u64, size: u64, links: u32, dir: bool) -> FileAttr {
+            FileAttr {
                 ino: node,
                 size,
                 blocks: size.div_ceil(512),
@@ -158,7 +172,7 @@ mod linux {
                 rdev: 0,
                 blksize: 4096,
                 flags: 0,
-            })
+            }
         }
     }
     impl Filesystem for Adapter {
@@ -172,9 +186,82 @@ mod linux {
                 .map_err(errno)
                 .and_then(|n| self.attr(n.get()))
             {
-                Ok(a) => r.entry(&Duration::ZERO, &a, a.ino),
+                Ok(a) => {
+                    self.remember(a.ino);
+                    r.entry(&Duration::ZERO, &a, a.ino)
+                }
                 Err(e) => r.error(e),
             }
+        }
+        fn forget(&mut self, _: &Request<'_>, ino: u64, nlookup: u64) {
+            if let Some(refs) = self.lookups.get_mut(&ino) {
+                if *refs != u64::MAX {
+                    *refs = refs.saturating_sub(nlookup);
+                    if *refs == 0 {
+                        self.lookups.remove(&ino);
+                    }
+                }
+            }
+        }
+        fn create(
+            &mut self,
+            req: &Request<'_>,
+            parent: u64,
+            name: &OsStr,
+            mode: u32,
+            umask: u32,
+            flags: i32,
+            r: fuser::ReplyCreate,
+        ) {
+            if !self.view.is_writable() {
+                return r.error(libc::EROFS);
+            }
+            if parent != ROOT {
+                return r.error(libc::ENOTDIR);
+            }
+            // No mode or ownership fields exist on this profile's inode. Never
+            // create a more permissive file than the caller requested.
+            if mode & libc::S_IFMT != libc::S_IFREG
+                || (mode & 0o7777 & !(umask & 0o777)) != 0o600
+                || req.uid() != self.uid
+                || req.gid() != self.gid
+                || flags & libc::O_ACCMODE == 3
+                || flags & libc::O_APPEND != 0
+            {
+                return r.error(libc::EOPNOTSUPP);
+            }
+            // Reserve the open reply before publishing the name: EMFILE must
+            // not leave behind a successful create.
+            let fh = match self.allocate_handle() {
+                Ok(fh) => fh,
+                Err(e) => return r.error(e),
+            };
+            let node = match self.view.create(name.as_bytes(), |n| {
+                self.lookups.contains_key(&n.get())
+                    || self
+                        .handles
+                        .values()
+                        .any(|o| matches!(o, Open::File {ino, ..} if *ino == n.get()))
+            }) {
+                Ok(n) => n.get(),
+                Err(e) => return r.error(errno(e)),
+            };
+            let a = self.file_attr(node, 0, 1, false);
+            self.remember(node);
+            self.handles.insert(
+                fh,
+                Open::File {
+                    ino: node,
+                    mode: flags & libc::O_ACCMODE,
+                },
+            );
+            r.created(
+                &Duration::ZERO,
+                &a,
+                node,
+                fh,
+                fuser::consts::FOPEN_DIRECT_IO,
+            )
         }
         fn getattr(&mut self, _: &Request<'_>, ino: u64, r: ReplyAttr) {
             match self.attr(ino) {
@@ -283,7 +370,10 @@ mod linux {
                 .map_err(errno)
                 .and_then(|_| self.attr(ino))
             {
-                Ok(a) => r.entry(&Duration::ZERO, &a, a.ino),
+                Ok(a) => {
+                    self.remember(a.ino);
+                    r.entry(&Duration::ZERO, &a, a.ino)
+                }
                 Err(e) => r.error(e),
             }
         }
@@ -451,6 +541,7 @@ mod linux {
             view,
             next: 0,
             handles: BTreeMap::new(),
+            lookups: BTreeMap::new(),
             uid: rustix::process::geteuid().as_raw(),
             gid: rustix::process::getegid().as_raw(),
         };

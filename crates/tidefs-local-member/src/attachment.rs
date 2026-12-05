@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Dataset-scoped facade for a single attached namespace. This writable slice
-//! only changes existing inodes and names. Pinning the initial inode set keeps
-//! detached kernel references valid without an unbounded orphan table.
+//! Dataset-scoped facade for one attached namespace. Pins retain the last
+//! verified placement of a detached but still referenced inode.
 use super::*;
 
 pub struct AttachedNamespace(State);
@@ -123,6 +122,32 @@ impl AttachedNamespace {
         bytes[offset as usize..end].copy_from_slice(data);
         pool.replace_inode(*id, n, &bytes)?;
         Ok(())
+    }
+    /// Publish an empty file and pin its inode before returning. At the pin limit,
+    /// the caller identifies any detached inodes it can still address.
+    pub fn create(
+        &mut self,
+        name: &[u8],
+        referenced: impl Fn(NonZeroU64) -> bool,
+    ) -> Result<NonZeroU64, Error> {
+        let State::Edit { pool, id, pins } = &mut self.0 else {
+            return Err(Error::ReadOnly);
+        };
+        pool.member.require_writer()?;
+        if pins.len() >= 128 {
+            let live = fs(&pool.catalog, *id)?;
+            pins.retain(|n, h| {
+                if live.inodes.contains_key(n) || referenced(*n) {
+                    return true;
+                }
+                pool.handles.pins.remove(&h.serial);
+                false
+            });
+        }
+        let serial = pool.handles.next_serial()?;
+        let (stamp, p) = pool.insert_file(*id, name, &[])?;
+        pins.insert(stamp.generation, pool.handles.pin(serial, p));
+        Ok(stamp.generation)
     }
     pub fn rename(&mut self, from: &[u8], to: &[u8], noreplace: bool) -> Result<(), Error> {
         let State::Edit { pool, id, .. } = &mut self.0 else {

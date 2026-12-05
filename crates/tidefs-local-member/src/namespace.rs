@@ -180,6 +180,20 @@ pub(super) struct OpenFiles {
     pins: BTreeMap<u64, FramePlacement>,
 }
 impl OpenFiles {
+    fn next_serial(&self) -> Result<u64, Error> {
+        if self.pins.len() >= 128 {
+            return Err(Error::ProfileLimit);
+        }
+        self.last.checked_add(1).ok_or(Error::ProfileLimit)
+    }
+    fn pin(&mut self, serial: u64, p: FramePlacement) -> FileHandle {
+        self.last = serial;
+        self.pins.insert(serial, p);
+        FileHandle {
+            serial,
+            session: Arc::downgrade(&self.session),
+        }
+    }
     fn placement(&self, h: &FileHandle) -> Result<FramePlacement, Error> {
         if !Weak::ptr_eq(&h.session, &Arc::downgrade(&self.session)) {
             return Err(Error::StaleHandle);
@@ -290,6 +304,14 @@ impl LocalPool {
         name: &[u8],
         bytes: &[u8],
     ) -> Result<RootStamp, Error> {
+        self.insert_file(id, name, bytes).map(|(stamp, _)| stamp)
+    }
+    fn insert_file(
+        &mut self,
+        id: DatasetId,
+        name: &[u8],
+        bytes: &[u8],
+    ) -> Result<(RootStamp, FramePlacement), Error> {
         let g = self.revision()?;
         valid_name(name)?;
         let mut s = fs(&self.catalog, id)?.clone();
@@ -308,7 +330,7 @@ impl LocalPool {
         s.inodes.insert(g, p);
         s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;
         s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
-        self.finish_fs(id, s, g)
+        Ok((self.finish_fs(id, s, g)?, p))
     }
     /// Replace the bytes of a linked regular file, retaining its object identity.
     pub fn set_file_contents(
@@ -409,20 +431,8 @@ impl LocalPool {
     pub fn open_file(&mut self, id: DatasetId, name: &[u8]) -> Result<FileHandle, Error> {
         self.member.require_writer()?;
         let (_, p) = fs(&self.catalog, id)?.lookup(name)?;
-        if self.handles.pins.len() >= 128 {
-            return Err(Error::ProfileLimit);
-        }
-        let n = self
-            .handles
-            .last
-            .checked_add(1)
-            .ok_or(Error::ProfileLimit)?;
-        self.handles.last = n;
-        self.handles.pins.insert(n, p);
-        Ok(FileHandle {
-            serial: n,
-            session: Arc::downgrade(&self.handles.session),
-        })
+        let serial = self.handles.next_serial()?;
+        Ok(self.handles.pin(serial, p))
     }
     pub fn read_handle(&self, h: &FileHandle) -> Result<Vec<u8>, Error> {
         self.member.require_writer()?;
