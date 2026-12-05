@@ -59,3 +59,12 @@ Rust lock and copy. `cargo test --locked -p tidefs-delegation-rpc --test
 volume_cache` exercises the implementation on three real member files: it
 checks placement-independent logical identity, a verified warm hit, refusal
 after recall, and that discarded fills cannot mask a later media error.
+
+`WriterWait.v` checks an arbitrary waiting interval. If a reader reservation
+was present and no committed matching return occurs, unrelated releases,
+recalls, arrivals and writer activation attempts cannot make that reader go
+away or activate the writer. Authenticated but uncommitted evidence has no
+transition. This proof assumes the committed stream rather than constructing
+it. `cargo test --locked -p tidefs-delegation-rpc --test authority_handoff`
+checks the Rust path with two real loopback TLS returns, a blocked writer,
+record replay into a new table and a changed recall round.

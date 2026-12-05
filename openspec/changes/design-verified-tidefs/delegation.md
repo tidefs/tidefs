@@ -137,6 +137,39 @@ test covers two different holders with certificates signed by the same CA.
 It does not establish that a real mount drained, enrolled its key correctly,
 or committed the resulting handoff. RDMA transport binding remains separate.
 
+### Implemented reservation apply and replay
+
+The [authority table](../../../crates/tidefs-delegation-rpc/src/authority.rs)
+projects **one dataset** from the pool's committed log. It accepts consecutive
+indices with nondecreasing entry terms and configuration generations. A slot
+unrelated to this dataset still advances the cursor. The pool applier supplies
+the dataset's actual logical root at that position; a changed root while a read
+reservation survives is an error, not a way to refresh the read grant. The
+caller must halt on replay errors. Don't send an offer while replaying history.
+Recover the entire prefix and establish current leadership before dispatch.
+
+One queued writer, identified by its wait entry's index, stops new readers.
+Up to 128 current reservations can still block it. Activation issues a distinct
+write grant only when no row remains. Queue cancellation needs the exact ticket.
+The applied recall slot supplies its correlation, term and configuration. A
+qualified return produces a proposal, without removing anything. Apply compares
+the full proposal with the current closing row again. Two simultaneous returns
+can apply in either order; replays, superseded rounds and stale-term deliveries
+cannot release a different row. After a term or configuration change, reissue
+outstanding recalls before accepting a new return. Non-release commands use the
+prior applied index as a precondition. Resending the same proposal cannot issue
+a second grant; recovering a client's earlier result still requires the pool's
+durable operation/result table.
+
+The `TDLG` v1 [log payload](../../../crates/tidefs-delegation-rpc/src/authority/log_record.rs)
+is for framed **trusted committed input only**, not a third way to request a
+release. The surrounding pool log must protect payload integrity and bind the
+position, configuration, selected root and commit boundary. Only the leader
+validates TLS; followers replay the same authenticated decision, not a new TLS
+exchange. The integration test reconstructs the table from a complete local
+file prefix with an outstanding reader, then exercises a term change. Neither
+that file nor a single-node flush chooses a quorum or establishes leadership.
+
 ### Implemented holder gate and return sender
 
 The [holder](../../../crates/tidefs-delegation-rpc/src/holder.rs) takes control

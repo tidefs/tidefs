@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 #![forbid(unsafe_code)]
-//! One `Returned` RPC for an already committed recall. The receiver obtains its
-//! expectation from the authority, never from the message. It does not release
-//! a reservation, attest local quiescence, or grant access to data.
+//! Holder, read cache, return RPC and reservation apply for a delegated dataset.
+//! TLS ingress can qualify a release proposal. Only the trusted pool-log apply
+//! path changes the reservation table; this crate does not determine commitment.
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -14,6 +14,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 
+pub mod authority;
 mod cache;
 pub use cache::{CacheReadError, PreparedRead, VolumeCache};
 mod holder;
@@ -40,7 +41,7 @@ impl Recall {
 
 /// The exact leaf certificate enrolled for this holder incarnation. A CA,
 /// hostname, IP address or node ID is not a cache-domain credential.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingRecall {
     pub recall: Recall,
     pub holder_leaf: CertificateDer<'static>,

@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Dataset projection of the committed pool log. This is the deterministic apply
+//! side, not a way of deciding which entries have committed. Replay all entries
+//! (including unrelated slots) before serving. Never instantiate an empty table
+//! on leader change or infer a committed slot from the receipt of a peer RPC.
+use crate::{Access, BoundView, GrantOffer, PendingRecall, QualifiedReturn, Recall, Scope};
+use rustls::pki_types::CertificateDer;
+use std::num::NonZeroU64 as Nz;
+
+mod log_record;
+
+const MAX_HOLDERS: usize = 128;
+const MAX_LEAF: usize = 16 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LogPosition {
+    pub index: Nz,
+    pub term: Nz,
+    pub config: Nz,
+}
+
+/// Supplied by trusted enrollment, not extracted from an offer or return packet.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EnrolledHolder {
+    pub scope: Scope,
+    pub leaf: CertificateDer<'static>,
+}
+#[derive(Clone)]
+enum Action {
+    Read(EnrolledHolder),
+    Wait(EnrolledHolder),
+    Cancel(Nz),
+    Activate(Nz),
+    Recall { scope: Scope, grant: Nz },
+    Release(PendingRecall),
+}
+/// An immutable proposal. Retransmit this same value, not a new acquire request.
+/// `base` makes a replay of a previously decided request a no-op even if the
+/// original holder has since returned. This is not a durable client result log.
+#[derive(Clone)]
+pub struct ReservationCommand {
+    pool: [u8; 16],
+    dataset: [u8; 16],
+    base: u64,
+    action: Action,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Decision {
+    NoChange,
+    Offered(GrantOffer),
+    Waiting(Nz),
+    Cancelled,
+    Recalling,
+    Released,
+    Busy,
+    Stale,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApplyError {
+    OutOfOrder,
+    WrongDataset,
+    ChangedReadRoot,
+    InvalidEnrollment,
+    InvalidRecord,
+}
+struct Row {
+    offer: GrantOffer,
+    client: EnrolledHolder,
+    closing: Option<LogPosition>,
+}
+pub struct Reservations {
+    pool: [u8; 16],
+    dataset: [u8; 16],
+    pos: Option<LogPosition>,
+    rows: Vec<Row>,
+    waiting: Option<(Nz, EnrolledHolder)>,
+    last_serial: u64,
+}
+impl Reservations {
+    pub fn from_genesis(pool: [u8; 16], dataset: [u8; 16]) -> Self {
+        Self {
+            pool,
+            dataset,
+            pos: None,
+            rows: Vec::new(),
+            waiting: None,
+            last_serial: 0,
+        }
+    }
+    fn cmd(&self, action: Action) -> ReservationCommand {
+        ReservationCommand {
+            pool: self.pool,
+            dataset: self.dataset,
+            base: self.pos.map_or(0, |p| p.index.get()),
+            action,
+        }
+    }
+    fn valid(&self, c: &EnrolledHolder) -> bool {
+        c.scope.pool == self.pool
+            && c.scope.dataset == self.dataset
+            && !c.leaf.is_empty()
+            && c.leaf.len() <= MAX_LEAF
+    }
+    pub fn acquire(
+        &self,
+        c: EnrolledHolder,
+        mode: Access,
+    ) -> Result<ReservationCommand, ApplyError> {
+        if !self.valid(&c) {
+            return Err(ApplyError::InvalidEnrollment);
+        }
+        Ok(self.cmd(match mode {
+            Access::Read => Action::Read(c),
+            Access::Write => Action::Wait(c),
+        }))
+    }
+    pub fn activate_writer(&self, ticket: Nz) -> ReservationCommand {
+        self.cmd(Action::Activate(ticket))
+    }
+    pub fn cancel_writer(&self, ticket: Nz) -> ReservationCommand {
+        self.cmd(Action::Cancel(ticket))
+    }
+    /// Outstanding reservations include closing rows, not just holders still accepting work.
+    pub fn blockers(&self) -> impl Iterator<Item = GrantOffer> + '_ {
+        self.rows.iter().map(|r| r.offer)
+    }
+    pub fn waiting_ticket(&self) -> Option<Nz> {
+        self.waiting.as_ref().map(|(ticket, _)| *ticket)
+    }
+    pub fn recall(&self, offer: GrantOffer) -> Result<ReservationCommand, ApplyError> {
+        if (offer.scope.pool, offer.scope.dataset) != (self.pool, self.dataset) {
+            return Err(ApplyError::WrongDataset);
+        }
+        Ok(self.cmd(Action::Recall {
+            scope: offer.scope,
+            grant: offer.serial,
+        }))
+    }
+    /// A snapshot safe to take out of the apply loop during the TLS exchange.
+    pub fn pending(&self, scope: Scope, grant: Nz) -> Option<PendingRecall> {
+        let current = self.pos?;
+        let row = self
+            .rows
+            .iter()
+            .find(|r| r.offer.scope == scope && r.offer.serial == grant)?;
+        let r = row.closing?;
+        if (r.term, r.config) != (current.term, current.config) {
+            return None;
+        }
+        Some(PendingRecall {
+            recall: Recall {
+                scope,
+                grant,
+                term: r.term,
+                config: r.config,
+                correlation: r.index,
+            },
+            holder_leaf: row.client.leaf.clone(),
+        })
+    }
+    pub fn propose_return(&self, evidence: &QualifiedReturn<'_>) -> Option<ReservationCommand> {
+        let r = &evidence.0.recall;
+        let p = self.pending(r.scope, r.grant)?;
+        evidence.matches(&p).then(|| self.cmd(Action::Release(p)))
+    }
+    fn issue(&mut self, c: EnrolledHolder, mode: Access, view: BoundView) -> Decision {
+        // Every issue uses its own distinct log slot, so a valid next log index
+        // implies there is still space for a new serial. Never wrap on overflow.
+        let Some(serial) = self.last_serial.checked_add(1).and_then(Nz::new) else {
+            return Decision::Busy;
+        };
+        let offer = GrantOffer {
+            scope: c.scope,
+            serial,
+            mode,
+            view,
+        };
+        self.rows.push(Row {
+            offer,
+            client: c,
+            closing: None,
+        });
+        self.last_serial = serial.get();
+        Decision::Offered(offer)
+    }
+    /// Trusted pool-applier callback. `root` is this dataset's logical view at
+    /// this COMMITTED index, not a caller's requested root. `None` represents
+    /// a non-reservation slot. Errors indicate incompatible replay input and
+    /// leave state unchanged; a decided refusal still consumes its log slot.
+    pub fn apply_committed(
+        &mut self,
+        pos: LogPosition,
+        root: [u8; 32],
+        cmd: Option<&ReservationCommand>,
+    ) -> Result<Decision, ApplyError> {
+        let base = self.pos.map_or(0, |p| p.index.get());
+        if base.checked_add(1) != Some(pos.index.get())
+            || self
+                .pos
+                .is_some_and(|p| pos.term < p.term || pos.config < p.config)
+        {
+            return Err(ApplyError::OutOfOrder);
+        }
+        if cmd.is_some_and(|c| (c.pool, c.dataset) != (self.pool, self.dataset)) {
+            return Err(ApplyError::WrongDataset);
+        }
+        if self
+            .rows
+            .iter()
+            .any(|r| r.offer.mode == Access::Read && r.offer.view.root_digest != root)
+        {
+            return Err(ApplyError::ChangedReadRoot);
+        }
+        self.pos = Some(pos);
+        let view = BoundView {
+            applied_index: pos.index,
+            root_digest: root,
+        };
+        let Some(cmd) = cmd else {
+            return Ok(Decision::NoChange);
+        };
+        // Releases are idempotent on their entire outstanding round, including
+        // leaf, term and config. Do not lose one because a different reader
+        // returned while this one was in flight. All other commands are CAS.
+        if cmd.base != base && !matches!(cmd.action, Action::Release(_)) {
+            return Ok(Decision::Stale);
+        }
+        let result = match &cmd.action {
+            Action::Read(c) | Action::Wait(c) => {
+                // The old incarnation of a cache domain still blocks its new
+                // one; do not let an active leaf represent two different scopes.
+                let collides = self
+                    .rows
+                    .iter()
+                    .any(|r| r.client.scope.holder == c.scope.holder || r.client.leaf == c.leaf);
+                if self.waiting.is_some() || collides {
+                    Decision::Busy
+                } else if matches!(cmd.action, Action::Wait(_)) {
+                    self.waiting = Some((pos.index, c.clone()));
+                    Decision::Waiting(pos.index)
+                } else if self.rows.len() >= MAX_HOLDERS
+                    || self.rows.iter().any(|r| r.offer.mode == Access::Write)
+                {
+                    Decision::Busy
+                } else {
+                    self.issue(c.clone(), Access::Read, view)
+                }
+            }
+            Action::Activate(id) => match &self.waiting {
+                Some((ticket, _)) if ticket == id && !self.rows.is_empty() => Decision::Busy,
+                Some((ticket, c)) if ticket == id => {
+                    let c = c.clone();
+                    self.waiting = None;
+                    self.issue(c, Access::Write, view)
+                }
+                _ => Decision::Stale,
+            },
+            Action::Cancel(id)
+                if self
+                    .waiting
+                    .as_ref()
+                    .is_some_and(|(ticket, _)| ticket == id) =>
+            {
+                self.waiting = None;
+                Decision::Cancelled
+            }
+            Action::Cancel(_) => Decision::Stale,
+            Action::Recall { scope, grant } => match self
+                .rows
+                .iter_mut()
+                .find(|r| r.offer.scope == *scope && r.offer.serial == *grant)
+            {
+                Some(r) => {
+                    r.closing = Some(pos);
+                    Decision::Recalling
+                }
+                None => Decision::Stale,
+            },
+            Action::Release(p) => {
+                let r = &p.recall;
+                if self.pending(r.scope, r.grant).as_ref() != Some(p) {
+                    Decision::Stale
+                } else {
+                    self.rows
+                        .retain(|row| row.offer.scope != r.scope || row.offer.serial != r.grant);
+                    Decision::Released
+                }
+            }
+        };
+        Ok(result)
+    }
+}
