@@ -6,8 +6,7 @@ Definition arm t := match t with PoolTrace.Filesystem=>"catalog_writer::Link::Fi
  | PoolTrace.Volume=>"catalog_writer::Link::Volume(capacity, manifest) => Dataset::Volume(self.volume(id, capacity, manifest)?)," end.
 Definition catalog := "{
     for p in root.roots.refs() { self.live(p)?; }
-    let lifecycle = self.reader.read_frame(&root.roots.lifecycle)?;
-    if Tree::Lifecycle.rows(&lifecycle)?.next().is_some() { return Err(Error::InvalidLeaf); }
+    volume_root_health::lifecycle(self.reader,root)?;
     let (revision, bytes) = root.read_catalog(self.reader)?;
     Tree::Catalog.rows(&bytes)?.try_fold(Catalog::new(), |mut datasets, row| {
         let (id, link) = catalog_writer::read_row(row, self.reader.identity, revision, datasets.last_key_value().map(|(k, _)| *k))?;

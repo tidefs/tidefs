@@ -150,6 +150,8 @@ mod volume_flush;
 mod volume_peers;
 #[path = "volume_receipt.rs"]
 mod volume_receipt;
+#[path = "volume_root_health.rs"]
+mod volume_root_health;
 #[path = "volume_scope.rs"]
 mod volume_scope;
 struct VolumeReview<'a> {
@@ -963,6 +965,8 @@ mod tests {
         };
         let vol = DatasetId([4; 16]);
         for fault in [
+            "lifecycle",
+            "prior-allocator",
             "range",
             "allocator",
             "predecessor",
@@ -983,7 +987,14 @@ mod tests {
             let mut export = AttachedVolume::open(&path, id, vol, 0).unwrap();
             let old = export.flush().unwrap();
             let start = export.owner.member.next;
+            let retained = export.owner.member.head.unwrap().1;
             let damage = match fault {
+                "lifecycle" => {
+                    retained.lifecycle.offset + tidefs_canonical_frame::HEADER_BYTES as u64
+                }
+                "prior-allocator" => {
+                    retained.allocator.offset + tidefs_canonical_frame::HEADER_BYTES as u64
+                }
                 "source-data" => source_data + tidefs_canonical_frame::HEADER_BYTES as u64,
                 "source-map" => source_map + tidefs_canonical_frame::HEADER_BYTES as u64,
                 "range" => start + 2 * BLOCK + tidefs_canonical_frame::HEADER_BYTES as u64,
@@ -1000,6 +1011,17 @@ mod tests {
                 FreshMember::persist_frame,
                 |w, r| w.publish_with_damage(r, damage),
             );
+            if matches!(fault, "lifecycle" | "prior-allocator") {
+                assert!(
+                    export
+                        .owner
+                        .member
+                        .reader()
+                        .recover_pool(old.generation.get())
+                        .is_err(),
+                    "recovery accepted damaged {fault}"
+                );
+            }
             assert!(
                 result.is_err(),
                 "published write acknowledged with {fault} damage"

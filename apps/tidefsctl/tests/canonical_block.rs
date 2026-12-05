@@ -401,7 +401,7 @@ fn offline_status(member: &Path, floor: u64) -> std::process::Output {
 
 #[test]
 #[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
-fn direct_block_write_refuses_preexisting_label_or_allocator_damage_without_appending() {
+fn direct_block_write_refuses_preexisting_root_damage_without_appending() {
     use std::os::unix::fs::OpenOptionsExt;
     use tidefs_canonical_frame::HEADER_BYTES;
     assert_eq!(
@@ -409,24 +409,22 @@ fn direct_block_write_refuses_preexisting_label_or_allocator_damage_without_appe
         Ok("1")
     );
     let t = tempfile::tempdir().unwrap();
-    for fault in ["label", "allocator"] {
+    for fault in ["label", "allocator", "lifecycle"] {
         let path = t.path().join(fault);
         let mut pool = LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
         let created = pool.create_volume(VOL, 128 * 1024).unwrap();
         drop(pool);
-        let allocator = tidefs_local_member::MemberReader::open(&path, ID)
+        let roots = tidefs_local_member::MemberReader::open(&path, ID)
             .unwrap()
             .recover_root(created.generation.get())
             .unwrap()
-            .roots
-            .allocator
-            .offset;
+            .roots;
         let (server, dev, sys) = attach(&path, created.generation.get());
         let held = created.generation.get() + 1;
-        let at = if fault == "label" {
-            (1 + held % 2) * 4096
-        } else {
-            allocator + HEADER_BYTES as u64
+        let at = match fault {
+            "label" => (1 + held % 2) * 4096,
+            "allocator" => roots.allocator.offset + HEADER_BYTES as u64,
+            _ => roots.lifecycle.offset + HEADER_BYTES as u64,
         };
         let before = fs::read(&path).unwrap();
         let mut damaged = before.clone();
