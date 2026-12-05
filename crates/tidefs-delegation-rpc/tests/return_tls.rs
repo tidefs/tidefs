@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use std::io::{self, Write};
+use std::net::{TcpListener, TcpStream};
+use std::num::NonZeroU64;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rcgen::{
+    BasicConstraints, Certificate, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use tidefs_delegation_rpc::{PendingRecall, QualifiedReturn, Recall, ReturnReceiver, ALPN};
+
+struct Leaf {
+    cert: CertificateDer<'static>,
+    key: PrivateKeyDer<'static>,
+}
+fn leaf(ca: &Certificate, signer: &KeyPair, usage: ExtendedKeyUsagePurpose) -> Leaf {
+    let mut params = CertificateParams::new(vec!["localhost".into()]).unwrap();
+    params.extended_key_usages.push(usage);
+    let key = KeyPair::generate().unwrap();
+    let cert = params.signed_by(&key, ca, signer).unwrap().der().clone();
+    Leaf {
+        cert,
+        key: PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+    }
+}
+
+fn client(roots: &RootCertStore, leaf: &Leaf) -> Arc<ClientConfig> {
+    let mut c = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_root_certificates(roots.clone())
+        .with_client_auth_cert(vec![leaf.cert.clone()], leaf.key.clone_key())
+        .unwrap();
+    c.alpn_protocols = vec![ALPN.to_vec()];
+    Arc::new(c)
+}
+
+// Fresh connection and handshake for every delivery. Observe the receiver's
+// decision, not just whether the client managed to enqueue a write.
+fn deliver<'a>(
+    rx: &ReturnReceiver,
+    p: &'a PendingRecall,
+    c: Arc<ClientConfig>,
+    bytes: &[u8],
+    clean: bool,
+) -> io::Result<QualifiedReturn<'a>> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let tcp = TcpStream::connect(listener.local_addr()?)?;
+    let timeout = Duration::from_secs(3);
+    tcp.set_read_timeout(Some(timeout))?;
+    tcp.set_write_timeout(Some(timeout))?;
+    let (incoming, _) = listener.accept()?;
+    std::thread::scope(|s| {
+        let peer = s.spawn(move || -> io::Result<()> {
+            let tls = ClientConnection::new(c, "localhost".try_into().unwrap()).unwrap();
+            let mut tx = StreamOwned::new(tls, tcp);
+            tx.write_all(bytes)?;
+            if clean {
+                tx.conn.send_close_notify();
+            }
+            tx.flush()
+        });
+        let outcome = rx.receive(incoming, p, Instant::now() + timeout);
+        let sent = peer.join().unwrap();
+        if outcome.is_ok() {
+            sent?;
+        }
+        outcome
+    })
+}
+
+#[test]
+fn return_binds_cache_domain_and_committed_recall() {
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::default();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let endpoint = leaf(&ca, &ca_key, ExtendedKeyUsagePurpose::ServerAuth);
+    let reader = leaf(&ca, &ca_key, ExtendedKeyUsagePurpose::ClientAuth);
+    let other = leaf(&ca, &ca_key, ExtendedKeyUsagePurpose::ClientAuth);
+    let mut roots = RootCertStore::empty();
+    roots.add(ca.der().clone()).unwrap();
+    let rx = ReturnReceiver::new(roots.clone(), vec![endpoint.cert], endpoint.key).unwrap();
+    let a = client(&roots, &reader);
+    let b = client(&roots, &other);
+    let nz = |x| NonZeroU64::new(x).unwrap();
+    let p = PendingRecall {
+        holder_leaf: reader.cert,
+        recall: Recall {
+            pool: [1; 16],
+            holder: [2; 16],
+            incarnation: nz(0x0304),
+            correlation: nz(0x0506),
+            term: nz(0x0708),
+            config: nz(0x090a),
+            dataset: [11; 16],
+            grant: nz(0x0c0d),
+        },
+    };
+    // Independently encoded LE peer record, not a call to the server encoder.
+    let mut wire = vec![
+        84, 68, 82, 80, 1, 0, 0, 0, 3, 1, 0, 0, 84, 0, 0, 0, 24, 0, 0, 0,
+    ];
+    wire.extend([1; 16]);
+    wire.extend([2; 16]);
+    for i in [3, 5, 7, 9] {
+        wire.extend([i + 1, i, 0, 0, 0, 0, 0, 0]);
+    }
+    wire.extend([11; 16]);
+    wire.extend([13, 12, 0, 0, 0, 0, 0, 0]);
+    let evidence = deliver(&rx, &p, a.clone(), &wire, true).unwrap();
+    assert!(evidence.matches(&p));
+    let mut successor = PendingRecall {
+        recall: p.recall.clone(),
+        holder_leaf: p.holder_leaf.clone(),
+    };
+    successor.recall.grant = nz(0x0c0e);
+    assert!(!evidence.matches(&successor));
+    // Both clients have valid credentials from the same CA and the same DNS name.
+    assert_eq!(
+        deliver(&rx, &p, b.clone(), &wire, true).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    let b_pending = PendingRecall {
+        holder_leaf: other.cert,
+        recall: p.recall.clone(),
+    };
+    assert!(deliver(&rx, &b_pending, b, &wire, true)
+        .unwrap()
+        .matches(&b_pending));
+    assert!(!evidence.matches(&b_pending));
+    // Correct holder, but wrong message family, length, pool, peer, incarnation,
+    // round, term, configuration, dataset or serial: all must be refusals.
+    for offset in [8, 16, 20, 36, 52, 60, 68, 76, 84, 100] {
+        wire[offset] ^= 1;
+        assert_eq!(
+            deliver(&rx, &p, a.clone(), &wire, true).unwrap_err().kind(),
+            io::ErrorKind::InvalidData,
+            "offset {offset}"
+        );
+        wire[offset] ^= 1;
+    }
+    assert!(deliver(&rx, &p, a.clone(), &wire[..107], true).is_err());
+    assert!(deliver(&rx, &p, a.clone(), &wire, false).is_err());
+    wire.push(0);
+    assert_eq!(
+        deliver(&rx, &p, a, &wire, true).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
