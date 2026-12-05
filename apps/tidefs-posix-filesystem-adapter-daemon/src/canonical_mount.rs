@@ -141,20 +141,28 @@ mod linux {
             }
         }
         fn attr(&self, node: u64) -> Result<FileAttr, i32> {
-            let (dir, size, links) = if node == ROOT {
+            let (dir, size, links, allocated) = if node == ROOT {
                 self.view.barrier(None).map_err(errno)?;
-                (true, 0, 2)
+                (true, 0, 2, 0)
             } else {
-                let (len, links) = self.view.info(self.inode(node)?).map_err(errno)?;
-                (false, u64::from(len), links)
+                let n = NonZeroU64::new(node).ok_or(libc::ENOENT)?;
+                let (len, links, allocated) = self.view.info(n).map_err(errno)?;
+                (false, u64::from(len), links, allocated)
             };
-            Ok(self.file_attr(node, size, links, dir))
+            Ok(self.file_attr(node, size, links, dir, allocated))
         }
-        fn file_attr(&self, node: u64, size: u64, links: u32, dir: bool) -> FileAttr {
+        fn file_attr(
+            &self,
+            node: u64,
+            size: u64,
+            links: u32,
+            dir: bool,
+            allocated: u64,
+        ) -> FileAttr {
             FileAttr {
                 ino: node,
                 size,
-                blocks: size.div_ceil(512),
+                blocks: allocated / 512,
                 atime: UNIX_EPOCH,
                 mtime: UNIX_EPOCH,
                 ctime: UNIX_EPOCH,
@@ -256,7 +264,10 @@ mod linux {
                 Ok(n) => n.get(),
                 Err(e) => return r.error(errno(e)),
             };
-            let a = self.file_attr(node, 0, 1, false);
+            let a = match self.attr(node) {
+                Ok(a) => a,
+                Err(e) => return r.error(e),
+            };
             self.remember(node);
             self.handles.insert(
                 fh,

@@ -71,15 +71,18 @@ impl AttachedNamespace {
             .map(|(k, n)| (k.clone(), *n))
             .collect())
     }
-    pub fn info(&self, n: NonZeroU64) -> Result<(u32, u32), Error> {
+    /// Logical bytes, live name count, and reachable file-owned frame bytes.
+    pub fn info(&self, n: NonZeroU64) -> Result<(u32, u32, u64), Error> {
         match &self.0 {
             State::Read(v) => v.file_info(n),
             State::Edit { pool, pins, .. } => {
                 let s = self.fs()?;
                 let h = pins.get(&n).ok_or(Error::NameNotFound)?;
+                let p = pool.handles.placement(h)?;
                 Ok((
-                    pool.handles.placement(h)?.len() as u32,
+                    p.len() as u32,
                     s.names.values().filter(|v| **v == n).count() as u32,
+                    p.allocated_bytes(),
                 ))
             }
         }

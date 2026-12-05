@@ -213,11 +213,13 @@ impl ReadOnlyNamespace {
     pub fn lookup(&self, name: &[u8]) -> Result<NonZeroU64, Error> {
         self.fs.lookup(name).map(|(n, _)| n)
     }
-    pub fn file_info(&self, n: NonZeroU64) -> Result<(u32, u32), Error> {
+    /// Logical bytes, live name count, and reachable file-owned frame bytes.
+    pub fn file_info(&self, n: NonZeroU64) -> Result<(u32, u32, u64), Error> {
         let p = self.fs.inodes.get(&n).ok_or(Error::NameNotFound)?;
         Ok((
             p.len() as u32,
             self.fs.names.values().filter(|v| **v == n).count() as u32,
+            p.allocated_bytes(),
         ))
     }
     pub fn read_at(&self, n: NonZeroU64, offset: u64, size: u32) -> Result<Vec<u8>, Error> {

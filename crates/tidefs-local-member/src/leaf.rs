@@ -7,6 +7,7 @@ use tidefs_canonical_frame::{FrameKey, FrameRef, Kind, MAX_PAYLOAD};
 const HEADER: usize = 24;
 #[derive(Clone, Copy)]
 pub(super) enum Tree {
+    FileChunks = 16,
     Catalog = 1,
     Free = 2,
     Lifecycle = 3,
@@ -14,7 +15,6 @@ pub(super) enum Tree {
     FsRoot = 5,
     Names = 6,
     Inodes = 7,
-    FileChunks = 8,
 }
 impl Tree {
     pub const fn stride(self) -> usize {

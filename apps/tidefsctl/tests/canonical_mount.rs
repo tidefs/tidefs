@@ -536,7 +536,7 @@ fn mounted_truncate_keeps_inode_identity_and_never_resurrects_discarded_bytes() 
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
-fn mounted_ranges_cross_data_frames_and_reopen_without_partial_enospc() {
+fn mounted_ranges_cross_data_frames_and_reopen_after_changing_layout() {
     use std::os::unix::fs::FileExt;
     use tidefs_canonical_frame::MAX_PAYLOAD as C;
     let dir = tempfile::tempdir().unwrap();
@@ -566,13 +566,6 @@ fn mounted_ranges_cross_data_frames_and_reopen_without_partial_enospc() {
     expected.extend_from_slice(&payload);
     file.write_all_at(b"cross", (2 * C - 1) as u64).unwrap();
     expected[2 * C - 1..2 * C + 4].copy_from_slice(b"cross");
-    // Growing to the admitted file limit needs more frames than the member has.
-    assert_eq!(
-        file.set_len(tidefs_local_member::AttachedNamespace::MAX_FILE_BYTES as u64)
-            .unwrap_err()
-            .raw_os_error(),
-        Some(28)
-    );
     file.sync_all().unwrap();
     drop(file);
     let dir = unmount(guard);
@@ -589,5 +582,67 @@ fn mounted_ranges_cross_data_frames_and_reopen_without_partial_enospc() {
     expected.resize(C + 7, 0);
     assert_eq!(fs::metadata(&path).unwrap().ino(), ino);
     assert_eq!(fs::read(path).unwrap(), expected);
+    drop(unmount(guard));
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_sparse_growth_survives_remount_and_reports_only_owned_frames() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::MAX_PAYLOAD as C;
+    let end = tidefs_local_member::AttachedNamespace::MAX_FILE_BYTES;
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    // 36 append slots cannot possibly store the file's 62 chunks densely.
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 36 * 4096).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    let floor = pool
+        .create_file(FS, b"sparse", &[])
+        .unwrap()
+        .generation
+        .get();
+    drop(pool);
+    let guard = mount(dir, true, floor);
+    let path = point.join("sparse");
+    let open = || {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap()
+    };
+    let file = open();
+    file.write_all_at(b"xy", (end - 2) as u64).unwrap();
+    assert_eq!(file.metadata().unwrap().blocks(), 16); // one data + one map
+    file.write_all_at(&[0], (21 * C + 1) as u64).unwrap(); // allocated zero, not a hole
+    assert_eq!(file.metadata().unwrap().blocks(), 24);
+    file.sync_all().unwrap();
+    drop(file);
+    let dir = unmount(guard);
+    let guard = mount(dir, true, floor + 3);
+    let file = open();
+    let mut expected = vec![0; end];
+    expected[end - 2..].copy_from_slice(b"xy");
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    assert_eq!(file.metadata().unwrap().blocks(), 24);
+    file.set_len((3 * C + 9) as u64).unwrap(); // both data chunks are beyond new EOF
+    assert_eq!(file.metadata().unwrap().blocks(), 8);
+    // Five append slots remain: enough to extend a hole, not to fill it.
+    assert_eq!(
+        file.write_at(b"z", 2 * C as u64)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(28)
+    );
+    file.set_len(end as u64).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    let dir = unmount(guard);
+    let guard = mount(dir, false, floor + 6);
+    let attr = fs::metadata(&path).unwrap();
+    assert_eq!((attr.len(), attr.blocks()), (end as u64, 8));
+    assert_eq!(fs::read(path).unwrap(), vec![0; end]);
     drop(unmount(guard));
 }

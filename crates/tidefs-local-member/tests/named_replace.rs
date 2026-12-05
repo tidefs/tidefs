@@ -206,7 +206,7 @@ fn recovered_attachment_pins_the_member_and_uses_verified_ranges() {
     assert_eq!(r.stamp(), s);
     let n = r.lookup(b"\xff").unwrap();
     assert_eq!(r.entries().collect::<Vec<_>>(), [(b"\xff".as_slice(), n)]);
-    assert_eq!(r.file_info(n).unwrap(), (4, 1));
+    assert_eq!(r.file_info(n).unwrap(), (4, 1, B));
     assert_eq!(r.read_at(n, 2, u32::MAX).unwrap(), b"cd");
     assert!(r.read_at(n, u64::MAX, 1).unwrap().is_empty());
     assert!(matches!(
@@ -270,7 +270,7 @@ fn edit_session_binds_io_to_inodes_and_validates_before_taking_ownership() {
     w.rename(b"b", b"a", false).unwrap();
     let renamed = w.barrier(None).unwrap();
     assert!(renamed.generation > file_floor.generation);
-    assert_eq!(w.info(a).unwrap(), (1, 0));
+    assert_eq!(w.info(a).unwrap(), (1, 0, B));
     assert_eq!(w.read(a, 0, 4).unwrap(), b"A");
     assert!(matches!(w.write(a, 0, b"wrong"), Err(Error::DetachedWrite)));
     assert_eq!(w.barrier(None).unwrap(), renamed);

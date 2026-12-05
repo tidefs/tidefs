@@ -1,24 +1,95 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Direct small files and one dense indirect leaf for larger files. The index
+//! Direct small files and one possibly sparse indirect leaf for larger files. The index
 //! in that leaf is the authenticated data ordinal, not an offset from media.
 use super::*;
 
 pub(super) const MAX_FILE_BYTES: usize = Tree::FileChunks.limit() * MAX_PAYLOAD;
 
+#[derive(Clone, Copy)]
+enum Chunk {
+    Data(FramePlacement),
+    Hole(u32),
+}
+impl Chunk {
+    fn len(self) -> usize {
+        match self {
+            Self::Data(p) => p.frame.payload_len as usize,
+            Self::Hole(len) => len as usize,
+        }
+    }
+    fn placement(self) -> Option<FramePlacement> {
+        match self {
+            Self::Data(p) => Some(p),
+            Self::Hole(_) => None,
+        }
+    }
+    fn decode(
+        row: &[u8],
+        member: MemberIdentity,
+        id: DatasetId,
+        n: NonZeroU64,
+        revision: u64,
+        i: usize,
+        count: usize,
+    ) -> Result<Self, Error> {
+        let row: &[u8; 64] = row.try_into().map_err(|_| Error::InvalidNamespace)?;
+        let chunk = if row[28..32] == [0; 4] {
+            // Holes carry only a logical length, never an address, revision, or digest.
+            if row[..24] != [0; 24] || row[32..] != [0; 32] {
+                return Err(Error::InvalidNamespace);
+            }
+            Self::Hole(u32::from_le_bytes(row[24..28].try_into().unwrap()))
+        } else {
+            let p = decode_ref(row, member, revision, |v| key(id, n, v, Kind::Data, i))?;
+            if p.frame.key.version < n.get() {
+                return Err(Error::InvalidNamespace);
+            }
+            Self::Data(p)
+        };
+        let len = chunk.len();
+        if !(1..=MAX_PAYLOAD).contains(&len) || (i + 1 < count && len != MAX_PAYLOAD) {
+            return Err(Error::InvalidNamespace);
+        }
+        Ok(chunk)
+    }
+    fn encode(self, rows: &mut Vec<u8>) {
+        match self {
+            Self::Data(p) => push_ref(rows, &p),
+            Self::Hole(len) => {
+                let mut row = [0; 64];
+                row[24..28].copy_from_slice(&len.to_le_bytes());
+                rows.extend_from_slice(&row);
+            }
+        }
+    }
+}
 #[derive(Clone)]
 pub(super) struct FileData {
     pub(super) root: FramePlacement,
-    indirect: Option<Arc<[FramePlacement]>>,
+    indirect: Option<Arc<[Chunk]>>,
 }
 impl FileData {
-    fn chunks(&self) -> &[FramePlacement] {
-        self.indirect
-            .as_deref()
-            .unwrap_or_else(|| std::slice::from_ref(&self.root))
+    fn count(&self) -> usize {
+        self.indirect.as_ref().map_or(1, |c| c.len())
+    }
+    fn data_at(&self, i: usize) -> Option<FramePlacement> {
+        match &self.indirect {
+            Some(chunks) => chunks.get(i).and_then(|c| c.placement()),
+            None => (i == 0).then_some(self.root),
+        }
     }
     pub(super) fn len(&self) -> usize {
-        let chunks = self.chunks();
-        (chunks.len() - 1) * MAX_PAYLOAD + chunks.last().unwrap().frame.payload_len as usize
+        self.indirect
+            .as_ref()
+            .map_or(self.root.frame.payload_len as usize, |c| {
+                (c.len() - 1) * MAX_PAYLOAD + c.last().unwrap().len()
+            })
+    }
+    pub(super) fn allocated_bytes(&self) -> u64 {
+        let children = self.indirect.as_ref().map_or(0, |c| {
+            c.iter().filter(|c| matches!(c, Chunk::Data(_))).count()
+        });
+        (1 + children as u64) * BLOCK
     }
     pub(super) fn read(
         &self,
@@ -35,17 +106,23 @@ impl FileData {
         let first = start / MAX_PAYLOAD;
         let last = (end - 1) / MAX_PAYLOAD;
         if first == last {
-            let mut data = reader.read_frame(&self.chunks()[first])?;
+            let Some(p) = self.data_at(first) else {
+                return Ok(vec![0; end - start]);
+            };
+            let mut data = reader.read_frame(&p)?;
             let from = start % MAX_PAYLOAD;
             data.copy_within(from..from + (end - start), 0);
             data.truncate(end - start);
             return Ok(data);
         }
-        let mut out = Vec::with_capacity(end - start);
+        let mut out = vec![0; end - start];
         for i in first..=last {
-            let data = reader.read_frame(&self.chunks()[i])?;
-            let base = i * MAX_PAYLOAD;
-            out.extend_from_slice(&data[start.saturating_sub(base)..(end - base).min(data.len())]);
+            if let Some(p) = self.data_at(i) {
+                let data = reader.read_frame(&p)?;
+                let base = i * MAX_PAYLOAD;
+                let (from, to) = (base.max(start), (base + data.len()).min(end));
+                out[from - start..to - start].copy_from_slice(&data[from - base..to - base]);
+            }
         }
         Ok(out)
     }
@@ -102,18 +179,20 @@ impl Walk<'_> {
         }
         let mut chunks = Vec::with_capacity(count);
         for (i, row) in rows.enumerate() {
-            let p = decode_ref(row, self.reader.identity, root.frame.key.version, |v| {
-                key(id, n, v, Kind::Data, i)
-            })?;
-            if p.frame.key.version < n.get()
-                || p.frame.payload_len == 0
-                || (i + 1 < count && p.frame.payload_len as usize != MAX_PAYLOAD)
-            {
-                return Err(Error::InvalidNamespace);
+            let chunk = Chunk::decode(
+                row,
+                self.reader.identity,
+                id,
+                n,
+                root.frame.key.version,
+                i,
+                count,
+            )?;
+            if let Chunk::Data(p) = chunk {
+                self.live(p)?;
+                self.reader.read_frame(&p)?;
             }
-            self.live(p)?;
-            self.reader.read_frame(&p)?;
-            chunks.push(p);
+            chunks.push(chunk);
         }
         Ok(FileData {
             root,
@@ -167,36 +246,48 @@ impl LocalPool {
         {
             return Err(Error::FileTooLarge);
         }
-        let old = old.map(FileData::chunks).unwrap_or_default();
         let count = edit.len.div_ceil(MAX_PAYLOAD).max(1);
-        let reuse = |i| {
+        let old_count = old.map_or(0, FileData::count);
+        let prior = |i| old.and_then(|f| f.data_at(i));
+        let without_write = |i| -> Option<Chunk> {
             let (size, overlap) = edit.bounds(i);
-            overlap.is_empty()
-                && old
-                    .get(i)
-                    .is_some_and(|p: &FramePlacement| p.frame.payload_len as usize == size)
+            if !overlap.is_empty() {
+                return None;
+            }
+            match prior(i) {
+                Some(p) if p.frame.payload_len as usize == size => Some(Chunk::Data(p)),
+                p if count > 1 && p.is_none_or(|p| p.frame.payload_len == 0) => {
+                    Some(Chunk::Hole(size as u32))
+                }
+                _ => None,
+            }
         };
-        let changes = (0..count).filter(|&i| !reuse(i)).count();
+        let changes = (0..count).filter(|&i| without_write(i).is_none()).count();
         self.reserve(metadata_frames + changes as u64 + u64::from(count > 1))?;
-        let read_old = |member: &mut FreshMember, p: &FramePlacement| {
+        let read_old = |member: &mut FreshMember, p: FramePlacement| {
             member
                 .reader()
-                .read_frame(p)
+                .read_frame(&p)
                 .inspect_err(|_| member.fenced = true)
         };
-        for p in old.iter().skip(count) {
-            read_old(&mut self.member, p)?;
+        // Verify dropped data as well as replaced data before staging anything.
+        for i in 0..old_count {
+            if i >= count || matches!(without_write(i), Some(Chunk::Hole(_))) {
+                if let Some(p) = prior(i) {
+                    read_old(&mut self.member, p)?;
+                }
+            }
         }
-        let mut prepare = |i: usize| -> Result<_, Error> {
-            let prior = match old.get(i) {
-                Some(p) => read_old(&mut self.member, p)?,
-                None => Vec::new(),
-            };
+        let mut prepare = |i| -> Result<_, Error> {
+            let prior = prior(i)
+                .map(|p| read_old(&mut self.member, p))
+                .transpose()?
+                .unwrap_or_default();
             Ok(edit.chunk(i, prior))
         };
         if count == 1 {
-            let root = if reuse(0) {
-                old[0]
+            let root = if let Some(Chunk::Data(p)) = without_write(0) {
+                p
             } else {
                 let data = prepare(0)?;
                 self.member
@@ -208,23 +299,22 @@ impl LocalPool {
             });
         }
         let updates = (0..count)
-            .filter(|&i| !reuse(i))
+            .filter(|&i| without_write(i).is_none())
             .map(prepare)
             .collect::<Result<Vec<_>, _>>()?;
         let mut updates = updates.into_iter();
         let mut chunks = Vec::with_capacity(count);
-        for i in 0..count {
-            let p = if reuse(i) {
-                old[i]
-            } else {
-                self.member
-                    .persist_frame(key(id, n, g, Kind::Data, i), &updates.next().unwrap())?
-            };
-            chunks.push(p);
-        }
         let mut rows = Vec::with_capacity(count * 64);
-        for p in &chunks {
-            push_ref(&mut rows, p);
+        for i in 0..count {
+            let chunk = match without_write(i) {
+                Some(c) => c,
+                None => Chunk::Data(
+                    self.member
+                        .persist_frame(key(id, n, g, Kind::Data, i), &updates.next().unwrap())?,
+                ),
+            };
+            chunk.encode(&mut rows);
+            chunks.push(chunk);
         }
         let root = self.member.persist_frame(
             key(id, n, g, Kind::Metadata, 0),
@@ -234,5 +324,34 @@ impl LocalPool {
             root,
             indirect: Some(chunks.into()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_never_treats_an_ambiguous_or_missized_descriptor_as_a_hole() {
+        let id = MemberIdentity {
+            pool: [1; 16],
+            member: [2; 16],
+        };
+        let decode = |row: &[u8], ordinal| {
+            Chunk::decode(row, id, DatasetId([3; 16]), NonZeroU64::MIN, 2, ordinal, 2)
+        };
+        let mut row = vec![];
+        Chunk::Hole(5).encode(&mut row);
+        assert!(matches!(decode(&row, 1), Ok(Chunk::Hole(5))));
+        assert!(decode(&row, 0).is_err()); // short interior row would shift following bytes
+        for i in [0, 8, 16, 28, 32, 63] {
+            row[i] = 1;
+            assert!(decode(&row, 1).is_err());
+            row[i] = 0;
+        }
+        for len in [0, MAX_PAYLOAD as u32 + 1, u32::MAX] {
+            row[24..28].copy_from_slice(&len.to_le_bytes());
+            assert!(decode(&row, 1).is_err());
+        }
     }
 }
