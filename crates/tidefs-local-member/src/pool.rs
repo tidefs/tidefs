@@ -89,13 +89,6 @@ fn key(id: DatasetId, kind: Kind, ordinal: u64, ver: NonZeroU64) -> FrameKey {
         ordinal,
     }
 }
-fn chunk_len(capacity: u64, ordinal: u64) -> Result<usize, Error> {
-    let start = ordinal
-        .checked_mul(CHUNK)
-        .filter(|n| *n < capacity)
-        .ok_or(Error::InvalidVolume)?;
-    Ok((capacity - start).min(CHUNK) as usize)
-}
 fn range(capacity: u64, offset: u64, len: usize) -> Result<u64, Error> {
     if len > MAX_IO {
         return Err(Error::ProfileLimit);
@@ -453,8 +446,7 @@ impl LocalPool {
         // Authenticate the source map before using even a cached absence. A
         // retained old frame can be authentic without being the current one.
         verify_map_source(&self.member, id, v).inspect_err(|_| self.member.fenced = true)?;
-        let first = offset / CHUNK;
-        let last = (end - 1) / CHUNK;
+        let (first, last) = include!("volume_range_ends.inc");
         let new = (first..=last)
             .filter(|ord| !v.chunks.contains_key(ord))
             .count();
@@ -464,24 +456,7 @@ impl LocalPool {
         self.reserve(last - first + 1 + 3)?;
         // Read old authenticated bytes before staging anything. Only absent
         // extents synthesize zeroes. One new catalog root publishes all pieces.
-        let mut updates = Vec::new();
-        let mut pos = offset;
-        for ord in first..=last {
-            let mut bytes = match v.chunks.get(&ord) {
-                Some(p) => self
-                    .member
-                    .member
-                    .read_frame(p)
-                    .inspect_err(|_| self.member.fenced = true)?,
-                None => vec![0; chunk_len(v.capacity, ord)?],
-            };
-            let within = (pos % CHUNK) as usize;
-            let take = (bytes.len() - within).min((end - pos) as usize);
-            let i = (pos - offset) as usize;
-            bytes[within..within + take].copy_from_slice(&data[i..i + take]);
-            pos += take as u64;
-            updates.push((ord, bytes));
-        }
+        let updates = include!("volume_range_plan.inc");
         for (ord, bytes) in updates {
             v.chunks.insert(
                 ord,

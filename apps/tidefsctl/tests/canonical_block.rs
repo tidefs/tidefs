@@ -148,7 +148,12 @@ fn acknowledged_block_write_survives_server_loss_and_torn_takeover() {
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member");
     let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 64 * 4096).unwrap();
-    let baseline = p.create_volume(VOL, 128 * 1024).unwrap();
+    p.create_volume(VOL, 128 * 1024).unwrap();
+    // These neighbors are in the first and last 4032-byte data frames the
+    // block write will touch. The intervening data frame starts as a hole.
+    let off = 3 * 4096;
+    p.write_volume(VOL, off - 4, b"left").unwrap();
+    let baseline = p.write_volume(VOL, off + 8192, b"right").unwrap();
     drop(p);
     let (mut srv, dev, sys) = attach(&member, baseline.generation.get());
     assert_eq!(
@@ -170,7 +175,6 @@ fn acknowledged_block_write_survives_server_loss_and_torn_takeover() {
             && busy.stdout.is_empty()
             && String::from_utf8_lossy(&busy.stderr).contains("MemberBusy")
     );
-    let off = 3 * 4096;
     let mut expected = [0; 8192];
     for (i, b) in expected.iter_mut().enumerate() {
         *b = (i % 239) as u8;
@@ -193,9 +197,13 @@ fn acknowledged_block_write_survives_server_loss_and_torn_takeover() {
         .stamp;
     interrupt_takeover(&member, root);
     let (mut srv, dev, _) = attach(&member, root.generation.get());
-    let mut observed = [0; 8192];
-    dev.read_exact_at(&mut observed, off).unwrap();
-    assert_eq!(observed, expected);
+    let mut observed = [0; 4 * 4096];
+    dev.read_exact_at(&mut observed, off - 4096).unwrap();
+    let mut full = [0; 4 * 4096];
+    full[4092..4096].copy_from_slice(b"left");
+    full[4096..3 * 4096].copy_from_slice(&expected);
+    full[3 * 4096..3 * 4096 + 5].copy_from_slice(b"right");
+    assert_eq!(observed, full);
     let mut hole = [1; 4096];
     dev.read_exact_at(&mut hole, 0).unwrap();
     assert_eq!(hole, [0; 4096]);

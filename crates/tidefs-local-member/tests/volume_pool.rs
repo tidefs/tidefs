@@ -58,6 +58,29 @@ fn sparse_volume_and_cross_frame_overwrite_survive_file_close_and_reopen() {
 }
 
 #[test]
+fn a_sparse_write_at_the_largest_aligned_capacity_preserves_the_short_tail() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let cap = u64::MAX - u64::MAX % BLOCK;
+    let last = cap - 1;
+    let start = cap - 2 * MAX_PAYLOAD as u64 - 113;
+    let mut p = LocalPool::create_new(&path, ID, size(50)).unwrap();
+    p.create_volume(VOL, cap).unwrap();
+    p.write_volume(VOL, start - 4, b"left").unwrap();
+    p.write_volume(VOL, last - 4, b"right").unwrap();
+    let input: Vec<u8> = (0..(last - 4 - start)).map(|i| (i % 251) as u8).collect();
+    let stamp = p.write_volume(VOL, start, &input).unwrap();
+    drop(p);
+    let r = MemberReader::open(&path, ID).unwrap();
+    let v = r.recover_pool(stamp.generation.get()).unwrap();
+    let expected = [b"left".as_slice(), &input, b"right"].concat();
+    assert_eq!(
+        v.read_volume(VOL, start - 4, expected.len()).unwrap(),
+        expected
+    );
+}
+
+#[test]
 fn refusing_a_write_under_space_pressure_keeps_the_old_volume_and_frontier() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
