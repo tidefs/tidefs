@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Lists.List Strings.String.
-Require FileEditReceipt FileEditBytes.
+Require FileEditReceipt FileEditBytes FileEditAllocation.
 Import ListNotations.
 Local Open Scope string_scope.
 Definition source := ["// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note";
@@ -12,7 +12,7 @@ Definition source := ["// SPDX-License-Identifier: GPL-2.0-only WITH Linux-sysca
  "let reader=writer.reader();let mut expected=None;let mut matched=false;";
  "let (view,_)=reader.recover_observing(next.get(),|scan|{volume_flush::held(scan,written,roots)?;if scan.records.first().map(|r|r.root)!=Some(prior){return Err(Error::AmbiguousRoots);}Ok(())},|root,catalog|{";
  "let file=fs(catalog,id)?.inodes.get(&n).ok_or(Error::InvalidNamespace)?;let size=u32::try_from(file.len()).map_err(|_|Error::InvalidNamespace)?;let bytes=file.read(reader,id,n,0,size)?;if bytes.len()!=file.len(){return Err(Error::ReadbackMismatch);}";
- "if root==prior{expected=Some(edit.expected(bytes)?);}else{if file!=fresh{return Err(Error::InvalidNamespace);}if expected.as_deref()!=Some(bytes.as_slice()){return Err(Error::ReadbackMismatch);}matched=true;}Ok(())})?;";
+ "if root==prior{expected=Some((edit.expected(bytes)?,edit.expected_allocation(file)));}else{if file!=fresh{return Err(Error::InvalidNamespace);}let (expected_bytes,expected_map)=expected.take().ok_or(Error::InvalidNamespace)?;if bytes!=expected_bytes || !expected_map.matches(file){return Err(Error::ReadbackMismatch);}matched=true;}Ok(())})?;";
  "if view.first_free!=writer.next{return Err(Error::InvalidAllocation);}if !matched{return Err(Error::InvalidNamespace);}Ok(written)})();";
  "result.inspect_err(|_| writer.fenced=true)}"].
 Goal True. Proof. let rec emit xs := lazymatch xs with nil => idtac | ?x :: ?tl => idtac x;emit tl end in let xs := (eval vm_compute in source) in emit xs. exact I. Qed.

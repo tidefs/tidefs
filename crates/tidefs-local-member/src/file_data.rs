@@ -65,6 +65,16 @@ pub(super) struct FileData {
     pub(super) root: FramePlacement,
     indirect: Option<Arc<[Chunk]>>,
 }
+// Logical allocation in ordinal order, independent of placement identities and contents.
+pub(super) struct AllocationMap {
+    indirect: bool,
+    runs: Vec<(bool, usize)>,
+}
+impl AllocationMap {
+    pub(super) fn matches(&self, file: &FileData) -> bool {
+        include!("file_allocation_match.inc")
+    }
+}
 impl FileData {
     pub(super) fn append_inode(
         &self,
@@ -89,10 +99,7 @@ impl FileData {
         include!("file_length.inc")
     }
     pub(super) fn allocated_bytes(&self) -> u64 {
-        let children = self.indirect.as_ref().map_or(0, |c| {
-            c.iter().filter(|c| matches!(c, Chunk::Data(_))).count()
-        });
-        (1 + children as u64) * BLOCK
+        include!("file_allocation_charge.inc")
     }
     fn verify_map(&self, reader: &MemberReader, id: DatasetId, n: NonZeroU64) -> Result<(), Error> {
         include!("live_file_map.inc")
@@ -187,6 +194,9 @@ impl<'a> FileEdit<'a> {
     }
     pub(super) fn expected(&self, mut prior: Vec<u8>) -> Result<Vec<u8>, Error> {
         include!("file_edit_expected.inc")
+    }
+    pub(super) fn expected_allocation(&self, source: &FileData) -> AllocationMap {
+        include!("file_edit_allocation.inc")
     }
     fn bounds(&self, i: usize) -> (usize, std::ops::Range<usize>) {
         let base = i * MAX_PAYLOAD;
@@ -308,6 +318,73 @@ mod tests {
             assert_eq!(recovered.stamp(), tip, "{fault} published a new root");
             assert_eq!(recovered.read_named_file(id, b"edit").unwrap(), b"old");
             assert_eq!(recovered.read_named_file(id, b"kept").unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn identical_zero_bytes_cannot_hide_a_wrong_published_allocation() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let c = MAX_PAYLOAD;
+        let zeros = vec![0; 2 * c];
+        for fault in ["moved hole", "partial punch", "zero write", "grow empty"] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 80 * BLOCK).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(
+                id,
+                b"file",
+                if fault == "grow empty" { &[] } else { &zeros },
+            )
+            .unwrap();
+            let h = p.open_file(id, b"file").unwrap();
+            let n = h.inode;
+            if fault == "zero write" {
+                p.edit_inode(id, n, FileEdit::punch(2 * c, 0, c)).unwrap();
+            }
+            let old = p.handles.placement(&h).unwrap().clone();
+            let g = p.revision().unwrap();
+            let (edit, wrong) = match fault {
+                "moved hole" => (FileEdit::punch(2 * c, 0, c), FileEdit::punch(2 * c, c, c)),
+                "partial punch" => (
+                    FileEdit::punch(2 * c, 1, c - 1),
+                    FileEdit::punch(2 * c, 0, c),
+                ),
+                "zero write" => (
+                    FileEdit::write(2 * c, 1, &[0]),
+                    FileEdit::punch(2 * c, 0, c),
+                ),
+                _ => (
+                    FileEdit::write(2 * c, 0, &[]),
+                    FileEdit::write(2 * c, 0, &zeros),
+                ),
+            };
+            let staged = p.stage_file_data(id, n, g, Some(&old), wrong).unwrap();
+            let reply = p.finish_edit(id, n, g, staged, edit, FreshMember::publish_root);
+            assert!(
+                matches!(reply, Err(Error::ReadbackMismatch)),
+                "acknowledged wrong sparse map ({fault}): {reply:?}"
+            );
+            assert!(p.handles.placement(&h).unwrap() == &old);
+            assert!(matches!(p.read_handle(&h), Err(Error::WriterFenced)));
+            drop(p);
+            let reader = MemberReader::open(&path, owner).unwrap();
+            let v = reader.recover_pool(g.get()).unwrap();
+            assert_eq!(v.stamp().generation, g);
+            assert_eq!(v.read_named_file(id, b"file").unwrap(), zeros);
+            if fault == "moved hole" {
+                let f = fs(&v.catalog, id).unwrap().inodes.get(&n).unwrap();
+                assert_eq!(f.allocated_bytes(), 2 * BLOCK);
+                assert_eq!(
+                    f.seek(&reader, id, n, 0, crate::FileRegion::Hole).unwrap(),
+                    Some(c as u64)
+                );
+            }
         }
     }
 

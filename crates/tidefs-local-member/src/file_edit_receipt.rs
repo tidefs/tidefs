@@ -47,12 +47,14 @@ pub(super) fn publish(
                     return Err(Error::ReadbackMismatch);
                 }
                 if root == prior {
-                    expected = Some(edit.expected(bytes)?);
+                    expected = Some((edit.expected(bytes)?, edit.expected_allocation(file)));
                 } else {
                     if file != fresh {
                         return Err(Error::InvalidNamespace);
                     }
-                    if expected.as_deref() != Some(bytes.as_slice()) {
+                    let (expected_bytes, expected_map) =
+                        expected.take().ok_or(Error::InvalidNamespace)?;
+                    if bytes != expected_bytes || !expected_map.matches(file) {
                         return Err(Error::ReadbackMismatch);
                     }
                     matched = true;
