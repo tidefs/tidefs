@@ -5,7 +5,7 @@
 ## What the card decides
 
 Implementation checkpoint: the [canonical frame checker](../../../gateware/frame/README.md)
-implements the per-beat representation checks and terminal digest comparison.
+implements the per-beat representation checks, fixed-frame BLAKE3 engine and terminal digest comparison.
 Its development checks do not establish the proposed end-to-end board role below.
 
 For one authenticated storage-node session, `Verify(frame, expected)` reads **one immutable 4 KiB frame** and checks its BLAKE3-256 against an expected digest obtained independently from the authenticated manifest. The same bytes include the canonical domain/type/format header and payload; compare object/version/ordinal and logical length against the caller's trusted context too. A relocated physical address does not change content identity. The frame codec must reject wrong domain, malformed lengths and noncanonical padding. Large data operations use multiple frames referenced by an authenticated manifest. An empty file uses the file representation; never interpret an absent frame as 4 KiB of verified zeros.

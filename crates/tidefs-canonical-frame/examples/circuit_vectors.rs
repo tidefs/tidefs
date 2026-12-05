@@ -42,9 +42,20 @@ fn emit(name: &str, reference: FrameRef, bytes: &[u8], done: bool) {
     let beats = bytes.chunks(32).map(le).collect::<Vec<_>>().join("; ");
     let actual = le(blake3::hash(bytes).as_bytes());
     println!("Example {name} : replay {m} {} {actual} {done} [{beats}] = {code}%nat.\nProof. vm_compute. reflexivity. Qed.", bytes.len());
+    // These run the scheduled engine, not a hash oracle wired into the design.
+    let engine = match name {
+        "payload_4032" => "reset_then_hash",
+        "payload_0" | "last_payload_byte_changed" | "bad_last_padding" => "verify_result power_up",
+        _ => return,
+    };
+    println!("Definition engine_{name} := {engine} {m} [{beats}] {actual} {code}%nat.");
+    // Build-time executable assertion, not a stored proof of a 700-cycle trace.
+    println!(
+        "Goal True. let ok := eval vm_compute in engine_{name} in constr_eq ok true; exact I. Qed."
+    );
 }
 fn main() {
-    println!("From Koika Require Import CircuitSemantics.\nRequire Import FrameReplay.\nImport ListNotations.\nOpen Scope N_scope.");
+    println!("From Koika Require Import CircuitSemantics.\nRequire Import FrameReplay HashReplay.\nImport ListNotations.\nOpen Scope N_scope.");
     let key = FrameKey {
         kind: Kind::Data,
         object: ObjectId(*b"0123456789abcdef"),
