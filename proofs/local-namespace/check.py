@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                  *sector_units, 'RootCatalog', 'EmitRootCatalog', 'SelectedFile',
                  'Abandoned', 'Frontier', 'EmitFrontier', 'LiveGraph', 'EmitLiveGraph', 'FilesystemTrace', 'EmitFilesystemTrace', 'PoolTrace', 'EmitPoolTrace',
                  'Names', 'EmitNames', 'Inodes', 'LinkedRows', 'EmitLinkedRows', 'InodeWriter', 'EmitInodeWriter',
-                 'Manifest', 'ManifestAppend', 'EmitManifestAppend', 'CatalogWrite', 'EmitCatalogWrite'):
+                 'Manifest', 'ManifestAppend', 'EmitManifestAppend', 'CatalogWrite', 'EmitCatalogWrite', 'VolumeMapWrite', 'EmitVolumeMapWrite'):
         src = unit + '.v'
         source = here.parent / 'local-root' if unit in ('RootPublication', 'WriterSchedule', *sector_units) else here
         if unit in ('FrameJoin', 'FileProducer'):
@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 artifact.write_bytes(expected)
             elif artifact.read_bytes() != expected:
                 raise SystemExit(f'{artifact.name} differs from shared root reader')
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence', 'EmitLeaf', 'EmitCatalog', 'EmitFileMapWire', 'EmitFileMapScan', 'EmitRecoveredRead', 'EmitFrame', 'EmitStagedMap', 'EmitEditReadback', 'EmitCrashFileView', 'EmitNamespacePath', 'SelectedFile', 'EmitLiveGraph', 'EmitFilesystemTrace', 'EmitPoolTrace', 'EmitLinkedRows', 'EmitInodeWriter', 'EmitManifestAppend', 'EmitCatalogWrite', *line_modules], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence', 'EmitLeaf', 'EmitCatalog', 'EmitFileMapWire', 'EmitFileMapScan', 'EmitRecoveredRead', 'EmitFrame', 'EmitStagedMap', 'EmitEditReadback', 'EmitCrashFileView', 'EmitNamespacePath', 'SelectedFile', 'EmitLiveGraph', 'EmitFilesystemTrace', 'EmitPoolTrace', 'EmitLinkedRows', 'EmitInodeWriter', 'EmitManifestAppend', 'EmitCatalogWrite', 'EmitVolumeMapWrite', *line_modules], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines',
@@ -123,8 +123,10 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'Manifest.manifest_inverse', 'Manifest.unambiguous_edge', 'Manifest.distinct_children', 'Manifest.rendered_layout',
                 'ManifestAppend.shared_decoder', 'ManifestAppend.pack_exact', 'ManifestAppend.pack_reads_inputs',
                 'ManifestAppend.appended_tables', 'ManifestAppend.appended_lookup', 'CatalogWrite.typed_inverse', 'CatalogWrite.gate_exact',
-                'CatalogWrite.checked_offsets', 'CatalogWrite.catalog_reads_inputs', 'CatalogWrite.selected_intended', 'CatalogWrite.pack_valid']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite.\n' + ''.join(
+                'CatalogWrite.checked_offsets', 'CatalogWrite.catalog_reads_inputs', 'CatalogWrite.selected_intended', 'CatalogWrite.pack_valid',
+                'VolumeMapWrite.gate_exact', 'VolumeMapWrite.pack_exact', 'VolumeMapWrite.pack_recovers', 'VolumeMapWrite.source_lookup',
+                'VolumeMapWrite.stale_source_refused', 'VolumeMapWrite.head_source']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
@@ -133,6 +135,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     for rendered, artifact in [
         ('rename-policy.out', member / 'rename_policy.inc'), ('rename-edits.out', member / 'rename_edits.inc'),
         ('pool-catalog-walk.out', member / 'pool_catalog_walk.inc'), ('volume-walk.out', member / 'volume_walk.inc'),
+        ('volume-map-pack.out', member / 'volume_map_pack.inc'), ('volume-map-source.out', member / 'volume_map_source.inc'),
         ('catalog-writer.out', member / 'catalog_writer.rs'), ('manifest-append.out', member / 'manifest_append.inc'), ('append-inode.out', member / 'append_inode.inc'), ('inode-root-ref.out', member / 'inode_root_ref.inc'),
         ('linked-inode-scan.out', member / 'linked_inode_scan.inc'), ('linked-inode-write.out', member / 'linked_inode_write.inc'),
         ('visit-frame.out', member / 'visit_frame.inc'), ('filesystem-walk.out', member / 'filesystem_walk.inc'),

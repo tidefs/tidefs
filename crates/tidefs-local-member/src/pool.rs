@@ -108,12 +108,17 @@ fn range(capacity: u64, offset: u64, len: usize) -> Result<u64, Error> {
 #[path = "catalog_writer.rs"]
 mod catalog_writer;
 use catalog_writer::encode_catalog;
-fn encode_map(chunks: &BTreeMap<u64, FramePlacement>) -> Result<Vec<u8>, Error> {
-    let mut rows = Vec::new();
-    for (ordinal, p) in chunks {
-        volume_map_row::append(&mut rows, *ordinal, p);
-    }
-    Tree::Volume.encode(&rows)
+fn encode_map(
+    writer: &FreshMember,
+    id: DatasetId,
+    parent: u64,
+    capacity: u64,
+    chunks: &BTreeMap<u64, FramePlacement>,
+) -> Result<Vec<u8>, Error> {
+    include!("volume_map_pack.inc")
+}
+fn verify_map_source(writer: &FreshMember, id: DatasetId, v: &Volume) -> Result<(), Error> {
+    include!("volume_map_source.inc")
 }
 #[path = "allocator_frontier.rs"]
 mod allocator_frontier;
@@ -445,6 +450,9 @@ impl LocalPool {
         if data.is_empty() {
             return Ok(self.member.head.expect("initialized pool").0);
         }
+        // Authenticate the source map before using even a cached absence. A
+        // retained old frame can be authentic without being the current one.
+        verify_map_source(&self.member, id, v).inspect_err(|_| self.member.fenced = true)?;
         let first = offset / CHUNK;
         let last = (end - 1) / CHUNK;
         let new = (first..=last)
@@ -481,9 +489,10 @@ impl LocalPool {
                     .persist_frame(key(id, Kind::Data, ord, g), &bytes)?,
             );
         }
-        v.manifest = self
-            .member
-            .persist_frame(key(id, Kind::Metadata, 0, g), &encode_map(&v.chunks)?)?;
+        v.manifest = self.member.persist_frame(
+            key(id, Kind::Metadata, 0, g),
+            &encode_map(&self.member, id, g.get(), v.capacity, &v.chunks)?,
+        )?;
         self.commit(catalog, g)
     }
 }
@@ -543,6 +552,84 @@ mod tests {
     use super::*;
     use crate::VIRGIN;
     use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
+    #[test]
+    fn volume_rewrite_refuses_stale_current_chunk_or_hole_before_staging() {
+        let t = tempfile::tempdir().unwrap();
+        let member = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for fault in [
+            "stale-map",
+            "stale-touched",
+            "stale-untouched",
+            "false-hole",
+            "ordinal",
+            "member",
+            "alias",
+            "size",
+        ] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, member, 2 * LABEL_AREA_BYTES + BLOCK * 56).unwrap();
+            // Ends with a short last chunk; the middle chunk stays sparse.
+            let cap = BLOCK * 2;
+            p.create_volume(id, cap).unwrap();
+            p.write_volume(id, 0, b"retired").unwrap();
+            let Some(Dataset::Volume(prior)) = p.catalog.get(&id.0).cloned() else {
+                unreachable!()
+            };
+            p.write_volume(id, 0, b"current").unwrap();
+            let head = p.write_volume(id, cap - 4, b"tail").unwrap();
+            let Some(Dataset::Volume(v)) = p.catalog.get_mut(&id.0) else {
+                unreachable!()
+            };
+            let start = if fault == "stale-untouched" {
+                cap - 4
+            } else {
+                1
+            };
+            match fault {
+                "stale-map" => *v = prior,
+                "stale-touched" | "stale-untouched" => {
+                    v.chunks.insert(0, prior.chunks[&0]);
+                }
+                "false-hole" => {
+                    v.chunks.remove(&0);
+                }
+                "ordinal" => v.chunks.get_mut(&0).unwrap().frame.key.ordinal = 1,
+                "member" => v.chunks.get_mut(&2).unwrap().identity.member[0] ^= 1,
+                "alias" => v.chunks.get_mut(&2).unwrap().offset = v.chunks[&0].offset,
+                "size" => v.chunks.get_mut(&2).unwrap().frame.payload_len -= 1,
+                _ => unreachable!(),
+            }
+            let before = std::fs::read(&path).unwrap();
+            assert!(
+                matches!(
+                    p.write_volume(id, start, b"!"),
+                    Err(Error::InvalidVolume | Error::InvalidAllocation)
+                ),
+                "{fault}"
+            );
+            assert!(matches!(
+                p.write_volume(id, start, b"!"),
+                Err(Error::WriterFenced)
+            ));
+            drop(p);
+            assert!(
+                std::fs::read(&path).unwrap() == before,
+                "{fault} wrote the member"
+            );
+            let reader = MemberReader::open(&path, member).unwrap();
+            let view = reader.recover_pool(head.generation.get()).unwrap();
+            assert_eq!(view.stamp(), head);
+            assert_eq!(view.read_volume(id, 0, 7).unwrap(), b"current");
+            assert_eq!(view.read_volume(id, CHUNK, 6).unwrap(), [0; 6]);
+            assert_eq!(view.read_volume(id, cap - 4, 4).unwrap(), b"tail");
+        }
+    }
+
     #[test]
     fn an_unrelated_file_edit_cannot_republish_a_misbound_catalog_manifest() {
         let t = tempfile::tempdir().unwrap();
@@ -708,10 +795,13 @@ mod tests {
                 .unwrap();
             let chunks = BTreeMap::from([(0, expected)]);
             let manifest = w
-                .persist_frame(
-                    key(vol, Kind::Metadata, 0, g),
-                    &encode_map(&chunks).unwrap(),
-                )
+                .persist_frame(key(vol, Kind::Metadata, 0, g), &{
+                    // Deliberately point FORWARD past the allocator frontier;
+                    // do not pass through the production map writer.
+                    let mut rows = Vec::new();
+                    volume_map_row::append(&mut rows, 0, &expected);
+                    Tree::Volume.encode(&rows).unwrap()
+                })
                 .unwrap();
             let volumes = BTreeMap::from([(
                 vol.0,
