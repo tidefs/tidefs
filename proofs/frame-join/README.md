@@ -169,18 +169,34 @@ and the captured digest, session/operation tag and ticket. `SlotStable.v`
 checks the lowered status action, including its embedded comparator and its
 wiring to the external port; it does not treat the verdict as an input.
 
-The count and error flags in this theorem are **register contents**. To prove
-that a transfer implements `FrameJoin.SReturn`, the history proof must show
-that those contents describe the admitted frame and that its receipt came
-from a matching, fenced write. An arbitrary state with `ReceiptSeen` set is
-not evidence of a fence.
+## Which beats the compiled verifier counted
+
+`BeatHistory.stable_after_capture` proves that a stable-local offer after a
+committed command capture requires exactly 128 accepted words for the latest
+capture. `frame_words` records the actual 256-bit input words, newest first.
+Each counted word came from a firing tick with ready and valid asserted on
+the external port, a byte count of 32, and `last` asserted if and only if its
+zero-based position was 127. A caller presenting data during a stall is not
+evidence of a transfer.
+
+`BeatCount.compiled_count` checks the eight-bit register update. A capture
+clears it, even when the new command is identical. A qualified beat adds one;
+otherwise it holds. A reset or result release need not erase the old count:
+the next capture erases it before it can count toward a new frame. Positions
+128 and above cannot increment, so `frame_count_history` is an equality with
+the sequence length, not an equality modulo 256.
+
+This identifies the 4096 bytes used for the count. It does not yet prove that
+the header and padding flags or the returned digest were computed from those
+same bytes. An arbitrary state with `ReceiptSeen` set is not proof of a fence.
 
 **Open refinement obligations.** Relate the actual slot registers, accepted beats,
 command/binding map and outstanding storage effects to the abstract slot and
 trace. For each admitted concrete execution, each tick or software step must
 stutter or emit legal abstract events, including reset/abort and result transfer.
 The execution history must still establish tag freshness at admission and show
-that the count, error flags and hash describe exactly the accepted frame bytes. Justify the mapping of successful file/device fences separately for
+that the error flags and hash describe exactly the accepted frame bytes.
+Justify the mapping of successful file/device fences separately for
 each admitted backing profile. An unknown fence return need not mean the bytes
 are absent. The present projection allows conservative rejection and does not
 specify every error, the physical crash state of the disk, quorum publication

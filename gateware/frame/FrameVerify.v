@@ -121,7 +121,8 @@ Definition advance : expr := with_status {{
   let pending := (!idle) && (!held) in
   let abort := (pending && `bit 1725 {{sample}}`) && (newTag == `name`) in
   let accept := ready && valid in
-  let wrong := (`cut 261 6 {{sample}}` != |6`d32|) ||
+  (* Beats is eight bits. Reject positions 128..255 before incrementing. *)
+  let wrong := (`bit 7 {{read0(Beats)}}` || (`cut 261 6 {{sample}}` != |6`d32|)) ||
                (`bit 260 {{sample}}` != (read0(Beats) == |8`d127|)) in
   let stop := abort || refuse || (accept && wrong) in
   (* Command capture starts a new receipt lifetime, even for an identical word. *)

@@ -8,7 +8,7 @@ test -f "$koika/CompilerCorrectness/Correctness.vo"
 src=$(cd "$(dirname "$0")" && pwd -P)
 build=$(mktemp -d "${TMPDIR:-/tmp}/tidefs-frame-check.XXXXXX")
 trap 'rm -rf "$build"' EXIT
-modules="FrameCheck FrameReplay FrameHash HashCircuit HashReplay ReceiptMatch FrameVerify VerifyCircuit VerifyReplay JoinReplay"
+modules="FrameCheck FrameReplay FrameHash HashCircuit HashReplay ReceiptMatch FrameVerify VerifyCircuit VerifyReplay JoinReplay BeatBoundary"
 for m in $modules; do cp "$src/$m.v" "$build/"; done
 cp "$2" "$build/FrameVectors.v"
 cp "$3" "$build/JoinVector.v"
@@ -20,7 +20,7 @@ grep -q '^Definition verify_wrong_digest_31 ' FrameVectors.v
 grep -qx 'Definition join_vector_complete := true.' JoinVector.v
 grep -q '^Definition from_file := histories ' JoinVector.v
 for m in $modules FrameVectors JoinVector; do coqc -q -R "$koika" Koika "$m.v"; done
-coqchk -silent -R "$koika" Koika HashCircuit VerifyCircuit FrameVectors JoinVector
+coqchk -silent -R "$koika" Koika HashCircuit VerifyCircuit BeatBoundary FrameVectors JoinVector
 for thm in decide_success_iff padding_clean_iff hash_tick_compiles verify_tick_compiles; do
   printf 'Require Import FrameCheck HashCircuit VerifyCircuit.\nPrint Assumptions %s.\n' "$thm" > Assumptions.v
   coqc -q -R "$koika" Koika Assumptions.v > assumptions.txt

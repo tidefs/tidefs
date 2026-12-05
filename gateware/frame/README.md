@@ -23,7 +23,10 @@ sink is not ready, even if the caller changes the data or asserts `last`.
 The caller supplies 128 ordered, 32-byte beats, with `last` on beat 128 only.
 A short beat, early `last`, or missing final `last` terminates the operation
 with code 1 and a zero digest. Silence stalls the operation; it is not an end
-marker. After an error, the caller must discard the rest of that stream.
+marker. If the hash engine requests more data after all 128 beats, the
+verifier treats another valid beat as a size error rather than incrementing
+the counter. `BeatBoundary.v` tests this by forcing ready at counts 128 and
+255. After an error, the caller must discard the rest of that stream.
 
 | Internal `VerifyIO` port | Fields, least significant first |
 | --- | --- |
@@ -90,6 +93,11 @@ and offers only the idle word on the next tick. A simultaneous start is not
 admitted. Reset takes precedence over transfer. This does not prove that
 every admission completes or that every transfer implements the abstract
 return event.
+
+`BeatHistory.stable_after_capture` proves that a stable-local offer requires
+128 committed 32-byte input words since the latest capture. The proof checks
+the external ready, valid, length and final-marker bits; it does not yet
+identify the returned digest with a hash of those words.
 
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
 and with a receipt for identical bytes written to a second extent. It checks
