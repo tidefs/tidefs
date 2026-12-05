@@ -139,7 +139,7 @@ impl AttachedNamespace {
             return Err(Error::FileTooLarge);
         }
         if old_len != size as usize {
-            pool.edit_inode(id, n, size as usize, 0, &[])?;
+            pool.edit_inode(id, n, FileEdit::write(size as usize, 0, &[]))?;
         }
         Ok(())
     }
@@ -152,7 +152,39 @@ impl AttachedNamespace {
             .checked_add(data.len() as u64)
             .filter(|v| *v <= Self::MAX_FILE_BYTES as u64)
             .ok_or(Error::FileTooLarge)? as usize;
-        pool.edit_inode(id, n, old_len.max(end), offset as usize, data)?;
+        pool.edit_inode(
+            id,
+            n,
+            FileEdit::write(old_len.max(end), offset as usize, data),
+        )?;
+        Ok(())
+    }
+    /// Remove mapped chunks and clear partial edges without extending the file.
+    pub fn punch_hole(
+        &mut self,
+        n: NonZeroU64,
+        offset: u64,
+        length: NonZeroU64,
+    ) -> Result<(), Error> {
+        let (pool, id, len) = self.linked_writer(n)?;
+        let end = offset.saturating_add(length.get()).min(len as u64);
+        if offset >= end {
+            return Ok(());
+        }
+        let file = fs(&pool.catalog, id)?
+            .inodes
+            .get(&n)
+            .ok_or(Error::DetachedWrite)?;
+        if file
+            .seek(offset, crate::FileRegion::Data)
+            .is_some_and(|p| p < end)
+        {
+            pool.edit_inode(
+                id,
+                n,
+                FileEdit::punch(len, offset as usize, (end - offset) as usize),
+            )?;
+        }
         Ok(())
     }
     /// Publish an empty file and pin its inode before returning. At the pin limit,

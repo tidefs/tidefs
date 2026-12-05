@@ -196,7 +196,7 @@ impl Walk<'_> {
         }
         let rows = Tree::FileChunks.rows(&bytes)?;
         let count = rows.len();
-        if count < 2 {
+        if count == 0 {
             return Err(Error::InvalidNamespace);
         }
         let mut chunks = Vec::with_capacity(count);
@@ -211,6 +211,10 @@ impl Walk<'_> {
                 count,
             )?;
             if let Chunk::Data(p) = chunk {
+                // A single data frame must use the direct representation.
+                if count == 1 {
+                    return Err(Error::InvalidNamespace);
+                }
                 self.live(p)?;
                 self.reader.read_frame(&p)?;
             }
@@ -223,27 +227,59 @@ impl Walk<'_> {
     }
 }
 pub(super) struct FileEdit<'a> {
-    pub len: usize,
-    pub at: usize,
-    pub bytes: &'a [u8],
+    len: usize,
+    at: usize,
+    op: EditOp<'a>,
+}
+#[derive(Clone, Copy)]
+enum EditOp<'a> {
+    Write(&'a [u8]),
+    Punch(usize),
 }
 impl<'a> FileEdit<'a> {
+    pub(super) fn write(len: usize, at: usize, bytes: &'a [u8]) -> Self {
+        Self {
+            len,
+            at,
+            op: EditOp::Write(bytes),
+        }
+    }
+    pub(super) fn punch(len: usize, at: usize, span: usize) -> Self {
+        Self {
+            len,
+            at,
+            op: EditOp::Punch(span),
+        }
+    }
+    fn span(&self) -> usize {
+        match self.op {
+            EditOp::Write(b) => b.len(),
+            EditOp::Punch(span) => span,
+        }
+    }
     fn bounds(&self, i: usize) -> (usize, std::ops::Range<usize>) {
         let base = i * MAX_PAYLOAD;
         let size = (self.len - base).min(MAX_PAYLOAD);
-        let overlap = self.at.max(base)..(self.at + self.bytes.len()).min(base + size);
+        let overlap = self.at.max(base)..(self.at + self.span()).min(base + size);
         (size, overlap)
     }
     fn chunk(&self, i: usize, mut prior: Vec<u8>) -> std::borrow::Cow<'a, [u8]> {
         let base = i * MAX_PAYLOAD;
         let (size, overlap) = self.bounds(i);
-        if overlap.start == base && overlap.end == base + size {
-            return std::borrow::Cow::Borrowed(&self.bytes[base - self.at..base - self.at + size]);
+        if let EditOp::Write(bytes) = self.op {
+            if overlap.start == base && overlap.end == base + size {
+                return std::borrow::Cow::Borrowed(&bytes[base - self.at..base - self.at + size]);
+            }
         }
         prior.resize(size, 0);
         if !overlap.is_empty() {
-            prior[overlap.start - base..overlap.end - base]
-                .copy_from_slice(&self.bytes[overlap.start - self.at..overlap.end - self.at]);
+            let dest = &mut prior[overlap.start - base..overlap.end - base];
+            match self.op {
+                EditOp::Punch(_) => dest.fill(0),
+                EditOp::Write(bytes) => {
+                    dest.copy_from_slice(&bytes[overlap.start - self.at..overlap.end - self.at])
+                }
+            }
         }
         std::borrow::Cow::Owned(prior)
     }
@@ -263,7 +299,7 @@ impl LocalPool {
         if edit.len > MAX_FILE_BYTES
             || edit
                 .at
-                .checked_add(edit.bytes.len())
+                .checked_add(edit.span())
                 .is_none_or(|end| end > edit.len)
         {
             return Err(Error::FileTooLarge);
@@ -274,18 +310,24 @@ impl LocalPool {
         let without_write = |i| -> Option<Chunk> {
             let (size, overlap) = edit.bounds(i);
             if !overlap.is_empty() {
+                if matches!(edit.op, EditOp::Punch(_))
+                    && (prior(i).is_none() || overlap.len() == size)
+                {
+                    return Some(Chunk::Hole(size as u32));
+                }
                 return None;
             }
             match prior(i) {
                 Some(p) if p.frame.payload_len as usize == size => Some(Chunk::Data(p)),
-                p if count > 1 && p.is_none_or(|p| p.frame.payload_len == 0) => {
+                p if size != 0 && p.is_none_or(|p| p.frame.payload_len == 0) => {
                     Some(Chunk::Hole(size as u32))
                 }
                 _ => None,
             }
         };
         let changes = (0..count).filter(|&i| without_write(i).is_none()).count();
-        self.reserve(metadata_frames + changes as u64 + u64::from(count > 1))?;
+        let indirect = count > 1 || matches!(without_write(0), Some(Chunk::Hole(_)));
+        self.reserve(metadata_frames + changes as u64 + u64::from(indirect))?;
         let read_old = |member: &mut FreshMember, p: FramePlacement| {
             member
                 .reader()
@@ -307,7 +349,7 @@ impl LocalPool {
                 .unwrap_or_default();
             Ok(edit.chunk(i, prior))
         };
-        if count == 1 {
+        if !indirect {
             let root = if let Some(Chunk::Data(p)) = without_write(0) {
                 p
             } else {

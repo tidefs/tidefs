@@ -376,6 +376,40 @@ mod linux {
             self.handles.insert(fh, Open::File { ino, mode });
             r.opened(fh, fuser::consts::FOPEN_DIRECT_IO)
         }
+        fn fallocate(
+            &mut self,
+            _: &Request<'_>,
+            ino: u64,
+            fh: u64,
+            off: i64,
+            len: i64,
+            flags: i32,
+            r: ReplyEmpty,
+        ) {
+            if !self.view.is_writable() {
+                return r.error(libc::EROFS);
+            }
+            let (n, mode) = match self.file(ino, fh) {
+                Ok(v) => v,
+                Err(e) => return r.error(e),
+            };
+            if mode == libc::O_RDONLY {
+                return r.error(libc::EBADF);
+            }
+            if flags != (libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE) {
+                return r.error(libc::EOPNOTSUPP);
+            }
+            let (Ok(off), Some(len)) = (
+                u64::try_from(off),
+                u64::try_from(len).ok().and_then(NonZeroU64::new),
+            ) else {
+                return r.error(libc::EINVAL);
+            };
+            match self.view.punch_hole(n, off, len) {
+                Ok(()) => r.ok(),
+                Err(e) => r.error(errno(e)),
+            }
+        }
         fn lseek(
             &mut self,
             _: &Request<'_>,

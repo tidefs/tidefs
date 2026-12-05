@@ -298,18 +298,7 @@ impl LocalPool {
         if s.names.len() >= Tree::Names.limit() || s.inodes.len() >= Tree::Inodes.limit() {
             return Err(Error::ProfileLimit);
         }
-        let p = self.stage_file_data(
-            id,
-            g,
-            g,
-            None,
-            FileEdit {
-                len: bytes.len(),
-                at: 0,
-                bytes,
-            },
-            5,
-        )?;
+        let p = self.stage_file_data(id, g, g, None, FileEdit::write(bytes.len(), 0, bytes), 5)?;
         s.names.insert(name.to_vec(), g);
         s.inodes.insert(g, p.clone());
         s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;
@@ -324,31 +313,18 @@ impl LocalPool {
         bytes: &[u8],
     ) -> Result<RootStamp, Error> {
         let (n, _) = fs(&self.catalog, id)?.lookup(name)?;
-        self.edit_inode(id, n, bytes.len(), 0, bytes)
+        self.edit_inode(id, n, FileEdit::write(bytes.len(), 0, bytes))
     }
     fn edit_inode(
         &mut self,
         id: DatasetId,
         n: NonZeroU64,
-        len: usize,
-        offset: usize,
-        bytes: &[u8],
+        edit: FileEdit<'_>,
     ) -> Result<RootStamp, Error> {
         let g = self.revision()?;
         let mut s = fs(&self.catalog, id)?.clone();
         let old = s.inodes.get(&n).ok_or(Error::DetachedWrite)?;
-        let p = self.stage_file_data(
-            id,
-            n,
-            g,
-            Some(old),
-            FileEdit {
-                len,
-                at: offset,
-                bytes,
-            },
-            4,
-        )?;
+        let p = self.stage_file_data(id, n, g, Some(old), edit, 4)?;
         let old_root = old.root;
         s.inodes.insert(n, p.clone());
         s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;

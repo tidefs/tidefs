@@ -225,13 +225,27 @@ fn mounted_replace_survives_killed_writer_and_fresh_writable_takeover() {
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
     use std::os::unix::fs::FileExt;
+    check_corrupt_file_operation(|f, off| f.read_at(&mut [0; 1], off).map(|_| ()));
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_punch_refuses_to_drop_a_corrupt_chunk() {
+    use rustix::fs::{fallocate, FallocateFlags as F};
+    check_corrupt_file_operation(|f, off| {
+        fallocate(f, F::PUNCH_HOLE | F::KEEP_SIZE, off, 4096).map_err(Into::into)
+    });
+}
+
+fn check_corrupt_file_operation(op: impl FnOnce(&fs::File, u64) -> io::Result<()>) {
+    use std::os::unix::fs::FileExt;
     use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
     const DATA: &[u8] = b"private-test-corruption-marker";
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member");
     let point = dir.path().join("mounted");
     fs::create_dir(&point).unwrap();
-    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 20 * 4096).unwrap();
+    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 24 * 4096).unwrap();
     p.create_filesystem(FS).unwrap();
     let mut contents = vec![0x31; MAX_PAYLOAD];
     contents.extend_from_slice(DATA);
@@ -255,7 +269,7 @@ fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
         .unwrap();
     let mut image = [0; FRAME_BYTES];
     let mut locations = Vec::new();
-    for i in 0..20 {
+    for i in 0..24 {
         let start = LABEL_AREA_BYTES + i * FRAME_BYTES as u64;
         raw.read_exact_at(&mut image, start).unwrap();
         if &image[..8] == b"TIDEFRM\0"
@@ -270,10 +284,9 @@ fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
     raw.write_all_at(b"!", locations[0] + 5).unwrap();
     raw.sync_all().unwrap();
     drop(raw);
-    // The requested byte itself is unchanged: accepting it from a cache or
-    // validating only that range would conceal the damaged frame.
+    // Reading an unchanged byte or dropping the entire frame must detect the damage.
     for err in [
-        f.read_at(&mut b, MAX_PAYLOAD as u64).unwrap_err(),
+        op(&f, MAX_PAYLOAD as u64).unwrap_err(),
         f.sync_all().unwrap_err(),
         fs::rename(point.join("old"), point.join("new")).unwrap_err(),
     ] {
@@ -721,5 +734,72 @@ fn mounted_seek_finds_holes_and_allocated_zeros_by_open_inode() {
     assert_eq!(seek(&dense, Data(1)), Ok(1));
     assert_eq!(seek(&dense, Hole(1)), Ok(5));
     drop((old, dense));
+    drop(unmount(guard));
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_punch_keeps_size_and_edges_and_publishes_only_whole_holes() {
+    use rustix::fs::{
+        fallocate, seek, FallocateFlags as F,
+        SeekFrom::{Data, Hole},
+    };
+    use rustix::io::Errno;
+    const C: usize = tidefs_canonical_frame::MAX_PAYLOAD;
+    let mode = F::PUNCH_HOLE | F::KEEP_SIZE;
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut expected: Vec<_> = (0..4 * C + 19).map(|i| (1 + i % 239) as u8).collect();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 41 * 4096).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    pool.create_file(FS, b"large", &expected).unwrap();
+    let floor = pool
+        .create_file(FS, b"tiny", b"short")
+        .unwrap()
+        .generation
+        .get();
+    drop(pool);
+    let guard = mount(dir, true, floor);
+    let path = point.join("large");
+    let alias = point.join("alias");
+    fs::hard_link(&path, &alias).unwrap();
+    let open = |p: &Path| {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(p)
+            .unwrap()
+    };
+    let file = open(&alias);
+    let small = open(&point.join("tiny"));
+    assert_eq!(fallocate(&file, F::ZERO_RANGE, 0, 9), Err(Errno::OPNOTSUPP));
+    let (a, b) = (C - 3, 3 * C + 5);
+    fallocate(&file, mode, a as u64, (b - a) as u64).unwrap();
+    expected[a..b].fill(0);
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    assert_eq!(file.metadata().unwrap().blocks(), 32); // data 0,3,4 plus map
+    assert_eq!(seek(&file, Hole(0)), Ok(C as u64));
+    assert_eq!(seek(&file, Data(C as u64)), Ok((3 * C) as u64));
+    fallocate(&small, mode, 0, 256).unwrap(); // single direct file to a hole, EOF unchanged
+    assert_eq!(seek(&small, Data(0)), Err(Errno::NXIO));
+    // Append space exhausted. Refusing a new partial punch cannot change bytes;
+    // requests inside an existing hole or past EOF need no new allocation.
+    assert_eq!(fallocate(&file, mode, 0, 1), Err(Errno::NOSPC));
+    fallocate(&file, mode, (C + 1) as u64, 3).unwrap();
+    fallocate(&file, mode, expected.len() as u64 + 1, 3).unwrap();
+    file.sync_all().unwrap();
+    small.sync_all().unwrap();
+    drop((file, small));
+    let dir = unmount(guard);
+    let guard = mount(dir, false, floor + 4);
+    assert_eq!(fs::read(&alias).unwrap(), expected);
+    assert_eq!(fs::metadata(&path).unwrap().blocks(), 32);
+    let small = fs::File::open(point.join("tiny")).unwrap();
+    assert_eq!(seek(&small, Hole(1)), Ok(1));
+    assert_eq!(seek(&small, Data(0)), Err(Errno::NXIO));
+    assert_eq!(fs::read(point.join("tiny")).unwrap(), [0; 5]);
+    drop(small);
     drop(unmount(guard));
 }
