@@ -64,6 +64,16 @@ pub(super) struct FileData {
     indirect: Option<Arc<[Chunk]>>,
 }
 impl FileData {
+    pub(super) fn append_inode(
+        &self,
+        rows: &mut Vec<u8>,
+        member: MemberIdentity,
+        id: DatasetId,
+        n: NonZeroU64,
+        parent: NonZeroU64,
+    ) -> Result<(), Error> {
+        include!("append_inode.inc")
+    }
     fn count(&self) -> usize {
         self.indirect.as_ref().map_or(1, |c| c.len())
     }
@@ -103,6 +113,15 @@ fn key(
     ordinal: usize,
 ) -> FrameKey {
     include!("file_key.inc")
+}
+fn root_ref(
+    raw: &[u8],
+    member: MemberIdentity,
+    id: DatasetId,
+    n: NonZeroU64,
+    revision: u64,
+) -> Result<FramePlacement, Error> {
+    include!("inode_root_ref.inc")
 }
 impl Walk<'_> {
     pub(super) fn file_data(
@@ -197,6 +216,73 @@ impl LocalPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_cannot_publish_an_unrelated_misbound_inode_root() {
+        use std::num::NonZeroU64;
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for fault in [
+            "inode",
+            "dataset",
+            "member",
+            "ordinal",
+            "direct-as-map",
+            "map-as-direct",
+            "future",
+            "prebirth",
+            "allocation",
+        ] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 45).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(id, b"edit", b"old").unwrap();
+            let contents = vec![
+                0x4d;
+                if fault == "map-as-direct" {
+                    MAX_PAYLOAD + 1
+                } else {
+                    4
+                }
+            ];
+            let tip = p.create_file(id, b"kept", &contents).unwrap();
+            let Dataset::Filesystem(s) = p.catalog.get_mut(&id.0).unwrap() else {
+                unreachable!()
+            };
+            let (n, _) = s.lookup(b"kept").unwrap();
+            let file = s.inodes.get_mut(&n).unwrap();
+            // Corrupt ONLY the cached, unchanged row. Normal editing of a
+            // different inode must not serialize that row into a new root.
+            match fault {
+                "inode" => file.root.frame.key.object.0[0] ^= 1,
+                "dataset" => file.root.frame.key.dataset = DatasetId([5; 16]),
+                "member" => file.root.identity.member[0] ^= 1,
+                "ordinal" => file.root.frame.key.ordinal = 1,
+                "direct-as-map" => file.indirect = Some(Vec::new().into()),
+                "map-as-direct" => file.indirect = None,
+                "future" => file.root.frame.key.version = tip.generation.get() + 2,
+                "prebirth" => file.root.frame.key.version = n.get() - 1,
+                "allocation" => file.root.allocation_generation = NonZeroU64::new(2).unwrap(),
+                _ => unreachable!(),
+            }
+            let edit = p.set_file_contents(id, b"edit", b"new");
+            assert!(
+                matches!(edit, Err(Error::InvalidNamespace | Error::InvalidLeaf)),
+                "{fault}: {edit:?}"
+            );
+            drop(p);
+            let r = MemberReader::open(&path, owner).unwrap();
+            let recovered = r.recover_pool(tip.generation.get()).unwrap();
+            assert_eq!(recovered.stamp(), tip, "{fault} published a new root");
+            assert_eq!(recovered.read_named_file(id, b"edit").unwrap(), b"old");
+            assert_eq!(recovered.read_named_file(id, b"kept").unwrap(), contents);
+        }
+    }
 
     #[test]
     fn linked_sparse_file_cannot_reintroduce_an_unallocated_last_chunk() {

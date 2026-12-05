@@ -76,9 +76,17 @@ use directory_names::{encode_names, valid_name};
 mod path;
 pub(super) use path::meta_key;
 use path::{encode_fsroot, table_refs};
-fn encode_linked_inodes(names: &Names, inodes: &Inodes) -> Result<Vec<u8>, Error> {
+fn encode_linked_inodes(
+    member: MemberIdentity,
+    id: DatasetId,
+    parent: NonZeroU64,
+    names: &Names,
+    inodes: &Inodes,
+) -> Result<Vec<u8>, Error> {
     include!("linked_inode_write.inc")
 }
+// Only for constructing invalid on-media tables in recovery tests.
+#[cfg(test)]
 fn encode_inodes(inodes: &Inodes) -> Result<Vec<u8>, Error> {
     let mut rows = Vec::new();
     for (ino, p) in inodes {
@@ -370,7 +378,7 @@ impl LocalPool {
                 id,
                 g,
                 Tree::Inodes,
-                &encode_linked_inodes(&s.names, &s.inodes)?,
+                &encode_linked_inodes(self.member.member.identity, id, g, &s.names, &s.inodes)?,
             )?;
         }
         self.finish_fs(id, s, g)
@@ -666,7 +674,7 @@ mod tests {
             }
             assert!(
                 matches!(
-                    encode_linked_inodes(&s.names, &s.inodes),
+                    encode_linked_inodes(owner, id, g, &s.names, &s.inodes),
                     Err(Error::InvalidNamespace)
                 ),
                 "the writer accepted mismatched name and inode tables"

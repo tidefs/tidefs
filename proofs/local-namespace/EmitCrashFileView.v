@@ -9,15 +9,18 @@ Definition kind_bytes k := "[" ++ String.concat ", " (map (fun n=>d (N.to_nat n)
 Definition pos := Row.position Row.ref_fields Row.Kind.
 (* The parent reference supplies the kind before the child is fetched. The
    verified root determines whether the chunk scanner ever runs. *)
-Definition file_root := "{
+Definition decoded_root := "{
     let kind = match raw.get(" ++ d pos ++ ".." ++ d (pos + Row.width Row.Kind) ++ ") {
         Some(" ++ kind_bytes Frame.Data ++ ") => Kind::Data,
         Some(" ++ kind_bytes Frame.Metadata ++ ") => Kind::Metadata,
         _ => return Err(Error::InvalidNamespace),
     };
-    let root = decode_ref_since(raw, self.reader.identity, n, revision, |v| key(id, n, v, kind, 0))?;
+    decode_ref_since(raw, member, n, revision, |v| key(id, n, v, kind, 0))
+}".
+Definition file_root := "{
+    let root = root_ref(raw, self.reader.identity, id, n, revision)?;
     let bytes = self.visit_frame(root)?;
-    let indirect = match kind {
+    let indirect = match root.frame.key.kind {
         Kind::Data => None,
         Kind::Metadata => {
             let chunks = " ++ EmitFileMapScan.scan ++ ";
@@ -27,4 +30,5 @@ Definition file_root := "{
     Ok(FileData { root, indirect })
 }".
 Set Printing Width 2000.
+Redirect "inode-root-ref" Eval vm_compute in decoded_root.
 Redirect "file-root-view" Eval vm_compute in file_root.

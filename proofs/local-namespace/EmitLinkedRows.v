@@ -19,7 +19,9 @@ Definition scan := "{
 Definition writer := "{
     let linked: BTreeSet<_> = names.values().copied().collect();
     if !linked.iter().eq(inodes.keys()) { return Err(Error::InvalidNamespace); }
-    encode_inodes(inodes)
+    let mut rows = Vec::new();
+    for (&n, file) in inodes { file.append_inode(&mut rows, member, id, n, parent)?; }
+    Tree::Inodes.encode(&rows)
 }".
 Set Printing Width 2000.
 Redirect "linked-inode-scan" Eval vm_compute in scan.
