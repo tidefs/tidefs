@@ -103,3 +103,10 @@ writer and the expected old root. An exactly retried, already decided operation
 returns its first outcome even under a different reservation table. The model
 abstracts immutable contents and request digests; it does not prove a BLAKE3
 property, byte-level codec correctness, Raft, or hardware persistence.
+
+`WriteHistory.v` checks when a replica may return an old write receipt without
+a leader round trip. Lookup must match the authenticated leaf, scoped operation
+key and exact request digest. Once found, a receipt remains the same under any
+extension of the committed prefix. An absent receipt is not a negative decision.
+This assumes authentic credentials and exact digest identities; it does not
+establish TLS or collision resistance.
