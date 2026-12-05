@@ -90,3 +90,9 @@ the table, or that holder can already return that grant permanently. Once the
 row is gone, redelivering the captured offer cannot admit a use. The release
 step assumes authenticated drain evidence for the matching owner/serial; the
 return protocol implements that premise rather than proving it cryptographically.
+
+`StageDrain.v` follows one pending WR on a dedicated QP and CQ. Without an
+exact successful completion the corresponding holder pin prevents return. Once
+quarantined, even a later matching report cannot release it. This assumes the
+provider attributes completions correctly; the proof does not verify its DMA,
+the C shim or hardware teardown.
