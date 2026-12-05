@@ -442,6 +442,56 @@ async fn follower_disconnect_or_wrong_round_is_not_an_append_ack() {
     }
 }
 
+// Independent client encoder. Close the request normally, then abandon the
+// response stream; no application receipt or release can come from this call.
+async fn lose_write_reply(
+    d: &Domain,
+    target: (u64, &Peer),
+    cred: (&RootCertStore, &Cred),
+    grant: tidefs_delegation_rpc::GrantOffer,
+    at: u64,
+    bytes: &[u8],
+) {
+    use tokio::io::AsyncWriteExt;
+    use tokio_rustls::{
+        rustls::{self, ClientConfig},
+        TlsConnector,
+    };
+    let (id, peer) = target;
+    let (roots, c) = cred;
+    let mut cfg = ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_root_certificates(roots.clone())
+    .with_client_auth_cert(vec![c.cert.clone()], c.key.clone_key())
+    .unwrap();
+    cfg.alpn_protocols = vec![b"tidefs-write/1".to_vec()];
+    let tcp = tokio::net::TcpStream::connect(peer.addr).await.unwrap();
+    let mut tls = TlsConnector::from(std::sync::Arc::new(cfg))
+        .connect(peer.name.clone(), tcp)
+        .await
+        .unwrap();
+    assert_eq!(tls.get_ref().1.peer_certificates().unwrap()[0], peer.leaf);
+    let mut b = b"TDRP\x01\0\0\0\x01\x03\0\0".to_vec();
+    b.extend(84u32.to_le_bytes());
+    b.extend(((88 + bytes.len()) as u32).to_le_bytes());
+    b.extend(d.pool);
+    b.extend(grant.scope.holder);
+    for n in [grant.scope.incarnation.get(), 17, 0, 1] {
+        b.extend(n.to_le_bytes())
+    }
+    b.extend(d.dataset);
+    for n in [id, peer.incarnation.get(), grant.serial.get(), 1] {
+        b.extend(n.to_le_bytes())
+    }
+    b.extend(grant.view.root_digest);
+    b.extend(at.to_le_bytes());
+    b.extend(bytes);
+    tls.write_all(&b).await.unwrap();
+    tls.shutdown().await.unwrap();
+}
 // A barrier can refuse a read transiently (especially just after election).
 // Retry only a reported lack of quorum, never a data, permission or gate error.
 async fn read_majority(v: &Voter, h: &Holder, grant: Nz, at: u64, dst: &mut [u8]) -> [u8; 32] {
@@ -468,6 +518,17 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     let tmp = tempfile::tempdir().unwrap();
     let d = Domain::empty_volume([3; 16], [4; 16]);
     let (roots, c) = credentials();
+    use tidefs_pool_log::write_rpc::{Client, Server};
+    let rpc_client = |peers: [Peer; 3], i: usize| {
+        Client::new(
+            d.clone(),
+            peers,
+            roots.clone(),
+            vec![c[i].cert.clone()],
+            c[i].key.clone_key(),
+        )
+        .unwrap()
+    };
     let open_nodes = |cold: bool| {
         let (d, tmp, roots, c) = (&d, &tmp, &roots, &c);
         async move {
@@ -483,6 +544,8 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
             });
             let mut nodes = BTreeMap::new();
             let mut tasks = BTreeMap::new();
+            let mut write_peers = Vec::new();
+            let mut services = BTreeMap::new();
             for (i, l) in ls.into_iter().enumerate() {
                 let id = i as u64 + 1;
                 let net = VoterNet::new(
@@ -514,13 +577,38 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
                     Voter::create(&path, d.clone(), id, net.clone()).await
                 }
                 .unwrap();
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let inc = Nz::new(71 + id + if cold { 10 } else { 0 }).unwrap();
+                write_peers.push(Peer {
+                    addr: listener.local_addr().unwrap(),
+                    name: "localhost".try_into().unwrap(),
+                    incarnation: inc,
+                    leaf: c[6 + i].cert.clone(),
+                });
+                let server = Server::new(
+                    d.clone(),
+                    id,
+                    inc,
+                    roots.clone(),
+                    vec![c[6 + i].cert.clone()],
+                    c[6 + i].key.clone_key(),
+                )
+                .unwrap();
+                let node = v.clone();
+                services.insert(id, tokio::spawn(server.serve(listener, node)));
                 nodes.insert(id, v.clone());
                 tasks.insert(id, tokio::spawn(async move { net.serve(l, v).await }));
             }
-            (nodes, tasks)
+            (
+                nodes,
+                tasks,
+                services,
+                <[Peer; 3]>::try_from(write_peers).ok().unwrap(),
+            )
         }
     };
-    let (mut nodes, mut tasks) = open_nodes(false).await;
+    let (mut nodes, mut tasks, mut services, peers) = open_nodes(false).await;
+    let client_rpc = rpc_client(peers.clone(), 3);
     nodes[&1].bootstrap().await.unwrap();
     let first = leader(&nodes).await;
     let v = &nodes[&first];
@@ -564,26 +652,59 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
         .prepare_write(&w, o.serial, Nz::MIN, init, at, bytes)
         .unwrap();
     let req = op.request().clone();
-    let written = v.write(&req).await.unwrap().outcome();
-    assert_eq!(
-        (written.status, written.count),
-        (WriteStatus::Written, bytes.len() as u32)
-    );
-    assert_ne!(written.root, init);
-    // Lose the reply from the writer's perspective; never complete using an
-    // observed leader, a new term or a successful RPC send.
+    let prev = v.metrics().last_log_index;
+    // Same root CA, SAN and EKUs; only the enrolled holder may submit here.
+    let other = rpc_client(peers.clone(), 4);
+    assert!(other.write(first, &req).await.is_err());
+    let mut misplaced = peers.clone();
+    misplaced[first as usize - 1].leaf = c[5].cert.clone();
+    assert!(rpc_client(misplaced, 3).write(first, &req).await.is_err());
+    let mut stale = peers.clone();
+    stale[first as usize - 1].incarnation = Nz::MIN;
+    assert!(rpc_client(stale, 3).write(first, &req).await.is_err());
+    assert_eq!(v.metrics().last_log_index, prev);
+    lose_write_reply(
+        &d,
+        (first, &peers[first as usize - 1]),
+        (&roots, &c[3]),
+        o,
+        at,
+        bytes,
+    )
+    .await;
+    let committed = prev.unwrap() + 1;
+    timeout(Duration::from_secs(5), async {
+        while v
+            .metrics()
+            .last_applied
+            .is_none_or(|id| id.index < committed)
+        {
+            sleep(Duration::from_millis(10)).await
+        }
+    })
+    .await
+    .expect("dropped reply must not cancel submitted write");
+    // The test observed apply, but the client has no receipt. Keep the writer pinned.
     assert!(v.read_volume(&w, o.serial, at, &mut dst).await.is_err());
     assert!(d
         .prepare_write(&w, o.serial, Nz::new(2).unwrap(), init, 0, b"racing")
         .is_err());
+    let service = services.remove(&first).unwrap();
+    service.abort();
+    let _ = service.await;
     let task = tasks.remove(&first).unwrap();
     task.abort();
     let _ = task.await;
     nodes.remove(&first).unwrap().stop().await.unwrap();
     let live = leader(&nodes).await;
     let v = &nodes[&live];
-    let again = v.write(&req).await.unwrap();
-    assert_eq!(op.resolve(&again).unwrap(), written);
+    let again = client_rpc.write(live, &req).await.unwrap();
+    let written = op.resolve(&again).unwrap();
+    assert_eq!(
+        (written.index.get(), written.status, written.count),
+        (committed, WriteStatus::Written, bytes.len() as u32)
+    );
+    assert_ne!(written.root, init);
     let mut expected = [0; 15];
     expected[2..2 + bytes.len()].copy_from_slice(bytes);
     assert_eq!(
@@ -595,7 +716,7 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
         .prepare_write(&w, o.serial, Nz::MIN, written.root, at, b"different")
         .unwrap();
     assert!(conflict.resolve(&again).is_err());
-    let resp = v.write(conflict.request()).await.unwrap();
+    let resp = client_rpc.write(live, conflict.request()).await.unwrap();
     assert_eq!(
         conflict.resolve(&resp).unwrap().status,
         WriteStatus::Conflict
@@ -603,7 +724,7 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     let mut wrong = d
         .prepare_write(&w, o.serial, Nz::new(2).unwrap(), init, 0, b"stale root")
         .unwrap();
-    let resp = v.write(wrong.request()).await.unwrap();
+    let resp = client_rpc.write(live, wrong.request()).await.unwrap();
     assert_eq!(wrong.resolve(&resp).unwrap().status, WriteStatus::WrongRoot);
     let mut late = d
         .prepare_write(
@@ -619,10 +740,13 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     assert_eq!(v.propose(&close).await.unwrap().1, Decision::Recalling);
     let p = v.inspect(|t| t.pending(o.scope, o.serial).unwrap());
     assert!(w.recall(&p.recall).unwrap().is_none());
-    let resp = v.write(late.request()).await.unwrap();
+    let resp = client_rpc.write(live, late.request()).await.unwrap();
     let refused = late.resolve(&resp).unwrap();
     assert_eq!((refused.status, refused.count), (WriteStatus::Closed, 0));
-    assert_eq!(v.write(&req).await.unwrap().outcome(), written);
+    assert_eq!(
+        client_rpc.write(live, &req).await.unwrap().outcome(),
+        written
+    );
     let permit = w.recall(&p.recall).unwrap().unwrap();
     let end = std::time::Instant::now() + Duration::from_secs(3);
     let rx =
@@ -640,6 +764,10 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
         })
     });
     assert_eq!(v.propose(&release).await.unwrap().1, Decision::Released);
+    for (_, t) in services {
+        t.abort();
+        let _ = t.await;
+    }
     for (_, t) in tasks {
         t.abort();
         let _ = t.await;
@@ -647,10 +775,31 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     for (_, v) in nodes {
         v.stop().await.unwrap()
     }
-    let (nodes, tasks) = open_nodes(true).await;
-    let v = &nodes[&leader(&nodes).await];
-    assert_eq!(v.write(&req).await.unwrap().outcome(), written);
-    assert_eq!(v.write(late.request()).await.unwrap().outcome(), refused);
+    let (nodes, tasks, services, peers) = open_nodes(true).await;
+    let cold = leader(&nodes).await;
+    let v = &nodes[&cold];
+    let prev = v.metrics().last_log_index;
+    let other = rpc_client(peers.clone(), 4);
+    let client_rpc = rpc_client(peers, 3);
+    assert!(other.write(cold, &req).await.is_err());
+    assert!(client_rpc.write(cold, conflict.request()).await.is_err());
+    assert_eq!(
+        client_rpc.write(cold, &req).await.unwrap().outcome(),
+        written
+    );
+    assert_eq!(
+        client_rpc
+            .write(cold, late.request())
+            .await
+            .unwrap()
+            .outcome(),
+        refused
+    );
+    assert_eq!(
+        v.metrics().last_log_index,
+        prev,
+        "history lookup must not append"
+    );
     let acquire = v.inspect(|t| t.acquire(client(4), Access::Read).unwrap());
     let Decision::Offered(ro) = v.propose(&acquire).await.unwrap().1 else {
         panic!("reader")
@@ -666,6 +815,10 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
         written.root
     );
     assert_eq!(dst, expected);
+    for (_, t) in services {
+        t.abort();
+        let _ = t.await;
+    }
     for (_, t) in tasks {
         t.abort();
         let _ = t.await;
