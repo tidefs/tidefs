@@ -43,6 +43,17 @@ fn emit(name: &str, reference: FrameRef, bytes: &[u8], done: bool) {
     let actual = le(blake3::hash(bytes).as_bytes());
     println!("Example {name} : replay {m} {} {actual} {done} [{beats}] = {code}%nat.\nProof. vm_compute. reflexivity. Qed.", bytes.len());
     // These run the scheduled engine, not a hash oracle wired into the design.
+    let integrated = match name {
+        "payload_4032" => Some("interrupted"),
+        "wrong_digest_31" | "bad_dataset" | "bad_last_padding" | "bad_expected_len_4033" => {
+            Some("integrated")
+        }
+        _ => None,
+    };
+    if let Some(trace) = integrated {
+        println!("Definition verify_{name} := {trace} {m} [{beats}] {code} {actual}.");
+        println!("Goal True. let ok := eval vm_compute in verify_{name} in constr_eq ok true; exact I. Qed.");
+    }
     let engine = match name {
         "payload_4032" => "reset_then_hash",
         "payload_0" | "last_payload_byte_changed" | "bad_last_padding" => "verify_result power_up",
@@ -55,7 +66,7 @@ fn emit(name: &str, reference: FrameRef, bytes: &[u8], done: bool) {
     );
 }
 fn main() {
-    println!("From Koika Require Import CircuitSemantics.\nRequire Import FrameReplay HashReplay.\nImport ListNotations.\nOpen Scope N_scope.");
+    println!("From Koika Require Import CircuitSemantics.\nRequire Import FrameReplay HashReplay VerifyReplay.\nImport ListNotations.\nOpen Scope N_scope.");
     let key = FrameKey {
         kind: Kind::Data,
         object: ObjectId(*b"0123456789abcdef"),

@@ -13,11 +13,38 @@ too large), 3 (header or kind), 4 (noncanonical padding), 6 (hash not ready),
 5 (digest mismatch), and 0 (matched). These are internal datapath codes,
 not completion descriptors. Code 0 does not certify storage or durability.
 
-The caller must hold the command stable, clear the flags for a new frame,
-deliver each beat once in order, supply a non-wrapping received length and
-bind the completed digest to **these same bytes**. The combinational checker
-cannot enforce any of those obligations. `FrameReplay.v` is a testbench, not
-the frame controller.
+## Single-frame verifier
+
+`FrameVerify.v` captures the expected manifest and `(session, operation)` tag
+when it accepts a start. Its scheduled rule samples one input bus per tick.
+On each accepted beat the header and padding checks see the same data as the
+hash engine. The rule counts beats internally. No transfer occurs while the
+sink is not ready, even if the caller changes the data or asserts `last`.
+The caller supplies 128 ordered, 32-byte beats, with `last` on beat 128 only.
+A short beat, early `last`, or missing final `last` terminates the operation
+with code 1 and a zero digest. Silence stalls the operation; it is not an end
+marker. After an error, the caller must discard the rest of that stream.
+
+| Internal `VerifyIO` port | Fields, least significant first |
+| --- | --- |
+| Caller to verifier | beat (256 bits), take result (1), beat valid (1), start (1), reset (1), last (1), byte count (6), manifest (688), tag (128) |
+| Manifest at start | kind (16), payload length (32), object (128), version (64), ordinal (64), dataset (128), expected digest (256) |
+| Verifier to caller | computed digest (256), status (3), captured tag (128), result valid (1), beat ready (1), start ready (1) |
+
+The result, including an error, stays valid until the caller takes it or
+resets the context. Reset wins over any transfer on that tick. A complete
+hash is returned even on header, padding or digest mismatch: only **result
+valid and status 0** mean the frame matched. The tag is opaque; the slot
+manager must still authenticate the command, prevent tag reuse, and exclude
+old DMA returns. This port cannot issue a persistence receipt.
+
+`VerifyReplay.v` tests the combined rule at that port, including command
+changes after start and cancellation before the last root round.
+`VerifyCircuit.v` checks the compiler's one-step correspondence theorem for
+the combined rule. It does not prove that the comparator's circuit-to-action
+translation in `embed` preserves meaning for all inputs; that correspondence
+is currently tested. The header/padding predicates have one source in
+`FrameCheck.v`, and unsupported gate kinds fail rule typechecking.
 
 ## Fixed-frame hash engine
 
@@ -50,8 +77,8 @@ one round before root completion, reuse with a different frame, an altered
 payload and nonzero padding. `HashCircuit.v` applies the pinned compiler
 theorem to this rule and the constant-propagated next-register circuits.
 It establishes one-step correspondence, not correctness of BLAKE3 for every
-input. The frame/manifest controller, persistence join, RTL emission and
-board integration remain separate obligations.
+input. The persistence join, RTL emission and board integration remain
+separate obligations.
 
 ## Recheck
 
@@ -76,8 +103,8 @@ gateware/frame/check.sh "$KOIKA_COQ_DIR" "$scratch/FrameVectors.v"
 The generated examples compare the interpreted circuits with the production
 Rust verifier on completed hashes, including malformed frames with matching
 hashes. Pending-hash examples check that neither equality nor inequality
-is terminal success before the producer signals completion. The four full-engine
-traces are executable build assertions, not serialized proofs of individual
+is terminal success before the producer signals completion. The scheduled
+hash and verifier traces are executable build assertions, not serialized proofs of individual
 runs. The script rechecks the comparator examples and general theorem proof
 objects with `coqchk`. The lane reduction and decision theorems quantify over
 all pin assignments; they do not prove that the Rust verifier and an entire

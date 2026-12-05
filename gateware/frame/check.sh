@@ -8,18 +8,20 @@ test -f "$koika/CompilerCorrectness/Correctness.vo"
 src=$(cd "$(dirname "$0")" && pwd -P)
 build=$(mktemp -d "${TMPDIR:-/tmp}/tidefs-frame-check.XXXXXX")
 trap 'rm -rf "$build"' EXIT
-for m in FrameCheck FrameReplay FrameHash HashCircuit HashReplay; do cp "$src/$m.v" "$build/"; done
+modules="FrameCheck FrameReplay FrameHash HashCircuit HashReplay FrameVerify VerifyCircuit VerifyReplay"
+for m in $modules; do cp "$src/$m.v" "$build/"; done
 cp "$2" "$build/FrameVectors.v"
 cd "$build"
 # Do not silently pass an empty or truncated vector stream.
 grep -qx 'Definition frame_vectors_complete := true.' FrameVectors.v
 grep -q '^Definition engine_payload_4032 ' FrameVectors.v
-for m in FrameCheck FrameReplay FrameHash HashCircuit HashReplay FrameVectors; do coqc -q -R "$koika" Koika "$m.v"; done
-coqchk -silent -R "$koika" Koika HashCircuit FrameVectors
-for thm in decide_success_iff padding_clean_iff hash_tick_compiles; do
-  printf 'Require Import FrameCheck HashCircuit.\nPrint Assumptions %s.\n' "$thm" > Assumptions.v
+grep -q '^Definition verify_wrong_digest_31 ' FrameVectors.v
+for m in $modules FrameVectors; do coqc -q -R "$koika" Koika "$m.v"; done
+coqchk -silent -R "$koika" Koika HashCircuit VerifyCircuit FrameVectors
+for thm in decide_success_iff padding_clean_iff hash_tick_compiles verify_tick_compiles; do
+  printf 'Require Import FrameCheck HashCircuit VerifyCircuit.\nPrint Assumptions %s.\n' "$thm" > Assumptions.v
   coqc -q -R "$koika" Koika Assumptions.v > assumptions.txt
   cat assumptions.txt
   grep -qx 'Closed under the global context' assumptions.txt
 done
-echo "Checked $(grep -c '^Example ' FrameVectors.v) comparator cases and $(grep -c '^Definition engine_' FrameVectors.v) scheduled engine traces."
+echo "Checked $(grep -c '^Example ' FrameVectors.v) comparator cases, $(grep -c '^Definition engine_' FrameVectors.v) hash traces and $(grep -c '^Definition verify_' FrameVectors.v) verifier traces."

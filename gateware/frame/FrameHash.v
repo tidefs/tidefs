@@ -88,12 +88,8 @@ Definition load_high (beat:expr) : expr := {{
   write0(MixState, `init_mix {{cv}} {{zeroExtend(read0(Chunk), 32)}} {{flags}}`);
   write0(Message, `beat` ++ read0(LowBeat)); write0(RoundNo, |3`d0|);
   write0(Node, |2`d0|); write0(Phase, |3`d3|) }}.
-Definition tick_body : expr := {{
-  let startReady := read0(Phase) == |3`d0| in
-  let beatReady := (read0(Phase) == |3`d1|) || (read0(Phase) == |3`d2|) in
-  let resultValid := read0(Phase) == |3`d4| in
-  let payload := if resultValid then read0(CV) else |256`d0| in
-  let bus := extcall Exchange(startReady ++ beatReady ++ resultValid ++ payload) in
+(* The standalone port and integrated verifier run this same state update. *)
+Definition advance : expr := {{
   if `cut 259 1 {{bus}}` then write0(Phase, |3`d0|)
   else match read0(Phase) with
   | |3`d0| => when `cut 258 1 {{bus}}` do
@@ -105,6 +101,13 @@ Definition tick_body : expr := {{
   | |3`d4| => when `cut 256 1 {{bus}}` do write0(Phase, |3`d0|)
   return default: write0(Phase, |3`d0|)
   end }}.
+Definition tick_body : expr := {{
+  let startReady := read0(Phase) == |3`d0| in
+  let beatReady := (read0(Phase) == |3`d1|) || (read0(Phase) == |3`d2|) in
+  let resultValid := read0(Phase) == |3`d4| in
+  let payload := if resultValid then read0(CV) else |256`d0| in
+  let bus := extcall Exchange(startReady ++ beatReady ++ resultValid ++ payload) in
+  `advance` }}.
 Definition checked := tc_rule R Sigma tt (desugar_action tt tick_body).
 Definition tick := extract_success checked (eq_refl true <: is_success checked = true).
 Inductive rule_id := Tick.
