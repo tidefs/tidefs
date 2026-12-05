@@ -11,7 +11,7 @@ Definition render := "{
         review.verify(&self.member, catalog_ref, &catalog).inspect_err(|_| self.member.fenced = true)?;
         let prior = self.member.head;
         let stamp = publish(&mut self.member, roots).inspect_err(|_| self.member.fenced = true)?;
-        volume_receipt::confirm(&self.member, prior, stamp, roots, &catalog, &review).inspect_err(|_| self.member.fenced = true)?;
+        volume_receipt::confirm(&self.member, prior, stamp, roots, &self.catalog, &catalog, &review).inspect_err(|_| self.member.fenced = true)?;
         Ok::<RootStamp,Error>(stamp)
     } else { publish(&mut self.member, roots) }") ++ "
 }".

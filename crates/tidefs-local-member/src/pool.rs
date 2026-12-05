@@ -141,7 +141,19 @@ mod volume_flush;
 mod volume_receipt;
 struct VolumeReview<'a> {
     id: DatasetId,
+    offset: u64,
+    input: &'a [u8],
     updates: &'a [(u64, Vec<u8>)],
+}
+fn volume_piece(
+    reader: &MemberReader,
+    v: &Volume,
+    offset: u64,
+    end: u64,
+    data: &[u8],
+    ord: u64,
+) -> Result<Vec<u8>, Error> {
+    include!("volume_range_piece.inc")
 }
 impl VolumeReview<'_> {
     fn verify(
@@ -616,6 +628,8 @@ impl LocalPool {
             g,
             Some(VolumeReview {
                 id,
+                offset,
+                input: data,
                 updates: &updates,
             }),
             persist_allocator,
@@ -768,16 +782,30 @@ mod tests {
             member: [8; 16],
         };
         let vol = DatasetId([4; 16]);
-        for fault in ["range", "allocator", "predecessor"] {
+        for fault in [
+            "range",
+            "allocator",
+            "predecessor",
+            "source-data",
+            "source-map",
+        ] {
             let path = t.path().join(fault);
             let mut p =
                 LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 48 * BLOCK).unwrap();
             p.create_volume(vol, 3 * BLOCK).unwrap();
+            p.write_volume(vol, 0, b"left of request").unwrap();
+            let Some(Dataset::Volume(source)) = p.catalog.get(&vol.0) else {
+                panic!("missing volume");
+            };
+            let source_data = source.chunks[&0].offset;
+            let source_map = source.manifest.offset;
             drop(p);
             let mut export = AttachedVolume::open(&path, id, vol, 0).unwrap();
             let old = export.flush().unwrap();
             let start = export.owner.member.next;
             let damage = match fault {
+                "source-data" => source_data + tidefs_canonical_frame::HEADER_BYTES as u64,
+                "source-map" => source_map + tidefs_canonical_frame::HEADER_BYTES as u64,
                 "range" => start + 2 * BLOCK + tidefs_canonical_frame::HEADER_BYTES as u64,
                 "predecessor" => (1 + old.generation.get() % 2) * BLOCK,
                 _ => start + 5 * BLOCK + tidefs_canonical_frame::HEADER_BYTES as u64,

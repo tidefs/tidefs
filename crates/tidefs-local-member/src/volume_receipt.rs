@@ -19,6 +19,7 @@ pub(super) fn confirm(
     prior: Option<(RootStamp, RootSet)>,
     stamp: RootStamp,
     roots: RootSet,
+    old: &Catalog,
     catalog: &Catalog,
     review: &VolumeReview<'_>,
 ) -> Result<(), Error> {
@@ -46,5 +47,27 @@ pub(super) fn confirm(
         return Err(Error::AmbiguousRoots);
     }
     cursor(writer, tip.root)?;
-    review.verify(writer, tip.root.roots.catalog, catalog)
+    let id = review.id;
+    let Some(Dataset::Volume(source)) = old.get(&id.0) else {
+        return Err(Error::VolumeNotFound);
+    };
+    let Some(Dataset::Volume(target)) = catalog.get(&id.0) else {
+        return Err(Error::VolumeNotFound);
+    };
+    if source.capacity != target.capacity || review.input.is_empty() {
+        return Err(Error::InvalidVolume);
+    }
+    verify_map_at(writer, tip.root.roots.catalog, id, target)?;
+    verify_map_at(writer, before.root.roots.catalog, id, source)?;
+    let offset = review.offset;
+    let end = range(source.capacity, offset, review.input.len())?;
+    let (first, last) = (offset / CHUNK, (end - 1) / CHUNK);
+    for ord in first..=last {
+        let want = volume_piece(writer.reader(), source, offset, end, review.input, ord)?;
+        let p = target.chunks.get(&ord).ok_or(Error::InvalidVolume)?;
+        if writer.reader().read_frame(p)? != want {
+            return Err(Error::ReadbackMismatch);
+        }
+    }
+    Ok(())
 }

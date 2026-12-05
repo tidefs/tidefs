@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Lists.List Strings.String.
-Require VolumeAdmission VolumeReceipt TakeoverReceipt.
+Require EmitVolumeRange VolumeNeighbors VolumeAdmission VolumeReceipt TakeoverReceipt.
 Import ListNotations.
 Local Open Scope string_scope.
 Definition paired:=TakeoverReceipt.joined (fun x y=>x++" && "++y) "scan.mirrors[(prior_stamp.generation.get()%2) as usize]==Some(*before)" "scan.mirrors[(stamp.generation.get()%2) as usize]==Some(wanted)".
@@ -9,11 +9,14 @@ Definition source := ["// SPDX-License-Identifier: GPL-2.0-only WITH Linux-sysca
  "use super::*;";
  "fn cursor(writer:&FreshMember,root:RecoveredRoot)->Result<(),Error>{if allocator_frontier::read(writer.reader(),root,LABEL_AREA_BYTES)?!=writer.next {return Err(Error::InvalidAllocation);}Ok(())}";
  "pub(super) fn admit(writer:&FreshMember,id:DatasetId,v:&Volume)->Result<(),Error>{let (stamp,roots)=writer.head.ok_or(Error::NoPublishedRoot)?;let scan=writer.reader().retained_roots(stamp.generation.get())?;let root=volume_flush::held(&scan,stamp,roots)?;cursor(writer,root)?;verify_map_at(writer,root.roots.catalog,id,v)}";
- "pub(super) fn confirm(writer:&FreshMember,prior:Option<(RootStamp,RootSet)>,stamp:RootStamp,roots:RootSet,catalog:&Catalog,review:&VolumeReview<'_>)->Result<(),Error>{";
+ "pub(super) fn confirm(writer:&FreshMember,prior:Option<(RootStamp,RootSet)>,stamp:RootStamp,roots:RootSet,old:&Catalog,catalog:&Catalog,review:&VolumeReview<'_>)->Result<(),Error>{";
  "let (prior_stamp,prior_roots)=prior.ok_or(Error::NoPublishedRoot)?;if prior_stamp.generation.checked_add(1)!=Some(stamp.generation){return Err(Error::InvalidRoot);}";
  "let wanted=crate::root::Record{root:RecoveredRoot{stamp,roots},parent:prior_stamp.digest};";
  "let scan=writer.reader().retained_roots(stamp.generation.get())?;let [before,tip]=scan.records.as_slice() else{return Err(Error::AmbiguousRoots);};";
  "if before.root!=(RecoveredRoot{stamp:prior_stamp,roots:prior_roots}) || *tip!=wanted || !("++paired++"){return Err(Error::AmbiguousRoots);}";
  "cursor(writer,tip.root)?;";
- "review.verify(writer,tip.root.roots.catalog,catalog)}"].
+ "let id=review.id;let Some(Dataset::Volume(source))=old.get(&id.0) else{return Err(Error::VolumeNotFound);};let Some(Dataset::Volume(target))=catalog.get(&id.0) else{return Err(Error::VolumeNotFound);};";
+ "if source.capacity!=target.capacity || review.input.is_empty(){return Err(Error::InvalidVolume);}verify_map_at(writer,tip.root.roots.catalog,id,target)?;verify_map_at(writer,before.root.roots.catalog,id,source)?;";
+ "let offset=review.offset;let end=range(source.capacity,offset,review.input.len())?;let (first,last)="++EmitVolumeRange.ends++";";
+ "for ord in first..=last{let want=volume_piece(writer.reader(),source,offset,end,review.input,ord)?;let p=target.chunks.get(&ord).ok_or(Error::InvalidVolume)?;if writer.reader().read_frame(p)?!=want{return Err(Error::ReadbackMismatch);}}Ok(())}"].
 Goal True. Proof. let rec emit xs := lazymatch xs with nil => idtac | ?x :: ?tl => idtac x;emit tl end in let xs := (eval vm_compute in source) in emit xs. exact I. Qed.
