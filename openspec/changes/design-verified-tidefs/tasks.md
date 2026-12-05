@@ -2,7 +2,7 @@
 
 - [x] 1.1 Identify operator instructions, design-note inputs and the legacy product boundary.
 - [x] 1.2 Audit coverage across those sources and reconcile conflicting requirements with recommended dispositions.
-- [ ] 1.3 Obtain the project owner's final approval of the identifiable requirements revision. Record amendments and repeat review if scope changes.
+- [ ] 1.3 Obtain the project owner's final approval of [requirements revision 2](requirements.md), including the integrated-product finish line. Record amendments and repeat review if scope changes.
 
 ## 2. First design milestone: observable Linux filesystem semantics
 

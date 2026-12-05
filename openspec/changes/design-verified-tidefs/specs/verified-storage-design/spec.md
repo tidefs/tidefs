@@ -28,3 +28,14 @@ The design SHALL describe portable service and participant semantics, a software
 #### Scenario: Implementations use different internal steps
 - **WHEN** software and FPGA process the same logical operation using different queues, schedules or representations
 - **THEN** both designs identify the allowed externally visible effects, the resource limits and the conditions required for progress; shared terminology alone does not establish equivalence
+
+### Requirement: Complete one integrated storage implementation
+The proposed product SHALL provide native filesystem and block paths, host userspace FUSE and ublk, and guest virtiofs and vhost-user-blk on the common storage contracts. The FPGA gateware SHALL run in the actual storage path on physical hardware before the whole product can be called complete. The plan SHALL retain prior milestone contracts and acceptance histories.
+
+#### Scenario: An interface is missing from an otherwise passing release
+- **WHEN** all guest tests pass but no host application can flush and reopen a volume through ublk
+- **THEN** the integrated product is not done
+
+#### Scenario: Hardware is not yet available
+- **WHEN** only documents, software builds, models or simulated hardware are available
+- **THEN** the design can be reviewed, but target implementation validation and whole-product acceptance remain pending

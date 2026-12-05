@@ -5,7 +5,7 @@ Design a fresh TideFS whose observable filesystem and block behavior can be spec
 ## What Changes
 
 - Begin with the [requirements audit](requirements.md). Its recommendations await the project owner's approval; neither a local commit nor OpenSpec validation constitutes approval.
-- Make the Linux application surface the first design milestone. Model FUSE and native VFS/kernel-module paths separately. Include virtiofs for guest files and vhost-user-blk for guest blocks when the backend runs in userspace.
+- Make the Linux application surface the first design milestone. Model FUSE and native VFS/kernel-module paths separately. Include host ublk for local block consumers, virtiofs for guest files and vhost-user-blk for guest blocks when the backend runs in userspace.
 - Design software and FPGA realizations, including the relation between their meanings, failure assumptions, performance comparisons and release gates. Do not write executable models, implementations, tests, proofs or HDL in this change.
 
 ## Capabilities

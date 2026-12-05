@@ -1,6 +1,8 @@
-# Requirements audit for owner review — revision 1
+# Requirements audit for owner review — revision 2
 
 **Disposition: proposed, not approved.** The designer owns this audit and recommends the baseline below. Only the project owner approves it. Approval selects the design obligations, not a Linux release, performance result, supported product, public push, or implementation start.
+
+Revision 2 retains R01–R21 from revision 1 (`79260823`) and adds R22–R23 from the owner’s December 5 clarification: host ublk is a distinct required interface, integrated gateware is mandatory for product completion, and meaningful implementation validation awaits suitable hardware. This is a proposed baseline, not a record of approval.
 
 ## Inputs and precedence
 
@@ -36,6 +38,8 @@ Read the following as a list of obligations on the **completed design**, not a l
 | R19 | §§9–11 | Specify reproducible verification and release gates for the exact builds. | Pin sources, target/tool/configuration, widths, feature negotiation and workload inputs. Separate proved, assumed, tested, predicted and measured. Missing, stale, skipped or failed mandatory checks prohibit the relevant release claim, not ordinary design work. |
 | R20 | §§12–15; old experiment | Plan adversarial histories and differential checks without making the old tree an oracle. | Include durable replacement with a live old reference; lost reply after commit; repeated recovery; stale guest/FPGA completion after reset; partial write and resource exhaustion. Distinguish test observation, design promise and theorem. |
 | R21 | Owner | Keep drafts and design records in TideFS. Produce design only, commit locally, leave remote publication on hold. | Review the local diff and commit. No source/HDL/proof implementation, remote issue, PR, push, or archive/promotion to accepted specifications implied by this proposal. |
+| R22 | Owner, December 5 | Deliver a host Linux userspace block frontend through ublk, in addition to the native kernel volume frontend and guest vhost-user-blk. All three expose the same TideFS volume service. | A real host block consumer flushes data via ublk, the server stops, and the same volume reopens via a different admitted frontend with its identity and durable data intact. |
+| R23 | Owner, December 5 | Finish one integrated system in cumulative milestones. Software-only must work, but physical gateware in the live product path is mandatory for whole-product acceptance. Defer meaningful implementation validation until the owner has suitable target hardware. | On the named release, show all required interfaces, real cluster recovery, and a board-backed storage operation plus reset. No mocks, simulations or missing hardware waive an exit. |
 
 ## Reconciliation decisions recommended for approval
 
