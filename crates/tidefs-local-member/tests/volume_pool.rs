@@ -176,3 +176,44 @@ fn interrupted_two_chunk_write_reopens_as_whole_old_or_whole_new_bytes() {
         );
     }
 }
+
+#[test]
+fn captured_ublk_flush_and_torn_takeover_reopen_without_a_kernel_export() {
+    use tidefs_local_member::{AttachedVolume, RootCopy};
+    let compressed = include_bytes!("fixtures/ublk-torn-takeover.img.zst");
+    let size = size(64) as usize;
+    let image = zstd::bulk::decompress(compressed, size).unwrap();
+    assert_eq!(image.len(), size);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    std::fs::write(&path, &image).unwrap();
+    let vol = DatasetId([4; 16]);
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let v = reader.recover_pool(5).unwrap();
+    let tip = v.stamp();
+    assert_eq!(tip.generation.get(), 5);
+    assert_eq!(
+        blake3::Hash::from_bytes(tip.digest).to_hex().as_str(),
+        "70af72b196c2388706739c585afc2a2753da4421a1aee88bd73f764371d46ff0"
+    );
+    let pairs = v.root_pairs();
+    assert_eq!(pairs[0].backup, RootCopy::Damaged);
+    assert_eq!(pairs[1].primary, RootCopy::Valid(tip.generation));
+    assert_eq!(pairs[1].backup, pairs[1].primary);
+    let expected = (0..8192).map(|i| (i % 239) as u8).collect::<Vec<_>>();
+    assert_eq!(v.read_volume(vol, 12288, 8192).unwrap(), expected);
+    assert!(matches!(reader.recover_pool(6), Err(Error::RootBelowFloor)));
+    drop(v);
+    drop(reader);
+    let mut next = AttachedVolume::open(&path, ID, vol, 5).unwrap();
+    assert_eq!(next.flush().unwrap().generation.get(), 6);
+    assert_eq!(next.read(12288, 8192).unwrap(), expected);
+    drop(next);
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let v = reader.recover_pool(6).unwrap();
+    assert_eq!(
+        v.root_pairs()[0].primary,
+        RootCopy::Valid(v.stamp().generation)
+    );
+    assert_eq!(v.root_pairs()[0].backup, v.root_pairs()[0].primary);
+}

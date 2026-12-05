@@ -4,7 +4,10 @@ use std::{
     fs::{self, File, OpenOptions},
     os::{
         fd::AsFd,
-        unix::fs::{FileExt, FileTypeExt},
+        unix::{
+            fs::{FileExt, FileTypeExt},
+            process::ExitStatusExt,
+        },
     },
     path::{Path, PathBuf},
     process::{Child, Command},
@@ -28,9 +31,19 @@ impl Drop for Server {
         let _ = self.0.wait();
     }
 }
-fn attach(member: &Path, floor: u64) -> (Server, File, PathBuf) {
-    let child = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
-        .args([
+fn start_export(member: &Path, floor: u64, limit: Option<u64>) -> Server {
+    let cli = env!("CARGO_BIN_EXE_tidefsctl");
+    let mut cmd = if let Some(limit) = limit {
+        let mut cmd = Command::new("prlimit");
+        cmd.arg(format!("--fsize={limit}:{limit}"))
+            .arg("--")
+            .arg(cli);
+        cmd
+    } else {
+        Command::new(cli)
+    };
+    Server(
+        cmd.args([
             "block",
             "attach",
             &format!("{}/{}", "07".repeat(16), "04".repeat(16)),
@@ -44,8 +57,11 @@ fn attach(member: &Path, floor: u64) -> (Server, File, PathBuf) {
         ])
         .arg(member)
         .spawn()
-        .unwrap();
-    let mut server = Server(child);
+        .unwrap(),
+    )
+}
+fn attach(member: &Path, floor: u64) -> (Server, File, PathBuf) {
+    let mut server = start_export(member, floor, None);
     let deadline = Instant::now() + Duration::from_secs(10);
     let control = OpenOptions::new()
         .read(true)
@@ -115,8 +131,8 @@ fn flushes(sys: &Path) -> u64 {
         .unwrap()
 }
 #[test]
-#[ignore = "requires a disposable isolated Linux guest with ublk, io_uring and admitted local TMPDIR"]
-fn acknowledged_block_write_survives_server_kill_and_fresh_attach() {
+#[ignore = "requires a disposable isolated Linux guest with ublk, io_uring, prlimit and admitted local TMPDIR"]
+fn acknowledged_block_write_survives_server_loss_and_torn_takeover() {
     assert_eq!(
         std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
         Ok("1")
@@ -148,6 +164,12 @@ fn acknowledged_block_write_survives_server_kill_and_fresh_attach() {
             .trim(),
         "128"
     );
+    let busy = offline_status(&member, 0);
+    assert!(
+        !busy.status.success()
+            && busy.stdout.is_empty()
+            && String::from_utf8_lossy(&busy.stderr).contains("MemberBusy")
+    );
     let off = 3 * 4096;
     let mut expected = [0; 8192];
     for (i, b) in expected.iter_mut().enumerate() {
@@ -169,6 +191,7 @@ fn acknowledged_block_write_survives_server_kill_and_fresh_attach() {
         .recover_root(baseline.generation.get() + 2)
         .unwrap()
         .stamp;
+    interrupt_takeover(&member, root);
     let (mut srv, dev, _) = attach(&member, root.generation.get());
     let mut observed = [0; 8192];
     dev.read_exact_at(&mut observed, off).unwrap();
@@ -192,4 +215,94 @@ fn acknowledged_block_write_survives_server_kill_and_fresh_attach() {
         assert!(Instant::now() < end, "shutdown timeout");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+// Kill the second real CLI inside write_all_at of the backup root: no test
+// hook in the publisher, no time-based race, and no edits to the image by the test.
+fn interrupt_takeover(member: &Path, root: tidefs_local_member::RootStamp) {
+    const SECTOR: usize = 4096;
+    const PART: usize = 88; // cuts midway through the new parent digest
+    let before = fs::read(member).unwrap();
+    let g = root.generation.get();
+    let slot = |generation: u64| SECTOR * (1 + (generation % 2) as usize);
+    let pos = before.len() - LABEL_AREA_BYTES as usize + slot(g + 1);
+    // An uncontended clean takeover keeps the tree refs; build its expected
+    // prefix from the previous tip and the specified format-1 successor fields.
+    let mut prefix = before[slot(g)..slot(g) + PART].to_vec();
+    assert_eq!(&prefix[..8], b"TIDEROOT");
+    prefix[56..64].copy_from_slice(&(g + 1).to_le_bytes());
+    prefix[64..72].copy_from_slice(&g.to_le_bytes());
+    prefix[72..PART].copy_from_slice(&root.digest[..PART - 72]);
+    let mut cut = start_export(member, g, Some((pos + PART) as u64));
+    let end = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = cut.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < end, "recovery did not hit file-size cut");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(
+        status.signal(),
+        Some(25),
+        "expected Linux SIGXFSZ during backup root publication, got {status}"
+    );
+    let after = fs::read(member).unwrap();
+    let mut expected = before;
+    assert_ne!(&expected[pos..pos + PART], prefix.as_slice());
+    expected[pos..pos + PART].copy_from_slice(&prefix);
+    assert!(after==expected,"interruption must change only the expected backup prefix, leaving both primary slots intact");
+    let report = offline_status(member, g);
+    assert!(
+        report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    let torn = ((g + 1) % 2) as usize;
+    let intact = (g % 2) as usize;
+    assert_eq!(report["generation"], g);
+    assert_eq!(
+        report["root_digest"],
+        blake3::Hash::from_bytes(root.digest).to_hex().as_str()
+    );
+    assert_eq!(report["root_copies_match"], false);
+    assert_eq!(report["root_slots"][torn]["primary"]["generation"], g - 1);
+    assert_eq!(
+        report["root_slots"][torn]["backup"],
+        serde_json::json!({"state":"damaged"})
+    );
+    assert_eq!(report["root_slots"][intact]["primary"]["generation"], g);
+    assert_eq!(report["root_slots"][intact]["backup"]["generation"], g);
+    let refusal = offline_status(member, g + 1);
+    assert!(!refusal.status.success() && refusal.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refusal.stderr).contains("RootBelowFloor"));
+    assert!(
+        fs::read(member).unwrap() == after,
+        "offline status modified the interrupted image"
+    );
+    if let Some(path) = std::env::var_os("TIDEFS_TEST_CUT_IMAGE") {
+        use std::io::Write;
+        let mut image = File::create_new(path).unwrap();
+        image.write_all(&after).unwrap();
+        image.sync_all().unwrap();
+    }
+}
+
+fn offline_status(member: &Path, floor: u64) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args([
+            "pool",
+            "status",
+            &"07".repeat(16),
+            "--canonical-member",
+            &"08".repeat(16),
+            "--minimum-generation",
+            &floor.to_string(),
+            "--json",
+            "--devices",
+        ])
+        .arg(member)
+        .output()
+        .unwrap()
 }

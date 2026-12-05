@@ -218,16 +218,7 @@ fn attach_canonical(
         );
     }
     let (p, v) = target.split_once('/').ok_or("expected POOL_ID/VOLUME_ID")?;
-    fn id(s: &str) -> Result<[u8; 16], String> {
-        if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("expected a 32-hex ID".into());
-        }
-        let mut b = [0; 16];
-        for (i, out) in b.iter_mut().enumerate() {
-            *out = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|e| e.to_string())?;
-        }
-        Ok(b)
-    }
+    use super::pool::canonical_id as id;
     use tidefs_block_volume_adapter_daemon as daemon;
     let mut backend = daemon::storage_backend::CanonicalVolumeBackend::open(
         path,

@@ -75,6 +75,31 @@ enum Slot {
     Valid(Record),
 }
 
+/// Observation of one descriptor copy. A damaged checksum supplies no usable generation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RootCopy {
+    Blank,
+    Damaged,
+    Valid(NonZeroU64),
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RootPair {
+    pub primary: RootCopy,
+    pub backup: RootCopy,
+}
+impl Slot {
+    fn observation(self) -> RootCopy {
+        match self {
+            Self::Blank => RootCopy::Blank,
+            Self::Damaged => RootCopy::Damaged,
+            Self::Valid(r) => RootCopy::Valid(r.root.stamp.generation),
+        }
+    }
+}
+pub(super) struct RetainedRoots {
+    pub roots: Vec<RecoveredRoot>,
+    pub pairs: [RootPair; 2],
+}
 fn configuration(id: MemberIdentity) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(b"TideFS single-member topology v1\0");
@@ -283,16 +308,21 @@ impl MemberReader {
     /// optional external freshness floor (0 if unknown), not an on-media hint.
     pub fn recover_root(&self, minimum: u64) -> Result<RecoveredRoot, Error> {
         let roots = self.retained_roots(minimum)?;
-        let tip = roots.last().ok_or(Error::NoPublishedRoot)?;
+        let tip = roots.roots.last().ok_or(Error::NoPublishedRoot)?;
         for p in tip.roots.refs() {
             self.read_frame(&p)?;
         }
         Ok(*tip)
     }
 
-    pub(super) fn retained_roots(&self, minimum: u64) -> Result<Vec<RecoveredRoot>, Error> {
+    pub(super) fn retained_roots(&self, minimum: u64) -> Result<RetainedRoots, Error> {
         let mut records = Vec::with_capacity(4);
-        for parity in 0..2 {
+        let mut pairs = [RootPair {
+            primary: RootCopy::Blank,
+            backup: RootCopy::Blank,
+        }; 2];
+        for (index, pair) in pairs.iter_mut().enumerate() {
+            let parity = index as u64;
             let rel = slot_offset(parity);
             let load = |offset| {
                 let mut s = [0; FRAME_BYTES];
@@ -301,6 +331,10 @@ impl MemberReader {
             };
             let primary = load(rel)?;
             let backup = load(self.layout.backup() + rel)?;
+            *pair = RootPair {
+                primary: primary.observation(),
+                backup: backup.observation(),
+            };
             match (primary, backup) {
                 (Slot::Blank, Slot::Blank) => continue,
                 (Slot::Valid(a), Slot::Valid(b)) => {
@@ -340,7 +374,10 @@ impl MemberReader {
                 return Err(Error::AmbiguousRoots);
             }
         }
-        Ok(records.into_iter().map(|r| r.root).collect())
+        Ok(RetainedRoots {
+            roots: records.into_iter().map(|r| r.root).collect(),
+            pairs,
+        })
     }
 }
 

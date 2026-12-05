@@ -13,7 +13,7 @@ mod root;
 pub use pool::{
     AttachedNamespace, AttachedVolume, FileHandle, LocalPool, PoolView, ReadOnlyNamespace,
 };
-pub use root::{PoolTree, RecoveredRoot, RootSet, RootStamp};
+pub use root::{PoolTree, RecoveredRoot, RootCopy, RootPair, RootSet, RootStamp};
 
 use std::fmt;
 use std::fs::{File, OpenOptions};

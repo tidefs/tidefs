@@ -88,6 +88,12 @@ pub enum PoolCommand {
         #[arg(short = 'd', long = "devices", num_args = 1..)]
         devices: Option<Vec<PathBuf>>,
 
+        /// Inspect an offline canonical member file; pool name must be its 32-hex ID.
+        #[arg(long, requires = "devices")]
+        canonical_member: Option<String>,
+        /// Reject a selected root older than this independently known generation.
+        #[arg(long, requires = "canonical_member")]
+        minimum_generation: Option<u64>,
         /// Output as JSON
         #[arg(long = "json")]
         json: bool,
@@ -446,8 +452,25 @@ pub fn handle_pool(cmd: PoolCommand) {
         PoolCommand::Status {
             pool_name,
             devices,
+            canonical_member,
+            minimum_generation,
             json,
-        } => handle_pool_status(pool_name, devices, json),
+        } => {
+            if let Some(member) = canonical_member {
+                if let Err(e) = canonical_status(
+                    &pool_name,
+                    &member,
+                    devices.as_deref().unwrap_or(&[]),
+                    minimum_generation.unwrap_or(0),
+                    json,
+                ) {
+                    eprintln!("tidefsctl pool status: {e}");
+                    process::exit(1);
+                }
+            } else {
+                handle_pool_status(pool_name, devices, json)
+            }
+        }
         PoolCommand::Scan { devices, json } => handle_pool_scan(devices, json),
         PoolCommand::List => handle_removed_pool_list(),
         PoolCommand::Export {
@@ -2369,4 +2392,74 @@ mod tests {
             PoolCommand::Repair { pool, json: true } if pool == "tank"
         ));
     }
+}
+
+fn canonical_status(
+    pool: &str,
+    member: &str,
+    devices: &[PathBuf],
+    minimum: u64,
+    json: bool,
+) -> Result<(), String> {
+    use tidefs_local_member::{MemberIdentity, MemberReader, RootCopy};
+    let [path] = devices else {
+        return Err("canonical status requires exactly one member path".into());
+    };
+    let id = MemberIdentity {
+        pool: canonical_id(pool)?,
+        member: canonical_id(member)?,
+    };
+    let reader = MemberReader::open(path, id).map_err(|e| e.to_string())?;
+    let view = reader.recover_pool(minimum).map_err(|e| e.to_string())?;
+    fn slot(copy: RootCopy) -> serde_json::Value {
+        match copy {
+            RootCopy::Blank => serde_json::json!({"state":"blank"}),
+            RootCopy::Damaged => serde_json::json!({"state":"damaged"}),
+            RootCopy::Valid(g) => serde_json::json!({"state":"valid","generation":g.get()}),
+        }
+    }
+    fn label(copy: RootCopy) -> String {
+        match copy {
+            RootCopy::Blank => "blank".into(),
+            RootCopy::Damaged => "damaged".into(),
+            RootCopy::Valid(g) => format!("generation {g}"),
+        }
+    }
+    let stamp = view.stamp();
+    let digest = blake3::Hash::from_bytes(stamp.digest).to_hex();
+    let pairs = view.root_pairs();
+    let redundant = pairs.iter().all(|p| p.primary == p.backup);
+    if json {
+        let slots: Vec<_> = pairs.into_iter().enumerate().map(|(parity,p)| {
+            serde_json::json!({"parity":parity, "primary":slot(p.primary), "backup":slot(p.backup)})
+        }).collect();
+        let report = serde_json::json!({
+            "format":"canonical-member-v1",
+            "pool_id":pool.to_ascii_lowercase(), "member_id":member.to_ascii_lowercase(),
+            "generation":stamp.generation.get(), "root_digest":digest.as_str(),
+            "root_copies_match":redundant, "root_slots":slots
+        });
+        println!("{report}");
+    } else {
+        println!("Canonical member {member} of pool {pool} (offline, read-only)\nVerified generation: {}\nRoot digest: {}",stamp.generation,digest);
+        for (i, p) in pairs.iter().enumerate() {
+            println!(
+                "Parity {i}: primary {}, backup {}",
+                label(p.primary),
+                label(p.backup)
+            );
+        }
+    }
+    Ok(())
+}
+/// A canonical ID is not a pool name or a comma-separated device list.
+pub(super) fn canonical_id(s: &str) -> Result<[u8; 16], String> {
+    if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("expected a 32-hex ID".into());
+    }
+    let mut b = [0; 16];
+    for (i, out) in b.iter_mut().enumerate() {
+        *out = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|e| e.to_string())?;
+    }
+    Ok(b)
 }

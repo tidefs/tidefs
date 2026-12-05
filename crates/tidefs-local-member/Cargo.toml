@@ -18,4 +18,5 @@ blake3 = { version = "=1.5.5", default-features = false, features = ["pure"] }
 tidefs-canonical-frame = { path = "../tidefs-canonical-frame" }
 
 [dev-dependencies]
+zstd = { version = "0.13", default-features = false }
 tempfile.workspace = true

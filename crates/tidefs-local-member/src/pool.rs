@@ -123,12 +123,17 @@ fn free_start(reader: &MemberReader, root: RecoveredRoot) -> Result<u64, Error> 
 /// The verified live view is tied to the reader that supplied it. Do not mix
 /// a recovered map with a file opened for another member or generation.
 pub struct PoolView<'a> {
+    pairs: [crate::RootPair; 2],
     reader: &'a MemberReader,
     root: RecoveredRoot,
     first_free: u64,
     catalog: Catalog,
 }
 impl PoolView<'_> {
+    /// Even and odd root pairs, observed while verifying this view, without repair.
+    pub fn root_pairs(&self) -> [crate::RootPair; 2] {
+        self.pairs
+    }
     pub fn stamp(&self) -> RootStamp {
         self.root.stamp
     }
@@ -303,7 +308,8 @@ impl MemberReader {
         let mut frontier = LABEL_AREA_BYTES;
         let mut previous = BTreeSet::new();
         let mut view = None;
-        for root in self.retained_roots(minimum)? {
+        let scanned = self.retained_roots(minimum)?;
+        for root in scanned.roots {
             let start = free_start(self, root)?;
             if start < frontier {
                 return Err(Error::InvalidAllocation);
@@ -320,6 +326,7 @@ impl MemberReader {
             previous = walk.seen;
             frontier = start;
             view = Some(PoolView {
+                pairs: scanned.pairs,
                 reader: self,
                 root,
                 first_free: start,

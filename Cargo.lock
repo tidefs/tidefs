@@ -2683,6 +2683,7 @@ dependencies = [
  "rustix",
  "tempfile",
  "tidefs-canonical-frame",
+ "zstd",
 ]
 
 [[package]]
