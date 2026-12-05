@@ -113,9 +113,8 @@ The holder connects to the authority. Before listening for this return, the
 authority must already know the outstanding recall and the exact client leaf
 certificate registered for that cache-domain incarnation. A CA-valid node
 certificate shared by several kernels is **not** a suitable incarnation pin.
-Keys must not be copied to another live holder or restored into a fresh process
-that has forgotten its retirement state. Enrollment and restart enforcement are
-not implemented here. Certificate validity is checked by TLS; expiry cannot
+Keys must not be copied to another live holder or paired with a rolled-back
+state directory. Enrollment is not implemented here. Certificate validity is checked by TLS; expiry cannot
 release a delegation. No 0-RTT or session tickets in this receiver.
 
 The 108-byte record uses magic `TDRP`, major/minor `1/0`, type `0x0103`,
@@ -137,6 +136,37 @@ bounded control path, not the bulk data path or a throughput claim. The loopback
 test covers two different holders with certificates signed by the same CA.
 It does not establish that a real mount drained, enrolled its key correctly,
 or committed the resulting handoff. RDMA transport binding remains separate.
+
+### Implemented holder gate and return sender
+
+The [holder](../../../crates/tidefs-delegation-rpc/src/holder.rs) takes control
+events from a caller trusted to supply **committed** offers and authenticated
+recalls. The assignment binds a dataset, immutable grant identity, mode and
+initial view. Read-only grants can keep that view; an exclusive writer must
+resolve its current state and pending results, not serve its initial root as
+current after a write. The holder pins at most 128 operations. Each successful
+admission yields a non-copyable token: only explicit completion on its originating
+holder consumes the pin. Dropping a token, timing out or losing a worker leaves
+the grant pinned. An adapter must complete after its **last** visible or device
+side effect, not when it posts I/O. No mount, DMA or write-quorum adapter is
+covered by that assumption yet.
+
+Recall advances the retirement floor under the same lock as admission. The
+holder can return an older grant while a strictly newer grant has active uses;
+it cannot return the grant backing those uses. A return permit retains its exact
+RPC record for retry, and sends only after verifying the authority name, leaf
+pin and protocol on a fresh mutual-TLS connection. Socket I/O holds no gate lock.
+Sending is not authority-side receipt, much less a replicated handoff.
+
+Startup exclusively creates and syncs a once-only marker for the full scope,
+then syncs its existing parent directory before exposing the holder. A second
+startup under that scope refuses even after a clean stop. All activations must
+use the **same private, durable directory**. Never delete an outstanding marker
+to clear a refusal. A new incarnation needs a separately registered credential;
+it does not discharge the old reservation. This policy trades availability for
+safety rather than restoring unknown in-flight uses. It does not survive cloning
+or rolling back the host and keys, prove filesystem barriers on target hardware,
+or provide an external fence. Provisioning must budget markers across incarnations.
 
 ## Sources, evidence and integration order
 

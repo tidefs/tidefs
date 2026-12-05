@@ -14,18 +14,18 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 
+mod holder;
+pub use holder::{Access, BoundView, GateError, GrantOffer, Holder, ReturnPermit, Scope, Use};
+
 pub const ALPN: &[u8] = b"tidefs-return/1";
 pub const RECORD_BYTES: usize = 108;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Recall {
-    pub pool: [u8; 16],
-    pub holder: [u8; 16],
-    pub incarnation: NonZeroU64,
+    pub scope: Scope,
     pub correlation: NonZeroU64,
     pub term: NonZeroU64,
     pub config: NonZeroU64,
-    pub dataset: [u8; 16],
     pub grant: NonZeroU64,
 }
 

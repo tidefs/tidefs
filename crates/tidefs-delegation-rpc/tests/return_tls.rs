@@ -10,7 +10,7 @@ use rcgen::{
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
-use tidefs_delegation_rpc::{PendingRecall, QualifiedReturn, Recall, ReturnReceiver, ALPN};
+use tidefs_delegation_rpc::{PendingRecall, QualifiedReturn, Recall, ReturnReceiver, Scope, ALPN};
 
 struct Leaf {
     cert: CertificateDer<'static>,
@@ -88,13 +88,15 @@ fn return_binds_cache_domain_and_committed_recall() {
     let p = PendingRecall {
         holder_leaf: reader.cert,
         recall: Recall {
-            pool: [1; 16],
-            holder: [2; 16],
-            incarnation: nz(0x0304),
+            scope: Scope {
+                pool: [1; 16],
+                holder: [2; 16],
+                incarnation: nz(0x0304),
+                dataset: [11; 16],
+            },
             correlation: nz(0x0506),
             term: nz(0x0708),
             config: nz(0x090a),
-            dataset: [11; 16],
             grant: nz(0x0c0d),
         },
     };

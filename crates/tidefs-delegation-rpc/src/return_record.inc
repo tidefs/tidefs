@@ -3,13 +3,13 @@
 {
     let mut b = [0; 108];
     b[0..20].copy_from_slice(&[84, 68, 82, 80, 1, 0, 0, 0, 3, 1, 0, 0, 84, 0, 0, 0, 24, 0, 0, 0]);
-    b[20..36].copy_from_slice(&self.pool);
-    b[36..52].copy_from_slice(&self.holder);
-    b[52..60].copy_from_slice(&self.incarnation.get().to_le_bytes());
+    b[20..36].copy_from_slice(&self.scope.pool);
+    b[36..52].copy_from_slice(&self.scope.holder);
+    b[52..60].copy_from_slice(&self.scope.incarnation.get().to_le_bytes());
     b[60..68].copy_from_slice(&self.correlation.get().to_le_bytes());
     b[68..76].copy_from_slice(&self.term.get().to_le_bytes());
     b[76..84].copy_from_slice(&self.config.get().to_le_bytes());
-    b[84..100].copy_from_slice(&self.dataset);
+    b[84..100].copy_from_slice(&self.scope.dataset);
     b[100..108].copy_from_slice(&self.grant.get().to_le_bytes());
     b
 }
