@@ -1082,6 +1082,63 @@ fn mounted_create_reserves_its_name_and_publication_before_appending() {
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_create_does_not_return_a_handle_if_recovery_cannot_read_a_sibling() {
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
+    let t = tempfile::tempdir().unwrap();
+    let member = t.path().join("member");
+    let point = t.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 80 * 4096).unwrap();
+    p.create_filesystem(FS).unwrap();
+    let data = vec![0x7d; MAX_PAYLOAD];
+    let prior = p.create_file(FS, b"sibling", &data).unwrap();
+    drop(p);
+    let guard = mount(t, true, prior.generation.get());
+    let before = fs::read(&member).unwrap();
+    let hits: Vec<_> = before
+        .chunks_exact(FRAME_BYTES)
+        .enumerate()
+        .filter(|(_, b)| b[HEADER_BYTES..] == data[..])
+        .map(|(i, _)| (i * FRAME_BYTES + HEADER_BYTES) as u64)
+        .collect();
+    assert_eq!(hits.len(), 1);
+    let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+    raw.write_all_at(b"!", hits[0]).unwrap();
+    raw.sync_all().unwrap();
+    let create = |name: &str| {
+        fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(point.join(name))
+    };
+    let result = create("new");
+    raw.write_all_at(&data[..1], hits[0]).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(
+        result
+            .expect_err("create returned an unusable handle")
+            .raw_os_error(),
+        Some(5)
+    );
+    assert_eq!(create("retry").unwrap_err().raw_os_error(), Some(5));
+    drop(raw);
+    let _dir = unmount(guard);
+    let r = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    let v = r.recover_pool(prior.generation.get()).unwrap();
+    assert_eq!(v.read_named_file(FS, b"sibling").unwrap(), data);
+    // Label I/O succeeded; after repairing the sibling, the unacknowledged create is visible.
+    assert_eq!(v.read_named_file(FS, b"new").unwrap(), b"");
+    assert!(matches!(
+        v.read_named_file(FS, b"retry"),
+        Err(tidefs_local_member::Error::NameNotFound)
+    ));
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_sparse_queries_cannot_use_an_invalidated_chunk_map() {
     use rustix::fs::{
         seek,

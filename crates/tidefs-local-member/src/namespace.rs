@@ -6,6 +6,8 @@ use std::sync::{Arc, Weak};
 #[path = "attachment.rs"]
 mod attachment;
 pub use attachment::AttachedNamespace;
+#[path = "file_birth.rs"]
+mod file_birth;
 #[path = "file_data.rs"]
 mod file_data;
 use file_data::{FileData, FileEdit};
@@ -316,7 +318,7 @@ impl LocalPool {
     ) -> Result<(RootStamp, FileData), Error> {
         let g = self.revision()?;
         valid_name(name)?;
-        let mut s = fs(&self.catalog, id)?.clone();
+        let s = fs(&self.catalog, id)?.clone();
         if s.names.contains_key(name) {
             return Err(Error::NameExists);
         }
@@ -324,6 +326,18 @@ impl LocalPool {
             return Err(Error::ProfileLimit);
         }
         let p = self.stage_file_data(id, g, g, None, FileEdit::write(bytes.len(), 0, bytes))?;
+        self.finish_birth(id, name, bytes, g, p, s, FreshMember::publish_root)
+    }
+    fn finish_birth(
+        &mut self,
+        id: DatasetId,
+        name: &[u8],
+        bytes: &[u8],
+        g: NonZeroU64,
+        p: FileData,
+        mut s: Filesystem,
+        publish: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
+    ) -> Result<(RootStamp, FileData), Error> {
         s.names.insert(name.to_vec(), g);
         s.inodes.insert(g, p.clone());
         let stamp = include!("birth_publication.inc")?;

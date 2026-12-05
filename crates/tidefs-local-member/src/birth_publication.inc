@@ -3,5 +3,5 @@
 {
     s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names, g)?)?;
     s.table = self.stage_fs(id, g, Tree::Inodes, &encode_linked_inodes(self.member.member.identity, id, g, &s.names, &s.inodes)?)?;
-    self.finish_fs(id, s, g)
+    self.finish_fs_using(id, s, g, |writer, roots| file_birth::publish(writer, roots, id, name, bytes, &p, publish))
 }

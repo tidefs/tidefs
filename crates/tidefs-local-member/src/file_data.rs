@@ -322,6 +322,73 @@ mod tests {
     }
 
     #[test]
+    fn birth_refuses_wrong_initial_bytes_and_detects_damage_during_label_io() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for fault in [
+            "wrong bytes",
+            "retargeted sibling name",
+            "label-time sibling damage",
+        ] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 80 * BLOCK).unwrap();
+            p.create_filesystem(id).unwrap();
+            let prior = p.create_file(id, b"prior", b"keep").unwrap();
+            let g = p.revision().unwrap();
+            let mut s = fs(&p.catalog, id).unwrap().clone();
+            let at = s.lookup(b"prior").unwrap().1.root.offset
+                + tidefs_canonical_frame::HEADER_BYTES as u64;
+            let want = vec![0x4a; MAX_PAYLOAD + 2];
+            let mut payload = want.clone();
+            if fault == "wrong bytes" {
+                payload[MAX_PAYLOAD] ^= 1;
+            }
+            if fault == "retargeted sibling name" {
+                let k = s.names.remove(b"prior".as_slice()).unwrap();
+                s.names.insert(b"moved".to_vec(), k);
+            }
+            let fresh = p
+                .stage_file_data(id, g, g, None, FileEdit::write(payload.len(), 0, &payload))
+                .unwrap();
+            let mut wrote = false;
+            let r = p.finish_birth(id, b"new", &want, g, fresh, s, |w, roots| {
+                wrote = true;
+                if fault == "label-time sibling damage" {
+                    w.publish_with_damage(roots, at)
+                } else {
+                    w.publish_root(roots)
+                }
+            });
+            assert!(r.is_err(), "acknowledged invalid birth: {fault}");
+            assert_eq!(wrote, fault == "label-time sibling damage");
+            assert!(!fs(&p.catalog, id)
+                .unwrap()
+                .names
+                .contains_key(b"new".as_slice()));
+            assert!(matches!(p.sync_directory(id), Err(Error::WriterFenced)));
+            drop(p);
+            let rd = MemberReader::open(&path, owner).unwrap();
+            if wrote {
+                assert!(rd.recover_root(g.get()).is_ok());
+                assert!(rd.recover_pool(g.get()).is_err());
+            } else {
+                let v = rd.recover_pool(prior.generation.get()).unwrap();
+                assert_eq!(v.stamp(), prior);
+                assert_eq!(v.read_named_file(id, b"prior").unwrap(), b"keep");
+                assert!(matches!(
+                    v.read_named_file(id, b"new"),
+                    Err(Error::NameNotFound)
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn existing_file_edits_cannot_publish_collateral_namespace_changes() {
         let t = tempfile::tempdir().unwrap();
         let owner = MemberIdentity {

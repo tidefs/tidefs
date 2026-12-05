@@ -39,12 +39,11 @@ fn part(
         rows: reader.read_frame(&table)?,
     })
 }
-pub(super) fn check(
+pub(super) fn parts(
     reader: &MemberReader,
     old: RootSet,
     new: RootSet,
     id: DatasetId,
-    n: NonZeroU64,
 ) -> Result<(Part, Part), Error> {
     let before = reader.read_frame(&old.catalog)?;
     let after = reader.read_frame(&new.catalog)?;
@@ -58,6 +57,16 @@ pub(super) fn check(
     }
     let a = part(reader, id, old.catalog, &before)?;
     let b = part(reader, id, new.catalog, &after)?;
+    Ok((a, b))
+}
+pub(super) fn check(
+    reader: &MemberReader,
+    old: RootSet,
+    new: RootSet,
+    id: DatasetId,
+    n: NonZeroU64,
+) -> Result<(Part, Part), Error> {
+    let (a, b) = parts(reader, old, new, id)?;
     let sibling = |r: &&[u8]| r[..8] != n.get().to_le_bytes();
     if a.directory != b.directory
         || !Tree::Inodes
