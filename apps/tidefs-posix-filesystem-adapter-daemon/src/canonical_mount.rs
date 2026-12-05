@@ -176,6 +176,16 @@ mod linux {
         }
     }
     impl Filesystem for Adapter {
+        fn init(&mut self, _: &Request<'_>, config: &mut fuser::KernelConfig) -> Result<(), i32> {
+            if self.view.is_writable() {
+                // Admit the open and its truncate together, never as a size
+                // mutation followed by a separately refusable open.
+                config
+                    .add_capabilities(fuser::consts::FUSE_ATOMIC_O_TRUNC)
+                    .map_err(|_| libc::EOPNOTSUPP)?;
+            }
+            Ok(())
+        }
         fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, r: ReplyEntry) {
             if parent != ROOT {
                 return r.error(libc::ENOTDIR);
@@ -269,24 +279,91 @@ mod linux {
                 Err(e) => r.error(e),
             }
         }
-        fn open(&mut self, _: &Request<'_>, ino: u64, flags: i32, r: ReplyOpen) {
-            let mode = flags & libc::O_ACCMODE;
-            if !self.view.is_writable() && (mode != libc::O_RDONLY || flags & libc::O_TRUNC != 0) {
+        fn setattr(
+            &mut self,
+            _: &Request<'_>,
+            ino: u64,
+            mode: Option<u32>,
+            uid: Option<u32>,
+            gid: Option<u32>,
+            size: Option<u64>,
+            atime: Option<fuser::TimeOrNow>,
+            mtime: Option<fuser::TimeOrNow>,
+            ctime: Option<std::time::SystemTime>,
+            fh: Option<u64>,
+            crtime: Option<std::time::SystemTime>,
+            chgtime: Option<std::time::SystemTime>,
+            bkuptime: Option<std::time::SystemTime>,
+            flags: Option<u32>,
+            r: ReplyAttr,
+        ) {
+            if !self.view.is_writable() {
                 return r.error(libc::EROFS);
             }
-            if mode == 3 || flags & (libc::O_APPEND | libc::O_TRUNC) != 0 {
+            let Some(size) = size else {
+                return r.error(libc::EOPNOTSUPP);
+            };
+            if mode.is_some()
+                || uid.is_some()
+                || gid.is_some()
+                || atime.is_some()
+                || matches!(mtime, Some(fuser::TimeOrNow::SpecificTime(_)))
+                || ctime.is_some()
+                || crtime.is_some()
+                || chgtime.is_some()
+                || bkuptime.is_some()
+                || flags.is_some()
+            {
                 return r.error(libc::EOPNOTSUPP);
             }
             if ino == ROOT {
                 return r.error(libc::EISDIR);
             }
-            match self
-                .inode(ino)
-                .and_then(|_| self.register(Open::File { ino, mode }))
+            let node = match fh {
+                Some(fh) => self.file(ino, fh).and_then(|(n, mode)| {
+                    if mode == libc::O_RDONLY {
+                        Err(libc::EBADF)
+                    } else {
+                        Ok(n)
+                    }
+                }),
+                None => self.inode(ino),
+            };
+            match node
+                .and_then(|n| self.view.truncate(n, size).map_err(errno))
+                .and_then(|_| self.attr(ino))
             {
-                Ok(fh) => r.opened(fh, fuser::consts::FOPEN_DIRECT_IO),
+                Ok(a) => r.attr(&Duration::ZERO, &a),
                 Err(e) => r.error(e),
             }
+        }
+        fn open(&mut self, _: &Request<'_>, ino: u64, flags: i32, r: ReplyOpen) {
+            let mode = flags & libc::O_ACCMODE;
+            if !self.view.is_writable() && (mode != libc::O_RDONLY || flags & libc::O_TRUNC != 0) {
+                return r.error(libc::EROFS);
+            }
+            let truncate = flags & libc::O_TRUNC != 0;
+            if mode == 3 || flags & libc::O_APPEND != 0 || (truncate && mode == libc::O_RDONLY) {
+                return r.error(libc::EOPNOTSUPP);
+            }
+            if ino == ROOT {
+                return r.error(libc::EISDIR);
+            }
+            let node = match self.inode(ino) {
+                Ok(n) => n,
+                Err(e) => return r.error(e),
+            };
+            let fh = match self.allocate_handle() {
+                Ok(fh) => fh,
+                Err(e) => return r.error(e),
+            };
+            if truncate {
+                if let Err(e) = self.view.truncate(node, 0) {
+                    return r.error(errno(e));
+                }
+            }
+            self.handles.insert(fh, Open::File { ino, mode });
+            r.opened(fh, fuser::consts::FOPEN_DIRECT_IO)
         }
         fn read(
             &mut self,
