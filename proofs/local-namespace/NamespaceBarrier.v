@@ -12,6 +12,12 @@ Local Abbreviation m := (RootCatalog.who ctx).
 Definition recheck d t := match t with Directory=>true|Pinned e v=>match FilesystemTrace.dry hash d m size (FilesystemTrace.file e) with Some(w,_)=>if equal w v then true else false|None=>false end end.
 Lemma pin_exact d e v : recheck d (Pinned e v)=true <-> CrashFileView.open_view hash m size d e=Some v.
 Proof. unfold recheck;rewrite FilesystemTrace.file_exact;unfold CrashFileView.open_view,CrashFileView.descriptor;destruct (CrashFileView.root_ref e) as [[k r]|];[|intuition discriminate];destruct (CrashFileView.root_fetch _ _ _ _ _ _ _);[|intuition discriminate];destruct k;cbn [option_map];try destruct (FileMapCanonical.stream_map _ _ _);cbn [option_map];try destruct (forallb _ _);try destruct (equal _ _);intuition congruence. Qed.
+(* Full recovery already visited a linked file on the same image. Comparing
+   its recovered view avoids a second walk; a detached file has no witness. *)
+Definition pin_check d e cached (linked:option CrashFileView.view) := match linked with
+ |Some actual=>if equal actual cached then true else false|None=>recheck d (Pinned e cached) end.
+Lemma reuse_linked d e cached linked : (forall v,linked=Some v -> CrashFileView.open_view hash m size d e=Some v) -> pin_check d e cached linked=recheck d (Pinned e cached).
+Proof. intro H;destruct linked as [v|];[|reflexivity];specialize (H v eq_refl);cbn [pin_check];destruct (equal v cached) as [->|Ne];[symmetry;apply pin_exact,H|];destruct (recheck _ _) eqn:C;auto;apply pin_exact in C;congruence. Qed.
 Variables (rows:N->list (list N)->list (list N)->bool) (eqp:forall x y:FilesystemTrace.placement,{x=y}+{x<>y}) (eqk:forall x y:Frame.key,{x=y}+{x<>y}) (eqc:forall x y:list N*nat,{x=y}+{x<>y}) (links:RetainedSelection.descriptor->RetainedSelection.descriptor->bool) (even:bool) (p b x y:RootCatalog.slot) (old:RootCatalog.record) (roots:RootReferences.roots) (stamp:RootHeader.octets) (cursor:N) (id:list N).
 Local Abbreviation tip := (TakeoverReceipt.successor old roots stamp).
 Definition owned d := TakeoverReceipt.owner hash d ctx size rows eqp eqk eqc (attached id) links (VolumeCut.version tip) even p b x y old roots stamp cursor.
