@@ -75,7 +75,7 @@ use directory_names::{encode_names, valid_name};
 #[path = "namespace_path.rs"]
 mod path;
 pub(super) use path::meta_key;
-use path::{encode_fsroot, table_refs};
+use path::table_refs;
 fn encode_linked_inodes(
     member: MemberIdentity,
     id: DatasetId,
@@ -224,13 +224,26 @@ impl LocalPool {
     ) -> Result<FramePlacement, Error> {
         self.member.persist_frame(meta_key(id, tree, g), payload)
     }
+    fn stage_manifest(
+        &mut self,
+        id: DatasetId,
+        generation: NonZeroU64,
+        dir: FramePlacement,
+        table: FramePlacement,
+    ) -> Result<FramePlacement, Error> {
+        let member = self.member.member.identity;
+        let layout = self.member.member.layout;
+        let next = self.member.next;
+        let bytes = include!("manifest_append.inc")?;
+        self.stage_fs(id, generation, Tree::FsRoot, &bytes)
+    }
     fn finish_fs(
         &mut self,
         id: DatasetId,
         mut s: Filesystem,
         g: NonZeroU64,
     ) -> Result<RootStamp, Error> {
-        s.manifest = self.stage_fs(id, g, Tree::FsRoot, &encode_fsroot(s.dir, s.table)?)?;
+        s.manifest = self.stage_manifest(id, g, s.dir, s.table)?;
         let mut catalog = self.catalog.clone();
         catalog.insert(id.0, Dataset::Filesystem(s));
         self.commit(catalog, g)
@@ -241,7 +254,7 @@ impl LocalPool {
         self.reserve(DatasetSpec::Filesystem.creation_frames())?;
         let dir = self.stage_fs(id, g, Tree::Names, &Tree::Names.encode(&[])?)?;
         let table = self.stage_fs(id, g, Tree::Inodes, &Tree::Inodes.encode(&[])?)?;
-        let manifest = self.stage_fs(id, g, Tree::FsRoot, &encode_fsroot(dir, table)?)?;
+        let manifest = self.stage_manifest(id, g, dir, table)?;
         let mut catalog = self.catalog.clone();
         catalog.insert(
             id.0,
@@ -558,7 +571,23 @@ mod tests {
         // payload is also an inode table: only the frame's object is wrong.
         let wrong = p.stage_fs(id, g, Tree::Names, &payload).unwrap();
         s.table = wrong;
-        let tip = p.finish_fs(id, s, g).unwrap();
+        // The normal writer must not describe a directory frame as an inode
+        // table. Bypass it only to test recovery of that same malformed graph.
+        let next = p.member.next;
+        assert!(matches!(
+            p.finish_fs(id, s.clone(), g),
+            Err(Error::InvalidNamespace)
+        ));
+        assert_eq!(p.member.next, next);
+        let mut row = Vec::new();
+        push_ref(&mut row, &s.dir);
+        push_ref(&mut row, &s.table);
+        s.manifest = p
+            .stage_fs(id, g, Tree::FsRoot, &Tree::FsRoot.encode(&row).unwrap())
+            .unwrap();
+        let mut catalog = p.catalog.clone();
+        catalog.insert(id.0, Dataset::Filesystem(s));
+        let tip = p.commit(catalog, g).unwrap();
         drop(p);
         let r = MemberReader::open(&path, owner).unwrap();
         assert_eq!(
@@ -581,6 +610,68 @@ mod tests {
             "failed import published a takeover"
         );
     }
+    #[test]
+    fn rename_refuses_misbound_manifest_children_without_committing_the_new_name() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for fault in [
+            "same-child",
+            "self-reference",
+            "unaligned",
+            "label-slot",
+            "dataset",
+            "member",
+            "future",
+        ] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 36).unwrap();
+            p.create_filesystem(id).unwrap();
+            let old = p.create_file(id, b"old", b"kept bytes").unwrap();
+            let next = p.member.next;
+            let Some(Dataset::Filesystem(s)) = p.catalog.get_mut(&id.0) else {
+                unreachable!()
+            };
+            // Rename writes its directory to `next`, then the manifest to
+            // `next + BLOCK`. Its *unchanged* table must fit neither slot.
+            match fault {
+                "same-child" => s.table.offset = next,
+                "self-reference" => s.table.offset = next + BLOCK,
+                "unaligned" => s.table.offset += 1,
+                "label-slot" => s.table.offset = 0,
+                "dataset" => s.table.frame.key.dataset = DatasetId([9; 16]),
+                "member" => s.table.identity.member[0] ^= 1,
+                "future" => s.table.frame.key.version = old.generation.get() + 2,
+                _ => unreachable!(),
+            }
+            assert!(
+                matches!(
+                    p.rename_file(id, b"old", b"new"),
+                    Err(Error::InvalidNamespace)
+                ),
+                "{fault}"
+            );
+            assert_eq!(
+                p.member.next,
+                next + BLOCK,
+                "{fault} staged the rejected manifest"
+            );
+            drop(p);
+            let r = MemberReader::open(&path, owner).unwrap();
+            let v = r.recover_pool(old.generation.get()).unwrap();
+            assert_eq!(v.stamp(), old);
+            assert_eq!(v.read_named_file(id, b"old").unwrap(), b"kept bytes");
+            assert!(matches!(
+                v.read_named_file(id, b"new"),
+                Err(Error::NameNotFound)
+            ));
+        }
+    }
+
     #[test]
     fn import_accepts_fresh_bytes_but_not_the_dropped_placement_they_match() {
         let t = tempfile::tempdir().unwrap();

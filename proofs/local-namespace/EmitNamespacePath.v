@@ -24,13 +24,6 @@ pub(in super::super) fn meta_key(id: DatasetId, role: Tree, v: NonZeroU64) -> Fr
     }
 }
 
-pub(super) fn encode_fsroot(dir: FramePlacement, table: FramePlacement) -> Result<Vec<u8>, Error> {
-    let mut row = Vec::with_capacity(" ++ tree Manifest ++ ".stride());
-    push_ref(&mut row, &dir);
-    push_ref(&mut row, &table);
-    " ++ tree Manifest ++ ".encode(&row)
-}
-
 pub(super) fn table_refs(
     id: DatasetId,
     member: MemberIdentity,
