@@ -261,10 +261,19 @@ calls. The diagonal calls use the column results. Each G uses addition modulo
 2³², XOR, and right rotations by 16, 12, 8 and 7 bits. `QuarterProof.g_refines`
 checks the same G expression on six arbitrary 32-bit operands.
 
-The theorem evaluates the round expression with its operands supplied as
-local variables. It does not yet show that the scheduled verifier takes
-those operands from `MixState` and `Message` and writes the result back on
-the correct tick. The last-round fold into a chaining value is also open.
+`MixCycle.compiled_mix_step` checks the scheduled write for rounds 0–5:
+when the verifier fires in the compression phase without reset or an
+addressed abort, the next `MixState` is `mix_round` of the **old** `MixState`
+and `Message`. It does not use the permuted message being stored on the same
+tick. `MixStore` checks both the source of the write and the guard values
+that select it; neither alone would establish the register update.
+
+`leaf_final_round_state` starts when the high word of a leaf block is
+accepted. After six committed, uninterrupted round steps, `MixState` equals
+six applications of the word-level round, starting from the leaf seed and
+using the accepted block’s message schedule. Nonfiring ticks do not count.
+This identifies the input to round 6, not the chaining value that round
+produces.
 
 The returned digest is not yet proved to be the BLAKE3 hash of those same
 bytes. An arbitrary state with `ReceiptSeen` set is not proof of a fence.

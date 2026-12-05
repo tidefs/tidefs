@@ -107,9 +107,11 @@ registers. `RoundHistory.leaf_final_round_words` follows that block through
 six uninterrupted, committed round steps. It checks all 16 message lanes at
 entry to the final round, without assuming one step per elapsed clock.
 `MixLayer.round_executes` separately checks the lowered arithmetic for a
-whole round, for arbitrary state and message words. The scheduled write of
-that result to `MixState`, block/chunk progression and final digest remain
-unproved.
+whole round, for arbitrary state and message words. `MixCycle.compiled_mix_step`
+proves that a nonfinal round writes that result to `MixState` using the old
+registers. `leaf_final_round_state` follows those writes from the accepted
+high word to the start of round 6. The final round’s chaining-value write,
+block/chunk progression and final digest remain unproved.
 
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
 and with a receipt for identical bytes written to a second extent. It checks
