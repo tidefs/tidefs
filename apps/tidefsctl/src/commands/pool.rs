@@ -164,6 +164,13 @@ pub enum PoolCommand {
         /// Pool name
         pool_name: String,
 
+        /// Mount one canonical member. Pool and --filesystem are raw 32-hex IDs.
+        #[arg(long, requires_all=["devices","read_only","filesystem"], conflicts_with_all=["rebuild_only","relatime","encryption_envelope","encryption_passphrase","encryption_salt"])]
+        canonical_member: Option<String>,
+        /// Refuse a recovered canonical root below this independently known generation.
+        #[arg(long, requires = "canonical_member")]
+        minimum_generation: Option<u64>,
+
         /// Mountpoint directory
         mountpoint: PathBuf,
 
@@ -453,6 +460,8 @@ pub fn handle_pool(cmd: PoolCommand) {
             json,
         } => handle_pool_destroy(pool_name, devices, force, zero_superblock, json),
         PoolCommand::Mount {
+            canonical_member,
+            minimum_generation,
             pool_name,
             mountpoint,
             read_only,
@@ -483,6 +492,52 @@ pub fn handle_pool(cmd: PoolCommand) {
             #[cfg(feature = "cluster")]
             cluster_trusted_vfs_rpc_peer_identity,
         } => {
+            if let Some(member_id) = canonical_member {
+                let result = (|| -> Result<(), String> {
+                    #[cfg(feature = "cluster")]
+                    if cluster
+                        || cluster_client
+                        || cluster_authority_addr.is_some()
+                        || !cluster_vfs_rpc_addr.is_empty()
+                        || cluster_pool_guid.is_some()
+                        || cluster_vfs_rpc_bind.is_some()
+                        || cluster_node_credential.is_some()
+                        || cluster_trusted_authority_identity.is_some()
+                        || !cluster_trusted_vfs_rpc_peer_identity.is_empty()
+                    {
+                        return Err("canonical read mount cannot attach a cluster".into());
+                    }
+                    if !read_only
+                        || rebuild_only
+                        || relatime
+                        || runtime != Default::default()
+                        || encryption_envelope.is_some()
+                        || encryption_passphrase.is_some()
+                        || encryption_salt.is_some()
+                    {
+                        return Err("canonical read mount refuses non-default runtime, encryption or writable options".into());
+                    }
+                    let Some([path]) = devices.as_deref() else {
+                        return Err(
+                            "canonical read mount requires exactly one --devices path".into()
+                        );
+                    };
+                    let config = tidefs_posix_filesystem_adapter_daemon::CanonicalReadMount::new(
+                        path.clone(),
+                        mountpoint.clone(),
+                        &pool_name,
+                        &member_id,
+                        &filesystem,
+                        minimum_generation.unwrap_or(0),
+                    )?;
+                    tidefs_posix_filesystem_adapter_daemon::run_mount(config)
+                })();
+                if let Err(e) = result {
+                    eprintln!("tidefsctl: {e}");
+                    process::exit(1);
+                }
+                return;
+            }
             crate::commands::mount::handle_mount(crate::commands::mount::PoolMountArgs {
                 pool_name,
                 mount_point: mountpoint,

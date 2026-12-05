@@ -99,7 +99,9 @@ pub mod mmap_coherency;
 /// The FUSE writeback cache is Optional, gated behind --writeback-cache.
 pub const DAEMON_CACHE_AUTHORITY_MODEL_VERSION: &str = "v0.420";
 
+mod canonical_mount;
 pub mod mount_options;
+pub use canonical_mount::CanonicalReadMount;
 pub mod read_cache;
 pub mod readdir_dispatch;
 #[cfg(feature = "workload-telemetry")]
@@ -2266,6 +2268,29 @@ pub fn run_cluster_vfs_rpc_mount(config: ClusterVfsRpcMountConfig) -> Result<(),
     }
 }
 
+/// Backend selection is explicit. Never reinterpret one media format as another
+/// after a label, dependency or feature check fails.
+pub enum MountRequest {
+    Existing(Box<MountConfig>),
+    CanonicalRead(CanonicalReadMount),
+}
+impl From<MountConfig> for MountRequest {
+    fn from(c: MountConfig) -> Self {
+        Self::Existing(Box::new(c))
+    }
+}
+impl From<CanonicalReadMount> for MountRequest {
+    fn from(c: CanonicalReadMount) -> Self {
+        Self::CanonicalRead(c)
+    }
+}
+pub fn run_mount(config: impl Into<MountRequest>) -> Result<(), String> {
+    match config.into() {
+        MountRequest::Existing(c) => run_existing_mount(*c),
+        MountRequest::CanonicalRead(c) => canonical_mount::run(c),
+    }
+}
+
 /// Bootstrap the TideFS FUSE mount lifecycle.
 ///
 /// Creates a `PoolDatasetOwner` rooted at `config.backing_dir`, wraps it in
@@ -2279,7 +2304,7 @@ pub fn run_cluster_vfs_rpc_mount(config: ClusterVfsRpcMountConfig) -> Result<(),
 ///
 /// Returns a human-readable string on store-open, adapter-init, FUSE mount,
 /// startup-unwind, or clean-export failure.
-pub fn run_mount(mut config: MountConfig) -> Result<(), String> {
+fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
     let import_owner = config.import_owner.take();
     let _pid_guard = match PidFileGuard::from_environment() {
         Ok(guard) => guard,

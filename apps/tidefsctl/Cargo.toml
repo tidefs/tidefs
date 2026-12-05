@@ -87,6 +87,8 @@ tidefs-storage-intent-policy = { workspace = true, optional = true }
 tidefs-encryption = { workspace = true }
 
 [dev-dependencies]
+tidefs-local-member = { path = "../../crates/tidefs-local-member" }
+tidefs-canonical-frame = { path = "../../crates/tidefs-canonical-frame" }
 tempfile = { workspace = true }
 
 [[bin]]

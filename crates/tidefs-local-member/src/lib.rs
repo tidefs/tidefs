@@ -10,7 +10,7 @@ mod import;
 mod leaf;
 mod pool;
 mod root;
-pub use pool::{FileHandle, LocalPool, PoolView};
+pub use pool::{FileHandle, LocalPool, PoolView, ReadOnlyNamespace};
 pub use root::{PoolTree, RecoveredRoot, RootSet, RootStamp};
 
 use std::fmt;

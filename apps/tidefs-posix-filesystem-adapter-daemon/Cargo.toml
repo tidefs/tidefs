@@ -13,6 +13,9 @@ authors.workspace = true
 description = "POSIX filesystem adapter operator entrypoint and FUSE validation harness for TideFS"
 
 [dependencies]
+tidefs-local-member = { path = "../../crates/tidefs-local-member" }
+tidefs-canonical-frame = { path = "../../crates/tidefs-canonical-frame" }
+rustix = { version = "1", features = ["process"] }
 tidefs-workload = { workspace = true, optional = true }
 blake3 = { version = "1", default-features = false }
 fuser = { version = "0.14.0", features = ["abi-7-30", "abi-7-32"] }

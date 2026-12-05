@@ -184,6 +184,55 @@ impl OpenFiles {
         self.pins.get(&h.serial).copied().ok_or(Error::StaleHandle)
     }
 }
+/// A recovered read-only filesystem, with the shared member lock held for the
+/// entire attachment. Reads always use the authenticated placement, never a path.
+pub struct ReadOnlyNamespace {
+    reader: MemberReader,
+    fs: Filesystem,
+    stamp: RootStamp,
+}
+impl ReadOnlyNamespace {
+    pub fn open(
+        path: &Path,
+        identity: MemberIdentity,
+        dataset: DatasetId,
+        minimum: u64,
+    ) -> Result<Self, Error> {
+        let reader = MemberReader::open(path, identity)?;
+        let mut recovered = reader.recover_pool(minimum)?;
+        let Some(Dataset::Filesystem(fs)) = recovered.catalog.remove(&dataset.0) else {
+            return Err(Error::FilesystemNotFound);
+        };
+        let stamp = recovered.stamp();
+        Ok(Self { reader, fs, stamp })
+    }
+    pub fn stamp(&self) -> RootStamp {
+        self.stamp
+    }
+    pub fn entries(&self) -> impl Iterator<Item = (&[u8], NonZeroU64)> {
+        self.fs.names.iter().map(|(k, n)| (k.as_slice(), *n))
+    }
+    pub fn lookup(&self, name: &[u8]) -> Result<NonZeroU64, Error> {
+        self.fs.lookup(name).map(|(n, _)| n)
+    }
+    pub fn file_info(&self, n: NonZeroU64) -> Result<(u32, u32), Error> {
+        let p = self.fs.inodes.get(&n).ok_or(Error::NameNotFound)?;
+        Ok((
+            p.frame.payload_len,
+            self.fs.names.values().filter(|v| **v == n).count() as u32,
+        ))
+    }
+    pub fn read_at(&self, n: NonZeroU64, offset: u64, size: u32) -> Result<Vec<u8>, Error> {
+        let p = self.fs.inodes.get(&n).ok_or(Error::NameNotFound)?;
+        if offset >= u64::from(p.frame.payload_len) || size == 0 {
+            return Ok(vec![]);
+        }
+        let bytes = self.reader.read_frame(p)?;
+        let start = offset as usize;
+        let end = (start.saturating_add(size as usize)).min(bytes.len());
+        Ok(bytes[start..end].to_vec())
+    }
+}
 impl PoolView<'_> {
     pub fn read_named_file(&self, id: DatasetId, name: &[u8]) -> Result<Vec<u8>, Error> {
         let (_, p) = fs(&self.catalog, id)?.lookup(name)?;

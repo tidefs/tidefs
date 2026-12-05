@@ -187,3 +187,49 @@ fn filesystem_recovery_walks_from_the_inode_to_verified_file_bytes() {
         Err(Error::Frame(FrameError::DigestMismatch))
     ));
 }
+
+#[test]
+fn recovered_attachment_pins_the_member_and_uses_verified_ranges() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("member");
+    let mut p = LocalPool::create_new(&path, ID, size(40)).unwrap();
+    p.create_filesystem(FS).unwrap();
+    p.create_file(FS, b"\xff", b"abcd").unwrap();
+    let s = p.sync_directory(FS).unwrap();
+    drop(p);
+    let r =
+        tidefs_local_member::ReadOnlyNamespace::open(&path, ID, FS, s.generation.get()).unwrap();
+    assert_eq!(r.stamp(), s);
+    let n = r.lookup(b"\xff").unwrap();
+    assert_eq!(r.entries().collect::<Vec<_>>(), [(b"\xff".as_slice(), n)]);
+    assert_eq!(r.file_info(n).unwrap(), (4, 1));
+    assert_eq!(r.read_at(n, 2, u32::MAX).unwrap(), b"cd");
+    assert!(r.read_at(n, u64::MAX, 1).unwrap().is_empty());
+    assert!(matches!(
+        LocalPool::import(&path, ID, 0),
+        Err(Error::MemberBusy)
+    ));
+    // Damage this private test member *after* admission. Even a partial read
+    // outside the damaged byte must reverify the complete frame, not use a cache.
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut h = [0; HEADER_BYTES];
+    let mut damaged = 0;
+    for i in 0..40 {
+        let off = LABEL_AREA_BYTES + i * B;
+        f.read_exact_at(&mut h, off).unwrap();
+        if &h[..8] == b"TIDEFRM\0" && h[10..12] == [1, 0] {
+            f.write_all_at(b"!", off + HEADER_BYTES as u64).unwrap();
+            damaged += 1;
+        }
+    }
+    assert_eq!(damaged, 1);
+    f.sync_all().unwrap();
+    assert!(matches!(
+        r.read_at(n, 2, 1),
+        Err(Error::Frame(FrameError::DigestMismatch))
+    ));
+}
