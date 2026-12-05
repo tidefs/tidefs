@@ -54,6 +54,7 @@ const FS: DatasetId = DatasetId([4; 16]);
 fn mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
     let point = dir.path().join("mounted");
     let member = dir.path().join("member");
+    let before_mount_dev = fs::metadata(&point).unwrap().dev();
     let child = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
         .args(["pool", "mount", &"07".repeat(16)])
         .arg(&point)
@@ -79,7 +80,7 @@ fn mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
         dir: Some(dir),
     };
     let wait = Instant::now() + Duration::from_secs(10);
-    while !point.join("old").try_exists().unwrap() {
+    while fs::metadata(&point).unwrap().dev() == before_mount_dev {
         assert!(
             guard.child.try_wait().unwrap().is_none(),
             "mount exited before lookup"
@@ -315,5 +316,78 @@ fn mounted_hard_links_reopen_as_one_inode_and_last_unlink_preserves_an_open_read
         );
     }
     assert_eq!(fs::read(point.join("old")).unwrap(), b"keep");
+    drop(unmount(guard));
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_create_on_an_empty_filesystem_and_recover_its_first_file() {
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 1600 * 4096).unwrap();
+    let floor = p.create_filesystem(FS).unwrap().generation.get();
+    drop(p);
+    let guard = mount(dir, true, floor);
+    let new = |name: &str, mode| {
+        fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .mode(mode)
+            .open(point.join(name))
+    };
+    let err = new("refused", 0o400).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    assert!(!point.join("refused").try_exists().unwrap());
+    let file = new("first", 0o600).unwrap();
+    let ino = file.metadata().unwrap().ino();
+    assert_eq!(file.metadata().unwrap().mode() & 0o7777, 0o600);
+    file.write_all_at(b"first bytes", 0).unwrap();
+    file.sync_all().unwrap();
+    assert_eq!(
+        new("first", 0o600).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+
+    // CREATE must acquire an open handle before it publishes a directory entry.
+    let held = (1..128)
+        .map(|_| fs::File::open(point.join("first")).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        new("no-handle", 0o600).unwrap_err().raw_os_error(),
+        Some(24)
+    ); // EMFILE
+    assert!(!point.join("no-handle").try_exists().unwrap());
+    drop(held);
+    drop(file);
+
+    // Cross the session pin limit with the same pathname. Retire only old
+    // identities the kernel no longer needs, not the still-open displaced one.
+    let old = new("temp", 0o600).unwrap();
+    old.write_all_at(b"pinned", 0).unwrap();
+    fs::remove_file(point.join("temp")).unwrap();
+    for _ in 0..130 {
+        drop(new("temp", 0o600).unwrap());
+        fs::remove_file(point.join("temp")).unwrap();
+    }
+    let mut buf = [0; 6];
+    old.read_exact_at(&mut buf, 0).unwrap();
+    assert_eq!(&buf, b"pinned");
+    drop(old);
+    fs::File::open(&point).unwrap().sync_all().unwrap();
+    let dir = unmount(guard);
+    let guard = mount(dir, false, floor + 3);
+    assert_eq!(fs::metadata(point.join("first")).unwrap().ino(), ino);
+    assert_eq!(fs::read(point.join("first")).unwrap(), b"first bytes");
+    assert_eq!(
+        fs::read_dir(&point)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect::<Vec<_>>(),
+        ["first"]
+    );
     drop(unmount(guard));
 }
