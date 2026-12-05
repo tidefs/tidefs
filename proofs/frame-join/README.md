@@ -112,6 +112,28 @@ These are one-tick safety properties. They do not prove that every admitted
 command reaches a terminal result, that tags are fresh across admissions,
 or that every stable-local return has the requisite check and fence.
 
+## What a stable-local offer means
+
+`SlotVerdict.port_stable_iff` characterizes bit 390 of the actual `VerifyIO`
+word for every register state. It is set **if and only if** all of these hold:
+
+- The hash engine is in its done phase, the count is 128 beats (4096 bytes),
+  and the verifier has no size, header, padding, refusal, or abort error.
+- The captured manifest specifies kind 1 or 2 and a payload length at most
+  4032. Its expected digest equals the hash engine’s 256-bit result register.
+- The captured command requests Join and the slot’s receipt latch is set.
+
+`stable_payload` proves that this same word has valid set, status code zero,
+and the captured digest, session/operation tag and ticket. `SlotStable.v`
+checks the lowered status action, including its embedded comparator and its
+wiring to the external port; it does not treat the verdict as an input.
+
+The count and error flags in this theorem are **register contents**. To prove
+that a transfer implements `FrameJoin.SReturn`, the history proof must show
+that those contents describe the admitted frame and that its receipt came
+from a matching, fenced write. An arbitrary state with `ReceiptSeen` set is
+not evidence of a fence.
+
 **Open refinement obligations.** Relate the actual slot registers, accepted beats,
 command/binding map and outstanding storage effects to the abstract slot and
 trace. For each admitted concrete execution, each tick or software step must
