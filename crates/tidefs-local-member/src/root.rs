@@ -4,6 +4,9 @@ mod binding;
 mod header;
 mod references;
 mod repair;
+pub(super) fn permit(selected: Record, checked: &[Record]) -> RepairPermit {
+    repair::permit(selected, checked)
+}
 mod scan;
 mod sector;
 // Preserve the decision tree emitted from the checked mirror policy.
@@ -64,6 +67,10 @@ pub struct RecoveredRoot {
 pub(super) struct Record {
     pub(super) root: RecoveredRoot,
     pub(super) parent: [u8; 32],
+}
+pub(super) struct RepairPermit {
+    pub(super) selected: Record,
+    old_primary: Option<Record>,
 }
 #[derive(Clone, Copy)]
 enum Slot {
@@ -205,15 +212,15 @@ impl FreshMember {
 impl MemberReader {
     /// Before recycling the opposite parity, establish two durable witnesses
     /// for the selected tip. Never write the only good witness to repair itself.
-    pub(super) fn stabilize_selected(&self, selected: Record) -> Result<(), Error> {
-        self.stabilize_using(selected, sector_io)
+    pub(super) fn stabilize_selected(&self, permit: RepairPermit) -> Result<(), Error> {
+        self.stabilize_using(permit, sector_io)
     }
     fn stabilize_using(
         &self,
-        selected: Record,
+        permit: RepairPermit,
         mut io: impl FnMut(&File, u64, &Sector, Effect) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let generation = selected.root.stamp.generation.get();
+        let generation = permit.selected.root.stamp.generation.get();
         let rel = slot_offset(generation);
         let offsets = [rel, self.layout.backup() + rel];
         let mut copies = [[0; FRAME_BYTES]; 2];
@@ -222,7 +229,7 @@ impl MemberReader {
             self.file.read_exact_at(&mut copies[i], *p)?;
             slots[i] = decode(&copies[i], self.identity, self.layout, generation % 2)?;
         }
-        if let Some((dst, src)) = repair::choose(selected, slots[0], slots[1])? {
+        if let Some((dst, src)) = repair::choose(&permit, slots[0], slots[1])? {
             repair::restore(offsets[dst], offsets[src], |p, op| {
                 io(&self.file, p, &copies[src], op)
             })?;
@@ -350,6 +357,77 @@ mod tests {
     }
 
     #[test]
+    fn generation_distance_cannot_authorize_an_unverified_old_primary() {
+        use crate::LocalPool;
+        let dir = tempfile::tempdir().unwrap();
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [9; 16],
+        };
+        let vol = DatasetId([4; 16]);
+        let size = 2 * crate::LABEL_AREA_BYTES + BLOCK * 40;
+        for retained in [true, false] {
+            let path = dir
+                .path()
+                .join(if retained { "swapped" } else { "appeared" });
+            let mut p = LocalPool::create_new(&path, id, size).unwrap();
+            let old = p.create_volume(vol, 8192).unwrap();
+            assert_eq!(old.generation.get(), 2);
+            let f = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            let mut old_bytes = [0; FRAME_BYTES];
+            f.read_exact_at(&mut old_bytes, BLOCK).unwrap();
+            p.write_volume(vol, 0, b"before").unwrap();
+            let tip = p.write_volume(vol, 0, b"latest").unwrap();
+            assert_eq!(tip.generation.get(), 4);
+            drop(p);
+            // Make the backup the sole gen-4 witness. Either the accepted
+            // chain includes the authentic gen-2 primary, or it does not.
+            f.write_all_at(
+                if retained {
+                    &old_bytes
+                } else {
+                    &[0; FRAME_BYTES]
+                },
+                BLOCK,
+            )
+            .unwrap();
+            f.sync_all().unwrap();
+            let mut evidence = None;
+            let result = LocalPool::import_with_repair(&path, id, 4, |m, k| {
+                assert_eq!(k.selected.root.stamp, tip);
+                assert_eq!(k.old_primary.map(|r| r.root.stamp), retained.then_some(old));
+                let other = if let Some(r) = k.old_primary {
+                    encode(id, old.generation, [0xee; 32], r.root.roots)
+                } else {
+                    old_bytes
+                };
+                m.file.write_all_at(&other, BLOCK)?;
+                m.file.sync_all()?;
+                assert!(
+                    matches!(decode(&other,id,m.layout,0)?,Slot::Valid(r) if r.root.stamp.generation==old.generation)
+                );
+                evidence = Some(std::fs::read(&path)?);
+                m.stabilize_selected(k)
+            });
+            assert!(matches!(result, Err(Error::AmbiguousRoots)));
+            assert!(std::fs::read(&path).unwrap() == evidence.unwrap());
+            // With the exact ancestor present for a fresh scan, repair may
+            // proceed; denying all valid old primaries is not a solution.
+            f.write_all_at(&old_bytes, BLOCK).unwrap();
+            f.sync_all().unwrap();
+            drop(LocalPool::import(&path, id, 4).unwrap());
+            let reader = MemberReader::open(&path, id).unwrap();
+            let v = reader.recover_pool(5).unwrap();
+            assert_eq!(v.stamp().generation.get(), 5);
+            assert_eq!(v.read_volume(vol, 0, 6).unwrap(), b"latest");
+        }
+    }
+
+    #[test]
     fn an_authentic_conflicting_peer_is_not_overwritten_during_takeover() {
         use crate::LocalPool;
         let t = tempfile::tempdir().unwrap();
@@ -368,7 +446,12 @@ mod tests {
             // A separately checksummed same-generation descriptor with a
             // different parent appears after recovery. One matching copy
             // must not give the new writer permission to erase this evidence.
-            let conflict = encode(id, r.root.stamp.generation, [0xee; 32], r.root.roots);
+            let conflict = encode(
+                id,
+                r.selected.root.stamp.generation,
+                [0xee; 32],
+                r.selected.root.roots,
+            );
             m.file.write_all_at(&conflict, backup)?;
             m.file.sync_all()?;
             changed = Some(std::fs::read(&path)?);

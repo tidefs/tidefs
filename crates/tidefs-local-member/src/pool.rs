@@ -141,7 +141,6 @@ pub struct PoolView<'a> {
     pairs: [crate::RootPair; 2],
     reader: &'a MemberReader,
     root: RecoveredRoot,
-    parent: [u8; 32],
     first_free: u64,
     catalog: Catalog,
 }
@@ -246,11 +245,17 @@ impl MemberReader {
     /// Validate every retained root, including its transitive volume data. A
     /// later descriptor cannot declare the predecessor's allocations free.
     pub fn recover_pool(&self, minimum: u64) -> Result<PoolView<'_>, Error> {
+        self.recover_for_import(minimum).map(|(view, _)| view)
+    }
+    fn recover_for_import(
+        &self,
+        minimum: u64,
+    ) -> Result<(PoolView<'_>, crate::root::RepairPermit), Error> {
         let mut retained = Retained::default();
         let mut frontier = LABEL_AREA_BYTES;
         let mut previous = BTreeSet::new();
         let scanned = self.retained_roots(minimum)?;
-        crate::root::walk(&scanned.records, |_, record| {
+        let (view, selected) = crate::root::walk(&scanned.records, |_, record| {
             let root = record.root;
             let start = allocator_frontier::read(self, root, frontier)?;
             let mut walk = Walk {
@@ -264,15 +269,18 @@ impl MemberReader {
             let catalog = walk.catalog(root)?;
             previous = walk.seen;
             frontier = start;
-            Ok(PoolView {
-                pairs: scanned.pairs,
-                reader: self,
-                root,
-                parent: record.parent,
-                first_free: start,
-                catalog,
-            })
-        })
+            Ok((
+                PoolView {
+                    pairs: scanned.pairs,
+                    reader: self,
+                    root,
+                    first_free: start,
+                    catalog,
+                },
+                record,
+            ))
+        })?;
+        Ok((view, crate::root::permit(selected, &scanned.records)))
     }
 }
 
@@ -334,7 +342,7 @@ impl LocalPool {
         path: &Path,
         id: MemberIdentity,
         minimum: u64,
-        stabilize: impl FnOnce(&MemberReader, crate::root::Record) -> Result<(), Error>,
+        stabilize: impl FnOnce(&MemberReader, crate::root::RepairPermit) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         Self::import_checked_using(path, id, minimum, 0, |_| Ok(()), stabilize)
     }
@@ -362,17 +370,19 @@ impl LocalPool {
         minimum: u64,
         mutation_frames: u64,
         admit: impl FnOnce(&Catalog) -> Result<(), Error>,
-        stabilize: impl FnOnce(&MemberReader, crate::root::Record) -> Result<(), Error>,
+        stabilize: impl FnOnce(&MemberReader, crate::root::RepairPermit) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         let member = MemberReader::open_locked(path, id, true)?;
         member.file.sync_all()?;
-        let PoolView {
-            root,
-            parent,
-            first_free,
-            catalog,
-            ..
-        } = member.recover_pool(minimum)?;
+        let (
+            PoolView {
+                root,
+                first_free,
+                catalog,
+                ..
+            },
+            permit,
+        ) = member.recover_for_import(minimum)?;
         admit(&catalog)?;
         let generation = root
             .stamp
@@ -388,7 +398,7 @@ impl LocalPool {
         if (end - next) / BLOCK < mutation_frames + takeover_frames {
             return Err(Error::NoSpace);
         }
-        stabilize(&member, crate::root::Record { root, parent })?;
+        stabilize(&member, permit)?;
         let mut writer = FreshMember {
             member,
             next,
