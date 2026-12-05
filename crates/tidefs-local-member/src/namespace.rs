@@ -9,6 +9,8 @@ pub use attachment::AttachedNamespace;
 #[path = "file_data.rs"]
 mod file_data;
 use file_data::{FileData, FileEdit};
+#[path = "file_edit_receipt.rs"]
+mod file_edit_receipt;
 #[path = "namespace_barrier.rs"]
 mod namespace_barrier;
 // The pure selector comes from the Rocq rename model; see proofs/local-namespace.
@@ -258,13 +260,22 @@ impl LocalPool {
     fn finish_fs(
         &mut self,
         id: DatasetId,
+        s: Filesystem,
+        g: NonZeroU64,
+    ) -> Result<RootStamp, Error> {
+        self.finish_fs_using(id, s, g, FreshMember::publish_root)
+    }
+    fn finish_fs_using(
+        &mut self,
+        id: DatasetId,
         mut s: Filesystem,
         g: NonZeroU64,
+        publish: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<RootStamp, Error> {
         s.manifest = self.stage_manifest(id, g, s.dir, s.table)?;
         let mut catalog = self.catalog.clone();
         catalog.insert(id.0, Dataset::Filesystem(s));
-        self.commit(catalog, g)
+        self.commit_using(catalog, g, None, FreshMember::persist_frame, publish)
     }
     pub fn create_filesystem(&mut self, id: DatasetId) -> Result<RootStamp, Error> {
         let g = self.revision()?;
@@ -331,6 +342,15 @@ impl LocalPool {
         id: DatasetId,
         n: NonZeroU64,
         edit: FileEdit<'_>,
+    ) -> Result<RootStamp, Error> {
+        self.edit_inode_using(id, n, edit, FreshMember::publish_root)
+    }
+    fn edit_inode_using(
+        &mut self,
+        id: DatasetId,
+        n: NonZeroU64,
+        edit: FileEdit<'_>,
+        publish: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<RootStamp, Error> {
         let g = self.revision()?;
         let mut s = fs(&self.catalog, id)?.clone();

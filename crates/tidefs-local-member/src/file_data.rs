@@ -308,6 +308,56 @@ mod tests {
     }
 
     #[test]
+    fn file_edits_do_not_refresh_pins_when_label_io_damages_the_graph() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for fault in [
+            "new data",
+            "new map",
+            "predecessor-only data",
+            "untouched data",
+            "prior label",
+        ] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 80 * BLOCK).unwrap();
+            p.create_filesystem(id).unwrap();
+            let before = vec![0x42; 2 * MAX_PAYLOAD];
+            p.create_file(id, b"file", &before).unwrap();
+            let h = p.open_file(id, b"file").unwrap();
+            let n = h.inode;
+            let old = p.handles.placement(&h).unwrap().clone();
+            let prior = p.member.head.unwrap().0;
+            let payload = tidefs_canonical_frame::HEADER_BYTES as u64;
+            let at = match fault {
+                "new data" => p.member.next + payload,
+                "new map" => p.member.next + BLOCK + payload,
+                "predecessor-only data" => old.data_at(0).unwrap().offset + payload,
+                "untouched data" => old.data_at(1).unwrap().offset + payload,
+                _ => (1 + prior.generation.get() % 2) * BLOCK,
+            };
+            // Corrupt after staging and during the primary label write, not during admission.
+            let edit =
+                p.edit_inode_using(id, n, FileEdit::write(before.len(), 1, b"patch"), |w, r| {
+                    w.publish_with_damage(r, at)
+                });
+            assert!(edit.is_err(), "acknowledged unreadable {fault}: {edit:?}");
+            assert!(p.handles.placement(&h).unwrap() == &old);
+            assert!(fs(&p.catalog, id).unwrap().inodes.get(&n) == Some(&old));
+            assert!(matches!(p.read_handle(&h), Err(Error::WriterFenced)));
+            if fault != "prior label" {
+                let reader = p.member.reader();
+                assert!(reader.recover_root(prior.generation.get() + 1).is_ok());
+                assert!(reader.recover_pool(prior.generation.get() + 1).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn an_edit_cannot_reuse_an_authentic_but_retired_file_root() {
         let t = tempfile::tempdir().unwrap();
         let path = t.path().join("member");

@@ -1154,6 +1154,67 @@ fn mounted_sparse_queries_cannot_use_an_invalidated_chunk_map() {
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_write_reports_io_error_if_recovery_cannot_read_the_untouched_tail() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
+    let t = tempfile::tempdir().unwrap();
+    let member = t.path().join("member");
+    let point = t.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 64 * 4096).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    let mut data = vec![0x42; 2 * MAX_PAYLOAD];
+    data[MAX_PAYLOAD..].fill(0x71);
+    let initial = pool.create_file(FS, b"file", &data).unwrap();
+    drop(pool);
+    let guard = mount(t, true, initial.generation.get());
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(point.join("file"))
+        .unwrap();
+    let before = fs::read(&member).unwrap();
+    let loc: Vec<_> = before
+        .chunks_exact(FRAME_BYTES)
+        .enumerate()
+        .filter(|(_, b)| b[HEADER_BYTES..] == data[MAX_PAYLOAD..])
+        .map(|(i, _)| (i * FRAME_BYTES + HEADER_BYTES) as u64)
+        .collect();
+    assert_eq!(loc.len(), 1);
+    let at = loc[0];
+    let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+    raw.write_all_at(b"!", at).unwrap();
+    raw.sync_all().unwrap();
+    let result = file.write_at(b"patch", 1);
+    raw.write_all_at(&[0x71], at).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(
+        result
+            .expect_err("write acknowledged an unreadable retained tail")
+            .raw_os_error(),
+        Some(5)
+    );
+    assert_eq!(
+        file.write_at(b"retry", 1).unwrap_err().raw_os_error(),
+        Some(5)
+    );
+    drop((raw, file));
+    let _t = unmount(guard);
+    let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    let observed = reader
+        .recover_pool(initial.generation.get())
+        .unwrap()
+        .read_named_file(FS, b"file")
+        .unwrap();
+    data[1..6].copy_from_slice(b"patch");
+    assert_eq!(
+        observed, data,
+        "a failed post-publication receipt is not a rollback"
+    );
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_file_edits_refuse_damaged_source_metadata_before_appending() {
     use std::os::unix::fs::FileExt;
     use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
