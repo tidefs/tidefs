@@ -6,7 +6,7 @@ use crate::leaf::decode_ref_since;
 
 pub(super) const MAX_FILE_BYTES: usize = include!("file_map_limit.inc");
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Chunk {
     Data(FramePlacement),
     Hole(u32),
@@ -58,7 +58,7 @@ impl Chunk {
         }
     }
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct FileData {
     pub(super) root: FramePlacement,
     indirect: Option<Arc<[Chunk]>>,

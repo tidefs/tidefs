@@ -204,7 +204,10 @@ impl AttachedNamespace {
         }
         let serial = pool.handles.next_serial()?;
         let (stamp, p) = pool.insert_file(*id, name, &[])?;
-        pins.insert(stamp.generation, pool.handles.pin(serial, p));
+        pins.insert(
+            stamp.generation,
+            pool.handles.pin(serial, *id, stamp.generation, p),
+        );
         Ok(stamp.generation)
     }
     pub fn rename(&mut self, from: &[u8], to: &[u8], mode: crate::RenameMode) -> Result<(), Error> {
@@ -228,8 +231,12 @@ impl AttachedNamespace {
         pool.unlink_file(*id, name)?;
         Ok(())
     }
-    pub fn barrier(&self, node: Option<NonZeroU64>) -> Result<RootStamp, Error> {
-        match &self.0 {
+    /// Metadata admission is not a durability barrier (getattr/readdir).
+    pub fn check_directory(&self) -> Result<(), Error> {
+        self.fs().map(|_| ())
+    }
+    pub fn barrier(&mut self, node: Option<NonZeroU64>) -> Result<RootStamp, Error> {
+        match &mut self.0 {
             State::Read(v) => {
                 if let Some(n) = node {
                     v.file_info(n)?;

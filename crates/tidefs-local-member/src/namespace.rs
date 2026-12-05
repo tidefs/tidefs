@@ -9,6 +9,8 @@ pub use attachment::AttachedNamespace;
 #[path = "file_data.rs"]
 mod file_data;
 use file_data::{FileData, FileEdit};
+#[path = "namespace_barrier.rs"]
+mod namespace_barrier;
 // The pure selector comes from the Rocq rename model; see proofs/local-namespace.
 enum Action {
     Missing,
@@ -116,6 +118,8 @@ impl Walk<'_> {
 /// Local session token, not a Linux FD or an on-media identifier.
 #[derive(Debug)]
 pub struct FileHandle {
+    dataset: DatasetId,
+    inode: NonZeroU64,
     session: Weak<()>,
     serial: u64,
 }
@@ -135,10 +139,18 @@ impl OpenFiles {
             .map(PlannedSerial)
             .ok_or(Error::ProfileLimit)
     }
-    fn pin(&mut self, PlannedSerial(serial): PlannedSerial, p: FileData) -> FileHandle {
+    fn pin(
+        &mut self,
+        PlannedSerial(serial): PlannedSerial,
+        dataset: DatasetId,
+        inode: NonZeroU64,
+        p: FileData,
+    ) -> FileHandle {
         self.last = serial;
         self.pins.insert(serial, p);
         FileHandle {
+            dataset,
+            inode,
             serial,
             session: Arc::downgrade(&self.session),
         }
@@ -398,9 +410,9 @@ impl LocalPool {
     }
     pub fn open_file(&mut self, id: DatasetId, name: &[u8]) -> Result<FileHandle, Error> {
         self.member.require_writer()?;
-        let (_, p) = fs(&self.catalog, id)?.lookup(name)?;
+        let (n, p) = fs(&self.catalog, id)?.lookup(name)?;
         let serial = self.handles.next_serial()?;
-        Ok(self.handles.pin(serial, p.clone()))
+        Ok(self.handles.pin(serial, id, n, p.clone()))
     }
     pub fn read_handle(&self, h: &FileHandle) -> Result<Vec<u8>, Error> {
         self.member.require_writer()?;
@@ -412,23 +424,59 @@ impl LocalPool {
         self.member.require_writer()?;
         self.handles.unpin(&h)
     }
-    // Every successful mutation is already committed to this member. A barrier
-    // must still check session and target rather than reporting unconditional success.
-    pub fn sync_file(&self, h: &FileHandle) -> Result<RootStamp, Error> {
+    pub fn sync_file(&mut self, h: &FileHandle) -> Result<RootStamp, Error> {
         self.member.require_writer()?;
-        self.handles.placement(h)?;
-        Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0)
+        let p = self.handles.placement(h)?;
+        namespace_barrier::sync(
+            &mut self.member,
+            h.dataset,
+            Some((h.inode, p)),
+            std::fs::File::sync_all,
+        )
     }
-    pub fn sync_directory(&self, id: DatasetId) -> Result<RootStamp, Error> {
+    pub fn sync_directory(&mut self, id: DatasetId) -> Result<RootStamp, Error> {
         self.member.require_writer()?;
         fs(&self.catalog, id)?;
-        Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0)
+        namespace_barrier::sync(&mut self.member, id, None, std::fs::File::sync_all)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn uncertain_host_sync_cannot_return_a_cached_namespace_stamp() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let mut p = LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 24).unwrap();
+        p.create_filesystem(id).unwrap();
+        let stamp = p.create_file(id, b"file", b"bytes").unwrap();
+        let h = p.open_file(id, b"file").unwrap();
+        assert_eq!(p.sync_file(&h).unwrap(), stamp);
+        let before = std::fs::read(&path).unwrap();
+        let result = namespace_barrier::sync(&mut p.member, id, None, |_| {
+            Err(std::io::Error::other("uncertain sync"))
+        });
+        assert!(matches!(result, Err(Error::Io(_))));
+        assert!(matches!(p.sync_file(&h), Err(Error::WriterFenced)));
+        assert!(matches!(
+            p.create_file(id, b"refused", b""),
+            Err(Error::WriterFenced)
+        ));
+        drop(p);
+        assert!(std::fs::read(&path).unwrap() == before);
+        let m = MemberReader::open(&path, owner).unwrap();
+        assert_eq!(
+            m.recover_pool(stamp.generation.get()).unwrap().stamp(),
+            stamp
+        );
+    }
+
     #[test]
     fn reimport_rejects_stale_close_even_when_new_file_has_same_serial() {
         let t = tempfile::tempdir().unwrap();
@@ -484,6 +532,8 @@ mod tests {
         assert!(matches!(pool.open_file(id, b"b"), Err(Error::ProfileLimit)));
         let old = held.pop().unwrap();
         let stale = FileHandle {
+            dataset: old.dataset,
+            inode: old.inode,
             session: old.session.clone(),
             serial: old.serial,
         };

@@ -243,6 +243,71 @@ fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_fdatasync_detects_damage_before_any_read() {
+    check_corrupt_file_operation(|f, _| f.sync_data());
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_fsync_follows_an_unlinked_descriptor_outside_both_retained_roots() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
+    const MARK: &[u8] = b"mounted-detached-child";
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 64 * 4096).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    let mut data = vec![42; MAX_PAYLOAD];
+    data.extend_from_slice(MARK);
+    pool.create_file(FS, b"spare", b"replacement").unwrap();
+    let stamp = pool.create_file(FS, b"file", &data).unwrap();
+    drop(pool);
+    let guard = mount(dir, true, stamp.generation.get());
+    let path = point.join("file");
+    let pin = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::rename(point.join("spare"), &path).unwrap();
+    assert_eq!(pin.metadata().unwrap().nlink(), 0);
+    pin.sync_data().unwrap();
+    let root = fs::File::open(&point).unwrap();
+    let before = fs::read(&member).unwrap();
+    let positions: Vec<_> = before
+        .chunks_exact(FRAME_BYTES)
+        .enumerate()
+        .filter(|(_, b)| b[HEADER_BYTES..].starts_with(MARK))
+        .map(|(i, _)| (i * FRAME_BYTES + HEADER_BYTES) as u64)
+        .collect();
+    assert_eq!(positions.len(), 1);
+    let at = positions[0];
+    let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+    raw.write_all_at(b"!", at).unwrap();
+    raw.sync_all().unwrap();
+    // Both retained graphs still recover: the bad frame belongs only to pin.
+    root.sync_all().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"replacement");
+    let outcome = pin.sync_all();
+    raw.write_all_at(&MARK[..1], at).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(
+        outcome
+            .expect_err("fsync acknowledged a corrupt detached inode")
+            .raw_os_error(),
+        Some(5)
+    );
+    assert_eq!(root.sync_all().unwrap_err().raw_os_error(), Some(5));
+    drop((raw, root, pin));
+    let _dir = unmount(guard);
+    assert!(fs::read(&member).unwrap() == before);
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_full_overwrite_does_not_hide_a_bad_source_frame() {
     use std::os::unix::fs::FileExt;
     use tidefs_canonical_frame::MAX_PAYLOAD;

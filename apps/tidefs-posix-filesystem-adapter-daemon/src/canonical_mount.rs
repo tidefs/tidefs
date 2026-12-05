@@ -134,7 +134,7 @@ mod linux {
                 _ => Err(libc::EBADF),
             }
         }
-        fn barrier_file(&self, ino: u64, fh: u64, r: ReplyEmpty) {
+        fn barrier_file(&mut self, ino: u64, fh: u64, r: ReplyEmpty) {
             match self
                 .file(ino, fh)
                 .and_then(|(n, _)| self.view.barrier(Some(n)).map_err(errno))
@@ -145,7 +145,7 @@ mod linux {
         }
         fn attr(&self, node: u64) -> Result<FileAttr, i32> {
             let (dir, size, links, allocated) = if node == ROOT {
-                self.view.barrier(None).map_err(errno)?;
+                self.view.check_directory().map_err(errno)?;
                 (true, 0, 2, 0)
             } else {
                 let n = NonZeroU64::new(node).ok_or(libc::ENOENT)?;
@@ -610,7 +610,7 @@ mod linux {
             if ino != ROOT {
                 return r.error(libc::EBADF);
             }
-            if let Err(e) = self.view.barrier(None) {
+            if let Err(e) = self.view.check_directory() {
                 return r.error(errno(e));
             }
             let Ok(start) = usize::try_from(offset) else {
