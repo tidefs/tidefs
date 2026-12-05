@@ -324,12 +324,42 @@ fn mounted_hard_links_reopen_as_one_inode_and_last_unlink_preserves_an_open_read
 fn mounted_create_on_an_empty_filesystem_and_recover_its_first_file() {
     use std::os::unix::fs::{FileExt, OpenOptionsExt};
     let dir = tempfile::tempdir().unwrap();
-    let member = dir.path().join("member");
     let point = dir.path().join("mounted");
     fs::create_dir(&point).unwrap();
-    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 1600 * 4096).unwrap();
-    let floor = p.create_filesystem(FS).unwrap().generation.get();
-    drop(p);
+    let pool_id = "07".repeat(16);
+    let fs_id = "04".repeat(16);
+    let cli = |dir: &Path, args: &[&str]| -> serde_json::Value {
+        let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .current_dir(dir)
+            .args(args)
+            .args([
+                "--devices",
+                "member",
+                "--canonical-member",
+                &"08".repeat(16),
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    cli(
+        dir.path(),
+        &[
+            "pool",
+            "create",
+            &pool_id,
+            "--file-devices",
+            "--member-bytes",
+            "10485760",
+        ],
+    );
+    let created = cli(
+        dir.path(),
+        &["filesystem", "create", &format!("{pool_id}/{fs_id}")],
+    );
+    let floor = created["generation"].as_u64().unwrap();
     let guard = mount(dir, true, floor);
     let new = |name: &str, mode| {
         fs::OpenOptions::new()
@@ -379,7 +409,22 @@ fn mounted_create_on_an_empty_filesystem_and_recover_its_first_file() {
     drop(old);
     fs::File::open(&point).unwrap().sync_all().unwrap();
     let dir = unmount(guard);
-    let guard = mount(dir, false, floor + 3);
+    let status = cli(
+        dir.path(),
+        &[
+            "pool",
+            "status",
+            &pool_id,
+            "--minimum-generation",
+            &(floor + 3).to_string(),
+        ],
+    );
+    assert_eq!(
+        status["datasets"],
+        serde_json::json!([{"dataset_id": fs_id, "type": "filesystem"}])
+    );
+    assert_eq!(status["root_copies_match"], true);
+    let guard = mount(dir, false, status["generation"].as_u64().unwrap());
     assert_eq!(fs::metadata(point.join("first")).unwrap().ino(), ino);
     assert_eq!(fs::read(point.join("first")).unwrap(), b"first bytes");
     assert_eq!(
