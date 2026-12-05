@@ -94,3 +94,47 @@ directories on one host. It does not qualify network security, independent
 storage/power domains, or an RDMA carrier. Different local heartbeat tick
 cadences reduce repeated split votes after partition without choosing an election
 winner; no fixed failover time is claimed.
+
+### Implemented voter TCP transport
+
+[`VoterNet`](../../../crates/tidefs-pool-log/src/transport.rs) carries vote
+and append calls between the three fixed voters. Each side requires TLS 1.3
+and ALPN `tidefs-voter/1`. Configure one distinct leaf and incarnation per
+voter, plus its socket address and expected TLS server name. A CA-valid
+certificate or a matching DNS name alone is insufficient. Addresses route
+the connection; the enrolled leaf identifies the voter. The read/write
+holder credentials and the `tidefs-return/1` listener have no voter privileges.
+The deployment must provision the same roster on all three voters and keep
+private keys exclusive. This version does not implement key rotation.
+
+Each connection carries one request and one reply. The `TDRP` 1.0 envelope
+above uses types `0x0201/2` for vote/request-reply and `0x0203/4` for append.
+The sender ID is its u64 voter number followed by eight zero bytes. The rest
+of the envelope binds sender incarnation, call correlation, request term and
+fixed configuration 1. Every body starts with the 16-byte dataset and 32-byte
+provisioned root. A reply must name the expected sender and match the request's
+family, term and correlation on that same authenticated stream. Both sides
+finish their record with `close_notify`. A bare TCP FIN, missing reply or
+trailing byte cannot acknowledge replication. If the receiver already
+submitted an append, losing the reply need not undo that append.
+
+[The codec](../../../crates/tidefs-pool-log/src/transport/wire.rs) uses
+little-endian integers and explicit tags, not an OpenRaft object dump. A log
+ID is `(term,index)`; optional IDs have a one-byte presence flag. Append carries
+at most 16 consecutive entries with exact IDs: fixed genesis membership,
+blank barrier, or a length-prefixed `TDLG` payload. A partial acknowledgement
+may match the supplied predecessor or one of these exact IDs, not an arbitrary
+index. Body length is checked before allocation (384 KiB cap). The listener
+bounds active calls and gives each a two-second deadline. One handshake per
+RPC is a correctness-first control path, not a bulk or performance profile.
+
+`cargo test --locked -p tidefs-pool-log --test socket_quorum` uses three real
+loopback listeners, separate voter files and distinct certificates. It stops
+the leader after granting a reader, waits for the remaining majority to elect,
+and pins an outstanding read across recall. The successor cannot activate the
+writer until the holder drains, returns over TLS, and the release commits over
+the voter sockets. The test drives offer/recall delivery locally. A second
+check with the correct follower leaf rejects an otherwise successful reply
+with the wrong correlation, an extra byte or missing TLS close. These tests
+share one process and host; they do not establish deployment isolation, data
+replication, hardware durability or RDMA fencing.

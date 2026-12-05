@@ -49,6 +49,7 @@ impl Voter {
             // Independent tick cadences in the fixed trio avoid synchronized
             // re-elections after a split vote. Election/lease bounds stay equal.
             heartbeat_interval: [22, 34, 46][node as usize - 1],
+            max_payload_entries: crate::MAX_BATCH as u64,
             snapshot_policy: SnapshotPolicy::Never,
             ..Config::default()
         }
@@ -100,6 +101,9 @@ impl Voter {
             .await
             .map_err(io::Error::other)?;
         Ok((r.log_id.index, r.data))
+    }
+    pub(crate) fn matches(&self, id: u64, domain: &Domain) -> bool {
+        self.node == id && &self.domain == domain
     }
     fn peer(&self, id: u64, vote: openraft::Vote<u64>) -> io::Result<()> {
         if !(1..=3).contains(&id) || id == self.node || vote.leader_id.voted_for() != Some(id) {

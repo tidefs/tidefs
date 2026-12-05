@@ -3320,12 +3320,14 @@ version = "0.421.0"
 dependencies = [
  "blake3",
  "openraft",
+ "rcgen",
  "rustix",
  "serde",
  "serde_json",
  "tempfile",
  "tidefs-delegation-rpc",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -4415,6 +4417,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.118",
+]
+
+[[package]]
+name = "tokio-rustls"
+version = "0.26.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
+dependencies = [
+ "rustls",
+ "tokio",
 ]
 
 [[package]]

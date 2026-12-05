@@ -4,6 +4,10 @@
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use tidefs_delegation_rpc::authority::{Decision, ReservationCommand};
+pub mod transport;
+const MAX_BATCH: usize = 16;
+const MAX_ENTRIES: usize = 1024;
+const MAX_PAYLOAD: usize = 20 * 1024;
 mod disk;
 mod machine;
 use disk::LogStore;
@@ -30,13 +34,14 @@ impl Domain {
                     && e.log_id.leader_id.term == 0
                     && m.get_joint_config() == &[std::collections::BTreeSet::from([1, 2, 3])]
                     && m.nodes().count() == 3
+                    && m.nodes().all(|(_, n)| n == &openraft::BasicNode::default())
             }
             openraft::EntryPayload::Blank => e.log_id.index != 0 && e.log_id.leader_id.term != 0,
             openraft::EntryPayload::Normal(r) => {
                 e.log_id.index != 0
                     && e.log_id.leader_id.term != 0
                     && r.domain == *self
-                    && r.payload.len() <= 20 * 1024
+                    && r.payload.len() <= MAX_PAYLOAD
                     && ReservationCommand::valid_payload(self.pool, self.dataset, &r.payload)
             }
         }

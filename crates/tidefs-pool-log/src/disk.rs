@@ -102,7 +102,7 @@ impl LogStore {
         if !(1..=3).contains(&node)
             || image.node != node
             || image.domain != *domain
-            || image.log.len() > 1024
+            || image.log.len() > MAX_ENTRIES
             || image
                 .log
                 .windows(2)
@@ -215,7 +215,7 @@ impl RaftLogStorage<Types> for LogStore {
     {
         let res = self.change(|s| {
             for e in entries {
-                if e.log_id.index != s.log.len() as u64 || s.log.len() >= 1024 {
+                if e.log_id.index != s.log.len() as u64 || s.log.len() >= MAX_ENTRIES {
                     return Err(invalid());
                 }
                 if !s.domain.valid_entry(&e)
