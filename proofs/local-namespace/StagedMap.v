@@ -176,3 +176,11 @@ Proof. intros O Old Later Gen Born Hash Addr Input Cap; cbv zeta; intro A.
  destruct (indirect _ _ _ _ _) eqn:I.
  - rewrite FileMapCanonical.stream_exact. destruct (staged_map_recovers _ _ _ _ _ _ _ _ _ _ _ Keep Later Input _ App _ Cap I A) as [R [E _]]; auto.
  - eapply staged_direct_recovers; eassumption. Qed.
+
+(* Encode the final descriptor vector, not a second independently indexed
+   stream. The cached vector and serialized rows are the very same sequence. *)
+Definition freeze cs := (cs, map wire cs).
+Lemma freeze_matches cs : freeze cs=collect wire cs [] [].
+Proof. unfold freeze; symmetry; apply cache_matches_wire. Qed.
+Lemma freeze_leaf cs : Leaf.encode file_tag stride (snd (freeze cs))=encode_map cs.
+Proof. reflexivity. Qed.

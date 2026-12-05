@@ -219,33 +219,7 @@ impl LocalPool {
         let plan = include!("edit_preflight.inc");
         let mut materialize =
             |i, entry: &PreparedChunk<'_>| -> Result<Chunk, Error> { include!("edit_row.inc") };
-        if !indirect {
-            let [only] = plan.as_slice() else {
-                return Err(Error::InvalidNamespace);
-            };
-            let Chunk::Data(root) = materialize(0, only)? else {
-                return Err(Error::InvalidNamespace);
-            };
-            return Ok(FileData {
-                root,
-                indirect: None,
-            });
-        }
-        let mut chunks = Vec::with_capacity(count);
-        let mut rows = Vec::with_capacity(count * 64);
-        for (i, entry) in plan.iter().enumerate() {
-            let chunk = materialize(i, entry)?;
-            chunk.encode(&mut rows);
-            chunks.push(chunk);
-        }
-        let root = self.member.persist_frame(
-            key(id, n, g, Kind::Metadata, 0),
-            &Tree::FileChunks.encode(&rows)?,
-        )?;
-        Ok(FileData {
-            root,
-            indirect: Some(chunks.into()),
-        })
+        include!("staged_map.inc")
     }
 }
 

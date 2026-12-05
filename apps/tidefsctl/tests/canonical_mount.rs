@@ -638,7 +638,7 @@ fn mounted_ranges_cross_data_frames_and_reopen_after_changing_layout() {
     let member = dir.path().join("member");
     let point = dir.path().join("mounted");
     fs::create_dir(&point).unwrap();
-    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 60 * 4096).unwrap();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 72 * 4096).unwrap();
     pool.create_filesystem(FS).unwrap();
     let floor = pool
         .create_file(FS, b"file", b"base")
@@ -670,6 +670,30 @@ fn mounted_ranges_cross_data_frames_and_reopen_after_changing_layout() {
     let guard = mount(dir, true, floor + 3);
     assert_eq!(fs::read(&path).unwrap(), expected);
     let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    // After import, keep old full frames, extend a partial data frame, leave
+    // a full hole and allocate a new tail, all in this single edit.
+    let at = 6 * C + 2;
+    file.write_all_at(b"!", at as u64).unwrap();
+    expected.resize(at, 0);
+    expected.push(b'!');
+    file.sync_all().unwrap();
+    drop(file);
+    let dir = unmount(guard);
+    let guard = mount(dir, true, floor + 5);
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    assert_eq!(
+        rustix::fs::seek(&file, rustix::fs::SeekFrom::Hole((4 * C) as u64)).unwrap(),
+        (5 * C) as u64
+    );
+    assert_eq!(
+        rustix::fs::seek(&file, rustix::fs::SeekFrom::Data((5 * C) as u64)).unwrap(),
+        (6 * C) as u64
+    );
     file.set_len(C as u64).unwrap(); // indirect -> direct, retaining the exact first frame
     let direct = file.metadata().unwrap();
     assert_eq!((direct.len(), direct.blocks()), (C as u64, 8));
@@ -677,7 +701,7 @@ fn mounted_ranges_cross_data_frames_and_reopen_after_changing_layout() {
     file.sync_all().unwrap();
     drop(file);
     let dir = unmount(guard);
-    let guard = mount(dir, false, floor + 6);
+    let guard = mount(dir, false, floor + 8);
     expected.truncate(C);
     expected.resize(C + 7, 0);
     let grown = fs::metadata(&path).unwrap();

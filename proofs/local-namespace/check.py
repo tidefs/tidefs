@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                  'EditReserve', 'EmitEditReserve', 'RootPublication', 'WriterSchedule', 'EditPublication', 'EmitEditPublication',
                  'FrameJoin', 'FileProducer', 'EditFence', 'EmitEditFence', 'Resize', 'Row', 'Recovery', 'Leaf', 'Catalog',
                  'EmitRow', 'EmitLeaf', 'EmitCatalog', 'FileMapWire', 'EmitFileMapWire', 'FileMapCanonical', 'EmitFileMapScan',
-                 'Frame', 'EmitFrame', 'RecoveredRead', 'EmitRecoveredRead'):
+                 'Frame', 'EmitFrame', 'RecoveredRead', 'EmitRecoveredRead', 'StagedMap', 'EmitStagedMap'):
         src = unit + '.v'
         source = here.parent / 'local-root' if unit in ('RootPublication', 'WriterSchedule') else here
         if unit in ('FrameJoin', 'FileProducer'):
@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
             source = here.parent / 'local-resize'
         shutil.copyfile(source / src, work / src)
         subprocess.run(['rocq', 'c', '-q', '-output-directory', '.', src], cwd=work, check=True)
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence', 'EmitLeaf', 'EmitCatalog', 'EmitFileMapWire', 'EmitFileMapScan', 'EmitRecoveredRead', 'EmitFrame'], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence', 'EmitLeaf', 'EmitCatalog', 'EmitFileMapWire', 'EmitFileMapScan', 'EmitRecoveredRead', 'EmitFrame', 'EmitStagedMap'], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines',
@@ -70,8 +70,10 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'slot_roundtrip', 'slot_width', 'rows_roundtrip', 'file_map_roundtrip', 'accepted_leaf_exact', 'ref_bytes_exact', 'unpack_exact', 'slot_bytes_exact',
                 'decoded_rows_exact', 'reencode_accepted', 'no_wire_alias', 'streaming_form', 'scan_refines', 'read_count', 'stream_exact', 'stream_bytes_exact', 'Frame.verify_exact', 'Frame.member_read_exact', 'decode_span', 'accepted_widths',
                 'recovered_shape', 'fetch_width', 'fetched_image', 'width_realize', 'observe_realize', 'try_exact', 'scan_refinement', 'range_exact',
-                'logical_length', 'window_bounds', 'recovered_read', 'recovered_fault', 'direct_read']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead.\n' + ''.join(
+                'logical_length', 'window_bounds', 'recovered_read', 'recovered_fault', 'direct_read', 'ref_later', 'prior_row', 'admits_slots', 'kept', 'row_facts', 'stages_facts',
+                'staged_map_recovers', 'empty_not_sparse', 'staged_direct_recovers', 'fresh_contract', 'parsed_fits', 'reimport_slot',
+                'imported_prior', 'live_ordinal', 'reedit_recovers', 'freeze_matches', 'freeze_leaf']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
@@ -83,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
         ('edit-charge.out', member / 'edit_charge.inc'), ('append-fits.out', member / 'append_fits.inc'),
         ('edit-row.out', member / 'edit_row.inc'), ('edit-preflight.out', member / 'edit_preflight.inc'), ('edit-reuse.out', member / 'edit_reuse.inc'), ('edit-overlap.out', member / 'edit_overlap.inc'), ('edit-bytes.out', member / 'edit_bytes.inc'),
         ('edit-count.out', member / 'edit_count.inc'), ('edit-width.out', member / 'edit_width.inc'),
-        ('edit-map.out', member / 'edit_map.inc'), ('file-length.out', member / 'file_length.inc'), ('sparse-seek.out', member / 'sparse_seek.inc'), ('recovered-read.out', member / 'recovered_read.inc'),
+        ('staged-map.out', member / 'staged_map.inc'), ('edit-map.out', member / 'edit_map.inc'), ('file-length.out', member / 'file_length.inc'), ('sparse-seek.out', member / 'sparse_seek.inc'), ('recovered-read.out', member / 'recovered_read.inc'),
         ('chunk-select.out', member / 'chunk_select.inc'), ('chunk-span.out', member / 'chunk_span.inc'),
         ('hole-row.out', member / 'hole_row.inc'), ('file-revision.out', member / 'file_revision.inc'), ('file-key.out', member / 'file_key.inc'), ('pin-refresh.out', member / 'pin_refresh.inc'), ('handle-inspect.out', member / 'handle_inspect.inc'), ('handle-close.out', member / 'handle_close.inc'),
         ('handle-serial.out', member / 'handle_serial.inc'), ('last-link.out', member / 'last_link.inc'), ('pin-sweep.out', member / 'pin_sweep.inc'),
