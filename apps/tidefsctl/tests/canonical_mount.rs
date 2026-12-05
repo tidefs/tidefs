@@ -424,14 +424,19 @@ fn mounted_recovery_never_splices_a_new_file_into_an_old_root() {
         ))
     ));
     drop(reader);
+    expect_refused_mount(dir, false, prior.generation.get());
+}
+
+fn expect_refused_mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> tempfile::TempDir {
+    let point = dir.path().join("mounted");
     let dev = fs::metadata(&point).unwrap().dev();
-    let mut rejected = start_mount(dir, false, prior.generation.get());
+    let mut rejected = start_mount(dir, edit, floor);
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         assert_eq!(
             fs::metadata(&point).unwrap().dev(),
             dev,
-            "mounted a damaged tip or fell back"
+            "mounted a damaged retained graph"
         );
         if let Some(exit) = rejected.child.try_wait().unwrap() {
             assert!(!exit.success());
@@ -439,13 +444,58 @@ fn mounted_recovery_never_splices_a_new_file_into_an_old_root() {
         }
         assert!(
             Instant::now() < deadline,
-            "damaged tip did not refuse mount"
+            "damaged retained graph did not refuse mount"
         );
         thread::sleep(Duration::from_millis(25));
     }
-    assert!(!point.join("cut").exists());
     // The failed helper exited without mounting, so no unmount is needed.
-    drop(rejected.dir.take());
+    rejected.dir.take().unwrap()
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mount_checks_a_predecessor_only_frame_before_writable_takeover() {
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+    let dir = tempfile::tempdir().unwrap();
+    let point = dir.path().join("mounted");
+    let member = dir.path().join("member");
+    fs::create_dir(&point).unwrap();
+    let len = 2 * LABEL_AREA_BYTES + 40 * FRAME_BYTES as u64;
+    let mut p = LocalPool::create_new(&member, ID, len).unwrap();
+    p.create_filesystem(FS).unwrap();
+    p.create_file(FS, b"new", b"surviving bytes").unwrap();
+    let offset = len - LABEL_AREA_BYTES - p.view().unwrap().remaining_append_bytes();
+    let previous = p.create_file(FS, b"old", b"predecessor only").unwrap();
+    let tip = p.rename_file(FS, b"new", b"old").unwrap();
+    drop(p);
+
+    let mounted = mount(dir, false, previous.generation.get());
+    assert_eq!(fs::read(point.join("old")).unwrap(), b"surviving bytes");
+    assert_eq!(
+        fs::metadata(point.join("new")).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    let dir = unmount(mounted);
+    let mut image = fs::read(&member).unwrap();
+    let start = offset as usize + HEADER_BYTES;
+    assert!(image[start..].starts_with(b"predecessor only"));
+    image[start] ^= 0x80;
+    fs::write(&member, &image).unwrap();
+    let r = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    assert_eq!(r.recover_root(tip.generation.get()).unwrap().stamp, tip);
+    assert!(matches!(
+        r.recover_pool(tip.generation.get()),
+        Err(tidefs_local_member::Error::Frame(
+            tidefs_canonical_frame::FrameError::DigestMismatch
+        ))
+    ));
+    drop(r);
+    let _dir = expect_refused_mount(dir, true, tip.generation.get());
+    assert_eq!(
+        fs::read(&member).unwrap(),
+        image,
+        "refusal wrote a takeover label"
+    );
 }
 
 #[test]

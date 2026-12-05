@@ -13,6 +13,9 @@ use std::{
 };
 use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 
+#[path = "catalog_row.rs"]
+mod catalog_row;
+use catalog_row::valid_capacity;
 #[path = "namespace.rs"]
 mod namespace;
 pub use namespace::{AttachedNamespace, FileHandle, ReadOnlyNamespace};
@@ -84,13 +87,6 @@ fn key(id: DatasetId, kind: Kind, ordinal: u64, ver: NonZeroU64) -> FrameKey {
         ordinal,
     }
 }
-fn valid_capacity(n: u64) -> Result<(), Error> {
-    if n == 0 || n % BLOCK != 0 {
-        Err(Error::InvalidVolume)
-    } else {
-        Ok(())
-    }
-}
 fn chunk_len(capacity: u64, ordinal: u64) -> Result<usize, Error> {
     let start = ordinal
         .checked_mul(CHUNK)
@@ -111,13 +107,10 @@ fn encode_catalog(catalog: &Catalog) -> Result<Vec<u8>, Error> {
     let mut rows = Vec::new();
     for (id, dataset) in catalog {
         let (tag, capacity, manifest) = match dataset {
-            Dataset::Volume(v) => (2u64, v.capacity, &v.manifest),
+            Dataset::Volume(v) => (catalog_row::VOLUME, v.capacity, &v.manifest),
             Dataset::Filesystem(fs) => (1u64, 0, &fs.manifest),
         };
-        rows.extend_from_slice(&tag.to_le_bytes());
-        rows.extend_from_slice(id);
-        rows.extend_from_slice(&capacity.to_le_bytes());
-        push_ref(&mut rows, manifest);
+        catalog_row::append(&mut rows, tag, id, capacity, Some(manifest));
     }
     Tree::Catalog.encode(&rows)
 }
@@ -320,28 +313,27 @@ impl Walk<'_> {
         if Tree::Lifecycle.rows(&lifecycle)?.next().is_some() {
             return Err(Error::InvalidLeaf);
         }
-        let bytes = self.reader.read_frame(&root.roots.catalog)?;
+        let (revision, bytes) = root.read_catalog(self.reader)?;
         let mut datasets = Catalog::new();
         for row in Tree::Catalog.rows(&bytes)? {
-            let tag = u64_at(row, 0);
-            let id = DatasetId(row[8..24].try_into().unwrap());
-            if id.0 == self.reader.identity.pool
-                || datasets.last_key_value().is_some_and(|(k, _)| *k >= id.0)
-            {
-                return Err(Error::InvalidVolume);
-            }
-            let capacity = u64_at(row, 24);
-            let revision = root.roots.catalog.frame.key.version;
+            let (tag, id, capacity, reference) = catalog_row::decode(
+                row,
+                self.reader.identity.pool,
+                datasets.last_key_value().map(|(k, _)| *k),
+            )?;
             let dataset = match tag {
-                2 => {
-                    valid_capacity(capacity)?;
-                    let manifest = decode_ref(&row[32..], self.reader.identity, revision, |v| {
-                        key(id, Kind::Metadata, 0, v)
-                    })?;
+                catalog_row::VOLUME => {
+                    let manifest = catalog_row::volume_manifest(
+                        reference,
+                        self.reader.identity,
+                        revision,
+                        id,
+                        capacity,
+                    )?;
                     Dataset::Volume(self.volume(id, capacity, manifest)?)
                 }
                 1 if capacity == 0 => {
-                    let manifest = decode_ref(&row[32..], self.reader.identity, revision, |v| {
+                    let manifest = decode_ref(reference, self.reader.identity, revision, |v| {
                         namespace::meta_key(id, Tree::FsRoot, v)
                     })?;
                     Dataset::Filesystem(self.filesystem(id, manifest)?)
@@ -360,9 +352,8 @@ impl MemberReader {
         let mut retained = Retained::default();
         let mut frontier = LABEL_AREA_BYTES;
         let mut previous = BTreeSet::new();
-        let mut view = None;
         let scanned = self.retained_roots(minimum)?;
-        for root in scanned.roots {
+        crate::root::walk(&scanned.roots, |_, root| {
             let start = free_start(self, root)?;
             if start < frontier {
                 return Err(Error::InvalidAllocation);
@@ -378,15 +369,14 @@ impl MemberReader {
             let catalog = walk.catalog(root)?;
             previous = walk.seen;
             frontier = start;
-            view = Some(PoolView {
+            Ok(PoolView {
                 pairs: scanned.pairs,
                 reader: self,
                 root,
                 first_free: start,
                 catalog,
-            });
-        }
-        view.ok_or(Error::NoPublishedRoot)
+            })
+        })
     }
 }
 

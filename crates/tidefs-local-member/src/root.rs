@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Format 1 single-member root descriptors. No mirror voting.
+mod binding;
+mod header;
+mod references;
+mod sector;
+// Preserve the decision tree emitted from the checked mirror policy.
+#[allow(clippy::collapsible_else_if)]
+mod selection;
 use super::{
     Error, FramePlacement, FreshMember, Layout, MemberIdentity, MemberReader, BLOCK, VIRGIN,
 };
+use binding::bind_valid;
+pub(super) use binding::walk;
+use sector::{decode, encode, CHECKSUM};
 use std::{fs::File, num::NonZeroU64, os::unix::fs::FileExt};
-use tidefs_canonical_frame::{
-    DatasetId, FrameKey, FrameRef, Kind, ObjectId, FRAME_BYTES, MAX_PAYLOAD,
-};
+use tidefs_canonical_frame::{DatasetId, FrameKey, FrameRef, Kind, ObjectId, FRAME_BYTES};
 
 type Sector = [u8; FRAME_BYTES];
-const CHECKSUM: usize = FRAME_BYTES - 32;
-const REF_START: usize = 136;
-const REF_BYTES: usize = 64;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PoolTree {
     Catalog,
@@ -21,26 +25,6 @@ pub enum PoolTree {
 }
 const ROLES: [PoolTree; 3] = [PoolTree::Catalog, PoolTree::Allocator, PoolTree::Lifecycle];
 
-impl PoolTree {
-    /// A pool-scoped metadata identity, never an address on the backing device.
-    pub fn key(self, pool: [u8; 16], revision: NonZeroU64) -> FrameKey {
-        let mut id = [0; 16];
-        id[..12].copy_from_slice(b"TIDE:POOL:v1");
-        id[15] = match self {
-            Self::Catalog => 1,
-            Self::Allocator => 2,
-            Self::Lifecycle => 3,
-        };
-        FrameKey {
-            kind: Kind::Metadata,
-            object: ObjectId(id),
-            version: revision.get(),
-            ordinal: 0,
-            dataset: DatasetId(pool),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RootSet {
     pub catalog: FramePlacement,
@@ -48,6 +32,15 @@ pub struct RootSet {
     pub lifecycle: FramePlacement,
 }
 impl RootSet {
+    fn wire_rows(self) -> [references::Row; 3] {
+        self.refs().map(|p| references::Row {
+            addr: p.offset,
+            revision: p.frame.key.version,
+            payload: p.frame.payload_len,
+            digest: p.frame.digest,
+        })
+    }
+
     pub(super) fn refs(self) -> [FramePlacement; 3] {
         [self.catalog, self.allocator, self.lifecycle]
     }
@@ -108,9 +101,6 @@ fn configuration(id: MemberIdentity) -> [u8; 32] {
     *hash.finalize().as_bytes()
 }
 
-fn le_u64(b: &[u8], i: usize) -> u64 {
-    u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
-}
 fn slot_offset(generation: u64) -> u64 {
     (1 + generation % 2) * BLOCK
 }
@@ -121,21 +111,17 @@ fn check_refs(
     generation: NonZeroU64,
     roots: RootSet,
 ) -> Result<(), Error> {
+    if !references::allowed(&roots.wire_rows(), layout.backup(), generation.get()) {
+        return Err(Error::InvalidRoot);
+    }
     for (role, p) in ROLES.into_iter().zip(roots.refs()) {
-        let version = NonZeroU64::new(p.frame.key.version).ok_or(Error::InvalidRoot)?;
+        let revision = NonZeroU64::new(p.frame.key.version).ok_or(Error::InvalidRoot)?;
         if p.identity != id
-            || !layout.contains_frame(p.offset)
             || p.allocation_generation != VIRGIN
-            || version > generation
-            || p.frame.key != role.key(id.pool, version)
-            || p.frame.payload_len > MAX_PAYLOAD as u32
+            || p.frame.key != role.key(id.pool, revision)
         {
             return Err(Error::InvalidRoot);
         }
-    }
-    let [a, b, c] = roots.refs().map(|p| p.offset);
-    if a == b || a == c || b == c {
-        return Err(Error::InvalidRoot);
     }
     Ok(())
 }
@@ -147,78 +133,6 @@ fn follows(old: RootSet, new: RootSet, generation: NonZeroU64) -> bool {
         .into_iter()
         .zip(new.refs())
         .all(|(a, b)| b.frame.key.version == generation.get() || a.frame == b.frame)
-}
-
-fn encode(id: MemberIdentity, generation: NonZeroU64, parent: [u8; 32], roots: RootSet) -> Sector {
-    let mut s = [0; FRAME_BYTES];
-    s[..8].copy_from_slice(b"TIDEROOT");
-    s[8..10].copy_from_slice(&1u16.to_le_bytes());
-    s[16..32].copy_from_slice(&id.pool);
-    s[32..48].copy_from_slice(&id.member);
-    s[48..56].copy_from_slice(&1u64.to_le_bytes());
-    s[56..64].copy_from_slice(&generation.get().to_le_bytes());
-    s[64..72].copy_from_slice(&(generation.get() - 1).to_le_bytes());
-    s[72..104].copy_from_slice(&parent);
-    s[104..136].copy_from_slice(&configuration(id));
-    for (i, p) in roots.refs().into_iter().enumerate() {
-        let o = REF_START + i * REF_BYTES;
-        s[o..o + 8].copy_from_slice(&p.offset.to_le_bytes());
-        s[o + 8..o + 16].copy_from_slice(&p.allocation_generation.get().to_le_bytes());
-        s[o + 16..o + 24].copy_from_slice(&p.frame.key.version.to_le_bytes());
-        s[o + 24..o + 28].copy_from_slice(&p.frame.payload_len.to_le_bytes());
-        s[o + 28..o + 30].copy_from_slice(&2u16.to_le_bytes());
-        s[o + 32..o + 64].copy_from_slice(&p.frame.digest);
-    }
-    let digest = blake3::hash(&s[..CHECKSUM]);
-    s[CHECKSUM..].copy_from_slice(digest.as_bytes());
-    s
-}
-
-fn decode(s: &Sector, id: MemberIdentity, layout: Layout, parity: u64) -> Result<Slot, Error> {
-    if s.iter().all(|b| *b == 0) {
-        return Ok(Slot::Blank);
-    }
-    let digest = *blake3::hash(&s[..CHECKSUM]).as_bytes();
-    if s[CHECKSUM..] != digest {
-        return Ok(Slot::Damaged);
-    }
-    let generation = NonZeroU64::new(le_u64(s, 56)).ok_or(Error::InvalidRoot)?;
-    let parent = s[72..104].try_into().unwrap();
-    if generation.get() % 2 != parity || (generation.get() == 1 && parent != [0; 32]) {
-        return Err(Error::InvalidRoot);
-    }
-    let reference = |role: PoolTree, i: usize| -> Result<FramePlacement, Error> {
-        let o = REF_START + i * REF_BYTES;
-        let version = NonZeroU64::new(le_u64(s, o + 16)).ok_or(Error::InvalidRoot)?;
-        Ok(FramePlacement {
-            identity: id,
-            offset: le_u64(s, o),
-            allocation_generation: NonZeroU64::new(le_u64(s, o + 8)).ok_or(Error::InvalidRoot)?,
-            frame: FrameRef {
-                key: role.key(id.pool, version),
-                payload_len: u32::from_le_bytes(s[o + 24..o + 28].try_into().unwrap()),
-                digest: s[o + 32..o + 64].try_into().unwrap(),
-            },
-        })
-    };
-    let roots = RootSet {
-        catalog: reference(ROLES[0], 0)?,
-        allocator: reference(ROLES[1], 1)?,
-        lifecycle: reference(ROLES[2], 2)?,
-    };
-    check_refs(id, layout, generation, roots)?;
-    // Canonical round-trip also checks identity, version/flags, epoch, parent
-    // generation, config digest, reference kinds and all reserved bytes.
-    if encode(id, generation, parent, roots) != *s {
-        return Err(Error::InvalidRoot);
-    }
-    Ok(Slot::Valid(Record {
-        root: RecoveredRoot {
-            stamp: RootStamp { generation, digest },
-            roots,
-        },
-        parent,
-    }))
 }
 
 fn store_copy(file: &File, offset: u64, bytes: &Sector) -> Result<(), Error> {
@@ -335,27 +249,11 @@ impl MemberReader {
                 primary: primary.observation(),
                 backup: backup.observation(),
             };
-            match (primary, backup) {
-                (Slot::Blank, Slot::Blank) => continue,
-                (Slot::Valid(a), Slot::Valid(b)) => {
-                    let ga = a.root.stamp.generation;
-                    let gb = b.root.stamp.generation;
-                    if ga == gb {
-                        if a.root.stamp != b.root.stamp {
-                            return Err(Error::AmbiguousRoots);
-                        }
-                        records.push(a);
-                    } else if ga.checked_add(2) == Some(gb) {
-                        records.extend([a, b]);
-                    } else {
-                        return Err(Error::AmbiguousRoots);
-                    }
-                }
-                (Slot::Valid(r), _) | (_, Slot::Valid(r)) => records.push(r),
-                // No trustworthy copy in a nonempty pair: it may have held a
-                // successfully acknowledged root newer than the other parity.
-                _ => return Err(Error::AmbiguousRoots),
-            }
+            records.extend(
+                selection::retain_pair(primary, backup)?
+                    .into_iter()
+                    .flatten(),
+            );
         }
         records.sort_by_key(|r| r.root.stamp.generation);
         let tip = records.last().ok_or(Error::NoPublishedRoot)?;
@@ -365,14 +263,11 @@ impl MemberReader {
         if records.len() > 3 || (records.len() == 1 && tip.root.stamp.generation.get() != 1) {
             return Err(Error::AmbiguousRoots);
         }
-        for pair in records.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            if a.root.stamp.generation.checked_add(1) != Some(b.root.stamp.generation)
-                || a.root.stamp.digest != b.parent
-                || !follows(a.root.roots, b.root.roots, b.root.stamp.generation)
-            {
-                return Err(Error::AmbiguousRoots);
-            }
+        if !records
+            .windows(2)
+            .all(|pair| selection::linked(pair[0], pair[1]))
+        {
+            return Err(Error::AmbiguousRoots);
         }
         Ok(RetainedRoots {
             roots: records.into_iter().map(|r| r.root).collect(),

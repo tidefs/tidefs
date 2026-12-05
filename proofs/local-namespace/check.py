@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Check the rename theorems and compare the emitted expression with the one Rust includes."""
 import argparse
+import json
 from pathlib import Path
 import re
 import shutil
@@ -18,6 +19,10 @@ args = parser.parse_args()
 
 with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     work = Path(tmp)
+    sector_units = ('RetainedSelection', 'RootHeader', 'RootReferences', 'RootSector',
+                    'EmitHeader', 'EmitReferences', 'EmitSector', 'EmitSelection')
+    root_rs = {'EmitHeader': 'header.rs', 'EmitReferences': 'references.rs', 'EmitSector': 'sector.rs',
+               'EmitSelection': 'selection.rs', 'EmitRootCatalog': 'binding.rs'}
     for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'LastLink', 'EmitLastLink',
                  'PinSweep', 'EmitPinSweep', 'LookupRefs', 'EmitLookupRefs', 'HandleSerial', 'EmitHandleSerial',
                  'HandleSession', 'EmitHandleSession', 'PinRefresh', 'EmitPinRefresh', 'FileKey', 'EmitFileKey',
@@ -27,9 +32,10 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                  'EditReserve', 'EmitEditReserve', 'RootPublication', 'WriterSchedule', 'EditPublication', 'EmitEditPublication',
                  'FrameJoin', 'FileProducer', 'EditFence', 'EmitEditFence', 'Resize', 'Row', 'Recovery', 'Leaf', 'Catalog',
                  'EmitRow', 'EmitLeaf', 'EmitCatalog', 'FileMapWire', 'EmitFileMapWire', 'FileMapCanonical', 'EmitFileMapScan',
-                 'Frame', 'EmitFrame', 'RecoveredRead', 'EmitRecoveredRead', 'StagedMap', 'EmitStagedMap', 'EditReadback', 'EmitEditReadback', 'CrashFileView', 'EmitCrashFileView', 'NamespacePath', 'EmitNamespacePath'):
+                 'Frame', 'EmitFrame', 'RecoveredRead', 'EmitRecoveredRead', 'StagedMap', 'EmitStagedMap', 'EditReadback', 'EmitEditReadback', 'CrashFileView', 'EmitCrashFileView', 'NamespacePath', 'EmitNamespacePath',
+                 *sector_units, 'RootCatalog', 'EmitRootCatalog', 'SelectedFile'):
         src = unit + '.v'
-        source = here.parent / 'local-root' if unit in ('RootPublication', 'WriterSchedule') else here
+        source = here.parent / 'local-root' if unit in ('RootPublication', 'WriterSchedule', *sector_units) else here
         if unit in ('FrameJoin', 'FileProducer'):
             source = here.parent / 'frame-join'
         if unit in ('Row', 'Recovery', 'Leaf', 'EmitRow', 'EmitLeaf'):
@@ -38,11 +44,21 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
             source = here.parent / 'catalog'
         elif unit in ('Frame', 'EmitFrame'):
             source = here.parent / 'canonical-frame'
+        elif unit in ('RootCatalog', 'EmitRootCatalog'):
+            source = here.parent / 'root-catalog'
         elif unit == 'Resize':
             source = here.parent / 'local-resize'
         shutil.copyfile(source / src, work / src)
-        subprocess.run(['rocq', 'c', '-q', '-output-directory', '.', src], cwd=work, check=True)
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence', 'EmitLeaf', 'EmitCatalog', 'EmitFileMapWire', 'EmitFileMapScan', 'EmitRecoveredRead', 'EmitFrame', 'EmitStagedMap', 'EmitEditReadback', 'EmitCrashFileView', 'EmitNamespacePath'], cwd=work, check=True)
+        output = subprocess.check_output(['rocq', 'c', '-w', '-deprecated', '-q', '-output-directory', '.', src], cwd=work, text=True)
+        if unit in root_rs:
+            rust = ''.join(json.loads(line) + '\n' for line in output.splitlines())
+            expected = subprocess.check_output(['rustfmt', '--edition', '2021', '--emit', 'stdout'], input=rust.encode(), cwd=work)
+            artifact = member / 'root' / root_rs[unit]
+            if args.write:
+                artifact.write_bytes(expected)
+            elif artifact.read_bytes() != expected:
+                raise SystemExit(f'{artifact.name} differs from shared root reader')
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence', 'EmitLeaf', 'EmitCatalog', 'EmitFileMapWire', 'EmitFileMapScan', 'EmitRecoveredRead', 'EmitFrame', 'EmitStagedMap', 'EmitEditReadback', 'EmitCrashFileView', 'EmitNamespacePath', 'SelectedFile', *root_rs], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines',
@@ -77,8 +93,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'appended_image_read', 'bad_source_no_append', 'CrashFileView.root_edge_exact', 'CrashFileView.child_local',
                 'CrashFileView.verify_local', 'CrashFileView.bytes_local', 'suffix_invisible', 'crash_range', 'selected_bad_child', 'crash_edit_bytes',
                 'manifest_pair_roundtrip', 'split_manifest_exact', 'lookup_origin', 'catalog_origin', 'metadata_image', 'wrong_metadata_role',
-                'rows_origin', 'selected_inode_origin', 'selected_prefix', 'old_name_and_bytes']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath.\n' + ''.join(
+                'rows_origin', 'selected_inode_origin', 'selected_prefix', 'old_name_and_bytes', 'RootCatalog.selected_catalog',
+                'SelectedFile.last_view', 'stop_before_tip', 'bad_retained_refuses', 'no_previous_name', 'sector_named_read']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
@@ -108,7 +125,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
         elif artifact.read_bytes() != expected:
             raise SystemExit(f'{artifact.name} differs from checked model')
     # The shared printers emit full modules, including license and final newline.
-    for rendered, artifact in [('placement', member / 'leaf_placement.rs'), ('leaf_framing', member / 'leaf_framing.rs'),
+    for rendered, artifact in [('catalog_row', member / 'catalog_row.rs'), ('placement', member / 'leaf_placement.rs'), ('leaf_framing', member / 'leaf_framing.rs'),
                                ('frame_read', member / 'frame_read.rs'), ('frame_codec', root / 'crates/tidefs-canonical-frame/src/codec.rs')]:
         output = (work / (rendered + '.out')).read_text(encoding='ascii')
         expr = re.fullmatch(r'\s*=\s*"([^"]+\n)"\s*:\s*string\s*', output)
