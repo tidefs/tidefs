@@ -5,7 +5,7 @@ Local Open Scope string_scope.
 Definition render := "{
     " ++ String.concat "
     " (finish_with
-    "let allocator = persist_allocator(&mut self.member, PoolTree::Allocator.key(pool, g), &free)?;"
+    "let allocator = allocator_frontier::stage(&mut self.member, g, persist_allocator)?;"
     "self.member.publish_root(RootSet { catalog: catalog_ref, allocator, lifecycle })") ++ "
 }".
 Set Printing Width 2000.

@@ -122,33 +122,8 @@ fn encode_map(chunks: &BTreeMap<u64, FramePlacement>) -> Result<Vec<u8>, Error> 
     }
     Tree::Volume.encode(&rows)
 }
-fn encode_allocator(start: u64, end: u64) -> Result<Vec<u8>, Error> {
-    if start == end {
-        return Tree::Free.encode(&[]);
-    }
-    let len = end.checked_sub(start).ok_or(Error::NoSpace)?;
-    let mut row = start.to_le_bytes().to_vec();
-    row.extend_from_slice(&len.to_le_bytes());
-    Tree::Free.encode(&row)
-}
-fn free_start(reader: &MemberReader, root: RecoveredRoot) -> Result<u64, Error> {
-    let bytes = reader.read_frame(&root.roots.allocator)?;
-    let mut rows = Tree::Free.rows(&bytes)?;
-    let end = reader.layout.backup();
-    if let Some(row) = rows.next() {
-        let start = u64_at(row, 0);
-        let len = u64_at(row, 8);
-        if rows.next().is_some()
-            || !reader.layout.contains_frame(start)
-            || start.checked_add(len) != Some(end)
-        {
-            return Err(Error::InvalidAllocation);
-        }
-        Ok(start)
-    } else {
-        Ok(end)
-    }
-}
+#[path = "allocator_frontier.rs"]
+mod allocator_frontier;
 
 /// The verified live view is tied to the reader that supplied it. Do not mix
 /// a recovered map with a file opened for another member or generation.
@@ -239,38 +214,7 @@ struct Walk<'a> {
 }
 impl Walk<'_> {
     fn live(&mut self, p: FramePlacement) -> Result<(), Error> {
-        if p.offset >= self.frontier
-            || (p.offset < self.previous_frontier && !self.previous.contains(&p.offset))
-            || !self.seen.insert(p.offset)
-        {
-            return Err(Error::InvalidAllocation);
-        }
-        if self
-            .retained
-            .places
-            .insert(p.offset, p)
-            .is_some_and(|prior| prior != p)
-        {
-            return Err(Error::InvalidAllocation);
-        }
-        let k = p.frame.key;
-        let identity = (
-            k.dataset.0,
-            k.object.0,
-            k.version,
-            k.ordinal,
-            if k.kind == Kind::Data { 1 } else { 2 },
-        );
-        let contents = (p.frame.digest, p.frame.payload_len);
-        if self
-            .retained
-            .identities
-            .insert(identity, contents)
-            .is_some_and(|prior| prior != contents)
-        {
-            return Err(Error::InvalidLeaf);
-        }
-        Ok(())
+        include!("live_placement.inc")
     }
     fn volume(
         &mut self,
@@ -354,10 +298,7 @@ impl MemberReader {
         let mut previous = BTreeSet::new();
         let scanned = self.retained_roots(minimum)?;
         crate::root::walk(&scanned.roots, |_, root| {
-            let start = free_start(self, root)?;
-            if start < frontier {
-                return Err(Error::InvalidAllocation);
-            }
+            let start = allocator_frontier::read(self, root, frontier)?;
             let mut walk = Walk {
                 reader: self,
                 frontier: start,
@@ -473,9 +414,8 @@ impl LocalPool {
         };
         let mut roots = root.roots;
         if next != first_free {
-            let free = encode_allocator(next + BLOCK, end)?;
             roots.allocator =
-                writer.persist_frame(PoolTree::Allocator.key(id.pool, generation), &free)?;
+                allocator_frontier::stage(&mut writer, generation, FreshMember::persist_frame)?;
         }
         // The takeover generation also consumes the abandoned writer's next
         // logical revision. Never return an owner before both slots acknowledge it.
@@ -530,7 +470,6 @@ impl LocalPool {
                 &Tree::Lifecycle.encode(&[])?,
             )?,
         };
-        let free = encode_allocator(self.member.next + BLOCK, self.member.member.layout.backup())?;
         let stamp = include!("seal_root.inc")?;
         self.catalog = catalog;
         Ok(stamp)
@@ -742,11 +681,12 @@ mod tests {
                 )
                 .unwrap();
             let allocator = w
-                .persist_frame(
-                    PoolTree::Allocator.key(id.pool, g),
-                    &encode_allocator(LABEL_AREA_BYTES + start * BLOCK, size - LABEL_AREA_BYTES)
-                        .unwrap(),
-                )
+                .persist_frame(PoolTree::Allocator.key(id.pool, g), &{
+                    let offset = LABEL_AREA_BYTES + start * BLOCK;
+                    let mut row = offset.to_le_bytes().to_vec();
+                    row.extend_from_slice(&(size - LABEL_AREA_BYTES - offset).to_le_bytes());
+                    Tree::Free.encode(&row).unwrap()
+                })
                 .unwrap();
             let chunks = BTreeMap::from([(0, expected)]);
             let manifest = w

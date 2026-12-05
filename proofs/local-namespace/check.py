@@ -23,6 +23,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                     'EmitHeader', 'EmitReferences', 'EmitSector', 'EmitSelection')
     root_rs = {'EmitHeader': 'header.rs', 'EmitReferences': 'references.rs', 'EmitSector': 'sector.rs',
                'EmitSelection': 'selection.rs', 'EmitRootCatalog': 'binding.rs'}
+    line_modules = {u: member / 'root' / rs for u, rs in root_rs.items()}
+    line_modules['EmitFrontier'] = member / 'allocator_frontier.rs'
     for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'LastLink', 'EmitLastLink',
                  'PinSweep', 'EmitPinSweep', 'LookupRefs', 'EmitLookupRefs', 'HandleSerial', 'EmitHandleSerial',
                  'HandleSession', 'EmitHandleSession', 'PinRefresh', 'EmitPinRefresh', 'FileKey', 'EmitFileKey',
@@ -33,7 +35,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                  'FrameJoin', 'FileProducer', 'EditFence', 'EmitEditFence', 'Resize', 'Row', 'Recovery', 'Leaf', 'Catalog',
                  'EmitRow', 'EmitLeaf', 'EmitCatalog', 'FileMapWire', 'EmitFileMapWire', 'FileMapCanonical', 'EmitFileMapScan',
                  'Frame', 'EmitFrame', 'RecoveredRead', 'EmitRecoveredRead', 'StagedMap', 'EmitStagedMap', 'EditReadback', 'EmitEditReadback', 'CrashFileView', 'EmitCrashFileView', 'NamespacePath', 'EmitNamespacePath',
-                 *sector_units, 'RootCatalog', 'EmitRootCatalog', 'SelectedFile'):
+                 *sector_units, 'RootCatalog', 'EmitRootCatalog', 'SelectedFile',
+                 'Abandoned', 'Frontier', 'EmitFrontier', 'LiveGraph', 'EmitLiveGraph'):
         src = unit + '.v'
         source = here.parent / 'local-root' if unit in ('RootPublication', 'WriterSchedule', *sector_units) else here
         if unit in ('FrameJoin', 'FileProducer'):
@@ -46,19 +49,21 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
             source = here.parent / 'canonical-frame'
         elif unit in ('RootCatalog', 'EmitRootCatalog'):
             source = here.parent / 'root-catalog'
+        elif unit in ('Abandoned', 'Frontier', 'EmitFrontier', 'LiveGraph', 'EmitLiveGraph'):
+            source = here.parent / 'local-allocator'
         elif unit == 'Resize':
             source = here.parent / 'local-resize'
         shutil.copyfile(source / src, work / src)
         output = subprocess.check_output(['rocq', 'c', '-w', '-deprecated', '-q', '-output-directory', '.', src], cwd=work, text=True)
-        if unit in root_rs:
+        if unit in line_modules:
             rust = ''.join(json.loads(line) + '\n' for line in output.splitlines())
             expected = subprocess.check_output(['rustfmt', '--edition', '2021', '--emit', 'stdout'], input=rust.encode(), cwd=work)
-            artifact = member / 'root' / root_rs[unit]
+            artifact = line_modules[unit]
             if args.write:
                 artifact.write_bytes(expected)
             elif artifact.read_bytes() != expected:
                 raise SystemExit(f'{artifact.name} differs from shared root reader')
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence', 'EmitLeaf', 'EmitCatalog', 'EmitFileMapWire', 'EmitFileMapScan', 'EmitRecoveredRead', 'EmitFrame', 'EmitStagedMap', 'EmitEditReadback', 'EmitCrashFileView', 'EmitNamespacePath', 'SelectedFile', *root_rs], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence', 'EmitLeaf', 'EmitCatalog', 'EmitFileMapWire', 'EmitFileMapScan', 'EmitRecoveredRead', 'EmitFrame', 'EmitStagedMap', 'EmitEditReadback', 'EmitCrashFileView', 'EmitNamespacePath', 'SelectedFile', 'EmitLiveGraph', *line_modules], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines',
@@ -94,8 +99,10 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'CrashFileView.verify_local', 'CrashFileView.bytes_local', 'suffix_invisible', 'crash_range', 'selected_bad_child', 'crash_edit_bytes',
                 'manifest_pair_roundtrip', 'split_manifest_exact', 'lookup_origin', 'catalog_origin', 'metadata_image', 'wrong_metadata_role',
                 'rows_origin', 'selected_inode_origin', 'selected_prefix', 'old_name_and_bytes', 'RootCatalog.selected_catalog',
-                'SelectedFile.last_view', 'stop_before_tip', 'bad_retained_refuses', 'no_previous_name', 'sector_named_read']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile.\n' + ''.join(
+                'SelectedFile.last_view', 'stop_before_tip', 'bad_retained_refuses', 'no_previous_name', 'sector_named_read',
+                'Frontier.root_allocator', 'Frontier.stage_exact', 'Frontier.frontier_exact', 'LiveGraph.safe_exact', 'LiveGraph.add_safe',
+                'LiveGraph.scan_sound', 'generation_sound', 'generation_dead', 'never_resurrected', 'immutable_history', 'recovered_live']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
@@ -103,7 +110,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     # Strip only Rocq's display wrapper. Never translate or repair the payload.
     for rendered, artifact in [
         ('rename-policy.out', member / 'rename_policy.inc'), ('rename-edits.out', member / 'rename_edits.inc'),
-        ('namespace-path.out', member / 'namespace_path.rs'), ('file-root-view.out', member / 'file_root_view.inc'), ('file-map-limit.out', member / 'file_map_limit.inc'), ('seal-root.out', member / 'seal_root.inc'), ('birth-publication.out', member / 'birth_publication.inc'), ('edit-publication.out', member / 'edit_publication.inc'),
+        ('namespace-path.out', member / 'namespace_path.rs'), ('file-root-view.out', member / 'file_root_view.inc'), ('file-map-limit.out', member / 'file_map_limit.inc'), ('live-placement.out', member / 'live_placement.inc'), ('seal-root.out', member / 'seal_root.inc'), ('birth-publication.out', member / 'birth_publication.inc'), ('edit-publication.out', member / 'edit_publication.inc'),
         ('edit-charge.out', member / 'edit_charge.inc'), ('append-fits.out', member / 'append_fits.inc'),
         ('edit-row.out', member / 'edit_row.inc'), ('edit-checked-input.out', member / 'edit_preflight.inc'), ('edit-reuse.out', member / 'edit_reuse.inc'), ('edit-overlap.out', member / 'edit_overlap.inc'), ('edit-bytes.out', member / 'edit_bytes.inc'),
         ('edit-count.out', member / 'edit_count.inc'), ('edit-width.out', member / 'edit_width.inc'),

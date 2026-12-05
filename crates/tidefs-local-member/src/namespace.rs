@@ -624,6 +624,70 @@ mod tests {
         );
     }
     #[test]
+    fn import_accepts_fresh_bytes_but_not_the_dropped_placement_they_match() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for stale in [false, true] {
+            let path = t.path().join(if stale { "stale" } else { "fresh" });
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 42).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(id, b"kept", b"original bytes").unwrap();
+            let (n, original) = fs(&p.catalog, id).unwrap().lookup(b"kept").unwrap();
+            let original = original.clone();
+            let old = p.set_file_contents(id, b"kept", b"intermediate").unwrap();
+            let next = if stale {
+                // The old frame is authentic and belongs to THIS inode. Only
+                // its absence from the preceding generation makes it invalid.
+                let mut s = fs(&p.catalog, id).unwrap().clone();
+                let g = p.revision().unwrap();
+                s.inodes.insert(n, original.clone());
+                s.table = p
+                    .stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes).unwrap())
+                    .unwrap();
+                p.finish_fs(id, s, g).unwrap()
+            } else {
+                let tip = p.set_file_contents(id, b"kept", b"original bytes").unwrap();
+                assert_ne!(
+                    fs(&p.catalog, id)
+                        .unwrap()
+                        .lookup(b"kept")
+                        .unwrap()
+                        .1
+                        .root
+                        .offset,
+                    original.root.offset
+                );
+                tip
+            };
+            drop(p);
+            let r = MemberReader::open(&path, owner).unwrap();
+            assert_eq!(r.recover_root(old.generation.get()).unwrap().stamp, next);
+            assert_eq!(r.read_frame(&original.root).unwrap(), b"original bytes");
+            drop(r);
+            let before = std::fs::read(&path).unwrap();
+            let imported = LocalPool::import(&path, owner, old.generation.get());
+            if stale {
+                assert!(matches!(imported, Err(Error::InvalidAllocation)));
+                assert_eq!(std::fs::read(&path).unwrap(), before);
+            } else {
+                assert_eq!(
+                    imported
+                        .unwrap()
+                        .view()
+                        .unwrap()
+                        .read_named_file(id, b"kept")
+                        .unwrap(),
+                    b"original bytes"
+                );
+            }
+        }
+    }
+    #[test]
     fn matching_digests_do_not_make_a_dangling_name_or_an_orphan_inode_valid() {
         let t = tempfile::tempdir().unwrap();
         let owner = MemberIdentity {
