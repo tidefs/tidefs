@@ -2,6 +2,7 @@
 //! Direct small files and one possibly sparse indirect leaf for larger files. The index
 //! in that leaf is the authenticated data ordinal, not an offset from media.
 use super::*;
+use crate::leaf::decode_ref_since;
 
 pub(super) const MAX_FILE_BYTES: usize = Tree::FileChunks.limit() * MAX_PAYLOAD;
 
@@ -40,10 +41,7 @@ impl Chunk {
             }
             Self::Hole(u32::from_le_bytes(row[24..28].try_into().unwrap()))
         } else {
-            let p = decode_ref(row, member, revision, |v| key(id, n, v, Kind::Data, i))?;
-            if p.frame.key.version < n.get() {
-                return Err(Error::InvalidNamespace);
-            }
+            let p = decode_ref_since(row, member, n, revision, |v| key(id, n, v, Kind::Data, i))?;
             Self::Data(p)
         };
         let len = chunk.len();
@@ -171,12 +169,9 @@ impl Walk<'_> {
             Some([2, 0, 0, 0]) => Kind::Metadata,
             _ => return Err(Error::InvalidNamespace),
         };
-        let root = decode_ref(raw, self.reader.identity, revision, |v| {
+        let root = decode_ref_since(raw, self.reader.identity, n, revision, |v| {
             key(id, n, v, kind, 0)
         })?;
-        if root.frame.key.version < n.get() {
-            return Err(Error::InvalidNamespace);
-        }
         self.live(root)?;
         let bytes = self.reader.read_frame(&root)?;
         if kind == Kind::Data {
@@ -385,6 +380,101 @@ impl LocalPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_checks_file_revisions_at_each_immediate_parent() {
+        #[derive(Clone, Copy, Debug)]
+        enum Case {
+            Reuse,
+            RootBeforeBirth,
+            RootAfterTable,
+            ChunkBeforeBirth,
+            ChunkAfterRoot,
+        }
+        use Case::*;
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let bytes = vec![0x5b; MAX_PAYLOAD];
+        for case in [
+            Reuse,
+            RootBeforeBirth,
+            RootAfterTable,
+            ChunkBeforeBirth,
+            ChunkAfterRoot,
+        ] {
+            let path = t.path().join(format!("{case:?}"));
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 48).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(id, b"target", &bytes).unwrap();
+            let middle = p.create_file(id, b"marker", b"mark").unwrap().generation;
+            let table = p.revision().unwrap();
+            let mut s = fs(&p.catalog, id).unwrap().clone();
+            let (n, f) = s.lookup(b"target").unwrap();
+            assert!(n < middle && middle < table);
+            let before = NonZeroU64::new(n.get() - 1).unwrap();
+            let data = match case {
+                ChunkBeforeBirth | ChunkAfterRoot => {
+                    // The future chunk fits the outer table's ceiling; only
+                    // the immediate map's ceiling rules it out.
+                    let v = if matches!(case, ChunkBeforeBirth) {
+                        before
+                    } else {
+                        table
+                    };
+                    p.member
+                        .persist_frame(key(id, n, v, Kind::Data, 0), &bytes)
+                        .unwrap()
+                }
+                _ => f.root,
+            };
+            assert_eq!(p.member.reader().read_frame(&data).unwrap(), bytes);
+            let mut rows = Vec::new();
+            Chunk::Data(data).encode(&mut rows);
+            Chunk::Hole(1).encode(&mut rows);
+            let map_rev = match case {
+                RootBeforeBirth => before,
+                RootAfterTable => table.checked_add(1).unwrap(),
+                _ => middle,
+            };
+            let map = Tree::FileChunks.encode(&rows).unwrap();
+            let root = p
+                .member
+                .persist_frame(key(id, n, map_rev, Kind::Metadata, 0), &map)
+                .unwrap();
+            assert_eq!(p.member.reader().read_frame(&root).unwrap(), map);
+            s.inodes.get_mut(&n).unwrap().root = root;
+            s.table = p
+                .stage_fs(id, table, Tree::Inodes, &encode_inodes(&s.inodes).unwrap())
+                .unwrap();
+            p.finish_fs(id, s, table).unwrap();
+            drop(p);
+            let reader = MemberReader::open(&path, owner).unwrap();
+            reader.recover_root(table.get()).unwrap();
+            let recovered = reader.recover_pool(table.get());
+            match case {
+                Reuse => {
+                    let mut expected = bytes.clone();
+                    expected.push(0);
+                    assert_eq!(
+                        recovered.unwrap().read_named_file(id, b"target").unwrap(),
+                        expected
+                    );
+                }
+                RootBeforeBirth | ChunkBeforeBirth => assert!(
+                    matches!(recovered, Err(Error::InvalidNamespace)),
+                    "{case:?}"
+                ),
+                RootAfterTable | ChunkAfterRoot => {
+                    assert!(matches!(recovered, Err(Error::InvalidLeaf)), "{case:?}")
+                }
+            }
+        }
+    }
 
     #[test]
     fn canonical_file_key_preserves_all_eight_inode_bytes() {

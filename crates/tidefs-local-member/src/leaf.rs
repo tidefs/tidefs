@@ -70,17 +70,28 @@ pub(super) fn decode_ref(
     parent_revision: u64,
     key: impl FnOnce(NonZeroU64) -> FrameKey,
 ) -> Result<FramePlacement, Error> {
+    decode_ref_since(bytes, id, NonZeroU64::MIN, parent_revision, key)
+}
+// File objects use their birth generation as the lower bound. Generic
+// metadata edges only require a nonzero revision no later than their parent.
+pub(super) fn decode_ref_since(
+    bytes: &[u8],
+    id: MemberIdentity,
+    birth: NonZeroU64,
+    parent_revision: u64,
+    key: impl FnOnce(NonZeroU64) -> FrameKey,
+) -> Result<FramePlacement, Error> {
     let r: &[u8; 64] = bytes.try_into().map_err(|_| Error::InvalidLeaf)?;
     let revision = NonZeroU64::new(u64_at(r, 16)).ok_or(Error::InvalidLeaf)?;
     let key = key(revision);
     let len = u32::from_le_bytes(r[24..28].try_into().unwrap());
-    if revision.get() > parent_revision
-        || len > MAX_PAYLOAD as u32
+    if len > MAX_PAYLOAD as u32
         || u64_at(r, 8) != VIRGIN.get()
         || r[28..32] != kind_code(key.kind).to_le_bytes()
     {
         return Err(Error::InvalidLeaf);
     }
+    include!("file_revision.inc")?;
     Ok(FramePlacement {
         identity: id,
         offset: u64_at(r, 0),
