@@ -15,7 +15,7 @@ use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 
 #[path = "namespace.rs"]
 mod namespace;
-pub use namespace::{FileHandle, ReadOnlyNamespace};
+pub use namespace::{AttachedNamespace, FileHandle, ReadOnlyNamespace};
 use namespace::{Filesystem, OpenFiles};
 
 const CHUNK: u64 = MAX_PAYLOAD as u64;
@@ -353,6 +353,14 @@ impl LocalPool {
     /// Open an existing regular-file pool on one host. The owner must control
     /// the inode and directory and exclude noncooperating I/O and network mounts.
     pub fn import(path: &Path, id: MemberIdentity, minimum: u64) -> Result<Self, Error> {
+        Self::import_checked(path, id, minimum, |_| Ok(()))
+    }
+    fn import_checked(
+        path: &Path,
+        id: MemberIdentity,
+        minimum: u64,
+        admit: impl FnOnce(&Catalog) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
         let member = MemberReader::open_locked(path, id, true)?;
         member.file.sync_all()?;
         let PoolView {
@@ -361,6 +369,7 @@ impl LocalPool {
             catalog,
             ..
         } = member.recover_pool(minimum)?;
+        admit(&catalog)?;
         let generation = root
             .stamp
             .generation

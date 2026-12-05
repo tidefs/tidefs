@@ -165,8 +165,11 @@ pub enum PoolCommand {
         pool_name: String,
 
         /// Mount one canonical member. Pool and --filesystem are raw 32-hex IDs.
-        #[arg(long, requires_all=["devices","read_only","filesystem"], conflicts_with_all=["rebuild_only","relatime","encryption_envelope","encryption_passphrase","encryption_salt"])]
+        #[arg(long, requires_all=["devices","filesystem"], conflicts_with_all=["rebuild_only","relatime","encryption_envelope","encryption_passphrase","encryption_salt"])]
         canonical_member: Option<String>,
+        /// Exclusively edit and rename existing bounded files (no create or truncate).
+        #[arg(long, requires = "canonical_member", conflicts_with = "read_only")]
+        canonical_edit: bool,
         /// Refuse a recovered canonical root below this independently known generation.
         #[arg(long, requires = "canonical_member")]
         minimum_generation: Option<u64>,
@@ -461,6 +464,7 @@ pub fn handle_pool(cmd: PoolCommand) {
         } => handle_pool_destroy(pool_name, devices, force, zero_superblock, json),
         PoolCommand::Mount {
             canonical_member,
+            canonical_edit,
             minimum_generation,
             pool_name,
             mountpoint,
@@ -505,9 +509,9 @@ pub fn handle_pool(cmd: PoolCommand) {
                         || cluster_trusted_authority_identity.is_some()
                         || !cluster_trusted_vfs_rpc_peer_identity.is_empty()
                     {
-                        return Err("canonical read mount cannot attach a cluster".into());
+                        return Err("canonical mount cannot attach a cluster".into());
                     }
-                    if !read_only
+                    if read_only == canonical_edit
                         || rebuild_only
                         || relatime
                         || runtime != Default::default()
@@ -515,20 +519,19 @@ pub fn handle_pool(cmd: PoolCommand) {
                         || encryption_passphrase.is_some()
                         || encryption_salt.is_some()
                     {
-                        return Err("canonical read mount refuses non-default runtime, encryption or writable options".into());
+                        return Err("choose --read-only or --canonical-edit; other runtime and encryption options are not admitted".into());
                     }
                     let Some([path]) = devices.as_deref() else {
-                        return Err(
-                            "canonical read mount requires exactly one --devices path".into()
-                        );
+                        return Err("canonical mount requires exactly one --devices path".into());
                     };
-                    let config = tidefs_posix_filesystem_adapter_daemon::CanonicalReadMount::new(
+                    let config = tidefs_posix_filesystem_adapter_daemon::CanonicalMount::new(
                         path.clone(),
                         mountpoint.clone(),
                         &pool_name,
                         &member_id,
                         &filesystem,
                         minimum_generation.unwrap_or(0),
+                        canonical_edit,
                     )?;
                     tidefs_posix_filesystem_adapter_daemon::run_mount(config)
                 })();

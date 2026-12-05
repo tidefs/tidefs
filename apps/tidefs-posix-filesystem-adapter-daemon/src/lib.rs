@@ -101,7 +101,7 @@ pub const DAEMON_CACHE_AUTHORITY_MODEL_VERSION: &str = "v0.420";
 
 mod canonical_mount;
 pub mod mount_options;
-pub use canonical_mount::CanonicalReadMount;
+pub use canonical_mount::CanonicalMount;
 pub mod read_cache;
 pub mod readdir_dispatch;
 #[cfg(feature = "workload-telemetry")]
@@ -2272,22 +2272,22 @@ pub fn run_cluster_vfs_rpc_mount(config: ClusterVfsRpcMountConfig) -> Result<(),
 /// after a label, dependency or feature check fails.
 pub enum MountRequest {
     Existing(Box<MountConfig>),
-    CanonicalRead(CanonicalReadMount),
+    Canonical(CanonicalMount),
 }
 impl From<MountConfig> for MountRequest {
     fn from(c: MountConfig) -> Self {
         Self::Existing(Box::new(c))
     }
 }
-impl From<CanonicalReadMount> for MountRequest {
-    fn from(c: CanonicalReadMount) -> Self {
-        Self::CanonicalRead(c)
+impl From<CanonicalMount> for MountRequest {
+    fn from(c: CanonicalMount) -> Self {
+        Self::Canonical(c)
     }
 }
 pub fn run_mount(config: impl Into<MountRequest>) -> Result<(), String> {
     match config.into() {
         MountRequest::Existing(c) => run_existing_mount(*c),
-        MountRequest::CanonicalRead(c) => canonical_mount::run(c),
+        MountRequest::Canonical(c) => canonical_mount::run(c),
     }
 }
 

@@ -10,7 +10,7 @@ mod import;
 mod leaf;
 mod pool;
 mod root;
-pub use pool::{FileHandle, LocalPool, PoolView, ReadOnlyNamespace};
+pub use pool::{AttachedNamespace, FileHandle, LocalPool, PoolView, ReadOnlyNamespace};
 pub use root::{PoolTree, RecoveredRoot, RootSet, RootStamp};
 
 use std::fmt;
@@ -68,6 +68,9 @@ pub enum Error {
     DatasetExists,
     FilesystemNotFound,
     StaleHandle,
+    ReadOnly,
+    FileTooLarge,
+    DetachedWrite,
     VolumeExists,
     VolumeNotFound,
     ProfileLimit,

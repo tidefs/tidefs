@@ -3,6 +3,9 @@
 //! separate leaves, so replacement does not retarget an open description.
 use super::*;
 use std::sync::{Arc, Weak};
+#[path = "attachment.rs"]
+mod attachment;
+pub use attachment::AttachedNamespace;
 type Names = BTreeMap<Vec<u8>, NonZeroU64>;
 type Inodes = BTreeMap<NonZeroU64, FramePlacement>;
 #[derive(Clone)]
@@ -322,9 +325,18 @@ impl LocalPool {
         name: &[u8],
         bytes: &[u8],
     ) -> Result<RootStamp, Error> {
+        let (n, _) = fs(&self.catalog, id)?.lookup(name)?;
+        self.replace_inode(id, n, bytes)
+    }
+    fn replace_inode(
+        &mut self,
+        id: DatasetId,
+        n: NonZeroU64,
+        bytes: &[u8],
+    ) -> Result<RootStamp, Error> {
         let g = self.revision()?;
         let mut s = fs(&self.catalog, id)?.clone();
-        let (n, old) = s.lookup(name)?;
+        let old = *s.inodes.get(&n).ok_or(Error::DetachedWrite)?;
         if bytes.len() > MAX_PAYLOAD {
             return Err(Error::ProfileLimit);
         }

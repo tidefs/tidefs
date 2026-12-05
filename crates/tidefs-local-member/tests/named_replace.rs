@@ -233,3 +233,49 @@ fn recovered_attachment_pins_the_member_and_uses_verified_ranges() {
         Err(Error::Frame(FrameError::DigestMismatch))
     ));
 }
+
+#[test]
+fn edit_session_binds_io_to_inodes_and_validates_before_taking_ownership() {
+    use tidefs_local_member::AttachedNamespace as Ns;
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("member");
+    let mut p = LocalPool::create_new(&path, ID, size(48)).unwrap();
+    p.create_filesystem(FS).unwrap();
+    p.create_file(FS, b"a", b"A").unwrap();
+    let orig = p.create_file(FS, b"b", b"B").unwrap();
+    drop(p);
+    assert!(matches!(
+        Ns::writable(&path, ID, VOL, 0),
+        Err(Error::FilesystemNotFound)
+    ));
+    let ro = Ns::read_only(&path, ID, FS, 0).unwrap();
+    assert_eq!(ro.barrier(None).unwrap(), orig);
+    let a = ro.lookup(b"a").unwrap();
+    drop(ro);
+    let mut w = Ns::writable(&path, ID, FS, orig.generation.get()).unwrap();
+    let b = w.lookup(b"b").unwrap();
+    let stamp = w.barrier(None).unwrap();
+    assert!(matches!(
+        w.write(b, u64::MAX, b"!"),
+        Err(Error::FileTooLarge)
+    ));
+    assert!(matches!(w.rename(b"b", b"a", true), Err(Error::NameExists)));
+    assert_eq!(w.barrier(None).unwrap(), stamp);
+    w.write(b, 3, b"!").unwrap();
+    let file_floor = w.barrier(Some(b)).unwrap();
+    w.rename(b"b", b"a", false).unwrap();
+    let renamed = w.barrier(None).unwrap();
+    assert!(renamed.generation > file_floor.generation);
+    assert_eq!(w.info(a).unwrap(), (1, 0));
+    assert_eq!(w.read(a, 0, 4).unwrap(), b"A");
+    assert!(matches!(w.write(a, 0, b"wrong"), Err(Error::DetachedWrite)));
+    assert_eq!(w.barrier(None).unwrap(), renamed);
+    assert_eq!(w.lookup(b"a").unwrap(), b);
+    w.write(b, 1, b"x").unwrap();
+    drop(w);
+    let mut ro = Ns::read_only(&path, ID, FS, renamed.generation.get()).unwrap();
+    assert!(matches!(ro.write(b, 0, b"no"), Err(Error::ReadOnly)));
+    assert!(matches!(ro.info(a), Err(Error::NameNotFound)));
+    assert_eq!(ro.entries().unwrap(), [(b"a".to_vec(), b)]);
+    assert_eq!(ro.read(b, 0, 16).unwrap(), b"Bx\0!");
+}

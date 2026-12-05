@@ -46,24 +46,14 @@ impl Drop for MountGuard {
         }
     }
 }
-#[test]
-#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
-fn canonical_replacement_readback_through_pool_mount() {
-    let dir = tempfile::tempdir().unwrap();
-    let member = dir.path().join("member");
+const ID: MemberIdentity = MemberIdentity {
+    pool: [7; 16],
+    member: [8; 16],
+};
+const FS: DatasetId = DatasetId([4; 16]);
+fn mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
     let point = dir.path().join("mounted");
-    fs::create_dir(&point).unwrap();
-    let id = MemberIdentity {
-        pool: [7; 16],
-        member: [8; 16],
-    };
-    let dataset = DatasetId([4; 16]);
-    let mut p = LocalPool::create_new(&member, id, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
-    p.create_filesystem(dataset).unwrap();
-    p.create_file(dataset, b"old", b"before").unwrap();
-    p.create_file(dataset, b"tmp", b"replacement").unwrap();
-    let s = p.rename_file(dataset, b"tmp", b"old").unwrap();
-    drop(p);
+    let member = dir.path().join("member");
     let child = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
         .args(["pool", "mount", &"07".repeat(16)])
         .arg(&point)
@@ -73,8 +63,12 @@ fn canonical_replacement_readback_through_pool_mount() {
             "--filesystem",
             &"04".repeat(16),
             "--minimum-generation",
-            &s.generation.to_string(),
-            "--read-only",
+            &floor.to_string(),
+            if edit {
+                "--canonical-edit"
+            } else {
+                "--read-only"
+            },
             "--devices",
         ])
         .arg(&member)
@@ -85,62 +79,181 @@ fn canonical_replacement_readback_through_pool_mount() {
         dir: Some(dir),
     };
     let wait = Instant::now() + Duration::from_secs(10);
-    let file = point.join("old");
-    loop {
-        if file.try_exists().unwrap() {
-            break;
-        }
+    while !point.join("old").try_exists().unwrap() {
         assert!(
             guard.child.try_wait().unwrap().is_none(),
-            "mount process exited before lookup"
+            "mount exited before lookup"
         );
         assert!(Instant::now() < wait, "mount readiness timeout");
         thread::sleep(Duration::from_millis(25));
     }
-    let names = fs::read_dir(&point)
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect::<Vec<_>>();
-    assert_eq!(names, ["old"]);
-    assert_eq!(fs::read(&file).unwrap(), b"replacement");
-    assert_ne!(fs::metadata(&file).unwrap().ino(), 1);
-    assert_eq!(
-        fs::metadata(point.join("tmp")).unwrap_err().kind(),
-        io::ErrorKind::NotFound
-    );
-    for error in [
-        fs::OpenOptions::new().write(true).open(&file).unwrap_err(),
-        fs::rename(&file, point.join("new")).unwrap_err(),
-    ] {
-        assert!(
-            matches!(
-                error.kind(),
-                io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::PermissionDenied
-            ),
-            "unexpected refusal: {error}"
-        );
-    }
-    assert!(matches!(
-        LocalPool::import(&member, id, 0),
-        Err(tidefs_local_member::Error::MemberBusy)
-    ));
-    assert!(
-        guard.shutdown(&point),
-        "test must unmount its own attachment"
-    );
+    guard
+}
+fn unmount(mut guard: MountGuard) -> tempfile::TempDir {
+    let point = guard.dir.as_ref().unwrap().path().join("mounted");
+    assert!(guard.shutdown(&point));
     let wait = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(status) = guard.child.try_wait().unwrap() {
             assert!(status.success());
             break;
         }
-        assert!(Instant::now() < wait, "mount process did not exit");
+        assert!(Instant::now() < wait, "session did not exit");
         thread::sleep(Duration::from_millis(25));
     }
-    let dir = guard.dir.take().unwrap();
-    drop(guard);
-    let m = tidefs_local_member::MemberReader::open(&member, id).unwrap();
-    assert_eq!(m.recover_pool(0).unwrap().stamp(), s);
+    guard.dir.take().unwrap()
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_replace_preserves_open_inodes_and_reopens_through_read_only_mount() {
+    use std::os::unix::fs::FileExt;
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
+    p.create_filesystem(FS).unwrap();
+    p.create_file(FS, b"old", b"before").unwrap();
+    let initial = p.create_file(FS, b"tmp", b"B0").unwrap();
+    drop(p);
+    let guard = mount(dir, true, initial.generation.get());
+    let a = fs::File::open(point.join("old")).unwrap();
+    let b = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(point.join("tmp"))
+        .unwrap();
+    b.write_all_at(b"1", 1).unwrap();
+    b.sync_data().unwrap();
+    fs::rename(point.join("tmp"), point.join("old")).unwrap();
+    fs::File::open(&point).unwrap().sync_all().unwrap();
+    let mut old = [0; 6];
+    a.read_exact_at(&mut old, 0).unwrap();
+    assert_eq!(&old, b"before");
+    assert_eq!(a.metadata().unwrap().nlink(), 0);
+    assert_ne!(a.metadata().unwrap().ino(), b.metadata().unwrap().ino());
+    assert_eq!(
+        fs::metadata(point.join("old")).unwrap().ino(),
+        b.metadata().unwrap().ino()
+    );
+    assert_eq!(fs::read(point.join("old")).unwrap(), b"B1");
+    assert!(matches!(
+        LocalPool::import(&member, ID, 0),
+        Err(tidefs_local_member::Error::MemberBusy)
+    ));
+    drop(a);
+    drop(b);
+    let dir = unmount(guard);
+    let stamp = tidefs_local_member::MemberReader::open(&member, ID)
+        .unwrap()
+        .recover_root(initial.generation.get() + 3)
+        .unwrap()
+        .stamp;
+    let guard = mount(dir, false, stamp.generation.get());
+    assert_eq!(fs::read(point.join("old")).unwrap(), b"B1");
+    let names = fs::read_dir(&point)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["old"]);
+    assert_eq!(
+        fs::metadata(point.join("tmp")).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    for err in [
+        fs::OpenOptions::new()
+            .write(true)
+            .open(point.join("old"))
+            .unwrap_err(),
+        fs::rename(point.join("old"), point.join("new")).unwrap_err(),
+    ] {
+        assert!(
+            matches!(
+                err.kind(),
+                io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::PermissionDenied
+            ),
+            "unexpected refusal: {err}"
+        );
+    }
+    let dir = unmount(guard);
+    assert_eq!(
+        tidefs_local_member::MemberReader::open(&member, ID)
+            .unwrap()
+            .recover_root(0)
+            .unwrap()
+            .stamp,
+        stamp
+    );
+    drop(dir);
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+    const DATA: &[u8] = b"private-test-corruption-marker";
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 20 * 4096).unwrap();
+    p.create_filesystem(FS).unwrap();
+    let baseline = p.create_file(FS, b"old", DATA).unwrap();
+    drop(p);
+    let guard = mount(dir, true, baseline.generation.get());
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(point.join("old"))
+        .unwrap();
+    let mut b = [0; 1];
+    f.read_exact_at(&mut b, 0).unwrap();
+    assert_eq!(b, [DATA[0]]);
+    // Fault injection goes through the *test-owned backing file*, not the mount.
+    // Search only this tiny image and require exactly one matching data frame.
+    let raw = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&member)
+        .unwrap();
+    let mut image = [0; FRAME_BYTES];
+    let mut locations = Vec::new();
+    for i in 0..20 {
+        let start = LABEL_AREA_BYTES + i * FRAME_BYTES as u64;
+        raw.read_exact_at(&mut image, start).unwrap();
+        if &image[..8] == b"TIDEFRM\0"
+            && image[10..12] == [1, 0]
+            && image[HEADER_BYTES..].starts_with(DATA)
+        {
+            locations.push(start + HEADER_BYTES as u64);
+        }
+    }
+    assert_eq!(locations.len(), 1);
+    raw.write_all_at(b"!", locations[0] + 5).unwrap();
+    raw.sync_all().unwrap();
+    drop(raw);
+    // The requested byte itself is unchanged: accepting it from a cache or
+    // validating only that range would conceal the damaged frame.
+    for err in [
+        f.read_at(&mut b, 0).unwrap_err(),
+        f.sync_all().unwrap_err(),
+        fs::rename(point.join("old"), point.join("new")).unwrap_err(),
+    ] {
+        assert_eq!(err.raw_os_error(), Some(5), "expected Linux EIO, got {err}");
+    }
+    drop(f);
+    let dir = unmount(guard);
+    let m = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    assert_eq!(
+        m.recover_root(0).unwrap().stamp.generation.get(),
+        baseline.generation.get() + 1
+    );
+    assert!(matches!(
+        m.recover_pool(0),
+        Err(tidefs_local_member::Error::Frame(_))
+    ));
     drop(m);
     drop(dir);
 }
