@@ -6,8 +6,14 @@ Definition render := "{
     " ++ String.concat "
     " (finish_with
     "let allocator = allocator_frontier::stage(&mut self.member, g, persist_allocator)?;"
-    "if let Some(review) = review { review.verify(&self.member, catalog_ref, &catalog).inspect_err(|_| self.member.fenced = true)?; }
-    self.member.publish_root(RootSet { catalog: catalog_ref, allocator, lifecycle })") ++ "
+    "let roots = RootSet { catalog: catalog_ref, allocator, lifecycle };
+    if let Some(review) = review {
+        review.verify(&self.member, catalog_ref, &catalog).inspect_err(|_| self.member.fenced = true)?;
+        let prior = self.member.head;
+        let stamp = publish(&mut self.member, roots).inspect_err(|_| self.member.fenced = true)?;
+        volume_receipt::confirm(&self.member, prior, stamp, roots, &catalog, &review).inspect_err(|_| self.member.fenced = true)?;
+        Ok::<RootStamp,Error>(stamp)
+    } else { publish(&mut self.member, roots) }") ++ "
 }".
 Set Printing Width 2000.
 Redirect "seal-root" Eval vm_compute in render.

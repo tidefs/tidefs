@@ -170,6 +170,20 @@ impl FreshMember {
     pub fn publish_root(&mut self, roots: RootSet) -> Result<RootStamp, Error> {
         self.publish_using(roots, sector_io)
     }
+    #[cfg(test)]
+    pub(super) fn publish_with_damage(
+        &mut self,
+        roots: RootSet,
+        at: u64,
+    ) -> Result<RootStamp, Error> {
+        self.publish_using(roots, |f, off, b, op| {
+            sector_io(f, off, b, op)?;
+            if off < crate::LABEL_AREA_BYTES && op == Effect::Write {
+                f.write_all_at(b"!", at)?;
+            }
+            Ok(())
+        })
+    }
     fn publish_using(
         &mut self,
         roots: RootSet,

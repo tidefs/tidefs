@@ -67,6 +67,11 @@ fn map(e: Error) -> BackendError {
         other => BackendError::Other(other.to_string()),
     }
 }
+// Request geometry has already been checked. Treat media/receipt and fenced
+// owner errors as storage failures, not client addressing errors.
+fn data_error(e: Error) -> BackendError {
+    include!("canonical_volume_io.inc")
+}
 impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
     fn fresh_only_max_io(&self) -> Option<u32> {
         Some(AttachedVolume::MAX_IO_BYTES as u32)
@@ -82,7 +87,11 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
     ) -> Result<BackendReadResult, BackendError> {
         let len = count.checked_mul(size).ok_or(BackendError::OutOfBounds)?;
         let off = self.offset(start, len, size)?;
-        let bytes = self.volume.borrow_mut().read(off, len).map_err(map)?;
+        let bytes = self
+            .volume
+            .borrow_mut()
+            .read(off, len)
+            .map_err(data_error)?;
         Ok(BackendReadResult {
             payload: Some(bytes),
             completion_class: BlockVolumeCompletionClass::Completed,
@@ -95,13 +104,16 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
         size: usize,
     ) -> Result<BackendWriteResult, BackendError> {
         let off = self.offset(start, payload.len(), size)?;
-        self.volume.get_mut().write(off, payload).map_err(map)?;
+        self.volume
+            .get_mut()
+            .write(off, payload)
+            .map_err(data_error)?;
         Ok(BackendWriteResult {
             completion_class: BlockVolumeCompletionClass::Completed,
         })
     }
     fn flush(&mut self) -> Result<(), BackendError> {
-        let stamp = self.volume.get_mut().flush().map_err(map)?;
+        let stamp = self.volume.get_mut().flush().map_err(data_error)?;
         self.last = Some(stamp.generation.get());
         Ok(())
     }

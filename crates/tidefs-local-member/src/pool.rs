@@ -133,6 +133,8 @@ fn verify_map_at(
 ) -> Result<(), Error> {
     include!("volume_map_source.inc")
 }
+#[path = "volume_receipt.rs"]
+mod volume_receipt;
 struct VolumeReview<'a> {
     id: DatasetId,
     updates: &'a [(u64, Vec<u8>)],
@@ -514,7 +516,13 @@ impl LocalPool {
         }
     }
     fn commit(&mut self, catalog: Catalog, g: NonZeroU64) -> Result<RootStamp, Error> {
-        self.commit_using(catalog, g, None, FreshMember::persist_frame)
+        self.commit_using(
+            catalog,
+            g,
+            None,
+            FreshMember::persist_frame,
+            FreshMember::publish_root,
+        )
     }
     fn commit_using(
         &mut self,
@@ -526,6 +534,7 @@ impl LocalPool {
             FrameKey,
             &[u8],
         ) -> Result<FramePlacement, Error>,
+        publish: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<RootStamp, Error> {
         let pool = self.member.member.identity.pool;
         let cat = encode_catalog(&self.member, g, &catalog)?;
@@ -577,6 +586,7 @@ impl LocalPool {
             data,
             std::fs::File::sync_all,
             FreshMember::persist_frame,
+            FreshMember::publish_root,
         )
     }
     fn write_volume_using(
@@ -590,6 +600,7 @@ impl LocalPool {
             FrameKey,
             &[u8],
         ) -> Result<FramePlacement, Error>,
+        publish: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<RootStamp, Error> {
         let g = self.revision()?;
         let mut catalog = self.catalog.clone();
@@ -628,6 +639,7 @@ impl LocalPool {
                 updates: &updates,
             }),
             persist_allocator,
+            publish,
         )
     }
 }
@@ -688,6 +700,74 @@ mod tests {
     use crate::VIRGIN;
     use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
     #[test]
+    fn final_label_damage_cannot_acknowledge_a_range_or_flush() {
+        let t = tempfile::tempdir().unwrap();
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let vol = DatasetId([4; 16]);
+        for fault in ["range", "allocator", "predecessor"] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 48 * BLOCK).unwrap();
+            p.create_volume(vol, 3 * BLOCK).unwrap();
+            drop(p);
+            let mut export = AttachedVolume::open(&path, id, vol, 0).unwrap();
+            let old = export.flush().unwrap();
+            let start = export.owner.member.next;
+            let damage = match fault {
+                "range" => start + 2 * BLOCK + tidefs_canonical_frame::HEADER_BYTES as u64,
+                "predecessor" => (1 + old.generation.get() % 2) * BLOCK,
+                _ => start + 5 * BLOCK + tidefs_canonical_frame::HEADER_BYTES as u64,
+            };
+            // Three chunks, including a partial first and last. The primary
+            // write damages one already reviewed location outside its sector.
+            let result = export.owner.write_volume_using(
+                vol,
+                7,
+                &vec![0x52; 2 * MAX_PAYLOAD + 17],
+                std::fs::File::sync_all,
+                FreshMember::persist_frame,
+                |w, r| w.publish_with_damage(r, damage),
+            );
+            assert!(
+                result.is_err(),
+                "published write acknowledged with {fault} damage"
+            );
+            if fault == "predecessor" {
+                assert!(matches!(result, Err(Error::AmbiguousRoots)));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(Error::Frame(
+                        tidefs_canonical_frame::FrameError::DigestMismatch
+                    ))
+                ));
+            }
+            assert!(matches!(export.flush(), Err(Error::WriterFenced)));
+            assert!(matches!(
+                export.write(0, b"retry"),
+                Err(Error::WriterFenced)
+            ));
+            drop(export);
+            let r = MemberReader::open(&path, id).unwrap();
+            assert_eq!(
+                r.retained_roots(0)
+                    .unwrap()
+                    .records
+                    .last()
+                    .unwrap()
+                    .root
+                    .stamp
+                    .generation
+                    .get(),
+                old.generation.get() + 1
+            );
+        }
+    }
+
+    #[test]
     fn allocator_append_damage_is_refused_before_either_root_label_changes() {
         use std::{fs, os::unix::fs::FileExt};
         let t = tempfile::tempdir().unwrap();
@@ -721,6 +801,7 @@ mod tests {
                     w.member.file.sync_all()?;
                     Ok(a)
                 },
+                FreshMember::publish_root,
             );
             assert!(
                 matches!(
@@ -786,6 +867,7 @@ mod tests {
                     file.sync_all()
                 },
                 FreshMember::persist_frame,
+                FreshMember::publish_root,
             );
             assert!(matches!(
                 result,
@@ -994,15 +1076,21 @@ mod tests {
         assert!(changed.remove(&fs.0).is_some());
         let mut lost = None;
         let rev = p.revision().unwrap();
-        let fail = p.commit_using(changed, rev, None, |writer, key, payload| {
-            let mut image = [0; FRAME_BYTES];
-            let placement = writer.prepare_image(key, payload, &mut image)?;
-            lost = Some((placement, payload.to_vec()));
-            writer.write_prepared(placement, &image, |file| {
-                file.sync_all()?;
-                Err(std::io::Error::other("lost allocator flush reply"))
-            })
-        });
+        let fail = p.commit_using(
+            changed,
+            rev,
+            None,
+            |writer, key, payload| {
+                let mut image = [0; FRAME_BYTES];
+                let placement = writer.prepare_image(key, payload, &mut image)?;
+                lost = Some((placement, payload.to_vec()));
+                writer.write_prepared(placement, &image, |file| {
+                    file.sync_all()?;
+                    Err(std::io::Error::other("lost allocator flush reply"))
+                })
+            },
+            FreshMember::publish_root,
+        );
         assert!(matches!(fail, Err(Error::Io(_))));
         assert!(p.catalog.contains_key(&fs.0));
         assert!(matches!(p.revision(), Err(Error::WriterFenced)));

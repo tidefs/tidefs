@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     line_modules = {u: member / 'root' / rs for u, rs in root_rs.items()}
     line_modules['EmitImportScan'] = member / 'import_scan.rs'
     line_modules['EmitImportExtent'] = member / 'import_extent.rs'
+    line_modules['EmitVolumeReceipt'] = member / 'volume_receipt.rs'
     line_modules['EmitTakeoverGraph'] = member / 'takeover_graph.rs'
     line_modules['EmitTakeoverBudget'] = member / 'takeover_budget.rs'
     line_modules['EmitFrontier'] = member / 'allocator_frontier.rs'
@@ -43,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                  *sector_units, 'RootCatalog', 'EmitRootCatalog', 'SelectedFile',
                  'Abandoned', 'ImportScan', 'ImportExtent', 'EmitImportScan', 'EmitImportExtent', 'Frontier', 'EmitFrontier', 'TakeoverBudget', 'TakeoverReview', 'EmitTakeoverBudget', 'LiveGraph', 'EmitLiveGraph', 'FilesystemTrace', 'EmitFilesystemTrace', 'PoolTrace', 'EmitPoolTrace',
                  'Names', 'EmitNames', 'Inodes', 'LinkedRows', 'EmitLinkedRows', 'InodeWriter', 'EmitInodeWriter',
-                 'Manifest', 'ManifestAppend', 'EmitManifestAppend', 'CatalogWrite', 'EmitCatalogWrite', 'VolumeMapWrite', 'EmitVolumeMapWrite', 'VolumeRange', 'EmitVolumeRange', 'VolumeAppend', 'EmitVolumeAppend', 'VolumePublication', 'EmitVolumePublication', 'VolumeCut', 'GenesisScan', 'EmitGenesisScan', 'SelectedRepair', 'RepairAuthority', 'PredecessorCut', 'TakeoverGraph', 'CleanTakeover', 'EmitRepair', 'TakeoverReceipt', 'EmitTakeoverGraph'):
+                 'Manifest', 'ManifestAppend', 'EmitManifestAppend', 'CatalogWrite', 'EmitCatalogWrite', 'VolumeMapWrite', 'EmitVolumeMapWrite', 'VolumeRange', 'EmitVolumeRange', 'VolumeAppend', 'EmitVolumeAppend', 'VolumePublication', 'EmitVolumePublication', 'VolumeCut', 'GenesisScan', 'EmitGenesisScan', 'SelectedRepair', 'RepairAuthority', 'PredecessorCut', 'TakeoverGraph', 'CleanTakeover', 'EmitRepair', 'TakeoverReceipt', 'EmitTakeoverGraph', 'VolumeReceipt', 'EmitVolumeReceipt', 'VolumeIoReply', 'EmitVolumeIoReply'):
         src = unit + '.v'
         source = here.parent / 'local-root' if unit in ('RootPublication', 'WriterSchedule', 'EmitRepair', *sector_units) else here
         if unit in ('FrameJoin', 'FileProducer'):
@@ -142,6 +143,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'VolumeRange.bytes_after', 'VolumeRange.input_failure', 'VolumeRange.plan_succeeds', 'VolumeRange.sparse_after', 'VolumeRange.placement_readback', 'VolumeAppend.confirmed', 'VolumeAppend.receipt_exact',
                 'VolumeAppend.prefix_unchanged', 'VolumeAppend.final_frames', 'VolumeAppend.appended_byte',
                 'VolumeAppend.review_earlier', 'VolumeAppend.stage_passes_review', 'VolumePublication.suffix_before', 'VolumePublication.suffix_byte',
+                'VolumeReceipt.final_root', 'VolumeReceipt.written_range', 'VolumeReceipt.flush_authority', 'VolumeIoReply.integrity_refusal', 'VolumeIoReply.other_causes',
                 'VolumePublication.agree_exact', 'VolumePublication.preview_catalog', 'VolumePublication.selected_updates', 'VolumePublication.selected_range', 'LabelReview.reviewed_cut', 'LabelReview.final_observations',
                 'LabelReview.pair_exact', 'LabelReview.ack_iff', 'VolumeCut.retained', 'VolumeCut.exact_tip', 'VolumeCut.admitted_chain', 'VolumeCut.interrupted_range', 'GenesisScan.insert_perm', 'GenesisScan.ordered', 'GenesisScan.finish_retained',
                 'GenesisScan.scan_retained', 'GenesisScan.genesis_cut', 'GenesisScan.second_cut', 'GenesisScan.ordinary_tip', 'RepairReview.choose_exact', 'RepairReview.only_destination_written',
@@ -149,7 +151,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'SelectedRepair.ready_pair', 'SelectedRepair.repaired_pair', 'SelectedRepair.other_record_refused', 'RepairAuthority.ancestor_exact', 'RepairAuthority.overwrite_valid',
                 'RepairAuthority.refines', 'RepairAuthority.issued_chain', 'RepairAuthority.repair_only_visited', 'PredecessorCut.predecessor_policy', 'PredecessorCut.verified_previous',
                 'PredecessorCut.repair_available', 'PredecessorCut.rotate_available', 'PredecessorCut.without_primary_is_not_available']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority PredecessorCut ImportExtent ImportScan TakeoverBudget TakeoverReview TakeoverGraph TakeoverReceipt CleanTakeover.\n' + ''.join(
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority PredecessorCut ImportExtent ImportScan TakeoverBudget TakeoverReview TakeoverGraph TakeoverReceipt CleanTakeover VolumeReceipt VolumeIoReply.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
@@ -158,6 +160,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     for rendered, artifact in [
         ('rename-policy.out', member / 'rename_policy.inc'), ('rename-edits.out', member / 'rename_edits.inc'),
         ('pool-catalog-walk.out', member / 'pool_catalog_walk.inc'), ('volume-walk.out', member / 'volume_walk.inc'),
+        ('volume-io-reply.out', root / 'apps/tidefs-block-volume-adapter-daemon/src/canonical_volume_io.inc'),
         ('volume-publication-review.out', member / 'volume_publication_review.inc'), ('volume-append-batch.out', member / 'volume_append_batch.inc'), ('volume-range-ends.out', member / 'volume_range_ends.inc'), ('volume-range-plan.out', member / 'volume_range_plan.inc'),
         ('volume-map-pack.out', member / 'volume_map_pack.inc'), ('volume-map-source.out', member / 'volume_map_source.inc'),
         ('catalog-writer.out', member / 'catalog_writer.rs'), ('manifest-append.out', member / 'manifest_append.inc'), ('append-inode.out', member / 'append_inode.inc'), ('inode-root-ref.out', member / 'inode_root_ref.inc'),
