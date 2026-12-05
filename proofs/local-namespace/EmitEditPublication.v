@@ -3,8 +3,8 @@ From Stdlib Require Import Strings.String Lists.List.
 Require Import EditPublication.
 Local Open Scope string_scope.
 Definition append_table t := match t with
-  | NameTable=>"s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;"
-  | InodeTable=>"s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;" end.
+  | NameTable=>"s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names, g)?)?;"
+  | InodeTable=>"s.table = self.stage_fs(id, g, Tree::Inodes, &encode_linked_inodes(&s.names, &s.inodes)?)?;" end.
 Definition render birth := "{
     " ++ String.concat "
     " (map append_table (tables birth)) ++ "

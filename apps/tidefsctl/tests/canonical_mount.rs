@@ -1298,3 +1298,42 @@ fn mounted_concurrent_appends_preserve_record_boundaries_and_reported_prefixes()
         drop(unmount(guard));
     }
 }
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_directory_preserves_raw_max_length_name_across_rename_and_reopen() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
+    p.create_filesystem(FS).unwrap();
+    p.create_file(FS, b"old", b"sentinel").unwrap();
+    let tip = p.create_file(FS, b"a\xff", b"raw bytes").unwrap();
+    drop(p);
+    let guard = mount(dir, true, tip.generation.get());
+    let raw = OsStr::from_bytes(b"a\xff");
+    let max = OsStr::from_bytes(&[0xff; 255]);
+    fs::rename(point.join(raw), point.join(max)).unwrap();
+    fs::File::open(&point).unwrap().sync_all().unwrap();
+    let dir = unmount(guard);
+    let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    let recovered = reader.recover_pool(0).unwrap();
+    assert_eq!(
+        recovered.read_named_file(FS, max.as_bytes()).unwrap(),
+        b"raw bytes"
+    );
+    let gen = recovered.stamp().generation.get();
+    drop(reader);
+    let guard = mount(dir, false, gen);
+    assert_eq!(fs::read(point.join(max)).unwrap(), b"raw bytes");
+    assert!(!point.join(raw).try_exists().unwrap());
+    let mut names = fs::read_dir(&point)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, [OsStr::new("old"), max]);
+    drop(unmount(guard));
+}

@@ -69,34 +69,15 @@ fn fs(c: &Catalog, id: DatasetId) -> Result<&Filesystem, Error> {
         _ => Err(Error::FilesystemNotFound),
     }
 }
-fn valid_name(name: &[u8]) -> Result<(), Error> {
-    if name.is_empty()
-        || name.len() > 255
-        || name == b"."
-        || name == b".."
-        || name.contains(&0)
-        || name.contains(&b'/')
-    {
-        Err(Error::InvalidName)
-    } else {
-        Ok(())
-    }
-}
+#[path = "directory_names.rs"]
+mod directory_names;
+use directory_names::{encode_names, valid_name};
 #[path = "namespace_path.rs"]
 mod path;
 pub(super) use path::meta_key;
 use path::{encode_fsroot, table_refs};
-fn encode_names(names: &Names) -> Result<Vec<u8>, Error> {
-    let mut rows = Vec::new();
-    for (name, inode) in names {
-        valid_name(name)?;
-        let mut r = [0; 272];
-        r[..2].copy_from_slice(&(name.len() as u16).to_le_bytes());
-        r[8..8 + name.len()].copy_from_slice(name);
-        r[264..].copy_from_slice(&inode.get().to_le_bytes());
-        rows.extend_from_slice(&r);
-    }
-    Tree::Names.encode(&rows)
+fn encode_linked_inodes(names: &Names, inodes: &Inodes) -> Result<Vec<u8>, Error> {
+    include!("linked_inode_write.inc")
 }
 fn encode_inodes(inodes: &Inodes) -> Result<Vec<u8>, Error> {
     let mut rows = Vec::new();
@@ -114,54 +95,14 @@ impl Walk<'_> {
     ) -> Result<Filesystem, Error> {
         include!("filesystem_walk.inc")
     }
-    fn directory_rows(
-        dir: FramePlacement,
-        bytes: &[u8],
-    ) -> Result<(Names, BTreeSet<NonZeroU64>), Error> {
-        let mut names = Names::new();
-        let mut linked = BTreeSet::new();
-        for row in Tree::Names.rows(bytes)? {
-            let len = u16::from_le_bytes(row[..2].try_into().unwrap()) as usize;
-            if len > 255 || row[2..8].iter().chain(&row[8 + len..264]).any(|b| *b != 0) {
-                return Err(Error::InvalidNamespace);
-            }
-            let name = &row[8..8 + len];
-            valid_name(name)?;
-            if names
-                .last_key_value()
-                .is_some_and(|(k, _)| k.as_slice() >= name)
-            {
-                return Err(Error::InvalidNamespace);
-            }
-            let inode = NonZeroU64::new(u64_at(row, 264)).ok_or(Error::InvalidNamespace)?;
-            if inode.get() > dir.frame.key.version {
-                return Err(Error::InvalidNamespace);
-            }
-            names.insert(name.to_vec(), inode);
-            linked.insert(inode);
-        }
-        Ok((names, linked))
-    }
     fn inode_rows(
         &mut self,
         id: DatasetId,
         table: FramePlacement,
         bytes: &[u8],
-        mut linked: BTreeSet<NonZeroU64>,
+        linked: BTreeSet<NonZeroU64>,
     ) -> Result<Inodes, Error> {
-        let mut inodes = Inodes::new();
-        for r in Tree::Inodes.rows(bytes)? {
-            let n = NonZeroU64::new(u64_at(r, 0)).ok_or(Error::InvalidNamespace)?;
-            if !linked.remove(&n) || inodes.last_key_value().is_some_and(|(last, _)| *last >= n) {
-                return Err(Error::InvalidNamespace);
-            }
-            let data = self.file_data(id, n, table.frame.key.version, &r[8..])?;
-            inodes.insert(n, data);
-        }
-        if !linked.is_empty() {
-            return Err(Error::InvalidNamespace);
-        }
-        Ok(inodes)
+        include!("linked_inode_scan.inc")
     }
 }
 /// Local session token, not a Linux FD or an on-media identifier.
@@ -423,9 +364,14 @@ impl LocalPool {
     ) -> Result<RootStamp, Error> {
         let table_changed = prune_last_link(&s.names, &mut s.inodes, displaced);
         self.reserve(if table_changed { 5 } else { 4 })?;
-        s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;
+        s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names, g)?)?;
         if table_changed {
-            s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
+            s.table = self.stage_fs(
+                id,
+                g,
+                Tree::Inodes,
+                &encode_linked_inodes(&s.names, &s.inodes)?,
+            )?;
         }
         self.finish_fs(id, s, g)
     }
@@ -715,9 +661,18 @@ mod tests {
             } else {
                 s.names.clear();
                 s.dir = p
-                    .stage_fs(id, g, Tree::Names, &encode_names(&s.names).unwrap())
+                    .stage_fs(id, g, Tree::Names, &encode_names(&s.names, g).unwrap())
                     .unwrap();
             }
+            assert!(
+                matches!(
+                    encode_linked_inodes(&s.names, &s.inodes),
+                    Err(Error::InvalidNamespace)
+                ),
+                "the writer accepted mismatched name and inode tables"
+            );
+            // Bypass the checked writer to exercise recovery of valid frames
+            // containing inconsistent tables, not a checksum failure.
             p.finish_fs(id, s, g).unwrap();
             drop(p);
             let reader = MemberReader::open(&path, owner).unwrap();

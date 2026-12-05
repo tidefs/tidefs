@@ -10,7 +10,7 @@ Definition frame := "{
 Definition tree_driver := "{
     let desc = self.visit_frame(manifest)?;
     let (dir, table) = table_refs(id, self.reader.identity, manifest.frame.key.version, &desc)?;
-    let (names, linked) = Self::directory_rows(dir, &self.visit_frame(dir)?)?;
+    let (names, linked) = directory_names::read_names(&self.visit_frame(dir)?, dir.frame.key.version)?;
     let bytes = self.visit_frame(table)?;
     let inodes = self.inode_rows(id, table, &bytes, linked)?;
     Ok(Filesystem { manifest, dir, table, names, inodes })
