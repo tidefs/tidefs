@@ -1,8 +1,12 @@
 # FPGA realization: an immutable-frame verifier and persistence receipt join
 
-**Proposed design; no RTL, proof, synthesis or board result.** Build a hardware implementation of one protocol participant, not a Linux filesystem on a card. Its software twin consumes exactly the same commands and can replace it without changing durable formats or on-wire storage acknowledgments. The first target for feasibility is an [AMD Alveo U250](https://docs.amd.com/r/en-US/ds962-u200-u250) in a Linux PCIe host. This selects a reference platform, not a procurement request, available test board or claim of timing closure. No filesystem operation requires the FPGA for correctness.
+**Participant design; no end-to-end proof, synthesis or board result.** Build a hardware implementation of one protocol participant, not a Linux filesystem on a card. Its software twin consumes exactly the same commands and can replace it without changing durable formats or on-wire storage acknowledgments. The first target for feasibility is an [AMD Alveo U250](https://docs.amd.com/r/en-US/ds962-u200-u250) in a Linux PCIe host. This selects a reference platform, not a procurement request, available test board or claim of timing closure. No filesystem operation requires the FPGA for correctness.
 
 ## What the card decides
+
+Implementation checkpoint: the [canonical frame checker](../../../gateware/frame/README.md)
+implements the per-beat representation checks and terminal digest comparison.
+Its development checks do not establish the proposed end-to-end board role below.
 
 For one authenticated storage-node session, `Verify(frame, expected)` reads **one immutable 4 KiB frame** and checks its BLAKE3-256 against an expected digest obtained independently from the authenticated manifest. The same bytes include the canonical domain/type/format header and payload; compare object/version/ordinal and logical length against the caller's trusted context too. A relocated physical address does not change content identity. The frame codec must reject wrong domain, malformed lengths and noncanonical padding. Large data operations use multiple frames referenced by an authenticated manifest. An empty file uses the file representation; never interpret an absent frame as 4 KiB of verified zeros.
 
