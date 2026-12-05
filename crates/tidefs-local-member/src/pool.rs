@@ -133,6 +133,8 @@ fn verify_map_at(
 ) -> Result<(), Error> {
     include!("volume_map_source.inc")
 }
+#[path = "live_volume_read.rs"]
+mod live_volume_read;
 #[path = "volume_flush.rs"]
 mod volume_flush;
 #[path = "volume_receipt.rs"]
@@ -201,32 +203,9 @@ impl PoolView<'_> {
         let Some(Dataset::Volume(volume)) = self.catalog.get(&id.0) else {
             return Err(Error::VolumeNotFound);
         };
-        read_range(self.reader, volume, offset, len)
+        live_volume_read::range_bytes(self.reader, volume, offset, len)
     }
 }
-fn read_range(
-    reader: &MemberReader,
-    volume: &Volume,
-    offset: u64,
-    len: usize,
-) -> Result<Vec<u8>, Error> {
-    let end = range(volume.capacity, offset, len)?;
-    let mut out = vec![0; len];
-    let mut pos = offset;
-    while pos < end {
-        let ord = pos / CHUNK;
-        let within = (pos % CHUNK) as usize;
-        let take = (end - pos).min(CHUNK - pos % CHUNK) as usize;
-        if let Some(p) = volume.chunks.get(&ord) {
-            let data = reader.read_frame(p)?;
-            let i = (pos - offset) as usize;
-            out[i..i + take].copy_from_slice(&data[within..within + take]);
-        }
-        pos += take as u64;
-    }
-    Ok(out)
-}
-
 type KeyTuple = ([u8; 16], [u8; 16], u64, u64, u8);
 #[derive(Default)]
 struct Retained {
@@ -684,7 +663,7 @@ impl AttachedVolume {
         let Some(Dataset::Volume(v)) = self.owner.catalog.get(&self.id.0) else {
             return Err(Error::VolumeNotFound);
         };
-        read_range(self.owner.member.reader(), v, offset, len)
+        live_volume_read::live(&self.owner.member, self.id, v, offset, len)
             .inspect_err(|_| self.owner.member.fenced = true)
     }
     pub fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<RootStamp, Error> {
