@@ -4,6 +4,7 @@ mod binding;
 mod header;
 mod references;
 mod repair;
+pub(super) use repair::RepairActivity;
 pub(super) fn permit(selected: Record, checked: &[Record]) -> RepairPermit {
     repair::permit(selected, checked)
 }
@@ -214,15 +215,15 @@ impl FreshMember {
 impl MemberReader {
     /// Before recycling the opposite parity, establish two durable witnesses
     /// for the selected tip. Never write the only good witness to repair itself.
-    pub(super) fn stabilize_selected(&self, permit: RepairPermit) -> Result<(), Error> {
+    pub(super) fn stabilize_selected(&self, permit: RepairPermit) -> Result<RepairActivity, Error> {
         self.stabilize_using(permit, sector_io)
     }
     fn stabilize_using(
         &self,
         permit: RepairPermit,
         mut io: impl FnMut(&File, u64, &Sector, Effect) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        self.ensure_witnesses(&permit, false, &mut io)?;
+    ) -> Result<RepairActivity, Error> {
+        let tip = self.ensure_witnesses(&permit, false, &mut io)?;
         if let Some(selected) = permit.previous {
             // Rotation starts at the predecessor's backup. Make sure a torn
             // write there cannot erase its last usable copy. The predecessor
@@ -232,16 +233,17 @@ impl MemberReader {
                 old_primary: None,
                 previous: None,
             };
-            self.ensure_witnesses(&prior, true, &mut io)?;
+            let repaired = self.ensure_witnesses(&prior, true, &mut io)?;
+            return Ok(tip.and_prior(repaired));
         }
-        Ok(())
+        Ok(tip)
     }
     fn ensure_witnesses(
         &self,
         permit: &RepairPermit,
         primary_only: bool,
         io: &mut impl FnMut(&File, u64, &Sector, Effect) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+    ) -> Result<RepairActivity, Error> {
         let generation = permit.selected.root.stamp.generation.get();
         let rel = slot_offset(generation);
         let offsets = [rel, self.layout.backup() + rel];
@@ -252,11 +254,11 @@ impl MemberReader {
             slots[i] = decode(&copies[i], self.identity, self.layout, generation % 2)?;
         }
         if let Some((dst, src)) = repair::choose(permit, slots[0], slots[1], primary_only)? {
-            repair::restore(offsets[dst], offsets[src], |p, op| {
+            return repair::restore(offsets[dst], offsets[src], |p, op| {
                 io(&self.file, p, &copies[src], op)
-            })?;
+            });
         }
-        Ok(())
+        Ok(RepairActivity::NONE)
     }
 
     /// Requires a quiescent, exclusively held member file. Select and verify

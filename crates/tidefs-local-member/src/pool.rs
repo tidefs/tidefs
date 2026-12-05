@@ -365,7 +365,10 @@ impl LocalPool {
         path: &Path,
         id: MemberIdentity,
         minimum: u64,
-        stabilize: impl FnOnce(&MemberReader, crate::root::RepairPermit) -> Result<(), Error>,
+        stabilize: impl FnOnce(
+            &MemberReader,
+            crate::root::RepairPermit,
+        ) -> Result<crate::root::RepairActivity, Error>,
     ) -> Result<Self, Error> {
         Self::import_checked_using(path, id, minimum, 0, |_| Ok(()), stabilize, stage_takeover)
     }
@@ -394,7 +397,10 @@ impl LocalPool {
         minimum: u64,
         mutation_frames: u64,
         admit: impl Fn(&Catalog) -> Result<(), Error>,
-        stabilize: impl FnOnce(&MemberReader, crate::root::RepairPermit) -> Result<(), Error>,
+        stabilize: impl FnOnce(
+            &MemberReader,
+            crate::root::RepairPermit,
+        ) -> Result<crate::root::RepairActivity, Error>,
         stage: impl FnOnce(&mut FreshMember, NonZeroU64) -> Result<FramePlacement, Error>,
     ) -> Result<Self, Error> {
         Self::import_using(
@@ -429,7 +435,10 @@ impl LocalPool {
         mutation_frames: u64,
         admit: impl Fn(&Catalog) -> Result<(), Error>,
         (stabilize, stage, publish): (
-            impl FnOnce(&MemberReader, crate::root::RepairPermit) -> Result<(), Error>,
+            impl FnOnce(
+                &MemberReader,
+                crate::root::RepairPermit,
+            ) -> Result<crate::root::RepairActivity, Error>,
             impl FnOnce(&mut FreshMember, NonZeroU64) -> Result<FramePlacement, Error>,
             impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
         ),
@@ -457,7 +466,7 @@ impl LocalPool {
             || crate::import::after_abandoned(&member.file, first_free, end),
         )?;
         let (generation, next, rewrite_allocator) = budget.into_parts();
-        stabilize(&member, permit)?;
+        let repairs = stabilize(&member, permit)?;
         let mut writer = FreshMember {
             member,
             next,
@@ -470,13 +479,9 @@ impl LocalPool {
             roots.allocator = stage(&mut writer, generation)?;
         }
         takeover_budget::review(budget, &writer, root.roots.allocator, roots.allocator)?;
-        drop(takeover_graph::catalog(
-            writer.reader(),
-            wanted,
-            previous,
-            first_free,
-            &admit,
-        )?);
+        repairs.before_publication(rewrite_allocator, || {
+            takeover_graph::catalog(writer.reader(), wanted, previous, first_free, &admit)
+        })?;
         // The takeover generation also consumes the abandoned writer's next
         // logical revision. Never return an owner before both slots acknowledge it.
         let stamp = publish(&mut writer, roots)?;

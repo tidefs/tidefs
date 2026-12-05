@@ -376,3 +376,82 @@ fn offline_volume_create_reserves_torn_data_but_not_trailing_zero_extents() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires admitted backing and Linux procfs I/O accounting"]
+fn clean_takeover_avoids_one_graph_read_but_repairs_still_revalidate_data() {
+    use std::{io::Read, os::unix::fs::FileExt, process::Stdio};
+    use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+    let t = tempfile::tempdir().unwrap();
+    let sample = t.path().join("seed");
+    let id = MemberIdentity {
+        pool: [0xaa; 16],
+        member: [0xbb; 16],
+    };
+    let vol = DatasetId([0xdd; 16]);
+    let mut p = LocalPool::create_new(&sample, id, 2 * LABEL_AREA_BYTES + 128 * 4096).unwrap();
+    let n = 96 * 1024;
+    p.create_volume(vol, n as u64).unwrap();
+    let tip = p.write_volume(vol, 0, &vec![0x51; n]).unwrap();
+    drop(p);
+    let primary = |generation: u64| (1 + generation % 2) * 4096;
+    let run = |name: &str, damaged_at: Option<u64>| {
+        let path = t.path().join(name);
+        fs::write(&path, fs::read(&sample).unwrap()).unwrap();
+        let f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        if let Some(at) = damaged_at {
+            f.write_all_at(b"!", at).unwrap();
+        }
+        f.sync_all().unwrap();
+        drop(f);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .current_dir(t.path())
+            .args([
+                "volume",
+                "create",
+                &format!("{POOL}/{}", "ee".repeat(16)),
+                "--size",
+                "8192",
+                "--devices",
+                name,
+                "--canonical-member",
+                MEMBER,
+                "--json",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = Vec::new();
+        child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+        // Sample this CLI only, after its output closes and before reaping
+        // it. rchar counts positional reads even when they hit page cache.
+        let meter = fs::read_to_string(format!("/proc/{}/io", child.id())).unwrap();
+        assert!(
+            child.wait().unwrap().success(),
+            "{}",
+            String::from_utf8_lossy(&out)
+        );
+        let desc: Value = serde_json::from_slice(&out).unwrap();
+        let bytes: u64 = meter
+            .lines()
+            .find_map(|s| s.strip_prefix("rchar: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        (bytes, desc["generation"].as_u64().unwrap())
+    };
+    let (clean, g) = run("clean", None);
+    assert_eq!(g, tip.generation.get() + 2);
+    for (name, generation) in [
+        ("selected", tip.generation.get()),
+        ("previous", tip.generation.get() - 1),
+    ] {
+        let (repair, h) = run(name, Some(primary(generation)));
+        assert_eq!(g, h);
+        eprintln!("takeover rchar: clean={clean}, {name} repair={repair}");
+        assert!(
+            repair >= clean + n as u64,
+            "{name} repair did not reread a volume payload: clean={clean}, repair={repair}"
+        );
+    }
+}

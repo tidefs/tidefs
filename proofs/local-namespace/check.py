@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                  *sector_units, 'RootCatalog', 'EmitRootCatalog', 'SelectedFile',
                  'Abandoned', 'ImportScan', 'ImportExtent', 'EmitImportScan', 'EmitImportExtent', 'Frontier', 'EmitFrontier', 'TakeoverBudget', 'TakeoverReview', 'EmitTakeoverBudget', 'LiveGraph', 'EmitLiveGraph', 'FilesystemTrace', 'EmitFilesystemTrace', 'PoolTrace', 'EmitPoolTrace',
                  'Names', 'EmitNames', 'Inodes', 'LinkedRows', 'EmitLinkedRows', 'InodeWriter', 'EmitInodeWriter',
-                 'Manifest', 'ManifestAppend', 'EmitManifestAppend', 'CatalogWrite', 'EmitCatalogWrite', 'VolumeMapWrite', 'EmitVolumeMapWrite', 'VolumeRange', 'EmitVolumeRange', 'VolumeAppend', 'EmitVolumeAppend', 'VolumePublication', 'EmitVolumePublication', 'VolumeCut', 'GenesisScan', 'EmitGenesisScan', 'SelectedRepair', 'RepairAuthority', 'PredecessorCut', 'EmitRepair', 'TakeoverGraph', 'TakeoverReceipt', 'EmitTakeoverGraph'):
+                 'Manifest', 'ManifestAppend', 'EmitManifestAppend', 'CatalogWrite', 'EmitCatalogWrite', 'VolumeMapWrite', 'EmitVolumeMapWrite', 'VolumeRange', 'EmitVolumeRange', 'VolumeAppend', 'EmitVolumeAppend', 'VolumePublication', 'EmitVolumePublication', 'VolumeCut', 'GenesisScan', 'EmitGenesisScan', 'SelectedRepair', 'RepairAuthority', 'PredecessorCut', 'TakeoverGraph', 'CleanTakeover', 'EmitRepair', 'TakeoverReceipt', 'EmitTakeoverGraph'):
         src = unit + '.v'
         source = here.parent / 'local-root' if unit in ('RootPublication', 'WriterSchedule', 'EmitRepair', *sector_units) else here
         if unit in ('FrameJoin', 'FileProducer'):
@@ -119,6 +119,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'TakeoverBudget.plan_exact', 'TakeoverBudget.effects_iff', 'TakeoverBudget.scanned_permit', 'TakeoverBudget.revision_guard',
                 'TakeoverReview.reviewed_exact', 'TakeoverReview.canonical_frontier', 'TakeoverReview.space_survives_review', 'TakeoverReview.skipped_safe', 'TakeoverGraph.reviewed_catalog', 'TakeoverGraph.every_rechecked',
                 'TakeoverGraph.retained_failure', 'TakeoverGraph.allocator_and_graph', 'TakeoverReceipt.mirror_bytes', 'TakeoverReceipt.gathered',
+                'CleanTakeover.tracks_all_writes', 'CleanTakeover.no_write_stable', 'CleanTakeover.same_owner_result',
+                'CleanTakeover.failed_preparation', 'CleanTakeover.admission_is_review', 'CleanTakeover.raised_floor',
                 'TakeoverReceipt.successor_later', 'TakeoverReceipt.owner_exact', 'TakeoverReceipt.owner_graph',
                 'Frontier.root_allocator', 'Frontier.stage_exact', 'Frontier.frontier_exact', 'LiveGraph.safe_exact', 'LiveGraph.add_safe',
                 'LiveGraph.scan_sound', 'generation_sound', 'generation_dead', 'never_resurrected', 'immutable_history', 'recovered_live',
@@ -147,7 +149,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'SelectedRepair.ready_pair', 'SelectedRepair.repaired_pair', 'SelectedRepair.other_record_refused', 'RepairAuthority.ancestor_exact', 'RepairAuthority.overwrite_valid',
                 'RepairAuthority.refines', 'RepairAuthority.issued_chain', 'RepairAuthority.repair_only_visited', 'PredecessorCut.predecessor_policy', 'PredecessorCut.verified_previous',
                 'PredecessorCut.repair_available', 'PredecessorCut.rotate_available', 'PredecessorCut.without_primary_is_not_available']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority PredecessorCut ImportExtent ImportScan TakeoverBudget TakeoverReview TakeoverGraph TakeoverReceipt.\n' + ''.join(
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority PredecessorCut ImportExtent ImportScan TakeoverBudget TakeoverReview TakeoverGraph TakeoverReceipt CleanTakeover.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
