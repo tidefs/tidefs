@@ -1,0 +1,52 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+(* One live verifier slot. The record argument comes from the file adapter;
+   expected command fields are packed independently before the write. *)
+From Koika Require Import TypedSemantics.
+Require Import FrameReplay FrameVerify VerifyReplay.
+Import ListNotations.
+Local Open Scope N_scope.
+Definition join_input base mode ticket binding rx record abort := pack
+  [(1083,base);(1,mode);(64,ticket);(64,binding);(1,rx);(512,record);(1,abort)].
+Definition joined_output t ticket code hash stable := pack
+  [(390,offered 1 t code hash);(1,stable);(64,ticket)].
+Definition active (s:state) := negb (idle s) && negb (Bits.single s.[Refused]) && negb (Bits.single s.[Aborted]).
+Definition rx_clock s word rec := clock s word (join_input (noise 0 1 32) 0 0 0 1 rec 0).
+Definition keep_waiting s rec :=
+  let after := rx_clock s (not_valid 0) rec in
+  Nat.eqb (phase after) 4 && negb (Bits.single after.[ReceiptSeen]).
+Definition result_is s word :=
+  let held := clock s word (noise 57 6 32) in
+  (* A bad offered word forces reset in the monitor: it cannot pass a hold. *)
+  negb (idle held) && idle (clock held word (noise 0 1 0)).
+Definition abort_input t := join_input (sample 0 1 32 0 t) 0 0 0 0 0 1.
+Definition histories m words t ticket binding record foreign damaged_hash :=
+  let cmd := sample 0 4 0 (manifest_word m) t in
+  let valid := join_input cmd 1 ticket binding 1 record 0 in
+  let slot := clock fresh (not_valid 4) valid in (* coincident receipt must not count *)
+  let early := rx_clock slot (not_valid 2) record in
+  let success := joined_output t ticket 0 (digest m) 1 in
+  let abort_word := joined_output t ticket 7 (digest m) 0 in
+  let invalid_word := joined_output t 0 6 0 0 in
+  let invalid := clock fresh (not_valid 4) (join_input cmd 1 0 binding 1 record 0) in
+  let short := host_beat early 0 true 32 in
+  result_is invalid invalid_word && result_is short (joined_output t ticket 1 0 0) &&
+  negb (Bits.single slot.[ReceiptSeen]) && Bits.single early.[ReceiptSeen] &&
+  result_is (clock early (not_valid 2) (abort_input t)) (joined_output t ticket 7 0 0) &&
+  let damaged := firstn 2 words ++ map (fun w => N.lxor w 1) (firstn 1 (skipn 2 words)) ++ skipn 3 words in
+  match drive 77 800 early words, drive 77 800 slot words, drive 77 800 early damaged with
+  | Some early_result, Some waiting, Some mismatch =>
+    let foreign_abort := clock waiting (not_valid 0) (abort_input (N.lxor t 1)) in
+    let aborted := clock foreign_abort (not_valid 0) (abort_input t) in
+    let after_abort := rx_clock aborted abort_word record in
+    let stopped := clock waiting (not_valid 0) (join_input (noise 0 15 32) 0 0 0 1 record 1) in
+    let next := clock stopped (not_valid 4)
+      (join_input (sample 0 4 0 (manifest_word m) (N.lxor t 1)) 1 ticket binding 0 0 0) in
+    (* Tag, ticket, binding or digest mismatch: not even one bit is ignored. *)
+    result_is mismatch (joined_output t ticket 5 damaged_hash 0) &&
+    result_is early_result success && Nat.eqb (phase waiting) 4 && keep_waiting waiting foreign &&
+    forallb (fun pos => keep_waiting waiting (N.lxor record (N.shiftl 1 pos)))
+      [0;64;128;192;256;511] &&
+    result_is (rx_clock foreign_abort (not_valid 0) record) success &&
+    idle after_abort && result_is aborted abort_word && idle stopped &&
+    let late := rx_clock next (not_valid 2) record in active late && negb (Bits.single late.[ReceiptSeen])
+  | _, _, _ => false end.

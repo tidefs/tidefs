@@ -9,7 +9,7 @@ Definition state := ContextEnv.(env_t) R.
 Definition fresh : state := ContextEnv.(create) initial.
 Definition pack (fields:list (N * N)) :=
   fold_right (fun '(w,v) hi => N.lor v (N.shiftl hi w)) 0 fields.
-Definition manifest_word (m:manifest) := pack [(16,kind_id m);(32,length_bytes m);
+Definition manifest_word (m:FrameReplay.manifest) := pack [(16,kind_id m);(32,length_bytes m);
   (128,object_id m);(64,version_id m);(64,ordinal_id m);(128,dataset_id m);(256,digest m)].
 Definition tag : N := 0xa57e00000000003380000000000000a1.
 Definition sample data control length m t :=
@@ -19,10 +19,10 @@ Definition offered signals result_tag code hash :=
   pack [(256,hash);(3,code);(128,result_tag);(3,signals)].
 Definition not_valid signals := offered signals 0 6 0.
 Definition phase (s:state) := Bits.to_nat s.[Hash FrameHash.Phase].
-Definition idle (s:state) := Nat.eqb (phase s) 0 && negb (Bits.single s.[BadSize]).
+Definition idle (s:state) := Nat.eqb (phase s) 0 && negb (Bits.single s.[BadSize] || Bits.single s.[Refused] || Bits.single s.[Aborted]).
 Definition clock (s:state) (expect incoming:N) :=
   let sigma (p:port) : Sig_denote (Sigma p) := fun out =>
-    Bits.of_N 1083 (if N.eqb (Bits.to_N out) expect then incoming else noise 0 8 0) in
+    Bits.of_N 1726 (if N.eqb (Bits.to_N out) expect then incoming else noise 0 8 0) in
   interp_cycle sigma rules schedule s.
 Definition open_frame s m := clock s (not_valid 4) (sample 57 7 32 (manifest_word m) tag).
 Definition host_beat_with (live:N) (s:state) w (last:bool) len :=

@@ -68,6 +68,24 @@ Run `proofs/frame-join/check-producer.py` to compile and kernel-check the
 producer model, audit its theorems and compare its output byte-for-byte with
 both Rust includes. No Kôika installation is needed for this check.
 
+## Command identity across a scheduled tick
+
+`SlotCycle.compiled_command_word` describes the next value of the 945-bit
+command register in `VerifyCircuit.verify_circuits`, for every register state
+and port response function. Only a firing rule with an idle slot, start set and
+reset clear loads bits 267 through 1211 of the sampled input. Otherwise the
+entire old word remains. The captured word includes the manifest, tag, mode,
+ticket and binding, even for a rejected start whose error must echo its tag.
+A retained word after reset or retirement does not imply a live command.
+
+`SlotIdentity.capture_exact` checks the capture action. `RegisterFrame.v`
+proves why a lowered action with no writes to the command register cannot
+change its most recent write. This covers the actual sample and advance
+actions, including the hash update. `SlotCycle.v` accounts for a failed rule
+throwing away its provisional writes before relating the result to the
+compiled register circuit. It does not assume every start fires or prove
+that the offered completion or receipt latch uses the right fields.
+
 **Open refinement obligations.** Relate the actual slot registers, accepted beats,
 command/binding map and outstanding storage effects to the abstract slot and
 trace. For each admitted concrete execution, each tick or software step must
