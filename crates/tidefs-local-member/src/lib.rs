@@ -11,9 +11,11 @@ mod leaf;
 mod pool;
 mod root;
 pub use pool::{
-    AttachedNamespace, AttachedVolume, FileHandle, LocalPool, PoolView, ReadOnlyNamespace,
+    AttachedNamespace, AttachedVolume, FileHandle, LocalPool, NewDataset, PoolView,
+    ReadOnlyNamespace,
 };
 pub use root::{PoolTree, RecoveredRoot, RootCopy, RootPair, RootSet, RootStamp};
+pub use tidefs_canonical_frame::DatasetId;
 
 use std::fmt;
 use std::fs::{File, OpenOptions};

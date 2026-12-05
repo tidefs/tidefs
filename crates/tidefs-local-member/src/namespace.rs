@@ -265,16 +265,8 @@ impl LocalPool {
     }
     pub fn create_filesystem(&mut self, id: DatasetId) -> Result<RootStamp, Error> {
         let g = self.revision()?;
-        if id.0 == self.member.member.identity.pool {
-            return Err(Error::InvalidNamespace);
-        }
-        if self.catalog.contains_key(&id.0) {
-            return Err(Error::DatasetExists);
-        }
-        if self.catalog.len() >= Tree::Catalog.limit() {
-            return Err(Error::ProfileLimit);
-        }
-        self.reserve(5)?;
+        NewDataset::Filesystem.admit(&self.catalog, self.member.member.identity.pool, id)?;
+        self.reserve(NewDataset::Filesystem.frames())?;
         let dir = self.stage_fs(id, g, Tree::Names, &Tree::Names.encode(&[])?)?;
         let table = self.stage_fs(id, g, Tree::Inodes, &Tree::Inodes.encode(&[])?)?;
         let manifest = self.stage_fs(id, g, Tree::FsRoot, &encode_fsroot(dir, table)?)?;

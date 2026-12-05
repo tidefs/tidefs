@@ -21,6 +21,43 @@ use namespace::{Filesystem, OpenFiles};
 const CHUNK: u64 = MAX_PAYLOAD as u64;
 const MAX_IO: usize = 128 * 1024;
 type Catalog = BTreeMap<[u8; 16], Dataset>;
+
+/// Initial contents of a new dataset. A sparse volume reserves no data frames.
+#[derive(Clone, Copy)]
+pub enum NewDataset {
+    Filesystem,
+    Volume { capacity: u64 },
+}
+impl NewDataset {
+    fn frames(self) -> u64 {
+        // Dataset leaves plus the catalog and allocator for the new root.
+        match self {
+            Self::Filesystem => 5,
+            Self::Volume { .. } => 3,
+        }
+    }
+    fn admit(self, catalog: &Catalog, pool: [u8; 16], id: DatasetId) -> Result<(), Error> {
+        if let Self::Volume { capacity } = self {
+            valid_capacity(capacity)?;
+        }
+        if id.0 == pool {
+            return Err(match self {
+                Self::Filesystem => Error::InvalidNamespace,
+                Self::Volume { .. } => Error::InvalidVolume,
+            });
+        }
+        if catalog.contains_key(&id.0) {
+            return Err(match self {
+                Self::Filesystem => Error::DatasetExists,
+                Self::Volume { .. } => Error::VolumeExists,
+            });
+        }
+        if catalog.len() >= Tree::Catalog.limit() {
+            return Err(Error::ProfileLimit);
+        }
+        Ok(())
+    }
+}
 #[derive(Clone)]
 enum Dataset {
     Volume(Volume),
@@ -368,12 +405,32 @@ impl LocalPool {
     /// Open an existing regular-file pool on one host. The owner must control
     /// the inode and directory and exclude noncooperating I/O and network mounts.
     pub fn import(path: &Path, id: MemberIdentity, minimum: u64) -> Result<Self, Error> {
-        Self::import_checked(path, id, minimum, |_| Ok(()))
+        Self::import_checked(path, id, minimum, 0, |_| Ok(()))
     }
+
+    /// Validate creation under the same exclusive lock as takeover and publication.
+    /// Admission errors must not publish even an ownership-only root.
+    pub fn create_dataset_offline(
+        path: &Path,
+        member: MemberIdentity,
+        minimum: u64,
+        id: DatasetId,
+        new: NewDataset,
+    ) -> Result<RootStamp, Error> {
+        let mut writer = Self::import_checked(path, member, minimum, new.frames(), |catalog| {
+            new.admit(catalog, member.pool, id)
+        })?;
+        match new {
+            NewDataset::Filesystem => writer.create_filesystem(id),
+            NewDataset::Volume { capacity } => writer.create_volume(id, capacity),
+        }
+    }
+
     fn import_checked(
         path: &Path,
         id: MemberIdentity,
         minimum: u64,
+        mutation_frames: u64,
         admit: impl FnOnce(&Catalog) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         let member = MemberReader::open_locked(path, id, true)?;
@@ -391,8 +448,12 @@ impl LocalPool {
             .checked_add(1)
             .ok_or(Error::RootGenerationExhausted)?;
         let end = member.layout.backup();
+        if mutation_frames != 0 && generation.get() == u64::MAX {
+            return Err(Error::RootGenerationExhausted);
+        }
         let next = crate::import::after_abandoned(&member.file, first_free, end)?;
-        if next != first_free && next == end {
+        let takeover_frames = u64::from(next != first_free);
+        if (end - next) / BLOCK < mutation_frames + takeover_frames {
             return Err(Error::NoSpace);
         }
         member.stabilize_selected(root)?;
@@ -462,17 +523,9 @@ impl LocalPool {
     }
     pub fn create_volume(&mut self, id: DatasetId, capacity: u64) -> Result<RootStamp, Error> {
         let g = self.revision()?;
-        valid_capacity(capacity)?;
-        if id.0 == self.member.member.identity.pool {
-            return Err(Error::InvalidVolume);
-        }
-        if self.catalog.contains_key(&id.0) {
-            return Err(Error::VolumeExists);
-        }
-        if self.catalog.len() == Tree::Catalog.limit() {
-            return Err(Error::ProfileLimit);
-        }
-        self.reserve(3)?;
+        let new = NewDataset::Volume { capacity };
+        new.admit(&self.catalog, self.member.member.identity.pool, id)?;
+        self.reserve(new.frames())?;
         let manifest = self
             .member
             .persist_frame(key(id, Kind::Metadata, 0, g), &Tree::Volume.encode(&[])?)?;
@@ -562,7 +615,7 @@ impl AttachedVolume {
         minimum: u64,
     ) -> Result<Self, Error> {
         let owner =
-            LocalPool::import_checked(path, identity, minimum, |cat| match cat.get(&id.0) {
+            LocalPool::import_checked(path, identity, minimum, 0, |cat| match cat.get(&id.0) {
                 Some(Dataset::Volume(_)) => Ok(()),
                 _ => Err(Error::VolumeNotFound),
             })?;
