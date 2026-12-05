@@ -107,8 +107,8 @@ fn unmount(mut guard: MountGuard) -> tempfile::TempDir {
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
-fn mounted_replace_preserves_open_inodes_and_reopens_through_read_only_mount() {
-    use std::os::unix::fs::FileExt;
+fn mounted_replace_survives_killed_writer_and_fresh_writable_takeover() {
+    use std::os::unix::{fs::FileExt, process::ExitStatusExt};
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member");
     let point = dir.path().join("mounted");
@@ -118,7 +118,7 @@ fn mounted_replace_preserves_open_inodes_and_reopens_through_read_only_mount() {
     p.create_file(FS, b"old", b"before").unwrap();
     let initial = p.create_file(FS, b"tmp", b"B0").unwrap();
     drop(p);
-    let guard = mount(dir, true, initial.generation.get());
+    let mut guard = mount(dir, true, initial.generation.get());
     let a = fs::File::open(point.join("old")).unwrap();
     let b = fs::OpenOptions::new()
         .read(true)
@@ -143,16 +143,48 @@ fn mounted_replace_preserves_open_inodes_and_reopens_through_read_only_mount() {
         LocalPool::import(&member, ID, 0),
         Err(tidefs_local_member::Error::MemberBusy)
     ));
+    let surviving_inode = b.metadata().unwrap().ino();
+    // Kill the actual foreground owner with both descriptors open. No RELEASE,
+    // orderly unmount, or close-time write is allowed to make the rename durable.
+    guard.child.kill().unwrap();
+    assert_eq!(guard.child.wait().unwrap().signal(), Some(9));
+    for err in [
+        a.read_at(&mut old, 0).unwrap_err(),
+        b.write_at(b"X", 0).unwrap_err(),
+    ] {
+        assert!(
+            matches!(
+                err.kind(),
+                io::ErrorKind::NotConnected | io::ErrorKind::ConnectionAborted
+            ) || err.raw_os_error() == Some(5),
+            "unexpected dead-mount I/O: {err}"
+        );
+    }
     drop(a);
     drop(b);
+    assert!(guard.shutdown(&point));
+    let dir = guard.dir.take().unwrap();
+    let committed = initial.generation.get() + 3; // takeover, write, rename
+    let guard = mount(dir, true, committed);
+    let recovered = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(point.join("old"))
+        .unwrap();
+    assert_eq!(recovered.metadata().unwrap().ino(), surviving_inode);
+    assert_eq!(fs::read(point.join("old")).unwrap(), b"B1");
+    assert!(!point.join("tmp").try_exists().unwrap());
+    recovered.write_all_at(b"2", 1).unwrap();
+    recovered.sync_all().unwrap();
+    drop(recovered);
     let dir = unmount(guard);
     let stamp = tidefs_local_member::MemberReader::open(&member, ID)
         .unwrap()
-        .recover_root(initial.generation.get() + 3)
+        .recover_root(committed + 2)
         .unwrap()
         .stamp;
     let guard = mount(dir, false, stamp.generation.get());
-    assert_eq!(fs::read(point.join("old")).unwrap(), b"B1");
+    assert_eq!(fs::read(point.join("old")).unwrap(), b"B2");
     let names = fs::read_dir(&point)
         .unwrap()
         .map(|e| e.unwrap().file_name())
