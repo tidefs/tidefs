@@ -28,6 +28,8 @@ mod takeover_budget;
 #[cfg(test)]
 #[path = "takeover_budget_tests.rs"]
 mod takeover_budget_tests;
+#[path = "takeover_graph.rs"]
+mod takeover_graph;
 
 fn stage_takeover(
     writer: &mut FreshMember,
@@ -365,7 +367,7 @@ impl LocalPool {
         id: MemberIdentity,
         minimum: u64,
         mutation_frames: u64,
-        admit: impl FnOnce(&Catalog) -> Result<(), Error>,
+        admit: impl Fn(&Catalog) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         Self::import_checked_using(
             path,
@@ -383,7 +385,7 @@ impl LocalPool {
         id: MemberIdentity,
         minimum: u64,
         mutation_frames: u64,
-        admit: impl FnOnce(&Catalog) -> Result<(), Error>,
+        admit: impl Fn(&Catalog) -> Result<(), Error>,
         stabilize: impl FnOnce(&MemberReader, crate::root::RepairPermit) -> Result<(), Error>,
         stage: impl FnOnce(&mut FreshMember, NonZeroU64) -> Result<FramePlacement, Error>,
     ) -> Result<Self, Error> {
@@ -399,6 +401,8 @@ impl LocalPool {
             permit,
         ) = member.recover_for_import(minimum)?;
         admit(&catalog)?;
+        drop(catalog);
+        let (wanted, previous) = (permit.selected, permit.previous);
         let end = member.layout.backup();
         let budget = takeover_budget::plan(
             root.stamp.generation,
@@ -421,6 +425,8 @@ impl LocalPool {
             roots.allocator = stage(&mut writer, generation)?;
         }
         takeover_budget::review(budget, &writer, root.roots.allocator, roots.allocator)?;
+        let catalog =
+            takeover_graph::catalog(writer.reader(), wanted, previous, first_free, admit)?;
         // The takeover generation also consumes the abandoned writer's next
         // logical revision. Never return an owner before both slots acknowledge it.
         writer.publish_root(roots)?;

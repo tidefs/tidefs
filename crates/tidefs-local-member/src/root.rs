@@ -71,7 +71,7 @@ pub(super) struct Record {
 pub(super) struct RepairPermit {
     pub(super) selected: Record,
     old_primary: Option<Record>,
-    previous: Option<Record>,
+    pub(super) previous: Option<Record>,
 }
 #[derive(Clone, Copy)]
 enum Slot {
