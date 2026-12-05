@@ -11,6 +11,12 @@ enum Chunk {
     Data(FramePlacement),
     Hole(u32),
 }
+// One entry per output row. A hole or retained allocation cannot shift the
+// bytes of a later rebuild into a different ordinal.
+enum PreparedChunk<'a> {
+    Ready(Chunk),
+    Rebuild(std::borrow::Cow<'a, [u8]>),
+}
 impl Chunk {
     fn len(self) -> usize {
         match self {
@@ -253,15 +259,15 @@ impl LocalPool {
                 .read_frame(&p)
                 .inspect_err(|_| self.member.fenced = true)
         };
-        // Preflight buffers every changed payload before either representation can persist it.
-        let mut updates = include!("edit_preflight.inc");
+        let plan = include!("edit_preflight.inc");
+        let mut materialize =
+            |i, entry: &PreparedChunk<'_>| -> Result<Chunk, Error> { include!("edit_row.inc") };
         if !indirect {
-            let root = if let Some(Chunk::Data(p)) = without_write(0) {
-                p
-            } else {
-                let data = updates.next().unwrap();
-                self.member
-                    .persist_frame(key(id, n, g, Kind::Data, 0), &data)?
+            let [only] = plan.as_slice() else {
+                return Err(Error::InvalidNamespace);
+            };
+            let Chunk::Data(root) = materialize(0, only)? else {
+                return Err(Error::InvalidNamespace);
             };
             return Ok(FileData {
                 root,
@@ -270,14 +276,8 @@ impl LocalPool {
         }
         let mut chunks = Vec::with_capacity(count);
         let mut rows = Vec::with_capacity(count * 64);
-        for i in 0..count {
-            let chunk = match without_write(i) {
-                Some(c) => c,
-                None => Chunk::Data(
-                    self.member
-                        .persist_frame(key(id, n, g, Kind::Data, i), &updates.next().unwrap())?,
-                ),
-            };
+        for (i, entry) in plan.iter().enumerate() {
+            let chunk = materialize(i, entry)?;
             chunk.encode(&mut rows);
             chunks.push(chunk);
         }
@@ -366,6 +366,60 @@ mod tests {
                 ),
             }
         }
+    }
+
+    #[test]
+    fn authenticated_map_with_equal_payloads_at_swapped_ordinals_refuses_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("member");
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let mut pool =
+            LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 32 * BLOCK).unwrap();
+        pool.create_filesystem(id).unwrap();
+        pool.create_file(id, b"target", b"old").unwrap();
+        let rev = pool.revision().unwrap();
+        let mut s = fs(&pool.catalog, id).unwrap().clone();
+        let (n, _) = s.lookup(b"target").unwrap();
+        // Fresh placements avoid a prior-generation allocation conflict masking
+        // the authenticated child-key mismatch that this case exercises.
+        let mut child = |i| {
+            pool.member
+                .persist_frame(key(id, n, rev, Kind::Data, i), &[0x6d; MAX_PAYLOAD])
+                .unwrap()
+        };
+        let (first, second) = (child(0), child(1));
+        assert_ne!(first.offset, second.offset);
+        assert_eq!(
+            pool.member.reader().read_frame(&first).unwrap(),
+            pool.member.reader().read_frame(&second).unwrap()
+        );
+        let mut rows = Vec::new();
+        Chunk::Data(second).encode(&mut rows);
+        Chunk::Data(first).encode(&mut rows);
+        let map = Tree::FileChunks.encode(&rows).unwrap();
+        let root = pool
+            .member
+            .persist_frame(key(id, n, rev, Kind::Metadata, 0), &map)
+            .unwrap();
+        s.inodes.get_mut(&n).unwrap().root = root;
+        s.table = pool
+            .stage_fs(id, rev, Tree::Inodes, &encode_inodes(&s.inodes).unwrap())
+            .unwrap();
+        pool.finish_fs(id, s, rev).unwrap();
+        drop(pool);
+        let reader = MemberReader::open(&path, owner).unwrap();
+        reader.recover_root(rev.get()).unwrap();
+        assert_eq!(reader.read_frame(&root).unwrap(), map);
+        assert!(matches!(
+            reader.recover_pool(rev.get()),
+            Err(Error::Frame(
+                tidefs_canonical_frame::FrameError::HeaderMismatch
+            ))
+        ));
     }
 
     #[test]

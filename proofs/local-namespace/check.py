@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                  'HandleSession', 'EmitHandleSession', 'PinRefresh', 'EmitPinRefresh', 'FileKey', 'EmitFileKey',
                  'FileRevision', 'EmitFileRevision', 'SparseRow', 'EmitSparseRow', 'SparseRead', 'EmitSparseRead',
                  'SparseSeek', 'EmitSparseSeek', 'FileLength', 'EmitFileLength', 'EditLayout', 'EmitEditLayout',
-                 'EditBytes', 'EmitEditBytes', 'EditReuse', 'EmitEditReuse', 'EditPreflight', 'EmitEditPreflight',
+                 'EditBytes', 'EmitEditBytes', 'EditReuse', 'EmitEditReuse', 'EditPreflight', 'EditRows', 'EmitEditPreflight',
                  'EditReserve', 'EmitEditReserve', 'RootPublication', 'WriterSchedule', 'EditPublication', 'EmitEditPublication',
                  'FrameJoin', 'FileProducer', 'EditFence', 'EmitEditFence'):
         src = unit + '.v'
@@ -55,8 +55,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'pass_success', 'pass_reject', 'verified_before_persist', 'failed_preflight_no_write', 'preflight_admits_exactly',
                 'prepared_appends', 'reservation_exact', 'spend_exact', 'admitted_suffix', 'byte_budget_exact', 'one_short_no_append', 'old_tail_free',
                 'publication_metadata', 'rotation_upper', 'selected_file_generations', 'older_graph_unchanged', 'edit_cut_graph', 'file_ends_in_seal', 'confirmed_state',
-                'entered_labels_trace', 'evidence_fenced', 'every_append_fenced', 'failed_allocator_no_labels', 'durable_images', 'ordinal_extent']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence.\n' + ''.join(
+                'entered_labels_trace', 'evidence_fenced', 'every_append_fenced', 'failed_allocator_no_labels', 'durable_images', 'ordinal_extent', 'prepared_slots', 'prepared_rebuilds', 'same_slot',
+                'sequence_exact', 'indexed_rows', 'row_position', 'owned_row', 'cache_matches_wire', 'misplaced_header']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
@@ -66,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
         ('rename-policy.out', member / 'rename_policy.inc'), ('rename-edits.out', member / 'rename_edits.inc'),
         ('seal-root.out', member / 'seal_root.inc'), ('birth-publication.out', member / 'birth_publication.inc'), ('edit-publication.out', member / 'edit_publication.inc'),
         ('edit-charge.out', member / 'edit_charge.inc'), ('append-fits.out', member / 'append_fits.inc'),
-        ('edit-preflight.out', member / 'edit_preflight.inc'), ('edit-reuse.out', member / 'edit_reuse.inc'), ('edit-overlap.out', member / 'edit_overlap.inc'), ('edit-bytes.out', member / 'edit_bytes.inc'),
+        ('edit-row.out', member / 'edit_row.inc'), ('edit-preflight.out', member / 'edit_preflight.inc'), ('edit-reuse.out', member / 'edit_reuse.inc'), ('edit-overlap.out', member / 'edit_overlap.inc'), ('edit-bytes.out', member / 'edit_bytes.inc'),
         ('edit-count.out', member / 'edit_count.inc'), ('edit-width.out', member / 'edit_width.inc'),
         ('edit-map.out', member / 'edit_map.inc'), ('file-length.out', member / 'file_length.inc'), ('sparse-seek.out', member / 'sparse_seek.inc'), ('read-step.out', member / 'read_step.inc'), ('read-piece.out', member / 'read_piece.inc'),
         ('chunk-select.out', member / 'chunk_select.inc'), ('chunk-span.out', member / 'chunk_span.inc'),
