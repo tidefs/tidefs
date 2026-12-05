@@ -205,7 +205,7 @@ impl<'a> FileEdit<'a> {
     }
     fn bounds(&self, i: usize) -> (usize, std::ops::Range<usize>) {
         let base = i * MAX_PAYLOAD;
-        let size = (self.len - base).min(MAX_PAYLOAD);
+        let size = include!("edit_width.inc");
         let overlap = self.at.max(base)..(self.at + self.span()).min(base + size);
         (size, overlap)
     }
@@ -250,7 +250,7 @@ impl LocalPool {
         {
             return Err(Error::FileTooLarge);
         }
-        let count = edit.len.div_ceil(MAX_PAYLOAD).max(1);
+        let count = include!("edit_count.inc");
         let old_count = old.map_or(0, FileData::count);
         let prior = |i| old.and_then(|f| f.data_at(i));
         let without_write = |i| -> Option<Chunk> {
@@ -272,7 +272,7 @@ impl LocalPool {
             }
         };
         let changes = (0..count).filter(|&i| without_write(i).is_none()).count();
-        let indirect = count > 1 || matches!(without_write(0), Some(Chunk::Hole(_)));
+        let indirect = include!("edit_map.inc");
         self.reserve(metadata_frames + changes as u64 + u64::from(indirect))?;
         let read_old = |member: &mut FreshMember, p: FramePlacement| {
             member

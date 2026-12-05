@@ -586,6 +586,8 @@ fn mounted_ranges_cross_data_frames_and_reopen_after_changing_layout() {
     assert_eq!(fs::read(&path).unwrap(), expected);
     let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
     file.set_len(C as u64).unwrap(); // indirect -> direct, retaining the exact first frame
+    let direct = file.metadata().unwrap();
+    assert_eq!((direct.len(), direct.blocks()), (C as u64, 8));
     file.set_len((C + 7) as u64).unwrap(); // direct -> indirect, discarded tail must not return
     file.sync_all().unwrap();
     drop(file);
@@ -593,7 +595,11 @@ fn mounted_ranges_cross_data_frames_and_reopen_after_changing_layout() {
     let guard = mount(dir, false, floor + 6);
     expected.truncate(C);
     expected.resize(C + 7, 0);
-    assert_eq!(fs::metadata(&path).unwrap().ino(), ino);
+    let grown = fs::metadata(&path).unwrap();
+    assert_eq!(
+        (grown.ino(), grown.len(), grown.blocks()),
+        (ino, (C + 7) as u64, 16)
+    );
     assert_eq!(fs::read(path).unwrap(), expected);
     drop(unmount(guard));
 }
