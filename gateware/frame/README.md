@@ -105,10 +105,11 @@ both arrival orders, changed fields, a damaged frame, abort and reset/reuse.
 `VerifyReplay.v` tests the combined rule at that port, including command
 changes after start and cancellation before the last root round.
 `VerifyCircuit.v` checks the compiler's one-step correspondence theorem for
-the combined rule. It does not prove that the comparator's circuit-to-action
-translation in `embed` preserves meaning for all inputs; that correspondence
-is currently tested. The header/padding predicates have one source in
-`FrameCheck.v`, and unsupported gate kinds fail rule typechecking.
+the combined rule. `FlagHistory.stable_frame_layout` checks the two embedded
+header and padding comparators against the history of accepted words. On a
+stable-local offer the header matches the captured manifest and every byte
+after the payload is zero. This is a proof about these comparator instances,
+not a general correctness theorem for `embed` or the hash engine.
 
 ## Fixed-frame hash engine
 

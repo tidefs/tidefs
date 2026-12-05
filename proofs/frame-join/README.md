@@ -186,16 +186,32 @@ the next capture erases it before it can count toward a new frame. Positions
 128 and above cannot increment, so `frame_count_history` is an equality with
 the sequence length, not an equality modulo 256.
 
-This identifies the 4096 bytes used for the count. It does not yet prove that
-the header and padding flags or the returned digest were computed from those
-same bytes. An arbitrary state with `ReceiptSeen` set is not proof of a fence.
+## Header and padding of the accepted frame
+
+`FlagHistory.stable_frame_layout` uses the same accepted words as the counter.
+After a committed capture, a stable-local offer requires a 4096-byte frame
+whose first 64 bytes encode the fixed magic and format version, followed by
+the captured kind, payload length, object, version, ordinal and dataset. Every
+byte from offset `64 + payload_length` through the end of the frame is zero.
+For a zero-length payload this includes byte 64; at the maximum length of
+4032 there is no padding. Payload bytes themselves are unconstrained here.
+
+`FlagCycle.compiled_header` and `compiled_padding` trace the writes in the
+compiled slot to the actual `FrameCheck` gates. A committed capture clears
+both flags. Quiet ticks hold them; each counted word updates them using the
+previous flags. A later clean word cannot hide an earlier error. The history
+proof indexes words by the number of earlier transfers, so stalls do not
+shift either the header comparison or the padding boundary.
+
+The returned digest is not yet proved to be the BLAKE3 hash of those same
+bytes. An arbitrary state with `ReceiptSeen` set is not proof of a fence.
 
 **Open refinement obligations.** Relate the actual slot registers, accepted beats,
 command/binding map and outstanding storage effects to the abstract slot and
 trace. For each admitted concrete execution, each tick or software step must
 stutter or emit legal abstract events, including reset/abort and result transfer.
 The execution history must still establish tag freshness at admission and show
-that the error flags and hash describe exactly the accepted frame bytes.
+that the hash was computed over exactly the accepted frame bytes.
 Justify the mapping of successful file/device fences separately for
 each admitted backing profile. An unknown fence return need not mean the bytes
 are absent. The present projection allows conservative rejection and does not

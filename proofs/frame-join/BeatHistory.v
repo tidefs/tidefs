@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Koika Require Import CircuitSemantics LoweredSemantics Lowering PrimitiveProperties CompilerCorrectness.LoweringCorrectness.
-Require Import FrameVerify SlotPort SlotIdentity SlotCycle SlotHold SlotRetire SlotStable SlotVerdict ReceiptWrite ReceiptCycle ReceiptLifetime ReceiptOrigin BeatWrite BeatCount.
+Require Import FrameVerify SlotPort SlotIdentity SlotCycle SlotHold SlotRetire SlotStable SlotVerdict ReceiptWrite ReceiptCycle ReceiptLifetime ReceiptOrigin BeatWrite EventCycle BeatCount.
 Local Notation regs := (ContextEnv.(env_t) R).
 Local Notation state := (ContextEnv.(env_t) (fun r => bits (width r))).
 Definition event (s:regs) (io:responder) := tick_event (lower_r s) (lower_sigma io).
