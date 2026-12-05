@@ -84,3 +84,96 @@ fn create_publishes_a_reopenable_genesis_and_never_reformats_a_member() {
     assert_eq!(status["root_digest"].as_str().unwrap().len(), 64);
     assert_eq!(status["root_digest"], created["root_digest"]);
 }
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn offline_dataset_creation_checks_admission_before_takeover() {
+    use tidefs_local_member::{
+        DatasetId, MemberIdentity, MemberReader, ReadOnlyNamespace, LABEL_AREA_BYTES,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| cli(dir.path(), args);
+    let identity = MemberIdentity {
+        pool: [0xaa; 16],
+        member: [0xbb; 16],
+    };
+    let path = dir.path().join("member");
+    let flags = [
+        "--devices",
+        "member",
+        "--canonical-member",
+        MEMBER,
+        "--json",
+    ];
+    let fs_target = format!("{POOL}/{}", "cc".repeat(16));
+    let vol_target = format!("{POOL}/{}", "dd".repeat(16));
+    let size = (2 * LABEL_AREA_BYTES + 11 * 4096).to_string(); // just fits all three publications
+    let created = report(run(&[
+        &[
+            "pool",
+            "create",
+            POOL,
+            "--member-bytes",
+            &size,
+            "--file-devices",
+        ][..],
+        &flags,
+    ]
+    .concat()));
+    let create_fs = [&["filesystem", "create", &fs_target][..], &flags].concat();
+    let create_volume = [
+        &["volume", "create", &vol_target, "--size", "8192"][..],
+        &flags,
+    ]
+    .concat();
+    let refused = |args: &[&str], reason: &str| {
+        let output = run(args);
+        assert!(!output.status.success());
+        let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(error["error"].as_str().unwrap().contains(reason), "{error}");
+    };
+    let report_status = || report(run(&[&["pool", "status", POOL][..], &flags].concat()));
+    refused(
+        &[&create_fs[..], &["--minimum-generation", "2"]].concat(),
+        "RootBelowFloor",
+    );
+    assert_eq!(report_status()["root_digest"], created["root_digest"]);
+    let fs = report(run(&create_fs));
+    let ns = ReadOnlyNamespace::open(
+        &path,
+        identity,
+        DatasetId([0xcc; 16]),
+        fs["generation"].as_u64().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ns.entries().count(), 0);
+    refused(&create_volume, "MemberBusy");
+    drop(ns);
+    // A volume may not claim the ID of an existing filesystem.
+    refused(
+        &[
+            &["volume", "create", &fs_target, "--size", "8192"][..],
+            &flags,
+        ]
+        .concat(),
+        "VolumeExists",
+    );
+    assert_eq!(report_status()["root_digest"], fs["root_digest"]);
+    let volume = report(run(&create_volume));
+    let member = MemberReader::open(&path, identity).unwrap();
+    let view = member
+        .recover_pool(volume["generation"].as_u64().unwrap())
+        .unwrap();
+    let vol = DatasetId([0xdd; 16]);
+    assert_eq!(view.volume_capacity(vol), Some(8192));
+    assert_eq!(view.read_volume(vol, 8188, 4).unwrap(), [0; 4]);
+    drop(member);
+    let unused = format!("{POOL}/{}", "ee".repeat(16));
+    let contents = fs::read(&path).unwrap();
+    refused(
+        &[&["filesystem", "create", &unused][..], &flags].concat(),
+        "NoSpace",
+    );
+    assert_eq!(fs::read(path).unwrap(), contents);
+    assert_eq!(report_status()["root_digest"], volume["root_digest"]);
+}
