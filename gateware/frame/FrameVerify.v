@@ -2,23 +2,37 @@
 (* One frame at a time. An authenticated command and an ordered full-beat
    stream come from the wrapper. No host digest-done or received-length pin. *)
 From Koika Require Import TypedSemantics Parsing Desugaring TypeInference CircuitSemantics.
-Require FrameCheck FrameHash.
+Require FrameCheck FrameHash ReceiptMatch.
 Import PrimUntyped.
 
-Inductive reg := Hash (r:FrameHash.reg) | Manifest | Tag | Beats | BadHeader | BadPadding | BadSize.
+Inductive reg := Hash (r:FrameHash.reg) | Command | Beats | BadHeader | BadPadding | BadSize
+  | ReceiptSeen | Refused | Aborted | AbortHasDigest.
 Definition width r := match r with
-  | Hash h => FrameHash.width h | Manifest => 688 | Tag => 128 | Beats => 8 | _ => 1 end.
+  | Hash h => FrameHash.width h | Command => 945 | Beats => 8 | _ => 1 end.
 Definition R r := bits_t (width r).
 Inductive port := VerifyIO.
 (* Outputs: start-ready, beat-ready, result-valid, tag, status, digest.
    Inputs, low to high: beat, take, valid, start, reset, last, byte count,
    manifest, tag. The tag is the caller's opaque (session, operation) pair. *)
-Definition Sigma (_:port) : ExternalSignature := {$ bits_t 390 ~> bits_t 1083 $}.
+(* Join extension: outgoing ticket/stable above the Verify port. Incoming
+   join/ticket/binding, receipt-valid/64-byte receipt, addressed abort. *)
+Definition Sigma (_:port) : ExternalSignature := {$ bits_t 455 ~> bits_t 1726 $}.
 Notation expr := (uaction unit string string reg port).
 Definition literal n (x:N) : expr := USugar (UConstBits (Bits.of_N n x)).
 Definition cut off n (a:expr) : expr := UUnop (UBits1 (USlice off n)) a.
 Definition bit i := cut i 1.
 Definition hphase := Hash FrameHash.Phase.
+
+(* One immutable register for the manifest, tag, mode, ticket and binding.
+   These fields are contiguous at [267,1212) on the sampled command bus. *)
+Definition stored off n := cut off n {{ read0(Command) }}.
+Definition manifest := stored 0 688.
+Definition name := stored 688 128.
+Definition mode := stored 816 1.
+Definition ticket := stored 817 64.
+Definition binding := stored 881 64.
+Definition available : expr := {{
+  (!(read0(BadSize) || read0(Refused) || read0(Aborted))) && (read0(hphase) == |3`d0|) }}.
 
 (* Reuse the exact comparator gate trees. Reify only the combinational
    primitives they use; an unsupported primitive produces a *typechecking*
@@ -38,7 +52,7 @@ Fixpoint embed {n} (pins:FrameCheck.pin -> expr) (c:FrameCheck.wire n) : expr :=
     | _ => USugar UErrorInAst end
   | _ => USugar UErrorInAst end.
 Definition pin_value (beat:expr) p : expr :=
-  let field pos len := cut pos len {{read0(Manifest)}} in
+  let field pos len := cut pos len manifest in
   match p with
   | FrameCheck.Beat => beat | FrameCheck.Index => cut 0 7 {{read0(Beats)}}
   | FrameCheck.Kind => field 0 16 | FrameCheck.Length => field 16 32
@@ -55,38 +69,75 @@ Definition pin_value (beat:expr) p : expr :=
    There is no second external callback in the hash update. *)
 Definition advance_hash (hash_bus:expr) : expr :=
   UBind "bus" hash_bus (desugar_action' tt Hash (fun _ => VerifyIO) FrameHash.advance).
-Definition body : expr := {{
+Definition with_status (continuation:expr) : expr := {{
   let fault := read0(BadSize) in
-  let idle := (!fault) && (read0(hphase) == |3`d0|) in
-  let ready := (!fault) && ((read0(hphase) == |3`d1|) || (read0(hphase) == |3`d2|)) in
-  let held := fault || (read0(hphase) == |3`d4|) in
-  let code := if fault then |3`d1| else
-              if held then `embed (pin_value (literal 256 0)) FrameCheck.verdict` else |3`d6| in
-  let hash := if held && !fault then read0(Hash FrameHash.CV) else |256`d0| in
-  let tag := if held then read0(Tag) else |128`d0| in
-  let sample := extcall VerifyIO(idle ++ ready ++ held ++ tag ++ code ++ hash) in
+  let invalid := read0(Refused) in
+  let aborted := read0(Aborted) in
+  let stopped := fault || invalid || aborted in
+  let join := `mode` in
+  let idle := `available` in
+  let ready := (!stopped) && ((read0(hphase) == |3`d1|) || (read0(hphase) == |3`d2|)) in
+  let hashed := (!stopped) && (read0(hphase) == |3`d4|) in
+  let verdict := if hashed then `embed (pin_value (literal 256 0)) FrameCheck.verdict` else |3`d6| in
+  let stable := ((hashed && (verdict == |3`d0|)) && join) && read0(ReceiptSeen) in
+  let held := stopped || stable || (hashed && ((!join) || (verdict != |3`d0|))) in
+  `continuation` }}.
+Definition sample_port : expr := with_status {{
+  let code := if aborted then |3`d7| else if invalid then |3`d6| else if fault then |3`d1|
+              else if held then verdict else |3`d6| in
+  let hash := if held && (hashed || (aborted && read0(AbortHasDigest))) then read0(Hash FrameHash.CV) else |256`d0| in
+  let tag := if held then `name` else |128`d0| in
+  let ticket := if held && join then `ticket` else |64`d0| in
+  extcall VerifyIO(ticket ++ stable ++ idle ++ ready ++ held ++ tag ++ code ++ hash) }}.
+Definition capture : expr := {{
+  when (`available` && `bit 258 {{sample}}`) && !(`bit 259 {{sample}}`) do
+    write0(Command, `cut 267 945 {{sample}}`) }}.
+Definition advance : expr := with_status {{
   let data := `cut 0 256 {{sample}}` in
   let take := `bit 256 {{sample}}` in
   let valid := `bit 257 {{sample}}` in
   let start := `bit 258 {{sample}}` in
   let reset := `bit 259 {{sample}}` in
+  let startJoin := `bit 1083 {{sample}}` in
+  let newTicket := `cut 1084 64 {{sample}}` in
+  let newBinding := `cut 1148 64 {{sample}}` in
+  let newTag := `cut 955 128 {{sample}}` in
+  let invalidStart := (newTicket == |64`d0|) == startJoin in
+  let badJoin := startJoin && ((newBinding == |64`d0|) ||
+    ((`cut 0 64 {{newTag}}` == |64`d0|) || (`cut 64 64 {{newTag}}` == |64`d0|))) in
+  let refuse := (idle && start) && (invalidStart || badJoin) in
+  let pending := (!idle) && (!held) in
+  let abort := (pending && `bit 1725 {{sample}}`) && (newTag == `name`) in
   let accept := ready && valid in
   let wrong := (`cut 261 6 {{sample}}` != |6`d32|) ||
                (`bit 260 {{sample}}` != (read0(Beats) == |8`d127|)) in
-  let stop := reset || (accept && wrong) in
-  (`advance_hash {{stop ++ (idle && start) ++ accept ++ take ++ data}}`);
-  if reset then write0(BadSize, Ob~0)
-  else if fault then (when take do write0(BadSize, Ob~0))
+  let stop := reset || abort || refuse || (accept && wrong) in
+  let receiptBit := `ReceiptMatch.receipt_next {{reset || (held && take)}}
+    {{pending && !(stop || refuse)}} {{read0(ReceiptSeen)}} {{sample}} {{join}}
+    name ticket binding manifest` in
+  (`advance_hash {{stop ++ (idle && start) ++ accept ++ (held && take) ++ data}}`);
+  write0(ReceiptSeen, receiptBit);
+  (if reset || (held && take) then
+     (write0(BadSize, Ob~0); write0(Refused, Ob~0); write0(Aborted, Ob~0))
+   else if abort then (write0(Aborted, Ob~1); write0(AbortHasDigest, hashed))
+   else if refuse then write0(Refused, Ob~1)
+   else when accept && wrong do write0(BadSize, Ob~1));
+  if reset || abort then pass
   else if idle && start then
-    (write0(Manifest, `cut 267 688 {{sample}}`); write0(Tag, `cut 955 128 {{sample}}`);
-     write0(Beats, |8`d0|); write0(BadHeader, Ob~0); write0(BadPadding, Ob~0))
-  else when accept do
-    (if wrong then write0(BadSize, Ob~1)
-     else (write0(BadHeader, `embed (pin_value {{data}}) FrameCheck.header_error`);
+    (write0(Beats, |8`d0|); write0(BadHeader, Ob~0); write0(BadPadding, Ob~0))
+  else when accept && !wrong do
+    (write0(BadHeader, `embed (pin_value {{data}}) FrameCheck.header_error`);
            write0(BadPadding, `embed (pin_value {{data}}) FrameCheck.padding_error`);
-           write0(Beats, read0(Beats) + |8`d1|))) }}.
-Definition checked := tc_rule R Sigma tt (desugar_action tt body).
-Definition tick := extract_success checked (eq_refl true <: is_success checked = true).
+           write0(Beats, read0(Beats) + |8`d1|)) }}.
+Definition sample_sig : tsig string := [("sample",bits_t 1726)].
+Definition sample_check := tc_action R Sigma tt [] (bits_t 1726) (desugar_action tt sample_port).
+Definition capture_check := tc_action R Sigma tt sample_sig unit_t (desugar_action tt capture).
+Definition advance_check := tc_action R Sigma tt sample_sig unit_t (desugar_action tt advance).
+Definition checked_sample := extract_success sample_check (eq_refl true <: is_success sample_check = true).
+Definition checked_capture := extract_success capture_check (eq_refl true <: is_success capture_check = true).
+Definition checked_advance := extract_success advance_check (eq_refl true <: is_success advance_check = true).
+(* One atomic scheduled rule, not three independently firing rules. *)
+Definition tick := TypedSyntax.Bind "sample" checked_sample (TypedSyntax.Seq checked_capture checked_advance).
 Inductive rule_id := Tick.
 Definition schedule : scheduler unit rule_id := Tick |> done.
 Definition rules (_:rule_id) := tick.

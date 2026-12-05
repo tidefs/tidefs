@@ -27,17 +27,55 @@ marker. After an error, the caller must discard the rest of that stream.
 
 | Internal `VerifyIO` port | Fields, least significant first |
 | --- | --- |
-| Caller to verifier | beat (256 bits), take result (1), beat valid (1), start (1), reset (1), last (1), byte count (6), manifest (688), tag (128) |
+| Caller to verifier | beat (256 bits), take result (1), beat valid (1), start (1), reset (1), last (1), byte count (6), manifest (688), tag (128), join (1), ticket (64), binding (64), receipt valid (1), receipt (512), abort (1) |
 | Manifest at start | kind (16), payload length (32), object (128), version (64), ordinal (64), dataset (128), expected digest (256) |
-| Verifier to caller | computed digest (256), status (3), captured tag (128), result valid (1), beat ready (1), start ready (1) |
+| Verifier to caller | computed digest (256), status (3), captured tag (128), result valid (1), beat ready (1), start ready (1), stable local (1), captured join ticket (64) |
 
-The result, including an error, stays valid until the caller takes it or
-resets the context. Reset wins over any transfer on that tick. A complete
-hash is returned even on header, padding or digest mismatch: only **result
-valid and status 0** mean the frame matched. The tag is opaque; the slot
-manager must still authenticate the command, prevent tag reuse, and exclude
-old DMA returns. This port cannot issue a persistence receipt.
+The result stays valid until taken or reset. Reset wins over every transfer
+on its tick. A terminal status of 0 means the frame matched; **stable local**
+also requires a matching receipt. A completed hash is returned even on a
+header, padding or digest mismatch. A framing error has no complete digest.
 
+### Join with a local write
+
+Verify uses ticket zero; Join needs a nonzero session, operation, ticket and
+binding handle. The tag packs session low, operation high. For Join, the rule
+compares the entire receipt against the captured session, operation, ticket,
+handle and expected digest. A receipt can arrive on any tick **after** admission
+while the command is pending. A mismatch is ignored. A match is remembered,
+but cannot override bad frame bytes. When hashing succeeds first, the slot waits
+without exposing a result, even if the caller asserts `take`. It cannot accept
+another command while waiting. The storage adapter, not this slot, earns the
+receipt. With no receipt or abort the slot can wait indefinitely.
+
+An addressed abort uses the input tag: it ends a pending command with status
+7 and returns its computed digest only if one was complete. A terminal result
+is immutable under further aborts or receipts. A refused command returns valid
+status 6 (distinct from *not valid* with status 6). Destructive reset discards
+the slot; it does not cancel DMA or decide an unknown storage outcome. The
+session authority must drain old I/O, authenticate commands and prevent tag
+reuse. This one-slot engine does not implement that authority or a PCIe ring.
+
+The [regular-file adapter](../../crates/tidefs-local-member/src/receipt.rs)
+provides a read-only view of the prepared bytes and an immutable binding to the
+member, pool, frame offset, fixed placement generation, allocation generation
+and expected reference. Dropping a preparation burns its operation number, not
+its extent. `persist()` consumes it and returns the 64-byte receipt only after
+write, `sync_all` and verified readback through the locked member. This is the
+file backend's fence, not a physical power-loss qualification or a committed
+namespace update. This synchronous path permits one outstanding preparation
+and requires a fresh session ID from its caller.
+
+The [receipt substep proof](../../proofs/frame-join/README.md) applies to the
+`ReceiptMatch.receipt_next` expression which writes `ReceiptSeen`. Its pins
+are the sampled bus and captured fields. A separate theorem checks the
+compiled command register across the entire scheduled tick: it holds its old
+word or captures the whole new word on an idle, non-reset start. Neither
+theorem proves that every held result implements the abstract return event.
+
+`JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
+and with a receipt for identical bytes written to a second extent. It checks
+both arrival orders, changed fields, a damaged frame, abort and reset/reuse.
 `VerifyReplay.v` tests the combined rule at that port, including command
 changes after start and cancellation before the last root round.
 `VerifyCircuit.v` checks the compiler's one-step correspondence theorem for
@@ -77,7 +115,7 @@ one round before root completion, reuse with a different frame, an altered
 payload and nonzero padding. `HashCircuit.v` applies the pinned compiler
 theorem to this rule and the constant-propagated next-register circuits.
 It establishes one-step correspondence, not correctness of BLAKE3 for every
-input. The persistence join, RTL emission and board integration remain
+input. The multi-slot controller, RTL emission and board integration remain
 separate obligations.
 
 ## Recheck
@@ -97,7 +135,10 @@ trap 'rm -rf "$scratch"' EXIT
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$scratch/target}"
 cargo run --quiet --locked -p tidefs-canonical-frame --example circuit_vectors \
   > "$scratch/FrameVectors.v"
-gateware/frame/check.sh "$KOIKA_COQ_DIR" "$scratch/FrameVectors.v"
+# TMPDIR must be on a filesystem admitted by the local file member.
+cargo run --quiet --locked -p tidefs-local-member --example join_vector \
+  > "$scratch/JoinVector.v"
+gateware/frame/check.sh "$KOIKA_COQ_DIR" "$scratch/FrameVectors.v" "$scratch/JoinVector.v"
 ```
 
 The generated examples compare the interpreted circuits with the production

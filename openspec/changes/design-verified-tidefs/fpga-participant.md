@@ -5,7 +5,7 @@
 ## What the card decides
 
 Implementation checkpoint: the [canonical frame checker](../../../gateware/frame/README.md)
-captures a manifest and operation tag at start, sends each accepted beat to both the representation checks and fixed-frame BLAKE3 engine, and returns a tagged verification result. It does not yet accept or join storage receipts.
+captures a manifest and operation tag at start, sends each accepted beat to both the representation checks and fixed-frame BLAKE3 engine, and returns a tagged verification result. Its single slot also checks the 64-byte receipt at its input port (the development replay supplies it from a synchronous local file adapter): stable-local needs the verified frame and matching session, operation, ticket, binding handle and digest. The file adapter earns that receipt with a write, file sync and verified readback. Multi-slot admission, DMA containment and physical persistence qualification remain open.
 Its development checks do not establish the proposed end-to-end board role below.
 
 For one authenticated storage-node session, `Verify(frame, expected)` reads **one immutable 4 KiB frame** and checks its BLAKE3-256 against an expected digest obtained independently from the authenticated manifest. The same bytes include the canonical domain/type/format header and payload; compare object/version/ordinal and logical length against the caller's trusted context too. A relocated physical address does not change content identity. The frame codec must reject wrong domain, malformed lengths and noncanonical padding. Large data operations use multiple frames referenced by an authenticated manifest. An empty file uses the file representation; never interpret an absent frame as 4 KiB of verified zeros.
