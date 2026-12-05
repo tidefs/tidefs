@@ -73,6 +73,12 @@ fn create_publishes_a_reopenable_genesis_and_never_reformats_a_member() {
         "--json",
     ]));
     assert_eq!(status["root_copies_match"], true);
+    assert_eq!(status["datasets"], serde_json::json!([]));
+    assert_eq!(status["member_bytes"], 4194304);
+    assert_eq!(
+        status["committed_append_bytes"],
+        4194304 - 2 * 1048576 - 3 * 4096
+    );
     for (field, expected) in [
         ("pool_id", POOL),
         ("member_id", MEMBER),
@@ -174,6 +180,38 @@ fn offline_dataset_creation_checks_admission_before_takeover() {
         &[&["filesystem", "create", &unused][..], &flags].concat(),
         "NoSpace",
     );
-    assert_eq!(fs::read(path).unwrap(), contents);
-    assert_eq!(report_status()["root_digest"], volume["root_digest"]);
+    assert_eq!(fs::read(&path).unwrap(), contents);
+    let status = report_status();
+    assert_eq!(status["root_digest"], volume["root_digest"]);
+    assert_eq!(status["committed_append_bytes"], 0);
+    assert_eq!(
+        status["datasets"],
+        serde_json::json!([
+            {"dataset_id":"cc".repeat(16), "type":"filesystem"},
+            {"dataset_id":"dd".repeat(16), "type":"volume", "volume_capacity_bytes":8192}
+        ])
+    );
+
+    // Corrupt only the volume's own metadata frame. Both root descriptors and
+    // the catalog still verify; status must not print even the intact filesystem.
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+    let offsets: Vec<_> = contents
+        .chunks_exact(FRAME_BYTES)
+        .enumerate()
+        .filter(|(_, frame)| &frame[..8] == b"TIDEFRM\0" && frame[48..64] == [0xdd; 16])
+        .map(|(index, _)| (index * FRAME_BYTES + HEADER_BYTES) as u64)
+        .collect();
+    let [offset] = offsets[..] else {
+        panic!("expected one empty volume frame")
+    };
+    let raw = fs::OpenOptions::new().write(true).open(path).unwrap();
+    raw.write_all_at(&[contents[offset as usize] ^ 1], offset)
+        .unwrap();
+    raw.sync_all().unwrap();
+    for opts in [&flags[..], &flags[..flags.len() - 1]] {
+        let output = run(&[&["pool", "status", POOL][..], opts].concat());
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("DigestMismatch"));
+    }
 }
