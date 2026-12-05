@@ -15,6 +15,8 @@ use file_data::{FileData, FileEdit};
 mod file_edit_receipt;
 #[path = "file_edit_scope.rs"]
 mod file_edit_scope;
+#[path = "hard_link.rs"]
+mod hard_link;
 #[path = "namespace_barrier.rs"]
 mod namespace_barrier;
 // The pure selector comes from the Rocq rename model; see proofs/local-namespace.
@@ -436,7 +438,33 @@ impl LocalPool {
             return Err(Error::NoSpace);
         }
         s.names.insert(name.to_vec(), n);
-        self.publish_names(id, s, g, None)
+        self.finish_link(id, s, g, n, name, FreshMember::publish_root)
+    }
+    fn finish_link(
+        &mut self,
+        id: DatasetId,
+        mut s: Filesystem,
+        g: NonZeroU64,
+        n: NonZeroU64,
+        name: &[u8],
+        publish: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
+    ) -> Result<RootStamp, Error> {
+        let file = fs(&self.catalog, id)?
+            .inodes
+            .get(&n)
+            .ok_or(Error::NameNotFound)?
+            .clone();
+        let link = hard_link::Link {
+            id,
+            inode: n,
+            name,
+            file: &file,
+        };
+        self.reserve(4)?;
+        s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names, g)?)?;
+        self.finish_fs_using(id, s, g, |writer, roots| {
+            link.publish(writer, roots, publish)
+        })
     }
     fn unlink_file(&mut self, id: DatasetId, name: &[u8]) -> Result<RootStamp, Error> {
         let g = self.revision()?;

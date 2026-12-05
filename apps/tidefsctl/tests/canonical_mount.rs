@@ -1083,6 +1083,16 @@ fn mounted_create_reserves_its_name_and_publication_before_appending() {
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_create_does_not_return_a_handle_if_recovery_cannot_read_a_sibling() {
+    damaged_name_publication(false);
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_link_refuses_an_unreadable_source_before_writing_labels() {
+    damaged_name_publication(true);
+}
+
+fn damaged_name_publication(link: bool) {
     use std::os::unix::fs::{FileExt, OpenOptionsExt};
     use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
     let t = tempfile::tempdir().unwrap();
@@ -1106,31 +1116,48 @@ fn mounted_create_does_not_return_a_handle_if_recovery_cannot_read_a_sibling() {
     let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
     raw.write_all_at(b"!", hits[0]).unwrap();
     raw.sync_all().unwrap();
-    let create = |name: &str| {
-        fs::OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .mode(0o600)
-            .open(point.join(name))
+    let publish = |name: &str| {
+        if link {
+            fs::hard_link(point.join("sibling"), point.join(name))
+        } else {
+            fs::OpenOptions::new()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .mode(0o600)
+                .open(point.join(name))
+                .map(drop)
+        }
     };
-    let result = create("new");
+    let result = publish("new");
     raw.write_all_at(&data[..1], hits[0]).unwrap();
     raw.sync_all().unwrap();
     assert_eq!(
         result
-            .expect_err("create returned an unusable handle")
+            .expect_err("namespace operation acknowledged despite unreadable data")
             .raw_os_error(),
         Some(5)
     );
-    assert_eq!(create("retry").unwrap_err().raw_os_error(), Some(5));
+    assert_eq!(publish("retry").unwrap_err().raw_os_error(), Some(5));
     drop(raw);
     let _dir = unmount(guard);
     let r = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
     let v = r.recover_pool(prior.generation.get()).unwrap();
     assert_eq!(v.read_named_file(FS, b"sibling").unwrap(), data);
-    // Label I/O succeeded; after repairing the sibling, the unacknowledged create is visible.
-    assert_eq!(v.read_named_file(FS, b"new").unwrap(), b"");
+    if link {
+        // Unlike create, link must verify this existing file before publishing.
+        let after = fs::read(&member).unwrap();
+        let labels = LABEL_AREA_BYTES as usize;
+        assert!(after[..labels] == before[..labels]);
+        assert!(after[after.len() - labels..] == before[before.len() - labels..]);
+        assert!(matches!(
+            v.read_named_file(FS, b"new"),
+            Err(tidefs_local_member::Error::NameNotFound)
+        ));
+    } else {
+        // After repairing the sibling, the unacknowledged create is visible.
+        assert_eq!(v.read_named_file(FS, b"new").unwrap(), b"");
+    }
     assert!(matches!(
         v.read_named_file(FS, b"retry"),
         Err(tidefs_local_member::Error::NameNotFound)

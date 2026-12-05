@@ -322,6 +322,73 @@ mod tests {
     }
 
     #[test]
+    fn hard_link_refuses_a_misdirected_name_and_a_label_time_read_failure() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for fault in ["wrong alias", "renamed sibling", "label-time file damage"] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 80 * BLOCK).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(id, b"a", b"same").unwrap();
+            let prior = p.create_file(id, b"b", b"same").unwrap();
+            let h = p.open_file(id, b"a").unwrap();
+            let n = h.inode;
+            let g = p.revision().unwrap();
+            let mut s = fs(&p.catalog, id).unwrap().clone();
+            let at =
+                s.inodes.get(&n).unwrap().root.offset + tidefs_canonical_frame::HEADER_BYTES as u64;
+            let other = *s.names.get(b"b".as_slice()).unwrap();
+            s.names.insert(
+                b"alias".to_vec(),
+                if fault == "wrong alias" { other } else { n },
+            );
+            if fault == "renamed sibling" {
+                s.names.remove(b"b".as_slice());
+                s.names.insert(b"collateral".to_vec(), other);
+            }
+            let mut labels = false;
+            let r = p.finish_link(id, s, g, n, b"alias", |w, roots| {
+                labels = true;
+                if fault == "label-time file damage" {
+                    w.publish_with_damage(roots, at)
+                } else {
+                    w.publish_root(roots)
+                }
+            });
+            assert!(
+                r.is_err(),
+                "acknowledged invalid hard link ({fault}): {r:?}"
+            );
+            assert_eq!(labels, fault == "label-time file damage");
+            assert!(!fs(&p.catalog, id)
+                .unwrap()
+                .names
+                .contains_key(b"alias".as_slice()));
+            assert!(matches!(p.read_handle(&h), Err(Error::WriterFenced)));
+            drop(p);
+            let rd = MemberReader::open(&path, owner).unwrap();
+            if labels {
+                assert!(rd.recover_root(g.get()).is_ok());
+                assert!(rd.recover_pool(g.get()).is_err());
+            } else {
+                let v = rd.recover_pool(prior.generation.get()).unwrap();
+                assert_eq!(v.stamp(), prior);
+                assert_eq!(v.read_named_file(id, b"a").unwrap(), b"same");
+                assert_eq!(v.read_named_file(id, b"b").unwrap(), b"same");
+                assert!(matches!(
+                    v.read_named_file(id, b"alias"),
+                    Err(Error::NameNotFound)
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn birth_refuses_wrong_initial_bytes_and_detects_damage_during_label_io() {
         let t = tempfile::tempdir().unwrap();
         let owner = MemberIdentity {
