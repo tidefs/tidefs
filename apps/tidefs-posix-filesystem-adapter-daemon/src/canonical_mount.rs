@@ -54,6 +54,10 @@ pub(super) fn run(_: CanonicalMount) -> Result<(), String> {
 #[cfg(target_os = "linux")]
 pub(super) use linux::mount as run;
 
+#[cfg(any(test, target_os = "linux"))]
+#[path = "lookup_refs.rs"]
+mod lookup_refs;
+
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
@@ -121,8 +125,7 @@ mod linux {
         }
         fn remember(&mut self, ino: u64) {
             if self.view.is_writable() {
-                let refs = self.lookups.entry(ino).or_default();
-                *refs = refs.saturating_add(1);
+                lookup_refs::account(&mut self.lookups, ino, lookup_refs::Event::EntryReply);
             }
         }
         fn file(&self, ino: u64, fh: u64) -> Result<(NonZeroU64, i32), i32> {
@@ -216,14 +219,7 @@ mod linux {
             }
         }
         fn forget(&mut self, _: &Request<'_>, ino: u64, nlookup: u64) {
-            if let Some(refs) = self.lookups.get_mut(&ino) {
-                if *refs != u64::MAX {
-                    *refs = refs.saturating_sub(nlookup);
-                    if *refs == 0 {
-                        self.lookups.remove(&ino);
-                    }
-                }
-            }
+            lookup_refs::account(&mut self.lookups, ino, lookup_refs::Event::Forget(nlookup));
         }
         fn create(
             &mut self,

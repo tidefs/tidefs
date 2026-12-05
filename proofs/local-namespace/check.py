@@ -19,17 +19,18 @@ args = parser.parse_args()
 with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     work = Path(tmp)
     for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'LastLink', 'EmitLastLink',
-                 'PinSweep', 'EmitPinSweep'):
+                 'PinSweep', 'EmitPinSweep', 'LookupRefs', 'EmitLookupRefs'):
         src = unit + '.v'
         shutil.copyfile(here / src, work / src)
         subprocess.run(['rocq', 'c', '-q', '-output-directory', '.', src], cwd=work, check=True)
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep'], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs'], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines',
                 'protect_exact', 'retained_exact', 'placement_exact', 'dropped_witness',
-                'live_pin_preserved', 'idle_detached_released', 'file_ref_exact']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep.\n' + ''.join(
+                'live_pin_preserved', 'idle_detached_released', 'file_ref_exact', 'saturation_sticky', 'accounted',
+                'absent_quiescent', 'live_protected', 'slot_exact', 'map_refines']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep LookupRefs.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
@@ -38,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     for rendered, artifact in [
         ('rename-policy.out', member / 'rename_policy.inc'), ('rename-edits.out', member / 'rename_edits.inc'),
         ('last-link.out', member / 'last_link.inc'), ('pin-sweep.out', member / 'pin_sweep.inc'),
-        ('pin-external.out', adapter / 'pin_external.inc'),
+        ('pin-external.out', adapter / 'pin_external.inc'), ('lookup-update.out', adapter / 'lookup_update.inc'),
     ]:
         output = (work / rendered).read_text(encoding='ascii')
         expr = re.fullmatch(r'\s*=\s*"([^"]+)"\s*:\s*string\s*', output)
