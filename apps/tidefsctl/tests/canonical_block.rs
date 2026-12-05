@@ -210,6 +210,20 @@ fn acknowledged_block_write_survives_server_loss_and_torn_takeover() {
     let mut hole = [1; 4096];
     dev.read_exact_at(&mut hole, 0).unwrap();
     assert_eq!(hole, [0; 4096]);
+    // On the recovered export, replace one block between two separately
+    // allocated sentinels and compare the entire volume, not just its neighbors.
+    let volume_len = 128 * 1024;
+    let tail = vec![0xb7; 4096];
+    dev.write_all_at(&tail, (volume_len - 4096) as u64).unwrap();
+    dev.sync_all().unwrap();
+    let patch = vec![0x35; 4096];
+    let mid = 64 * 1024;
+    dev.write_all_at(&patch, mid as u64).unwrap();
+    dev.sync_all().unwrap();
+    let mut wanted = vec![0; volume_len];
+    wanted[off as usize - 4096..off as usize + 3 * 4096].copy_from_slice(&full);
+    wanted[volume_len - 4096..].copy_from_slice(&tail);
+    wanted[mid..mid + 4096].copy_from_slice(&patch);
     drop(dev);
     let pid = srv.0.id().to_string();
     assert!(Command::new("kill")
@@ -226,6 +240,16 @@ fn acknowledged_block_write_survives_server_loss_and_torn_takeover() {
         assert!(Instant::now() < end, "shutdown timeout");
         thread::sleep(Duration::from_millis(20));
     }
+    drop(srv);
+    let (fresh, dev, _) = attach(&member, root.generation.get());
+    let mut reread = vec![0; volume_len];
+    dev.read_exact_at(&mut reread, 0).unwrap();
+    assert!(
+        reread == wanted,
+        "out-of-range volume bytes changed after reopen"
+    );
+    drop(dev);
+    drop(fresh);
 }
 
 // RLIMIT_FSIZE allows a prefix of one real pwrite. Linux kills the CLI on

@@ -139,6 +139,8 @@ mod live_volume_read;
 mod volume_flush;
 #[path = "volume_receipt.rs"]
 mod volume_receipt;
+#[path = "volume_scope.rs"]
+mod volume_scope;
 struct VolumeReview<'a> {
     id: DatasetId,
     offset: u64,
@@ -529,6 +531,12 @@ impl LocalPool {
         ) -> Result<FramePlacement, Error>,
         publish: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<RootStamp, Error> {
+        // Both maps are immutable from here through final on-media readback.
+        // Reject out-of-range edits before appending the catalog or labels.
+        if let Some(r) = &review {
+            volume_scope::check(r, &self.catalog, &catalog)
+                .inspect_err(|_| self.member.fenced = true)?;
+        }
         let pool = self.member.member.identity.pool;
         let cat = encode_catalog(&self.member, g, &catalog)?;
         self.reserve(if self.member.head.is_none() { 3 } else { 2 })?;
@@ -771,6 +779,99 @@ mod tests {
             let v = m.recover_pool(0).unwrap();
             assert_eq!(v.stamp(), tip);
             assert_eq!(v.read_volume(vol, 0, 4).unwrap(), b"held");
+        }
+    }
+
+    #[test]
+    fn a_valid_map_changing_an_unrequested_ordinal_cannot_publish() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for fault in ["drop suffix", "revive prefix", "fill hole"] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 80 * BLOCK).unwrap();
+            p.create_volume(id, BLOCK * 8).unwrap();
+            // All placements are authentic, including this old version of the
+            // prefix. The malformed candidate has a correct requested frame.
+            p.write_volume(id, 0, b"history").unwrap();
+            let Some(Dataset::Volume(prior)) = p.catalog.get(&id.0) else {
+                unreachable!()
+            };
+            let retired = prior.chunks[&0];
+            p.write_volume(id, 0, b"present").unwrap();
+            let tip = p.write_volume(id, 6 * CHUNK, b"suffix").unwrap();
+            let g = p.revision().unwrap();
+            let mut catalog = p.catalog.clone();
+            let Some(Dataset::Volume(target)) = catalog.get_mut(&id.0) else {
+                unreachable!()
+            };
+            let wanted = vec![42; MAX_PAYLOAD];
+            let at = 3 * CHUNK;
+            let entry = p
+                .member
+                .persist_frame(key(id, Kind::Data, 3, g), &wanted)
+                .unwrap();
+            target.chunks.insert(3, entry);
+            match fault {
+                "drop suffix" => {
+                    target.chunks.remove(&6).unwrap();
+                }
+                "revive prefix" => {
+                    target.chunks.insert(0, retired);
+                }
+                _ => {
+                    let unrelated = p
+                        .member
+                        .persist_frame(key(id, Kind::Data, 1, g), &vec![17; MAX_PAYLOAD])
+                        .unwrap();
+                    target.chunks.insert(1, unrelated);
+                }
+            }
+            target.manifest = p
+                .member
+                .persist_frame(
+                    key(id, Kind::Metadata, 0, g),
+                    &encode_map(&p.member, id, g.get(), target.capacity, &target.chunks).unwrap(),
+                )
+                .unwrap();
+            let staged = std::fs::read(&path).unwrap();
+            let updates = [(3, wanted.clone())];
+            let result = p.commit_using(
+                catalog,
+                g,
+                Some(VolumeReview {
+                    id,
+                    offset: at,
+                    input: &wanted,
+                    updates: &updates,
+                }),
+                FreshMember::persist_frame,
+                FreshMember::publish_root,
+            );
+            assert!(
+                matches!(result, Err(Error::InvalidVolume)),
+                "accepted an out-of-range map edit ({fault}): {result:?}"
+            );
+            assert!(matches!(
+                p.write_volume(id, at, &wanted),
+                Err(Error::WriterFenced)
+            ));
+            drop(p);
+            assert!(
+                std::fs::read(&path).unwrap() == staged,
+                "scope rejection appended additional metadata or labels"
+            );
+            let r = MemberReader::open(&path, owner).unwrap();
+            let v = r.recover_pool(0).unwrap();
+            assert_eq!(v.stamp(), tip);
+            assert_eq!(v.read_volume(id, 0, 7).unwrap(), b"present");
+            assert_eq!(v.read_volume(id, CHUNK, 1).unwrap(), [0]);
+            assert_eq!(v.read_volume(id, at, 1).unwrap(), [0]);
+            assert_eq!(v.read_volume(id, 6 * CHUNK, 6).unwrap(), b"suffix");
         }
     }
 
