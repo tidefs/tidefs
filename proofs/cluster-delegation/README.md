@@ -83,3 +83,10 @@ advance beyond the predecessor and entries in its request. The model assumes
 TLS supplies the authentic leaf and the decoder supplies the envelope fields.
 The socket and codec tests check those boundaries; the proof does not verify
 TLS, the Rust parser, or OpenRaft.
+
+`InFlightOffer.v` follows an offer selected from one applied reservation across
+arbitrary authority and holder steps. The original owner and grant remain in
+the table, or that holder can already return that grant permanently. Once the
+row is gone, redelivering the captured offer cannot admit a use. The release
+step assumes authenticated drain evidence for the matching owner/serial; the
+return protocol implements that premise rather than proving it cryptographically.

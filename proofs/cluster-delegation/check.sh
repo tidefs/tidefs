@@ -4,13 +4,13 @@ set -eu
 src=$(cd "$(dirname "$0")" && pwd -P)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/tidefs-delegation.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-cp "$src/Holder.v" "$src/CountedHolder.v" "$src/CachePublish.v" "$src/Reservations.v" "$src/CommittedPrefix.v" "$src/WriterWait.v" "$src/ReturnWire.v" "$src/VoterReply.v" "$src/EmitReturn.v" "$src/Extract.v" "$src/handoff.ml" "$tmp/"
+cp "$src/Holder.v" "$src/CountedHolder.v" "$src/CachePublish.v" "$src/Reservations.v" "$src/InFlightOffer.v" "$src/CommittedPrefix.v" "$src/WriterWait.v" "$src/ReturnWire.v" "$src/VoterReply.v" "$src/EmitReturn.v" "$src/Extract.v" "$src/handoff.ml" "$tmp/"
 cd "$tmp"
-for m in Holder CountedHolder CachePublish Reservations CommittedPrefix WriterWait VoterReply ReturnWire EmitReturn Extract; do coqc -q -output-directory . "$m.v"; done
-coqchk -silent Reservations CommittedPrefix WriterWait Holder CountedHolder CachePublish VoterReply ReturnWire
+for m in Holder CountedHolder CachePublish Reservations InFlightOffer CommittedPrefix WriterWait VoterReply ReturnWire EmitReturn Extract; do coqc -q -output-directory . "$m.v"; done
+coqchk -silent Reservations InFlightOffer CommittedPrefix WriterWait Holder CountedHolder CachePublish VoterReply ReturnWire
 python3 "$src/return_record.py"
-set -- return_permanent no_resurrection read_grant_cannot_write cannot_return_undrained no_competing_writer release_exact qualified_return_exact reachable_good begin_count finish_count ready_exact recalled_fill_cannot_publish publish_requires_read_view writer_waits_for_each_committed_return durable_prefix replay_preserves_earlier_decisions reply_unique_context distinct_targets_require_distinct_tls_peers partial_cannot_advance_past_batch
-printf 'Require Import Holder CountedHolder CachePublish Reservations CommittedPrefix WriterWait VoterReply ReturnWire.\n' > Audit.v
+set -- return_permanent no_resurrection read_grant_cannot_write cannot_return_undrained no_competing_writer release_exact qualified_return_exact reachable_good begin_count finish_count ready_exact recalled_fill_cannot_publish publish_requires_read_view writer_waits_for_each_committed_return durable_prefix replay_preserves_earlier_decisions reply_unique_context distinct_targets_require_distinct_tls_peers partial_cannot_advance_past_batch delivered_offer_backed_or_retired delayed_offer_cannot_admit_after_removal
+printf 'Require Import Holder CountedHolder CachePublish Reservations InFlightOffer CommittedPrefix WriterWait VoterReply ReturnWire.\n' > Audit.v
 for t in "$@"; do
   printf 'Print Assumptions %s.\n' "$t" >> Audit.v
   echo 'Closed under the global context' >> expected
