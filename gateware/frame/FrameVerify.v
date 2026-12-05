@@ -82,13 +82,18 @@ Definition with_status (continuation:expr) : expr := {{
   let stable := ((hashed && (verdict == |3`d0|)) && join) && read0(ReceiptSeen) in
   let held := stopped || stable || (hashed && ((!join) || (verdict != |3`d0|))) in
   `continuation` }}.
-Definition sample_port : expr := with_status {{
+(* Private status word, low first: digest, code, held, ready, idle, stable,
+   hashed. Only the formatter below emits an identity on the external port. *)
+Definition status_word : expr := with_status {{
   let code := if aborted then |3`d7| else if invalid then |3`d6| else if fault then |3`d1|
               else if held then verdict else |3`d6| in
   let hash := if held && (hashed || (aborted && read0(AbortHasDigest))) then read0(Hash FrameHash.CV) else |256`d0| in
+  hashed ++ stable ++ idle ++ ready ++ held ++ code ++ hash }}.
+Definition format_offer : expr := {{
+  let held := `bit 259 {{status}}` in
   let tag := if held then `name` else |128`d0| in
-  let ticket := if held && join then `ticket` else |64`d0| in
-  extcall VerifyIO(ticket ++ stable ++ idle ++ ready ++ held ++ tag ++ code ++ hash) }}.
+  let ticket := if held && `mode` then `ticket` else |64`d0| in
+  ticket ++ `cut 259 4 {{status}}` ++ tag ++ `cut 0 259 {{status}}` }}.
 Definition capture : expr := {{
   when (`available` && `bit 258 {{sample}}`) && !(`bit 259 {{sample}}`) do
     write0(Command, `cut 267 945 {{sample}}`) }}.
@@ -130,11 +135,25 @@ Definition advance : expr := with_status {{
            write0(BadPadding, `embed (pin_value {{data}}) FrameCheck.padding_error`);
            write0(Beats, read0(Beats) + |8`d1|)) }}.
 Definition sample_sig : tsig string := [("sample",bits_t 1726)].
-Definition sample_check := tc_action R Sigma tt [] (bits_t 1726) (desugar_action tt sample_port).
+Definition status_sig : tsig string := [("status", bits_t 264)].
+Definition status_check sig := tc_action R Sigma tt sig (bits_t 264) (desugar_action tt status_word).
+Definition closed_status := extract_success (status_check []) (eq_refl true <: is_success (status_check []) = true).
+Definition format_check := tc_action R Sigma tt status_sig (bits_t 455) (desugar_action tt format_offer).
+Definition checked_format := extract_success format_check (eq_refl true <: is_success format_check = true).
+Definition checked_offer := TypedSyntax.Bind "status" closed_status checked_format.
+(* Exchange exactly once. On backpressure fail the atomic rule before it can
+   update any register. Reset or take releases the hold. The guard reads the
+   valid bit of the very word passed to VerifyIO, not a second status test. *)
+Definition offer_sig : tsig string := [("offer",bits_t 455)].
+Definition reply_sig : tsig string := ("reply",bits_t 1726)::offer_sig.
+Definition reply_check := tc_action R Sigma tt reply_sig (bits_t 1726) (desugar_action tt {{
+  if `bit 387 {{offer}}` && !(`bit 256 {{reply}}` || `bit 259 {{reply}}`) then fail(1726) else reply }}).
+Definition checked_reply := extract_success reply_check (eq_refl true <: is_success reply_check = true).
+Definition checked_sample := TypedSyntax.Bind "offer" checked_offer
+  (TypedSyntax.Bind "reply" (TypedSyntax.ExternalCall (Sigma:=Sigma) VerifyIO (TypedSyntax.Var (MemberHd ("offer",bits_t 455) []))) checked_reply).
 Definition capture_check := tc_action R Sigma tt sample_sig unit_t (desugar_action tt capture).
-Definition advance_check := tc_action R Sigma tt sample_sig unit_t (desugar_action tt advance).
-Definition checked_sample := extract_success sample_check (eq_refl true <: is_success sample_check = true).
 Definition checked_capture := extract_success capture_check (eq_refl true <: is_success capture_check = true).
+Definition advance_check := tc_action R Sigma tt sample_sig unit_t (desugar_action tt advance).
 Definition checked_advance := extract_success advance_check (eq_refl true <: is_success advance_check = true).
 (* One atomic scheduled rule, not three independently firing rules. *)
 Definition tick := TypedSyntax.Bind "sample" checked_sample (TypedSyntax.Seq checked_capture checked_advance).

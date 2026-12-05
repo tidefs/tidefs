@@ -83,8 +83,24 @@ proves why a lowered action with no writes to the command register cannot
 change its most recent write. This covers the actual sample and advance
 actions, including the hash update. `SlotCycle.v` accounts for a failed rule
 throwing away its provisional writes before relating the result to the
-compiled register circuit. It does not assume every start fires or prove
-that the offered completion or receipt latch uses the right fields.
+compiled register circuit. It does not assume every start fires.
+
+## Completion identity and backpressure
+
+`SlotPort.port_identity` uses the 455-bit word offered to `VerifyIO`. Whenever
+bit 387 (valid) is set, bits 259–386 echo the captured tag. Bits 391–454 echo
+the captured ticket for Join and are zero for Verify. Both fields are zero
+when valid is clear. The theorem covers arbitrary register contents, not just
+well-formed commands. `ReadPort.read_only_exec` connects evaluation of that
+word to the lowered Kôika register reads; `SlotHold.callback_exact` checks the
+single call and its reply against the actual sample action.
+
+If the caller neither takes nor resets a valid result, `SlotHold.compiled_stall`
+shows that **every** compiled register keeps its value. Thus the same digest,
+status, tag and ticket are offered again, including on the tick a caller first
+asserts take. On take or reset the guard releases the rule; the hold theorem
+does not show that the slot retires exactly once or that the stable bit denotes
+an abstract durable return.
 
 **Open refinement obligations.** Relate the actual slot registers, accepted beats,
 command/binding map and outstanding storage effects to the abstract slot and

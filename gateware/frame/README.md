@@ -70,8 +70,11 @@ The [receipt substep proof](../../proofs/frame-join/README.md) applies to the
 `ReceiptMatch.receipt_next` expression which writes `ReceiptSeen`. Its pins
 are the sampled bus and captured fields. A separate theorem checks the
 compiled command register across the entire scheduled tick: it holds its old
-word or captures the whole new word on an idle, non-reset start. Neither
-theorem proves that every held result implements the abstract return event.
+word or captures the whole new word on a firing idle, non-reset start.
+The completion proof checks the tag and ticket on the offered word and shows
+that no compiled register changes while valid is set and take and reset are
+clear. Other inputs, including abort, cannot change a stalled completion.
+This does not prove that every transfer implements the abstract return event.
 
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
 and with a receipt for identical bytes written to a second extent. It checks
