@@ -105,17 +105,9 @@ fn range(capacity: u64, offset: u64, len: usize) -> Result<u64, Error> {
         .filter(|end| *end <= capacity)
         .ok_or(Error::InvalidVolume)
 }
-fn encode_catalog(catalog: &Catalog) -> Result<Vec<u8>, Error> {
-    let mut rows = Vec::new();
-    for (id, dataset) in catalog {
-        let (tag, capacity, manifest) = match dataset {
-            Dataset::Volume(v) => (catalog_row::VOLUME, v.capacity, &v.manifest),
-            Dataset::Filesystem(fs) => (1u64, 0, &fs.manifest),
-        };
-        catalog_row::append(&mut rows, tag, id, capacity, Some(manifest));
-    }
-    Tree::Catalog.encode(&rows)
-}
+#[path = "catalog_writer.rs"]
+mod catalog_writer;
+use catalog_writer::encode_catalog;
 fn encode_map(chunks: &BTreeMap<u64, FramePlacement>) -> Result<Vec<u8>, Error> {
     let mut rows = Vec::new();
     for (ordinal, p) in chunks {
@@ -401,7 +393,7 @@ impl LocalPool {
         ) -> Result<FramePlacement, Error>,
     ) -> Result<RootStamp, Error> {
         let pool = self.member.member.identity.pool;
-        let cat = encode_catalog(&catalog)?;
+        let cat = encode_catalog(&self.member, g, &catalog)?;
         self.reserve(if self.member.head.is_none() { 3 } else { 2 })?;
         let catalog_ref = self
             .member
@@ -552,6 +544,89 @@ mod tests {
     use crate::VIRGIN;
     use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
     #[test]
+    fn an_unrelated_file_edit_cannot_republish_a_misbound_catalog_manifest() {
+        let t = tempfile::tempdir().unwrap();
+        let member = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let fs = DatasetId([2; 16]);
+        let vol = DatasetId([4; 16]);
+        let other = DatasetId([6; 16]);
+        for fault in [
+            "volume-as-filesystem",
+            "filesystem-as-volume",
+            "volume-owner",
+            "volume-capacity",
+            "member",
+            "pool-as-dataset",
+            "aliased",
+            "label-slot",
+            "future",
+        ] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, member, 2 * LABEL_AREA_BYTES + BLOCK * 52).unwrap();
+            p.create_filesystem(fs).unwrap();
+            p.create_volume(vol, BLOCK).unwrap();
+            p.write_volume(vol, 0, b"volume bytes").unwrap();
+            p.create_filesystem(other).unwrap();
+            p.create_file(other, b"unrelated", b"other bytes").unwrap();
+            let old = p.create_file(fs, b"kept", b"old").unwrap();
+            let Some(Dataset::Filesystem(s)) = p.catalog.get(&other.0) else {
+                unreachable!()
+            };
+            let fsroot = s.manifest;
+            let Some(Dataset::Volume(v)) = p.catalog.get_mut(&vol.0) else {
+                unreachable!()
+            };
+            match fault {
+                "filesystem-as-volume" => v.manifest = fsroot,
+                "volume-owner" => v.manifest.frame.key.dataset = fs,
+                "volume-capacity" => v.capacity += 1,
+                "member" => v.manifest.identity.member[0] ^= 1,
+                "label-slot" => v.manifest.offset = 0,
+                "future" => v.manifest.frame.key.version = old.generation.get() + 2,
+                "pool-as-dataset" => {
+                    let item = p.catalog.remove(&vol.0).unwrap();
+                    p.catalog.insert(member.pool, item);
+                }
+                "volume-as-filesystem" | "aliased" => {
+                    let volume = v.manifest;
+                    let Some(Dataset::Filesystem(s)) = p.catalog.get_mut(&other.0) else {
+                        unreachable!()
+                    };
+                    if fault == "aliased" {
+                        s.manifest.offset = volume.offset;
+                    } else {
+                        s.manifest = volume;
+                    }
+                }
+                _ => unreachable!(),
+            }
+            // No write at the catalog boundary, even for the last row. An
+            // ordinary edit can stage dependencies but cannot publish them.
+            let next = p.member.next;
+            assert!(
+                p.commit(p.catalog.clone(), p.revision().unwrap()).is_err(),
+                "{fault}"
+            );
+            assert_eq!(p.member.next, next);
+            assert!(p.set_file_contents(fs, b"kept", b"new").is_err(), "{fault}");
+            drop(p);
+            let reader = MemberReader::open(&path, member).unwrap();
+            let view = reader.recover_pool(old.generation.get()).unwrap();
+            assert_eq!(view.stamp(), old);
+            assert_eq!(view.read_named_file(fs, b"kept").unwrap(), b"old");
+            assert_eq!(view.read_volume(vol, 0, 12).unwrap(), b"volume bytes");
+            assert_eq!(
+                view.read_named_file(other, b"unrelated").unwrap(),
+                b"other bytes"
+            );
+        }
+    }
+
+    #[test]
     fn lost_allocator_flush_reply_preserves_both_root_labels_and_the_previous_catalog() {
         let id = MemberIdentity {
             pool: [7; 16],
@@ -649,7 +724,7 @@ mod tests {
             let catalog = w
                 .persist_frame(
                     PoolTree::Catalog.key(id.pool, g),
-                    &encode_catalog(&volumes).unwrap(),
+                    &encode_catalog(&w, g, &volumes).unwrap(),
                 )
                 .unwrap();
             assert_eq!(

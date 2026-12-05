@@ -6,17 +6,10 @@
     if Tree::Lifecycle.rows(&lifecycle)?.next().is_some() { return Err(Error::InvalidLeaf); }
     let (revision, bytes) = root.read_catalog(self.reader)?;
     Tree::Catalog.rows(&bytes)?.try_fold(Catalog::new(), |mut datasets, row| {
-        let (tag, id, capacity, reference) = catalog_row::decode(row, self.reader.identity.pool, datasets.last_key_value().map(|(k, _)| *k))?;
-        let dataset = match tag {
-            1 if capacity == 0 => {
-                let manifest = decode_ref(reference, self.reader.identity, revision, |v| namespace::meta_key(id, Tree::FsRoot, v))?;
-                Dataset::Filesystem(self.filesystem(id, manifest)?)
-            },
-            2 => {
-                let manifest = catalog_row::volume_manifest(reference, self.reader.identity, revision, id, capacity)?;
-                Dataset::Volume(self.volume(id, capacity, manifest)?)
-            },
-            _ => return Err(Error::InvalidLeaf),
+        let (id, link) = catalog_writer::read_row(row, self.reader.identity, revision, datasets.last_key_value().map(|(k, _)| *k))?;
+        let dataset = match link {
+            catalog_writer::Link::Filesystem(manifest) => Dataset::Filesystem(self.filesystem(id, manifest)?),
+            catalog_writer::Link::Volume(capacity, manifest) => Dataset::Volume(self.volume(id, capacity, manifest)?),
         };
         datasets.insert(id.0, dataset);
         Ok(datasets)
