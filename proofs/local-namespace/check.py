@@ -203,7 +203,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'VolumeAppend.review_earlier', 'VolumeAppend.stage_passes_review', 'VolumePublication.suffix_before', 'VolumePublication.suffix_byte',
                 'LiveVolumeRead.piece_exact', 'LiveVolumeRead.segment', 'LiveVolumeRead.range_exact', 'LiveVolumeRead.selected_bytes', 'LiveVolumeRead.range_fault', 'LiveVolumeRead.hole_bytes',
                 'VolumeFlush.attached_exact', 'VolumeFlush.reply_exact', 'VolumeFlush.graph_receipt', 'VolumeFlush.failed_sync_no_stale',
-                'FlushReceipt.failed_never_receipts', 'FlushReceipt.success_uses_current', 'FlushReceipt.flushed_floor', 'FlushReceipt.raw_negative', 'FlushReceipt.raw_preserved', 'FlushReceipt.barrier_only_exact',
+                'FlushReceipt.versioned_exact', 'FlushReceipt.refused_exact', 'FlushReceipt.flushed_floor', 'FlushReceipt.raw_negative', 'FlushReceipt.raw_preserved', 'FlushReceipt.barrier_only_exact',
                 'RenameKeep.admitted', 'RenameKeep.no_replace', 'RenameKeep.same_file', 'RenameKeep.unchanged', 'RenameKeep.confirmed', 'RenameKeep.wrong_alias', 'RenameKeep.acknowledged',
                 'MoveReceipt.expected', 'MoveReceipt.bindings', 'MoveReceipt.refines_stage', 'MoveReceipt.found_none', 'MoveReceipt.inode_rows', 'MoveReceipt.eviction_exact', 'MoveReceipt.live_pins', 'MoveReceipt.read_exact', 'MoveReceipt.matching', 'MoveReceipt.stages', 'MoveReceipt.no_labels', 'MoveReceipt.acknowledged', 'MoveReceipt.peers',
                 'Exchange.bound_key', 'Exchange.endpoints', 'Exchange.unaffected', 'Exchange.refines_stage', 'Exchange.same_edge', 'Exchange.cross', 'Exchange.checked', 'Exchange.no_labels', 'Exchange.acknowledged', 'Exchange.peers',

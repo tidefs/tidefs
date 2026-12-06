@@ -8,7 +8,6 @@ const BLOCK: usize = 4096;
 pub struct CanonicalVolumeBackend {
     volume: RefCell<AttachedVolume>,
     geometry: BlockDeviceGeometry,
-    last: Option<u64>,
 }
 impl CanonicalVolumeBackend {
     pub fn open(
@@ -39,7 +38,6 @@ impl CanonicalVolumeBackend {
                 alignment_offset: 0,
             },
             volume: RefCell::new(v),
-            last: None,
         })
     }
     fn offset(&self, start: usize, len: usize, size: usize) -> Result<u64, BackendError> {
@@ -112,14 +110,8 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
             completion_class: BlockVolumeCompletionClass::Completed,
         })
     }
-    fn flush(&mut self) -> Result<(), BackendError> {
-        self.last = None;
-        let stamp = self.volume.get_mut().flush().map_err(data_error)?;
-        self.last = Some(stamp.generation.get());
-        Ok(())
-    }
-    fn last_committed_root(&self) -> Option<u64> {
-        self.last
+    fn flush(&mut self) -> Result<Option<u64>, BackendError> {
+        flush_receipt::canonical(self.volume.get_mut().flush().map_err(data_error))
     }
     fn discard_blocks(&mut self, _: usize, _: usize, _: usize) -> Result<(), BackendError> {
         Err(BackendError::Io(std::io::Error::from_raw_os_error(

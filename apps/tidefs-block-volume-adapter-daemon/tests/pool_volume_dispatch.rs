@@ -115,7 +115,7 @@ fn pool_volume_backend_flushes_and_reopens_committed_data() {
     backend
         .write_blocks(2, &[0x5a; 4096], 4096)
         .expect("write volume block");
-    backend.flush().expect("flush volume");
+    assert_eq!(backend.flush().expect("flush volume"), None);
     drop(backend);
 
     let runtime = PoolRuntime::open_block_devices(

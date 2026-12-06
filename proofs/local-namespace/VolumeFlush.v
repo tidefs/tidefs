@@ -33,8 +33,8 @@ Proof. reflexivity. Qed.
 (* Only the generation crosses the block audit boundary. A failed operation
    cannot satisfy a receipt by falling back to an earlier cached generation. *)
 Definition audit live after links even p b x y old roots stamp cursor id cap :=
- match reply live after links even p b x y old roots stamp cursor id cap with
- |(inr s,true)=>Some (fst s) |_=>None end.
+ let '(outcome,usable):=reply live after links even p b x y old roots stamp cursor id cap in
+ if usable then match FlushReceipt.receipt fst outcome with inr g=>g|inl _=>None end else None.
 Theorem audit_exact live after links even p b x y old roots stamp cursor id cap g :
  audit live after links even p b x y old roots stamp cursor id cap=Some g <->
  g=RootHeader.generation (RootCatalog.head (TakeoverReceipt.successor old roots stamp)) /\

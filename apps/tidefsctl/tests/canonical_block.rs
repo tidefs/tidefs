@@ -31,7 +31,7 @@ impl Drop for Server {
         let _ = self.0.wait();
     }
 }
-fn start_export(member: &Path, floor: u64, limit: Option<u64>) -> Server {
+fn export_command(member: &Path, floor: u64, limit: Option<u64>) -> Command {
     let cli = env!("CARGO_BIN_EXE_tidefsctl");
     let mut cmd = if let Some(limit) = limit {
         let mut cmd = Command::new("prlimit");
@@ -42,26 +42,25 @@ fn start_export(member: &Path, floor: u64, limit: Option<u64>) -> Server {
     } else {
         Command::new(cli)
     };
-    Server(
-        cmd.args([
-            "block",
-            "attach",
-            &format!("{}/{}", "07".repeat(16), "04".repeat(16)),
-            "--canonical-member",
-            &"08".repeat(16),
-            "--minimum-generation",
-            &floor.to_string(),
-            "--queue-depth",
-            "8",
-            "--devices",
-        ])
-        .arg(member)
-        .spawn()
-        .unwrap(),
-    )
+    cmd.args([
+        "block",
+        "attach",
+        &format!("{}/{}", "07".repeat(16), "04".repeat(16)),
+        "--canonical-member",
+        &"08".repeat(16),
+        "--minimum-generation",
+        &floor.to_string(),
+        "--queue-depth",
+        "8",
+        "--devices",
+    ])
+    .arg(member);
+    cmd
 }
 fn attach(member: &Path, floor: u64) -> (Server, File, PathBuf) {
-    let mut server = start_export(member, floor, None);
+    wait_for_export(Server(export_command(member, floor, None).spawn().unwrap()))
+}
+fn wait_for_export(mut server: Server) -> (Server, File, PathBuf) {
     let deadline = Instant::now() + Duration::from_secs(10);
     let control = OpenOptions::new()
         .read(true)
@@ -273,7 +272,11 @@ fn acknowledged_block_write_survives_server_loss_and_torn_takeover() {
 // RLIMIT_FSIZE allows a prefix of one real pwrite. Linux kills the CLI on
 // the following write; no timing race or publisher hook selects the cut.
 fn cut_descriptor_write(member: &Path, g: u64, limit: usize) {
-    let mut cut = start_export(member, g, Some(limit as u64));
+    let mut cut = Server(
+        export_command(member, g, Some(limit as u64))
+            .spawn()
+            .unwrap(),
+    );
     let end = Instant::now() + Duration::from_secs(10);
     let status = loop {
         if let Some(status) = cut.0.try_wait().unwrap() {
@@ -486,10 +489,35 @@ fn flush_cannot_report_the_previous_receipt_after_retained_data_changes() {
     let marker = b"unrelated-but-retained-flush-data";
     let stamp = p.write_volume(other, 0, marker).unwrap();
     drop(p);
-    let (server, dev, sys) = attach(&path, stamp.generation.get());
+    // Capture only this server. Read its final FLUSH event immediately after
+    // each synchronous request, before closing the device can add another one.
+    let log = t.path().join("barriers.log");
+    let attach_logged = |floor| {
+        let sink = File::create(&log).unwrap();
+        let server = export_command(&path, floor, None)
+            .stderr(sink)
+            .spawn()
+            .unwrap();
+        wait_for_export(Server(server))
+    };
+    let last_event = || {
+        let messages = fs::read_to_string(&log).unwrap();
+        messages
+            .lines()
+            .filter_map(|line| line.strip_prefix("UBLK_BARRIER_AUDIT "))
+            .map(|json| serde_json::from_str::<serde_json::Value>(json).unwrap())
+            .filter(|row| row["type"] == "FLUSH")
+            .last()
+            .expect("kernel flush must have an audit event")
+    };
+    let held = stamp.generation.get() + 1;
+    let (server, dev, sys) = attach_logged(stamp.generation.get());
     let n = flushes(&sys);
     dev.sync_all().unwrap();
     assert!(flushes(&sys) > n);
+    let success = last_event();
+    assert_eq!(success["result"], "COMPLETED");
+    assert_eq!(success["committed_root"], format!("0x{held:016x}"));
     let before = fs::read(&path).unwrap();
     let mut hits = before
         .windows(marker.len())
@@ -506,6 +534,10 @@ fn flush_cannot_report_the_previous_receipt_after_retained_data_changes() {
         .sync_all()
         .expect_err("client flush reported the cached root after corruption");
     assert_eq!(e.raw_os_error(), Some(5));
+    let failed = last_event();
+    assert!(failed["seq"].as_u64().unwrap() > success["seq"].as_u64().unwrap());
+    assert_eq!(failed["result"], "FAILED");
+    assert!(failed.get("committed_root").is_none());
     raw.write_all_at(&marker[..1], pos).unwrap();
     raw.sync_all().unwrap();
     assert_eq!(dev.sync_all().unwrap_err().raw_os_error(), Some(5));
@@ -517,8 +549,11 @@ fn flush_cannot_report_the_previous_receipt_after_retained_data_changes() {
         before,
         "flush must not publish or repair any data"
     );
-    let (server, dev, _) = attach(&path, stamp.generation.get() + 1);
+    let (server, dev, _) = attach_logged(held);
     dev.sync_all().unwrap();
+    let fresh = last_event();
+    assert_eq!(fresh["result"], "COMPLETED");
+    assert_eq!(fresh["committed_root"], format!("0x{:016x}", held + 1));
     drop(dev);
     drop(server);
 }

@@ -144,6 +144,8 @@ pub(crate) mod flush_receipt;
 
 #[path = "canonical_volume.rs"]
 mod canonical_volume;
+// The standalone binary also compiles this module; only library clients use this export.
+#[allow(unused_imports)]
 pub use canonical_volume::CanonicalVolumeBackend;
 
 /// Abstraction over a block-volume storage backend.
@@ -178,8 +180,9 @@ pub trait BlockVolumeStorageBackend {
         block_size_bytes: usize,
     ) -> Result<BackendWriteResult, BackendError>;
 
-    /// Flush all pending writes to durable storage.
-    fn flush(&mut self) -> Result<(), BackendError>;
+    /// Flush pending writes. Return the generation confirmed by this operation,
+    /// or `None` when the backend does not report generations.
+    fn flush(&mut self) -> Result<Option<u64>, BackendError>;
 
     /// Discard a range of blocks (may be a no-op for some backends).
     fn discard_blocks(
@@ -224,14 +227,6 @@ pub trait BlockVolumeStorageBackend {
     fn as_raw_fd(&self) -> Option<std::os::fd::RawFd> {
         None
     }
-
-    /// Return the txg committed-root pointer from the last barrier flush,
-    /// if the backend tracks it.
-    ///
-    /// Returns `None` for file-image backends or before any flush.
-    fn last_committed_root(&self) -> Option<u64> {
-        None
-    }
 }
 
 // ── BlockVolumeFileImage backend ────────────────────────────────────────
@@ -269,12 +264,12 @@ impl BlockVolumeStorageBackend for BlockVolumeFileImage {
         }
     }
 
-    fn flush(&mut self) -> Result<(), BackendError> {
+    fn flush(&mut self) -> Result<Option<u64>, BackendError> {
         self.flush().map_err(|e| match e {
             BlockVolumeFileImageError::Io(io) => BackendError::Io(io),
             _ => BackendError::Other("flush failed".into()),
         })?;
-        Ok(())
+        Ok(None)
     }
 
     fn discard_blocks(
@@ -770,7 +765,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         })
     }
 
-    fn flush(&mut self) -> Result<(), BackendError> {
+    fn flush(&mut self) -> Result<Option<u64>, BackendError> {
         self.ensure_clustered_authority()?;
         if self.read_only {
             return Err(BackendError::ReadOnly);
@@ -788,6 +783,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                 volume.flush(runtime).map_err(map_pool_runtime_error)
             }
         }
+        .map(|()| None)
     }
 
     fn discard_blocks(

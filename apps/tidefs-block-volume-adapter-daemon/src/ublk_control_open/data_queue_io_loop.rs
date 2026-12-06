@@ -1172,7 +1172,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                     } else {
                                                         eprintln!("tidefs ublk-serve: shutdown phase: issuing final backend flush");
                                                         match backend.flush() {
-                                                            Ok(()) => {
+                                                            Ok(_) => {
                                                                 final_flush_completed = true;
                                                                 eprintln!("tidefs ublk-serve: shutdown phase: backend flush complete");
                                                             }
