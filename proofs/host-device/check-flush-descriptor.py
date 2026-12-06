@@ -80,6 +80,8 @@ check('FileResizeCommit', 'crates/tidefs-block-volume-adapter-core/src/file_resi
       ('publish_iff', 'final_agreement', 'failure_preserves', 'no_early_publication', 'retry_after_failure'))
 check('ResizePrepare', 'crates/tidefs-block-volume-adapter-core/src/resize_prepare.rs',
       ('live_exact', 'new_epoch_excludes_old', 'commit_consumes', 'refusal_preserves', 'append_exact'))
+check('ImageCreate', 'crates/tidefs-block-volume-adapter-core/src/image_create.rs',
+      ('publish_exact', 'visible_result', 'retry_preserves', 'late_collision'))
 check('ImageMode', 'crates/tidefs-block-volume-adapter-core/src/image_mode.rs',
       ('observer_only', 'effects_agree_with_open', 'reader_trace', 'reader_advertisement', 'writer_advertisement'))
 check('BackingHandle', None, ('capture_live', 'retained', 'release_only_private'))
