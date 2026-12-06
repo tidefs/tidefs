@@ -4,6 +4,25 @@ use super::{
     build_ublk_parameter_spec_report_with_geometry, open_ublk_serve_backing, AppError,
     BlockVolumeFileImage, BlockVolumeGeometryRecord, UblkServeConfig, SERVE_QUEUE_DEPTH,
 };
+pub(super) enum BindError {
+    Duplicate,
+    Missing,
+}
+pub(super) fn bind<'a>(
+    slot: &mut Option<&'a str>,
+    value: Option<&'a str>,
+) -> Result<(), BindError> {
+    match (*slot, value) {
+        (Some(_), _) => Err(BindError::Duplicate),
+        (None, None) => Err(BindError::Missing),
+        (None, Some(v)) => {
+            *slot = Some(v);
+            Ok(())
+        }
+    }
+}
+// Backing paths are data; they cannot request the diagnostic dispatcher.
+pub(super) const DIRECT_FILE_IO: bool = false;
 pub(super) fn open(
     config: &UblkServeConfig,
     geometry: BlockVolumeGeometryRecord,
