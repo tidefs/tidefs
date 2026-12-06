@@ -552,6 +552,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::OfflineDiscoveryOrImportInput,
         summary: "serve one verified read-only volume from an explicit member to a private local VMM socket",
     },
+    #[cfg(all(feature = "block-volume", target_os = "linux", target_endian = "little"))]
+    CommandSurface {
+        path: "block guest-writable",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::OfflineDiscoveryOrImportInput,
+        summary: "serve an exclusively owned canonical volume to a private local VMM socket",
+    },
     #[cfg(feature = "block-volume")]
     CommandSurface {
         path: "block detach",

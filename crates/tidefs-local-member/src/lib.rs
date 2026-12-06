@@ -113,6 +113,7 @@ pub enum Error {
     AmbiguousRoots,
     UnwitnessedRootPair { odd: bool, observed: RootPair },
     RootBelowFloor,
+    RootDigestMismatch,
     RootGenerationExhausted,
     RootReadback { offset: u64 },
 }

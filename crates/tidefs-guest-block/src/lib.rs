@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Synchronous read-only backend for a single modern split-ring virtio-blk device.
+//! Synchronous local backend for a single modern split-ring virtio-blk device.
 #![forbid(unsafe_code)]
 #![cfg(all(target_os = "linux", target_endian = "little"))]
 mod setup;
@@ -17,7 +17,7 @@ use std::{
     path::Path,
 };
 use tidefs_guest_ring::with_mapping;
-use tidefs_guest_volume::ReadOnlyExport;
+use tidefs_guest_volume::{ReadOnlyExport, StableExport};
 use tidefs_local_member::{DatasetId, MemberIdentity};
 type Result<T> = io::Result<T>;
 fn bad(s: &'static str) -> io::Error {
@@ -40,7 +40,8 @@ const FLUSH: u64 = 1 << 9;
 const SIZE_MAX: u64 = 1 << 1;
 const SEG_MAX: u64 = 1 << 2;
 // Both transfer limits must be negotiated. SIZE_MAX is per segment, not per request.
-const REQUIRED: u64 = SIZE_MAX | SEG_MAX | (1 << 5) | (1 << 30) | (1 << 32);
+const READ_ONLY: u64 = 1 << 5;
+const REQUIRED: u64 = SIZE_MAX | SEG_MAX | READ_ONLY | (1 << 30) | (1 << 32);
 const FEATURES: u64 = REQUIRED | (1 << 6) | FLUSH;
 const CONFIG: u64 = 1 << 9;
 /// The VMM and operator must control the socket directory and its ancestors.
@@ -53,6 +54,34 @@ pub fn serve_readonly(
     dataset: DatasetId,
     floor: u64,
 ) -> Result<()> {
+    private_dir(socket)?;
+    let disk = ReadOnlyExport::open(member, id, dataset, floor, false).map_err(io::Error::other)?;
+    let listener = UnixListener::bind(socket)?;
+    let _cleanup = Cleanup(socket);
+    accept(listener, Disk::Pinned(disk))
+}
+/// Reserve the fresh name before any exclusive takeover can modify the member.
+pub fn serve_writable(
+    socket: &Path,
+    member: &Path,
+    id: MemberIdentity,
+    dataset: DatasetId,
+    floor: u64,
+    digest: [u8; 32],
+) -> Result<()> {
+    private_dir(socket)?;
+    let listener = UnixListener::bind(socket)?;
+    let _cleanup = Cleanup(socket);
+    let disk = StableExport::open(member, id, dataset, floor, digest).map_err(io::Error::other)?;
+    accept(listener, Disk::Writer(disk))
+}
+struct Cleanup<'a>(&'a Path);
+impl Drop for Cleanup<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0);
+    }
+}
+fn private_dir(socket: &Path) -> Result<()> {
     let parent = socket
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -61,16 +90,33 @@ pub fn serve_readonly(
     require(
         m.is_dir() && m.uid() == rustix::process::geteuid().as_raw() && m.mode() & 0o077 == 0,
         "socket directory must be private and owned by the serving uid",
-    )?;
-    let disk = ReadOnlyExport::open(member, id, dataset, floor, false).map_err(io::Error::other)?;
-    let listener = UnixListener::bind(socket)?;
-    struct Cleanup<'a>(&'a Path);
-    impl Drop for Cleanup<'_> {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(self.0);
+    )
+}
+enum Disk {
+    Pinned(ReadOnlyExport),
+    Writer(StableExport),
+}
+impl Disk {
+    fn sectors(&self) -> u64 {
+        match self {
+            Self::Pinned(d) => d.sectors(),
+            Self::Writer(d) => d.sectors(),
         }
     }
-    let _cleanup = Cleanup(socket);
+    fn negotiate_flush(&mut self, enabled: bool) {
+        match self {
+            Self::Pinned(d) => d.negotiate_flush(enabled),
+            Self::Writer(d) => d.negotiate_flush(enabled),
+        }
+    }
+    fn serve_one(&mut self, ring: &mut tidefs_guest_ring::Binding<'_>) -> Result<bool> {
+        match self {
+            Self::Pinned(d) => d.serve_one(ring),
+            Self::Writer(d) => d.serve_one(ring),
+        }
+    }
+}
+fn accept(listener: UnixListener, disk: Disk) -> Result<()> {
     let (stream, _) = listener.accept()?;
     drop(listener);
     require(
@@ -103,8 +149,8 @@ fn stop_reply(
 ) -> Result<()> {
     include!("stop-rule.inc")
 }
-fn run(mut socket: UnixStream, mut disk: ReadOnlyExport) -> Result<()> {
-    let mut s = setup::Setup::default();
+fn run(mut socket: UnixStream, mut disk: Disk) -> Result<()> {
+    let mut s = setup::Setup::new(matches!(disk, Disk::Writer(_)));
     loop {
         if !s.ready() {
             let Some(m) = wire::Message::receive(&mut socket)? else {

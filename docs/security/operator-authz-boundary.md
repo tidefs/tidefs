@@ -86,6 +86,7 @@ product-grade.
 | `defrag` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | request online extent-map defragmentation for a path |
 | `block attach` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | export a named Pool volume through the live owner or explicit offline devices |
 | `block guest-read-only` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | serve one verified read-only volume from an explicit member to a private local VMM socket |
+| `block guest-writable` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | serve an exclusively owned canonical volume to a private local VMM socket |
 | `block detach` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | detach an existing ublk device by numeric id |
 | `block list` | `public-operator` | `no-live-pool-state` | `unguarded` | `visible` | list attached ublk devices |
 | `filesystem create` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | create mountable filesystems through owner authority or explicit devices |

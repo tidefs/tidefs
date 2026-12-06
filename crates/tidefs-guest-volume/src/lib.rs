@@ -1,11 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! One read-only guest service bound to one recovered canonical volume.
+//! Guest block requests bound to a pinned reader or an exclusive stable writer.
 #![forbid(unsafe_code)]
 use std::{io, path::Path};
 use tidefs_guest_ring::{Binding, Reply, Request};
-use tidefs_local_member::{DatasetId, Error, MemberIdentity, ReadOnlyVolume, RootStamp};
+use tidefs_local_member::{
+    AttachedVolume, DatasetId, Error, MemberIdentity, ReadOnlyVolume, RootStamp,
+};
 mod plan;
 use plan::{plan, Action};
+
+fn linux_sectors(bytes: u64) -> Result<u64, Error> {
+    include!("guest_capacity.inc").ok_or(Error::ProfileLimit)
+}
+fn volume_serial(pool: [u8; 16], volume: DatasetId) -> [u8; 20] {
+    let mut hash = blake3::Hasher::new_derive_key("TideFS virtio-blk serial v1");
+    hash.update(&pool);
+    hash.update(&volume.0);
+    let mut serial = [0; 20];
+    serial.copy_from_slice(&hash.finalize().to_hex().as_bytes()[..20]);
+    serial
+}
 
 pub struct ReadOnlyExport {
     volume: ReadOnlyVolume,
@@ -24,13 +38,8 @@ impl ReadOnlyExport {
         flush_negotiated: bool,
     ) -> Result<Self, Error> {
         let attachment = ReadOnlyVolume::open(path, id, volume, minimum_generation)?;
-        let mut hash = blake3::Hasher::new_derive_key("TideFS virtio-blk serial v1");
-        hash.update(&id.pool);
-        hash.update(&volume.0);
-        let mut serial = [0; 20];
-        serial.copy_from_slice(&hash.finalize().to_hex().as_bytes()[..20]);
-        let bytes = attachment.capacity();
-        let sectors = include!("guest_capacity.inc").ok_or(Error::ProfileLimit)?;
+        let serial = volume_serial(id.pool, volume);
+        let sectors = linux_sectors(attachment.capacity())?;
         Ok(Self {
             sectors,
             volume: attachment,
@@ -60,22 +69,92 @@ impl ReadOnlyExport {
         ring.serve_one(|r| Ok(self.handle(r)))
     }
     fn handle(&self, r: Request) -> Reply {
-        match plan(
+        let action = plan(
             r.kind,
             r.sector,
             r.input.len() as u64,
             r.output_len as u64,
             self.volume.capacity(),
             self.flush,
-        ) {
-            Action::Read(at, len) => match self.volume.read(at, len as usize) {
-                Ok(b) if b.len() == len as usize => Reply::Ok(b),
-                _ => Reply::IoError,
-            },
-            Action::Id => Reply::Ok(self.serial.to_vec()),
-            Action::Empty => Reply::Ok(Vec::new()),
-            Action::IoError => Reply::IoError,
-            Action::Unsupported => Reply::Unsupported,
+        );
+        answer(action, self.serial, |at, len| self.volume.read(at, len))
+    }
+}
+fn answer(
+    action: Action,
+    serial: [u8; 20],
+    read: impl FnOnce(u64, usize) -> Result<Vec<u8>, Error>,
+) -> Reply {
+    match action {
+        Action::Read(at, len) => match read(at, len as usize) {
+            Ok(b) if b.len() == len as usize => Reply::Ok(b),
+            _ => Reply::IoError,
+        },
+        Action::Id => Reply::Ok(serial.to_vec()),
+        Action::Empty => Reply::Ok(Vec::new()),
+        Action::IoError => Reply::IoError,
+        Action::Unsupported => Reply::Unsupported,
+    }
+}
+
+/// One fixed volume, one exclusive writer, with stable-on-write even without FLUSH.
+pub struct StableExport {
+    volume: AttachedVolume,
+    sectors: u64,
+    serial: [u8; 20],
+    flush: bool,
+}
+impl StableExport {
+    pub fn open(
+        path: &Path,
+        id: MemberIdentity,
+        volume: DatasetId,
+        minimum: u64,
+        digest: [u8; 32],
+    ) -> Result<Self, Error> {
+        let (bound, sectors) =
+            AttachedVolume::open_admitted(path, id, volume, minimum, Some(digest), linux_sectors)?;
+        Ok(Self {
+            volume: bound,
+            sectors,
+            serial: volume_serial(id.pool, volume),
+            flush: false,
+        })
+    }
+    pub fn sectors(&self) -> u64 {
+        self.sectors
+    }
+    pub fn capacity(&self) -> u64 {
+        self.volume.capacity()
+    }
+    pub fn negotiate_flush(&mut self, enabled: bool) {
+        self.flush = enabled;
+    }
+    pub fn serve_one(&mut self, ring: &mut Binding<'_>) -> io::Result<bool> {
+        ring.serve_one(|r| Ok(self.handle(r)))
+    }
+    fn handle(&mut self, r: Request) -> Reply {
+        let capacity = self.capacity();
+        if r.kind == 1 {
+            let Action::Read(at, _) = include!("write_address.inc") else {
+                return Reply::IoError;
+            };
+            // No guest payload or success status has been published at this point.
+            let result = self.volume.write(at, &r.input);
+            return include!("stable_reply.inc");
         }
+        let action = plan(
+            r.kind,
+            r.sector,
+            r.input.len() as u64,
+            r.output_len as u64,
+            capacity,
+            self.flush,
+        );
+        if let Action::Empty = action {
+            let result = self.volume.flush();
+            return include!("stable_reply.inc");
+        }
+        answer(action, self.serial, |at, len| self.volume.read(at, len))
     }
 }

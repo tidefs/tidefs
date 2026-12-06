@@ -42,7 +42,7 @@ fn stop_before_binding_replies_and_can_configure_a_fresh_base() {
         expected.extend(frame(11, 5, &state));
     }
     peer.shutdown(Shutdown::Write).unwrap();
-    let outcome = run(sock, disk);
+    let outcome = run(sock, Disk::Pinned(disk));
     assert!(
         outcome.is_ok(),
         "setup stop closed the control connection: {outcome:?}"
@@ -66,7 +66,7 @@ fn a_second_stop_without_a_new_base_cannot_repeat_the_cursor() {
         peer.write_all(&frame(code, 1, b)).unwrap();
     }
     peer.shutdown(Shutdown::Write).unwrap();
-    assert!(run(sock, disk)
+    assert!(run(sock, Disk::Pinned(disk))
         .unwrap_err()
         .to_string()
         .contains("without base"));
@@ -102,7 +102,7 @@ fn rebind_after_setup_stop_returns_the_consumed_cursor_when_paused() {
     }
     let (_dir, disk) = volume();
     let (sock, mut peer) = UnixStream::pair().unwrap();
-    let worker = std::thread::spawn(move || run(sock, disk));
+    let worker = std::thread::spawn(move || run(sock, Disk::Pinned(disk)));
     let ram = tempfile::tempfile().unwrap();
     ram.set_len(4096).unwrap();
     let desc = |at: u64, n: u32, flags: u16, next: u16| {

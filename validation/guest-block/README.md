@@ -1,4 +1,4 @@
-# Read-only canonical volumes over vhost-user-blk
+# Canonical volumes over vhost-user-blk
 
 On little-endian Linux, build `tidefsctl` with `--features block-volume`. Choose a canonical member file, the pool, member and volume IDs (32 hex digits each), and a minimum acceptable root generation. The command serves one VMM and exits on disconnect:
 
@@ -10,6 +10,19 @@ tidefsctl block guest-read-only "$pool_id/$volume_id" \
 ```
 
 Run the VMM as the same user. The directory must be private, its ancestors must be trusted, and the socket name must be unused. The VMM must keep its single shared RAM mapping and backing file valid for the session. The export holds shared custody of the member and refuses a concurrent TideFS writer. It does not repair or advance the root. A member below the requested generation floor, a wrong volume, or damaged reachable data at open prevents the socket from being created. Live migration, reconnect and writable guest disks are not supported by this command.
+
+## Writable export
+
+To give a guest exclusive write access, specify the digest of the committed root you intend to take over. Opening the writer changes the member even before the guest writes: it publishes the ownership generation. Use `guest-read-only` instead for inspection.
+
+```sh
+tidefsctl block guest-writable "$pool_id/$volume_id" \
+  --canonical-member "$member_id" --device "$member_file" \
+  --minimum-generation "$floor" --expected-root-digest "$root_digest" \
+  --socket "$socket_dir/writer.sock"
+```
+
+The writer reserves a fresh socket name before attempting takeover. A socket name alone does not mean the backend has accepted the guest. The digest, generation floor, volume type and Linux capacity must match under the exclusive member lock before any root repair or publication. A successful write means the host writer acknowledged the new root; the guest does not need a later flush to make that write survive backend process loss. A negotiated flush rechecks the held root. An error or lost reply does **not** prove the write was rolled back. After a backend crash, use a fresh socket name and inspect the recovered root before opening another writer.
 
 ## Reproduce the driver test
 
@@ -32,3 +45,10 @@ The producer writes and flushes through Linux ublk, loses the server, and captur
 The [transport proof check](../../proofs/guest-queue/check-block-transport.py) covers the abstract queue start and stop rules, representable sector capacity and aggregate transfer limits. It does not verify the VMM, ancillary FD handling, the kernel or storage hardware.
 
 To check the probe’s verdict without booting a guest, run `python3 proofs/guest-block-driver-rebind/check.py`. It checks that a missing removal, an out-of-order marker or a wrong second digest fails. This tests the verdict, not the device.
+
+To test writer loss with the same disposable setup, run the following **after the ublk producer**. The test takes a private copy of the captured member. An ARM64 guest copies one 4 KiB page to a previously sparse offset using direct I/O, with the disk held open and no `fsync`. After the completion marker, the host kills the backend while the guest is still attached. A second boot reads the recovered volume through a fresh read-only export and compares its full hash to the independently expected image. This is a process-loss test, not a power-cut test.
+
+```sh
+cargo test --locked -p tidefsctl --features block-volume --test canonical_guest_block \
+  completed_guest_write_survives_backend_kill_without_guest_flush -- --exact --ignored --nocapture
+```

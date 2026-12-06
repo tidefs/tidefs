@@ -13,6 +13,7 @@ struct Region {
 }
 #[derive(Default)]
 pub(super) struct Setup {
+    writable: bool,
     owner: bool,
     pub(super) features: u64,
     protocol: u64,
@@ -25,9 +26,25 @@ pub(super) struct Setup {
     pub(super) enabled: bool,
 }
 impl Setup {
+    pub(super) fn new(writable: bool) -> Self {
+        Self {
+            writable,
+            ..Self::default()
+        }
+    }
+    fn required(&self) -> u64 {
+        if self.writable {
+            REQUIRED & !READ_ONLY
+        } else {
+            REQUIRED
+        }
+    }
+    fn offered(&self) -> u64 {
+        self.required() | (FEATURES & !REQUIRED)
+    }
     pub(super) fn ready(&self) -> bool {
         let owner = self.owner;
-        let features = self.features & REQUIRED == REQUIRED;
+        let features = self.features & self.required() == self.required();
         let protocol = self.protocol & CONFIG != 0;
         let memory = self.region.is_some();
         let size = self.n.is_some();
@@ -105,11 +122,11 @@ impl Setup {
         match code {
             1 => {
                 empty()?;
-                send(sock, code, &FEATURES.to_le_bytes())?;
+                send(sock, code, &self.offered().to_le_bytes())?;
             }
             2 => {
                 let f = scalar()?;
-                require(f & !FEATURES == 0, "feature mismatch")?;
+                require(f & !self.offered() == 0, "feature mismatch")?;
                 self.features = f;
             }
             3 => {
@@ -119,7 +136,7 @@ impl Setup {
             }
             4 => {
                 empty()?;
-                *self = Self::default();
+                *self = Self::new(self.writable);
             }
             5 => {
                 require(
@@ -306,6 +323,7 @@ mod unbound_stop_tests {
             let (call, call_peer) = UnixStream::pair().unwrap();
             let backing = tempfile::tempfile().unwrap();
             let mut s = Setup {
+                writable: false,
                 owner,
                 base: present.then_some(65534),
                 n: Some(32),

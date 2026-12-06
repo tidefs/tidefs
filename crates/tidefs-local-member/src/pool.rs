@@ -516,7 +516,7 @@ impl LocalPool {
             id,
             minimum,
             mutation_frames,
-            admit,
+            |view| admit(&view.catalog),
             JoinedMember::publish_root,
         )
     }
@@ -526,14 +526,14 @@ impl LocalPool {
         id: MemberIdentity,
         minimum: u64,
         mutation_frames: u64,
-        admit: impl FnOnce(&Catalog) -> Result<T, Error>,
+        admit: impl FnOnce(&PoolView<'_>) -> Result<T, Error>,
         publish: impl FnOnce(&mut JoinedMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<(Self, T), Error> {
         let member = MemberReader::open_locked(path, id, true)?;
         member.file.sync_all()?;
         let scanned = member.retained_roots(minimum)?;
         let view = member.verify_retained(&scanned)?;
-        let selected = admit(&view.catalog)?;
+        let selected = admit(&view)?;
         let root = view.root;
         let g = root.stamp.generation;
         let generation =
@@ -818,14 +818,40 @@ impl AttachedVolume {
         id: DatasetId,
         minimum: u64,
     ) -> Result<Self, Error> {
-        let (owner, capacity) = LocalPool::import_checked(path, identity, minimum, 0, |catalog| {
-            mount_selection::volume_capacity(catalog, id)
-        })?;
-        Ok(Self {
-            owner,
-            id,
-            capacity,
-        })
+        Self::open_admitted(path, identity, id, minimum, None, |_| Ok(())).map(|(disk, ())| disk)
+    }
+    /// Check the exact tip (if required) and frontend geometry while the same
+    /// exclusive lock protects selection, repair and takeover publication.
+    pub fn open_admitted<T>(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        minimum: u64,
+        digest: Option<[u8; 32]>,
+        admit: impl FnOnce(u64) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
+        let (owner, (capacity, geometry)) = LocalPool::import_using(
+            path,
+            identity,
+            minimum,
+            0,
+            |view| {
+                if digest.is_some_and(|expected| expected != view.stamp().digest) {
+                    return Err(Error::RootDigestMismatch);
+                }
+                let capacity = mount_selection::volume_capacity(&view.catalog, id)?;
+                Ok((capacity, admit(capacity)?))
+            },
+            JoinedMember::publish_root,
+        )?;
+        Ok((
+            Self {
+                owner,
+                id,
+                capacity,
+            },
+            geometry,
+        ))
     }
     pub fn capacity(&self) -> u64 {
         self.capacity

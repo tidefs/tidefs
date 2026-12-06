@@ -139,3 +139,7 @@ The consumer uses the observed generation, reads all 128 KiB including holes, ch
 ### Stopping before or after queue binding
 
 `python3 proofs/guest-unbound-stop/check.py` checks the pre-bind stop rule and emits the eight owner/request/base cases compared against `Setup::apply`. With no bound ring there is no completed-I/O index to recover. A valid stop releases queue state, preserves the device-wide region and returns the configured base exactly once. A stop with no base does not acknowledge index zero. For a live or disabled bound ring, the existing transport stop rule still requires the binding to retire successfully before any reply. Run `cargo test --locked -p tidefs-guest-block --lib` on Linux for socket tests of both paths, including a reconfiguration on the same connection and a cursor crossing 65535.
+
+### Stable guest writes
+
+`sh proofs/guest-queue/check-stable-write.sh` checks the guest OUT range classifier, the link from observed success to the root publication model, and the distinction between an unknown outcome and a rollback. It compares the emitted Rust address check and success/error mapping with the expressions compiled into `StableExport`. The storage primitive and the device honoring its durability contract are assumptions at this layer. See the [backend-loss test](../../validation/guest-block/README.md) for what was exercised on Linux.

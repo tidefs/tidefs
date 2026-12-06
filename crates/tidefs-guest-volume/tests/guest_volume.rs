@@ -56,6 +56,19 @@ impl Front<'_> {
         len: usize,
         output: bool,
     ) -> (u8, u32, Vec<u8>) {
+        self.request_via(ring, kind, sector, len, output, |ring| {
+            backend.serve_one(ring)
+        })
+    }
+    fn request_via(
+        &mut self,
+        ring: &mut Binding<'_>,
+        kind: u32,
+        sector: u64,
+        len: usize,
+        output: bool,
+        serve: impl FnOnce(&mut Binding<'_>) -> std::io::Result<bool>,
+    ) -> (u8, u32, Vec<u8>) {
         let m = self.guest;
         let v = m.as_volatile_slice();
         let mut header = [0; 16];
@@ -76,7 +89,7 @@ impl Front<'_> {
         self.cursor = self.cursor.wrapping_add(1);
         v.store(self.cursor.to_le(), AV + 2, Ordering::Release)
             .unwrap();
-        assert!(backend.serve_one(ring).unwrap());
+        assert!(serve(ring).unwrap());
         assert_eq!(
             u16::from_le(v.load(US + 2, Ordering::Acquire).unwrap()),
             self.cursor
@@ -384,4 +397,94 @@ fn a_sparse_guest_read_requires_the_published_map_even_after_verified_open() {
         assert_eq!(ring.stop().unwrap(), 3);
     })
     .unwrap();
+}
+
+#[test]
+fn write_and_flush_never_acknowledge_a_damaged_retained_frame() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_guest_volume::StableExport;
+    for first in [1, 4] {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let mut pool = LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 128 * 4096).unwrap();
+        pool.create_volume(VOL, 16384).unwrap();
+        let marker = *b"fault-on-private-test-frame-only";
+        let mut data = vec![0x71; 4096];
+        data[..marker.len()].copy_from_slice(&marker);
+        let tip = pool.write_volume(VOL, 0, &data).unwrap();
+        drop(pool);
+        let mut writer =
+            StableExport::open(&path, ID, VOL, tip.generation.get(), tip.digest).unwrap();
+        let (b, g) = paired();
+        let mut f = Front {
+            guest: &g,
+            cursor: 0,
+        };
+        with_mapping(b, layout(), GPA, 0, |mut ring| {
+            macro_rules! req {
+                ($k:expr,$at:expr,$n:expr,$w:expr) => {
+                    f.request_via(&mut ring, $k, $at, $n, $w, |r| writer.serve_one(r))
+                };
+            }
+            let attached = fs::read(&path).unwrap();
+            // No FLUSH negotiated: OUT is still stable and malformed writes cannot append.
+            assert_eq!(req!(4, 0, 0, false), (2, 1, vec![]));
+            for (sector, len, output) in [
+                (0, 511, false),
+                (32, 512, false),
+                (u64::MAX, 512, false),
+                (0, 512, true),
+            ] {
+                assert_eq!(req!(1, sector, len, output), (1, 1, vec![0xb7; len]));
+            }
+            assert!(fs::read(&path).unwrap() == attached);
+            assert_eq!(req!(1, 16, 512, false), (0, 1, vec![0xb7; 512]));
+            writer.negotiate_flush(true);
+            assert_eq!(req!(4, 0, 0, false), (0, 1, vec![]));
+            let image = fs::read(&path).unwrap();
+            let mut marks = image
+                .windows(marker.len())
+                .enumerate()
+                .filter(|(_, w)| *w == marker);
+            let pos = marks.next().unwrap().0 as u64;
+            assert!(marks.next().is_none());
+            let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.write_all_at(b"!", pos).unwrap();
+            file.sync_all().unwrap();
+            if first == 1 {
+                assert_eq!(req!(1, 24, 512, false), (1, 1, vec![0xb7; 512]));
+            } else {
+                assert_eq!(req!(4, 0, 0, false), (1, 1, vec![]));
+            }
+            // Restoring media does not unfence the old writer or authorize a stale success.
+            file.write_all_at(&marker[..1], pos).unwrap();
+            file.sync_all().unwrap();
+            assert_eq!(req!(4, 0, 0, false), (1, 1, vec![]));
+            assert_eq!(req!(1, 24, 512, false), (1, 1, vec![0xb7; 512]));
+            assert!(fs::read(&path).unwrap() == image);
+            assert_eq!(ring.stop().unwrap(), f.cursor);
+        })
+        .unwrap();
+        drop(writer);
+        let reader =
+            tidefs_local_member::ReadOnlyVolume::open(&path, ID, VOL, tip.generation.get() + 2)
+                .unwrap();
+        assert_eq!(reader.read(8192, 512).unwrap(), vec![0xb7; 512]);
+        assert_eq!(reader.read(12288, 512).unwrap(), vec![0; 512]);
+    }
+}
+
+#[test]
+fn unrepresentable_guest_geometry_does_not_take_over() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut p = LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 64 * 4096).unwrap();
+    let tip = p.create_volume(VOL, 1u64 << 63).unwrap();
+    drop(p);
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        tidefs_guest_volume::StableExport::open(&path, ID, VOL, tip.generation.get(), tip.digest),
+        Err(Error::ProfileLimit)
+    ));
+    assert!(fs::read(&path).unwrap() == before);
 }

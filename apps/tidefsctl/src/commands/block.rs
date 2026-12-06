@@ -121,6 +121,24 @@ pub enum BlockCommand {
         #[arg(long, default_value_t = 0)]
         minimum_generation: u64,
     },
+    /// Exclusively serve a fixed canonical volume with stable-on-write guest I/O.
+    #[cfg(all(target_os = "linux", target_endian = "little"))]
+    GuestWritable {
+        /// POOL_ID/VOLUME_ID; a snapshot is never a writable target.
+        target: String,
+        #[arg(long)]
+        canonical_member: String,
+        #[arg(long)]
+        device: PathBuf,
+        /// Fresh socket name in an operator-owned private directory.
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        minimum_generation: u64,
+        /// Expected committed pool root before exclusive takeover.
+        #[arg(long)]
+        expected_root_digest: blake3::Hash,
+    },
     /// Detach a ublk block device by its numeric device ID
     Detach {
         /// Numeric ublk device ID (e.g. 0 for /dev/ublkb0)
@@ -223,6 +241,40 @@ pub fn handle_block(cmd: BlockCommand) {
             };
             if let Err(e) = serve() {
                 eprintln!("tidefsctl block guest-read-only: {e}");
+                process::exit(1);
+            }
+        }
+        #[cfg(all(target_os = "linux", target_endian = "little"))]
+        BlockCommand::GuestWritable {
+            target,
+            canonical_member,
+            device,
+            socket,
+            minimum_generation,
+            expected_root_digest,
+        } => {
+            let _guard = super::authz::require_local_only("block guest-writable");
+            let serve = || -> Result<(), String> {
+                use super::pool::canonical_id as id;
+                let (p, v) = target.split_once('/').ok_or("expected POOL_ID/VOLUME_ID")?;
+                if v.contains('@') {
+                    return Err("cannot export a snapshot for writing".into());
+                }
+                tidefs_guest_block::serve_writable(
+                    &socket,
+                    &device,
+                    tidefs_local_member::MemberIdentity {
+                        pool: id(p)?,
+                        member: id(&canonical_member)?,
+                    },
+                    tidefs_local_member::DatasetId(id(v)?),
+                    minimum_generation,
+                    *expected_root_digest.as_bytes(),
+                )
+                .map_err(|e| e.to_string())
+            };
+            if let Err(e) = serve() {
+                eprintln!("tidefsctl block guest-writable: {e}");
                 process::exit(1);
             }
         }

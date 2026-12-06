@@ -60,6 +60,12 @@ The [driver test](../../../apps/tidefsctl/tests/canonical_guest_block.rs) boots 
 
 Stopping a queue does not end this read-only export. Before a ring is bound, the server can return its configured index only if the owner and base are present and the stop names queue zero. It drops the provisional queue fields and notification FDs before replying, without mapping guest RAM. Once bound, even a disabled queue must instead return the index reached by completed requests. The fixed memory region and volume remain available for fresh queue setup on the same connection. The Linux probe checks an actual `virtio_blk` unbind and rebind with full-device reads on both sides; a separate socket test covers a stop before binding and a paused queue whose index wrapped. Neither test establishes reconnect or migration.
 
+### Implemented single-queue writable block path
+
+`block guest-writable` requires an exact committed root digest and exclusive custody of one fixed canonical volume. It uses the same range writer and flush operation as host ublk. The [guest write policy](../../../proofs/guest-queue/StableWrite.v) checks sector arithmetic and descriptor direction before calling the writer. Only a successful publication permits an OK status. Negotiated flush rechecks the current root; declining flush does not weaken the write guarantee. A completion lost after commit is ambiguous, not evidence that replay is safe. Discard, write-zeroes, online resize, migration and multiple request queues are outside this implementation.
+
+In the [driver test](../../../apps/tidefsctl/tests/canonical_guest_block.rs), the guest completes a direct write without a new flush, then the backend is killed before guest shutdown. A new read-only backend serves the expected full volume to another booted Linux guest. Separate mapped-ring tests inject damage into retained data and require I/O errors from writes and flushes without reviving the fenced writer. These are local software checks, not physical-media or FPGA durability evidence.
+
 ## Acceptance histories for the guest contracts
 
 1. Guest file rename, then `fsync(dir)` and guest-only power-off: successful barrier fixes the namespace transaction under the admitted host storage failure profile; merely returning a ring buffer with no successful FUSE response is insufficient.
