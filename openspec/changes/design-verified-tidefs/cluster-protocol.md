@@ -298,3 +298,47 @@ reads the previously written cross-frame bytes, and exits without returning
 the grant. Its reservation still blocks a writer. This is one host, three
 voters in one process, and a separate reader process. Process exit is neither
 storage failure-domain testing nor proof that external DMA has stopped.
+
+### Uncached reads by the current writer
+
+A remote writer can read its own committed bytes with `Client::read_writer`.
+It supplies the root from its offer or its last write receipt. The client
+holds an exclusive writer pin during the read; it cannot start the call if a
+previous write has an unknown outcome. Unlike a read-only holder, the writer
+cannot treat its initial view as immutable or serve this read offline.
+
+The `tidefs-writer-read/1` request (`0x0307`) uses the data service envelope
+and an 84-byte body: dataset, target slot and incarnation, grant serial,
+expected root, offset and length. Under one applied-state lock after a leader
+barrier, the server checks the open writer row, the TLS leaf and the current
+root. It verifies the canonical frames it reads, returning zeros for holes.
+The reply (`0x0308`) contains the request digest and exactly the requested
+bytes (at most 4032). The holder trusts the authenticated, non-Byzantine data
+service for this uncached response; it does not install a sparse map or accept
+these bytes as an independently verified frame. Only after a complete response
+and authenticated half-close can it copy under the holder gate. If recall wins,
+the destination is unchanged. Cancelling the call releases the local read pin;
+there is no pending mutation or remote DMA to drain on this path.
+
+### Independent voter processes on one host
+
+The Unix `process_trio` test starts three voters, each with its own process,
+TCP listeners, credentials and log directory. A fourth process runs the holder
+and test supervisor. It chooses the leader by retrying one immutable acquire
+request, not by inspecting voter memory. A `SIGKILL` to the process which
+acknowledged a cross-frame write leaves two voters able to return the same
+receipt and serve the exact bytes at its committed root. The obsolete root
+fails without changing the destination.
+
+Killing another voter leaves one former majority member. It can return its
+saved receipt but cannot acknowledge a new write. The holder keeps the new
+write pinned as **unknown**, not rolled back. After killing the final voter,
+the supervisor starts three new processes with new endpoint incarnations,
+reopens the same stores and does not bootstrap again. Retrying the identical
+unknown write returns one decision; repeating it returns the same committed
+index. The writer reads back the updated bytes at the new root.
+
+This test exercises abrupt process death, not host power loss: all processes
+share a kernel, physical host and storage failure domain. Bootstrap and
+routing are test-supervised. No deployment daemon, physical-media durability,
+multi-host timing or hardware fence follows from this result.

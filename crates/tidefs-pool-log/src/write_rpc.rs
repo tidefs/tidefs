@@ -3,6 +3,8 @@
 //! credential fingerprint reach the state machine. A missing reply is unknown.
 mod acquire;
 mod read;
+mod writer_read;
+pub const WRITER_READ_ALPN: &[u8] = b"tidefs-writer-read/1";
 pub use acquire::{Enrollment, TryGrant};
 pub const ACQUIRE_ALPN: &[u8] = b"tidefs-acquire/1";
 mod wire;
@@ -49,6 +51,7 @@ pub struct Client {
     peers: [Peer; 3],
     tls: TlsConnector,
     read_tls: TlsConnector,
+    writer_read_tls: TlsConnector,
     acquire_tls: TlsConnector,
     leaf: CertificateDer<'static>,
     round: AtomicU64,
@@ -78,6 +81,12 @@ impl Client {
             peers,
             leaf: chain.first().ok_or_else(denied)?.clone(),
             acquire_tls: tls::client(ACQUIRE_ALPN, roots.clone(), chain.clone(), key.clone_key())?,
+            writer_read_tls: tls::client(
+                WRITER_READ_ALPN,
+                roots.clone(),
+                chain.clone(),
+                key.clone_key(),
+            )?,
             read_tls: tls::client(READ_ALPN, roots.clone(), chain.clone(), key.clone_key())?,
             tls: tls::client(ALPN, roots, chain, key)?,
             round: AtomicU64::new(1),
@@ -161,7 +170,12 @@ impl Server {
             inc,
             enrollment: vec![],
             service_leaf: chain.first().ok_or_else(denied)?.clone(),
-            tls: tls::server(&[ALPN, READ_ALPN, ACQUIRE_ALPN], roots, chain, key)?,
+            tls: tls::server(
+                &[ALPN, READ_ALPN, ACQUIRE_ALPN, WRITER_READ_ALPN],
+                roots,
+                chain,
+                key,
+            )?,
         })
     }
     pub async fn serve(self, l: TcpListener, v: Voter) -> io::Result<()> {
@@ -195,6 +209,9 @@ impl Server {
             .clone();
         if protocol == ACQUIRE_ALPN {
             return self.acquire(&mut s, &leaf, v).await;
+        }
+        if protocol == WRITER_READ_ALPN {
+            return writer_read::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;
         }
         if protocol == READ_ALPN {
             return read::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;

@@ -174,6 +174,18 @@ impl Voter {
         self.inspect(|t| t.read_pair(source, sink))
             .ok_or_else(|| io::ErrorKind::PermissionDenied.into())
     }
+    pub(crate) async fn read_writer(
+        &self,
+        scope: tidefs_delegation_rpc::Scope,
+        grant: std::num::NonZeroU64,
+        leaf: &[u8],
+        root: [u8; 32],
+        at: u64,
+        len: usize,
+    ) -> io::Result<Vec<u8>> {
+        self.barrier().await?;
+        self.applied.read_writer(scope, grant, leaf, root, at, len)
+    }
     pub(crate) async fn peer_frames(
         &self,
         q: tidefs_delegation_rpc::InlineRange,

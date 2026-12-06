@@ -64,6 +64,28 @@ impl Machine {
             .ok_or(std::io::ErrorKind::Unsupported)?
             .ingress(&s.domain, &s.table, req, leaf)
     }
+    pub(super) fn read_writer(
+        &self,
+        scope: tidefs_delegation_rpc::Scope,
+        grant: Nz,
+        leaf: &[u8],
+        root: [u8; 32],
+        at: u64,
+        n: usize,
+    ) -> std::io::Result<Vec<u8>> {
+        let s = self.0.lock().unwrap();
+        if s.table
+            .open_leaf(scope, grant, tidefs_delegation_rpc::Access::Write)
+            .is_none_or(|l| l.as_ref() != leaf)
+        {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let vol = s.volume.as_ref().ok_or(std::io::ErrorKind::Unsupported)?;
+        if vol.root(&s.domain) != root {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        vol.read(at, n)
+    }
     pub(super) fn read(
         &self,
         pin: &tidefs_delegation_rpc::Use<'_>,

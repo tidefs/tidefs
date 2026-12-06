@@ -25,6 +25,9 @@ use tokio_rustls::rustls::{
 };
 #[path = "socket_quorum/holder_process.rs"]
 mod holder_process;
+#[cfg(unix)]
+#[path = "socket_quorum/process_trio.rs"]
+mod process_trio;
 struct Cred {
     cert: CertificateDer<'static>,
     key: PrivateKeyDer<'static>,
@@ -343,14 +346,28 @@ async fn only_enrolled_socket_peers_can_elect_and_preserve_a_reservation() {
     }
 }
 
-#[tokio::test]
-async fn follower_disconnect_or_wrong_round_is_not_an_append_ack() {
+fn scripted_service(roots: RootCertStore, me: &Cred, alpn: &[u8]) -> tokio_rustls::TlsAcceptor {
     use std::sync::Arc;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_rustls::{
         rustls::{self, server::WebPkiClientVerifier, ServerConfig},
         TlsAcceptor,
     };
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let auth = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+        .build()
+        .unwrap();
+    let mut cfg = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_client_cert_verifier(auth)
+        .with_single_cert(vec![me.cert.clone()], me.key.clone_key())
+        .unwrap();
+    cfg.alpn_protocols = vec![alpn.to_vec()];
+    TlsAcceptor::from(Arc::new(cfg))
+}
+#[tokio::test]
+async fn follower_disconnect_or_wrong_round_is_not_an_append_ack() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (roots, creds, _) = credentials();
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -379,18 +396,7 @@ async fn follower_disconnect_or_wrong_round_is_not_an_append_ack() {
     )
     .unwrap();
     let mut link = n.new_client(2, &BasicNode::default()).await;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let auth = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
-        .build()
-        .unwrap();
-    let mut cfg = ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_client_cert_verifier(auth)
-        .with_single_cert(vec![creds[1].cert.clone()], creds[1].key.clone_key())
-        .unwrap();
-    cfg.alpn_protocols = vec![b"tidefs-voter/1".to_vec()];
-    let accept = TlsAcceptor::from(Arc::new(cfg));
+    let accept = scripted_service(roots, &creds[1], b"tidefs-voter/1");
     // Same pinned follower, same complete Success byte. Authenticated EOF,
     // correlation and exact framing must *all* hold to report success.
     for (wrong_round, extra, clean) in [
@@ -1020,5 +1026,105 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     }
     for (_, v) in nodes {
         v.stop().await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn cancelling_writer_read_drains_only_its_pin_and_late_reply_cannot_publish() {
+    use tidefs_delegation_rpc::{BoundView, GrantOffer, Recall};
+    use tidefs_pool_log::write_rpc::{Client, WRITER_READ_ALPN};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempfile::tempdir().unwrap();
+    let d = Domain::empty_volume([61; 16], [62; 16]);
+    let (roots, c, _) = credentials();
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peers = std::array::from_fn(|i| Peer {
+        addr: if i == 0 {
+            l.local_addr().unwrap()
+        } else {
+            std::net::SocketAddr::from(([127, 0, 0, 1], i as u16))
+        },
+        name: "localhost".try_into().unwrap(),
+        incarnation: Nz::MIN,
+        leaf: c[i].cert.clone(),
+    });
+    let scope = Scope {
+        pool: d.pool,
+        dataset: d.dataset,
+        holder: [63; 16],
+        incarnation: Nz::MIN,
+    };
+    let h = Holder::start(
+        dir.path(),
+        scope,
+        roots.clone(),
+        vec![c[3].cert.clone()],
+        c[3].key.clone_key(),
+    )
+    .unwrap();
+    let client = Client::new(
+        d.clone(),
+        peers,
+        roots.clone(),
+        vec![c[3].cert.clone()],
+        c[3].key.clone_key(),
+    )
+    .unwrap();
+    let server = scripted_service(roots, &c[0], WRITER_READ_ALPN);
+    h.offer(GrantOffer {
+        scope,
+        serial: Nz::MIN,
+        mode: Access::Write,
+        view: BoundView {
+            applied_index: Nz::MIN,
+            root_digest: d.root,
+        },
+    })
+    .unwrap();
+    let mut dst = [0x55; 4];
+    for cancel in [true, false] {
+        let mut op = Box::pin(client.read_writer(1, &h, Nz::MIN, d.root, 0, &mut dst));
+        let accepted = async {
+            let (tcp, _) = l.accept().await.unwrap();
+            let mut s = server.accept(tcp).await.unwrap();
+            let mut req = vec![];
+            s.read_to_end(&mut req).await.unwrap();
+            (s, req)
+        };
+        let (mut s, req) = tokio::select! {r=accepted=>r,r=&mut op=>panic!("reader finished before a reply: {r:?}")};
+        assert_eq!(req.len(), 168);
+        assert_eq!(&req[8..10], &0x0307u16.to_le_bytes());
+        assert!(h.begin(Nz::MIN, Access::Write).is_err());
+        if cancel {
+            drop(op);
+            assert_eq!(dst, [0x55; 4]);
+            h.begin(Nz::MIN, Access::Write).unwrap().complete().unwrap();
+            continue;
+        }
+        let recall = Recall {
+            scope,
+            grant: Nz::MIN,
+            term: Nz::MIN,
+            config: Nz::MIN,
+            correlation: Nz::MIN,
+        };
+        assert!(h.recall(&recall).unwrap().is_none());
+        let mut digest = blake3::Hasher::new();
+        digest.update(b"TIDEFS:WRITER-READ:v1\0");
+        digest.update(&req);
+        let mut reply = req[..84].to_vec();
+        reply[8..10].copy_from_slice(&0x0308u16.to_le_bytes());
+        reply[16..20].copy_from_slice(&36u32.to_le_bytes());
+        reply[36..52].copy_from_slice(&1u128.to_le_bytes());
+        reply.extend(digest.finalize().as_bytes());
+        reply.extend(b"data");
+        s.write_all(&reply).await.unwrap();
+        s.shutdown().await.unwrap();
+        assert_eq!(
+            op.await.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(dst, [0x55; 4]);
+        assert!(h.recall(&recall).unwrap().is_some());
     }
 }
