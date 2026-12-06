@@ -142,3 +142,10 @@ acknowledgement from it must name an exact committed return and its slot.
 Starting a recall cannot produce a receipt, and eviction cannot manufacture
 one. The model assumes correct committed apply events and treats the enrolled
 leaf and full recall as one exact identity; it does not prove TLS or quorum.
+
+`QueueRecall.v` models a committed queue entry with conflicting reservations.
+It marks every row closed but retains its owner and grant. Cancellation of a
+pending ticket requires the modelled owner and ticket and leaves every recall
+intact. Combined with `WriterWait.v`, any one row lacking a matching committed
+return still prevents activation. This proves an exclusion property, not that
+a holder will poll, respond or drain within any deadline.
