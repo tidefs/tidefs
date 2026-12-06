@@ -2438,7 +2438,7 @@ fn create_canonical_member(
         pool: canonical_id(pool)?,
         member: canonical_id(member)?,
     };
-    let owner = LocalPool::create_new(path, id, size).map_err(|e| e.to_string())?;
+    let mut owner = LocalPool::create_new(path, id, size).map_err(|e| e.to_string())?;
     let stamp = owner.view().map_err(|e| e.to_string())?.stamp();
     if json {
         println!(

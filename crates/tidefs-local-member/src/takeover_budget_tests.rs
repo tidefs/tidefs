@@ -62,7 +62,7 @@ fn authentic_but_wrong_allocator_cannot_publish_takeover() {
         member: [8; 16],
     };
     let size = 2 * LABEL_AREA_BYTES + 20 * BLOCK;
-    let owner = LocalPool::create_new(&path, id, size).unwrap();
+    let mut owner = LocalPool::create_new(&path, id, size).unwrap();
     let view = owner.view().unwrap();
     let stamp = view.stamp();
     let start = size - LABEL_AREA_BYTES - view.remaining_append_bytes();
@@ -106,7 +106,7 @@ fn authentic_but_wrong_allocator_cannot_publish_takeover() {
     drop(r);
     // The failed allocator is now itself abandoned, not a reason to lose
     // all subsequent space or reuse its slot. A normal import skips it.
-    let p = LocalPool::import(&path, id, stamp.generation.get()).unwrap();
+    let mut p = LocalPool::import(&path, id, stamp.generation.get()).unwrap();
     assert_eq!(
         p.view().unwrap().remaining_append_bytes(),
         size - LABEL_AREA_BYTES - at - 2 * BLOCK
@@ -191,7 +191,7 @@ fn allocator_append_damaging_retained_data_cannot_grant_a_writer() {
         f.write_all_at(&before[damage as usize..damage as usize + 1], damage)
             .unwrap();
         f.sync_all().unwrap();
-        let p = LocalPool::import(&path, id, stamp.generation.get()).unwrap();
+        let mut p = LocalPool::import(&path, id, stamp.generation.get()).unwrap();
         assert_eq!(
             p.view().unwrap().read_volume(vol, 0, 7).unwrap(),
             b"current"

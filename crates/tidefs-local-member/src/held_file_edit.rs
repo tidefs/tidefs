@@ -9,7 +9,7 @@ pub(super) fn check(
 ) -> Result<(), Error> {
     writer.require_writer()?;
     let result = (|| {
-        let view = namespace_barrier::held_view(writer)?;
+        let view = writer.checked_view(crate::root::RetainedRoots::held)?;
         let linked = fs(&view.catalog, id)?
             .inodes
             .get(&n)

@@ -9,16 +9,8 @@ pub(super) fn flush(
 ) -> Result<RootStamp, Error> {
     writer.require_writer()?;
     let result = (|| {
-        let (stamp, roots) = writer.head.ok_or(Error::NoPublishedRoot)?;
         sync(&writer.member.file)?;
-        let (view, _) = writer
-            .reader()
-            .recover_checked(stamp.generation.get(), |scan| {
-                scan.held(stamp, roots).map(|_| ())
-            })?;
-        if view.first_free != writer.next {
-            return Err(Error::InvalidAllocation);
-        }
+        let view = writer.checked_view(crate::root::RetainedRoots::held)?;
         if view.volume_capacity(id) != Some(capacity) {
             return Err(Error::InvalidVolume);
         }

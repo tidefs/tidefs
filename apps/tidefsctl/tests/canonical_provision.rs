@@ -330,7 +330,7 @@ fn offline_volume_create_reserves_torn_data_but_not_trailing_zero_extents() {
         ("full", Some(0)),
     ] {
         let path = t.path().join(name);
-        let p = LocalPool::create_new(&path, id, size).unwrap();
+        let mut p = LocalPool::create_new(&path, id, size).unwrap();
         let start = end - p.view().unwrap().remaining_append_bytes();
         drop(p);
         let f = OpenOptions::new().write(true).open(&path).unwrap();

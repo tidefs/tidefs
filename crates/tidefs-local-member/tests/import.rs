@@ -32,6 +32,53 @@ fn sector(f: &File, offset: u64) -> [u8; FRAME_BYTES] {
 }
 
 #[test]
+fn writer_view_refuses_another_recoverable_root() {
+    let t = tempfile::tempdir().unwrap();
+    for case in ["one genesis copy", "different root", "later root"] {
+        let path = t.path().join(case);
+        let mut writer = LocalPool::create_new(&path, ID, size(32)).unwrap();
+        let genesis = writer.view().unwrap().stamp();
+        let expected_offline = if case == "one genesis copy" {
+            raw(&path).write_all_at(&[0; FRAME_BYTES], 2 * B).unwrap();
+            genesis
+        } else {
+            let held = writer.create_volume(V, B).unwrap();
+            assert_eq!(writer.view().unwrap().stamp(), held);
+            let other = t.path().join(format!("other-{case}"));
+            let mut peer = LocalPool::create_new(&other, ID, size(32)).unwrap();
+            let different = peer.create_volume(V, 2 * B).unwrap();
+            assert_eq!(different.generation, held.generation);
+            assert_ne!(different.digest, held.digest);
+            let stamp = if case == "later root" {
+                peer.write_volume(V, 0, b"other").unwrap()
+            } else {
+                different
+            };
+            drop(peer);
+            // Install a valid but unrelated observation on this disposable inode.
+            raw(&path)
+                .write_all_at(&fs::read(other).unwrap(), 0)
+                .unwrap();
+            stamp
+        };
+        let before = fs::read(&path).unwrap();
+        let result = writer.view().map(|view| view.stamp());
+        assert!(
+            matches!(result, Err(Error::AmbiguousRoots)),
+            "{case}: {result:?}"
+        );
+        assert!(matches!(
+            writer.create_volume(DatasetId([9; 16]), B),
+            Err(Error::WriterFenced)
+        ));
+        drop(writer);
+        let offline = MemberReader::open(&path, ID).unwrap();
+        assert_eq!(offline.recover_pool(0).unwrap().stamp(), expected_offline);
+        assert!(before == fs::read(&path).unwrap());
+    }
+}
+
+#[test]
 fn competing_process_is_excluded_until_the_owner_dies() {
     // Re-enter this one test as the owner. Its stdout marker means import AND
     // write returned, not just that the process started. stdin EOF unblocks it
@@ -140,7 +187,7 @@ fn reserves_unpublished_frames_and_torn_bytes_even_after_a_second_import_cut() {
     let mut original = vec![0; 36 * FRAME_BYTES];
     f.read_exact_at(&mut original, frontier).unwrap();
     assert!(original.iter().any(|b| *b != 0));
-    let owner = LocalPool::import(&path, ID, old.generation.get()).unwrap();
+    let mut owner = LocalPool::import(&path, ID, old.generation.get()).unwrap();
     let view = owner.view().unwrap();
     assert_eq!(view.read_volume(V, 0, 3).unwrap(), [0; 3]);
     assert_eq!(
@@ -196,7 +243,7 @@ fn lone_new_backup_is_replicated_before_the_successor_rotates_slots() {
     assert_ne!(old, new);
     f.write_all_at(&old, pos).unwrap();
     f.sync_all().unwrap();
-    let p = LocalPool::import(&path, ID, latest.generation.get()).unwrap();
+    let mut p = LocalPool::import(&path, ID, latest.generation.get()).unwrap();
     assert_eq!(
         p.view().unwrap().read_volume(V, 0, 16).unwrap(),
         b"backup published"

@@ -591,7 +591,7 @@ mod tests {
                     .unwrap();
                 f.sync_all().unwrap();
             }
-            let writer = LocalPool::import(&path, id, g + 1).unwrap();
+            let mut writer = LocalPool::import(&path, id, g + 1).unwrap();
             assert_eq!(writer.view().unwrap().stamp().generation.get(), g + 2);
             assert_eq!(
                 writer

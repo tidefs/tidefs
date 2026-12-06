@@ -30,7 +30,7 @@ pub(super) fn check(
 ) -> Result<RootStamp, Error> {
     writer.require_writer()?;
     let confirmed = (|| {
-        let view = namespace_barrier::held_view(writer)?;
+        let view = writer.checked_view(crate::root::RetainedRoots::held)?;
         let dataset = fs(&view.catalog, id)?;
         let get = |q: &[u8]| dataset.names.get(q).copied();
         if classify(mode, get(names[0]), get(names[1])) != Some(expected) {

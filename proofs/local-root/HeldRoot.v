@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Lists.List Bool.Bool.
+From Stdlib Require Import Lists.List Bool.Bool Arith.PeanoNat.
 Import ListNotations.
 (* Inputs are records from a completed scan. Full record equality, the parity
    index and assembly of a record from the writer's head are the bindings. *)
@@ -22,6 +22,24 @@ Proof. destruct rs as [|a [|b [|c rest]]];cbn [held_pair];try (split;intros H;[d
  destruct (same b (wanted a) && mirrored a (wanted a)) eqn:B.
  - apply andb_true_iff in B as [E M];apply equality in E;apply mirrored_exact in M;subst b;split;[intros [= <- <-];tauto|intros [[= <- <-] _];reflexivity].
  - split;[discriminate|intros [[= <- <-] [-> [A C]]];rewrite (proj2 (equality _ _) eq_refl),(proj2 (mirrored_exact _ _) (conj A C)) in B;discriminate]. Qed.
+(* The owner of a newly formatted member holds a singleton, not a pair.
+   The head supplies its exact record including the zero parent. The scan
+   has already established that a singleton can only be generation one. *)
+Definition owner_tip (first:bool) (genesis:R) rs := if first then
+ match rs with [r]=>if same r genesis && has genesis then Some r else None | _=>None end
+ else option_map snd (held_pair rs).
+Theorem genesis_exact genesis rs t : owner_tip true genesis rs=Some t <->
+ rs=[t] /\ t=genesis /\ mirror t=Some t.
+Proof. destruct rs as [|a [|b rest]]; cbn [owner_tip];try (split;[discriminate|intros [H _];discriminate]).
+ destruct (same a genesis && has genesis) eqn:C.
+ - apply andb_true_iff in C as [E H];apply equality in E;subst a;apply has_exact in H;intuition congruence.
+ - split;[discriminate|]. intros [[= ->] [-> H]]. rewrite (proj2 (equality _ _) eq_refl),(proj2 (has_exact _) H) in C;discriminate. Qed.
+Theorem successor_exact genesis rs t : owner_tip false genesis rs=Some t <-> exists p, rs=[p;t] /\ t=wanted p /\ mirror p=Some p /\ mirror t=Some t.
+Proof. cbn [owner_tip]. destruct (held_pair rs) as [[p q]|] eqn:C; cbn; split.
+ - intros [= <-];exists p;now apply held_exact.
+ - intros [r OK];apply held_exact in OK;congruence.
+ - discriminate.
+ - intros [r OK];apply held_exact in OK;congruence. Qed.
 End Projection.
 
 (* The caller holds a prior recovered root, not its grandparent's digest. *)
@@ -35,3 +53,11 @@ Proof. unfold after;destruct pair as [[p t]|];[destruct (eqh (head p) prior) eqn
  - intros [= <-];exists p,t;apply eqh_exact in E;auto.
  - intros (a&b&[= <- <-]&A&B);now rewrite B. Qed.
 End Publication.
+
+(* Graph recovery returns the selected root's view and authenticated frontier.
+   The writer's own append cursor must agree; offline recovery has no cursor. *)
+Definition cursor_reply {V:Type} (agrees:bool) (v:V) := if agrees then Some v else None.
+Definition at_cursor {V:Type} (want:nat) (result:option(V*nat)) := match result with
+ | Some(v,n)=>cursor_reply (Nat.eqb n want) v | None=>None end.
+Theorem cursor_exact {V} n result (v:V) : at_cursor n result=Some v <-> result=Some(v,n).
+Proof. destruct result as [[w m]|]; cbn [at_cursor]; [destruct (PeanoNat.Nat.eqb_spec m n)|]; cbn [cursor_reply]; intuition congruence. Qed.

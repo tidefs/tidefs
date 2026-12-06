@@ -13,6 +13,9 @@ use std::{
 };
 use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 
+#[path = "held_view.rs"]
+mod held_view;
+
 #[path = "catalog_row.rs"]
 mod catalog_row;
 #[path = "volume_map_row.rs"]
@@ -349,10 +352,10 @@ impl LocalPool {
         p.commit(Catalog::new(), NonZeroU64::MIN)?;
         Ok(p)
     }
-    /// Borrow the current verified view without acquiring a competing shared lock.
-    pub fn view(&self) -> Result<PoolView<'_>, Error> {
-        self.member.require_writer()?;
-        self.member.reader().recover_pool(0)
+    /// Verify this owner's published head and append cursor, without repair or sync.
+    pub fn view(&mut self) -> Result<PoolView<'_>, Error> {
+        self.member
+            .checked_view(crate::root::RetainedRoots::owner_tip)
     }
 
     /// Open an existing regular-file pool on one host. The owner must control

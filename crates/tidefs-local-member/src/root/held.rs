@@ -30,6 +30,24 @@ impl RetainedRoots {
         self.require_mirrors(*prior, wanted)?;
         Ok((prior.root, tip.root))
     }
+    pub(crate) fn owner_tip(
+        &self,
+        stamp: RootStamp,
+        roots: RootSet,
+    ) -> Result<RecoveredRoot, Error> {
+        if stamp.generation != std::num::NonZeroU64::MIN {
+            return self.held(stamp, roots);
+        }
+        let genesis = Record {
+            root: RecoveredRoot { stamp, roots },
+            parent: [0; 32],
+        };
+        if self.records.as_slice() == [genesis] && self.mirrored(genesis) {
+            Ok(genesis.root)
+        } else {
+            Err(Error::AmbiguousRoots)
+        }
+    }
     pub(crate) fn held(&self, stamp: RootStamp, roots: RootSet) -> Result<RecoveredRoot, Error> {
         self.held_pair(stamp, roots).map(|(_, tip)| tip)
     }

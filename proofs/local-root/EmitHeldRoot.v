@@ -11,6 +11,7 @@ Definition source := ["// SPDX-License-Identifier: GPL-2.0-only WITH Linux-sysca
  "pub(crate) fn require_mirrors(&self,prior:Record,tip:Record)->Result<(),Error>{if " ++ String.concat " && " (map check_copy HeldRoot.copies) ++ " {Ok(())}else{Err(Error::AmbiguousRoots)}}";
  "fn held_pair(&self,stamp:RootStamp,roots:RootSet)->Result<(RecoveredRoot,RecoveredRoot),Error>{let [prior,tip]=self.records.as_slice() else{return Err(Error::AmbiguousRoots);};";
  "let wanted=Record{root:RecoveredRoot{stamp,roots},parent:prior.root.stamp.digest};if *tip!=wanted{return Err(Error::AmbiguousRoots);}self.require_mirrors(*prior,wanted)?;Ok((prior.root,tip.root))}";
+ "pub(crate) fn owner_tip(&self,stamp:RootStamp,roots:RootSet)->Result<RecoveredRoot,Error>{if stamp.generation!=std::num::NonZeroU64::MIN{return self.held(stamp,roots);}let genesis=Record{root:RecoveredRoot{stamp,roots},parent:[0;32]};if self.records.as_slice()==[genesis] && self.mirrored(genesis){Ok(genesis.root)}else{Err(Error::AmbiguousRoots)}}";
  "pub(crate) fn held(&self,stamp:RootStamp,roots:RootSet)->Result<RecoveredRoot,Error>{self.held_pair(stamp,roots).map(|(_,tip)|tip)}";
  "pub(crate) fn held_after(&self,prior:RecoveredRoot,stamp:RootStamp,roots:RootSet)->Result<RecoveredRoot,Error>{let (before,tip)=self.held_pair(stamp,roots)?;if before!=prior{return Err(Error::AmbiguousRoots);}Ok(tip)}}"].
 Goal True. Proof. let rec emit xs := lazymatch xs with nil => idtac | ?x :: ?tl => idtac x;emit tl end in let xs := (eval vm_compute in source) in emit xs. exact I. Qed.

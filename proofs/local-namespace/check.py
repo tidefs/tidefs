@@ -30,6 +30,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     root_rs = {'EmitHeader': 'header.rs', 'EmitReferences': 'references.rs', 'EmitSector': 'sector.rs',
                'EmitSelection': 'selection.rs', 'EmitWriter': 'writer.rs', 'EmitRepair': 'repair.rs', 'EmitHeldRoot': 'held.rs', 'EmitGenesisScan': 'scan.rs', 'EmitRootCatalog': 'binding.rs'}
     line_modules = {u: member / 'root' / rs for u, rs in root_rs.items()}
+    line_modules['EmitHeldView'] = member / 'held_view.rs'
     line_modules['EmitRegularClaim'] = member / 'regular_claim.rs'
     line_modules['EmitImportScan'] = member / 'import_scan.rs'
     line_modules['EmitImportExtent'] = member / 'import_extent.rs'
@@ -67,7 +68,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     line_modules['EmitTakeoverBudget'] = member / 'takeover_budget.rs'
     line_modules['EmitFrontier'] = member / 'allocator_frontier.rs'
     line_modules['EmitNames'] = member / 'directory_names.rs'
-    for unit in ('Rename', 'RenameRust', 'DirectoryStream', 'EmitDirectoryStream', 'HeldRoot', 'EmitHeldRoot', 'RenameEffects', 'EmitRenameEffects', 'RenameGeneration', 'EmitRenameGeneration', 'LastLink', 'EmitLastLink',
+    for unit in ('Rename', 'RenameRust', 'DirectoryStream', 'EmitDirectoryStream', 'HeldRoot', 'EmitHeldRoot', 'EmitHeldView', 'RenameEffects', 'EmitRenameEffects', 'RenameGeneration', 'EmitRenameGeneration', 'LastLink', 'EmitLastLink',
                  'PinSweep', 'EmitPinSweep', 'LookupRefs', 'EmitLookupRefs', 'HandleSerial', 'EmitHandleSerial', 'OpenIssue', 'EmitOpenIssue', 'FileEnd', 'EmitFileEnd', 'Mountpoint', 'EmitMountpoint', 'AttrTarget', 'EmitAttrTarget', 'AttrAdmission', 'EmitAttrAdmission',
                  'HandleSession', 'EmitHandleSession', 'PinRefresh', 'EmitPinRefresh', 'FileKey', 'EmitFileKey',
                  'FileRevision', 'EmitFileRevision', 'SparseRow', 'EmitSparseRow', 'SparseRead', 'EmitSparseRead',
@@ -82,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                  'Names', 'EmitNames', 'Inodes', 'LinkedRows', 'EmitLinkedRows', 'InodeWriter', 'EmitInodeWriter',
                  'Manifest', 'ManifestAppend', 'EmitManifestAppend', 'CatalogWrite', 'EmitCatalogWrite', 'VolumeMapWrite', 'EmitVolumeMapWrite', 'VolumeRange', 'EmitVolumeRange', 'VolumeAppend', 'EmitVolumeAppend', 'VolumePublication', 'EmitVolumePublication', 'VolumeCut', 'GenesisScan', 'EmitGenesisScan', 'SelectedRepair', 'RepairAuthority', 'PredecessorCut', 'TakeoverGraph', 'CleanTakeover', 'EmitRepair', 'TakeoverReceipt', 'EmitTakeoverGraph', 'VolumeReceipt', 'VolumeAdmission', 'VolumeNeighbors', 'EmitVolumeReceipt', 'VolumeIoReply', 'EmitVolumeIoReply', 'FlushReceipt', 'EmitFlushReceipt', 'VolumeFlush', 'EmitVolumeFlush', 'LiveVolumeRead', 'EmitLiveVolumeRead', 'VolumeWhole', 'EmitVolumeWhole', 'VolumePeers', 'EmitVolumePeers', 'VolumeRootHealth', 'EmitVolumeRootHealth', 'NamespaceBarrier', 'EmitNamespaceBarrier', 'AttachmentPin', 'AttachmentBarrier','LiveFileMap','EmitLiveFileMap', 'FileEditAdmission', 'EmitFileEditAdmission', 'FileEditReceipt', 'FileEditBytes', 'EmitFileEditBytes', 'FileEditAllocation', 'EmitFileEditAllocation', 'FileEditScope', 'CheckedRowVisit', 'VisitProgram', 'EmitFileEditScope', 'FileEditPreview', 'EmitFileEditReceipt', 'FileBirth', 'HardLink', 'Unlink', 'EmitNamePublication', 'Exchange', 'EmitExchange', 'MoveReceipt', 'EmitMoveReceipt', 'RenameKeep', 'EmitRenameKeep', 'RenameDispatch', 'EditExtent', 'EmitExtent', 'UnchangedEdit', 'EmitUnchangedEdit', 'HeldFileEdit', 'EmitHeldFileEdit', 'AttachmentObserve', 'EmitAttachmentPin', 'PinObservation', 'DetachedPin', 'EmitDetachedPin', 'RenameRefusal', 'EmitRenameRefusal', 'DirectoryObservation', 'UnlinkAdmission', 'EmitUnlink', 'ReadOnlyDirectory', 'CreateCapacity', 'CreateAdmission', 'EmitFileBirth', 'ReadOnlyInode', 'LinkAdmission', 'EmitHardLink', 'PinEditAdmission', 'EmitPinObservation', 'EmitDirectoryObservation'):
         src = unit + '.v'
-        source = here.parent / 'local-root' if unit in ('HeldRoot', 'EmitHeldRoot', 'RootPublication', 'WriterSchedule', 'EmitRepair', 'FlushReceipt', 'EmitFlushReceipt', *sector_units) else here
+        source = here.parent / 'local-root' if unit in ('HeldRoot', 'EmitHeldRoot', 'EmitHeldView', 'RootPublication', 'WriterSchedule', 'EmitRepair', 'FlushReceipt', 'EmitFlushReceipt', *sector_units) else here
         if unit in ('FrameJoin', 'FileProducer'):
             source = here.parent / 'frame-join'
         if unit in ('Row', 'Recovery', 'Leaf', 'EmitRow', 'EmitLeaf'):
@@ -231,7 +232,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     theorems += ['VisitProgram.refines_visit', 'VisitProgram.operand']
     theorems += ['CreateCapacity.' + t for t in ('linked_count', 'verified_count', 'limits', 'full_iff_names')]
     theorems += ['CreateAdmission.' + t for t in ('refused_stutters', 'not_acknowledged', 'mirrored_names', 'collision_first', 'collision_published', 'bad_metadata', 'kept_exact', 'serial_refusal', 'reservation', 'issuance', 'count_after_plan', 'drop_exact', 'gate_refines_prepare')]
-    theorems += ['HeldRoot.has_exact','HeldRoot.mirrored_exact','HeldRoot.held_exact','HeldRoot.after_exact','TakeoverReceipt.held_successor']
+    theorems += ['HeldRoot.has_exact','HeldRoot.mirrored_exact','HeldRoot.held_exact','HeldRoot.genesis_exact','HeldRoot.successor_exact','HeldRoot.cursor_exact','HeldRoot.after_exact','TakeoverReceipt.held_successor']
     theorems += ['DirectoryStream.' + t for t in ('next_row', 'resume', 'past_end', 'word_clip', 'cookie_bounds', 'refused_first', 'empty_only_at_end', 'page_resumes')]
     theorems += ['OpenIssue.' + t for t in ('no_room_no_prepare', 'failed_prepare_no_issue', 'success_installs_once', 'preserves_session', 'final_retry')]
     theorems += ['FileEnd.' + t for t in ('wrong_slot_stutters', 'flush_keeps_handle', 'final_release', 'failure_not_a_retry', 'selects_file', 'other_slots_unchanged', 'invalid_keeps_table', 'selected_slot_exact')]

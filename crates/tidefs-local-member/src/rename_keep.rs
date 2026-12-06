@@ -11,7 +11,7 @@ pub(super) fn check(
 ) -> Result<RootStamp, Error> {
     writer.require_writer()?;
     let result = (|| {
-        let view = namespace_barrier::held_view(writer)?;
+        let view = writer.checked_view(crate::root::RetainedRoots::held)?;
         let dataset = fs(&view.catalog, id)?;
         let (source, file) = dataset
             .lookup(names[0])
