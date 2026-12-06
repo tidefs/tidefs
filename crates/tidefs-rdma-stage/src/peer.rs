@@ -148,6 +148,24 @@ impl<'a> PeerFlight<'a> {
         }
         Ok(ReceiveDrain { lane: self.lane })
     }
+    /// Wait only for this posted SEND. An expired budget leaves the flight
+    /// with the caller; a later wait polls the same CQ and cannot repost it.
+    pub fn wait_send_until(&mut self, end: Instant) -> io::Result<()> {
+        if self.lane.quarantined {
+            return Err(fail(Error::Quarantined));
+        }
+        if self.lane.flight.as_ref().map(|f| f.op) != Some(Op::Send) {
+            return Err(invalid());
+        }
+        while Instant::now() < end {
+            match self.poll(&mut []).map_err(fail)? {
+                Progress::Sent => return Ok(()),
+                Progress::Pending => std::thread::yield_now(),
+                Progress::Published => return Err(invalid()),
+            }
+        }
+        Err(io::ErrorKind::TimedOut.into())
+    }
     pub fn poll(&mut self, dst: &mut [u8]) -> Result<Progress, Error> {
         self.lane.poll_with(dst, |b| {
             // The closure runs only for a matched receive. A missing key must

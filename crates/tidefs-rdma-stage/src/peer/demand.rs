@@ -49,24 +49,6 @@ impl<'a> DemandPeer<'a, '_> {
         }
         Ok(())
     }
-    /// Serve a single request; return its ordinal only after a matched SEND WC.
-    pub fn serve(&self, socket: TcpStream) -> io::Result<u64> {
-        self.serve_with(socket, |_| Err(io::ErrorKind::NotFound.into()))
-    }
-    /// Only a true cache miss invokes `load`, once, before either peer posts.
-    /// The callback gets the source map's exact reference, not a writable frame.
-    /// Success must have installed that payload under the source grant. Both
-    /// encoding and submission independently recheck that the grant is open.
-    pub fn serve_with(
-        &self,
-        socket: TcpStream,
-        load: impl FnOnce(tidefs_canonical_frame::FrameRef) -> io::Result<()>,
-    ) -> io::Result<u64> {
-        let (ord, prepared) = self.prepare_send_with(socket, load)?;
-        let mut sent = prepared.post()?;
-        complete_send(&mut sent)?;
-        Ok(ord)
-    }
     /// Prepare one encrypted SEND for a peer that has already posted its
     /// receive. No application memory or reusable routing information is exposed.
     pub fn prepare_send_with(
@@ -75,7 +57,8 @@ impl<'a> DemandPeer<'a, '_> {
         load: impl FnOnce(tidefs_canonical_frame::FrameRef) -> io::Result<()>,
     ) -> io::Result<(u64, PreparedSend<'a>)> {
         self.check(Role::Source)?;
-        IncomingDemand::accept(self.identity, socket, &self.pair.sink().1)?.prepare(self, load)
+        IncomingDemand::accept(self.identity, socket, &self.pair.sink().1)?
+            .prepare_send_with(self, load)
     }
 }
 /// A bounded selector and route header from one leaf-pinned TLS connection.
@@ -111,16 +94,9 @@ impl IncomingDemand {
             remote: expected_sink.clone(),
         })
     }
-    pub fn serve_with(
-        self,
-        peer: &DemandPeer<'_, '_>,
-        load: impl FnOnce(tidefs_canonical_frame::FrameRef) -> io::Result<()>,
-    ) -> io::Result<u64> {
-        let (ord, prepared) = self.prepare(peer, load)?;
-        complete_send(&mut prepared.post()?)?;
-        Ok(ord)
-    }
-    fn prepare<'a>(
+    /// Recheck the accepted stream against this pair. Only a verified cache
+    /// miss calls `load`; the callback cannot supply bytes or mark a frame ready.
+    pub fn prepare_send_with<'a>(
         self,
         participant: &DemandPeer<'a, '_>,
         load: impl FnOnce(tidefs_canonical_frame::FrameRef) -> io::Result<()>,
@@ -201,18 +177,6 @@ impl<'a> DemandPeer<'a, '_> {
         s.write(&req)?;
         s.allow_demand_control();
         Ok((ep.sink_on(s)?, len))
-    }
-}
-#[cfg(feature = "verbs")]
-fn complete_send(f: &mut PeerFlight<'_>) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        match f.poll(&mut []).map_err(fail)? {
-            Progress::Sent => return Ok(()),
-            Progress::Pending if Instant::now() < deadline => std::thread::yield_now(),
-            Progress::Pending => return Err(io::ErrorKind::TimedOut.into()),
-            _ => return Err(invalid()),
-        }
     }
 }
 #[cfg(test)]

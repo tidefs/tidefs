@@ -76,24 +76,30 @@ async fn source() {
             .unwrap()
             .unwrap();
         assert_eq!(from.ip(), addr(5, 0).ip());
-        let sent = tokio::task::block_in_place(|| {
+        let posted = tokio::task::block_in_place(|| {
             let req = tidefs_rdma_stage::peer::IncomingDemand::accept(
                 &src.identity,
                 socket(s),
                 &sink_leaf,
             )
             .unwrap();
-            service.serve(&tokio::runtime::Handle::current(), slot, req)
-        })
-        .unwrap();
-        assert_eq!(sent.ordinal, ordinal);
-        assert!(sent.loaded_from_voter);
-        assert_ne!(dead, Some(sent.voter));
+            let mut posted = service
+                .start_send(&tokio::runtime::Handle::current(), slot, req)
+                .unwrap();
+            posted
+                .flight
+                .wait_send_until(std::time::Instant::now() + Duration::from_secs(3))
+                .unwrap();
+            posted
+        });
+        assert_eq!(posted.ordinal, ordinal);
+        assert!(posted.loaded_from_voter);
+        assert_ne!(dead, Some(posted.voter));
         println!(
             "five guests: O_DIRECT frame {ordinal}, voter {}, matched local SEND",
-            sent.voter
+            posted.voter
         );
-        slot = sent.voter;
+        slot = posted.voter;
         if dead.is_none() {
             stop_guest(slot);
             dead = Some(slot);

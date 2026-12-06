@@ -3,7 +3,7 @@
 use super::Client;
 use std::io;
 use tidefs_delegation_rpc::{authority::pairing::Lookup, GrantOffer, Holder, Scope, VolumeCache};
-use tidefs_rdma_stage::peer::{DemandPeer, Identity, IncomingDemand, Role};
+use tidefs_rdma_stage::peer::{DemandPeer, Identity, IncomingDemand, PeerFlight, Role};
 use tokio::runtime::Handle;
 
 /// The owner installs the read grant and its verified map, provisions the sink
@@ -17,9 +17,11 @@ pub struct FrameSource<'a> {
     pub identity: &'a Identity,
     pub gids: [[u8; 16]; 2],
 }
-/// Evidence of a matched local SEND completion, not a remote publication.
-#[derive(Debug)]
-pub struct SentFrame {
+/// One posted SEND, not yet observed complete. A local completion permits
+/// retiring this use; it does not attest to publication at the sink.
+#[must_use = "retain the flight until its local SEND completion"]
+pub struct PostedFrame<'a> {
+    pub flight: PeerFlight<'a>,
     pub ordinal: u64,
     pub voter: u64,
     pub loaded_from_voter: bool,
@@ -49,16 +51,16 @@ impl std::error::Error for FrameSourceError {
         }
     }
 }
-impl FrameSource<'_> {
+impl<'a> FrameSource<'a> {
     /// Serve a request already read over leaf-pinned TLS. Even a resident frame
     /// needs a new authority snapshot. `first` is a voter hint, never a saved
     /// pair. Run on a blocking thread with a live runtime driving control RPCs.
-    pub fn serve(
+    pub fn start_send(
         &self,
         rt: &Handle,
         first: u64,
         req: IncomingDemand,
-    ) -> Result<SentFrame, FrameSourceError> {
+    ) -> Result<PostedFrame<'a>, FrameSourceError> {
         self.client
             .check_read_offer(self.holder, self.offer)
             .map_err(FrameSourceError::Lookup)?;
@@ -81,8 +83,8 @@ impl FrameSource<'_> {
             cache: self.cache,
         };
         let mut loaded = false;
-        let ordinal = req
-            .serve_with(&peer, |r| {
+        let (ordinal, send) = req
+            .prepare_send_with(&peer, |r| {
                 rt.block_on(self.client.warm_inline_frame(
                     voter,
                     self.cache,
@@ -94,7 +96,8 @@ impl FrameSource<'_> {
                 Ok(())
             })
             .map_err(FrameSourceError::Transfer)?;
-        Ok(SentFrame {
+        Ok(PostedFrame {
+            flight: send.post().map_err(FrameSourceError::Transfer)?,
             ordinal,
             voter,
             loaded_from_voter: loaded,

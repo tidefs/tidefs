@@ -234,17 +234,23 @@ async fn run_source(mode: Mode) {
                 identity: &idn,
                 gids: gates(),
             };
-            let sent = tokio::task::block_in_place(|| {
+            let posted = tokio::task::block_in_place(|| {
                 let req = tidefs_rdma_stage::peer::IncomingDemand::accept(&idn, sock, &sink_leaf)
                     .unwrap();
-                service.serve(&tokio::runtime::Handle::current(), preferred, req)
-            })
-            .unwrap();
-            preferred = sent.voter;
-            if sent.loaded_from_voter {
-                loads.push(sent.ordinal);
+                let mut posted = service
+                    .start_send(&tokio::runtime::Handle::current(), preferred, req)
+                    .unwrap();
+                posted
+                    .flight
+                    .wait_send_until(std::time::Instant::now() + Duration::from_secs(3))
+                    .unwrap();
+                posted
+            });
+            preferred = posted.voter;
+            if posted.loaded_from_voter {
+                loads.push(posted.ordinal);
             }
-            observed.push(sent.ordinal);
+            observed.push(posted.ordinal);
             continue;
         }
         let (_, pair) = retry(async |id| {
@@ -270,7 +276,7 @@ async fn run_source(mode: Mode) {
             };
             let mut called = false;
             let result = tokio::task::block_in_place(|| {
-                svc.serve_with(sock, |r| {
+                svc.prepare_send_with(sock, |r| {
                     assert_eq!(r.key.ordinal, 0);
                     called = true;
                     if scheduled == 1 {

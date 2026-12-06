@@ -473,11 +473,11 @@ The caller still selects the peer, socket and fabric addresses.
 `DemandPeer::fetch` names a frame by its ordinal in the receiver's verified
 inline map. Under the existing pinned TLS session it sends a 16-byte request:
 `TDFQ`, version 1, three zero bytes, then a little-endian `u64` ordinal in
-`0..INLINE_CHUNKS`. `serve` checks the sink leaf and bounded selector, looks
+`0..INLINE_CHUNKS`. The source checks the sink leaf and bounded selector, looks
 up the ordinal under its own grant and map, and verifies the cached payload.
 The demand transcript binds the selector to both grants and the frame's
-identity. It cannot be substituted for scheduled queue setup. `serve` is
-cache-only. `serve_with` can call a loader once when the map names a frame but
+identity. It cannot be substituted for scheduled queue setup. During preparation,
+`prepare_send_with` can call a loader once when the map names a frame but
 its payload is absent. `Client::warm_inline_frame` checks that exact reference
 against the source map and reads the frame through the source holder's voter
 RPC. A hole, corrupt payload, wrong view or closed grant is not a cache miss.
@@ -488,14 +488,21 @@ carries only setup; a send still requires the receive-ready transcript.
 The optional pool-log `delegated-frame-source` feature serves a request without
 an owner-supplied payload callback. `IncomingDemand::accept` checks the
 provisioned sink leaf, reads the bounded selector and route header, and
-retains that TLS connection. `FrameSource::serve` then looks up the current
+retains that TLS connection. `FrameSource::start_send` then looks up the current
 pair, even if the frame is already in the source cache. The request must match
 both leaves and the route context of that pair. Only a verified cache miss can
 load the selected frame from the voter that supplied the pair. `NoPair { voter }`
 identifies the voter whose authenticated reply found no matching pair.
 `Lookup` instead reports a failed check or an inconclusive round, including
-a timeout. Neither path attempts a frame transfer or releases a grant. A matched
-local send completion is not a remote receipt.
+a timeout. Neither path attempts a frame transfer or releases a grant.
+
+A successful post returns the ordinal, voter and the live SEND handle, not a
+receipt. The owner calls `wait_send_until` on that handle. If the time budget
+expires, the owner can wait again on the same queue without sending another
+frame. Recall still waits for the matching local completion. Dropping the
+pending handle or seeing an ambiguous completion quarantines the resources;
+neither permits the grant to return. A matched local send completion is not
+a remote receipt.
 
 The demand setup has a bounded allowance for up to three pair lookup rounds
 and one voter read (12 seconds beyond the original 3-second handshake budget).

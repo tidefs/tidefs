@@ -56,22 +56,28 @@ async fn serve() {
             .unwrap()
             .unwrap();
         assert_eq!(from.ip(), addr(5, 0).ip());
-        let sent = tokio::task::block_in_place(|| {
+        let posted = tokio::task::block_in_place(|| {
             let req = tidefs_rdma_stage::peer::IncomingDemand::accept(
                 &src.identity,
                 socket(s),
                 &sink_leaf,
             )
             .unwrap();
-            service.serve(&tokio::runtime::Handle::current(), preferred, req)
-        })
-        .unwrap();
-        assert_ne!(Some(sent.voter), dead);
-        if sent.loaded_from_voter {
-            loads.push(sent.ordinal);
+            let mut posted = service
+                .start_send(&tokio::runtime::Handle::current(), preferred, req)
+                .unwrap();
+            posted
+                .flight
+                .wait_send_until(std::time::Instant::now() + Duration::from_secs(3))
+                .unwrap();
+            posted
+        });
+        assert_ne!(Some(posted.voter), dead);
+        if posted.loaded_from_voter {
+            loads.push(posted.ordinal);
         }
-        preferred = sent.voter;
-        observed.push(sent.ordinal);
+        preferred = posted.voter;
+        observed.push(posted.ordinal);
         expect(&mut ctl, b'F').await;
         if phase == 0 {
             stop_guest(preferred);
@@ -104,9 +110,10 @@ async fn serve() {
         panic!("reader bypassed")
     };
     let reason = tokio::task::block_in_place(|| {
-        service.serve(&tokio::runtime::Handle::current(), preferred, req)
+        service.start_send(&tokio::runtime::Handle::current(), preferred, req)
     })
-    .expect_err("served a waiting writer's recalled pair");
+    .err()
+    .expect("served a waiting writer's recalled pair");
     assert!(matches!(
         reason,
         tidefs_pool_log::write_rpc::FrameSourceError::NoPair{voter} if survivors.contains(&voter)
