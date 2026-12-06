@@ -97,7 +97,7 @@ impl AttachedNamespace {
         id: DatasetId,
         minimum: u64,
     ) -> Result<Self, Error> {
-        Self::open_writer(path, identity, id, minimum, None)
+        Self::open_writer(path, identity, id, minimum, |_| Ok(()), JoinedMember::new)
     }
     /// Require the supervisor-selected root under exclusive custody, before takeover.
     pub fn writable_exact(
@@ -107,14 +107,53 @@ impl AttachedNamespace {
         minimum: u64,
         digest: [u8; 32],
     ) -> Result<Self, Error> {
-        Self::open_writer(path, identity, id, minimum, Some(digest))
+        Self::open_writer(
+            path,
+            identity,
+            id,
+            minimum,
+            |stamp| {
+                if stamp.digest == digest {
+                    Ok(())
+                } else {
+                    Err(Error::RootDigestMismatch)
+                }
+            },
+            JoinedMember::new,
+        )
+    }
+    /// Attach the supervisor-selected filesystem and root to a private synchronous
+    /// file port. Check both under the exclusive member lock before arming it.
+    /// A clean takeover can reuse existing frames; subsequent edits use this port.
+    pub fn writable_exact_with_file_port(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        root: RootStamp,
+        port: Box<dyn crate::FileJoinPort>,
+    ) -> Result<Self, Error> {
+        Self::open_writer(
+            path,
+            identity,
+            id,
+            root.generation.get(),
+            |stamp| {
+                if stamp == root {
+                    Ok(())
+                } else {
+                    Err(Error::RootStampMismatch)
+                }
+            },
+            |writer| JoinedMember::with_port(writer, port),
+        )
     }
     fn open_writer(
         path: &Path,
         identity: MemberIdentity,
         id: DatasetId,
         minimum: u64,
-        digest: Option<[u8; 32]>,
+        check_root: impl FnOnce(RootStamp) -> Result<(), Error>,
+        join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
     ) -> Result<Self, Error> {
         let (mut pool, names) = LocalPool::import_using(
             path,
@@ -122,15 +161,13 @@ impl AttachedNamespace {
             minimum,
             0,
             |view| {
-                if digest.is_some_and(|d| d != view.stamp().digest) {
-                    return Err(Error::RootDigestMismatch);
-                }
+                check_root(view.stamp())?;
                 Ok(mount_selection::filesystem(&view.catalog, id)?
                     .names
                     .clone())
             },
-            crate::receipt::JoinedMember::new,
-            crate::receipt::JoinedMember::publish_root,
+            join,
+            JoinedMember::publish_root,
         )?;
         let mut pins = BTreeMap::new();
         for (name, n) in names {

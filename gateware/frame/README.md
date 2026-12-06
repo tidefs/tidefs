@@ -375,6 +375,15 @@ A clean takeover reuses the existing allocator. The replay covers both cases
 and reopens a subsequent volume write. Each import owns a fresh private simulator;
 these checks do not establish physical DMA containment or power-loss durability.
 
+`AttachedNamespace::writable_exact_with_file_port` opens a filesystem only if
+both the generation and digest match the selected root. The same lock covers
+this check, dataset selection, and writable takeover. In the namespace replay,
+replacing a name leaves the displaced inode readable through its existing pin;
+it cannot be written through that pin. Losing the catalog completion during a
+later name exchange fences the writer. Read-only reopen sees neither half of
+the exchange. A fresh writer can repeat it and publish both names together.
+This exercises the filesystem attachment, not a mounted FUSE or guest session.
+
 The [regular-file adapter](../../crates/tidefs-local-member/src/receipt.rs)
 provides a read-only view of the prepared bytes and an immutable binding to the
 member, pool, frame offset, fixed placement generation, allocation generation

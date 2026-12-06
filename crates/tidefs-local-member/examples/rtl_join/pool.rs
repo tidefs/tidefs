@@ -19,7 +19,8 @@ struct PoolPort {
 #[derive(Default)]
 struct Fault {
     armed: bool,
-    allocator: bool,
+    target: Option<PoolTree>, // None selects the allocator for the takeover tests.
+    matched: bool,
     injected: bool,
     starts: u64,
     owner: Option<NonZeroU64>,
@@ -72,7 +73,7 @@ impl FileJoinPort for PoolPort {
         let mut fault = self.loss.lock().unwrap();
         if self.failure == Failure::LostProducerRead
             && fault.armed
-            && fault.allocator
+            && fault.matched
             && address == 0x0d0
         {
             fault.injected = true;
@@ -81,13 +82,15 @@ impl FileJoinPort for PoolPort {
         Ok(word)
     }
     fn start(&mut self, head: &JoinRegistration) -> io::Result<JoinEdge> {
-        // Select the allocator leaf by its canonical object identity, not by
+        // Select the faulted leaf by its canonical object identity, not by
         // an assumed number or order of participant calls.
         {
             let mut probe = self.loss.lock().unwrap();
             probe.starts += 1;
-            probe.allocator = head.expected[40..56]
-                == PoolTree::Allocator
+            probe.matched = head.expected[40..56]
+                == probe
+                    .target
+                    .unwrap_or(PoolTree::Allocator)
                     .key(head.dataset.0, NonZeroU64::MIN)
                     .object
                     .0;
@@ -120,7 +123,7 @@ impl FileJoinPort for PoolPort {
                     && request.address % FRAME_BYTES as u64 == 64
                 {
                     let mut fault = self.loss.lock().unwrap();
-                    if fault.armed && fault.allocator && !fault.injected {
+                    if fault.armed && fault.matched && !fault.injected {
                         data[0] ^= 1;
                         fault.injected = true;
                     }
@@ -142,6 +145,9 @@ impl FileJoinPort for PoolPort {
     }
 }
 
+#[path = "namespace.rs"]
+mod namespace;
+
 pub(super) fn recovery(
     sim: std::ffi::OsString,
     id: MemberIdentity,
@@ -149,6 +155,7 @@ pub(super) fn recovery(
     for failure in [Failure::LostProducerRead, Failure::DamagedBeat] {
         try_recovery(sim.clone(), id, failure)?;
     }
+    namespace::rename_recovery(&sim, id)?;
     Ok(())
 }
 fn try_recovery(

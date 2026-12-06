@@ -118,6 +118,7 @@ pub enum Error {
     UnwitnessedRootPair { odd: bool, observed: RootPair },
     RootBelowFloor,
     RootDigestMismatch,
+    RootStampMismatch,
     RootGenerationExhausted,
     RootReadback { offset: u64 },
 }
