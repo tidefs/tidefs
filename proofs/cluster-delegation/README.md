@@ -181,7 +181,11 @@ and a withdrawal acknowledgement.
 `RecallWorker.v` models an observer for one grant. Pauses and inconclusive
 polls preserve its state. A newer drained permit cannot regress the recall
 index, term or configuration. A report names an exact committed return from
-`ReleaseReceipt.v`, and later inputs cannot change it. The model assumes the
+`ReleaseReceipt.v`, and later inputs cannot change it. For a retained worker,
+`release_watch_needs_exact_ack` proves that only a matching acknowledgement
+ends its registration; `completed_worker_keeps_no_watch` proves that later
+inputs cannot restore it. Dropping an unfinished worker is outside these
+transitions and does not release its reservation. The model assumes the
 holder's drain check and the pinned voter's authenticated receipt. It does not
 establish that a voter will reply or a worker will get CPU time.
 `recovered_return_requires_drain` traces a recovered checkpoint to an earlier

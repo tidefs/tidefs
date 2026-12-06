@@ -12,16 +12,20 @@ pub struct ReleaseReceipt {
     pub recall: Recall,
     pub index: Nz,
 }
+// A terminal receipt retains no registration in the holder gate.
+enum Observation<'a> {
+    Active(GrantWatch<'a>),
+    Reported(ReleaseReceipt),
+}
 /// Drive `run` concurrently with holder IO. Cancelling just that future leaves
 /// the worker resumable, including its permit after an ambiguous return. Do not
 /// discard the worker until the receipt is recorded if the receipt is needed.
 pub struct RecallWorker<'a> {
     client: &'a Client,
-    watch: GrantWatch<'a>,
+    observation: Observation<'a>,
     permit: Option<ReturnPermit>,
     checkpointed: bool,
     saving: Option<tokio::task::JoinHandle<io::Result<()>>>,
-    receipt: Option<ReleaseReceipt>,
     slot: u64,
     not_before: Instant,
     backoff: Duration,
@@ -44,13 +48,13 @@ impl Client {
         }
         Ok(RecallWorker {
             client: self,
-            watch: h
-                .watch(offer)
-                .map_err(|e| io::Error::other(format!("recall observer: {e:?}")))?,
+            observation: Observation::Active(
+                h.watch(offer)
+                    .map_err(|e| io::Error::other(format!("recall observer: {e:?}")))?,
+            ),
             permit: None,
             checkpointed: false,
             saving: None,
-            receipt: None,
             slot: first,
             not_before: Instant::now(),
             backoff: INTERVAL,
@@ -60,9 +64,10 @@ impl Client {
 impl RecallWorker<'_> {
     pub async fn run(&mut self) -> ReleaseReceipt {
         loop {
-            if let Some(done) = &self.receipt {
-                return done.clone();
-            }
+            let watch = match &self.observation {
+                Observation::Active(watch) => watch,
+                Observation::Reported(done) => return done.clone(),
+            };
             sleep_until(self.not_before).await;
             let id = self.slot;
             self.slot = id % 3 + 1;
@@ -91,7 +96,8 @@ impl RecallWorker<'_> {
                         recall: p.binding().0.clone(),
                         index,
                     };
-                    self.receipt = Some(done.clone());
+                    self.observation = Observation::Reported(done.clone());
+                    self.permit = None;
                     return done;
                 }
             }
@@ -100,7 +106,7 @@ impl RecallWorker<'_> {
             // no row. Keep the permit and retry the historical receipt anyway.
             match self
                 .client
-                .poll_recall(id, self.watch.holder(), self.watch.offer().serial)
+                .poll_recall(id, watch.holder(), watch.offer().serial)
                 .await
             {
                 Ok(RecallPoll::Ready(p)) => {

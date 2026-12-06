@@ -583,7 +583,12 @@ at most two seconds between attempts. These are pacing intervals, not a lease
 or a time-to-recover guarantee. Release still requires a drained permit. The
 worker keeps that permit across ambiguous sends and missing-row replies, and
 replaces it only with a later recall index for the same grant and nondecreasing
-term and configuration. It finishes only with the matching release receipt.
+term and configuration. When it verifies the matching release receipt, the
+worker drops its observer registration before `run()` returns. Keeping the
+completed worker to read that receipt again does not block a worker for a
+later grant on the same holder. Dropping the completed worker cannot clear
+the later registration. A paused or still-unacknowledged worker retains its
+registration; a local send alone does not transfer it.
 
 Cancelling `run()` pauses the worker. Before its first send of each drained
 round, the worker checkpoints the permit on a blocking filesystem thread. It

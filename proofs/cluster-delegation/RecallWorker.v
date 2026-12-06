@@ -34,6 +34,23 @@ Proof. simpl. destruct (_ && _) eqn:E; [|discriminate]. apply andb_true_iff in E
 Theorem worker_receipt_final cap hist p i es : fold_left (step cap hist) es (Reported p i)=Reported p i.
 Proof. induction es; simpl; auto. Qed.
 
+(* The observer registration belongs to the active worker, not to the receipt.
+   Keeping the worker after a successful ACK cannot reacquire its registration. *)
+Definition owns_watch s := match s with Reported _ _=>false | _=>true end.
+Theorem release_watch_needs_exact_ack cap hist s e : owns_watch s=true ->
+ owns_watch (step cap hist s e)=false -> exists p i, s=Holding p /\ e=Ack (key p) i /\
+ round p<i /\ In (Returned (key p) i) hist /\ step cap hist s e=Reported p i.
+Proof. intros O N. destruct (step cap hist s e) as [|held|q i] eqn:E; try discriminate N.
+ destruct s as [|p|x n]; try discriminate O.
+ - destruct e; discriminate E.
+ - destruct e as [|other|k j]; [discriminate E| |].
+   + cbn [step] in E. destruct (fresh p other) in E; discriminate.
+   + pose proof (worker_ack_exact _ _ _ _ _ _ _ E) as [Q [K [I [L H]]]].
+     subst q k i. exists p,j; auto. Qed.
+Theorem completed_worker_keeps_no_watch cap hist p i es :
+ owns_watch (fold_left (step cap hist) es (Reported p i))=false.
+Proof. now rewrite worker_receipt_final. Qed.
+
 (* One burned scope/grant, newest event first. Disk represents a complete
    authenticated slot in a trusted directory. A crash may lose a pending save:
    only Installed changes disk; reading the slot never recreates a live gate. *)
