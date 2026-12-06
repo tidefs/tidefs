@@ -82,3 +82,21 @@ Theorem checked_miss_separates_block_results attempts sink src cert g idx digest
 Proof. intros A M T P. split.
  - exact (checked_decision_witness _ _ _ _ _ _ _ _ _ A).
  - split; [eapply missing_allocation_refuses; eauto | intros; apply complete_block_exact]. Qed.
+
+(* One selected frame was still missing when a pair lookup started. A checked
+   negative supplies no bytes; inspect one actual cache snapshot at capture.
+   All earlier captured slices are private and need not remain resident. *)
+Theorem last_missing_capture_decides_block h g root view refs missing before now :
+ In missing refs -> captured before missing=false ->
+ Forall (fun n=>n=missing \/ captured before n=true) refs ->
+ (complete_block h g root view (Some refs) (captured (now::before))=Some refs <->
+  In missing now /\ publishable h g root view=true).
+Proof. intros M B Other. rewrite complete_block_exact. split.
+ - intros [_ [All P]]. split; auto. rewrite Forall_forall in All.
+   specialize (All _ M). change (existsb (Nat.eqb missing) now || captured before missing=true) in All.
+   rewrite B,orb_false_r in All. apply existsb_exists in All as [n [I E]].
+   apply Nat.eqb_eq in E. now subst n.
+ - intros [I P]. split; auto. split; auto. rewrite Forall_forall in Other |- *.
+   intros n N. change (existsb (Nat.eqb n) now || captured before n=true).
+   apply orb_true_iff. destruct (Other n N) as [->|A]; auto. left.
+   apply existsb_exists. exists missing. split; auto using Nat.eqb_refl. Qed.

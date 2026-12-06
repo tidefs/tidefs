@@ -310,6 +310,9 @@ a checked absence has a voter snapshot as its witness; a missing allocated
 frame prevents publication of that block. A later block depends on its own
 verified frames and open grant, not on the earlier absence. The theorem does
 not promise that the device or grant remains live.
+`last_missing_capture_decides_block` covers a fill during lookup. If the read
+has already captured every other required frame, it can publish exactly when
+the final snapshot includes the missing frame and the publication gate is open.
 `single_slot_snapshots_suffice` checks that the two frames can come from
 different snapshots. `recall_between_demands_stops_read` checks the sink's
 next selection and final publication after the read grant closes. It does

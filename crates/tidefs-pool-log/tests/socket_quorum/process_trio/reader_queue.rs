@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::{reader_process::retry, *};
 use tidefs_canonical_frame::MAX_PAYLOAD;
-use tidefs_delegation_rpc::VolumeCache;
+use tidefs_delegation_rpc::{
+    authority::pairing::{Lookup, Side},
+    VolumeCache,
+};
+use tidefs_pool_log::write_rpc::FrameAvailability;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn missing_or_recalled_frame_never_publishes_partial_block() {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
@@ -23,15 +27,9 @@ async fn missing_or_recalled_frame_never_publishes_partial_block() {
     let wc = t.client(&roots, &c[6]);
     let rc = t.client(&roots, &c[7]);
     let (_, wo) = t.writer(&wc, &w).await;
+    let data: [u8; 4096] = std::array::from_fn(|i| (i as u8).wrapping_add((i / 256) as u8));
     let mut write = domain()
-        .prepare_write(
-            &w,
-            wo.serial,
-            Nz::MIN,
-            wo.view.root_digest,
-            0,
-            &[0x91; 4096],
-        )
+        .prepare_write(&w, wo.serial, Nz::MIN, wo.view.root_digest, 0, &data)
         .unwrap();
     let (_, ack) = retry(async |id| wc.write(id, write.request()).await).await;
     assert_eq!(write.resolve(&ack).unwrap().status, WriteStatus::Written);
@@ -95,21 +93,67 @@ async fn missing_or_recalled_frame_never_publishes_partial_block() {
                 })
                 .is_err());
             assert_eq!(dst, [0x55; 4096]);
-            assert!(q
-                .read(0, &mut dst, |f| {
+            let no_source = || {
+                let other = second_scope();
+                assert!(rt
+                    .block_on(rc.read_pair_outcome(
+                        id,
+                        Lookup {
+                            own: o,
+                            other,
+                            side: Side::Sink
+                        }
+                    ))
+                    .unwrap()
+                    .is_none());
+                Ok(FrameAvailability::Unavailable)
+            };
+            assert_eq!(
+                q.read_if_available(0, &mut dst, |f| {
                     assert_eq!(f.key.ordinal, 1);
+                    no_source()
+                })
+                .unwrap(),
+                None
+            );
+            assert_eq!(dst, [0x55; 4096]);
+            // A separate voter read has verified the tail but not published it.
+            // Schedule its installation between demand selection and the checked
+            // absence reaching the queue. No peer returns any payload here.
+            let mut fill = Some(
+                rt.block_on(rc.prepare_read(id, &cache, &r, o.serial, MAX_PAYLOAD as u64, 1))
+                    .unwrap(),
+            );
+            let got = q
+                .read_if_available(0, &mut dst, |f| {
+                    assert_eq!(f.key.ordinal, 1);
+                    let absent = no_source()?;
+                    fill.take().unwrap().publish(&mut [0]).unwrap();
+                    Ok(absent)
+                })
+                .unwrap();
+            assert_eq!(
+                got,
+                Some(()),
+                "checked absence masked a completed cache fill"
+            );
+            assert!(fill.is_none());
+            assert_eq!(dst, data);
+            // Keep only the tail. Recall after the head's independent refill
+            // must still block publication of the assembled answer.
+            cache.set_frame_limit(1).unwrap();
+            dst.fill(0x55);
+            assert!(q
+                .read_if_available(0, &mut dst, |f| {
+                    assert_eq!(f.key.ordinal, 0);
+                    let absent = no_source()?;
                     rt.block_on(async {
-                        rc.prepare_read(id, &cache, &r, o.serial, MAX_PAYLOAD as u64, 1)
+                        rc.warm_inline_frame(id, &cache, &r, o.serial, f)
                             .await
-                            .unwrap()
-                            .publish(&mut [0])
                             .unwrap();
-                        assert!(retry(async |id| rc.prepare_return(id, &r, o.serial).await)
-                            .await
-                            .1
-                            .is_none())
+                        assert!(rc.prepare_return(id, &r, o.serial).await.unwrap().is_none());
                     });
-                    Ok(())
+                    Ok(absent)
                 })
                 .is_err());
             assert_eq!(dst, [0x55; 4096]);
