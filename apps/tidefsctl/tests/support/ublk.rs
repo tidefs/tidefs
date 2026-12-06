@@ -50,9 +50,19 @@ pub(super) fn export_command(
     .arg(member);
     cmd
 }
-pub(super) fn expect_refused(mut command: Command, why: &str) {
+pub(super) fn expect_refused(mut cmd: Command, why: &str) {
     use std::{io::Read, process::Stdio};
-    let mut server = Server(command.stderr(Stdio::piped()).spawn().unwrap());
+    // Other deliberately killed test servers can leave entries during kernel
+    // teardown. A refused attach must not leave a new device in this guest.
+    let exports = || {
+        fs::read_dir("/sys/class/block")
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.as_encoded_bytes().starts_with(b"ublkb"))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before_devices = exports();
+    let mut server = Server(cmd.stderr(Stdio::piped()).spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(status) = server.0.try_wait().unwrap() {
@@ -61,7 +71,7 @@ pub(super) fn expect_refused(mut command: Command, why: &str) {
         }
         assert!(
             Instant::now() < deadline,
-            "unexpected live export; expected {why}"
+            "refused block attach did not exit"
         );
         thread::sleep(Duration::from_millis(20));
     }
@@ -73,6 +83,10 @@ pub(super) fn expect_refused(mut command: Command, why: &str) {
         .unwrap()
         .read_to_string(&mut err)
         .unwrap();
+    assert!(
+        exports().is_subset(&before_devices),
+        "refused export added a block device"
+    );
     assert!(err.contains(why), "expected {why}: {err}");
 }
 pub(super) fn wait_for_export(server: Server) -> (Server, File, PathBuf) {

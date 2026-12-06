@@ -12,7 +12,7 @@ use std::{
 mod ublk;
 use tidefs_canonical_frame::DatasetId;
 use tidefs_local_member::{LocalPool, MemberIdentity, LABEL_AREA_BYTES};
-use ublk::{expect_refused, export_command, offline_status, stop_export, wait_for_export, Server};
+use ublk::{expect_refused, export_command, offline_status, stop_export, wait_for_device, Server};
 const ID: MemberIdentity = MemberIdentity {
     pool: [7; 16],
     member: [8; 16],
@@ -22,7 +22,7 @@ fn start_export(member: &Path, floor: u64, limit: Option<u64>) -> Server {
     Server(export_command(member, VOL, floor, limit).spawn().unwrap())
 }
 fn attach(member: &Path, floor: u64) -> (Server, File, PathBuf) {
-    wait_for_export(start_export(member, floor, None))
+    ublk::wait_for_export(start_export(member, floor, None))
 }
 fn flushes(sys: &Path) -> u64 {
     fs::read_to_string(sys.join("stat"))
@@ -33,6 +33,87 @@ fn flushes(sys: &Path) -> u64 {
         .parse()
         .unwrap()
 }
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn read_only_device_serves_damaged_mirror_without_repair_or_takeover() {
+    use tidefs_canonical_frame::FRAME_BYTES;
+    use tidefs_local_member::ReadOnlyVolume;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let size = 2 * LABEL_AREA_BYTES + 48 * FRAME_BYTES as u64;
+    let mut p = LocalPool::create_new(&member, ID, size).unwrap();
+    let empty = p.create_volume(VOL, 16384).unwrap();
+    let tip = p.write_volume(VOL, 4096, &[0x34; 4096]).unwrap();
+    drop(p);
+    let floor = tip.generation.get();
+    let backup = size - LABEL_AREA_BYTES + (1 + floor % 2) * FRAME_BYTES as u64;
+    let raw = OpenOptions::new().write(true).open(&member).unwrap();
+    raw.write_all_at(&[0; FRAME_BYTES], backup).unwrap();
+    raw.sync_all().unwrap();
+    drop(raw);
+    let damaged = fs::read(&member).unwrap();
+    let command = |g, digest| {
+        let mut c = export_command(&member, VOL, g, None);
+        c.args([
+            "--read-only",
+            "--expected-root-digest",
+            blake3::Hash::from_bytes(digest).to_hex().as_str(),
+        ]);
+        c
+    };
+    expect_refused(command(floor, empty.digest), "RootDigestMismatch");
+    expect_refused(command(floor + 1, tip.digest), "RootBelowFloor");
+    // Open a second reader first: no momentary promotion to writer on attach.
+    let peer = ReadOnlyVolume::open(&member, ID, VOL, floor).unwrap();
+    let (server, dev, sys) =
+        ublk::wait_for_device(Server(command(floor, tip.digest).spawn().unwrap()), false);
+    assert_eq!(fs::read_to_string(sys.join("ro")).unwrap().trim(), "1");
+    assert_eq!(fs::read_to_string(sys.join("size")).unwrap().trim(), "32");
+    assert_eq!(
+        fs::read_to_string(sys.join("queue/write_zeroes_max_bytes"))
+            .unwrap()
+            .trim(),
+        "0"
+    );
+    let mut bytes = [0xff; 16384];
+    dev.read_exact_at(&mut bytes, 0).unwrap();
+    let mut expected = [0; 16384];
+    expected[4096..8192].fill(0x34);
+    assert!(bytes == expected);
+    drop(peer);
+    expect_refused(export_command(&member, VOL, floor, None), "MemberBusy");
+    let path = Path::new("/dev").join(sys.file_name().unwrap());
+    // Depending on kernel policy the refusal can be at open or at write.
+    let err = OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.write_at(&[0x76; 4096], 4096))
+        .unwrap_err();
+    assert!(
+        matches!(
+            err.raw_os_error(),
+            Some(libc::EROFS | libc::EACCES | libc::EPERM)
+        ),
+        "write to read-only device: {err}"
+    );
+    drop(dev);
+    stop_export(server);
+    assert!(
+        fs::read(&member).unwrap() == damaged,
+        "read-only attach changed damaged member"
+    );
+    assert_eq!(
+        ReadOnlyVolume::open(&member, ID, VOL, floor)
+            .unwrap()
+            .stamp(),
+        tip
+    );
+}
+
 #[test]
 #[ignore = "requires a disposable isolated Linux guest with ublk, io_uring, prlimit and admitted local TMPDIR"]
 fn acknowledged_block_write_survives_server_loss_and_torn_takeover() {
@@ -460,115 +541,6 @@ fn direct_block_write_requires_a_verified_source_and_safe_backup_rotation() {
 
 #[test]
 #[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
-fn export_selects_volume_before_root_repair_and_uses_its_geometry() {
-    use tidefs_canonical_frame::FRAME_BYTES;
-    use tidefs_local_member::MemberReader;
-    assert_eq!(
-        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
-        Ok("1")
-    );
-    let t = tempfile::tempdir().unwrap();
-    let path = t.path().join("member");
-    let size = 2 * LABEL_AREA_BYTES + 80 * FRAME_BYTES as u64;
-    let other = DatasetId([2; 16]);
-    let fsid = DatasetId([3; 16]);
-    let mut p = LocalPool::create_new(&path, ID, size).unwrap();
-    let oversized = DatasetId([6; 16]);
-    p.create_volume(oversized, 1u64 << 63).unwrap();
-    p.create_volume(other, 8192).unwrap();
-    p.write_volume(other, 0, &[0x21; 4096]).unwrap();
-    p.create_filesystem(fsid).unwrap();
-    p.create_volume(VOL, 16384).unwrap();
-    let tip = p.write_volume(VOL, 0, &[0x43; 4096]).unwrap();
-    drop(p);
-    let floor = tip.generation.get();
-    let inspect = || {
-        let out = offline_status(&path, floor);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
-    };
-    let old = inspect();
-    // Advance exactly once: the inspected root is still present but no longer the tip.
-    drop(LocalPool::import(&path, ID, floor).unwrap());
-    let held = floor + 1;
-    let slot = (1 + held % 2) * FRAME_BYTES as u64;
-    let backup = size - LABEL_AREA_BYTES + slot;
-    let raw = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&path)
-        .unwrap();
-    let mut primary = [0; FRAME_BYTES];
-    raw.read_exact_at(&mut primary, slot).unwrap();
-    assert_ne!(primary, [0; FRAME_BYTES]);
-    raw.write_all_at(&[0; FRAME_BYTES], backup).unwrap();
-    raw.sync_all().unwrap();
-    let image = fs::read(&path).unwrap();
-    let current = inspect();
-    assert_eq!(current["generation"], held);
-    assert_ne!(old["root_digest"], current["root_digest"]);
-    assert_eq!(current["root_copies_match"], false);
-    let command = |id, report: &serde_json::Value| {
-        let mut cmd = export_command(&path, id, floor, None);
-        cmd.arg("--expected-root-digest")
-            .arg(report["root_digest"].as_str().unwrap());
-        cmd
-    };
-    // Other deliberately killed test servers can leave entries during kernel
-    // teardown. A refused attach must not leave a new device in this guest.
-    let exports = || {
-        fs::read_dir("/sys/class/block")
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .filter(|name| name.as_encoded_bytes().starts_with(b"ublkb"))
-            .collect::<std::collections::BTreeSet<_>>()
-    };
-    for (id, inspected, why) in [
-        (VOL, &old, "RootDigestMismatch"),
-        (
-            oversized,
-            &current,
-            "capacity exceeds the host ublk address range",
-        ),
-        (DatasetId([5; 16]), &current, "VolumeNotFound"),
-        (fsid, &current, "dataset is a filesystem"),
-    ] {
-        let before_devices = exports();
-        expect_refused(command(id, inspected), why);
-        assert!(
-            exports().is_subset(&before_devices),
-            "refused export added a block device"
-        );
-        assert!(
-            fs::read(&path).unwrap() == image,
-            "refused export changed member"
-        );
-    }
-    let (server, dev, sys) = wait_for_export(Server(command(VOL, &current).spawn().unwrap()));
-    let mut repaired = [0; FRAME_BYTES];
-    raw.read_exact_at(&mut repaired, backup).unwrap();
-    assert_eq!(repaired, primary);
-    assert_eq!(fs::read_to_string(sys.join("size")).unwrap().trim(), "32");
-    let mut found = [0; 4096];
-    dev.read_exact_at(&mut found, 0).unwrap();
-    assert_eq!(found, [0x43; 4096]);
-    dev.write_all_at(&[0x65; 4096], 8192).unwrap();
-    dev.sync_all().unwrap();
-    drop(dev);
-    drop(server);
-    let member = MemberReader::open(&path, ID).unwrap();
-    let view = member.recover_pool(held + 2).unwrap();
-    assert_eq!(view.stamp().generation.get(), held + 2);
-    assert_eq!(view.read_volume(VOL, 8192, 4096).unwrap(), [0x65; 4096]);
-    assert_eq!(view.read_volume(other, 0, 4096).unwrap(), [0x21; 4096]);
-}
-
-#[test]
-#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
 fn largest_host_volume_serves_its_last_logical_block() {
     use tidefs_local_member::MemberReader;
     assert_eq!(
@@ -682,7 +654,7 @@ fn pinned_attach_refuses_another_root_at_the_same_generation() {
         fs::read(&path).unwrap() == before,
         "refusal repaired or advanced the member"
     );
-    let (server, dev, _) = wait_for_export(Server(pinned(floor, reported).spawn().unwrap()));
+    let (server, dev, _) = wait_for_device(Server(pinned(floor, reported).spawn().unwrap()), true);
     let mut first = [0; 4096];
     dev.read_exact_at(&mut first, 0).unwrap();
     assert_eq!(first, [0x22; 4096]);
@@ -704,81 +676,221 @@ fn pinned_attach_refuses_another_root_at_the_same_generation() {
 
 #[test]
 #[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
-fn read_only_device_serves_damaged_mirror_without_repair_or_takeover() {
+fn export_selects_volume_before_root_repair_and_uses_its_geometry() {
     use tidefs_canonical_frame::FRAME_BYTES;
-    use tidefs_local_member::ReadOnlyVolume;
+    use tidefs_local_member::MemberReader;
     assert_eq!(
         std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
         Ok("1")
     );
-    let dir = tempfile::tempdir().unwrap();
-    let member = dir.path().join("member");
-    let size = 2 * LABEL_AREA_BYTES + 48 * FRAME_BYTES as u64;
-    let mut p = LocalPool::create_new(&member, ID, size).unwrap();
-    let empty = p.create_volume(VOL, 16384).unwrap();
-    let tip = p.write_volume(VOL, 4096, &[0x34; 4096]).unwrap();
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let size = 2 * LABEL_AREA_BYTES + 80 * FRAME_BYTES as u64;
+    let other = DatasetId([2; 16]);
+    let fsid = DatasetId([3; 16]);
+    let mut p = LocalPool::create_new(&path, ID, size).unwrap();
+    let oversized = DatasetId([6; 16]);
+    p.create_volume(oversized, 1u64 << 63).unwrap();
+    p.create_volume(other, 8192).unwrap();
+    p.write_volume(other, 0, &[0x21; 4096]).unwrap();
+    p.create_filesystem(fsid).unwrap();
+    p.create_volume(VOL, 16384).unwrap();
+    let tip = p.write_volume(VOL, 0, &[0x43; 4096]).unwrap();
     drop(p);
     let floor = tip.generation.get();
-    let backup = size - LABEL_AREA_BYTES + (1 + floor % 2) * FRAME_BYTES as u64;
-    let raw = OpenOptions::new().write(true).open(&member).unwrap();
+    let inspect = || {
+        let out = offline_status(&path, floor);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let old = inspect();
+    // Advance exactly once: the inspected root is still present but no longer the tip.
+    drop(LocalPool::import(&path, ID, floor).unwrap());
+    let held = floor + 1;
+    let slot = (1 + held % 2) * FRAME_BYTES as u64;
+    let backup = size - LABEL_AREA_BYTES + slot;
+    let raw = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut primary = [0; FRAME_BYTES];
+    raw.read_exact_at(&mut primary, slot).unwrap();
+    assert_ne!(primary, [0; FRAME_BYTES]);
     raw.write_all_at(&[0; FRAME_BYTES], backup).unwrap();
     raw.sync_all().unwrap();
-    drop(raw);
-    let damaged = fs::read(&member).unwrap();
-    let command = |g, digest| {
-        let mut c = export_command(&member, VOL, g, None);
-        c.args([
-            "--read-only",
-            "--expected-root-digest",
-            blake3::Hash::from_bytes(digest).to_hex().as_str(),
-        ]);
-        c
+    let image = fs::read(&path).unwrap();
+    let current = inspect();
+    assert_eq!(current["generation"], held);
+    assert_ne!(old["root_digest"], current["root_digest"]);
+    assert_eq!(current["root_copies_match"], false);
+    let command = |id, report: &serde_json::Value| {
+        let mut cmd = export_command(&path, id, floor, None);
+        cmd.arg("--expected-root-digest")
+            .arg(report["root_digest"].as_str().unwrap());
+        cmd
     };
-    expect_refused(command(floor, empty.digest), "RootDigestMismatch");
-    expect_refused(command(floor + 1, tip.digest), "RootBelowFloor");
-    // Open a second reader first: no momentary promotion to writer on attach.
-    let peer = ReadOnlyVolume::open(&member, ID, VOL, floor).unwrap();
-    let (server, dev, sys) =
-        ublk::wait_for_device(Server(command(floor, tip.digest).spawn().unwrap()), false);
-    assert_eq!(fs::read_to_string(sys.join("ro")).unwrap().trim(), "1");
+    for (id, inspected, why) in [
+        (VOL, &old, "RootDigestMismatch"),
+        (
+            oversized,
+            &current,
+            "capacity exceeds the host ublk address range",
+        ),
+        (DatasetId([5; 16]), &current, "VolumeNotFound"),
+        (fsid, &current, "dataset is a filesystem"),
+    ] {
+        expect_refused(command(id, inspected), why);
+        assert!(
+            fs::read(&path).unwrap() == image,
+            "refused export changed member"
+        );
+    }
+    for (report, why) in [
+        (&old, "RootDigestMismatch"),
+        (&current, "capacity exceeds the host ublk address range"),
+    ] {
+        let mut reader = command(oversized, report);
+        reader.arg("--read-only");
+        expect_refused(reader, why);
+        assert!(
+            fs::read(&path).unwrap() == image,
+            "read-only refusal changed the member"
+        );
+    }
+    let (server, dev, sys) = wait_for_device(Server(command(VOL, &current).spawn().unwrap()), true);
+    let mut repaired = [0; FRAME_BYTES];
+    raw.read_exact_at(&mut repaired, backup).unwrap();
+    assert_eq!(repaired, primary);
     assert_eq!(fs::read_to_string(sys.join("size")).unwrap().trim(), "32");
+    let mut found = [0; 4096];
+    dev.read_exact_at(&mut found, 0).unwrap();
+    assert_eq!(found, [0x43; 4096]);
+    dev.write_all_at(&[0x65; 4096], 8192).unwrap();
+    dev.sync_all().unwrap();
+    drop(dev);
+    drop(server);
+    let member = MemberReader::open(&path, ID).unwrap();
+    let view = member.recover_pool(held + 2).unwrap();
+    assert_eq!(view.stamp().generation.get(), held + 2);
+    assert_eq!(view.read_volume(VOL, 8192, 4096).unwrap(), [0x65; 4096]);
+    assert_eq!(view.read_volume(other, 0, 4096).unwrap(), [0x21; 4096]);
+}
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn shared_read_only_exports_need_no_takeover_space_or_descriptor_repair() {
+    use tidefs_canonical_frame::FRAME_BYTES;
     assert_eq!(
-        fs::read_to_string(sys.join("queue/write_zeroes_max_bytes"))
-            .unwrap()
-            .trim(),
-        "0"
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
     );
-    let mut bytes = [0xff; 16384];
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let size = 2 * LABEL_AREA_BYTES + 80 * FRAME_BYTES as u64;
+    let other = DatasetId([2; 16]);
+    let fsid = DatasetId([3; 16]);
+    let mut p = LocalPool::create_new(&path, ID, size).unwrap();
+    p.create_volume(other, 8192).unwrap();
+    p.write_volume(other, 0, &[0x21; 4096]).unwrap();
+    p.create_filesystem(fsid).unwrap();
+    p.create_volume(VOL, 16384).unwrap();
+    let tip = p.write_volume(VOL, 4096, &[0x43; 4096]).unwrap();
+    drop(p);
+    let floor = tip.generation.get();
+    let inspect = || {
+        let out = offline_status(&path, floor);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let old = inspect();
+    drop(LocalPool::import(&path, ID, floor).unwrap());
+    let g = floor + 1;
+    let backup = size - LABEL_AREA_BYTES;
+    let raw = OpenOptions::new().write(true).open(&path).unwrap();
+    raw.write_all_at(&[0; FRAME_BYTES], backup + (1 + g % 2) * FRAME_BYTES as u64)
+        .unwrap();
+    raw.write_all_at(b"!", backup - 1).unwrap();
+    raw.sync_all().unwrap();
+    drop(raw);
+    let before = fs::read(&path).unwrap();
+    let current = inspect();
+    assert_eq!(current["generation"], g);
+    assert_ne!(current["root_digest"], old["root_digest"]);
+    assert_eq!(current["root_copies_match"], false);
+    let readonly = |id, floor, inspected: &serde_json::Value| {
+        let mut cmd = export_command(&path, id, floor, None);
+        cmd.arg("--read-only")
+            .arg("--expected-root-digest")
+            .arg(inspected["root_digest"].as_str().unwrap());
+        cmd
+    };
+    expect_refused(
+        export_command(&path, VOL, g, None),
+        "no space left on device",
+    );
+    expect_refused(readonly(VOL, floor, &old), "RootDigestMismatch");
+    expect_refused(readonly(VOL, g + 1, &current), "RootBelowFloor");
+    expect_refused(readonly(fsid, g, &current), "dataset is a filesystem");
+    let (a, dev, sys) = wait_for_device(
+        Server(readonly(VOL, floor, &current).spawn().unwrap()),
+        false,
+    );
+    let (b, sibling, sysb) = wait_for_device(
+        Server(readonly(other, floor, &current).spawn().unwrap()),
+        false,
+    );
+    for (sys, sectors) in [(&sys, "32"), (&sysb, "16")] {
+        assert_eq!(fs::read_to_string(sys.join("ro")).unwrap().trim(), "1");
+        assert_eq!(
+            fs::read_to_string(sys.join("size")).unwrap().trim(),
+            sectors
+        );
+    }
+    let mut bytes = [0xff; 8192];
     dev.read_exact_at(&mut bytes, 0).unwrap();
-    let mut expected = [0; 16384];
-    expected[4096..8192].fill(0x34);
-    assert!(bytes == expected);
-    drop(peer);
-    expect_refused(export_command(&member, VOL, floor, None), "MemberBusy");
-    let path = Path::new("/dev").join(sys.file_name().unwrap());
-    // Depending on kernel policy the refusal can be at open or at write.
-    let err = OpenOptions::new()
+    assert_eq!(bytes[..4096], [0; 4096]);
+    assert_eq!(bytes[4096..], [0x43; 4096]);
+    sibling.read_exact_at(&mut bytes[..4096], 0).unwrap();
+    assert_eq!(bytes[..4096], [0x21; 4096]);
+    let node = Path::new("/dev").join(sys.file_name().unwrap());
+    let error = OpenOptions::new()
         .write(true)
-        .open(path)
-        .and_then(|f| f.write_at(&[0x76; 4096], 4096))
+        .open(node)
+        .and_then(|f| f.write_all_at(&[0x77; 4096], 0).and_then(|()| f.sync_all()))
         .unwrap_err();
     assert!(
         matches!(
-            err.raw_os_error(),
-            Some(libc::EROFS | libc::EACCES | libc::EPERM)
+            error.kind(),
+            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
         ),
-        "write to read-only device: {err}"
+        "{error}"
     );
+    let out = offline_status(&path, g);
+    assert!(out.status.success());
+    let status: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(status["generation"], g);
+    assert_eq!(status["root_copies_match"], false);
+    expect_refused(export_command(&path, VOL, g, None), "MemberBusy");
     drop(dev);
-    stop_export(server);
-    assert!(
-        fs::read(&member).unwrap() == damaged,
-        "read-only attach changed damaged member"
+    drop(a);
+    expect_refused(export_command(&path, VOL, g, None), "MemberBusy");
+    drop(sibling);
+    drop(b);
+    expect_refused(
+        export_command(&path, VOL, g, None),
+        "no space left on device",
     );
-    assert_eq!(
-        ReadOnlyVolume::open(&member, ID, VOL, floor)
-            .unwrap()
-            .stamp(),
-        tip
+    assert!(
+        fs::read(&path).unwrap() == before,
+        "read-only export changed member bytes"
     );
 }

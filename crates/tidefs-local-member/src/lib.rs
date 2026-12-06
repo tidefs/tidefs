@@ -128,7 +128,10 @@ pub enum Error {
     VolumeNotFound,
     ProfileLimit,
     AmbiguousRoots,
-    UnwitnessedRootPair { odd: bool, observed: RootPair },
+    UnwitnessedRootPair {
+        odd: bool,
+        observed: RootPair,
+    },
     RootBelowFloor,
     RootDigestMismatch,
     RootStampMismatch,
