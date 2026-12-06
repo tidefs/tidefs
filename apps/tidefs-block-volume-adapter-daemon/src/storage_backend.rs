@@ -232,6 +232,18 @@ pub trait BlockVolumeStorageBackend {
 
 // ── BlockVolumeFileImage backend ────────────────────────────────────────
 
+#[path = "image_read.rs"]
+mod image_read;
+
+fn read_image(
+    image: &BlockVolumeFileImage,
+    range: BlockRangeRecord,
+    want: Option<usize>,
+) -> Result<BackendReadResult, BlockVolumeFileImageError> {
+    let (plan, payload) = image.read_blocks(range)?;
+    Ok(image_read::resolve(range, want, &plan, payload))
+}
+
 #[path = "image_range.rs"]
 mod image_range;
 
@@ -270,17 +282,20 @@ impl BlockVolumeStorageBackend for BlockVolumeFileImage {
         &self,
         start_block: usize,
         block_count: usize,
-        _block_size_bytes: usize,
+        block_size_bytes: usize,
     ) -> Result<BackendReadResult, BackendError> {
-        let range = BlockRangeRecord::new(start_block, block_count);
-        match self.read_blocks(range) {
-            Ok((_plan, payload)) => Ok(BackendReadResult {
-                completion_class: BlockVolumeCompletionClass::Completed,
-                payload,
-            }),
-            Err(BlockVolumeFileImageError::Io(e)) => Err(BackendError::Io(e)),
-            Err(_) => Err(BackendError::OutOfBounds),
+        if block_size_bytes == 0 || block_size_bytes != self.geometry.block_size_bytes {
+            return Err(BackendError::MisalignedRange);
         }
+        read_image(
+            self,
+            BlockRangeRecord::new(start_block, block_count),
+            block_count.checked_mul(block_size_bytes),
+        )
+        .map_err(|e| match e {
+            BlockVolumeFileImageError::Io(e) => BackendError::Io(e),
+            _ => BackendError::OutOfBounds,
+        })
     }
 
     fn write_blocks(
@@ -956,27 +971,30 @@ impl UblkIoBackend for UblkIoFileImageBackend {
     fn read(&mut self, byte_offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
         self.align_check(byte_offset, buf.len() as u64)?;
         let bs = self.block_size();
-        let start_block = (byte_offset / bs) as usize;
+        let start_block = usize::try_from(byte_offset / bs)
+            .map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
         let block_count = buf.len() / bs as usize;
         if block_count == 0 {
             return Ok(0);
         }
-        let range = BlockRangeRecord::new(start_block, block_count);
-        match self.image.read_blocks(range) {
-            Ok((_plan, Some(payload))) => {
-                let n = payload.len().min(buf.len());
-                buf[..n].copy_from_slice(&payload[..n]);
-                Ok(n)
-            }
-            Ok((_plan, None)) => {
-                buf.fill(0u8);
+        let result = read_image(
+            &self.image,
+            BlockRangeRecord::new(start_block, block_count),
+            Some(buf.len()),
+        )
+        .map_err(|e| match e {
+            BlockVolumeFileImageError::Io(e) => e,
+            _ => std::io::Error::from_raw_os_error(libc::EINVAL),
+        })?;
+        match (result.completion_class, result.payload) {
+            (BlockVolumeCompletionClass::Completed, Some(bytes)) => {
+                buf.copy_from_slice(&bytes);
                 Ok(buf.len())
             }
-            Err(BlockVolumeFileImageError::Io(e)) => Err(e),
-            Err(_) => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "read out of bounds",
-            )),
+            (BlockVolumeCompletionClass::RefusedOutOfBounds, _) => {
+                Err(std::io::Error::from_raw_os_error(libc::EINVAL))
+            }
+            _ => Err(std::io::Error::from_raw_os_error(libc::EIO)),
         }
     }
 
@@ -1062,6 +1080,110 @@ mod ublk_io_backend_tests {
             },
         };
         UblkIoDescriptor::from_desc(0, 0, &raw)
+    }
+
+    #[test]
+    fn image_read_block_backend_preserves_a_core_refusal() {
+        let (_dir, backend) = test_backend();
+        let end = backend.image.geometry.block_count;
+        let (plan, bytes) = backend
+            .image
+            .read_blocks(BlockRangeRecord::new(end - 1, 2))
+            .unwrap();
+        assert_eq!(
+            plan.completion_class,
+            BlockVolumeCompletionClass::RefusedOutOfBounds
+        );
+        assert!(bytes.is_none());
+        let response =
+            BlockVolumeStorageBackend::read_blocks(&backend.image, end - 1, 2, 4096).unwrap();
+        assert_eq!(response.completion_class, plan.completion_class);
+        assert!(response.payload.is_none());
+    }
+
+    #[test]
+    fn image_read_malformed_or_refused_plans_never_supply_bytes() {
+        use BlockVolumeCompletionClass::{RefusedOutOfBounds, RefusedPayloadMismatch};
+        let (_dir, backend) = test_backend();
+        let range = BlockRangeRecord::new(1, 1);
+        let (mut plan, _) = backend.image.read_blocks(range).unwrap();
+        for (want, planned, payload) in [
+            (Some(4), 4, None),
+            (Some(4), 4, Some(vec![0; 3])),
+            (Some(4), 4, Some(vec![0; 5])),
+            (Some(4), 3, Some(vec![0; 4])),
+            (None, 4, Some(vec![0; 4])),
+        ] {
+            plan.payload_len = planned;
+            let response = image_read::resolve(range, want, &plan, payload);
+            assert_eq!(response.completion_class, RefusedPayloadMismatch);
+            assert!(response.payload.is_none());
+        }
+        plan.payload_len = 4;
+        for (op, target) in [
+            (BlockVolumeRequestClass::Write, Some(range)),
+            (
+                BlockVolumeRequestClass::Read,
+                Some(BlockRangeRecord::new(2, 1)),
+            ),
+            (BlockVolumeRequestClass::Read, None),
+        ] {
+            plan.request_class = op;
+            plan.range = target;
+            let response = image_read::resolve(range, Some(4), &plan, Some(vec![0x44; 4]));
+            assert_eq!(response.completion_class, RefusedPayloadMismatch);
+            assert!(response.payload.is_none());
+        }
+        plan.completion_class = RefusedOutOfBounds;
+        let response = image_read::resolve(range, Some(4), &plan, Some(vec![1; 4]));
+        assert_eq!(response.completion_class, RefusedOutOfBounds);
+        assert!(response.payload.is_none());
+    }
+
+    #[test]
+    fn image_read_truncated_backing_file_does_not_zero_the_destination() {
+        let (dir, mut backend) = test_backend();
+        let path = dir.path().join("ublk-backend-test.img");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(127)
+            .unwrap();
+        let mut buf = [0xa6; 4096];
+        let err = backend.read(0, &mut buf).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+        assert!(buf.iter().all(|&b| b == 0xa6));
+    }
+
+    #[test]
+    fn image_read_sparse_last_block_is_not_the_first_block_beyond_end() {
+        let (_dir, mut backend) = test_backend();
+        let end = backend.image.geometry.block_count as u64 * 8;
+        let mut buf = [0xa6; 4096];
+        let last = make_io_desc(UBLK_IO_OP_READ, end - 8, 8);
+        use tidefs_block_volume_adapter_ublk_control_runtime::ublk_io::UblkIoDispatchResult::Completed;
+        assert_eq!(
+            dispatch_io(&mut backend, &last, Some(&mut buf), None).unwrap(),
+            Completed { byte_count: 4096 }
+        );
+        assert!(buf.iter().all(|&b| b == 0));
+        buf.fill(0xa6);
+        let past = make_io_desc(UBLK_IO_OP_READ, end, 8);
+        let result = dispatch_io(&mut backend, &past, Some(&mut buf), None);
+        assert_eq!(
+            (
+                result
+                    .map(|r| match r {
+                        Completed { byte_count } => byte_count as i32,
+                        other => other.to_ublk_result(),
+                    })
+                    .unwrap_or_else(|e| -e.to_linux_errno()),
+                buf[0]
+            ),
+            (-libc::EINVAL, 0xa6)
+        );
+        assert!(buf.iter().all(|&b| b == 0xa6));
     }
 
     #[test]

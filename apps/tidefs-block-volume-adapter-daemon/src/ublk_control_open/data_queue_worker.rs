@@ -2043,6 +2043,54 @@ mod tests {
     }
 
     #[test]
+    fn image_read_worker_preserves_refusal_and_allows_next_read() {
+        let (_dir, mut image) = test_image();
+        let end = image.geometry.block_count;
+        let mut advertised = image.geometry;
+        advertised.block_count += 1;
+        let mut worker = DataQueueWorker::new(0, advertised);
+        image.write_blocks(end - 1, &[0x59; 4096]).unwrap();
+        let mut buf = [0xa6; 4096];
+        let sector = (end as u64) * 8;
+        let run = |worker: &mut DataQueueWorker,
+                   image: &mut BlockVolumeFileImage,
+                   start,
+                   buf: &mut [u8]| {
+            worker.process_one_with_buffers(
+                image,
+                0,
+                &io_desc(UBLK_IO_OP_READ, 0, start, 8, 0x1000),
+                Some(buf),
+                None,
+            )
+        };
+        // The worker admits the range; the backing image itself refuses it.
+        let refusal = run(&mut worker, &mut image, sector, &mut buf).unwrap();
+        assert_eq!(
+            refusal.completion_class,
+            BlockVolumeCompletionClass::RefusedOutOfBounds
+        );
+        assert_eq!(
+            (
+                refusal.io_cmd.result,
+                worker.completed_ops,
+                worker.bytes_read
+            ),
+            (-libc::EINVAL, 0, 0)
+        );
+        assert_eq!(buf, [0xa6; 4096]);
+        assert_eq!(
+            run(&mut worker, &mut image, sector - 8, &mut buf)
+                .unwrap()
+                .io_cmd
+                .result,
+            4096
+        );
+        assert_eq!(buf, [0x59; 4096]);
+        assert_eq!((worker.completed_ops, worker.bytes_read), (1, 4096));
+    }
+
+    #[test]
     fn image_range_refused_discard_does_not_complete_or_change_bytes() {
         let (dir, mut image) = test_image();
         image.geometry.discard_granularity_blocks = 2;
