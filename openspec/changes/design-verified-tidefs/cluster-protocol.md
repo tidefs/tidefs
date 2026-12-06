@@ -251,3 +251,9 @@ after recall; publication leaves the caller's sentinel bytes unchanged and a
 second reader still misses in that cache. The test delays **publication**, not
 packets on a WAN. Neither this test nor the sparse-map model qualifies a
 mounted frontend, independent failure domains, DMA or device fencing.
+
+The optional [peer queue setup](delegation.md#authenticated-single-frame-peer-queues)
+is separate from the inline-volume read RPC. The authority can select two open
+readers of the same view. A dedicated TLS exchange then binds one encrypted
+canonical frame to their private two-sided queues. It does not negotiate a
+remote memory key or confer a write or flush delegation.

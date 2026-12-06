@@ -11,6 +11,8 @@ unsafe extern "C" {
     fn tds_open(out: *mut *mut c_void, retained: *mut c_int) -> c_int;
     fn tds_pair(s: *mut c_void, b: *mut c_void) -> c_int;
     fn tds_close(s: *mut c_void) -> c_int;
+    fn tds_gid(s: *mut c_void, gid: *mut u8) -> c_int;
+    fn tds_peer(s: *mut c_void, gid: *const u8, qpn: u32, rx_psn: u32, tx_psn: u32) -> c_int;
     fn tds_qpn(s: *mut c_void) -> u32;
     fn tds_post(s: *mut c_void, id: u64, src: *const u8) -> c_int;
     fn tds_poll(s: *mut c_void, id: *mut u64, qp: *mut u32, op: *mut u32, len: *mut u32) -> c_int;
@@ -19,9 +21,10 @@ unsafe extern "C" {
 // Quarantine consumes budget until process exit. Device failure is not a way
 // to allocate more registered memory or unpin a grant by reconnecting.
 static ENDPOINTS: AtomicUsize = AtomicUsize::new(0);
-struct Native {
+pub(super) struct Native {
     raw: NonNull<c_void>,
     retained: bool,
+    address: Option<peer::Route>,
 }
 impl Native {
     fn open() -> io::Result<Self> {
@@ -43,6 +46,7 @@ impl Native {
         Ok(Self {
             raw: NonNull::new(p).expect("provider returned null stage"),
             retained: false,
+            address: None,
         })
     }
 }
@@ -111,6 +115,44 @@ impl Drop for Native {
         // SAFETY: Lane quarantines pending work before field destruction. C preserves dependencies on cleanup failure.
         if !self.retained && unsafe { tds_close(self.raw.as_ptr()) } == 0 {
             ENDPOINTS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Native {
+    pub(super) fn for_peer() -> io::Result<Self> {
+        use ring::rand::{SecureRandom, SystemRandom};
+        let mut raw = Self::open()?;
+        let mut gid = [0u8; 16];
+        // SAFETY: live idle endpoint and exactly sixteen writable bytes.
+        let e = unsafe { tds_gid(raw.raw.as_ptr(), gid.as_mut_ptr()) };
+        if e != 0 {
+            return Err(io::Error::from_raw_os_error(e));
+        }
+        let mut random = [0; 4];
+        SystemRandom::new()
+            .fill(&mut random)
+            .map_err(|_| io::Error::other("PSN entropy"))?;
+        raw.address = Some(peer::Route {
+            gid,
+            qpn: raw.qp(),
+            psn: u32::from_le_bytes(random) & 0xffffff,
+        });
+        Ok(raw)
+    }
+}
+impl peer::Idle for Native {
+    fn route(&self) -> peer::Route {
+        self.address.expect("native peer endpoint")
+    }
+    fn connect(&mut self, r: peer::Route) -> io::Result<()> {
+        let l = self.route();
+        // SAFETY: fresh uniquely owned endpoint, peer GID is a 16-byte input.
+        let e = unsafe { tds_peer(self.raw.as_ptr(), r.gid.as_ptr(), r.qpn, r.psn, l.psn) };
+        if e == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(e))
         }
     }
 }

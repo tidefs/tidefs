@@ -58,27 +58,38 @@ fail:
     *retained = tds_close(s) != 0;
     return EIO;
 }
-// Neither remote addresses nor rkeys are accepted by this constructor.
-int tds_pair(struct stage *s, struct stage *peer) {
+// The private Rust caller validates the authenticated descriptor. No remote
+// address, memory key, access right or arbitrary port comes through this ABI.
+int tds_gid(struct stage *s, uint8_t gid[16]) {
+    if (s->port.link_layer != IBV_LINK_LAYER_ETHERNET) return EOPNOTSUPP;
+    memcpy(gid, s->gid.raw, 16); return 0;
+}
+static int route(struct stage *s, const union ibv_gid *gid, uint16_t lid,
+                 uint32_t qpn, uint32_t rx_psn, uint32_t tx_psn, enum ibv_mtu mtu) {
     struct ibv_qp_attr a = {0};
-    a.qp_state = IBV_QPS_RTR;
-    a.path_mtu = s->port.active_mtu < peer->port.active_mtu ? s->port.active_mtu : peer->port.active_mtu;
-    a.dest_qp_num = peer->qp->qp_num;
-    a.rq_psn = peer->qp->qp_num & 0xffffff;
-    a.min_rnr_timer = 12;
-    a.ah_attr.port_num = 1;
-    a.ah_attr.dlid = peer->port.lid;
+    a.qp_state = IBV_QPS_RTR; a.path_mtu = mtu;
+    a.dest_qp_num = qpn; a.rq_psn = rx_psn; a.min_rnr_timer = 12;
+    a.ah_attr.port_num = 1; a.ah_attr.dlid = lid;
     if (s->port.link_layer != IBV_LINK_LAYER_INFINIBAND) {
-        a.ah_attr.is_global = 1;
-        a.ah_attr.grh.dgid = peer->gid;
+        a.ah_attr.is_global = 1; a.ah_attr.grh.dgid = *gid;
         a.ah_attr.grh.hop_limit = 1;
     }
     if (ibv_modify_qp(s->qp, &a, IBV_QP_STATE|IBV_QP_AV|IBV_QP_PATH_MTU|IBV_QP_DEST_QPN|IBV_QP_RQ_PSN|IBV_QP_MAX_DEST_RD_ATOMIC|IBV_QP_MIN_RNR_TIMER)) return EIO;
     memset(&a, 0, sizeof(a));
     a.qp_state = IBV_QPS_RTS;
     a.timeout = 14; a.retry_cnt = 4; a.rnr_retry = 4;
-    a.sq_psn = s->qp->qp_num & 0xffffff;
+    a.sq_psn = tx_psn;
     return ibv_modify_qp(s->qp, &a, IBV_QP_STATE|IBV_QP_TIMEOUT|IBV_QP_RETRY_CNT|IBV_QP_RNR_RETRY|IBV_QP_SQ_PSN|IBV_QP_MAX_QP_RD_ATOMIC) ? EIO : 0;
+}
+int tds_pair(struct stage *s, struct stage *peer) {
+    return route(s, &peer->gid, peer->port.lid, peer->qp->qp_num, peer->qp->qp_num & 0xffffff,
+                 s->qp->qp_num & 0xffffff, s->port.active_mtu < peer->port.active_mtu ? s->port.active_mtu : peer->port.active_mtu);
+}
+int tds_peer(struct stage *s, const uint8_t remote[16], uint32_t qpn, uint32_t rx_psn, uint32_t tx_psn) {
+    union ibv_gid gid;
+    if (s->port.link_layer != IBV_LINK_LAYER_ETHERNET || !qpn || qpn > 0xffffff || rx_psn > 0xffffff || tx_psn > 0xffffff) return EINVAL;
+    memcpy(gid.raw, remote, sizeof(gid.raw));
+    return route(s, &gid, 0, qpn, rx_psn, tx_psn, IBV_MTU_256);
 }
 uint32_t tds_qpn(struct stage *s) { return s->qp->qp_num; }
 int tds_post(struct stage *s, uint64_t id, const uint8_t *src) {

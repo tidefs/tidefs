@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! One local immutable-frame transfer at a time per dedicated QP and CQ. The
-//! native constructor connects only a pair owned by this process. No network
-//! bootstrap or plaintext remote peer enrollment is exposed.
+//! local pair is reusable. A remote queue is bound to an authenticated,
+//! single-use frame exchange and never exported as a reusable lane.
 #![cfg(any(feature = "verbs", test))]
 #[cfg(feature = "verbs")]
 mod native;
+pub mod peer;
 use std::{io, num::NonZeroU64};
 use tidefs_canonical_frame::{verify, FRAME_BYTES};
 use tidefs_delegation_rpc::{CacheReadError, FrameUse, Holder};
@@ -126,6 +127,13 @@ impl<'a> Lane<'a> {
     /// pending pin and provider resources. Receive bytes remain private until gate
     /// publication. A send completion is not acceptance at the other endpoint.
     pub fn poll(&mut self, dst: &mut [u8]) -> Result<Progress, Error> {
+        self.poll_with(dst, |_| Ok(()))
+    }
+    fn poll_with(
+        &mut self,
+        dst: &mut [u8],
+        open: impl FnOnce(&mut [u8; FRAME_BYTES]) -> io::Result<()>,
+    ) -> Result<Progress, Error> {
         if self.quarantined {
             return Err(Error::Quarantined);
         }
@@ -155,6 +163,10 @@ impl<'a> Lane<'a> {
             Op::Recv if c.len as usize == FRAME_BYTES => {
                 let mut b = [0; FRAME_BYTES];
                 self.port.copy(&mut b);
+                if let Err(e) = open(&mut b) {
+                    f.frame.finish()?;
+                    return Err(Error::Provider(e));
+                }
                 f.frame.publish(&b, dst)?;
                 Ok(Progress::Published)
             }

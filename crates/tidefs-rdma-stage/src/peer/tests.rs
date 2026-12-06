@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::*;
+use crate::tests::Fixture;
+use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+use rustls::pki_types::PrivatePkcs8KeyDer;
+use std::{
+    net::TcpListener,
+    sync::{Arc, Mutex},
+};
+use tidefs_canonical_frame::DatasetId;
+use tidefs_delegation_rpc::{
+    authority::{Decision, EnrolledHolder, LogPosition, Reservations},
+    Access, Recall, Scope,
+};
+fn nz(n: u64) -> NonZeroU64 {
+    NonZeroU64::new(n).unwrap()
+}
+fn route(n: u8) -> Route {
+    Route {
+        gid: [n; 16],
+        qpn: n.into(),
+        psn: 30 + n as u32,
+    }
+}
+#[derive(Default)]
+struct State {
+    received: bool,
+    posts: u8,
+    connected: u8,
+    sealed: Option<[u8; FRAME_BYTES]>,
+}
+// Deliberately reuse routes across sessions. Only the authenticated exporter
+// changes. No verbs or network transfer is simulated as hardware evidence.
+struct Script {
+    role: Role,
+    bus: Arc<Mutex<State>>,
+}
+impl Idle for Script {
+    fn route(&self) -> Route {
+        route(if self.role == Role::Source { 1 } else { 2 })
+    }
+    fn connect(&mut self, remote: Route) -> io::Result<()> {
+        assert_eq!(remote, route(if self.role == Role::Source { 2 } else { 1 }));
+        self.bus.lock().unwrap().connected += 1;
+        Ok(())
+    }
+}
+impl Port for Script {
+    fn qp(&self) -> u32 {
+        self.route().qpn
+    }
+    fn post(&mut self, id: u64, src: Option<&[u8; FRAME_BYTES]>) -> io::Result<()> {
+        let mut b = self.bus.lock().unwrap();
+        assert_eq!(id, 1);
+        if let Some(bytes) = src {
+            assert!(b.received);
+            b.sealed = Some(*bytes)
+        } else {
+            b.received = true
+        }
+        b.posts += 1;
+        Ok(())
+    }
+    fn poll(&mut self) -> io::Result<Option<Completion>> {
+        Ok(self.bus.lock().unwrap().sealed.map(|_| Completion {
+            id: 1,
+            qp: self.qp(),
+            op: Some(if self.role == Role::Source {
+                Op::Send
+            } else {
+                Op::Recv
+            }),
+            len: 4096,
+        }))
+    }
+    fn copy(&self, out: &mut [u8; FRAME_BYTES]) {
+        *out = self.bus.lock().unwrap().sealed.unwrap()
+    }
+    fn quarantine(&mut self) {}
+}
+#[test]
+fn one_frame_tls_binds_both_readers_route_and_session() {
+    exercise(false)
+}
+#[cfg(feature = "verbs")]
+#[test]
+#[ignore = "requires active Ethernet verbs device; does not fall back to a script"]
+fn native_authenticated_queues_deliver_one_frame() {
+    exercise(true)
+}
+fn exercise(native: bool) {
+    let f = Fixture::new();
+    let recovered = f.reader.recover_pool(0).unwrap();
+    let map = recovered.volume_projection(DatasetId([2; 16])).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let ca_key = KeyPair::generate().unwrap();
+    let mut cp = CertificateParams::default();
+    cp.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = cp.self_signed(&ca_key).unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(ca.der().clone()).unwrap();
+    let mut rows = Reservations::from_genesis(map.pool(), map.dataset().0);
+    let mut participant = |n: u8| {
+        let k = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["localhost".into()])
+            .unwrap()
+            .signed_by(&k, &ca, &ca_key)
+            .unwrap()
+            .der()
+            .clone();
+        let key: rustls::pki_types::PrivateKeyDer<'static> =
+            PrivatePkcs8KeyDer::from(k.serialize_der()).into();
+        let scope = Scope {
+            pool: map.pool(),
+            dataset: map.dataset().0,
+            holder: [n; 16],
+            incarnation: nz(1),
+        };
+        let h = Holder::start(
+            dir.path(),
+            scope,
+            roots.clone(),
+            vec![cert.clone()],
+            key.clone_key(),
+        )
+        .unwrap();
+        let id = Identity::new(roots.clone(), vec![cert.clone()], key).unwrap();
+        let c = rows
+            .acquire(EnrolledHolder { scope, leaf: cert }, Access::Read)
+            .unwrap();
+        let Decision::Offered(o) = rows
+            .apply_committed(
+                LogPosition {
+                    index: nz(n.into()),
+                    term: nz(1),
+                    config: nz(1),
+                },
+                map.digest(),
+                Some(&c),
+            )
+            .unwrap()
+        else {
+            panic!("read grant")
+        };
+        h.offer(o).unwrap();
+        (h, id, o)
+    };
+    let (a, aid, ao) = participant(1);
+    let (b, bid, bo) = participant(2);
+    let (_, foreign, _) = participant(3);
+    let pair = rows.read_pair(ao, bo).unwrap();
+    assert!(rows.read_pair(ao, ao).is_none());
+    let recall = Recall {
+        scope: bo.scope,
+        grant: bo.serial,
+        term: nz(1),
+        config: nz(1),
+        correlation: nz(9),
+    };
+    if native {
+        #[cfg(feature = "verbs")]
+        {
+            // Single-host device qualification only. Discover the local GID
+            // independently, never adopt it from the peer's socket bytes.
+            let gid = crate::native::Native::for_peer()
+                .expect("active native Ethernet provider required (no fallback)")
+                .route()
+                .gid;
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let sock = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            let (accepted, _) = l.accept().unwrap();
+            let expected = map.chunk(0).unwrap().unwrap().read_verified().unwrap();
+            std::thread::scope(|t| {
+                let worker = t.spawn(|| {
+                    let ep = Endpoint::open(&a, &pair, Role::Source, [gid, gid], &map, 0).unwrap();
+                    let mut tx = ep.send(&aid, accepted, &f.bytes).unwrap();
+                    let end = Instant::now() + Duration::from_secs(3);
+                    loop {
+                        match tx.poll(&mut []).unwrap() {
+                            Progress::Sent => break,
+                            Progress::Pending if Instant::now() < end => std::thread::yield_now(),
+                            r => panic!("source did not complete: {r:?}"),
+                        }
+                    }
+                });
+                let ep = Endpoint::open(&b, &pair, Role::Sink, [gid, gid], &map, 0).unwrap();
+                let mut rx = ep
+                    .receive(&bid, sock, "localhost".try_into().unwrap())
+                    .unwrap();
+                let mut out = vec![0xaa; expected.len()];
+                let end = Instant::now() + Duration::from_secs(3);
+                loop {
+                    match rx.poll(&mut out).unwrap() {
+                        Progress::Published => break,
+                        Progress::Pending if Instant::now() < end => std::thread::yield_now(),
+                        r => panic!("sink did not complete: {r:?}"),
+                    }
+                }
+                assert_eq!(out, expected);
+                worker.join().unwrap();
+            });
+            return;
+        }
+        #[cfg(not(feature = "verbs"))]
+        panic!("native test built without verbs");
+    }
+    let mut saved = None;
+    for case in [
+        "wrong-gid",
+        "foreign-leaf",
+        "no-ready",
+        "success",
+        "cross-session",
+        "recall",
+    ] {
+        let bus = Arc::new(Mutex::new(State::default()));
+        let idle = |role| Script {
+            role,
+            bus: bus.clone(),
+        };
+        let a = Setup::new(
+            idle(Role::Source),
+            &a,
+            &pair,
+            Role::Source,
+            if case == "wrong-gid" {
+                [3; 16]
+            } else {
+                route(2).gid
+            },
+            &map,
+            0,
+        )
+        .unwrap();
+        let sink = Setup::new(
+            idle(Role::Sink),
+            &b,
+            &pair,
+            Role::Sink,
+            route(1).gid,
+            &map,
+            0,
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let sock = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (accepted, _) = listener.accept().unwrap();
+        let bad = matches!(case, "wrong-gid" | "foreign-leaf" | "no-ready");
+        std::thread::scope(|t| {
+            let tx = t.spawn(|| {
+                let res = a.source(&aid, accepted, &f.bytes);
+                if bad {
+                    assert!(res.is_err())
+                } else {
+                    assert_eq!(res.unwrap().poll(&mut []).unwrap(), Progress::Sent)
+                }
+            });
+            if case == "no-ready" {
+                // The genuine sink accepts the descriptors, then abandons the
+                // exchange before posting a receive. Setup alone is not Ready.
+                let mut s = bid
+                    .client(sock, "localhost".try_into().unwrap(), aid.leaf())
+                    .unwrap();
+                s.write(&header(1, sink.ctx, route(2))).unwrap();
+                let _reply = s.read::<64>().unwrap();
+                let _tag = s.read::<16>().unwrap();
+                s.end().unwrap();
+                s.close().unwrap();
+                drop(sink);
+            } else if case == "foreign-leaf" {
+                assert!(foreign
+                    .client(sock, "localhost".try_into().unwrap(), aid.leaf())
+                    .and_then(|mut s| {
+                        s.write(&[0; 64])?;
+                        s.read::<64>()
+                    })
+                    .is_err());
+                drop(sink)
+            } else {
+                let res = sink.sink(&bid, sock, "localhost".try_into().unwrap());
+                if bad {
+                    assert!(res.is_err())
+                } else {
+                    let mut rx = res.unwrap();
+                    tx.join().unwrap();
+                    let sealed = bus.lock().unwrap().sealed.unwrap();
+                    assert_ne!(sealed, f.bytes);
+                    if case == "cross-session" {
+                        assert_ne!(Some(sealed), saved);
+                        bus.lock().unwrap().sealed = saved
+                    }
+                    if case == "recall" {
+                        assert!(b.recall(&recall).unwrap().is_none())
+                    }
+                    let expected = map.chunk(0).unwrap().unwrap().read_verified().unwrap();
+                    let mut dst = vec![0xaa; expected.len()];
+                    let r = rx.poll(&mut dst);
+                    if case == "success" {
+                        assert_eq!(r.unwrap(), Progress::Published);
+                        assert_eq!(dst, expected);
+                        saved = Some(sealed)
+                    } else {
+                        assert!(r.is_err());
+                        assert!(dst.iter().all(|&x| x == 0xaa))
+                    }
+                    assert!(rx.poll(&mut dst).is_err());
+                    return;
+                }
+            }
+            tx.join().unwrap()
+        });
+        if bad {
+            let state = bus.lock().unwrap();
+            assert_eq!(state.posts, 0);
+            assert_eq!(state.connected, u8::from(case == "no-ready"));
+        }
+    }
+    assert!(b.recall(&recall).unwrap().is_some());
+    let close = rows.recall(bo).unwrap();
+    rows.apply_committed(
+        LogPosition {
+            index: nz(4),
+            term: nz(1),
+            config: nz(1),
+        },
+        map.digest(),
+        Some(&close),
+    )
+    .unwrap();
+    assert!(rows.read_pair(ao, bo).is_none());
+}

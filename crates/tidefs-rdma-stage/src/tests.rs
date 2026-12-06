@@ -11,15 +11,15 @@ const PAYLOAD: &[u8] = b"logical frame from an applied volume";
 fn nz(i: u64) -> NonZeroU64 {
     NonZeroU64::new(i).unwrap()
 }
-struct Fixture {
+pub(super) struct Fixture {
     _dir: tempfile::TempDir,
-    reader: MemberReader,
+    pub(super) reader: MemberReader,
     holder: Holder,
     recall: Recall,
-    bytes: [u8; FRAME_BYTES],
+    pub(super) bytes: [u8; FRAME_BYTES],
 }
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("member");
         let member = MemberIdentity {

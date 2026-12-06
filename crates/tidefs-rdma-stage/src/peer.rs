@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! One two-sided encrypted frame between two read holders. A socket exchange
+//! cannot turn an already used endpoint back into a fresh lane.
+use super::*;
+use ring::{aead, digest};
+use rustls::{
+    pki_types::{CertificateDer, ServerName},
+    RootCertStore,
+};
+use std::{
+    net::TcpStream,
+    time::{Duration, Instant},
+};
+use tidefs_delegation_rpc::authority::ReadPair;
+mod link;
+pub use link::Identity;
+const LABEL: &[u8] = b"EXPORTER-TideFS-RC-one-frame-v1";
+fn denied() -> io::Error {
+    io::ErrorKind::PermissionDenied.into()
+}
+fn invalid() -> io::Error {
+    io::ErrorKind::InvalidData.into()
+}
+fn fail(e: Error) -> io::Error {
+    io::Error::other(format!("stage: {e:?}"))
+}
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum Role {
+    Source,
+    Sink,
+}
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub(super) struct Route {
+    pub(super) gid: [u8; 16],
+    pub(super) qpn: u32,
+    pub(super) psn: u32,
+}
+impl Route {
+    fn encode(self) -> [u8; 24] {
+        let mut b = [0; 24];
+        b[..16].copy_from_slice(&self.gid);
+        b[16..20].copy_from_slice(&self.qpn.to_le_bytes());
+        b[20..].copy_from_slice(&self.psn.to_le_bytes());
+        b
+    }
+    fn decode(b: [u8; 24], gid: [u8; 16]) -> io::Result<Self> {
+        let r = Self {
+            gid: b[..16].try_into().unwrap(),
+            qpn: u32::from_le_bytes(b[16..20].try_into().unwrap()),
+            psn: u32::from_le_bytes(b[20..].try_into().unwrap()),
+        };
+        if gid == [0; 16]
+            || gid[0] == 0xff
+            || r.gid != gid
+            || r.qpn == 0
+            || r.qpn >= 1 << 24
+            || r.psn >= 1 << 24
+        {
+            return Err(denied());
+        }
+        Ok(r)
+    }
+}
+pub(super) trait Idle: Port + Sized + 'static {
+    fn route(&self) -> Route;
+    fn connect(&mut self, remote: Route) -> io::Result<()>;
+}
+fn hash(b: &[u8]) -> [u8; 32] {
+    digest::digest(&digest::SHA256, b)
+        .as_ref()
+        .try_into()
+        .unwrap()
+}
+fn context(pair: &ReadPair, f: &FrameUse<'_>) -> [u8; 32] {
+    let mut b = b"TideFS-RC/v1:source,sink,frame\0".to_vec();
+    for (o, c) in [pair.source(), pair.sink()] {
+        let s = o.scope;
+        b.extend(s.pool);
+        b.extend(s.dataset);
+        b.extend(s.holder);
+        b.extend(s.incarnation.get().to_le_bytes());
+        b.extend(o.serial.get().to_le_bytes());
+        b.extend(o.view.applied_index.get().to_le_bytes());
+        b.extend(o.view.root_digest);
+        b.extend(hash(c))
+    }
+    let r = f.expected();
+    b.extend(r.key.ordinal.to_le_bytes());
+    b.extend(r.digest);
+    hash(&b)
+}
+fn header(kind: u8, ctx: [u8; 32], route: Route) -> [u8; 64] {
+    let mut b = [0; 64];
+    b[..4].copy_from_slice(b"TDRS");
+    b[4] = 1;
+    b[5] = kind;
+    b[8..40].copy_from_slice(&ctx);
+    b[40..].copy_from_slice(&route.encode());
+    b
+}
+fn peer(h: [u8; 64], kind: u8, ctx: [u8; 32], gid: [u8; 16], local: Route) -> io::Result<Route> {
+    let r = Route::decode(h[40..].try_into().unwrap(), gid)?;
+    if h != header(kind, ctx, r) || (r.gid, r.qpn) == (local.gid, local.qpn) {
+        return Err(denied());
+    }
+    Ok(r)
+}
+fn transcript(a: &[u8; 64], b: &[u8; 64]) -> [u8; 32] {
+    let mut h = digest::Context::new(&digest::SHA256);
+    h.update(a);
+    h.update(b);
+    h.finish().as_ref().try_into().unwrap()
+}
+// There is exactly one message for each fresh exporter key. Neither the key
+// nor any method which can seal twice is exposed to callers.
+fn nonce() -> aead::Nonce {
+    aead::Nonce::assume_unique_for_key([0; 12])
+}
+struct Opening {
+    key: aead::LessSafeKey,
+    tag: [u8; 16],
+    context: [u8; 32],
+}
+#[must_use = "poll to definite local completion, or retain staging and the pin"]
+pub struct PeerFlight<'a> {
+    lane: Lane<'a>,
+    open: Option<Opening>,
+}
+impl PeerFlight<'_> {
+    pub fn poll(&mut self, dst: &mut [u8]) -> Result<Progress, Error> {
+        self.lane.poll_with(dst, |b| {
+            // The closure runs only for a matched receive. A missing key must
+            // never turn a remote endpoint into a plaintext lane.
+            let o = self.open.take().ok_or_else(denied)?;
+            o.key
+                .open_in_place_separate_tag(
+                    nonce(),
+                    aead::Aad::from(o.context),
+                    o.tag.into(),
+                    b,
+                    0..,
+                )
+                .map_err(|_| denied())?;
+            Ok(())
+        })
+    }
+}
+struct IdleUse<'a>(Option<FrameUse<'a>>);
+impl Drop for IdleUse<'_> {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            let _ = f.finish();
+        }
+    }
+}
+struct Setup<'a, P> {
+    idle: P,
+    pin: IdleUse<'a>,
+    ctx: [u8; 32],
+    role: Role,
+    local: CertificateDer<'static>,
+    remote: CertificateDer<'static>,
+    gid: [u8; 16],
+}
+impl<'a, P: Idle> Setup<'a, P> {
+    fn new(
+        port: P,
+        h: &'a Holder,
+        pair: &ReadPair,
+        role: Role,
+        gid: [u8; 16],
+        map: &VolumeProjection<'_>,
+        ordinal: u64,
+    ) -> io::Result<Self> {
+        let ((o, local), (_, remote)) = match role {
+            Role::Source => (pair.source(), pair.sink()),
+            Role::Sink => (pair.sink(), pair.source()),
+        };
+        if h.principal() != (o.scope, local) {
+            return Err(denied());
+        }
+        let f = FrameUse::begin(h, o.serial, map, ordinal).map_err(|e| fail(Error::Read(e)))?;
+        let ctx = context(pair, &f);
+        let v = f.view();
+        let pin = IdleUse(Some(f));
+        if v != o.view {
+            return Err(denied());
+        }
+        let route = port.route();
+        Route::decode(route.encode(), route.gid)?;
+        Ok(Self {
+            idle: port,
+            pin,
+            ctx,
+            role,
+            local: local.clone(),
+            remote: remote.clone(),
+            gid,
+        })
+    }
+    fn sink(
+        mut self,
+        id: &Identity,
+        socket: TcpStream,
+        name: ServerName<'static>,
+    ) -> io::Result<PeerFlight<'a>> {
+        if self.role != Role::Sink || id.leaf() != &self.local {
+            return Err(denied());
+        }
+        let mut s = id.client(socket, name, &self.remote)?;
+        let local = self.idle.route();
+        let call = header(1, self.ctx, local);
+        s.write(&call)?;
+        let rep = s.read()?;
+        let tag = s.read()?;
+        s.end()?;
+        let remote = peer(rep, 2, self.ctx, self.gid, local)?;
+        let ctx = transcript(&call, &rep);
+        let open = Opening {
+            key: s.key(ctx)?,
+            context: ctx,
+            tag,
+        };
+        self.idle.connect(remote)?;
+        let mut lane = Lane::new(Box::new(self.idle));
+        // A TLS failure after the post drops a pending lane into quarantine.
+        lane.post(self.pin.0.take().unwrap(), None).map_err(fail)?;
+        s.write(&ctx)?;
+        s.close()?;
+        Ok(PeerFlight {
+            lane,
+            open: Some(open),
+        })
+    }
+    fn source(
+        mut self,
+        id: &Identity,
+        socket: TcpStream,
+        frame: &[u8; FRAME_BYTES],
+    ) -> io::Result<PeerFlight<'a>> {
+        if self.role != Role::Source || id.leaf() != &self.local {
+            return Err(denied());
+        }
+        if verify(&self.pin.0.as_ref().unwrap().expected(), frame).is_err() {
+            return Err(invalid());
+        }
+        let mut s = id.server(socket, &self.remote)?;
+        let local = self.idle.route();
+        let call = s.read()?;
+        let remote = peer(call, 1, self.ctx, self.gid, local)?;
+        let rep = header(2, self.ctx, local);
+        let ctx = transcript(&call, &rep);
+        let mut sealed = *frame;
+        let tag = s
+            .key(ctx)?
+            .seal_in_place_separate_tag(nonce(), aead::Aad::from(ctx), &mut sealed)
+            .map_err(|_| invalid())?;
+        self.idle.connect(remote)?;
+        s.write(&rep)?;
+        s.write(tag.as_ref())?;
+        s.close()?;
+        if s.read::<32>()? != ctx {
+            return Err(denied());
+        }
+        s.end()?;
+        let mut lane = Lane::new(Box::new(self.idle));
+        lane.post(self.pin.0.take().unwrap(), Some(&sealed))
+            .map_err(fail)?;
+        Ok(PeerFlight { lane, open: None })
+    }
+}
+
+/// Both GIDs are trusted configuration, not discovered from the socket. The
+/// local choice must match the provider port; the peer cannot redirect it.
+#[cfg(feature = "verbs")]
+pub struct Endpoint<'a>(Setup<'a, crate::native::Native>);
+#[cfg(feature = "verbs")]
+impl<'a> Endpoint<'a> {
+    pub fn open(
+        h: &'a Holder,
+        pair: &ReadPair,
+        role: Role,
+        gids: [[u8; 16]; 2],
+        map: &VolumeProjection<'_>,
+        ordinal: u64,
+    ) -> io::Result<Self> {
+        let port = crate::native::Native::for_peer()?;
+        if port.route().gid != gids[0] {
+            return Err(denied());
+        }
+        Ok(Self(Setup::new(
+            port, h, pair, role, gids[1], map, ordinal,
+        )?))
+    }
+    pub fn receive(
+        self,
+        id: &Identity,
+        socket: TcpStream,
+        source_name: ServerName<'static>,
+    ) -> io::Result<PeerFlight<'a>> {
+        self.0.sink(id, socket, source_name)
+    }
+    pub fn send(
+        self,
+        id: &Identity,
+        socket: TcpStream,
+        frame: &[u8; FRAME_BYTES],
+    ) -> io::Result<PeerFlight<'a>> {
+        self.0.source(id, socket, frame)
+    }
+}
+
+#[cfg(test)]
+mod tests;

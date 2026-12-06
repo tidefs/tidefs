@@ -16,6 +16,8 @@ default = []
 verbs = []
 
 [dependencies]
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 tidefs-delegation-rpc = { path = "../tidefs-delegation-rpc" }
 tidefs-canonical-frame = { path = "../tidefs-canonical-frame" }
 tidefs-local-member = { path = "../tidefs-local-member" }
@@ -25,5 +27,4 @@ cc = "1"
 
 [dev-dependencies]
 rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 tempfile.workspace = true

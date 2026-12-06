@@ -273,13 +273,13 @@ uses the same final publication gate and payload slots. For the inline volume
 it can retain one complete checked sparse map, so both a data hit and a hole
 can be served without asking the authority while the read grant is live.
 
-### Implemented two-sided frame staging (local RC pair only)
+### Two-sided staging and the local RC pair
 
 [`tidefs-rdma-stage`](../../../crates/tidefs-rdma-stage/src/lib.rs) posts one
 4096-byte canonical frame per work request. `Lane::local_pair` constructs both
 queue pairs in the same process, on port 1 of the first verbs adapter and GID
-index 0. No API accepts a peer-supplied QP number, address or rkey. This is a
-local data path, not authenticated cross-host RDMA. No fallback substitutes a
+index 0. This constructor does not accept a peer-supplied QP number, address
+or rkey. Both endpoints are local. No fallback substitutes a
 TCP send, and neither posting nor send completion is an application receipt.
 The optional `verbs` feature requires real provider headers and linkage; when
 it is off, there is no native staging API.
@@ -322,6 +322,68 @@ at open with `ENODEV`, before registration or transfer. Linux/SoftRoCE and RNIC
 operation, error flush, device reset, cross-host authentication and fencing
 remain unqualified. The shim uses no one-sided operations and registers only its own host staging memory,
 not caller, guest or FPGA pages.
+
+### Authenticated, single-frame peer queues
+
+[`Endpoint::open`](../../../crates/tidefs-rdma-stage/src/peer.rs) allocates a
+fresh Ethernet RC queue for one frame and one role: source or sink. The caller
+supplies the local and expected peer GIDs from trusted configuration. The
+first device, port 1, GID index 0, hop limit 1 and MTU 256 are fixed. The shim
+uses a fresh 24-bit PSN, accepts no remote virtual address or rkey, and grants
+no remote read or write access to its memory region.
+
+The authority supplies an ordered `ReadPair`: after a leader read barrier, the
+applied table must contain both exact, open read offers, with different holder
+IDs and certificates and the same logical root. Each endpoint checks its own
+holder, pins its live grant, resolves the frame from its recovered map, and
+keeps the pin across setup. A past `ReadPair` does not reopen a returned grant.
+This is a trusted planning API; it does not distribute offers, pairs or fabric
+configuration to remote processes. Both holders must already have the map.
+
+1. The sink opens a mutually authenticated TLS 1.3 stream with ALPN
+   `tidefs-rc-frame/1`. It verifies the source name and pinned leaf. The source
+   verifies the sink leaf. Each 64-byte `TDRS` descriptor commits to the
+   ordered grants, enrolled credentials, applied views and frame identity;
+   it also carries the sender's GID, QP number and PSN. Neither side configures
+   its queue with an unverified peer descriptor.
+2. The source verifies the plaintext canonical frame, derives a single-use
+   ChaCha20-Poly1305 key with the TLS exporter and the hash of both descriptors,
+   then seals the entire 4 KiB frame. The detached tag goes over TLS. Only one
+   frame is ever sealed under that key; the nonce is fixed for that single use.
+   There is no session resumption, early data, or plaintext fallback.
+3. The sink verifies the source's response and authenticated end of stream,
+   configures its QP, and posts into private memory. Only then does it echo
+   the descriptor hash as `Ready` and send its TLS close notification. The
+   source posts the ciphertext only after reading an exact `Ready` and clean
+   end of stream. Configuration, `Ready` and even local send completion are
+   **not** evidence that the peer accepted the payload.
+4. Only a matching successful full receive completion allows decryption. The
+   receiver checks the AEAD tag, verifies the canonical frame and rechecks the
+   holder's read gate before publishing. Any ambiguous post or abandoned
+   pending receive keeps its registered memory and grant pin quarantined. In
+   particular, losing `Ready` after posting can cost a pin indefinitely. A
+   three-second limit on socket waits is not proof of device quiescence.
+
+`peer::tests::one_frame_tls_binds_both_readers_route_and_session` uses real
+TLS connections, two independently enrolled holders and scripted queues. It
+checks missing `Ready`, a misconfigured GID, an unrelated CA-valid certificate,
+ciphertext carried over from a previous connection with identical descriptors,
+and recall before publication. `PeerFrame.v` checks the one-send ordering rule;
+it assumes correct peer behavior and authenticated sessions. The three-voter
+socket test checks that recall prevents the authority from issuing the pair.
+
+The opt-in native gate runs the same endpoint API over two device queues on one
+host, not across a network of machines:
+
+```sh
+cargo test --locked -p tidefs-rdma-stage --features verbs --lib \
+  peer::tests::native_authenticated_queues_deliver_one_frame -- --ignored --exact
+```
+
+This gate was **run and failed at device open** on the development Mac: the
+provider enumerated zero HCAs. No native peer transfer, RoCE interoperability,
+independent endpoint crash, or DMA fencing has been qualified. There is no
+automatic RDMA transport selection in the TCP inline-volume read path.
 
 ## Sources, evidence and integration order
 
