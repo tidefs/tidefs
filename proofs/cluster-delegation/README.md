@@ -163,7 +163,11 @@ pin taken by the local voter and a write-mode pin taken by the writer RPC on
 a writer grant. The model takes local admission as input; it does not check
 the Rust scope, profile, byte-range or RPC-budget predicates.
 A staged response requires an open writer and an exact applied root;
-a closing writer cannot stage bytes. Once the holder recalls the serial, later
+a closing writer cannot stage bytes. `survivor_read_before_next_write` checks
+that an open writer on a different voter can stage the same bytes at the
+receipt root, and cannot stage bytes from a different applied root. It
+assumes the same root denotes the same contents at both voters. Once the
+holder recalls the serial, later
 events cannot make even a previously staged response publishable. The model
 assumes the leader barrier, the authenticated reply and the frame reader; it
 does not prove consensus, TLS or device durability.

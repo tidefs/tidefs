@@ -40,6 +40,14 @@ Theorem writer_read_exact_root b w g expected applied bytes payload :
  stage b w g expected applied bytes=Some payload -> writer_open b w g=true /\ expected=applied /\ payload=bytes expected.
 Proof. unfold stage. destruct (_ && _) eqn:E; [|discriminate]. intros [= <-].
  apply andb_true_iff in E as [A B]. now apply Nat.eqb_eq in B as ->. Qed.
+(* Both voters interpret a committed root through the same abstract byte map.
+   Changing the route does not change the root from the writer's receipt. *)
+Theorem survivor_read_before_next_write old live w g expected prior current bytes payload :
+ stage old w g expected prior bytes=Some payload -> writer_open live w g=true ->
+ stage live w g expected current bytes=
+   if prior =? current then Some payload else None.
+Proof. intros S O. apply writer_read_exact_root in S as (_ & -> & ->).
+ unfold stage; rewrite O. simpl. destruct (Nat.eqb_spec prior current); subst; reflexivity. Qed.
 Theorem closing_writer_stages_nothing b w g x y bytes : stage (start_recall b w g) w g x y bytes=None.
 Proof. unfold stage. now rewrite marked_closed. Qed.
 Theorem recalled_writer_drops_staged_bytes h recalled g pin es staged : g<=recalled ->

@@ -52,10 +52,11 @@ fn second() -> [u8; 4096] {
 #[test]
 #[ignore = "child of the isolated four-guest writer; one syscall per block"]
 fn direct() {
-    assert_eq!(
-        std::env::var("TIDEFS_TEST_DIRECT_WRITER_CUT").as_deref(),
-        Ok("1")
-    );
+    let read_first = match std::env::var("TIDEFS_TEST_DIRECT_WRITER_CUT").as_deref() {
+        Ok("read-first") => true,
+        Ok("write-first") => false,
+        _ => panic!("expected a four-guest writer cut"),
+    };
     let (n, fd) = open_owned_direct(true);
     let sys = format!("/sys/class/block/ublkb{n}");
     for (offset, block) in [(4096, pattern()), (8192, second())] {
@@ -69,6 +70,20 @@ fn direct() {
             while !Path::new("continue").exists() {
                 assert!(Instant::now() < end);
                 thread::sleep(Duration::from_millis(10));
+            }
+            if read_first {
+                // The old voter is gone. Nothing has written the successor's
+                // block yet; both reads must use the first receipt's root.
+                let mut dst = Aligned([0x55; 4096]);
+                for (at, expected) in [(4096, pattern()), (8192, [0; 4096])] {
+                    assert_eq!(
+                        fd.read_at(&mut dst.0, at)
+                            .expect("first post-stop read before the second write"),
+                        4096
+                    );
+                    assert_eq!(dst.0, expected);
+                }
+                println!("four guests: original descriptor read block 1 and the still-empty block 2 before the second write");
             }
         }
     }
@@ -126,7 +141,14 @@ async fn handoff(lose_ack: bool) {
                 "four_guest_writer::direct",
                 "--nocapture",
             ])
-            .env("TIDEFS_TEST_DIRECT_WRITER_CUT", "1")
+            .env(
+                "TIDEFS_TEST_DIRECT_WRITER_CUT",
+                if lose_ack {
+                    "read-first"
+                } else {
+                    "write-first"
+                },
+            )
             .current_dir(tmp.path())
             .spawn()
             .unwrap(),
@@ -140,6 +162,13 @@ async fn handoff(lose_ack: bool) {
     .await
     .unwrap();
     stop_voter(old);
+    if lose_ack {
+        // Observe an elected majority without writing, acquiring a new grant,
+        // or telling the device which survivor answered the poll.
+        let (live, state) = exact(async |id| wc.poll_recall(id, &w, o.serial).await).await;
+        assert_ne!(live, old);
+        assert!(matches!(state, RecallPoll::NoRecall));
+    }
     fs::write(tmp.path().join("continue"), []).unwrap();
     let status = timeout(Duration::from_secs(40), async {
         loop {

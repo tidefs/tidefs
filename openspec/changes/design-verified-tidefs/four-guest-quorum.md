@@ -99,8 +99,15 @@ run on separate kernels. This is a cut **between** writes, not loss of an
 in-flight write reply or a physical-media flush test.
 
 To leave the writer's return unacknowledged, run
-`four_guest_writer::follower_return_receipt` instead. After device deletion and
-consumer confirmation, the writer sends its exact return but does not read the
+`four_guest_writer::follower_return_receipt` instead. In this variant, the first
+device operation after the granting voter stops is a read. Guest 4 first
+waits for a survivor to answer a read-only recall poll for the open writer.
+This establishes a serving majority without passing the survivor's slot to
+the device. On the original `O_DIRECT` descriptor, the child reads back block
+1 and checks that block 2 still contains zeros **before** writing block 2.
+The test does not require reads to succeed during an election.
+
+After device deletion and consumer confirmation, the writer sends its exact return but does not read the
 reply. The separately authenticated reader acquires its grant and verifies the
 blocks. The fixture then stops the voter that accepted the return. The writer
 gets its **first** release acknowledgement from the only remaining voter by

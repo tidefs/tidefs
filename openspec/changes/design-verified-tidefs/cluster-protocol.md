@@ -894,5 +894,6 @@ and consumer observations separately; it assumes the observations are true.
 
 The [four-guest writable device check](four-guest-quorum.md#stop-a-voter-between-linux-block-writes)
 uses separate voter kernels and cuts the granting voter between adjacent direct
-writes on one open descriptor. It exercises the same queue and holder services;
-there is no separate guest failover protocol.
+writes on one open descriptor. One variant writes first on a survivor; the
+other reads at the previous receipt root before the next write, after the
+survivors have elected a leader. Both use the same queue and holder services.
