@@ -5,9 +5,10 @@ use super::*;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::io::Write;
 use tidefs_delegation_rpc::{Scope, VolumeCache};
-use tidefs_pool_log::Domain;
+use tidefs_pool_log::{transport::Peer, Domain};
 
-fn holders(dir: &Path) -> [(Arc<Client>, Arc<Holder>); 2] {
+type Owner = (Arc<Client>, Arc<Holder>);
+fn holders(dir: &Path) -> ([Owner; 2], [Peer; 3]) {
     let mut f = fs::File::open(std::env::var_os("TIDEFS_TEST_GUEST_BUNDLE").unwrap()).unwrap();
     assert_eq!(get(&mut f), b"TideFS/test/three-voters/1");
     assert_eq!(get(&mut f), [4]);
@@ -35,7 +36,7 @@ fn holders(dir: &Path) -> [(Arc<Client>, Arc<Holder>); 2] {
         )
     });
     assert_eq!(Read::read(&mut f, &mut [0]).unwrap(), 0);
-    clients
+    (clients, peers)
 }
 fn stop_voter(id: u64) {
     assert!((1..=3).contains(&id));
@@ -81,10 +82,18 @@ fn direct() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "private four-guest switch, one writable Linux ublk attachment"]
 async fn takeover() {
+    handoff(false).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "private four-guest switch, unacknowledged return and sole follower"]
+async fn follower_return_receipt() {
+    handoff(true).await
+}
+async fn handoff(lose_ack: bool) {
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
     let tmp = tempfile::tempdir().unwrap();
-    let [(wc, w), (rc, r)] = holders(tmp.path());
+    let ([(wc, w), (rc, r)], peers) = holders(tmp.path());
     let (old, TryGrant::Granted(o)) =
         exact(async |id| wc.try_acquire(id, &w, Access::Write, Nz::MIN).await).await
     else {
@@ -151,15 +160,40 @@ async fn takeover() {
     confirm.send(()).unwrap();
     srv.join().unwrap().unwrap();
     let p = wc.prepare_return(new, &w, o.serial).await.unwrap().unwrap();
-    let released = wc.finish_return(new, &p).await.unwrap();
-    let TryGrant::Granted(grant) = rc
-        .try_acquire(new, &r, Access::Read, Nz::new(2).unwrap())
-        .await
-        .unwrap()
-    else {
-        panic!("reader refused after committed return")
+    let acknowledged = if lose_ack {
+        // A send closes the TLS write side; it never reads the release ACK.
+        // Reader admission below, not a local send or sleep, proves release.
+        let peer = &peers[(new - 1) as usize];
+        p.send(
+            std::net::TcpStream::connect_timeout(&peer.addr, WAIT).unwrap(),
+            peer.name.clone(),
+            &peer.leaf,
+            Instant::now() + WAIT,
+        )
+        .unwrap();
+        None
+    } else {
+        Some(wc.finish_return(new, &p).await.unwrap())
     };
-    assert!(released < grant.view.applied_index);
+    let grant = timeout(WAIT, async {
+        let mut seq = Nz::new(2).unwrap();
+        loop {
+            match rc.try_acquire(new, &r, Access::Read, seq).await.unwrap() {
+                TryGrant::Granted(grant) => return grant,
+                TryGrant::Busy => {
+                    seq = seq.checked_add(1).unwrap();
+                    sleep(Duration::from_millis(10)).await;
+                }
+                other => panic!("reader after writer return: {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        rc.poll_recall(new, &r, grant.serial).await.unwrap(),
+        RecallPoll::NoRecall
+    ));
     assert_ne!(grant.view.root_digest, o.view.root_digest);
     let cache = VolumeCache::default();
     for (at, expected) in [(4096, pattern()), (8192, second()), (0, [0; 4096])] {
@@ -172,14 +206,33 @@ async fn takeover() {
         assert_eq!(b, expected);
     }
     let other = (1..=3).find(|i| *i != old && *i != new).unwrap();
-    stop_voter(other);
+    let (sole, released) = if let Some(released) = acknowledged {
+        stop_voter(other);
+        (new, released)
+    } else {
+        stop_voter(new);
+        // The sender has never read an ACK. A second identical replay may
+        // confirm the first receipt, but must not advance its index.
+        let released = wc
+            .finish_return(other, &p)
+            .await
+            .expect("sole follower lost the applied release receipt");
+        assert_eq!(wc.finish_return(other, &p).await.unwrap(), released);
+        assert!(
+            rc.prepare_return(other, &r, grant.serial).await.is_err(),
+            "sole follower initiated a new return"
+        );
+        println!("four guests: first ACK for writer return came from sole follower {other} at index {released}; it could not initiate reader return");
+        (other, released)
+    };
+    assert!(p.binding().0.correlation < released && released < grant.view.applied_index);
     let cold = VolumeCache::default();
     assert!(rc
-        .prepare_read(new, &cold, &r, grant.serial, 4096, 4096)
+        .prepare_read(sole, &cold, &r, grant.serial, 4096, 4096)
         .await
         .is_err());
     let mut b = [0x55; 4096];
-    rc.prepare_read(new, &cache, &r, grant.serial, 8192, 4096)
+    rc.prepare_read(sole, &cache, &r, grant.serial, 8192, 4096)
         .await
         .unwrap()
         .publish(&mut b)

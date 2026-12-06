@@ -98,6 +98,17 @@ its previously verified block 2. Both holders run in guest 4; the three voters
 run on separate kernels. This is a cut **between** writes, not loss of an
 in-flight write reply or a physical-media flush test.
 
+To leave the writer's return unacknowledged, run
+`four_guest_writer::follower_return_receipt` instead. After device deletion and
+consumer confirmation, the writer sends its exact return but does not read the
+reply. The separately authenticated reader acquires its grant and verifies the
+blocks. The fixture then stops the voter that accepted the return. The writer
+gets its **first** release acknowledgement from the only remaining voter by
+replaying the same permit. A second replay gives the same index, after the
+writer's recall and before the reader grant. That voter cannot start a new
+reader return or satisfy a cold read. The sender retains the permit in memory;
+this profile does not restart the holder or recover an evicted receipt.
+
 ## Live partition and catch-up
 
 To keep all four kernels running, use the same credentials and voter images.

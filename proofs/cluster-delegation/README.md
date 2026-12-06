@@ -156,6 +156,11 @@ acknowledgement from it must name an exact committed return and its slot.
 Starting a recall cannot produce a receipt, and eviction cannot manufacture
 one. The model assumes correct committed apply events and treats the enrolled
 leaf and full recall as one exact identity; it does not prove TLS or quorum.
+`replica_receipt_has_committed_slot` applies the same check to a follower:
+if its applied history is a prefix of committed history, a retained receipt
+names an actual release in that history. `retained_receipts_agree` assumes one
+release slot per exact return and proves that two hits agree; neither replica
+is required to retain the receipt forever.
 
 `QueueRecall.v` models a committed queue entry with conflicting reservations.
 It marks every row closed but retains its owner and grant. Cancellation of a

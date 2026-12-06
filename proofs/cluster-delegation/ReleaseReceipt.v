@@ -25,3 +25,16 @@ Proof. unfold lookup. intro H. apply find_some in H as [I E]. apply Nat.eqb_eq i
  destruct r; simpl in *; subst. split;auto. eapply retained_was_committed; eauto. Qed.
 Theorem closing_does_not_ack cap es k round : lookup k (cache cap (Close round::es))=lookup k (cache cap es).
 Proof. reflexivity. Qed.
+
+(* Histories here are newest first. Assume a replica has applied an initial
+   segment of the committed history. Its FIFO may be older than the leader's;
+   a hit still names an actual release in the complete committed history. *)
+Theorem replica_receipt_has_committed_slot cap applied newer k i :
+ lookup k (cache cap applied)=Some (k,i) -> In (Returned k i) (newer++applied).
+Proof. intro H. apply in_or_app; right. exact (proj2 (ack_requires_exact_release _ _ _ _ H)). Qed.
+Theorem retained_receipts_agree cap applied newer k i j :
+ (forall a b, In (Returned k a) (newer++applied) -> In (Returned k b) (newer++applied) -> a=b) ->
+ lookup k (cache cap applied)=Some (k,i) -> lookup k (cache cap (newer++applied))=Some (k,j) -> i=j.
+Proof. intros unique A B. apply unique.
+ - now apply (replica_receipt_has_committed_slot cap).
+ - exact (proj2 (ack_requires_exact_release _ _ _ _ B)). Qed.
