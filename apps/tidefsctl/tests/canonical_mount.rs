@@ -2000,13 +2000,27 @@ fn mounted_file_and_directory_queries_do_not_treat_an_unreadable_inode_table_as_
         .generation
         .get();
     drop(p);
-    for op in ["read", "seek", "negative lookup", "open directory"] {
+    for op in [
+        "read",
+        "seek",
+        "negative lookup",
+        "open directory",
+        "detached write",
+    ] {
         let guard = mount(dir, true, floor);
         let file = fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(point.join("a"))
             .unwrap();
+        if op == "detached write" {
+            fs::remove_file(point.join("a")).unwrap();
+            // A genuine last-link refusal is normal and does not fence the writer.
+            let cut = fs::read(&member).unwrap();
+            assert_eq!(file.write_at(b"x", 0).unwrap_err().raw_os_error(), Some(95));
+            file.sync_all().unwrap();
+            assert!(fs::read(&member).unwrap() == cut);
+        }
         let before = fs::read(&member).unwrap();
         let at = newest_inode_table_payload(&before);
         let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
@@ -2017,6 +2031,7 @@ fn mounted_file_and_directory_queries_do_not_treat_an_unreadable_inode_table_as_
             "seek" => seek(&file, SeekFrom::Hole(0))
                 .map(drop)
                 .map_err(io::Error::from),
+            "detached write" => file.write_at(b"x", 0).map(drop),
             "negative lookup" => fs::metadata(point.join("never-present")).map(drop),
             _ => fs::read_dir(&point)
                 .and_then(|it| it.collect::<io::Result<Vec<_>>>())

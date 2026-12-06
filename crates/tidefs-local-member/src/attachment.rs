@@ -159,17 +159,7 @@ impl AttachedNamespace {
             return Err(Error::ReadOnly);
         };
         let h = attached_pin(pool, *id, pins, n)?;
-        let linked = fs(&pool.catalog, *id)?
-            .inodes
-            .get(&n)
-            .ok_or(Error::DetachedWrite)?;
-        let pin = pool.handles.placement(h)?;
-        if pin != linked {
-            pool.member.fenced = true;
-            return Err(Error::InvalidNamespace);
-        }
-        // A cheap pin clone; indirect descriptors remain shared and immutable.
-        let file = pin.clone();
+        let file = pin_observation::edit(pool, *id, n, h)?;
         Ok((pool, *id, file))
     }
     pub fn truncate(&mut self, n: NonZeroU64, size: u64) -> Result<(), Error> {
@@ -280,7 +270,7 @@ mod barrier_tests {
 
     #[test]
     fn a_stale_version_cannot_answer_a_linked_inode_even_when_both_caches_agree() {
-        for op in ["truncate", "read", "seek"] {
+        for op in ["truncate", "write", "read", "seek"] {
             let t = tempfile::tempdir().unwrap();
             let path = t.path().join("member");
             let owner = MemberIdentity {
@@ -318,6 +308,7 @@ mod barrier_tests {
             pool.handles.pins.get_mut(&pins[&n].serial).unwrap().file = old;
             let answer = match op {
                 "truncate" => ns.truncate(n, 3),
+                "write" => ns.write(n, 1, b"new"),
                 "read" => ns.read(n, 0, 9).map(drop),
                 _ => ns.seek(n, 3, crate::FileRegion::Data).map(drop),
             };
@@ -397,8 +388,8 @@ mod barrier_tests {
         };
         let id = DatasetId([4; 16]);
         for replace in [false, true] {
-            for sync in [false, true] {
-                let path = t.path().join(format!("member-{replace}-{sync}"));
+            for op in ["sync", "read", "punch"] {
+                let path = t.path().join(format!("member-{replace}-{op}"));
                 let mut p =
                     LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 80).unwrap();
                 p.create_filesystem(id).unwrap();
@@ -433,14 +424,14 @@ mod barrier_tests {
                     unreachable!()
                 };
                 pool.handles.pins.get_mut(&pins[&n].serial).unwrap().file = old;
-                let r = if sync {
-                    ns.barrier(Some(n)).map(drop)
-                } else {
-                    ns.read(n, 0, 9).map(drop)
+                let r = match op {
+                    "sync" => ns.barrier(Some(n)).map(drop),
+                    "punch" => ns.punch_hole(n, 0, NonZeroU64::MIN),
+                    _ => ns.read(n, 0, 9).map(drop),
                 };
                 assert!(
                     matches!(r, Err(Error::InvalidNamespace)),
-                    "detached stale placement answered replace={replace}, sync={sync}: {r:?}"
+                    "detached stale placement answered replace={replace}, op={op}: {r:?}"
                 );
                 assert!(matches!(ns.barrier(None), Err(Error::WriterFenced)));
                 drop(ns);
