@@ -112,21 +112,34 @@ fn disks() -> Vec<PathBuf> {
 #[test]
 #[ignore = "requires isolated Linux ublk with no competing allocations"]
 fn image_mode_live_disk_matches_open_mode() {
+    check_live_image_modes("disk");
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk with no competing allocations"]
+fn serve_option_flag_shaped_image_names_do_not_select_the_dispatcher() {
+    for basename in ["--io-uring", "--block-count"] {
+        check_live_image_modes(basename);
+    }
+}
+
+fn check_live_image_modes(basename: &str) {
     assert_eq!(
         std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
         Ok("1")
     );
     assert!(disks().is_empty());
     let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("disk");
+    let path = tmp.path().join(basename);
     let log = tmp.path().join("service.log");
     let bytes = vec![0x34; 32768];
     fs::write(&path, &bytes).unwrap();
     for readonly in [true, false] {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"));
-        cmd.arg("ublk-serve")
+        cmd.current_dir(tmp.path())
+            .arg("ublk-serve")
             .arg("--backing-file")
-            .arg(&path)
+            .arg(basename)
             .args([
                 "--block-count",
                 "8",
@@ -141,7 +154,7 @@ fn image_mode_live_disk_matches_open_mode() {
             cmd.arg("--read-only");
         }
         let mut server = Server(
-            cmd.stdout(Stdio::null())
+            cmd.stdout(fs::File::create(tmp.path().join("report")).unwrap())
                 .stderr(fs::File::create(&log).unwrap())
                 .spawn()
                 .unwrap(),
@@ -209,6 +222,15 @@ fn image_mode_live_disk_matches_open_mode() {
             "{}",
             fs::read_to_string(&log).unwrap()
         );
+        if !readonly {
+            let report = fs::read_to_string(tmp.path().join("report")).unwrap();
+            assert!(
+                report
+                    .lines()
+                    .any(|line| line == "control.io_uring_queue_processed=false"),
+                "image name {basename} selected the wrong dispatcher: {report}"
+            );
+        }
         let mut expected = bytes.clone();
         if !readonly {
             expected[..4096].copy_from_slice(&marker);
@@ -494,4 +516,47 @@ fn serve_preflight_refuses_invalid_raw_parameters_before_open() {
         "{message}"
     );
     assert_eq!(disks(), before);
+}
+
+#[test]
+fn serve_option_duplicate_backing_and_geometry_have_no_side_effects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let existing = dir.join("original");
+    let fresh = dir.join("new");
+    let receipt = dir.join("receipt");
+    fs::write(&existing, b"must survive").unwrap();
+    for (flag, args) in [
+        (
+            "--backing-file",
+            vec!["--backing-file", "original", "--backing-file", "new"],
+        ),
+        (
+            "--backing-file",
+            vec!["--backing-file", "new", "--backing-file", "original"],
+        ),
+        (
+            "--block-count",
+            vec![
+                "--backing-file",
+                "new",
+                "--block-count",
+                "4",
+                "--block-count",
+                "8",
+            ],
+        ),
+    ] {
+        let err = expect_refusal(
+            Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"))
+                .current_dir(dir)
+                .args(["ublk-serve", "--create"])
+                .args(args)
+                .env("TIDEFS_UBLK_STARTED_EXPORT_ARTIFACT", &receipt),
+            &dir.join("refusal.log"),
+        );
+        assert!(err.contains(&format!("duplicate {flag}")), "{err}");
+        assert_eq!(fs::read(&existing).unwrap(), b"must survive");
+        assert!(!fresh.exists() && !receipt.exists());
+    }
 }

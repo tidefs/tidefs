@@ -80,6 +80,8 @@ A failed ublk request returns a [negative Linux error](../../../proofs/host-devi
 
 The dispatcher [checks write access and append mode](../../../proofs/host-device/BackingWriteMode.v) before it queues a positioned write or falls back to writing zeroes. A writable append-mode file can still serve a data-free barrier. Callers must not change the shared status flags while a write is outstanding.
 
+Each `ublk-serve` option that takes a value may appear only once. The parser consumes the next word as that value: `--backing-file --io-uring` names a file, not a transport mode. Duplicate options fail before the daemon opens or creates a backing.
+
 `ublk-serve` [checks the Linux export parameters](../../../proofs/host-device/ServePreflight.v) before it creates an image or opens a regular file or raw block device. A refusal reports the parameter error without attempting the backing operation. Passing this check does not guarantee that the backing is available or that Linux will start the disk.
 
 `ublk-serve --create` requires a vacant regular-file name. The [file-image creation protocol](../../../proofs/host-device/ImageCreate.v) sizes a private file in the same directory before publishing it without replacement. A retry or a competing creator cannot overwrite the winner. Omit `--create` to reopen an existing image. Publication does not sync the parent directory or establish power-loss durability.

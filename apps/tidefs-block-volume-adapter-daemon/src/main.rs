@@ -246,8 +246,6 @@ fn parse_nr_hw_queues_from_args(default: u16) -> u16 {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let io_uring_enabled = env::args().any(|arg| arg == "--io-uring");
-    let nr_hw_queues = parse_nr_hw_queues_from_args(4);
     match env::args().nth(1).as_deref() {
         None | Some("summary") => {
             print_summary();
@@ -323,6 +321,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("ublk-data-queue-io-loop" | "ublk-io-loop-boundary" | "ublk-data-io-loop") => {
+            let io_uring_enabled = env::args().any(|arg| arg == "--io-uring");
+            let nr_hw_queues = parse_nr_hw_queues_from_args(4);
             let geometry =
                 BlockVolumeGeometryRecord::new(BlockVolumeId::new(301_092), 4096, 1024, 1);
             let backing = TempBackingFile::new()?;
@@ -354,7 +354,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("ublk-serve" | "ublk-live" | "ublk-serve-device") => {
-            run_ublk_serve(io_uring_enabled, nr_hw_queues)?;
+            run_ublk_serve(4)?;
             Ok(())
         }
         Some("backing-file-smoke") => {
@@ -1024,85 +1024,50 @@ fn parse_ublk_serve_args(
     args: &[String],
     cli_nr_hw_queues: u16,
 ) -> Result<UblkServeConfig, AppError> {
-    let mut backing_file: Option<PathBuf> = None;
-    let mut backing_block_device: Option<PathBuf> = None;
-    let mut object_store_path: Option<PathBuf> = None;
-    let mut snapshot_name: Option<String> = None;
+    let mut backing_file = None;
+    let mut backing_block_device = None;
+    let mut object_store_path = None;
+    let mut snapshot_name = None;
+    let mut block_size = None;
+    let mut block_count = None;
+    let mut discard_granularity = None;
+    let mut nr_hw_queues = None;
+    let mut drain_deadline = None;
     let mut create = false;
     let mut read_only = false;
-    let mut block_size: usize = 4096;
-    let mut block_count: usize = 262144;
-    let mut discard_granularity: usize = 1;
-    let mut nr_hw_queues: u16 = validate_nr_hw_queues(cli_nr_hw_queues);
-    let mut drain_deadline_secs: u64 = 30;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--backing-file" => {
-                backing_file = Some(PathBuf::from(next_ublk_serve_value(
-                    args,
-                    &mut i,
-                    "--backing-file",
-                )?));
+    let mut words = args.iter().map(String::as_str);
+    while let Some(flag) = words.next() {
+        let slot = match flag {
+            "--backing-file" => &mut backing_file,
+            "--backing-block-device" => &mut backing_block_device,
+            "--object-store" => &mut object_store_path,
+            "--snapshot" => &mut snapshot_name,
+            "--block-size" => &mut block_size,
+            "--block-count" => &mut block_count,
+            "--discard-granularity" => &mut discard_granularity,
+            "--nr-hw-queues" => &mut nr_hw_queues,
+            "--drain-deadline" => &mut drain_deadline,
+            "--create" => {
+                create = true;
+                continue;
             }
-            "--backing-block-device" => {
-                backing_block_device = Some(PathBuf::from(next_ublk_serve_value(
-                    args,
-                    &mut i,
-                    "--backing-block-device",
-                )?));
-            }
-            "--object-store" => {
-                object_store_path = Some(PathBuf::from(next_ublk_serve_value(
-                    args,
-                    &mut i,
-                    "--object-store",
-                )?));
-            }
-            "--snapshot" => {
-                snapshot_name =
-                    Some(next_ublk_serve_value(args, &mut i, "--snapshot")?.to_string());
-            }
-            "--create" => create = true,
-            "--read-only" => read_only = true,
-            "--block-size" => {
-                block_size = parse_ublk_serve_usize(
-                    next_ublk_serve_value(args, &mut i, "--block-size")?,
-                    "--block-size",
-                )?;
-            }
-            "--block-count" => {
-                block_count = parse_ublk_serve_usize(
-                    next_ublk_serve_value(args, &mut i, "--block-count")?,
-                    "--block-count",
-                )?;
-            }
-            "--discard-granularity" => {
-                discard_granularity = parse_ublk_serve_usize(
-                    next_ublk_serve_value(args, &mut i, "--discard-granularity")?,
-                    "--discard-granularity",
-                )?;
-            }
-            "--nr-hw-queues" => {
-                nr_hw_queues = validate_nr_hw_queues(parse_ublk_serve_u16(
-                    next_ublk_serve_value(args, &mut i, "--nr-hw-queues")?,
-                    "--nr-hw-queues",
-                )?);
-            }
-            "--drain-deadline" => {
-                drain_deadline_secs = parse_ublk_serve_u64(
-                    next_ublk_serve_value(args, &mut i, "--drain-deadline")?,
-                    "--drain-deadline",
-                )?;
+            "--read-only" => {
+                read_only = true;
+                continue;
             }
             other => {
                 return Err(AppError::new(format!(
                     "unknown ublk-serve option `{other}`; {UBLK_SERVE_USAGE}"
-                )));
+                )))
             }
-        }
-        i += 1;
+        };
+        // Consume an operand once, even when its spelling is another option name.
+        serve_preflight::bind(slot, words.next()).map_err(|why| match why {
+            serve_preflight::BindError::Duplicate => AppError::new(format!("duplicate {flag}")),
+            serve_preflight::BindError::Missing => {
+                AppError::new(format!("{flag} requires a value"))
+            }
+        })?;
     }
 
     if object_store_path.is_some() {
@@ -1116,6 +1081,13 @@ fn parse_ublk_serve_args(
             "choose exactly one of --backing-file or --backing-block-device",
         ));
     }
+    let block_size = serve_number_or(block_size, "--block-size", 4096)?;
+    let block_count = serve_number_or(block_count, "--block-count", 262144)?;
+    let discard_granularity = serve_number_or(discard_granularity, "--discard-granularity", 1)?;
+    let drain_deadline_secs = serve_number_or(drain_deadline, "--drain-deadline", 30)?;
+    let nr_hw_queues = validate_nr_hw_queues(serve_number_or(
+        nr_hw_queues, "--nr-hw-queues", cli_nr_hw_queues,
+    )?);
     if block_size == 0 || block_size % LINUX_SECTOR_SIZE_BYTES != 0 {
         return Err(AppError::new(format!(
             "block-size must be a positive multiple of 512, got {block_size}"
@@ -1125,7 +1097,7 @@ fn parse_ublk_serve_args(
         return Err(AppError::new("block-count must be positive"));
     }
 
-    let backing = if let Some(path) = backing_file {
+    let backing = if let Some(path) = backing_file.map(PathBuf::from) {
         if create && read_only {
             return Err(AppError::new(
                 "--create is incompatible with --read-only for regular-file backing",
@@ -1133,7 +1105,7 @@ fn parse_ublk_serve_args(
         }
         validate_regular_file_ublk_backing(&path, create)?;
         UblkServeBacking::RegularFile(path)
-    } else if let Some(path) = backing_block_device {
+    } else if let Some(path) = backing_block_device.map(PathBuf::from) {
         if create {
             return Err(AppError::new(
                 "--create is incompatible with --backing-block-device",
@@ -1159,33 +1131,24 @@ fn parse_ublk_serve_args(
     })
 }
 
-fn next_ublk_serve_value<'a>(
-    args: &'a [String],
-    index: &mut usize,
+fn parse_serve_number<T: std::str::FromStr>(value: &str, flag: &str) -> Result<T, AppError>
+where
+    T::Err: std::fmt::Display,
+{
+    value
+        .parse()
+        .map_err(|err| AppError::new(format!("parse {flag} value `{value}`: {err}")))
+}
+
+fn serve_number_or<T: std::str::FromStr>(
+    value: Option<&str>,
     flag: &str,
-) -> Result<&'a str, AppError> {
-    *index += 1;
-    args.get(*index)
-        .map(String::as_str)
-        .ok_or_else(|| AppError::new(format!("{flag} requires a value")))
-}
-
-fn parse_ublk_serve_usize(value: &str, flag: &str) -> Result<usize, AppError> {
-    value
-        .parse::<usize>()
-        .map_err(|err| AppError::new(format!("parse {flag} value `{value}`: {err}")))
-}
-
-fn parse_ublk_serve_u16(value: &str, flag: &str) -> Result<u16, AppError> {
-    value
-        .parse::<u16>()
-        .map_err(|err| AppError::new(format!("parse {flag} value `{value}`: {err}")))
-}
-
-fn parse_ublk_serve_u64(value: &str, flag: &str) -> Result<u64, AppError> {
-    value
-        .parse::<u64>()
-        .map_err(|err| AppError::new(format!("parse {flag} value `{value}`: {err}")))
+    default: T,
+) -> Result<T, AppError>
+where
+    T::Err: std::fmt::Display,
+{
+    value.map_or(Ok(default), |word| parse_serve_number(word, flag))
 }
 
 fn validate_regular_file_ublk_backing(path: &Path, create: bool) -> Result<(), AppError> {
@@ -1326,7 +1289,7 @@ fn run_ublk_enumerate_devices() -> Result<(), AppError> {
 }
 
 #[allow(unsafe_code)]
-fn run_ublk_serve(io_uring_enabled: bool, cli_nr_hw_queues: u16) -> Result<(), AppError> {
+fn run_ublk_serve(cli_nr_hw_queues: u16) -> Result<(), AppError> {
     let args: Vec<String> = std::env::args().collect();
     let config = parse_ublk_serve_args(&args[2..], cli_nr_hw_queues).inspect_err(|err| {
         eprintln!("tidefs ublk-serve: {}", err.message);
@@ -1472,7 +1435,7 @@ fn run_ublk_serve(io_uring_enabled: bool, cli_nr_hw_queues: u16) -> Result<(), A
             reconnect_for_io_loop,
             backend,
             shutdown_handle.flag(),
-            io_uring_enabled,
+            serve_preflight::DIRECT_FILE_IO,
             nr_hw_queues,
             SERVE_QUEUE_DEPTH,
             drain_deadline_secs,
