@@ -127,9 +127,11 @@ starts at valid command capture and proves that `CV` holds the fixed-frame
 BLAKE3 digest of the 4096 accepted bytes for the completed traces described
 above. If the hash finishes first, the slot keeps the digest and command while
 waiting for a receipt; a premature take cannot consume a pending result.
-`FrameTransfer.captured_frame_transfer` follows the frame digest, tag and ticket
-onto the word the consumer takes, whether the matching receipt preceded or
-followed root completion. It assumes a stable offer and an uninterrupted wait,
+`FrameTransfer.captured_frame_transfer` ties the transfer to the command
+sampled at start. The accepted bytes match its header and padding rules, and
+the computed digest, returned tag and returned ticket match its fields. The
+receipt must also match its binding handle, whether it arrives before or
+after the hash finishes. It assumes a stable offer and an uninterrupted wait,
 not eventual delivery. A take with reset clear leaves the slot idle on the next
 tick. These results do not validate a physical device.
 
@@ -145,7 +147,10 @@ pending slot, the matching receipt then allows a stable transfer. In both
 orders the consumer checks the entire offered word on take and verifies that
 the next command starts with no receipt. On a mismatch it withholds take and
 reset, so a reset cannot masquerade as retirement. The replay also checks
-changed receipt fields, a damaged frame, abort and reset/reuse.
+changed receipt fields, a damaged frame, abort and reset/reuse. A two-write
+case uses the same slot and identical frame bytes for two extents. It injects
+the first receipt after the second start; only the second write’s receipt
+allows transfer with the second tag and ticket.
 `VerifyReplay.v` tests the combined rule at that port, including command
 changes after start and cancellation before the last root round.
 `VerifyCircuit.v` checks the compiler's one-step correspondence theorem for

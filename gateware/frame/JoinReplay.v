@@ -49,7 +49,19 @@ Definition paused_transfer slot words m t ticket binding record := match words w
     match drive_with send_beat 77 800 again ws with
     | Some out => take_then_reuse out (joined_output t ticket 0 (digest m) 1) m t ticket binding record
     | None => false end end.
-Definition histories m words t ticket binding record foreign damaged_hash :=
+(* Identical frame bytes on successive writes: only the captured identity
+   and binding distinguish their receipts. Do not start from a fresh slot. *)
+Definition next_write first first_word m words old_tag old_ticket old_binding old_record t ticket binding record :=
+  let taken := clock_else first first_word (join_input (noise 0 1 32) 0 0 0 0 0 0) 0 in
+  let cmd := join_input (sample 0 4 0 (manifest_word m) t) 1 ticket binding 1 old_record 0 in
+  let slot := clock taken (not_valid 4) cmd in
+  let stale := clock slot (not_valid 2) (join_input (sample 0 5 0 0 old_tag) 1 old_ticket old_binding 1 old_record 0) in
+  idle taken && negb (Bits.single stale.[ReceiptSeen]) &&
+  match drive_with send_beat 77 800 stale words with
+  | Some pending => Nat.eqb (phase pending) 4 && keep_waiting pending old_record &&
+    take_then_reuse (rx_clock pending (not_valid 0) record) (joined_output t ticket 0 (digest m) 1) m t ticket binding record
+  | None => false end.
+Definition histories m words t ticket binding record t2 ticket2 binding2 foreign damaged_hash :=
   let cmd := sample 0 4 0 (manifest_word m) t in
   let valid := join_input cmd 1 ticket binding 1 record 0 in
   let slot := clock fresh (not_valid 4) valid in (* coincident receipt must not count *)
@@ -79,6 +91,7 @@ Definition histories m words t ticket binding record foreign damaged_hash :=
     result_is mismatch (joined_output t ticket 5 damaged_hash 0) &&
     take_then_reuse early_result success m t ticket binding record &&
     paused_transfer slot words m t ticket binding record &&
+    next_write early_result success m words t ticket binding record t2 ticket2 binding2 foreign &&
     Nat.eqb (phase still_waiting) 4 && negb (Bits.single still_waiting.[ReceiptSeen]) &&
     forallb (fun pos => keep_waiting waiting (N.lxor record (N.shiftl 1 pos)))
       [0;64;128;192;256;511] &&

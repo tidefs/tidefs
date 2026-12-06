@@ -56,13 +56,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         other.binding().placement.offset
     );
     assert_ne!(receipt.wire(), other.wire());
+    let b2 = other.binding();
+    assert_ne!(b.operation, b2.operation);
+    assert_ne!(b.ticket, b2.ticket);
+    assert_ne!(b.handle, b2.handle);
     drop(store);
     let reopened = MemberReader::open(&path, id)?;
     assert_eq!(&reopened.read_frame(&b.placement)?[..], data);
+    assert_eq!(&reopened.read_frame(&b2.placement)?[..], data);
+    let tag2 = (u128::from(b2.operation.get()) << 64) | u128::from(b2.session.get());
     let tag = (u128::from(b.operation.get()) << 64) | u128::from(b.session.get());
     println!("From Koika Require Import TypedSemantics.\nRequire Import FrameReplay JoinReplay.\nImport ListNotations.\nOpen Scope N_scope.");
     println!(
-        "Definition from_file := histories (Ref 1 {} {} {} {} {} {}) [{words}] {tag:#x} {} {} {} {} {}.",
+        "Definition from_file := histories (Ref 1 {} {} {} {} {} {}) [{words}] {tag:#x} {} {} {} {tag2:#x} {} {} {} {}.",
         data.len(),
         le(&key.object.0),
         key.version,
@@ -72,6 +78,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         b.ticket,
         b.handle,
         le(&receipt.wire()),
+        b2.ticket,
+        b2.handle,
         le(&other.wire()),
         le(damaged_hash.as_bytes())
     );

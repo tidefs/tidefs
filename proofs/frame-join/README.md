@@ -315,8 +315,9 @@ history spanning both chunks, as in `accepted_pair` below.
 the low-word input phase. Each of the two chunks contains 16 blocks. For
 each block the trace supplies two accepted words, six committed compression
 rounds and an uninterrupted final round. The sender may pause before either
-word, including the first word of the frame. The six-round interval may contain nonfiring ticks. The trace
-supplies no intermediate chaining values, child hashes or block indices.
+word, including the first word of the frame. The six-round interval may contain
+nonfiring ticks. The trace supplies no intermediate chaining values, child
+hashes or block indices.
 
 The theorem checks two results on the same compiled execution:
 
@@ -397,16 +398,27 @@ rises exactly when the rule commits, Join mode is set, receipt-valid is set,
 and all 512 reply bits match the captured record. A matching reply on a
 nonfiring tick does not count.
 
-Once the slot offers stable-local, the consumer may delay take for any finite
-number of ticks with reset clear. The word taken is valid and stable, carries
-the digest of the 128 accepted words and status zero, and echoes the tag and
-ticket of the command at root completion. The next offer is idle and the
-receipt latch is clear. Reset with take asserted is not a transfer.
+`CommandStream.captured_pins` identifies the entire 945-bit command with the
+reply sampled at the committed start. The verifier then accepts all 128 words
+and completes the hash without a second command capture. This matters even
+if the command pins present the same bits twice: recapturing them would start
+a new receipt lifetime, not just rewrite a register with its old value.
 
-The transfer proof locates a matching receipt after capture with no reset,
-retirement or capture between its latch edge and the stable offer. It does not
-establish that a receipt must arrive, that a stable result must eventually be
-offered, or that a physical device honored a fence.
+Once the slot offers stable-local, the consumer may delay take for any finite
+number of ticks with reset clear. The theorem relates three observations:
+
+- **Start:** The accepted words have the header and zero padding prescribed by
+  the submitted manifest. Their computed digest equals its expected digest.
+- **Receipt:** A specific later input tick latches a 512-bit record matching
+  the original tag, ticket, binding handle and expected digest. There is no
+  reset, retirement or capture between that latch edge and the stable offer.
+- **Take:** The consumer sees a valid, stable result with status zero, that
+  digest, and the tag and ticket from the start pins. On the next tick the
+  slot is idle and the receipt latch is clear. Reset with take asserted is
+  not a transfer.
+
+This does not establish that a receipt must arrive, that a stable result
+must eventually be offered, or that a physical device honored a fence.
 
 **Open refinement obligations.** Relate the actual slot registers, accepted beats,
 command/binding map and outstanding storage effects to the abstract slot and
