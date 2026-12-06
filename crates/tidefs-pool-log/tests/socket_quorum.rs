@@ -362,6 +362,13 @@ async fn only_enrolled_socket_peers_can_elect_and_preserve_a_reservation() {
 }
 
 fn scripted_service(roots: RootCertStore, me: &Cred, alpn: &[u8]) -> tokio_rustls::TlsAcceptor {
+    scripted_protocols(roots, me, &[alpn])
+}
+fn scripted_protocols(
+    roots: RootCertStore,
+    me: &Cred,
+    alpns: &[&[u8]],
+) -> tokio_rustls::TlsAcceptor {
     use std::sync::Arc;
     use tokio_rustls::{
         rustls::{self, server::WebPkiClientVerifier, ServerConfig},
@@ -377,7 +384,7 @@ fn scripted_service(roots: RootCertStore, me: &Cred, alpn: &[u8]) -> tokio_rustl
         .with_client_cert_verifier(auth)
         .with_single_cert(vec![me.cert.clone()], me.key.clone_key())
         .unwrap();
-    cfg.alpn_protocols = vec![alpn.to_vec()];
+    cfg.alpn_protocols = alpns.iter().map(|p| p.to_vec()).collect();
     TlsAcceptor::from(Arc::new(cfg))
 }
 #[tokio::test]

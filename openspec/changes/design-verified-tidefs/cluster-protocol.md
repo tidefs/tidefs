@@ -615,6 +615,12 @@ staged bytes never reach the application. After the worker obtains its release
 receipt, the writer activates, commits and reads back its bytes. A separate
 scripted TLS test fills ordinary client admission, pauses a return before its
 ACK, sends a mismatched ACK, and accepts only the matching one on retry.
+The lost-return test holds a real read pin through the first poll, so the
+worker must poll again before it can return. The fixture distinguishes polls
+from returns by the negotiated TLS protocol, not the connection count. It
+checks the returned grant and holder certificate, then withholds the reply
+while the quorum commits that return. The successor registers its observer
+before the old worker recovers its receipt.
 These tests do not establish progress under server overload, multi-host timing,
 general holder recovery or hardware fencing.
 

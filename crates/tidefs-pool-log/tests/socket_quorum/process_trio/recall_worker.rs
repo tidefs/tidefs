@@ -175,7 +175,8 @@ async fn reader_worker_drains_pinned_read_and_delivers_return_after_leader_death
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lost_return_reply_does_not_block_the_next_grants_watch() {
-    use tokio::io::AsyncReadExt;
+    use tidefs_delegation_rpc::{IncomingReturn, ALPN as RETURN_ALPN};
+    use tidefs_pool_log::write_rpc::{RecallPoll, CLOSE_ALPN};
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
@@ -197,38 +198,73 @@ async fn lost_return_reply_does_not_block_the_next_grants_watch() {
     let slot = (id - 1) as usize;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut routes = t.recall.unwrap();
-    let original = routes[slot];
+    let original = Peer {
+        addr: routes[slot],
+        ..t.service[slot].clone()
+    };
     routes[slot] = listener.local_addr().unwrap();
     let delayed = t
         .client(&roots, &c[6])
         .with_recall_addresses(routes)
         .unwrap();
     let mut old = delayed.recall_worker(&h, first, id).unwrap();
-    let permit = client
+    let mut pin = Some(h.begin(first.serial, Access::Read).unwrap());
+    assert!(client
         .prepare_return(id, &h, first.serial)
         .await
         .unwrap()
-        .unwrap();
-    let binding = permit.binding().0;
+        .is_none());
+    let ingress = scripted_protocols(roots.clone(), &c[3 + slot], &[CLOSE_ALPN, RETURN_ALPN]);
     let intercept = async {
-        // Forward the initial encrypted poll to the genuine service. Accept the
-        // subsequent return on the same slot, but withhold its committed ACK.
-        let mut poll = listener.accept().await.unwrap().0;
-        let mut peer = tokio::net::TcpStream::connect(original).await.unwrap();
-        tokio::io::copy_bidirectional(&mut poll, &mut peer)
-            .await
-            .unwrap();
-        let mut call = scripted_service(roots.clone(), &c[3 + slot], tidefs_delegation_rpc::ALPN)
-            .accept(listener.accept().await.unwrap().0)
-            .await
-            .unwrap();
-        let mut raw = [0; tidefs_delegation_rpc::RECORD_BYTES];
-        call.read_exact(&mut raw).await.unwrap();
-        assert_eq!(call.read(&mut [0]).await.unwrap(), 0);
-        assert_eq!(raw, binding.return_record());
-        (client.finish_return(id, &permit).await.unwrap(), call)
+        let mut polls = 0;
+        loop {
+            let mut call = ingress
+                .accept(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            let tls = call.get_ref().1;
+            assert_eq!(tls.peer_certificates().unwrap()[0], c[6].cert);
+            match tls.alpn_protocol().unwrap() {
+                CLOSE_ALPN => {
+                    // The first observation cannot yield a permit. Release the
+                    // read only when the worker comes back for another poll.
+                    polls += 1;
+                    if polls == 2 {
+                        pin.take().unwrap().complete().unwrap();
+                    }
+                    let mut peer = observe_slot(async || {
+                        test_stream(&original, (&roots, &c[6]), CLOSE_ALPN).await
+                    })
+                    .await;
+                    tokio::io::copy_bidirectional(&mut call, &mut peer)
+                        .await
+                        .unwrap();
+                }
+                RETURN_ALPN => {
+                    assert!(polls >= 2, "return before the pinned read drained");
+                    let presented = IncomingReturn::receive(&mut call).await.unwrap();
+                    let (_, RecallPoll::Ready(permit)) =
+                        retry(async |i| client.poll_recall(i, &h, first.serial).await).await
+                    else {
+                        panic!("expected a drained, still-pending grant")
+                    };
+                    let (binding, leaf) = permit.binding();
+                    assert_eq!(
+                        (
+                            &presented.binding().recall,
+                            &presented.binding().holder_leaf
+                        ),
+                        (binding, leaf)
+                    );
+                    let (_, release) =
+                        retry(async |i| client.finish_return(i, &permit).await).await;
+                    break (release, binding.clone(), call);
+                }
+                _ => panic!("unexpected recall service protocol"),
+            }
+        }
     };
-    let (release, held) = timeout(Duration::from_secs(8), async {
+    let (release, binding, held) = timeout(Duration::from_secs(8), async {
         tokio::select! {
             r = old.run() => panic!("worker reported a withheld ACK: {r:?}"),
             committed = intercept => committed,
@@ -251,7 +287,7 @@ async fn lost_return_reply_does_not_block_the_next_grants_watch() {
         .expect("unacknowledged old return blocked the next observer");
     assert!(client.recall_worker(&h, next, id).is_err());
     let receipt = timeout(Duration::from_secs(8), old.run()).await.unwrap();
-    assert_eq!((&receipt.recall, receipt.index), (binding, release));
+    assert_eq!((&receipt.recall, receipt.index), (&binding, release));
     assert_eq!(old.run().await, receipt);
     drop(old);
     assert!(
