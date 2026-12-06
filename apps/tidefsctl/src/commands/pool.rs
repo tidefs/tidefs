@@ -2645,12 +2645,9 @@ fn canonical_status(
     };
     let reader = MemberReader::open(path, id).map_err(|e| e.to_string())?;
     let view = reader
-        .recover_pool(expectation)
+        .inspect_inventory(expectation, check_append_space)
         .map_err(|e| e.to_string())?;
-    let recovery = check_append_space
-        .then(|| view.inspect_append_recovery())
-        .transpose()
-        .map_err(|e| e.to_string())?;
+    let recovery = view.recovery;
     fn slot(copy: RootCopy) -> serde_json::Value {
         match copy {
             RootCopy::Blank => serde_json::json!({"state":"blank"}),
@@ -2658,12 +2655,13 @@ fn canonical_status(
             RootCopy::Valid(g) => serde_json::json!({"state":"valid","generation":g.get()}),
         }
     }
-    let stamp = view.stamp();
+    let stamp = view.stamp;
     let digest = blake3::Hash::from_bytes(stamp.digest).to_hex();
-    let pairs = view.root_pairs();
-    let missing = view.missing_root_copies();
+    let pairs = view.pairs;
+    let missing = view.missing_root_copies;
     let datasets = view
-        .dataset_inventory()
+        .datasets
+        .into_iter()
         .map(|(id, spec)| (canonical_hex(id.0), spec));
     if json {
         let rows: Vec<_> = datasets.map(|(id, spec)| match spec {
@@ -2673,10 +2671,12 @@ fn canonical_status(
             }),
             DatasetInventory::Volume { capacity, mapped_bytes, hole_bytes } => serde_json::json!({"dataset_id":id,"type":"volume","volume_capacity_bytes":capacity,"volume_mapped_bytes":mapped_bytes,"volume_hole_bytes":hole_bytes}),
         }).collect();
+        let retired:Vec<_>=view.retired.iter().map(|(id,r)|serde_json::json!({"dataset_id":canonical_hex(id.0),"type":r.kind.name(),"generation":r.generation.get(),"transition_observed":r.transition_observed})).collect();
         let slots: Vec<_> = pairs.into_iter().enumerate().map(|(parity,p)| {
             serde_json::json!({"parity":parity, "primary":slot(p.primary), "backup":slot(p.backup)})
         }).collect();
         let repair = match missing {
+            _ if !view.retired.is_empty() => serde_json::json!({"state":"unsupported-retirement"}),
             Some(0) => serde_json::json!({"state":"not-needed","copies":0}),
             Some(n) => serde_json::json!({"state":"copies-missing","copies":n}),
             None => serde_json::json!({"state":"rotation-in-progress"}),
@@ -2686,7 +2686,7 @@ fn canonical_status(
             "pool_id":pool.to_ascii_lowercase(), "member_id":member.to_ascii_lowercase(),
             "generation":stamp.generation.get(), "root_digest":digest.as_str(),
             "root_copies_match":missing == Some(0), "root_slots":slots, "root_copy_repair":repair,
-            "member_bytes":view.member_bytes(), "committed_append_bytes":view.remaining_append_bytes(), "datasets":rows
+            "member_bytes":view.member_bytes, "committed_append_bytes":view.remaining_append_bytes, "datasets":rows,"retired_datasets":retired
         });
         if let Some(space) = recovery {
             report["append_recovery"] = serde_json::json!({
@@ -2699,8 +2699,7 @@ fn canonical_status(
         println!("Canonical member {member} of pool {pool} (offline, read-only)\nVerified generation: {}\nRoot digest: {}",stamp.generation,digest);
         println!(
             "Member size: {} bytes\nCommitted append space: {} bytes (before writable recovery)",
-            view.member_bytes(),
-            view.remaining_append_bytes()
+            view.member_bytes, view.remaining_append_bytes
         );
         if let Some(space) = recovery {
             println!("Abandoned prefix: {} bytes", space.abandoned_prefix_bytes);
@@ -2724,7 +2723,28 @@ fn canonical_status(
                 }
             }
         }
+        for (id, r) in &view.retired {
+            println!(
+                "  retired {} {} at generation {} ({})",
+                r.kind.name(),
+                canonical_hex(id.0),
+                r.generation,
+                if r.transition_observed {
+                    "transition observed"
+                } else {
+                    "already present in oldest retained root"
+                }
+            );
+        }
+        if !view.retired.is_empty() {
+            println!(
+                "Inspection only: attachment, repair and writable import refuse this catalog."
+            );
+        }
         match missing {
+            _ if !view.retired.is_empty() => {
+                println!("Root descriptor repair: blocked by retirement records")
+            }
             Some(0) => println!("Root descriptor repair: not needed"),
             Some(n) => println!(
                 "Root descriptor repair: {n} missing {}",

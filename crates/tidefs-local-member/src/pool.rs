@@ -16,6 +16,15 @@ use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 
 #[path = "mount_selection.rs"]
 mod mount_selection;
+#[path = "retired_inventory.rs"]
+mod retired_inventory;
+use retired_inventory::Retirements;
+pub use retired_inventory::{PoolInventory, RetiredKind, Retirement};
+#[derive(Clone, Copy)]
+enum CatalogUse {
+    Ordinary,
+    Inventory,
+}
 #[path = "namespace.rs"]
 mod namespace;
 #[path = "volume_resize.rs"]
@@ -344,27 +353,6 @@ struct Retained {
     places: BTreeMap<u64, FramePlacement>,
     identities: BTreeMap<KeyTuple, ([u8; 32], u32)>,
 }
-// Only called with a checked, fixed-width catalog row. A retirement record
-// uses the capacity field for its generation and has no manifest reference.
-// This reader can recognize that shape but cannot verify retirement history.
-fn unsupported_catalog_row(tag: u64, dataset: DatasetId, row: &[u8], revision: u64) -> Error {
-    let kind = match tag {
-        3 => "filesystem",
-        4 => "volume",
-        _ => return Error::InvalidLeaf,
-    };
-    let generation = u64_at(row, 24);
-    if include!("retirement_record.inc") {
-        Error::UnsupportedRetirementRecord {
-            dataset,
-            kind,
-            generation,
-        }
-    } else {
-        Error::InvalidLeaf
-    }
-}
-
 struct Walk<'a> {
     reader: &'a MemberReader,
     frontier: u64,
@@ -441,7 +429,11 @@ impl Walk<'_> {
             chunks,
         })
     }
-    fn catalog(&mut self, root: RecoveredRoot) -> Result<Catalog, Error> {
+    fn catalog(
+        &mut self,
+        root: RecoveredRoot,
+        usage: CatalogUse,
+    ) -> Result<(Catalog, Retirements), Error> {
         for p in root.roots.refs() {
             self.live(p)?;
         }
@@ -451,14 +443,15 @@ impl Walk<'_> {
         }
         let bytes = self.reader.read_frame(&root.roots.catalog)?;
         let mut datasets = Catalog::new();
+        let mut records = Retirements::new();
+        let mut last = None;
         for row in Tree::Catalog.rows(&bytes)? {
             let tag = u64_at(row, 0);
             let id = DatasetId(row[8..24].try_into().unwrap());
-            if id.0 == self.reader.identity.pool
-                || datasets.last_key_value().is_some_and(|(k, _)| *k >= id.0)
-            {
+            if id.0 == self.reader.identity.pool || last.is_some_and(|k| k >= id.0) {
                 return Err(Error::InvalidVolume);
             }
+            last = Some(id.0);
             let capacity = u64_at(row, 24);
             let revision = root.roots.catalog.frame.key.version;
             let dataset = match tag {
@@ -475,11 +468,22 @@ impl Walk<'_> {
                     })?;
                     Dataset::Filesystem(self.filesystem(id, manifest)?)
                 }
-                _ => return Err(unsupported_catalog_row(tag, id, row, revision)),
+                _ => {
+                    let record = Retirement::decode(tag, row, revision)?;
+                    if let CatalogUse::Ordinary = usage {
+                        return Err(Error::UnsupportedRetirementRecord {
+                            dataset: id,
+                            kind: record.kind.name(),
+                            generation: record.generation.get(),
+                        });
+                    }
+                    records.insert(id.0, record);
+                    continue;
+                }
             };
             datasets.insert(id.0, dataset);
         }
-        Ok(datasets)
+        Ok((datasets, records))
     }
 }
 impl MemberReader {
@@ -503,6 +507,15 @@ impl MemberReader {
         Ok((scanned, view))
     }
     fn verify_retained(&self, scanned: &crate::root::RetainedRoots) -> Result<PoolView<'_>, Error> {
+        self.walk_retained(scanned, CatalogUse::Ordinary)
+            .map(|(view, _)| view)
+    }
+    fn walk_retained(
+        &self,
+        scanned: &crate::root::RetainedRoots,
+        usage: CatalogUse,
+    ) -> Result<(PoolView<'_>, Retirements), Error> {
+        let mut retired = Retirements::new();
         let mut retained = Retained::default();
         let mut frontier = LABEL_AREA_BYTES;
         let mut previous = BTreeSet::new();
@@ -520,10 +533,18 @@ impl MemberReader {
                 seen: BTreeSet::new(),
                 retained: &mut retained,
             };
-            let catalog = walk.catalog(root)?;
+            let (catalog, mut records) = walk.catalog(root, usage)?;
             if let Some(prior) = &view {
-                prior.check_live_successor(&catalog, root.stamp.generation)?;
+                retired_inventory::check_successor(
+                    prior,
+                    &retired,
+                    &catalog,
+                    &mut records,
+                    root,
+                    start,
+                )?;
             }
+            retired = records;
             previous = walk.seen;
             frontier = start;
             view = Some(PoolView {
@@ -535,7 +556,7 @@ impl MemberReader {
                 catalog,
             });
         }
-        view.ok_or(Error::NoPublishedRoot)
+        Ok((view.ok_or(Error::NoPublishedRoot)?, retired))
     }
 }
 
@@ -1366,7 +1387,6 @@ mod tests {
     }
     #[test]
     fn malformed_catalog_rows_are_not_retirement_evidence() {
-        let id = DatasetId([4; 16]);
         for (tag, generation, reserved) in
             [(3, 0u64, 0), (4, 1, 0), (3, 6, 0), (4, 5, 1), (5, 5, 0)]
         {
@@ -1374,8 +1394,8 @@ mod tests {
             row[24..32].copy_from_slice(&generation.to_le_bytes());
             row[95] = reserved;
             assert!(matches!(
-                unsupported_catalog_row(tag, id, &row, 5),
-                Error::InvalidLeaf
+                Retirement::decode(tag, &row, 5),
+                Err(Error::InvalidLeaf)
             ));
         }
     }
