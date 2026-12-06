@@ -50,6 +50,9 @@ fn read_write_payload(
     tag: u16,
     buf: &mut [u8],
 ) -> io::Result<()> {
+    if buf.is_empty() {
+        return Ok(());
+    }
     match runtime.read_data_at(q, tag, buf)? {
         n if n == buf.len() => Ok(()),
         _ => Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
@@ -677,8 +680,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                 {
                                                                     io_uring_queue_processed = true;
                                                                     match io_desc.op() {
-                                                                        UBLK_IO_OP_READ => {
-                                                                            let byte_count = worker.read_buffer_size(&io_desc); // rounds to block boundary
+                                                                        UBLK_IO_OP_READ => worker.transfer_buffer_len(&io_desc, add_dev_input.max_io_buf_bytes).and_then(|byte_count| {
                                                                             let mut read_buf = vec![0u8; byte_count];
                                                                             let mut result = worker.process_one_io_uring(dispatcher, tag, &io_desc, Some(&mut read_buf), None);
                                                                             result = match result {
@@ -686,15 +688,14 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                                 other => other,
                                                                             };
                                                                         result
-                                                                        }
-                                                                        UBLK_IO_OP_WRITE => {
-                                                                            let byte_count = worker.read_buffer_size(&io_desc); // rounds to block boundary
+                                                                        }),
+                                                                        UBLK_IO_OP_WRITE => worker.transfer_buffer_len(&io_desc, add_dev_input.max_io_buf_bytes).and_then(|byte_count| {
                                                                             let mut write_buf = vec![0u8; byte_count];
                                                                             match read_write_payload(&data_queue_runtime,q_id,tag,&mut write_buf) {
                                                                                 Ok(_) => worker.process_one_io_uring(dispatcher, tag, &io_desc, None, Some(&write_buf)),
                                                                                 Err(_) => Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)),
                                                                             }
-                                                                        }
+                                                                        }),
                                                                         UBLK_IO_OP_FLUSH => worker
                                                                             .process_one_io_uring(
                                                                                 dispatcher, tag, &io_desc,
@@ -720,8 +721,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                     match io_desc
                                                                         .op()
                                                                     {
-                                                                        UBLK_IO_OP_READ => {
-                                                                            let byte_count = worker.read_buffer_size(&io_desc); // rounds to block boundary
+                                                                        UBLK_IO_OP_READ => worker.transfer_buffer_len(&io_desc, add_dev_input.max_io_buf_bytes).and_then(|byte_count| {
                                                                             let mut read_buf = vec![0u8; byte_count];
                                                                             let mut result = worker.process_one_with_buffers(backend, tag, &io_desc, Some(&mut read_buf), None);
                                                                             result = match result {
@@ -729,15 +729,14 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                                 other => other,
                                                                             };
                                                                         result
-                                                                        }
-                                                                        UBLK_IO_OP_WRITE => {
-                                                                            let byte_count = worker.read_buffer_size(&io_desc); // rounds to block boundary
+                                                                        }),
+                                                                        UBLK_IO_OP_WRITE => worker.transfer_buffer_len(&io_desc, add_dev_input.max_io_buf_bytes).and_then(|byte_count| {
                                                                             let mut write_buf = vec![0u8; byte_count];
                                                                             match read_write_payload(&data_queue_runtime,q_id,tag,&mut write_buf) {
                                                                                 Ok(_) => worker.process_one_with_buffers(backend, tag, &io_desc, None, Some(&write_buf)),
                                                                                 Err(_) => Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)),
                                                                             }
-                                                                        }
+                                                                        }),
                                                                         _ => worker
                                                                             .process_one_with_buffers(
                                                                                 backend, tag, &io_desc,

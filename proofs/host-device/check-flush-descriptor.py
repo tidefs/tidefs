@@ -34,4 +34,6 @@ check('FlushDescriptor', 'crates/tidefs-block-volume-adapter-ublk-control-runtim
       ('admitted_exact', 'range_precedes_address', 'dispatch_exact'))
 check('DescriptorWindow', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io/descriptor_window.rs',
       ('granted_exact', 'short_refused', 'read_tail_untouched'))
-print('Ordinary FLUSH and direct buffer-prefix proofs and generated Rust match.')
+check('BlockProjection', 'apps/tidefs-block-volume-adapter-daemon/src/block_projection.rs',
+      ('accepted', 'same_bytes', 'membership', 'round_trip', 'backing_span_exact'))
+print('Checked ordinary FLUSH, buffer prefixes, and exact sector projection against generated Rust.')

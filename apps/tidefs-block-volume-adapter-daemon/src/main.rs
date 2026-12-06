@@ -8,6 +8,7 @@
 mod kernel_check;
 
 mod block_device_validation;
+mod block_projection;
 mod flush_receipt;
 mod shutdown;
 mod ublk_completion;

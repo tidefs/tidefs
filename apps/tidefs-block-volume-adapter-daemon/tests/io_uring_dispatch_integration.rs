@@ -98,6 +98,67 @@ fn write_then_read_single_block_roundtrip() {
 // ── 3. dispatch_ublk_io_descriptor read path ─────────────────────────
 
 #[test]
+fn descriptor_projection_refuses_partial_sectors_before_io() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_ublk_abi::{
+        UBLK_IO_F_FUA, UBLK_IO_OP_DISCARD, UBLK_IO_OP_WRITE, UBLK_IO_OP_WRITE_ZEROES,
+    };
+    let (file, fd) = create_tempfile_fd(4096);
+    file.write_all_at(&[0x42; 4096], 0).unwrap();
+    let mut d = UblkIoUringDispatcher::new(fd).unwrap();
+    let geo = BlockVolumeGeometryRecord::new(BlockVolumeId::new(1), 768, 4, 1);
+    let mut buf = [0x5e; 768];
+    for (op, flags) in [
+        (UBLK_IO_OP_WRITE, UBLK_IO_F_FUA),
+        (UBLK_IO_OP_READ, 0),
+        (UBLK_IO_OP_DISCARD, 0),
+        (UBLK_IO_OP_WRITE_ZEROES, 0),
+    ] {
+        let data = op == UBLK_IO_OP_READ || op == UBLK_IO_OP_WRITE;
+        let r = dispatch_ublk_io_descriptor(
+            &mut d,
+            io_desc(op, flags, 1, 1, if data { 0x2000_0000 } else { 0 }),
+            geo,
+            if data { Some(&mut buf) } else { None },
+        );
+        assert_eq!(
+            (r, d.completed_ops),
+            (Err(UblkIoDispatchError::SectorRangeNotBlockAligned), 0)
+        );
+    }
+    let mut actual = [0; 4096];
+    file.read_exact_at(&mut actual, 0).unwrap();
+    assert!(actual.iter().all(|&b| b == 0x42));
+    assert!(buf.iter().all(|&b| b == 0x5e));
+}
+
+#[test]
+fn descriptor_projection_three_sectors_name_the_final_block() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_ublk_abi::{UBLK_IO_F_FUA, UBLK_IO_OP_WRITE};
+    let (file, fd) = create_tempfile_fd(4608);
+    file.write_all_at(&[0xab; 4608], 0).unwrap();
+    let mut d = UblkIoUringDispatcher::new(fd).unwrap();
+    let geo = BlockVolumeGeometryRecord::new(BlockVolumeId::new(1), 1536, 3, 1);
+    let mut payload = [0x7d; 1536];
+    let write = |sector| io_desc(UBLK_IO_OP_WRITE, UBLK_IO_F_FUA, sector, 3, 0x2000_0000);
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut d, write(6), geo, Some(&mut payload)),
+        Ok(1536)
+    );
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut d, write(9), geo, Some(&mut payload)),
+        Err(UblkIoDispatchError::OutOfRange)
+    );
+    assert_eq!((d.bytes_written, d.flush_ops), (1536, 1));
+    let mut actual = [0; 4608];
+    file.read_exact_at(&mut actual, 0).unwrap();
+    assert!(actual[..3072].iter().all(|&b| b == 0xab));
+    assert_eq!(&actual[3072..], &payload);
+    assert_eq!(file.metadata().unwrap().len(), 4608);
+}
+
+#[test]
 fn descriptor_window_uses_only_the_requested_block() {
     use std::os::unix::fs::FileExt;
     use tidefs_ublk_abi::{UBLK_IO_F_FUA, UBLK_IO_OP_WRITE};
