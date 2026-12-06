@@ -374,19 +374,31 @@ async fn acknowledged_bytes_survive_leader_kill_and_minority_cannot_ack_new_writ
         c[6].key.clone_key(),
     )
     .unwrap();
-    let (old, offer) = trio.writer(&client, &h).await;
+    use reader_process::retry;
+    let (_, offer) = trio.writer(&client, &h).await;
     let data = b"span both chunks";
     let at = tidefs_canonical_frame::MAX_PAYLOAD as u64 - 3;
     let mut w = d
         .prepare_write(&h, offer.serial, Nz::MIN, offer.view.root_digest, at, data)
         .unwrap();
-    let ack = client.write(old as u64 + 1, w.request()).await.unwrap();
+    let (_, ack) = retry(async |id| client.write(id, w.request()).await).await;
     let first = w.resolve(&ack).unwrap();
     assert_eq!(
         (first.status, first.count),
         (WriteStatus::Written, data.len() as u32)
     );
     assert_ne!(first.root, d.root);
+    // A follower may replay the write receipt. Select the voter to kill by
+    // a fresh quorum-checked read, not by the earlier offer or receipt.
+    let mut verified = [0x55; 16];
+    let (serving, ()) = retry(async |id| {
+        client
+            .read_writer(id, &h, offer.serial, first.root, at, &mut verified)
+            .await
+    })
+    .await;
+    assert_eq!(&verified, data);
+    let old = serving as usize - 1;
     trio.workers[old].kill();
     let (new, again) = trio.writer(&client, &h).await;
     assert_ne!(old, new);
