@@ -342,3 +342,42 @@ This test exercises abrupt process death, not host power loss: all processes
 share a kernel, physical host and storage failure domain. Bootstrap and
 routing are test-supervised. No deployment daemon, physical-media durability,
 multi-host timing or hardware fence follows from this result.
+
+### Voluntary return with a committed receipt
+
+A holder need not listen for callbacks to relinquish its grant. It uses two
+separate operations on the data-service listener:
+
+1. `Client::prepare_return` asks the leader to close the holder's exact grant.
+   The `tidefs-self-close/1` request (`0x0309`) names the dataset, target slot,
+   target incarnation and grant; the envelope names the holder. A leader read
+   barrier and the reservation's enrolled TLS leaf qualify the lookup. The
+   service commits a recall if needed. The reply (`0x030a`) binds the request
+   digest to the committed term, configuration and recall index. An unchanged
+   round can be reused. A later term needs a fresh committed recall. On a valid
+   reply the holder closes its gate. `None` means it still has outstanding
+   uses: finish or resolve them and retry. The reservation still blocks others.
+2. `Client::finish_return` takes the resulting `ReturnPermit`. It sends the
+   canonical 108-byte record over `tidefs-return/1` with the original holder's
+   certificate. The voter checks the entire record, authenticated end of stream
+   and exact enrolled leaf against the pending recall. The committed apply step
+   checks the round again before removing the row. The acknowledgement (`0x0104`)
+   carries the BLAKE3 digest of that record and the index of the release entry.
+   The holder checks the pinned service, envelope, digest, index and clean end
+   of stream. The index must follow the recall, not just echo its correlation.
+
+Keep the permit if the acknowledgement is lost. Replaying a committed release
+reconstructs the exact receipt. A voter can report that historical fact without
+being leader or granting authority. The projection retains the most recent
+128 releases per dataset; after eviction, a retry can fail to recover its
+receipt. A missing row is **never** a successful acknowledgement. For a stale,
+still-undecided round, ask the leader for the current recall instead. Neither
+operation can force a dead or unreachable holder to drain.
+
+`process_trio::voluntary_return_drains_across_takeover_and_replays_committed_receipt`
+uses three independent voter processes on one host. It checks writer → reader →
+writer handoff across leader death, an abandoned acknowledgement and full voter
+restart. A staged cache hit cannot publish after its reader gate closes; a
+receipt for the original writer cannot release its later grant. Wrong-certificate,
+truncated, oversized and bare-FIN returns received no acknowledgement and left
+the competing reader blocked. These are software results, not DMA fencing.

@@ -226,7 +226,9 @@ holder can return an older grant while a strictly newer grant has active uses;
 it cannot return the grant backing those uses. A return permit retains its exact
 RPC record for retry, and sends only after verifying the authority name, leaf
 pin and protocol on a fresh mutual-TLS connection. Socket I/O holds no gate lock.
-Sending is not authority-side receipt, much less a replicated handoff.
+Sending is not authority-side receipt, much less a replicated handoff. The
+[voluntary return RPC](cluster-protocol.md#voluntary-return-with-a-committed-receipt)
+lets a holder request its own recall and recover a committed release index.
 
 Startup exclusively creates and syncs a once-only marker for the full scope,
 then syncs its existing parent directory before exposing the holder. A second

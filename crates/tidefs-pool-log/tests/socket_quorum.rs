@@ -496,6 +496,15 @@ async fn lose_acquire_reply(peer: &Peer, id: u64, cred: (&RootCertStore, &Cred),
 }
 async fn abandon(peer: &Peer, cred: (&RootCertStore, &Cred), alpn: &[u8], b: &[u8]) {
     use tokio::io::AsyncWriteExt;
+    let mut tls = test_stream(peer, cred, alpn).await;
+    tls.write_all(b).await.unwrap();
+    tls.shutdown().await.unwrap();
+}
+async fn test_stream(
+    peer: &Peer,
+    cred: (&RootCertStore, &Cred),
+    alpn: &[u8],
+) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
     use tokio_rustls::{
         rustls::{self, ClientConfig},
         TlsConnector,
@@ -511,13 +520,12 @@ async fn abandon(peer: &Peer, cred: (&RootCertStore, &Cred), alpn: &[u8], b: &[u
     .unwrap();
     cfg.alpn_protocols = vec![alpn.to_vec()];
     let tcp = tokio::net::TcpStream::connect(peer.addr).await.unwrap();
-    let mut tls = TlsConnector::from(std::sync::Arc::new(cfg))
+    let tls = TlsConnector::from(std::sync::Arc::new(cfg))
         .connect(peer.name.clone(), tcp)
         .await
         .unwrap();
     assert_eq!(tls.get_ref().1.peer_certificates().unwrap()[0], peer.leaf);
-    tls.write_all(b).await.unwrap();
-    tls.shutdown().await.unwrap();
+    tls
 }
 // A barrier can refuse a read transiently (especially just after election).
 // Retry only a reported lack of quorum, never a data, permission or gate error.

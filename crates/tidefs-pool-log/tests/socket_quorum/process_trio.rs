@@ -28,6 +28,12 @@ fn scope() -> Scope {
         incarnation: Nz::MIN,
     }
 }
+fn reader_scope() -> Scope {
+    Scope {
+        holder: [44; 16],
+        ..scope()
+    }
+}
 fn inc(epoch: u64) -> Nz {
     Nz::new(epoch).unwrap()
 }
@@ -124,6 +130,7 @@ impl Trio {
             put(stdin, &creds[3 + i].cert);
             put(stdin, creds[3 + i].key.secret_der());
             put(stdin, &creds[6].cert);
+            put(stdin, &creds[7].cert);
             stdin.flush().unwrap()
         }
         Self { workers, service }
@@ -209,13 +216,22 @@ async fn run_voter(id: usize, epoch: u64) {
         PrivatePkcs8KeyDer::from(get(&mut input)).into(),
     )
     .unwrap()
-    .with_enrollment(vec![Enrollment {
-        holder: EnrolledHolder {
-            scope: scope(),
-            leaf: get(&mut input).into(),
+    .with_enrollment(vec![
+        Enrollment {
+            holder: EnrolledHolder {
+                scope: scope(),
+                leaf: get(&mut input).into(),
+            },
+            maximum: Access::Write,
         },
-        maximum: Access::Write,
-    }])
+        Enrollment {
+            holder: EnrolledHolder {
+                scope: reader_scope(),
+                leaf: get(&mut input).into(),
+            },
+            maximum: Access::Read,
+        },
+    ])
     .unwrap();
     drop(input);
     // Parent holds the pipe until death. No test RPC to inspect/manipulate Raft.
@@ -339,4 +355,192 @@ async fn acknowledged_bytes_survive_leader_kill_and_minority_cannot_ack_new_writ
         .await
         .unwrap();
     assert_eq!(dst, expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn voluntary_return_drains_across_takeover_and_replays_committed_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (roots, c, ca) = credentials();
+    let mut trio = Trio::start(dir.path(), 1, &ca, &c);
+    let holder = |scope, i: usize| {
+        Holder::start(
+            dir.path(),
+            scope,
+            roots.clone(),
+            vec![c[i].cert.clone()],
+            c[i].key.clone_key(),
+        )
+        .unwrap()
+    };
+    let w = holder(scope(), 6);
+    let r = holder(reader_scope(), 7);
+    let wc = trio.client(&roots, &c[6]);
+    let rc = trio.client(&roots, &c[7]);
+    let (old, o) = trio.writer(&wc, &w).await;
+    let id = old as u64 + 1;
+    let data = b"after voluntary return";
+    let mut write = domain()
+        .prepare_write(&w, o.serial, Nz::MIN, o.view.root_digest, 73, data)
+        .unwrap();
+    let submitted = wc.write(id, write.request()).await.unwrap();
+    assert_eq!(submitted.outcome().status, WriteStatus::Written);
+    // The write was committed, but its holder has not resolved the receipt yet.
+    assert!(wc.prepare_return(id, &w, o.serial).await.unwrap().is_none());
+    assert!(w.begin(o.serial, Access::Read).is_err());
+    assert_eq!(
+        rc.try_acquire(id, &r, Access::Read, Nz::MIN).await.unwrap(),
+        TryGrant::Busy
+    );
+    let written = write.resolve(&submitted).unwrap();
+    let stale = wc.prepare_return(id, &w, o.serial).await.unwrap().unwrap();
+    let repeat = wc.prepare_return(id, &w, o.serial).await.unwrap().unwrap();
+    assert_eq!(stale.binding(), repeat.binding());
+    trio.workers[old].kill();
+    let (new, permit) = timeout(Duration::from_secs(15), async {
+        loop {
+            for (i, worker) in trio.workers.iter().enumerate() {
+                if worker.0.is_some() {
+                    if let Ok(Some(p)) = wc.prepare_return(i as u64 + 1, &w, o.serial).await {
+                        return (i, p);
+                    }
+                }
+            }
+            sleep(Duration::from_millis(20)).await
+        }
+    })
+    .await
+    .expect("surviving leader did not renew recall");
+    let id = new as u64 + 1;
+    assert!(permit.binding().0.term > stale.binding().0.term);
+    assert!(wc.finish_return(id, &stale).await.is_err());
+    assert!(rc.finish_return(id, &permit).await.is_err());
+    let raw = permit.binding().0.return_record();
+    let peer = &trio.service[new];
+    // The holder APIs reject cross-key use locally. Independently send the full
+    // valid record using a different CA-valid credential to test the ingress too.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut extra = raw.to_vec();
+    extra.push(0);
+    for (cred, bytes, clean) in [
+        (&c[7], raw.as_slice(), true),
+        (&c[6], &raw[..raw.len() - 1], true),
+        (&c[6], extra.as_slice(), true),
+        (&c[6], raw.as_slice(), false),
+    ] {
+        let mut s = test_stream(peer, (&roots, cred), tidefs_delegation_rpc::ALPN).await;
+        s.write_all(bytes).await.unwrap();
+        s.flush().await.unwrap();
+        if clean {
+            s.shutdown().await.unwrap()
+        } else {
+            s.get_mut().0.shutdown().await.unwrap()
+        }
+        let mut response = [0; 1];
+        let end = timeout(Duration::from_secs(5), s.read(&mut response))
+            .await
+            .expect("service must finish rejecting return");
+        assert!(
+            !matches!(end,Ok(n) if n!=0),
+            "invalid return received response bytes"
+        );
+    }
+    assert_eq!(
+        rc.try_acquire(id, &r, Access::Read, inc(2)).await.unwrap(),
+        TryGrant::Busy
+    );
+    // Lose the release ACK. Observe release *only* via admission of a distinct
+    // reader. An explicitly decided Busy consumes its sequence; IO is unknown.
+    abandon(peer, (&roots, &c[6]), tidefs_delegation_rpc::ALPN, &raw).await;
+    let published = timeout(Duration::from_secs(5), async {
+        let mut seq = 3;
+        loop {
+            match rc
+                .try_acquire(id, &r, Access::Read, inc(seq))
+                .await
+                .unwrap()
+            {
+                TryGrant::Granted(o) => break o,
+                TryGrant::Busy => {
+                    seq += 1;
+                    sleep(Duration::from_millis(15)).await
+                }
+                x => panic!("reader after lost ack: {x:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(published.view.root_digest, written.root);
+    let release_slot = wc.finish_return(id, &permit).await.unwrap();
+    assert!(release_slot < published.view.applied_index);
+    assert!(wc.prepare_return(id, &w, o.serial).await.is_err());
+    assert!(w.offer(o).is_err());
+    assert!(wc.finish_return(id, &stale).await.is_err());
+    let cache = tidefs_delegation_rpc::VolumeCache::default();
+    let mut dst = [0x55; 22];
+    rc.prepare_read(id, &cache, &r, published.serial, 73, dst.len())
+        .await
+        .unwrap()
+        .publish(&mut dst)
+        .unwrap();
+    assert_eq!(&dst, data);
+    // No volatile "last seen" ACK. All voters die; the same permit must recover
+    // the decision on the reopened stores without changing the new reader's row.
+    for worker in &mut trio.workers {
+        if worker.0.is_some() {
+            worker.kill()
+        }
+    }
+    drop(trio);
+    let cold = Trio::start(dir.path(), 2, &ca, &c);
+    let wc = cold.client(&roots, &c[6]);
+    let rc = cold.client(&roots, &c[7]);
+    let id = timeout(Duration::from_secs(15), async {
+        loop {
+            for id in 1..=3 {
+                match wc.try_acquire(id, &w, Access::Write, inc(2)).await {
+                    Ok(TryGrant::Busy) => return id,
+                    Ok(x) => panic!("reader lost on replay: {x:?}"),
+                    Err(_) => (),
+                }
+            }
+            sleep(Duration::from_millis(20)).await
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(wc.finish_return(id, &permit).await.unwrap(), release_slot);
+    // A prepared cache hit still owns the reader pin; the local floor must
+    // win even though these bytes are already verified and resident.
+    let staged = rc
+        .prepare_read(id, &cache, &r, published.serial, 73, data.len())
+        .await
+        .unwrap();
+    assert!(rc
+        .prepare_return(id, &r, published.serial)
+        .await
+        .unwrap()
+        .is_none());
+    dst.fill(0x55);
+    assert!(staged.publish(&mut dst).is_err());
+    assert_eq!(dst, [0x55; 22]);
+    let done = rc
+        .prepare_return(id, &r, published.serial)
+        .await
+        .unwrap()
+        .unwrap();
+    rc.finish_return(id, &done).await.unwrap();
+    let TryGrant::Granted(new_writer) =
+        wc.try_acquire(id, &w, Access::Write, inc(3)).await.unwrap()
+    else {
+        panic!("reader return did not unblock writer")
+    };
+    assert!(new_writer.serial > o.serial);
+    // Same holder, different grant. An ACK for its old return must be evidence
+    // about the old slot only, not a way to close this writer.
+    assert_eq!(wc.finish_return(id, &permit).await.unwrap(), release_slot);
+    wc.read_writer(id, &w, new_writer.serial, written.root, 73, &mut dst)
+        .await
+        .unwrap();
+    assert_eq!(&dst, data);
 }

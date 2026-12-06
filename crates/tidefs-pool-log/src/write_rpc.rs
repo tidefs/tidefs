@@ -2,6 +2,8 @@
 //! Authenticated one-call streams. No client-supplied WAL bytes or claimed
 //! credential fingerprint reach the state machine. A missing reply is unknown.
 mod acquire;
+mod release;
+pub const CLOSE_ALPN: &[u8] = b"tidefs-self-close/1";
 mod read;
 mod writer_read;
 pub const WRITER_READ_ALPN: &[u8] = b"tidefs-writer-read/1";
@@ -53,6 +55,8 @@ pub struct Client {
     read_tls: TlsConnector,
     writer_read_tls: TlsConnector,
     acquire_tls: TlsConnector,
+    close_tls: TlsConnector,
+    return_tls: TlsConnector,
     leaf: CertificateDer<'static>,
     round: AtomicU64,
     calls: Semaphore,
@@ -80,6 +84,13 @@ impl Client {
             domain,
             peers,
             leaf: chain.first().ok_or_else(denied)?.clone(),
+            close_tls: tls::client(CLOSE_ALPN, roots.clone(), chain.clone(), key.clone_key())?,
+            return_tls: tls::client(
+                tidefs_delegation_rpc::ALPN,
+                roots.clone(),
+                chain.clone(),
+                key.clone_key(),
+            )?,
             acquire_tls: tls::client(ACQUIRE_ALPN, roots.clone(), chain.clone(), key.clone_key())?,
             writer_read_tls: tls::client(
                 WRITER_READ_ALPN,
@@ -93,11 +104,13 @@ impl Client {
             calls: Semaphore::new(12),
         })
     }
-    fn admission(&self) -> io::Result<(tokio::sync::SemaphorePermit<'_>, Nz)> {
-        let credit = self
-            .calls
+    fn credit(&self) -> io::Result<tokio::sync::SemaphorePermit<'_>> {
+        self.calls
             .try_acquire()
-            .map_err(|_| io::ErrorKind::WouldBlock)?;
+            .map_err(|_| io::ErrorKind::WouldBlock.into())
+    }
+    fn admission(&self) -> io::Result<(tokio::sync::SemaphorePermit<'_>, Nz)> {
+        let credit = self.credit()?;
         let n = self
             .round
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |r| r.checked_add(1))
@@ -171,7 +184,14 @@ impl Server {
             enrollment: vec![],
             service_leaf: chain.first().ok_or_else(denied)?.clone(),
             tls: tls::server(
-                &[ALPN, READ_ALPN, ACQUIRE_ALPN, WRITER_READ_ALPN],
+                &[
+                    ALPN,
+                    READ_ALPN,
+                    ACQUIRE_ALPN,
+                    WRITER_READ_ALPN,
+                    CLOSE_ALPN,
+                    tidefs_delegation_rpc::ALPN,
+                ],
                 roots,
                 chain,
                 key,
@@ -207,6 +227,12 @@ impl Server {
             .and_then(|c| c.first())
             .ok_or_else(denied)?
             .clone();
+        if protocol == CLOSE_ALPN {
+            return self.self_close(&mut s, &leaf, v).await;
+        }
+        if protocol == tidefs_delegation_rpc::ALPN {
+            return self.release(&mut s, v).await;
+        }
         if protocol == ACQUIRE_ALPN {
             return self.acquire(&mut s, &leaf, v).await;
         }
