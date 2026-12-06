@@ -172,7 +172,13 @@ fn a_bad_latest_frame_or_loss_of_both_latest_checksums_never_falls_back() {
     }
     assert!(matches!(
         read(&p).recover_root(0),
-        Err(Error::AmbiguousRoots)
+        Err(Error::UnwitnessedRootPair {
+            odd: false,
+            observed: tidefs_local_member::RootPair {
+                primary: tidefs_local_member::RootCopy::Damaged,
+                backup: tidefs_local_member::RootCopy::Damaged
+            }
+        })
     ));
 }
 

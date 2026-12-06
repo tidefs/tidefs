@@ -2488,13 +2488,6 @@ fn canonical_status(
             RootCopy::Valid(g) => serde_json::json!({"state":"valid","generation":g.get()}),
         }
     }
-    fn label(copy: RootCopy) -> String {
-        match copy {
-            RootCopy::Blank => "blank".into(),
-            RootCopy::Damaged => "damaged".into(),
-            RootCopy::Valid(g) => format!("generation {g}"),
-        }
-    }
     let stamp = view.stamp();
     let digest = blake3::Hash::from_bytes(stamp.digest).to_hex();
     let pairs = view.root_pairs();
@@ -2548,11 +2541,7 @@ fn canonical_status(
             }
         }
         for (i, p) in pairs.iter().enumerate() {
-            println!(
-                "Parity {i}: primary {}, backup {}",
-                label(p.primary),
-                label(p.backup)
-            );
+            println!("Parity {i}: primary {}, backup {}", p.primary, p.backup);
         }
     }
     Ok(())

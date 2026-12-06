@@ -514,3 +514,163 @@ fn append_space_check_does_not_read_a_reported_sparse_gap() {
         "sparse status read {reads} bytes vs ordinary status {baseline}"
     );
 }
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn status_distinguishes_blank_torn_and_whole_first_use_labels() {
+    use std::{fs::OpenOptions, os::unix::fs::FileExt};
+    use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let size = 2 * LABEL_AREA_BYTES + 20 * 4096;
+    let mut pool = LocalPool::create_new(
+        &path,
+        MemberIdentity {
+            pool: [0xaa; 16],
+            member: [0xbb; 16],
+        },
+        size,
+    )
+    .unwrap();
+    pool.create_volume(DatasetId([0xdd; 16]), 8192).unwrap();
+    drop(pool);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut one = [0; 4096];
+    let mut two = [0; 4096];
+    let blank = [0; 4096];
+    file.read_exact_at(&mut one, 8192).unwrap();
+    file.read_exact_at(&mut two, 4096).unwrap();
+    let mut torn1 = blank;
+    let mut torn2 = blank;
+    torn1[..88].copy_from_slice(&one[..88]);
+    torn2[..88].copy_from_slice(&two[..88]);
+    let check = |p1: &[u8; 4096],
+                 b1: &[u8; 4096],
+                 p2: &[u8; 4096],
+                 b2: &[u8; 4096],
+                 floor: &str,
+                 expected: Result<u64, &str>| {
+        let backup = size - LABEL_AREA_BYTES;
+        for (off, bytes) in [
+            (8192, p1),
+            (backup + 8192, b1),
+            (4096, p2),
+            (backup + 4096, b2),
+        ] {
+            file.write_all_at(bytes, off).unwrap();
+        }
+        file.sync_all().unwrap();
+        let before = fs::read(&path).unwrap();
+        let output = cli(
+            t.path(),
+            &[
+                "pool",
+                "status",
+                POOL,
+                "--devices",
+                "member",
+                "--canonical-member",
+                MEMBER,
+                "--minimum-generation",
+                floor,
+                "--json",
+            ],
+        );
+        assert!(
+            fs::read(&path).unwrap() == before,
+            "status changed a descriptor"
+        );
+        match expected {
+            Ok(g) => {
+                let json = report(output);
+                assert_eq!(json["generation"], g);
+                assert_eq!(
+                    json["datasets"].as_array().unwrap().len(),
+                    if g == 1 { 0 } else { 1 }
+                );
+            }
+            Err(e) => {
+                assert!(!output.status.success());
+                assert!(
+                    output.stdout.is_empty(),
+                    "a refused root has no status report"
+                );
+                let diagnostic = String::from_utf8_lossy(&output.stderr);
+                assert!(diagnostic.contains(e), "expected {e}: {diagnostic}");
+            }
+        }
+    };
+    check(&blank, &blank, &blank, &blank, "1", Err("NoPublishedRoot"));
+    check(
+        &blank,
+        &torn1,
+        &blank,
+        &blank,
+        "1",
+        Err("odd root pair has no valid copy (primary: blank, backup: damaged)"),
+    );
+    check(&blank, &one, &blank, &blank, "1", Ok(1));
+    check(&torn1, &one, &blank, &blank, "2", Err("RootBelowFloor"));
+    check(&one, &one, &blank, &blank, "1", Ok(1));
+    check(
+        &one,
+        &one,
+        &blank,
+        &torn2,
+        "1",
+        Err("even root pair has no valid copy (primary: blank, backup: damaged)"),
+    );
+    // A lower floor is not proof that this ambiguous pair never held a newer root.
+    let before = fs::read(&path).unwrap();
+    let out = cli(
+        t.path(),
+        &[
+            "filesystem",
+            "create",
+            &format!("{POOL}/{}", "cc".repeat(16)),
+            "--devices",
+            "member",
+            "--canonical-member",
+            MEMBER,
+            "--minimum-generation",
+            "1",
+            "--json",
+        ],
+    );
+    assert!(!out.status.success());
+    let problem: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        problem["error"]
+            .as_str()
+            .unwrap()
+            .contains("even root pair has no valid copy"),
+        "{problem}"
+    );
+    assert!(
+        fs::read(&path).unwrap() == before,
+        "refused writer changed member"
+    );
+    check(
+        &one,
+        &one,
+        &torn2,
+        &blank,
+        "1",
+        Err("even root pair has no valid copy (primary: damaged, backup: blank)"),
+    );
+    check(
+        &one,
+        &one,
+        &torn2,
+        &torn2,
+        "1",
+        Err("even root pair has no valid copy (primary: damaged, backup: damaged)"),
+    );
+    check(&one, &one, &blank, &two, "2", Ok(2));
+    check(&one, &one, &torn2, &two, "2", Ok(2));
+    check(&one, &one, &two, &two, "3", Err("RootBelowFloor"));
+}

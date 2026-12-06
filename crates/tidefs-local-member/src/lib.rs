@@ -111,6 +111,7 @@ pub enum Error {
     VolumeNotFound,
     ProfileLimit,
     AmbiguousRoots,
+    UnwitnessedRootPair { odd: bool, observed: RootPair },
     RootBelowFloor,
     RootGenerationExhausted,
     RootReadback { offset: u64 },
@@ -134,6 +135,7 @@ impl fmt::Display for Error {
                 f.write_str("requested dataset is a volume, not a filesystem")
             }
             Self::ExpectedVolume => f.write_str("requested dataset is a filesystem, not a volume"),
+            Self::UnwitnessedRootPair { odd, observed } => write!(f,"member storage: AmbiguousRoots: {} root pair has no valid copy (primary: {}, backup: {})",if *odd {"odd"} else {"even"},observed.primary,observed.backup),
             other => write!(f, "member storage: {other:?}"),
         }
     }

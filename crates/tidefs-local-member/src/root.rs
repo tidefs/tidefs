@@ -75,12 +75,32 @@ enum Slot {
     Valid(Record),
 }
 
+// A mirror is stronger than one surviving record: takeover requires both.
+enum RetainedPair {
+    Unused,
+    Single(Record),
+    Mirror(Record),
+    Rotation(Record, Record),
+}
+fn retain_pair(primary: Slot, backup: Slot, odd: bool) -> Result<RetainedPair, Error> {
+    include!("retain_pair.inc")
+}
+
 /// Observation of one descriptor copy. A damaged checksum supplies no usable generation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RootCopy {
     Blank,
     Damaged,
     Valid(NonZeroU64),
+}
+impl std::fmt::Display for RootCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Blank => f.write_str("blank"),
+            Self::Damaged => f.write_str("damaged"),
+            Self::Valid(g) => write!(f, "generation {g}"),
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RootPair {
@@ -411,27 +431,14 @@ impl MemberReader {
                 primary: primary.observation(),
                 backup: backup.observation(),
             };
-            match (primary, backup) {
-                (Slot::Blank, Slot::Blank) => continue,
-                (Slot::Valid(a), Slot::Valid(b)) => {
-                    let ga = a.root.stamp.generation;
-                    let gb = b.root.stamp.generation;
-                    if ga == gb {
-                        if a != b {
-                            return Err(Error::AmbiguousRoots);
-                        }
-                        mirrors[index] = Some(a);
-                        records.push(a);
-                    } else if ga.checked_add(2) == Some(gb) {
-                        records.extend([a, b]);
-                    } else {
-                        return Err(Error::AmbiguousRoots);
-                    }
+            match retain_pair(primary, backup, index == 1)? {
+                RetainedPair::Unused => (),
+                RetainedPair::Single(r) => records.push(r),
+                RetainedPair::Mirror(r) => {
+                    mirrors[index] = Some(r);
+                    records.push(r);
                 }
-                (Slot::Valid(r), _) | (_, Slot::Valid(r)) => records.push(r),
-                // No trustworthy copy in a nonempty pair: it may have held a
-                // successfully acknowledged root newer than the other parity.
-                _ => return Err(Error::AmbiguousRoots),
+                RetainedPair::Rotation(a, b) => records.extend([a, b]),
             }
         }
         records.sort_by_key(|r| r.root.stamp.generation);
