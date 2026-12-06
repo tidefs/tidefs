@@ -687,6 +687,13 @@ fn stopped_completion_consumer_backpressures_writes_and_drains_in_take_order() {
     let submitted = prepared.submit();
     let command = submitted.command();
     let receipt = submitted.persist().unwrap();
+    // Ring cell zero now contains absolute position 64. Neither its previous
+    // occupant nor the one-past publication limit can select these bytes.
+    assert!(session.command_at(0).unwrap().is_none());
+    assert!(session.command_at(65).unwrap().is_none());
+    let wrapped = session.command_at(64).unwrap().unwrap();
+    assert_eq!(wrapped.ring_window(), (64, 65));
+    assert_eq!(wrapped.record(), &command);
     session
         .observe_start(&command, 4, &b.join_start(), 2)
         .unwrap();

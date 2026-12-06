@@ -35,6 +35,7 @@ endmodule
 module tidefs_join_slot(input wire clk, command_valid, registration_valid, stored_match,
   input wire arm, close_req, release_req, input wire [63:0] control_session,
   output wire armed_now, closed_now, released_now,
+  input wire [63:0] command_position, published_position, output reg [63:0] command_consumer,
   input wire [1023:0] proposed, registered, input wire [127:0] dataset,
   input wire [31:0] payload_len, input wire [1725:0] sideband,
   input wire read_ready, response_valid, input wire [127:0] response_tag,
@@ -63,8 +64,12 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   // Never infer that drain from slot idle. Local release is a separate edge.
   assign released_now=enabled && release_req && !arm && !close_req && addressed &&
                       lifecycle==DRAINING && offer[389] && reads_drained && !command_valid;
+  // The host returns a published descriptor and sidecar by absolute position.
+  // Check before allocating any resources, including an Invalid completion.
+  wire at_head=command_position==command_consumer && published_position>command_consumer &&
+               (published_position-command_consumer)<=64'd64;
   wire [63:0] owner_op=registered[191:128];
-  wire owner_fresh=lifecycle==OPEN && !closed_now && registered[127:64]==session_id && owner_op>watermark;
+  wire owner_fresh=at_head && lifecycle==OPEN && !closed_now && registered[127:64]==session_id && owner_op>watermark;
   wire reject_owned=rejected && stored_match && owner_fresh;
   always @(posedge clk) begin
     if (!enabled) begin lifecycle<=DISARMED; session_id<=0; watermark<=0; end
@@ -84,6 +89,13 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
       invalid_pending<=1;
       invalid_owner<={registered[895:832],registered[191:64]};
     end
+  end
+  // Valid admission consumes immediately. A malformed stored entry stays at
+  // the head under backpressure until its registered error record transfers.
+  // at_head implies consumer < producer <= UINT64_MAX; no wrapping advance.
+  always @(posedge clk) begin
+    if (!enabled || armed_now) command_consumer<=0;
+    else if (accepted || (invalid_pending && completion_take)) command_consumer<=command_consumer+64'd1;
   end
   wire [454:0] verified_offer;
   // Refused before admission: held, not stable, no computed digest. Reuse

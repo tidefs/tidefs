@@ -173,9 +173,11 @@ pub struct ResolvedJoin<'a> {
     pub image: &'a [u8; FRAME_BYTES],
 }
 
-/// Trusted metadata for the command at the consumer position. `expected` is
+/// Trusted metadata for one published command ring position. `expected` is
 /// rebuilt from the submitted registration, never copied from the queue record.
 pub struct JoinRegistration {
+    position: u64,
+    producer: u64,
     stored: JoinCommand,
     pub expected: JoinCommand,
     pub dataset: tidefs_canonical_frame::DatasetId,
@@ -183,8 +185,18 @@ pub struct JoinRegistration {
 }
 
 impl JoinRegistration {
+    /// Absolute position and one-past publication limit from the same observation.
+    pub fn ring_window(&self) -> (u64, u64) {
+        (self.position, self.producer)
+    }
+
+    /// Exact record published at this position, even when it is malformed.
+    pub fn record(&self) -> &JoinCommand {
+        &self.stored
+    }
+
     /// Confirm the bytes presented on this transaction against the raw queue
-    /// entry at the same consumer position (not its canonical registration).
+    /// entry at this position (not its canonical registration).
     pub fn matches_stored(&self, proposed: &JoinCommand) -> bool {
         proposed == &self.stored
     }
@@ -376,8 +388,14 @@ impl ReceiptSession {
     /// Sidecar for the current queue head. Do not select this using the
     /// proposed record's address or operation. No staging bytes are fetched.
     pub fn head_registration(&self) -> Result<Option<JoinRegistration>, Error> {
+        self.command_at(self.commands.positions().1)
+    }
+
+    /// Observe a published record and its independent registration at an absolute
+    /// device-requested position. Reading does not admit, consume or retire it.
+    pub fn command_at(&self, position: u64) -> Result<Option<JoinRegistration>, Error> {
         self.live()?;
-        Ok(self.commands.head().map(|(op, stored)| {
+        Ok(self.commands.at(position).map(|(op, stored)| {
             let slot = self
                 .slots
                 .iter()
@@ -385,6 +403,8 @@ impl ReceiptSession {
                 .expect("queued binding");
             let frame = &slot.submitted.placement.frame;
             JoinRegistration {
+                position,
+                producer: self.commands.positions().0,
                 stored: *stored,
                 expected: command::encode(&slot.submitted, slot.page),
                 dataset: frame.key.dataset,

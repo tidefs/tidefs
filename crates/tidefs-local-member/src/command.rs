@@ -77,10 +77,13 @@ impl CommandQueue {
         self.producer += 1;
     }
     pub(super) fn head(&self) -> Option<&(std::num::NonZeroU64, JoinCommand)> {
-        if self.consumer == self.producer {
+        self.at(self.consumer)
+    }
+    pub(super) fn at(&self, position: u64) -> Option<&(std::num::NonZeroU64, JoinCommand)> {
+        if position < self.consumer || position >= self.producer {
             return None;
         }
-        self.records[self.consumer as usize % COMMAND_DEPTH].as_ref()
+        self.records[position as usize % COMMAND_DEPTH].as_ref()
     }
     pub(super) fn advance(&mut self) {
         debug_assert!(self.consumer < self.producer);

@@ -10,6 +10,7 @@ module verify_io_test;
   reg [1023:0] proposed, registered;
   reg [127:0] dataset;
   reg [31:0] payload_len;
+  reg [63:0] command_position, published_position; wire [63:0] command_consumer;
   wire [1725:0] sample;
   wire accepted, rejected, armed_now, closed_now, released_now;
   reg arm, close_req, release_req; reg [63:0] control_session;
@@ -26,7 +27,7 @@ module verify_io_test;
   reg [512:0] pre_completion;
   reg [454:0] before_edge;
   tidefs_join_slot dut(.*);
-  reg [8*1000-1:0] line;
+  reg [8*1100-1:0] line;
   reg [1725:0] sampled;
   reg [4:0] disposition;
   integer rc;
@@ -51,11 +52,11 @@ module verify_io_test;
         command_valid=0; registration_valid=0;
       end else begin
         command_valid=1;
-        if ($sscanf(line,"C %h %h %h %h %h %h %h",registration_valid,stored_match,proposed,registered,dataset,payload_len,sideband)!=7)
+        if ($sscanf(line,"C %h %h %h %h %h %h %h %h %h",registration_valid,stored_match,command_position,published_position,proposed,registered,dataset,payload_len,sideband)!=9)
           $fatal(1,"malformed command transaction");
       end
       #1; before_edge=offer; sampled=sample; pre_read=read_offer; pre_completion=completion_offer; disposition={released_now,closed_now,armed_now,rejected,accepted}; clk=1; #1; clk=0;
-      $display("%0114h %0114h %0432h %h %049h %049h %0129h %0129h",before_edge,offer,sampled,disposition,pre_read,read_offer,pre_completion,completion_offer); $fflush();
+      $display("%0114h %0114h %0432h %h %049h %049h %0129h %0129h %016h",before_edge,offer,sampled,disposition,pre_read,read_offer,pre_completion,completion_offer,command_consumer); $fflush();
     end
   end
 endmodule

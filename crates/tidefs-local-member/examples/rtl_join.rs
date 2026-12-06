@@ -11,6 +11,7 @@ use tidefs_local_member::{
 };
 
 struct Rtl {
+    consumer: u64,
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
@@ -89,6 +90,7 @@ impl Rtl {
         idle[32] = 6;
         idle[48] = 4 << 3;
         Ok(Self {
+            consumer: 0,
             input: child.stdin.take().unwrap(),
             output: BufReader::new(child.stdout.take().unwrap()),
             child,
@@ -117,10 +119,11 @@ impl Rtl {
         live: bool,
         sideband: &VerifyInput,
     ) -> io::Result<Edge> {
-        let mut line = Vec::with_capacity(1000);
+        let (position, producer) = reg.ring_window();
+        let mut line = Vec::with_capacity(1100);
         write!(
             line,
-            "C {} {} ",
+            "C {} {} {position:016x} {producer:016x} ",
             u8::from(live),
             u8::from(reg.matches_stored(command))
         )?;
@@ -144,7 +147,7 @@ impl Rtl {
         let mut row = String::new();
         self.output.read_line(&mut row)?;
         let fields: Vec<_> = row.split_whitespace().collect();
-        let [pre, post, sample, status, read, next_read, completion, next_completion] =
+        let [pre, post, sample, status, read, next_read, completion, next_completion, consumer] =
             fields.as_slice()
         else {
             return Err(io::Error::other(format!("missing RTL samples: {row}")));
@@ -152,6 +155,7 @@ impl Rtl {
         let before = decode(pre)?;
         assert_eq!(before, self.offer, "offer changed between clocks");
         self.offer = decode(post)?;
+        self.consumer = u64::from_str_radix(consumer, 16).map_err(io::Error::other)?;
         self.request = Read::parse(next_read)?;
         let incoming = record(completion)?;
         let sampled: VerifyInput = decode(sample)?;
@@ -699,9 +703,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (case, b, command, local) in entries {
         let head = session.command_head()?.unwrap();
         assert_eq!(head, command);
-        let registration = session.head_registration()?.unwrap();
+        assert_eq!(rtl.consumer, session.command_positions().1);
+        let registration = session
+            .command_at(rtl.consumer)?
+            .expect("no record at RTL cursor");
+        assert_eq!(registration.record(), &head);
         if case == Late {
             assert!(b.operation > skipped && skipped > retired.operation);
+            // Genuine published records with their own authentic registrations.
+            // Neither a valid later command nor the later malformed head can
+            // start a read, hold an error, or spend the current ring position.
+            let pos = rtl.consumer;
+            for offset in [1, 2] {
+                let other = session.command_at(pos + offset)?.unwrap();
+                let refused = rtl.descriptor(other.record(), &other, true, &[0; 216])?;
+                assert_eq!(
+                    refused.disposition, 2,
+                    "out-of-order published record admitted"
+                );
+                assert_eq!(rtl.consumer, pos);
+                assert!(rtl.request.is_none() && rtl.completion.is_none());
+            }
         }
         let mut aux = [0; 216];
         if let Some(rx) = stale {
@@ -734,7 +756,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(busy.disposition, 0);
             assert_eq!(rtl.request, None);
             assert_eq!(rtl.completion, Some(held));
+            assert_eq!(
+                rtl.consumer, before.1,
+                "held error consumed head before take"
+            );
             let wire = rtl.receive(&mut session, &b)?;
+            assert_eq!(rtl.consumer, session.command_positions().1);
             assert_eq!(session.command_positions(), (before.0, before.1 + 1));
             let completion = session.poll_completion()?.unwrap();
             assert_eq!(completion.record(), &wire);
@@ -796,6 +823,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(Error::ReceiptNotAdmitted)
         ));
         session.observe_start(&head, ctl(&admitted.before), &start, ctl(&rtl.offer))?;
+        assert_eq!(rtl.consumer, session.command_positions().1);
         if case == Abort {
             // last submitted head is in flight, its image is still needed
             let id = session

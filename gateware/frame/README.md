@@ -95,6 +95,22 @@ they differ, the dispatcher refuses the observation without starting a read
 or producing a completion. This also prevents a corrected copy from starting
 a write whose stored descriptor is malformed.
 
+The slot owns `command_consumer`, the absolute 64-bit position of its next
+command. The file adapter can look up a published record at that position
+without consuming it. It returns the record's position and the producer
+position observed with it. RTL requires an exact position match and a producer
+between one and 64 entries ahead of its consumer. Position 64 and position 0
+use the same ring cell but are not interchangeable. An out-of-order record
+produces neither a read nor an `Invalid` completion, even if its owner and
+bytes are authentic.
+
+The cursor starts at zero in a fresh session. A valid admission advances it
+on the start edge; a malformed stored head keeps its position until its error
+completion transfers. Later completion of an admitted command does not move
+the cursor again. These position checks are separate from operation-ID checks.
+The adapter still supplies the publication snapshot; there is no PCIe ring
+fetch or producer-doorbell implementation on this port.
+
 Reset leaves the slot disarmed. A trusted controller installs a nonzero
 `control_session` on a separate idle edge (`arm` and `armed_now`, no command or
 reset). A descriptor cannot install a session. An armed slot refuses another
