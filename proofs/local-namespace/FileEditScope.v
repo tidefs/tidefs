@@ -1,11 +1,12 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+Require ScopeProjection.
 From Stdlib Require Import Lists.List NArith.NArith Bool.Bool Lia.
 Require VolumePeers FileEditAllocation FileEditAdmission FileEditBytes FileRevision NamespacePath CrashFileView RootCatalog Frame.
 Import ListNotations.
 Definition other n r := negb (NamespacePath.ino r =? n)%N.
 Definition find_inode q := find (fun r=>(NamespacePath.ino r=?q)%N).
 Lemma find_other n q rows : q<>n -> find_inode q (filter (other n) rows)=find_inode q rows.
-Proof. intro Ne;induction rows as [|r rs IH];[reflexivity|]. cbn [filter];unfold other;destruct (N.eqb_spec (NamespacePath.ino r) n);cbn [negb find_inode find];destruct (N.eqb_spec (NamespacePath.ino r) q);congruence || exact IH. Qed.
+Proof. intro Ne;apply (ScopeProjection.projected_lookup NamespacePath.ino N.eqb (fun a b H=>proj1 (N.eqb_eq a b) H) (fun k=>negb (k=?n)%N));now apply negb_true_iff,N.eqb_neq. Qed.
 Definition row_eq (a b:Row.row) : {a=b}+{a<>b}.
 Proof. decide equality;try apply N.eq_dec;apply list_eq_dec,N.eq_dec. Defined.
 Record part := Part { directory:Row.row; inodes:list (list N) }.

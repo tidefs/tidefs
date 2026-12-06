@@ -1,4 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+Require ScopeProjection.
 From Stdlib Require Import Lists.List NArith.NArith Arith.PeanoNat Bool.Bool Lia.
 Require VolumeRange VolumeMapWrite VolumePublication VolumeNeighbors LiveVolumeRead TakeoverReceipt VolumeCut RootCatalog RootHeader Frame Row FilesystemTrace.
 Import ListNotations.
@@ -7,7 +8,7 @@ Definition apart := outside_with N.ltb orb.
 Definition projection lo hi := filter (fun e=>apart lo hi (VolumeMapWrite.ordinal e)).
 Definition preserved (eqe:forall a b:VolumeMapWrite.entry,{a=b}+{a<>b}) lo hi a b := if list_eq_dec eqe (projection lo hi a) (projection lo hi b) then true else false.
 Lemma outside_lookup k lo hi xs : apart lo hi k=true -> VolumeMapWrite.lookup k (projection lo hi xs)=VolumeMapWrite.lookup k xs.
-Proof. intro O;induction xs as [|e xs IH];[reflexivity|]. unfold projection in *;cbn [filter];destruct (apart lo hi (VolumeMapWrite.ordinal e)) eqn:E;cbn [VolumeMapWrite.lookup find] in *;destruct (N.eqb_spec (VolumeMapWrite.ordinal e) k);subst;try congruence;exact IH. Qed.
+Proof. apply (ScopeProjection.projected_lookup VolumeMapWrite.ordinal N.eqb (fun a b H=>proj1 (N.eqb_eq a b) H) (apart lo hi)). Qed.
 Lemma map_scope eqe lo hi a b : preserved eqe lo hi a b=true -> forall k,apart lo hi k=true -> VolumeMapWrite.lookup k a=VolumeMapWrite.lookup k b.
 Proof. unfold preserved;destruct (list_eq_dec _ _ _) as [E|];try discriminate;intros _ k O;rewrite <-(outside_lookup k lo hi a O),E;apply outside_lookup,O. Qed.
 Definition bounds page pos span := (N.of_nat(pos/page),N.of_nat(Nat.pred(pos+span)/page)).

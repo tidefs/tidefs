@@ -1,4 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+Require ScopeProjection.
 From Stdlib Require Import Lists.List NArith.NArith Arith.PeanoNat Bool.Bool Lia.
 Require Catalog Leaf RootCatalog SelectedFile PoolTrace NamespacePath Frame VolumeWhole VolumeNeighbors LiveVolumeRead VolumeMapWrite VolumeCut TakeoverReceipt Row.
 Import ListNotations.
@@ -9,7 +10,8 @@ Definition body target a b := match Leaf.decode Leaf.format1_payload 1 Catalog.s
 Lemma parsed pool prev xs es : Catalog.scan pool prev xs=Some es -> es=map Catalog.parse xs.
 Proof. revert prev es;induction xs as [|r xs IH];intros prev es;cbn [Catalog.scan map];[congruence|];destruct (Catalog.admit _ _ _) as [e|] eqn:E;try discriminate;destruct (Catalog.scan _ _ _) as [rest|] eqn:R;try discriminate;intros [= <-];apply Catalog.admit_exact in E as (_&<-&_);cbn;f_equal;now apply (IH _ _ R). Qed.
 Lemma lookup_filter target id xs : target<>id -> Catalog.lookup id (filter (fun e=>other target (Catalog.dataset e)) xs)=Catalog.lookup id xs.
-Proof. intro Ne;induction xs as [|e xs IH];[reflexivity|]. cbn [filter];unfold other;destruct (Catalog.id_eq target (Catalog.dataset e));cbn [Catalog.lookup find];destruct (Catalog.id_eq id (Catalog.dataset e));congruence || exact IH. Qed.
+Proof. intro Ne. assert (E:forall a b, (if Catalog.id_eq b a then true else false)=true -> a=b) by (intros a b;destruct (Catalog.id_eq b a);congruence).
+ apply (ScopeProjection.projected_lookup Catalog.dataset _ E (other target));unfold other;destruct (Catalog.id_eq target id);congruence. Qed.
 Lemma parsed_kept target xs : map Catalog.parse (filter (keep target) xs)=filter (fun e=>other target (Catalog.dataset e)) (map Catalog.parse xs).
 Proof. induction xs;[reflexivity|];cbn [filter map];change (other target (Catalog.dataset (Catalog.parse a))) with (keep target a);destruct (keep _ _);cbn;congruence. Qed.
 Theorem same_envelopes pool target a b es fs : body target a b=true -> Catalog.recover_catalog Leaf.format1_payload pool a=Some es -> Catalog.recover_catalog Leaf.format1_payload pool b=Some fs -> forall id,id<>target -> Catalog.lookup id es=Catalog.lookup id fs.
