@@ -77,7 +77,7 @@ mod linux {
     const ROOT: u64 = 1;
     struct Adapter {
         view: AttachedNamespace,
-        next: u64,
+        last_issued: u64,
         handles: BTreeMap<u64, Open>,
         lookups: BTreeMap<u64, u64>,
         uid: u32,
@@ -87,6 +87,74 @@ mod linux {
         File { ino: u64, mode: i32 },
         Directory(Vec<(Vec<u8>, NonZeroU64)>),
     }
+    // The exclusive table borrow prevents another issuance between the capacity
+    // check and installation. Preparation can inspect handles but cannot issue one.
+    fn issue_handle<T>(
+        last: &mut u64,
+        handles: &mut BTreeMap<u64, Open>,
+        prepare: impl FnOnce(&BTreeMap<u64, Open>) -> Result<(Open, T), i32>,
+    ) -> Result<(u64, T), i32> {
+        include!("open_issue.inc")
+    }
+    #[test]
+    #[ignore = "requires TMPDIR on an admitted local filesystem"]
+    fn failed_create_and_truncate_leave_the_last_wire_handle_available() {
+        use tidefs_local_member::{LocalPool, LABEL_AREA_BYTES};
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let fsid = DatasetId([4; 16]);
+        let mut pool =
+            LocalPool::create_new(&member, id, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
+        pool.create_filesystem(fsid).unwrap();
+        pool.create_file(fsid, b"survivor", b"bytes").unwrap();
+        let tip = pool.create_file(fsid, b"unlinked", b"old").unwrap();
+        drop(pool);
+        let mut view =
+            AttachedNamespace::writable(&member, id, fsid, tip.generation.get()).unwrap();
+        let survivor = view.lookup(b"survivor").unwrap().get();
+        let detached = view.lookup(b"unlinked").unwrap().get();
+        view.unlink(b"unlinked").unwrap();
+        let before = fs::read(&member).unwrap();
+        let mut a = Adapter {
+            view,
+            last_issued: u64::MAX - 1,
+            handles: BTreeMap::new(),
+            lookups: BTreeMap::new(),
+            uid: 0,
+            gid: 0,
+        };
+        assert_eq!(
+            a.open_file(survivor, libc::O_RDONLY | libc::O_TRUNC),
+            Err(libc::EOPNOTSUPP)
+        );
+        assert_eq!(
+            a.create_file(OsStr::new("survivor"), libc::O_RDWR)
+                .unwrap_err(),
+            libc::EEXIST
+        );
+        assert_eq!(
+            a.open_file(detached, libc::O_RDWR | libc::O_TRUNC),
+            Err(libc::EOPNOTSUPP)
+        );
+        assert!(a.handles.is_empty());
+        assert_eq!(a.open_file(survivor, libc::O_RDONLY), Ok(u64::MAX));
+        assert_eq!(
+            a.open_file(survivor, libc::O_RDWR | libc::O_TRUNC),
+            Err(libc::EOVERFLOW)
+        );
+        assert_eq!(
+            a.create_file(OsStr::new("absent"), libc::O_RDWR)
+                .unwrap_err(),
+            libc::EOVERFLOW
+        );
+        assert_eq!(a.handles.len(), 1);
+        assert!(fs::read(&member).unwrap() == before);
+    }
+
     fn errno(e: Error) -> i32 {
         match e {
             Error::NameNotFound => libc::ENOENT,
@@ -111,18 +179,54 @@ mod linux {
             self.view.check_file(n).map_err(errno)?;
             Ok(n)
         }
-        fn allocate_handle(&mut self) -> Result<u64, i32> {
-            if self.handles.len() >= 128 {
-                return Err(libc::EMFILE);
-            }
-            let n = self.next.checked_add(1).ok_or(libc::EOVERFLOW)?;
-            self.next = n;
-            Ok(n)
-        }
         fn register(&mut self, open: Open) -> Result<u64, i32> {
-            let n = self.allocate_handle()?;
-            self.handles.insert(n, open);
-            Ok(n)
+            issue_handle(&mut self.last_issued, &mut self.handles, |_| Ok((open, ())))
+                .map(|(fh, ())| fh)
+        }
+        fn create_file(&mut self, name: &OsStr, flags: i32) -> Result<(u64, FileAttr), i32> {
+            let (view, lookups) = (&mut self.view, &self.lookups);
+            let (fh, (ino, (size, links, allocated))) =
+                issue_handle(&mut self.last_issued, &mut self.handles, |handles| {
+                    let node = view
+                        .create(name.as_bytes(), |n| include!("pin_external.inc"))
+                        .map_err(errno)?;
+                    let info = view.info(node).map_err(errno)?;
+                    let ino = node.get();
+                    Ok((
+                        Open::File {
+                            ino,
+                            mode: flags & libc::O_ACCMODE,
+                        },
+                        (ino, info),
+                    ))
+                })?;
+            self.remember(ino);
+            Ok((
+                fh,
+                self.file_attr(ino, u64::from(size), links, false, allocated),
+            ))
+        }
+        fn open_file(&mut self, ino: u64, flags: i32) -> Result<u64, i32> {
+            let mode = flags & libc::O_ACCMODE;
+            if !self.view.is_writable() && (mode != libc::O_RDONLY || flags & libc::O_TRUNC != 0) {
+                return Err(libc::EROFS);
+            }
+            let truncate = flags & libc::O_TRUNC != 0;
+            if mode == 3 || (truncate && mode == libc::O_RDONLY) {
+                return Err(libc::EOPNOTSUPP);
+            }
+            if ino == ROOT {
+                return Err(libc::EISDIR);
+            }
+            let node = self.inode(ino)?;
+            let view = &mut self.view;
+            issue_handle(&mut self.last_issued, &mut self.handles, |_| {
+                if truncate {
+                    view.truncate(node, 0).map_err(errno)?;
+                }
+                Ok((Open::File { ino, mode }, ()))
+            })
+            .map(|(fh, ())| fh)
         }
         fn remember(&mut self, ino: u64) {
             if self.view.is_writable() {
@@ -249,32 +353,11 @@ mod linux {
             {
                 return r.error(libc::EOPNOTSUPP);
             }
-            // Reserve the open reply before publishing the name: EMFILE must
-            // not leave behind a successful create.
-            let fh = match self.allocate_handle() {
-                Ok(fh) => fh,
+            let (fh, a) = match self.create_file(name, flags) {
+                Ok(v) => v,
                 Err(e) => return r.error(e),
             };
-            let (lookups, handles) = (&self.lookups, &self.handles);
-            let node = match self
-                .view
-                .create(name.as_bytes(), |n| include!("pin_external.inc"))
-            {
-                Ok(n) => n.get(),
-                Err(e) => return r.error(errno(e)),
-            };
-            let a = match self.attr(node) {
-                Ok(a) => a,
-                Err(e) => return r.error(e),
-            };
-            self.remember(node);
-            self.handles.insert(
-                fh,
-                Open::File {
-                    ino: node,
-                    mode: flags & libc::O_ACCMODE,
-                },
-            );
+            let node = a.ino;
             r.created(
                 &Duration::ZERO,
                 &a,
@@ -348,32 +431,10 @@ mod linux {
             }
         }
         fn open(&mut self, _: &Request<'_>, ino: u64, flags: i32, r: ReplyOpen) {
-            let mode = flags & libc::O_ACCMODE;
-            if !self.view.is_writable() && (mode != libc::O_RDONLY || flags & libc::O_TRUNC != 0) {
-                return r.error(libc::EROFS);
+            match self.open_file(ino, flags) {
+                Ok(fh) => r.opened(fh, fuser::consts::FOPEN_DIRECT_IO),
+                Err(e) => r.error(e),
             }
-            let truncate = flags & libc::O_TRUNC != 0;
-            if mode == 3 || (truncate && mode == libc::O_RDONLY) {
-                return r.error(libc::EOPNOTSUPP);
-            }
-            if ino == ROOT {
-                return r.error(libc::EISDIR);
-            }
-            let node = match self.inode(ino) {
-                Ok(n) => n,
-                Err(e) => return r.error(e),
-            };
-            let fh = match self.allocate_handle() {
-                Ok(fh) => fh,
-                Err(e) => return r.error(e),
-            };
-            if truncate {
-                if let Err(e) = self.view.truncate(node, 0) {
-                    return r.error(errno(e));
-                }
-            }
-            self.handles.insert(fh, Open::File { ino, mode });
-            r.opened(fh, fuser::consts::FOPEN_DIRECT_IO)
         }
         fn fallocate(
             &mut self,
@@ -695,7 +756,7 @@ mod linux {
             .map_err(|e| format!("canonical mount admission: {e}"))?;
         let adapter = Adapter {
             view,
-            next: 0,
+            last_issued: 0,
             handles: BTreeMap::new(),
             lookups: BTreeMap::new(),
             uid: rustix::process::geteuid().as_raw(),

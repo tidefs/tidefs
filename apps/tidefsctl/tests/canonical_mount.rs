@@ -820,6 +820,18 @@ fn mounted_truncate_keeps_inode_identity_and_never_resurrects_discarded_bytes() 
         .open(&path)
         .unwrap();
     let ino = file.metadata().unwrap().ino();
+    // Use raw flags; Rust OpenOptions rejects this combination before Linux.
+    let read_trunc = || {
+        rustix::fs::open(
+            &alias,
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::TRUNC,
+            rustix::fs::Mode::empty(),
+        )
+    };
+    let before = fs::read(&member).unwrap();
+    assert_eq!(read_trunc().unwrap_err(), rustix::io::Errno::OPNOTSUPP);
+    assert!(fs::read(&member).unwrap() == before);
+
     file.set_len(2).unwrap();
     file.set_len(6).unwrap();
     assert_eq!(fs::read(&alias).unwrap(), b"ab\0\0\0\0");
@@ -838,7 +850,9 @@ fn mounted_truncate_keeps_inode_identity_and_never_resurrects_discarded_bytes() 
             .truncate(true)
             .open(&alias)
     };
+    let before = fs::read(&member).unwrap();
     assert_eq!(trunc().unwrap_err().raw_os_error(), Some(24)); // EMFILE, before truncating
+    assert!(fs::read(&member).unwrap() == before);
     drop(held);
     assert_eq!(fs::read(&path).unwrap(), b"ab\0\0\0\0");
     drop(trunc().unwrap());
@@ -848,6 +862,9 @@ fn mounted_truncate_keeps_inode_identity_and_never_resurrects_discarded_bytes() 
     drop(file);
     let dir = unmount(guard);
     let guard = mount(dir, false, floor + 6);
+    let before = fs::read(&member).unwrap();
+    assert_eq!(read_trunc().unwrap_err(), rustix::io::Errno::ROFS);
+    assert!(fs::read(&member).unwrap() == before);
     for path in [path, alias] {
         let attr = fs::metadata(&path).unwrap();
         assert_eq!((attr.ino(), attr.nlink(), attr.len()), (ino, 2, 4));
