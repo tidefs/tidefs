@@ -418,3 +418,63 @@ fn exact_source_refusal_precedes_repair_and_append_for_both_writers() {
         assert_ne!(sector(&f, tail + B), [0; FRAME_BYTES]);
     }
 }
+
+#[test]
+fn barriers_refuse_a_different_valid_history_at_the_same_generation() {
+    use tidefs_local_member::{AttachedNamespace, AttachedVolume, RootStamp};
+    let t = tempfile::tempdir().unwrap();
+    // Both paths contain complete, valid histories with identical member IDs,
+    // geometry, dataset, generation and file length. Only the content differs.
+    for (i, target) in ["volume", "directory", "pinned file"]
+        .into_iter()
+        .enumerate()
+    {
+        let open = |path: &Path| -> Box<dyn FnMut() -> Result<RootStamp, Error>> {
+            if target == "volume" {
+                let mut a = AttachedVolume::open(path, ID, V, 0).unwrap();
+                Box::new(move || a.flush())
+            } else {
+                let mut a = AttachedNamespace::writable(path, ID, V, 0).unwrap();
+                let node = (target == "pinned file").then(|| a.lookup(b"file").unwrap());
+                Box::new(move || a.barrier(node))
+            }
+        };
+        let paths = [
+            t.path().join(format!("{i}-held")),
+            t.path().join(format!("{i}-other")),
+        ];
+        for (path, payload) in paths.iter().zip([b"one", b"two"]) {
+            let mut pool = LocalPool::create_new(path, ID, size(56)).unwrap();
+            if target == "volume" {
+                pool.create_volume(V, B).unwrap();
+                pool.write_volume(V, 0, payload).unwrap();
+            } else {
+                pool.create_filesystem(V).unwrap();
+                pool.create_file(V, b"file", payload).unwrap();
+            }
+        }
+        let mut barrier = open(&paths[0]);
+        let held = barrier().unwrap();
+        let alternate = open(&paths[1])().unwrap();
+        assert_eq!(held.generation, alternate.generation);
+        assert_ne!(held.digest, alternate.digest);
+        let original = fs::read(&paths[0]).unwrap();
+        let other = fs::read(&paths[1]).unwrap();
+        let f = raw(&paths[0]);
+        f.write_all_at(&other, 0).unwrap();
+        f.sync_all().unwrap();
+        assert_eq!(
+            MemberReader::open(&paths[1], ID)
+                .unwrap()
+                .recover_pool(held.generation.get())
+                .unwrap()
+                .stamp(),
+            alternate
+        );
+        assert!(matches!(barrier(), Err(Error::AmbiguousRoots)), "{target}");
+        assert!(other == fs::read(&paths[0]).unwrap());
+        f.write_all_at(&original, 0).unwrap();
+        f.sync_all().unwrap();
+        assert!(matches!(barrier(), Err(Error::WriterFenced)), "{target}");
+    }
+}

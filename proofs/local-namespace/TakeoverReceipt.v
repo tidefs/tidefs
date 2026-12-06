@@ -32,11 +32,27 @@ Variables (hash:Frame.hash_fn) (disk:Frame.disk) (c:RootHeader.context) (size:N)
  (rows:N->list (list N)->list (list N)->bool) (eqp:forall x y:FilesystemTrace.placement,{x=y}+{x<>y})
  (eqk:forall x y:Frame.key,{x=y}+{x<>y}) (eqc:forall x y:list N*nat,{x=y}+{x<>y}) (admit:list Catalog.envelope->bool).
 Local Abbreviation graph := (TakeoverGraph.review hash disk c size rows eqp eqk eqc admit).
-Definition owner links floor prior_even p b x y old roots stamp cursor := let new:=successor old roots stamp in
+Definition held_view links floor prior_even p b x y old roots stamp cursor := let new:=successor old roots stamp in
+ match gather links floor prior_even p b x y with GenesisScan.Retained rs=>if joined andb (pair_ok p b old) (pair_ok x y new) then TakeoverGraph.read_view hash disk c size rows eqp eqk eqc new (Some old) cursor rs else None|_=>None end.
+Definition owner links floor even p b x y old roots stamp cursor :=
+ match held_view links floor even p b x y old roots stamp cursor with
+ |Some v=>if admit (SelectedFile.entries v) then Some (SelectedFile.entries v) else None |None=>None end.
+Lemma held_source links floor even p b x y old roots stamp cursor v :
+ held_view links floor even p b x y old roots stamp cursor=Some v -> SelectedFile.source v=successor old roots stamp.
+Proof. unfold held_view;destruct (gather _ _ _ _ _ _ _);try discriminate.
+ destruct (joined _ _ _);try discriminate;intro V;apply TakeoverGraph.view_exact in V;tauto. Qed.
+Lemma held_mirrors links floor even p b x y old roots stamp cursor v :
+ held_view links floor even p b x y old roots stamp cursor=Some v ->
+ mirror p b=Some old /\ mirror x y=Some (successor old roots stamp).
+Proof. unfold held_view;destruct (gather _ _ _ _ _ _ _);try discriminate.
+ unfold joined;destruct (_ && _) eqn:J;try discriminate;intro _H.
+ apply Bool.andb_true_iff in J as [P T];split;now apply pair_ok_exact. Qed.
+Lemma owner_unfold links floor prior_even p b x y old roots stamp cursor : owner links floor prior_even p b x y old roots stamp cursor = let new:=successor old roots stamp in
  match gather links floor prior_even p b x y with GenesisScan.Retained rs=>if joined andb (pair_ok p b old) (pair_ok x y new) then graph new (Some old) cursor rs else None|_=>None end.
+Proof. unfold owner,held_view;destruct (gather _ _ _ _ _ _ _);[|destruct (joined _ _ _)];reflexivity. Qed.
 Theorem owner_exact links floor even p b x y old roots stamp cursor es : let new:=successor old roots stamp in VolumeCut.version old<VolumeCut.version new ->
  owner links floor even p b x y old roots stamp cursor=Some es <-> mirror p b=Some old /\ mirror x y=Some new /\ gather links floor even p b x y=GenesisScan.Retained [old;new] /\ graph new (Some old) cursor [old;new]=Some es.
-Proof. intros new G;unfold owner;fold new;destruct (gather _ _ _ _ _ _ _) as [err|rs] eqn:S;[intuition discriminate|];unfold joined;destruct (_ && _) eqn:J;[apply Bool.andb_true_iff in J as [P Q];pose proof (gathered _ _ _ _ _ _ _ _ _ _ G P Q S) as ->;rewrite <-!pair_ok_exact,P,Q;intuition|split;[discriminate|intros (P&Q&_);apply pair_ok_exact in P,Q;rewrite P,Q in J;discriminate]]. Qed.
+Proof. intros new G;rewrite owner_unfold;fold new;destruct (gather _ _ _ _ _ _ _) as [err|rs] eqn:S;[intuition discriminate|];unfold joined;destruct (_ && _) eqn:J;[apply Bool.andb_true_iff in J as [P Q];pose proof (gathered _ _ _ _ _ _ _ _ _ _ G P Q S) as ->;rewrite <-!pair_ok_exact,P,Q;intuition|split;[discriminate|intros (P&Q&_);apply pair_ok_exact in P,Q;rewrite P,Q in J;discriminate]]. Qed.
 Theorem owner_graph links floor even p b x y old roots stamp cursor es : let new:=successor old roots stamp in VolumeCut.version old<VolumeCut.version new ->
  owner links floor even p b x y old roots stamp cursor=Some es -> RootCatalog.load hash disk size c roots=Some es /\ Frontier.read_root hash disk c size roots=Some cursor /\
  forall e,In e es -> exists ps,PoolTrace.entry hash disk c size rows (SelectedFile.revision new) e=Some ps.

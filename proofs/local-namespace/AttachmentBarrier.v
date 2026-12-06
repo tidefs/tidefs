@@ -20,7 +20,7 @@ Definition reply active after := match admitted active with Some(h,v)=>sync (dat
 Theorem acknowledged epoch weak active after g : HandleSession.sessions epoch tag weak -> (forall h,slots n=Some h -> In (token h) weak) ->
  VolumeCut.version old<VolumeCut.version tip -> reply active after=Some g -> exists h v d es row,
  active=true /\ slots n=Some h /\ dataset h=id /\ inode h=n /\ HandleSession.birth (token h)=epoch /\ get store (HandleSession.serial (token h))=Some v /\
- after=Some d /\ g=VolumeCut.version tip /\ TakeoverReceipt.mirror p b=Some old /\ TakeoverReceipt.mirror x y=Some tip /\
+ after=Some d /\ g=BarrierView.stamp tip /\ TakeoverReceipt.mirror p b=Some old /\ TakeoverReceipt.mirror x y=Some tip /\
  RootCatalog.load hash d size ctx roots=Some es /\ Frontier.read_root hash d ctx size roots=Some cursor /\ Catalog.lookup id es=Some row /\ Catalog.tag row=PoolTrace.code PoolTrace.Filesystem /\ CrashFileView.open_view hash (RootCatalog.who ctx) size d (edge id n v)=Some(cached v).
 Proof. intros Hist InSlots G;unfold reply;destruct (admitted active) as [[h v]|] eqn:E;try discriminate.
  apply selected in E as (W&S&D&I&T&V);apply (HandleSession.token_identity _ _ _ Hist _ (InSlots h S)) in T.
