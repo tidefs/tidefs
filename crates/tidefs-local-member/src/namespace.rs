@@ -63,6 +63,9 @@ impl Filesystem {
     pub(super) fn has_mount_root_collision(&self) -> bool {
         self.inodes.contains_key(&NonZeroU64::MIN)
     }
+    pub(super) fn is_empty(&self) -> bool {
+        self.names.is_empty() && self.inodes.is_empty()
+    }
     fn lookup(&self, name: &[u8]) -> Result<(NonZeroU64, FramePlacement), Error> {
         valid_name(name)?;
         let n = *self.names.get(name).ok_or(Error::NameNotFound)?;
