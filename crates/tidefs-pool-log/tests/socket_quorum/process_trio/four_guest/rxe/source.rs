@@ -109,7 +109,7 @@ async fn serve() {
     .expect_err("served a waiting writer's recalled pair");
     assert!(matches!(
         reason,
-        tidefs_pool_log::write_rpc::FrameSourceError::NoPair(_)
+        tidefs_pool_log::write_rpc::FrameSourceError::NoPair{voter} if survivors.contains(&voter)
     ));
     println!("five guests: authenticated request for resident frame refused before either local recall poll: {reason}");
     assert!(matches!(

@@ -334,7 +334,7 @@ enrollment, takes a leader read barrier, and checks both rows in one applied
 snapshot. The rows must still be open, with different holder IDs, different
 leaves and the same logical root. The read does not append a decision.
 
-`tidefs-reader-pair/1` uses the ordinary data listener and one TLS stream per
+`tidefs-reader-pair/2` uses the ordinary data listener and one TLS stream per
 lookup. The `0x030d` request has the common 84-byte header and a 105-byte
 body: dataset, target slot and incarnation, own serial and applied index,
 logical root, peer holder ID and incarnation, and role (1 = source, 2 = sink).
@@ -344,13 +344,25 @@ leaf. Both leaves are nonempty and at most 16 KiB. The pinned voter, round,
 request bytes, caller leaf, declared length and authenticated end of stream
 must all match before the client constructs the ordered pair.
 
+If the snapshot contains no compatible pair, the voter sends `0x0311`: the
+complete request followed by the authenticated caller's leaf, with no peer
+fields. This answers only the exact request. It does not disclose which row
+failed, prove a return, or imply that a later lookup will have the same
+result. A follower or isolated leader that fails its read barrier sends
+neither a positive nor a negative reply. The client treats a timeout, a
+partial reply, or a connection without authenticated closure as no decision.
+The pair lookup requires `/2` on both ends; there is no fallback to `/1`.
+
 In `process_trio::pair`, a child source and a parent sink independently
 obtained the same pair on loopback through three voter processes. After the
 leader was killed, the surviving majority returned that pair. Once the source
 started its return, the sink could no longer discover it, although the sink's
-own grant remained open. `worker_io::pinned_pair_reply_must_match_call_and_end_cleanly`
-rejects an old round, swapped role, wrong requester leaf, overlong or short
-reply, trailing bytes, and a complete body without authenticated closure.
+own grant remained open. After the source returned, the leader answered the
+same request with a checked negative while it had a majority, but not after
+the second voter stopped. `worker_io::pinned_pair_reply_must_match_call_and_end_cleanly`
+rejects an old round, wrong voter, swapped role, wrong requester leaf,
+overlong or short reply, trailing bytes, and a body without authenticated
+closure for both reply kinds.
 
 A pair describes an observation, not a reservation for future work. The peers
 may query different snapshots; if either offer has changed, their setup

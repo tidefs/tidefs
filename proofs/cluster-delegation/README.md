@@ -221,7 +221,9 @@ ordered pair. A closed peer cannot be selected. A delayed result cannot make
 the holder accept work after that serial has been returned. The model assumes
 an authenticated principal and a post-barrier snapshot. Successful rediscovery
 takes both rows from one validated round; switching voters cannot reopen a
-retired local gate. `no_open_source_no_miss_route` rules out a route for a new
+retired local gate. `checked_decision_witness` covers negative replies too:
+the pair must be absent in an answering snapshot. Without a validated round,
+`no_validated_round_no_decision` gives an unknown outcome, not absence. `no_open_source_no_miss_route` rules out a route for a new
 miss if every validated snapshot omits the source or marks it closed. This
 does not invalidate a local hit under a still-open sink grant. In the opposite
 direction, `admitted_demand_has_current_pinned_rows` requires two open rows in

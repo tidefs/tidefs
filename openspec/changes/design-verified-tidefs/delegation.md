@@ -491,9 +491,10 @@ provisioned sink leaf, reads the bounded selector and route header, and
 retains that TLS connection. `FrameSource::serve` then looks up the current
 pair, even if the frame is already in the source cache. The request must match
 both leaves and the route context of that pair. Only a verified cache miss can
-load the selected frame from the voter that supplied the pair. `NoPair` means
-no frame transfer was attempted, not that the voter sent an authenticated
-refusal. A closed connection or timeout also yields no usable pair. A matched
+load the selected frame from the voter that supplied the pair. `NoPair { voter }`
+identifies the voter whose authenticated reply found no matching pair.
+`Lookup` instead reports a failed check or an inconclusive round, including
+a timeout. Neither path attempts a frame transfer or releases a grant. A matched
 local send completion is not a remote receipt.
 
 The demand setup has a bounded allowance for up to three pair lookup rounds
@@ -514,8 +515,10 @@ writes may retry the same syscall under the original absolute deadline.
 slot at most once. Connection loss, timeout or an incomplete stream can move
 the same read-only lookup to the next slot. Each attempt has its own deadline,
 TLS checks, correlation and quorum barrier; an explicit local permission or
-decoding error ends the pass. The result is one voter's complete checked pair,
-not two grants assembled from different replies. This API never submits or
+decoding error ends the pass. `locate_read_pair_outcome` returns the answering
+slot with `Some(pair)` or `None`. Both are final for that call; an interrupted
+round is neither. `locate_read_pair` maps checked absence to `PermissionDenied`
+for callers that require a pair. This API never submits or
 retries a verbs operation. The [five-guest check](five-guest-rxe.md) exercises
 it during a single block read interrupted between frame transfers. A second
 [ordering](five-guest-rxe.md#stop-the-leader-with-a-receive-outstanding) stops

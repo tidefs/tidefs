@@ -195,6 +195,15 @@ impl Client {
     }
     /// Discover a reader peer from one quorum-checked snapshot. A plan is not a grant.
     pub async fn read_pair(&self, id: u64, q: pairing::Lookup) -> io::Result<ReadPair> {
+        self.read_pair_outcome(id, q).await?.ok_or_else(denied)
+    }
+    /// A complete, pinned negative reply is `Ok(None)`. A failed read barrier,
+    /// bad stream, or unauthenticated refusal is not such a reply.
+    pub async fn read_pair_outcome(
+        &self,
+        id: u64,
+        q: pairing::Lookup,
+    ) -> io::Result<Option<ReadPair>> {
         if (q.own.scope.pool, q.own.scope.dataset) != (self.domain.pool, self.domain.dataset) {
             return Err(denied());
         }
@@ -216,11 +225,21 @@ impl Client {
         preferred: u64,
         q: pairing::Lookup,
     ) -> io::Result<(u64, ReadPair)> {
+        let (slot, pair) = self.locate_read_pair_outcome(preferred, q).await?;
+        Ok((slot, pair.ok_or_else(denied)?))
+    }
+    /// Return the slot and decision from one completed lookup. A checked
+    /// absence terminates the pass just like a checked pair.
+    pub async fn locate_read_pair_outcome(
+        &self,
+        preferred: u64,
+        q: pairing::Lookup,
+    ) -> io::Result<(u64, Option<ReadPair>)> {
         use io::ErrorKind::*;
         let first = index(preferred)?;
         for step in 0..self.peers.len() {
             let slot = ((first + step) % self.peers.len()) as u64 + 1;
-            match self.read_pair(slot, q).await {
+            match self.read_pair_outcome(slot, q).await {
                 Ok(pair) => return Ok((slot, pair)),
                 Err(e)
                     if step + 1 < self.peers.len()
@@ -329,8 +348,8 @@ impl Server {
                 .ok_or_else(denied)?;
             let q = pairing::Incoming::receive(&mut s, &local.holder, self.id, self.inc).await?;
             v.barrier().await?;
-            let pair = v.inspect(|t| q.resolve(t)).ok_or_else(denied)?;
-            return q.reply(&pair).await;
+            let resolved = v.inspect(|t| q.resolve(t));
+            return resolved.reply().await;
         }
         if protocol == WRITE_RECEIPT_ALPN {
             return self.serve_write_receipt(&mut s, &leaf, v).await;

@@ -86,14 +86,14 @@ async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
     assert_eq!(p.source().1, c[7].cert);
     assert_eq!(p.source().0.scope, reader_scope());
     let foreign = trio.client(&roots, &c[6]);
-    assert!(foreign.locate_read_pair(id, q).await.is_err());
-    assert!(client.locate_read_pair(0, q).await.is_err());
+    assert!(foreign.locate_read_pair_outcome(id, q).await.is_err());
+    assert!(client.locate_read_pair_outcome(0, q).await.is_err());
     let mut wrong = q;
     wrong.other.incarnation = inc(2);
-    assert!(client.locate_read_pair(id, wrong).await.is_err());
+    assert!(client.read_pair_outcome(id, wrong).await.unwrap().is_none());
     wrong = q;
     wrong.own.view.root_digest[0] ^= 1;
-    assert!(client.locate_read_pair(id, wrong).await.is_err());
+    assert!(client.read_pair_outcome(id, wrong).await.unwrap().is_none());
     trio.workers[id as usize - 1].kill();
     let (new, p2) = retry(async |id| client.read_pair(id, q).await).await;
     let (found, rediscovered) = client.locate_read_pair(id, q).await.unwrap();
@@ -106,7 +106,9 @@ async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
         report_from(&d.join("closing"), ch).await,
         p.source().0.serial.to_string()
     );
-    assert!(client.locate_read_pair(new, q).await.is_err());
+    let (answer, pair) = client.locate_read_pair_outcome(new, q).await.unwrap();
+    assert_eq!(answer, new);
+    assert!(pair.is_none());
     assert!(matches!(
         client.poll_recall(new, &sink, o.serial).await.unwrap(),
         tidefs_pool_log::write_rpc::RecallPoll::NoRecall
@@ -118,5 +120,18 @@ async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
         .unwrap();
     assert!(idx > p.source().0.view.applied_index);
     assert!(ch.wait().unwrap().success());
-    assert!(client.locate_read_pair(new, q).await.is_err());
+    let (answer, pair) = client.locate_read_pair_outcome(new, q).await.unwrap();
+    assert_eq!(answer, new);
+    assert!(pair.is_none());
+    // Same request and same negative local table, but no surviving majority.
+    let last_follower = 6 - id - new;
+    trio.workers[last_follower as usize - 1].kill();
+    assert!(
+        client.read_pair_outcome(new, q).await.is_err(),
+        "isolated voter certified absence"
+    );
+    assert!(
+        client.locate_read_pair_outcome(new, q).await.is_err(),
+        "transport failure became a negative decision"
+    );
 }

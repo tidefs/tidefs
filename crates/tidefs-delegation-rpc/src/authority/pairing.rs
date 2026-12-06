@@ -13,9 +13,10 @@ use tokio::{
     net::TcpStream,
 };
 use tokio_rustls::{client, server};
-pub const ALPN: &[u8] = b"tidefs-reader-pair/1";
+pub const ALPN: &[u8] = b"tidefs-reader-pair/2";
 const CALL: u16 = 0x030d;
 const REPLY: u16 = 0x030e;
+const ABSENT: u16 = 0x0311;
 const BODY: usize = 105;
 const REQUEST: usize = HEADER + BODY;
 const FIXED: usize = REQUEST + 18; // echoed call, remote serial/index, local leaf size
@@ -57,13 +58,13 @@ async fn send(s: &mut (impl AsyncWrite + Unpin), b: &[u8]) -> io::Result<()> {
     s.shutdown().await
 }
 impl Target {
-    fn reply(self, pool: [u8; 16], len: usize) -> [u8; HEADER] {
+    fn reply(self, pool: [u8; 16], kind: u16, len: usize) -> [u8; HEADER] {
         header(
             pool,
             (self.slot as u128).to_le_bytes(),
             self.inc,
             self.round,
-            REPLY,
+            kind,
             len,
         )
     }
@@ -118,9 +119,11 @@ impl Lookup {
         slot: u64,
         inc: Nz,
         round: Nz,
-    ) -> io::Result<ReadPair> {
+    ) -> io::Result<Option<ReadPair>> {
         let conn = s.get_ref().1;
-        if conn.protocol_version() != Some(ProtocolVersion::TLSv1_3)
+        if own_leaf == pin
+            || !(1..=MAX_LEAF).contains(&own_leaf.len())
+            || conn.protocol_version() != Some(ProtocolVersion::TLSv1_3)
             || conn.alpn_protocol() != Some(ALPN)
             || conn.peer_certificates().and_then(|c| c.first()) != Some(pin)
         {
@@ -132,8 +135,19 @@ impl Lookup {
         let mut h = [0; HEADER];
         s.read_exact(&mut h).await?;
         let len = u32::from_le_bytes(h[16..20].try_into().unwrap()) as usize;
+        // A miss echoes this entire canonical call and the authenticated
+        // requester leaf; it discloses no details about the other reservation.
+        if h == t.reply(self.own.scope.pool, ABSENT, REQUEST + own_leaf.len()) {
+            let mut absent = vec![0; REQUEST + own_leaf.len()];
+            s.read_exact(&mut absent).await?;
+            end(s).await?;
+            if absent[..REQUEST] != call || &absent[REQUEST..] != own_leaf.as_ref() {
+                return Err(bad());
+            }
+            return Ok(None);
+        }
         if !(FIXED + 2..=FIXED + MAX_LEAF * 2).contains(&len)
-            || h != t.reply(self.own.scope.pool, len)
+            || h != t.reply(self.own.scope.pool, REPLY, len)
         {
             return Err(bad());
         }
@@ -171,7 +185,7 @@ impl Lookup {
         if self.side == Side::Sink {
             members.swap(0, 1)
         }
-        Ok(ReadPair { members })
+        Ok(Some(ReadPair { members }))
     }
 }
 /// Carries the observed TLS principal and one canonical, fully received request.
@@ -189,7 +203,8 @@ impl<'a> Incoming<'a> {
         inc: Nz,
     ) -> io::Result<Self> {
         let conn = s.get_ref().1;
-        if conn.protocol_version() != Some(ProtocolVersion::TLSv1_3)
+        if !(1..=MAX_LEAF).contains(&local.leaf.len())
+            || conn.protocol_version() != Some(ProtocolVersion::TLSv1_3)
             || conn.alpn_protocol() != Some(ALPN)
             || conn.peer_certificates().and_then(|c| c.first()) != Some(&local.leaf)
         {
@@ -236,8 +251,16 @@ impl<'a> Incoming<'a> {
             leaf: local.leaf.clone(),
         })
     }
-    /// Use a single applied snapshot after a successful voter read barrier.
-    pub fn resolve(&self, table: &Reservations) -> Option<ReadPair> {
+    /// Consume this request against one applied snapshot after a successful
+    /// read barrier. The reply cannot be supplied by a different lookup.
+    pub fn resolve(self, table: &Reservations) -> Resolved<'a> {
+        let pair = self.pair_in(table);
+        Resolved {
+            request: self,
+            pair,
+        }
+    }
+    fn pair_in(&self, table: &Reservations) -> Option<ReadPair> {
         let q = self.lookup;
         if table.read_leaf(q.own) != Some(&self.leaf) {
             return None;
@@ -248,24 +271,40 @@ impl<'a> Incoming<'a> {
             Side::Sink => table.read_pair(other, q.own),
         }
     }
-    pub async fn reply(self, pair: &ReadPair) -> io::Result<()> {
-        let q = self.lookup;
+}
+/// A checked pair or absence bound to the exact incoming stream and request.
+pub struct Resolved<'a> {
+    request: Incoming<'a>,
+    pair: Option<ReadPair>,
+}
+impl Resolved<'_> {
+    pub async fn reply(self) -> io::Result<()> {
+        let Self { request, pair } = self;
+        let q = request.lookup;
+        let Some(pair) = pair else {
+            let len = REQUEST + request.leaf.len();
+            let mut b = Vec::with_capacity(HEADER + len);
+            b.extend(request.target.reply(q.own.scope.pool, ABSENT, len));
+            b.extend(q.call(request.target)?);
+            b.extend(request.leaf.as_ref());
+            return send(request.stream, &b).await;
+        };
         let (own, other) = match q.side {
             Side::Source => (pair.source(), pair.sink()),
             Side::Sink => (pair.sink(), pair.source()),
         };
-        if own.0 != q.own || own.1 != self.leaf || other.0.scope != q.other {
+        if own.0 != q.own || own.1 != request.leaf || other.0.scope != q.other {
             return Err(denied());
         }
         let len = FIXED + own.1.len() + other.1.len();
         let mut b = Vec::with_capacity(HEADER + len);
-        b.extend(self.target.reply(q.own.scope.pool, len));
-        b.extend(q.call(self.target)?);
+        b.extend(request.target.reply(q.own.scope.pool, REPLY, len));
+        b.extend(q.call(request.target)?);
         b.extend(other.0.serial.get().to_le_bytes());
         b.extend(other.0.view.applied_index.get().to_le_bytes());
         b.extend((own.1.len() as u16).to_le_bytes());
         b.extend(own.1.as_ref());
         b.extend(other.1.as_ref());
-        send(self.stream, &b).await
+        send(request.stream, &b).await
     }
 }

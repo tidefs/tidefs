@@ -26,17 +26,19 @@ pub struct SentFrame {
     pub voter: u64,
     pub loaded_from_voter: bool,
 }
-/// Distinguish a missing pair (no local verbs operation) from an error after
-/// handing the request to the transport. Neither variant is a return permit.
+/// Only `NoPair` means that a voter checked the request and found no pair.
+/// Neither that decision nor a lookup or transfer error permits a return.
 #[derive(Debug)]
 pub enum FrameSourceError {
-    NoPair(io::Error),
+    NoPair { voter: u64 },
+    Lookup(io::Error),
     Transfer(io::Error),
 }
 impl std::fmt::Display for FrameSourceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoPair(e) => write!(f, "no current read pair: {e}"),
+            Self::NoPair { voter } => write!(f, "voter {voter} found no current read pair"),
+            Self::Lookup(e) => write!(f, "read pair not established: {e}"),
             Self::Transfer(e) => write!(f, "frame transfer: {e}"),
         }
     }
@@ -44,7 +46,8 @@ impl std::fmt::Display for FrameSourceError {
 impl std::error::Error for FrameSourceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::NoPair(e) | Self::Transfer(e) => Some(e),
+            Self::NoPair { .. } => None,
+            Self::Lookup(e) | Self::Transfer(e) => Some(e),
         }
     }
 }
@@ -61,10 +64,10 @@ impl FrameSource<'_> {
         let (scope, leaf) = self.holder.principal();
         if self.offer.scope != scope || self.offer.mode != Access::Read || leaf != &self.client.leaf
         {
-            return Err(FrameSourceError::NoPair(super::denied()));
+            return Err(FrameSourceError::Lookup(super::denied()));
         }
         let (voter, pair) = rt
-            .block_on(self.client.locate_read_pair(
+            .block_on(self.client.locate_read_pair_outcome(
                 first,
                 Lookup {
                     own: self.offer,
@@ -72,7 +75,8 @@ impl FrameSource<'_> {
                     side: Role::Source,
                 },
             ))
-            .map_err(FrameSourceError::NoPair)?;
+            .map_err(FrameSourceError::Lookup)?;
+        let pair = pair.ok_or(FrameSourceError::NoPair { voter })?;
         let peer = DemandPeer {
             holder: self.holder,
             pair: &pair,

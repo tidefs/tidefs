@@ -218,67 +218,78 @@ async fn pinned_pair_reply_must_match_call_and_end_cleanly() {
     )
     .unwrap();
     let acceptor = scripted_service(roots, &c[0], ALPN);
-    let mut last = None;
-    for case in [
-        "valid",
-        "old call",
-        "other side",
-        "wrong requester",
-        "oversize",
-        "trailing",
-        "short",
-        "no close",
-    ] {
-        let server = async {
-            let (mut s, call) = accept(&l[0], acceptor.clone()).await;
-            assert_eq!(call.len(), 189);
-            let mut b = call.clone();
-            match case {
-                "old call" => b = last.take().unwrap(),
-                "other side" => b[188] = 1,
-                _ => (),
-            };
-            last = Some(call.clone());
-            b.extend(2u64.to_le_bytes());
-            b.extend(2u64.to_le_bytes());
-            let me = if case == "wrong requester" {
-                &c[5].cert
-            } else {
-                &c[3].cert
-            };
-            b.extend((me.len() as u16).to_le_bytes());
-            b.extend(me.as_ref());
-            b.extend(c[4].cert.as_ref());
-            let mut h = header(
-                &call,
-                1,
-                0x030e,
-                if case == "oversize" {
-                    u32::MAX
+    for absent in [false, true] {
+        let mut last = None;
+        for case in [
+            "valid",
+            "old call",
+            "other side",
+            "wrong requester",
+            "wrong slot",
+            "oversize",
+            "trailing",
+            "short",
+            "no close",
+        ] {
+            let server = async {
+                let (mut s, call) = accept(&l[0], acceptor.clone()).await;
+                assert_eq!(call.len(), 189);
+                let mut b = call.clone();
+                match case {
+                    "old call" => b = last.take().unwrap(),
+                    "other side" => b[188] = 1,
+                    _ => (),
+                }
+                last = Some(call.clone());
+                // Mutate the bytes without changing the length: the leaf
+                // comparison, rather than a length check, must catch this.
+                let mut me = c[3].cert.to_vec();
+                if case == "wrong requester" {
+                    me[0] ^= 1;
+                }
+                if absent {
+                    b.extend(me);
                 } else {
-                    b.len() as u32
-                },
-            );
-            if case == "short" {
-                b.pop();
+                    b.extend(2u64.to_le_bytes());
+                    b.extend(2u64.to_le_bytes());
+                    b.extend((me.len() as u16).to_le_bytes());
+                    b.extend(me);
+                    b.extend(c[4].cert.as_ref());
+                }
+                let mut h = header(
+                    &call,
+                    if case == "wrong slot" { 2 } else { 1 },
+                    if absent { 0x0311 } else { 0x030e },
+                    if case == "oversize" {
+                        u32::MAX
+                    } else {
+                        b.len() as u32
+                    },
+                );
+                match case {
+                    "short" => {
+                        b.pop();
+                    }
+                    "trailing" => b.push(0),
+                    _ => (),
+                }
+                h.extend(b);
+                s.write_all(&h).await.unwrap();
+                s.flush().await.unwrap();
+                if case != "no close" {
+                    s.shutdown().await.unwrap();
+                }
+            };
+            let ((), result) = tokio::join!(server, client.read_pair_outcome(1, q));
+            if case != "valid" {
+                assert!(result.is_err(), "accepted {case}, absent={absent}");
+            } else if absent {
+                assert!(result.unwrap().is_none());
+            } else {
+                let p = result.unwrap().unwrap();
+                assert_eq!(p.sink(), &(q.own, c[3].cert.clone()));
+                assert_eq!(p.source().1, c[4].cert);
             }
-            if case == "trailing" {
-                b.push(0);
-            }
-            h.extend(b);
-            s.write_all(&h).await.unwrap();
-            s.flush().await.unwrap();
-            if case != "no close" {
-                s.shutdown().await.unwrap();
-            }
-        };
-        let ((), result) = tokio::join!(server, client.read_pair(1, q));
-        if case == "valid" {
-            let p = result.unwrap();
-            assert_eq!(p.sink(), &(q.own, c[3].cert.clone()));
-            assert_eq!(p.source().1, c[4].cert);
-        } else {
-            assert!(result.is_err(), "accepted {case}")
         }
     }
 }

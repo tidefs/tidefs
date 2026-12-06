@@ -43,18 +43,31 @@ Proof. intros L R. apply reciprocal_pair in L as (x & y & _ & _ & -> & _ & -> & 
    cryptographic verification are assumptions here. A terminal refusal is not
    a grant; only an interrupted round advances to the next attempt. *)
 Inductive probe := Interrupted | Terminal | Validated (t:snapshot).
-Fixpoint locate attempts a b cert g idx digest role := match attempts with
+(* Outer None is an unknown outcome; Some None is a checked negative.
+   Once a snapshot answers, even negatively, later attempts are not read. *)
+Fixpoint observe_pair attempts a b cert g idx digest role := match attempts with
  | nil => None
- | cons Interrupted more => locate more a b cert g idx digest role
+ | cons Interrupted more => observe_pair more a b cert g idx digest role
  | cons Terminal _ => None
- | cons (Validated t) _ => lookup t a b cert g idx digest role end.
-Theorem located_pair_single_snapshot attempts a b cert g idx digest role p :
- locate attempts a b cert g idx digest role = Some p ->
- exists t, In (Validated t) attempts /\ lookup t a b cert g idx digest role = Some p.
+ | cons (Validated t) _ => Some (lookup t a b cert g idx digest role) end.
+Theorem checked_decision_witness attempts a b cert g idx digest role answer :
+ observe_pair attempts a b cert g idx digest role = Some answer ->
+ exists t, In (Validated t) attempts /\ lookup t a b cert g idx digest role = answer.
 Proof. induction attempts as [|r more IH]; simpl; [discriminate|].
  destruct r; simpl; [|discriminate|].
  - intro L. destruct (IH L) as (t & I & E). exists t. tauto.
- - intro L. exists t. tauto. Qed.
+ - intros [= <-]. exists t. tauto. Qed.
+Theorem no_validated_round_no_decision attempts a b cert g idx digest role :
+ (forall t, ~ In (Validated t) attempts) -> observe_pair attempts a b cert g idx digest role=None.
+Proof. intros H. destruct (observe_pair _ _ _ _ _ _ _ _) as [ans|] eqn:E; [|reflexivity].
+ apply checked_decision_witness in E as (t & I & _). contradiction (H t). Qed.
+Definition locate attempts a b cert g idx digest role :=
+ match observe_pair attempts a b cert g idx digest role with Some answer => answer | None => None end.
+Theorem located_pair_single_snapshot attempts a b cert g idx digest role p :
+ locate attempts a b cert g idx digest role = Some p ->
+ exists t, In (Validated t) attempts /\ lookup t a b cert g idx digest role = Some p.
+Proof. unfold locate. destruct (observe_pair _ _ _ _ _ _ _ _) as [answer|] eqn:E; [|discriminate].
+ intros ->. eapply checked_decision_witness; eauto. Qed.
 Theorem retired_located_pair_refuses attempts a b cert g idx digest p h es id :
  locate attempts a b cert g idx digest Source=Some p -> can_return h g=true ->
  begin_use (run es h) (serial_no (snd (fst p))) Read id=None.

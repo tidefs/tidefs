@@ -36,8 +36,9 @@ one frame.
 - Before either local reader polls for that recall, the sink sends a request
   using its previously valid pair. Guest 4 authenticates the request before
   queuing the writer. Frame 0 is still resident. With the writer waiting, the
-  source cannot obtain a current pair, so it refuses the request before setup
-  replies or verbs posts. The sink needs no receive drain. In the comparison
+  source receives a checked negative from a surviving voter and refuses the
+  request before setup replies or verbs posts. The test distinguishes that
+  negative from EOF or timeout. The sink needs no receive drain. In the comparison
   run that reused the earlier pair, the source recorded a matched send and the
   sink accepted frame 0. No run granted the writer early.
 
