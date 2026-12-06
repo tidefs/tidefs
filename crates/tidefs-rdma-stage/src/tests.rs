@@ -164,6 +164,21 @@ fn recv(id: u64) -> Completion {
     }
 }
 #[test]
+fn member_receive_cannot_report_success_without_a_destination() {
+    let f = Fixture::new();
+    let recovered = f.reader.recover_pool(0).unwrap();
+    let map = recovered.volume_projection(DATA).unwrap();
+    let (mut lane, state) = script(f.bytes);
+    lane.recv(&f.holder, f.recall.grant, &map, 0).unwrap();
+    state.borrow_mut().event = Some(recv(1));
+    assert!(matches!(
+        lane.poll_with(None, |_| Ok(())),
+        Err(Error::Read(CacheReadError::WrongView))
+    ));
+    assert!(f.holder.recall(&f.recall).unwrap().is_some());
+}
+
+#[test]
 fn recall_before_post_releases_unsubmitted_pin_without_touching_provider() {
     for send in [false, true] {
         let f = Fixture::new();

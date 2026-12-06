@@ -129,6 +129,60 @@ fn other_verified_view_at_same_ordinal_cannot_substitute_after_eviction() {
 }
 
 #[test]
+fn cache_only_completion_requires_verified_bytes_and_its_own_open_grant() {
+    use tidefs_delegation_rpc::{FrameUse, GateError, Recall};
+    let dir = tempfile::tempdir().unwrap();
+    let (r, bytes) = frame(0, 3, 0x31);
+    let a = holder(dir.path(), 1, 8, &[r]);
+    let b = holder(dir.path(), 2, 8, &[r]);
+    let cache = VolumeCache::default();
+    miss(&cache, &a, 0, 0)
+        .stage(vec![r], &[])
+        .unwrap()
+        .publish(&mut [])
+        .unwrap();
+    let bind = || FrameUse::begin_inline(&a, Nz::MIN, &cache, 0).unwrap();
+    let mut corrupt = bytes;
+    corrupt[FRAME_BYTES - 1] ^= 1;
+    assert!(matches!(
+        bind().install(&corrupt),
+        Err(CacheReadError::InvalidFrame)
+    ));
+    // An explicitly empty output is not the absence of an output. A length
+    // mismatch must abort installation as well as the copy.
+    assert!(matches!(
+        bind().publish(&bytes, &mut []),
+        Err(CacheReadError::Range)
+    ));
+    assert_eq!(miss(&cache, &b, 0, 1).missing_frames().unwrap(), [r]);
+    let late = bind();
+    let recall = Recall {
+        scope: scope(1),
+        grant: Nz::MIN,
+        correlation: Nz::MIN,
+        term: Nz::MIN,
+        config: Nz::MIN,
+    };
+    assert!(a.recall(&recall).unwrap().is_none());
+    assert!(matches!(
+        late.install(&bytes),
+        Err(CacheReadError::Gate(GateError::Retired))
+    ));
+    assert!(a.recall(&recall).unwrap().is_some());
+    assert_eq!(miss(&cache, &b, 0, 1).missing_frames().unwrap(), [r]);
+    FrameUse::begin_inline(&b, Nz::MIN, &cache, 0)
+        .unwrap()
+        .install(&bytes)
+        .unwrap();
+    let InlineLookup::Hit(read) = cache.inline(&b, Nz::MIN, 0, MAX_PAYLOAD).unwrap() else {
+        panic!("completed fill missing")
+    };
+    let mut out = [0x55; MAX_PAYLOAD];
+    read.publish(&mut out).unwrap();
+    assert_eq!(out, [0x31; MAX_PAYLOAD]);
+}
+
+#[test]
 fn a_missing_frame_does_not_hide_recall() {
     let dir = tempfile::tempdir().unwrap();
     let (r, _) = frame(0, 3, 0x31);
