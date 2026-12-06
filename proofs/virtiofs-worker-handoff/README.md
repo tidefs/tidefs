@@ -1,0 +1,21 @@
+# Start a single read-only virtiofs worker
+
+`tidefs-virtiofs-worker` serves one connection from an ARM64 Linux guest's VMM. It does not listen on a public socket, select a VM, or start QEMU. A trusted Linux supervisor must choose the export and provide the connection and RAM file independently of the vhost-user messages.
+
+Build the executable with `cargo build --locked -p tidefs-guest-ring --features canonical-lookup --bin tidefs-virtiofs-worker`. Pass these arguments in order:
+
+```text
+MEMBER_PATH POOL_ID MEMBER_ID DATASET_ID MIN_GENERATION VMM_PID GUEST_UID GUEST_GID GPA LENGTH FILE_OFFSET MAX_NODES
+```
+
+The three IDs are 16 bytes each, encoded as 32 hex digits. Use decimal integers for the other numeric fields. `GPA`, `LENGTH` and `FILE_OFFSET` describe the approved RAM window in bytes. `GUEST_UID` and `GUEST_GID` describe the guest file owner, not the host VMM credentials. Protect the member path and its parent directories against replacement by untrusted processes.
+
+1. Start the intended VMM and retain its process identity in the worker's PID namespace. If it is your child, do not reap it before the worker checks its PID; the mounted test keeps it unreaped until the worker exits. Do not copy the expected PID from the incoming socket. The peer check identifies the process at connection time, not one that obtains the socket later.
+2. Give the worker one endpoint of a private Unix `SOCK_SEQPACKET` socket pair as standard input. From the other endpoint send one `TFS1` packet (four literal bytes, no newline) with exactly two `SCM_RIGHTS` descriptors, in order: the connected, blocking Unix stream to the VMM and the independently approved RAM file. The file needs grow and shrink seals. The worker does not add seals. Do not pass the supervisor endpoint to the VMM.
+3. Supervise the worker and VMM with your own deadline. A successful worker exits zero and writes `TIDEFS-BASES <hiprio> <requests>` to stdout. A rejected handoff or disconnect before activation is not a successful export. Start a fresh worker and handoff for another attachment.
+
+After handoff, the worker gives vhost-user negotiation one ten-second deadline. Reads, capability replies, and completed setup messages share it. A shorter socket timeout supplied by a library caller shortens the budget. Expiry closes the setup receiver and drops pending descriptors. This deadline does not limit an active mount or bound time spent waiting for the supervisor handoff. The [deadline model](../virtiofs-setup-deadline/Deadline.v) checks the decision at each observed time, not Linux scheduling latency.
+
+The [Rocq model](Handoff.v) proves that a rejected guard cannot delegate, that a handoff delegates at most once, and that delegation preserves the supplied selection and descriptors. The [checker](../virtiofs-lookup-reply/check.py) compares the model's six emitted checks with the code the worker compiles. The kernel supplies socket credentials, descriptor identity and seals; the proofs do not establish those facts or verify the supervisor. The backend still compares the VMM's advertised RAM object and window with the authorized ones before mapping it.
+
+The [mounted test](../../validation/guest-virtiofs/README.md) runs the worker as a separate process. Its Linux rejection test runs without QEMU and checks that rejected handoffs consume no bytes from the VMM stream.

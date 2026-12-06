@@ -1,0 +1,1 @@
+{ let ok = socket_domain(&input)? == AddressFamily::UNIX && socket_type(&input)? == SocketType::SEQPACKET && !socket_acceptconn(&input)?; if !ok { return Err(invalid("worker requires local seqpacket input")); } }

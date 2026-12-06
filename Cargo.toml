@@ -150,6 +150,8 @@ members = [
   "crates/tidefs-compression",
   "crates/tidefs-frame",
   "crates/tidefs-canonical-frame",
+  "crates/tidefs-guest-ring",
+  "crates/tidefs-guest-queue",
   "crates/tidefs-local-member",
   "crates/tidefs-incremental-job-core",
   "crates/tidefs-replicated-object-store",

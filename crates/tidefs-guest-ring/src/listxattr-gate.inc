@@ -1,0 +1,1 @@
+if capacity != if size == 0 { 8 } else { size } { return Err(invalid("LISTXATTR reply capacity")); } else if request_owner != owner { Some(13) } else if padding != 0 { Some(95) } else if node != 1 && (node == 0 || credits.count(node) == 0) { Some(116) } else { None }

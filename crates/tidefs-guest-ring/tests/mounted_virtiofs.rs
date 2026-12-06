@@ -1,0 +1,490 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#![forbid(unsafe_code)]
+
+const EXPECTED: [&str; 15] = include!("support/probe-trace.inc");
+// Read at most one byte past the fixture's end: an oversized member cannot
+// exhaust memory or be mistaken for an exact match of its original prefix.
+fn capture(reader: impl std::io::Read, size: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let limit = u64::try_from(size)
+        .ok()
+        .and_then(|n| n.checked_add(1))
+        .ok_or_else(|| std::io::Error::other("invalid fixture size"))?;
+    let mut bytes = Vec::new();
+    reader.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+fn same_member(size: usize, before: &[u8], after: &[u8]) -> bool {
+    include!("support/probe-member.inc")
+}
+fn verdict(prior: bool, unchanged: bool) -> bool {
+    include!("support/probe-verdict.inc")
+}
+
+#[test]
+fn full_member_check_rejects_a_changed_byte_or_length() {
+    let before = b"abcd";
+    for (after, matches) in [
+        (&b"abcd"[..], true),
+        (b"Abcd", false),
+        (b"abCd", false),
+        (b"abcD", false),
+        (b"abc", false),
+        (b"abcde12345", false),
+    ] {
+        let observed = capture(after, before.len()).unwrap();
+        assert_eq!(observed.len(), after.len().min(before.len() + 1));
+        let unchanged = same_member(before.len(), before, &observed);
+        assert_eq!(verdict(true, unchanged), matches);
+        assert!(!verdict(false, unchanged));
+    }
+    assert!(!same_member(5, before, before));
+    assert!(!same_member(3, before, before));
+}
+fn space_matches(serial: &str, free: u64) -> bool {
+    let expected = format!("TIDEFS-SPACE:free={free}");
+    serial
+        .lines()
+        .filter(|line| line.starts_with("TIDEFS-SPACE:"))
+        .eq([expected.as_str()])
+}
+
+#[test]
+fn free_count_must_match_once() {
+    let report = "TIDEFS-SPACE:free=42\r\n";
+    assert!(space_matches(report, 42));
+    assert!(!space_matches(report, 41));
+    assert!(!space_matches("", 42));
+    assert!(!space_matches(&report.repeat(2), 42));
+}
+fn accepted(serial: &str, backend: bool, qemu: bool, quiet: bool) -> bool {
+    let marks = serial
+        .lines()
+        .filter_map(|line| line.trim_end_matches('\r').strip_prefix("TIDEFS-MOUNT:"));
+    include!("support/probe-accept.inc")
+}
+
+#[test]
+fn a_zero_exit_cannot_hide_a_missing_or_failed_observation() {
+    let serial = EXPECTED.map(|s| format!("TIDEFS-MOUNT:{s}\r\n")).concat();
+    assert!(accepted(&serial, true, true, true));
+    for mark in EXPECTED {
+        let line = format!("TIDEFS-MOUNT:{mark}\r\n");
+        assert!(!accepted(&serial.replace(&line, ""), true, true, true));
+    }
+    assert!(!accepted(
+        &(serial.clone() + "TIDEFS-MOUNT:failed-1\n"),
+        true,
+        true,
+        true
+    ));
+    assert!(!accepted(&serial, false, true, true));
+    assert!(!accepted(&serial, true, false, true));
+    assert!(!accepted(&serial, true, true, false));
+}
+
+#[cfg(all(target_os = "linux", feature = "canonical-lookup"))]
+mod linux {
+    use super::*;
+    use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
+    use rustix::net::{
+        sendmsg, socketpair, AddressFamily, SendAncillaryBuffer, SendAncillaryMessage, SendFlags,
+        SocketFlags, SocketType,
+    };
+    use std::{
+        env,
+        fs::File,
+        io::{self, IoSlice, Read, Write},
+        mem::MaybeUninit,
+        os::{
+            fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+            unix::net::{UnixListener, UnixStream},
+        },
+        path::{Path, PathBuf},
+        process::{Child, Command, ExitStatus, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+    use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+
+    fn asset(key: &str) -> PathBuf {
+        let p = PathBuf::from(env::var_os(key).unwrap_or_else(|| {
+            panic!("set {key} as described in validation/guest-virtiofs/README.md")
+        }));
+        assert!(p.is_file(), "{key} is not a regular file: {p:?}");
+        p
+    }
+    fn log(path: &Path) -> io::Result<String> {
+        let f = File::open(path)?;
+        let mut buf = Vec::new();
+        f.take(1024 * 1024 + 1).read_to_end(&mut buf)?;
+        if buf.len() > 1024 * 1024 {
+            return Err(io::Error::other("probe log exceeds 1 MiB"));
+        }
+        Ok(String::from_utf8_lossy(&buf).into_owned())
+    }
+    #[derive(Debug, Copy, Clone)]
+    enum LockStage {
+        Mounted,
+        AfterShutdown,
+    }
+    fn check_import(member: &Path, id: MemberIdentity, stage: LockStage) -> io::Result<()> {
+        let owned = LocalPool::import(member, id, 0);
+        let result = &owned;
+        if include!("support/probe-lock.inc") {
+            return Ok(());
+        }
+        Err(io::Error::other(match result {
+            Ok(_) => format!("writer import unexpectedly succeeded at {stage:?}"),
+            Err(e) => format!("writer import at {stage:?}: {e:?}"),
+        }))
+    }
+
+    struct Managed(Child);
+    impl Drop for Managed {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    impl Managed {
+        fn wait_until(&mut self, end: Instant) -> io::Result<ExitStatus> {
+            loop {
+                if let Some(status) = self.0.try_wait()? {
+                    return Ok(status);
+                }
+                let left = end.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "child deadline"));
+                }
+                thread::sleep(left.min(Duration::from_millis(20)));
+            }
+        }
+    }
+    fn worker_input(tag: &[u8], rights: &[BorrowedFd<'_>]) -> io::Result<OwnedFd> {
+        let (tx, rx) = socketpair(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC,
+            None,
+        )?;
+        let mut buf = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
+        let mut aux = SendAncillaryBuffer::new(&mut buf);
+        if !rights.is_empty() && !aux.push(SendAncillaryMessage::ScmRights(rights)) {
+            return Err(io::Error::other("cannot send worker rights"));
+        }
+        if sendmsg(&tx, &[IoSlice::new(tag)], &mut aux, SendFlags::empty())? != tag.len() {
+            return Err(io::Error::other("short worker handoff"));
+        }
+        Ok(rx)
+    }
+    fn worker_command(input: OwnedFd, path: &Path, pid: u32, len: u64) -> Command {
+        // The override is only for a test binary copied into another Linux VM.
+        let mut cmd = Command::new(
+            env::var_os("TIDEFS_PROBE_WORKER")
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_tidefs-virtiofs-worker").into()),
+        );
+        cmd.stdin(Stdio::from(input))
+            .arg(path)
+            .args(["11".repeat(16), "12".repeat(16), "13".repeat(16)])
+            .args([
+                "0",
+                &pid.to_string(),
+                "0",
+                "0",
+                "1073741824",
+                &len.to_string(),
+                "0",
+                "8",
+            ]);
+        cmd
+    }
+    fn read_bases(line: &str) -> io::Result<(u16, u16)> {
+        let mut fields = line.split_whitespace();
+        let number = |s: Option<&str>| s.and_then(|x| x.parse::<u16>().ok());
+        match (
+            fields.next(),
+            number(fields.next()),
+            number(fields.next()),
+            fields.next(),
+        ) {
+            (Some("TIDEFS-BASES"), Some(h), Some(r), None) => Ok((h, r)),
+            _ => Err(io::Error::other("invalid worker base report")),
+        }
+    }
+    #[test]
+    fn worker_rejects_bad_handoffs_before_touching_the_peer() {
+        use std::{io::Write, net::Shutdown};
+        let ram: File = memfd_create(
+            "test-worker",
+            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+        )
+        .unwrap()
+        .into();
+        ram.set_len(4096).unwrap();
+        fcntl_add_seals(&ram, SealFlags::GROW | SealFlags::SHRINK).unwrap();
+        let unsealed: File = memfd_create(
+            "test-worker-no-seals",
+            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+        )
+        .unwrap()
+        .into();
+        unsealed.set_len(4096).unwrap();
+        let pid = std::process::id();
+        #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+        enum Bad {
+            Channel,
+            Tag,
+            TooLong,
+            FewRights,
+            ExtraRights,
+            WrongPid,
+            Unsealed,
+            OutsideRam,
+            Nonblocking,
+        }
+        use Bad::*;
+        for case in [
+            Channel,
+            Tag,
+            TooLong,
+            FewRights,
+            ExtraRights,
+            WrongPid,
+            Unsealed,
+            OutsideRam,
+            Nonblocking,
+        ] {
+            let (peer, mut frontend) = UnixStream::pair().unwrap();
+            let mut observer = peer.try_clone().unwrap();
+            frontend.write_all(b"untouched").unwrap();
+            frontend.shutdown(Shutdown::Write).unwrap();
+            if case == Nonblocking {
+                peer.set_nonblocking(true).unwrap();
+            }
+            let rights = match case {
+                FewRights => vec![peer.as_fd()],
+                ExtraRights => vec![peer.as_fd(), ram.as_fd(), ram.as_fd()],
+                Unsealed => vec![peer.as_fd(), unsealed.as_fd()],
+                _ => vec![peer.as_fd(), ram.as_fd()],
+            };
+            let tag = match case {
+                Tag => &b"BAD!"[..],
+                TooLong => &b"TFS1extra"[..],
+                _ => &b"TFS1"[..],
+            };
+            let input = if case == Channel {
+                UnixStream::pair().unwrap().0.into()
+            } else {
+                worker_input(tag, &rights).unwrap()
+            };
+            let out = worker_command(
+                input,
+                Path::new("/unused-by-worker"),
+                if case == WrongPid { pid + 1 } else { pid },
+                if case == OutsideRam { 8192 } else { 4096 },
+            )
+            .output()
+            .unwrap();
+            assert!(!out.status.success());
+            assert!(out.stdout.is_empty());
+            assert!(!out.stderr.is_empty(), "missing diagnostic for {case:?}");
+            let mut left = Vec::new();
+            observer.read_to_end(&mut left).unwrap();
+            assert_eq!(left, b"untouched");
+        }
+    }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn mount_read_unmount() {
+        const FIXTURE_BYTES: u64 = 2 * LABEL_AREA_BYTES + 1024 * 1024;
+        let kernel = asset("TIDEFS_PROBE_KERNEL");
+        let initrd = asset("TIDEFS_PROBE_INITRD");
+        let t = tempfile::tempdir().unwrap();
+        let member = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [17; 16],
+            member: [18; 16],
+        };
+        let dataset = DatasetId([19; 16]);
+        {
+            let mut p = LocalPool::create_new(&member, id, FIXTURE_BYTES).unwrap();
+            p.create_filesystem(dataset).unwrap();
+            p.create_file(dataset, b"other", b"second").unwrap();
+            // 63 distinct 64-byte records, including embedded NULs.
+            let records: String = (0..63).map(|i| format!("{i:04}\0{:059}", i + 1)).collect();
+            assert_eq!(records.len(), 4032);
+            p.create_file(dataset, b"records", records.as_bytes())
+                .unwrap();
+        }
+        // The writer is closed; no probe process or reader has opened the member yet.
+        let size_bytes = usize::try_from(FIXTURE_BYTES).unwrap();
+        let snapshot = || File::open(&member).and_then(|f| capture(f, size_bytes));
+        let before = snapshot().expect("read baseline fixture");
+        assert_eq!(
+            before.len(),
+            size_bytes,
+            "unexpected initial fixture length"
+        );
+        // Independently recover the fixture, without using the STATFS encoder.
+        let free = {
+            let reader = tidefs_local_member::MemberReader::open(&member, id).unwrap();
+            reader.recover_pool(0).unwrap().remaining_append_bytes() / 4096
+        };
+        let ram: File = memfd_create(
+            "tidefs-mount-probe",
+            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+        )
+        .unwrap()
+        .into();
+        let size = 192u64 << 20;
+        ram.set_len(size).unwrap();
+        fcntl_add_seals(&ram, SealFlags::GROW | SealFlags::SHRINK).unwrap();
+        let socket = t.path().join("fs.sock");
+        let sockpath = socket.to_str().expect("UTF-8 TMPDIR required");
+        assert!(
+            !sockpath.contains(','),
+            "QEMU socket path cannot contain a comma"
+        );
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let serial = t.path().join("serial");
+        let diag = t.path().join("qemu.stderr");
+        let child = Command::new(
+            env::var_os("TIDEFS_PROBE_QEMU").unwrap_or_else(|| "qemu-system-aarch64".into()),
+        )
+        .args([
+            "-machine",
+            "virt,memory-backend=ram",
+            "-cpu",
+            "cortex-a57",
+            "-accel",
+            "tcg",
+            "-m",
+            "192M",
+            "-smp",
+            "1",
+            "-nodefaults",
+            "-nic",
+            "none",
+            "-nographic",
+            "-monitor",
+            "none",
+            "-serial",
+            "stdio",
+            "-object",
+            &format!(
+                "memory-backend-file,id=ram,share=on,size={size},mem-path=/proc/{}/fd/{}",
+                std::process::id(),
+                ram.as_raw_fd()
+            ),
+            "-kernel",
+        ])
+        .arg(kernel)
+        .arg("-initrd")
+        .arg(initrd)
+        .args([
+            "-append",
+            "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4",
+            "-no-reboot",
+            "-chardev",
+            &format!("socket,id=fs,path={sockpath}"),
+            "-device",
+            "vhost-user-fs-pci,chardev=fs,tag=tidefs-ro,queue-size=16",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(File::create(&serial).unwrap())
+        .stderr(File::create(&diag).unwrap())
+        .spawn()
+        .expect("start ARM64 QEMU");
+        let end = Instant::now() + Duration::from_secs(45);
+        let mut vm = Managed(child);
+        let pid = vm.0.id();
+        let backend = (|| -> io::Result<_> {
+            let peer = loop {
+                match listener.accept() {
+                    Ok((p, _)) => break p,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < end => {
+                        if let Some(status) = vm.0.try_wait()? {
+                            return Err(io::Error::other(format!(
+                                "QEMU exited before connecting: {status}"
+                            )));
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => return Err(e),
+                }
+            };
+            // Do not reap QEMU until the worker has checked SO_PEERCRED. Its
+            // numeric PID must not become available to another process.
+            let input = worker_input(b"TFS1", &[peer.as_fd(), ram.as_fd()])?;
+            drop(peer);
+            let worker_out = t.path().join("worker.stdout");
+            let worker_err = t.path().join("worker.stderr");
+            let mut worker = Managed(
+                worker_command(input, &member, pid, size)
+                    .stdout(File::create(&worker_out)?)
+                    .stderr(File::create(&worker_err)?)
+                    .spawn()?,
+            );
+            // PID 1 holds the mount and cannot continue until the writer attempt
+            // finishes. No timing assumption about how quickly the guest unmounts.
+            loop {
+                if log(&serial)?.lines().any(|l| l == "TIDEFS-LOCK:waiting") {
+                    break;
+                }
+                if let Some(status) = worker.0.try_wait()? {
+                    return Err(io::Error::other(format!(
+                        "worker {status} before mounted lock check: {}",
+                        log(&worker_err)?
+                    )));
+                }
+                if Instant::now() >= end {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "guest did not reach mounted lock check",
+                    ));
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            check_import(&member, id, LockStage::Mounted)?;
+            vm.0.stdin
+                .take()
+                .ok_or_else(|| io::Error::other("missing guest serial input"))?
+                .write_all(b"writer-busy\n")?;
+            let status = worker.wait_until(end)?;
+            let diag = log(&worker_err)?;
+            if !status.success() || !diag.is_empty() {
+                return Err(io::Error::other(format!("worker {status}: {diag}")));
+            }
+            read_bases(&log(&worker_out)?)
+        })();
+        if backend.is_err() {
+            let _ = vm.0.kill();
+        }
+        let status = vm.wait_until(end);
+        let serial = log(&serial).unwrap();
+        let diag = log(&diag).unwrap();
+        let after = snapshot();
+        let unchanged = after
+            .as_ref()
+            .is_ok_and(|bytes| same_member(size_bytes, &before, bytes));
+        let lock_trace = serial
+            .lines()
+            .filter_map(|s| s.strip_prefix("TIDEFS-LOCK:"));
+        let prior = lock_trace.eq(["waiting", "continued"])
+            && space_matches(&serial, free)
+            && accepted(
+                &serial,
+                backend.is_ok(),
+                status.as_ref().is_ok_and(ExitStatus::success),
+                diag.is_empty(),
+            );
+        let passed = verdict(prior, unchanged);
+        let member_read_error = after.err();
+        assert!(passed,"mounted probe failed: backend={backend:?}, QEMU={status:?}, member unchanged={unchanged}, member read error={member_read_error:?}\nQEMU stderr:\n{diag}\nguest serial:\n{serial}");
+        // A successful import may publish ownership; it must follow the unchanged-byte check.
+        check_import(&member, id, LockStage::AfterShutdown).unwrap();
+        eprintln!("mounted probe: read-only mount, exact bytes, unmount, guest poweroff; writer busy while mounted, imported after shutdown; backend={backend:?}, QEMU exit 0, empty stderr; free frames={free}; {size_bytes} member bytes unchanged");
+    }
+}

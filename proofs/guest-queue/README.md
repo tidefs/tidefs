@@ -1,0 +1,121 @@
+# Synchronous guest queue: lifetime and Rust correspondence
+
+`./proofs/guest-queue/check.sh` checks the queue model, its finite trace
+examples, and the assumption reports. It needs Rocq 9.3.0 with Stdlib.
+`./proofs/guest-queue/verify-ticket.py` checks the concrete Rust predicate.
+`./proofs/guest-queue/verify-registers.py` checks the constructor and mutable
+register bank together with the predicate it calls.
+The Python checks need the same Rocq and `verus` on `PATH` (or set `VERUS`
+to its absolute path). All checks build in a temporary directory without a
+VMM or storage device. Both positive checks and all nine mutation checks ran with Verus `0.2026.11.29.f823b28` (`--no-cheating --compile`), its
+bundled Z3 4.16.0 and Rust 1.100.0 on macOS ARM64. The ordinary `no_std`
+crate also builds for `aarch64-unknown-linux-gnu` with the workspace toolchain.
+The Verus run verifies the source predicate, not that cross-compiled binary.
+
+The chain of evidence is:
+
+1. `QueueLifetime.v`: `legal` is the transition relation. `eval_exact`
+   proves both directions between it and the executable step. `QueueCases.v`
+   lifts that result to finite traces of any length.
+2. `TicketGuard.v`: `guard_touch` and `guard_finish` show that the small
+   Boolean expression `guard` accepts **if and only if** that ticket may touch
+   the mapping or finish in `legal`. These theorems do not assume that the
+   caller already checked the ticket. `Touch` returns the unchanged state;
+   `Finish` consumes the request, so a caller must apply its transition.
+3. `verify-ticket.py`: Rocq prints the expression for that very `guard`.
+   The script puts it in a Verus postcondition for the actual `allows_ticket`
+   source in `crates/tidefs-guest-queue/src/ticket.rs`. It names the return
+   value without changing the body. Removing the epoch or serial comparison
+   must fail verification. Rejecting valid accesses during draining must fail
+   as well: conformance is not just rejecting unsafe operations.
+
+4. `RegisterStep.v` expresses the transition as nine guarded edits to a register
+   bank. `dispatch_exact` relates the exact reply (including the issued ticket)
+   and *all* four register values to `eval`. `calls_refine` lifts the result to
+   arbitrary finite sequences, including refused calls. No assumption that the
+   caller submits a well-ordered trace is needed.
+5. `RegisterSpec.v` prints those same edits as postconditions on the entry
+   and final values of Rust's mutable receiver. `verify-registers.py` checks
+   `Registers::new`, `Registers::apply` and `allows_ticket` without replacing
+   any executable body. The limit and slot count are immutable, and arithmetic
+   is checked at the actual `u64` widths. The checker must reject changing a
+   counter increment, acknowledging a busy stop, admitting head `slots`,
+   changing registers on refusal, or issuing the caller's serial. The opcode,
+   tag and edit printers and the constructor's entry-state annotation are small
+   trusted correspondence code, not independently verified compilers.
+
+**Ticket-expression bridge:** review the five spellings in `atom_text`, the `&&`/`||`
+printer, the phase codes, and the script that passes the printed expression
+and source to Verus. Each equality uses like-width unsigned fields: `u8`
+phase, `u64` epoch and serial, `u16` descriptor heads. Within those widths,
+unsigned equality agrees with equality on the corresponding Rocq naturals.
+The checked Rust source is not a proof of Rust compiler or machine code.
+
+The `with_queue` API owns a private register bank and gives tickets a lifetime
+specific to that queue. `cargo test --locked -p tidefs-guest-queue` exercises
+head reuse before and after a stop. Its two compile-fail examples check that
+safe callers cannot export a ticket from the scope or use it on a second queue.
+The Rust type checker and these tests cover the wrapper; the Verus register
+proof does not prove the higher-ranked lifetime mechanism or the callback.
+
+## Pinned split-ring completion
+
+`tidefs-guest-ring` owns one fixed `MmapRegion` and the queue registers. For a
+nonempty available ring, it admits the head and runs the decoder and writes
+under one ticket. It checks every output range before the first payload write.
+It releases its mapping before `stop()` returns an index fit to acknowledge.
+Failure after *any* attempted write requires closing the connection, not
+retrying or replying to stop. Some bytes, or even the final used index, may
+already be visible. There is no rollback promise.
+
+`Completion.v` proves the program attempts a prefix of payload → status → used
+element → release-index, never retries a step, and reopens admission only on
+successful publication and ticket retirement. It also checks the guard that
+arms before entering fallible work. `proofs/guest-queue/check-completion.py`
+compares the two Rust expressions included by the real ring code byte for byte
+with Rocq's output. Run it alongside `check.sh`; only use `--write` to update
+the expressions after reviewing a model change.
+
+`cargo test --locked -p tidefs-guest-ring` uses two shared mappings of one
+real file. It checks index wrap, same-head reuse, normal stop, a bad late
+output range, an unwind, a partial payload copy, and a reported error *after*
+each of the four stores. The observer sees the new index after a failed
+release, but the backend still refuses both retry and stop. These are CPU
+shared-memory tests, not a Linux virtio driver or a physical DMA run.
+
+**Trusted boundaries:** the small emitters and ordinary Rust error/unwind
+semantics; the audited `Stores` and stop call sites; the atomics and mapping
+lifetime supplied by `vm-memory` and the OS. The VMM must authorize and keep
+the backing file fixed. Translation of a VMM memory table, notification, and
+control replies are not verified by the completion model. The adapter is not
+yet a block export.
+
+## Direct block descriptors
+
+The service receives an owned header projection (`kind`, `sector`), copied
+input bytes, and the number of writable payload bytes. It returns bytes or an
+error status, never a guest address. The ring adapter uses the admitted head
+to find the header, payload, and terminal status. It saves the destinations
+before calling the service; later guest edits cannot redirect a write. The
+single-region profile requires a separate 16-byte header, up to 32 nonempty
+data segments of one direction (128 KiB total), and a one-byte writable status.
+It refuses table overlaps, aliased extents, unsupported flags, and revisits.
+An error status leaves even a valid writable payload untouched.
+
+In `Descriptor.v`, `walked_response_authorized` proves that every byte in a
+planned payload or status write lies in a reachable writable descriptor.
+Used-ring metadata has its own authorization in the completion path. The model
+uses private per-index observations, not an atomic snapshot of all guest RAM.
+The Rust role classifier is the emitted four-row model (`rows_exact`). The
+byte decoder, GPA translation, loop, and byte scatter are hand-written; the
+model theorem is **not** a source proof of those functions. Rust also rejects
+mixed data directions and enforces the finite profile limits.
+
+`check-completion.py` checks the emitted classifier and a 512-case Rocq
+oracle. `cargo test --locked -p tidefs-guest-ring` feeds that entire family to
+the actual ring and compares service admission, destination bytes, used length,
+and publication. Other tests change descriptors after admission and exercise
+out-of-range addresses, aliases, and wrong-length service replies. The family
+is exhaustive only for the chosen four-slot graph, not for the wire protocol.
+
+The shared ring does not constitute a guest block export. For the mounted filesystem consumer see the [virtiofs probe](../../validation/guest-virtiofs/README.md).

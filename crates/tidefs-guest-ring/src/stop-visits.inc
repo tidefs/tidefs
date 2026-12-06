@@ -1,0 +1,1 @@
+match (lanes[0].is_some(), lanes[1].is_some()) { (true, true) => self.service_turn()?, (true, false) => FileTurn { hiprio: self.step_forget()?, requests: Ok(old_r) }, (false, true) => FileTurn { hiprio: old_h, requests: self.step_lookup() }, (false, false) => FileTurn { hiprio: old_h, requests: Ok(old_r) } }

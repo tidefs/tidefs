@@ -1,0 +1,1 @@
+match name.strip_suffix(&[0]) { None => Some(22), Some(k) if k.is_empty() || k.contains(&0) => Some(22), Some(k) => match k.strip_prefix(b"user.") { None => Some(95), Some([]) => Some(22), Some(_) => None } }

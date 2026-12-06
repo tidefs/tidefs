@@ -1,0 +1,83 @@
+# Mounted read-only virtiofs regression
+
+Run this opt-in test to check a mounted TideFS read through an ARM64 Linux guest. The test creates a disposable TideFS member in a private directory, serves it through a separate [`tidefs-virtiofs-worker` process](../../proofs/virtiofs-worker-handoff/README.md), and starts QEMU with no network or disk. The guest mounts `tidefs-ro` read-only and checks that opening `/mnt/absent` fails with `ENOENT`. On the same mount, it reads the six bytes in `/mnt/other`, then uses BusyBox `cat` to copy `/mnt/records` to the initramfs. It compares all 4,032 bytes against an independently generated binary file. A guest helper then seeks to an embedded NUL, reads it back, finds the hole at EOF, and checks for `ENXIO` when either seek starts at or beyond EOF. On `/mnt/other`, it reads one byte, calls `fsync` and `fdatasync` on the same descriptor, and checks that the next read returns the remaining five bytes. Before unmounting, the guest calls `listxattr` on `/mnt` and `/mnt/other`. It expects a size of zero and no change to the supplied name buffer. It then checks that `getxattr` returns `ENODATA` for `user.absent` on both paths, without writing a value.
+
+## Run on a Linux host
+
+Use a trusted ARM64 kernel with initramfs, PL011 console, procfs, sysfs, devtmpfs, PCI and virtiofs support. Supply a matching ARM64 static BusyBox with `sh`, `mount`, `umount`, `insmod`, `awk`, `dd`, `cat`, `cmp` and `poweroff`. If the kernel uses modules, supply uncompressed `.ko` files for the PCI host, virtio PCI, FUSE, virtiofs and their dependencies in load order. The initramfs builder needs Python 3 with gzip support and a C compiler with static libc for ARM64 Linux. It uses `aarch64-linux-gnu-gcc` by default. To use another compiler, set `GUEST_CC` to its executable or to a wrapper script. On native ARM64 Linux with static libc installed, `GUEST_CC=cc` works.
+
+To reproduce the compressed image, use the same BusyBox, helper binaries,
+module bytes and module order, and the same Python/zlib compressor. The builder
+assigns archive paths, modes, inode numbers and timestamps rather than copying
+them from the temporary directory. It does not make different compilers produce
+identical helper binaries. To check the packaging without booting a guest, run
+`python3 validation/guest-virtiofs/test-initrd.py`. The [Rocq checker](../../proofs/virtiofs-probe-initrd/check.py)
+checks the archive model and compares its manifest and header layout with the
+writer; it does not verify the compressor or Linux's initramfs loader.
+
+The host needs the Rust workspace toolchain, Linux memfd and eventfd support, procfs and `qemu-system-aarch64` with the `vhost-user-fs-pci` device. TCG does not require KVM. Use a short `TMPDIR` path without commas on a filesystem that supports the temporary TideFS member; the tested host used ext4. The test neither downloads assets nor asks for root.
+
+```sh
+probe_dir=$(mktemp -d)
+validation/guest-virtiofs/mkinitrd.sh "$busybox" > "$probe_dir/initrd.gz"
+# If needed, append the modules to the builder's argument list after "$busybox".
+TIDEFS_PROBE_KERNEL="$kernel" TIDEFS_PROBE_INITRD="$probe_dir/initrd.gz" \
+  cargo test --locked -p tidefs-guest-ring --features canonical-lookup \
+  --test mounted_virtiofs -- --ignored --exact linux::mount_read_unmount --nocapture
+```
+
+Set `TIDEFS_PROBE_QEMU` to use a specific QEMU binary. Remove the generated initrd when finished. Look for **one passed test**: the mounted case is Linux-only and is ignored unless selected. Omit `--ignored` and the test name to run the acceptance check and, on Linux, the worker handoff rejection test without QEMU. Cargo supplies the worker executable; when copying the test to another Linux machine, also copy the matching worker and point `TIDEFS_PROBE_WORKER` at it.
+
+## What counts as a pass
+
+The host requires fifteen guest observations in order: read-only mount, rejected mutation attempts, `ENOENT` for the missing name, six-byte `dd` match, binary `cat` match, successful data and hole seeks, successful file sync and continued read, empty attribute lists, `ENODATA` for `user.absent`, matching filesystem space on the root and a file, an exact `ls -1 /mnt` listing (`other` and `records`), successful directory sync and enumeration on the same descriptor, matching owner and non-owner access results, successful unmount, and successful guest init completion. It separately requires a successful backend result with queue positions, a zero QEMU exit and empty QEMU stderr. A missing, extra or out-of-order probe marker fails the test. The host gives QEMU 45 seconds; a timeout aborts the run rather than treating an incomplete transcript as a pass. On failure it reports the backend result, QEMU status, diagnostic stream and guest serial output.
+
+If the worker reports `setup control deadline expired`, read the text after the
+colon. For example, `reading frame header` means the worker received the first
+byte and observed the deadline before it finished the header. `waiting for
+frame start` can refer to *any* setup frame, not just the first one. These
+messages identify where the worker observed expiry, not why the peer was slow.
+The worker has one ten-second setup budget after socket handoff; receiving a
+message does not restart it. The host’s 45-second test timeout is separate.
+
+Before reading the fixture, the guest attempts a write-only open, truncation,
+exclusive creation, rename, and unlink. Each must return `-1` with `EROFS`
+(read-only filesystem). A successful call or a different error fails the test.
+This checks what applications observe on the read-only mount. It does not show
+which requests the guest kernel forwards to the worker.
+
+After mounting, the guest waits on the serial console. The host tries a writer
+import of the same disposable member. Only `MemberBusy` lets the guest
+continue. After unmount, process exit, and the byte comparison, the host
+retries the import and requires success. The order matters: a successful
+writer import can change ownership records. These checks cover writers that
+use the TideFS import path, not programs that bypass the member lock.
+
+The host also compares the entire 3 MiB member before starting the probe and
+after the worker and QEMU exit. A changed byte, a different length, or a failed
+read fails the test even if all guest checks pass. The comparison includes
+unused space and both label areas, not just the two files visible to the guest.
+It checks the bytes at those two points; it cannot detect an intervening write
+that restored the original bytes.
+
+The `statvfs` check uses a fixture with a 1 MiB data area and two distinct
+files. The guest checks for 256 blocks of 4,096 bytes, zero blocks available
+for writing, and 53 free inode slots out of 56 total (including the root).
+The host independently recovers the member and compares the guest’s free-block
+count with the committed append frontier. It rejects missing, duplicate, or
+incorrect counts even if QEMU exits successfully. These figures describe the
+fixture, not the host filesystem or a per-dataset quota.
+
+The `access(2)` probe runs first as the mount owner (UID and GID 0). It checks
+read and search on the root, existence and read access on the file, and the
+exact errors for execute (`EACCES`), write (`EROFS`), and a missing name
+(`ENOENT`). The same process clears its supplementary groups and switches to
+UID and GID 65534. It must still be able to read `/bin/busybox` outside the
+mount, but both the mounted root and file must deny read access with `EACCES`.
+The [access model](../../proofs/virtiofs-mounted-access/AccessProbe.v) supplies
+the test cases and the return-value and errno checks. This tests what the guest
+observes, not whether Linux sends a `FUSE_ACCESS` request to the worker.
+
+The [Rocq model](../../proofs/virtiofs-mount-probe/MountProbe.v) checks the pass rule. The [conformance checker](../../proofs/virtiofs-lookup-reply/check.py) compares the expected trace and pass decision with the Rust test, and the `open` result predicate with the C helper that runs in the guest. The model assumes a trusted probe initramfs; it does not prove the guest, QEMU, or filesystem implementation.
+
+The positive run used QEMU 7.2.22 and Linux 6.1.0-50-arm64. The missing-name check rejected both a successful open of `/mnt/other` and `ENOTDIR` for `/mnt/other/child`. In a separate negative control, changing only the final expected byte of `/mnt/records` made the second `cmp` fail at byte 4,032. The harness rejected the run even though QEMU exited zero. This covers two read patterns on a read-only mount, not arbitrary file sizes, guests without `FUSE_MAX_PAGES`, or writable mounts.

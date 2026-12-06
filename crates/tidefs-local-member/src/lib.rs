@@ -27,6 +27,7 @@ pub use receipt::{
     VerifyOffer, WriteBinding,
 };
 pub use root::{PoolTree, RecoveredRoot, RootCopy, RootPair, RootSet, RootStamp};
+pub use tidefs_canonical_frame::DatasetId;
 
 use std::fmt;
 use std::fs::{File, OpenOptions};

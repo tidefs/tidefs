@@ -1,0 +1,1 @@
+if request_owner != owner { Some(13) } else if node == 1 { Some(21) } else if flags & 3 != 0 || flags & 512 != 0 { Some(30) } else if flags != 0 || extra != 0 { Some(95) } else if node == 0 || refs == 0 { Some(116) } else { None }

@@ -1,0 +1,57 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+# PID 1; never run on the host. Output from the read goes to the initramfs.
+export PATH=/bin
+set -eu
+trap 'rc=$?; if [ "$rc" -eq 0 ]; then echo TIDEFS-MOUNT:guest-ok; else echo TIDEFS-MOUNT:failed-$rc; fi; /bin/busybox poweroff -f' EXIT
+/bin/busybox mount -t devtmpfs dev /dev
+exec </dev/null >/dev/ttyAMA0 2>&1
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sys /sys
+. /load-virtio
+/bin/busybox mount -t virtiofs -o ro tidefs-ro /mnt
+/bin/busybox awk '$1 == "tidefs-ro" && $2 == "/mnt" && $3 == "virtiofs" && $4 ~ /(^|,)ro(,|$)/ {found=1} END {exit !found}' /proc/mounts
+echo TIDEFS-MOUNT:ro-mounted
+# The host attempts writer import while this mount is still active.
+echo TIDEFS-LOCK:waiting
+IFS= read -r reply </dev/ttyAMA0
+[ "$reply" = writer-busy ]
+echo TIDEFS-LOCK:continued
+/bin/check-readonly
+echo TIDEFS-MOUNT:mutations-erofs
+/bin/open-missing /mnt/absent
+echo TIDEFS-MOUNT:open-enoent
+/bin/busybox dd if=/mnt/other of=/actual bs=6 count=2
+printf %s second >/expected
+/bin/busybox cmp /expected /actual
+echo TIDEFS-MOUNT:bytes-matched
+# BusyBox cat drives sendfile on the tested guest. Keep the comparison binary.
+i=0
+while [ "$i" -lt 63 ]; do
+    printf '%04d\000%059d' "$i" "$((i+1))"
+    i=$((i+1))
+done >/records.expected
+/bin/busybox cat /mnt/records >/records.actual
+/bin/busybox cmp /records.expected /records.actual
+echo TIDEFS-MOUNT:cat-matched
+/bin/check-seek /mnt/records
+echo TIDEFS-MOUNT:seek-matched
+/bin/check-sync /mnt other
+echo TIDEFS-MOUNT:file-synced
+/bin/check-listxattr /mnt /mnt/other
+echo TIDEFS-MOUNT:xattrs-empty
+/bin/check-getxattr /mnt /mnt/other
+echo TIDEFS-MOUNT:xattr-enodata
+/bin/check-statfs /mnt /mnt/other
+echo TIDEFS-MOUNT:space-matched
+/bin/busybox ls -1 /mnt > /names
+printf "other\nrecords\n" >/names.expected
+/bin/busybox cmp /names.expected /names
+echo TIDEFS-MOUNT:names-matched
+/bin/check-dirsync /mnt
+echo TIDEFS-MOUNT:dir-synced
+/bin/check-access /mnt /mnt/other /mnt/absent
+echo TIDEFS-MOUNT:access-matched
+/bin/busybox umount /mnt
+/bin/busybox awk '$2 == "/mnt" {found=1} END {exit found+0}' /proc/mounts
+echo TIDEFS-MOUNT:unmounted

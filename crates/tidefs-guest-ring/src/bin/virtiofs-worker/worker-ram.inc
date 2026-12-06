@@ -1,0 +1,1 @@
+{ let ok = sealed && meta.is_file() && window.len != 0 && window.guest_base % 16 == 0 && window.guest_base.checked_add(window.len).is_some() && window.file_offset.checked_add(window.len).is_some_and(|end| end <= meta.len()); if !ok { return Err(invalid("invalid approved RAM window or seals")); } }
