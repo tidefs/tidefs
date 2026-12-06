@@ -40,3 +40,17 @@ Theorem projection_agrees r a b : BlockProjection.backing_span r=Some(a,b) ->
 Proof. intro H. apply BlockProjection.backing_span_exact in H as [A [E F]].
  unfold BlockProjection.admissible in A. apply span_exact. unfold bytes,limit.
  subst. intuition lia. Qed.
+
+(* The capacity-checking discard wrapper historically accepts an ordinary
+   empty range. Handle it locally, not by submitting an empty backend span.
+   FUA discard remains subject to ordinary validation. *)
+Definition empty_discard_noop count fua := (count =? 0) && negb fua.
+Definition discard_wrapper {A:Type} (ok:A) (delegate:unit->A) count fua :=
+ if empty_discard_noop count fua then ok else delegate tt.
+Lemma empty_discard_exact count fua : empty_discard_noop count fua=true <-> count=0 /\ fua=false.
+Proof. unfold empty_discard_noop; rewrite andb_true_iff,N.eqb_eq; destruct fua; simpl; intuition congruence. Qed.
+Lemma empty_discard_local A (ok:A) delegate : discard_wrapper ok delegate 0 false=ok.
+Proof. reflexivity. Qed.
+Lemma other_discard_delegates A (ok:A) delegate count fua : count<>0 \/ fua=true ->
+ discard_wrapper ok delegate count fua=delegate tt.
+Proof. intros H. unfold discard_wrapper. destruct (empty_discard_noop count fua) eqn:E; [apply empty_discard_exact in E; intuition congruence|reflexivity]. Qed.
