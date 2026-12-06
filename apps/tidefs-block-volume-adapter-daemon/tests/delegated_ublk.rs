@@ -5,11 +5,11 @@
 //! expected service PID both before and after opening the block device.
 use std::{
     fs::{self, OpenOptions},
-    io,
+    io::{self, Read},
     num::NonZeroU64 as Nz,
     os::{
         fd::AsFd,
-        unix::fs::{FileExt, FileTypeExt},
+        unix::fs::{FileExt, FileTypeExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
     process::{Child, Command},
@@ -58,6 +58,61 @@ fn owns(n: u32, pid: u32) -> bool {
             && i.max_io_buf_bytes == 4096
             && i.flags & TIDEFS_UBLK_FIXED_FEATURES.bits() == TIDEFS_UBLK_FIXED_FEATURES.bits()
     })
+}
+fn get(f: &mut fs::File) -> Vec<u8> {
+    let mut n = [0; 4];
+    f.read_exact(&mut n).unwrap();
+    let n = u32::from_le_bytes(n) as usize;
+    assert!(n <= 16384);
+    let mut b = vec![0; n];
+    f.read_exact(&mut b).unwrap();
+    b
+}
+// Public service roster shared by the four- and five-guest bundle formats.
+fn guest_roster(
+    f: &mut fs::File,
+) -> (rustls::RootCertStore, [tidefs_pool_log::transport::Peer; 3]) {
+    use rustls::RootCertStore;
+    use tidefs_pool_log::transport::Peer;
+    let mut roots = RootCertStore::empty();
+    roots.add(get(f).into()).unwrap();
+    let peers = std::array::from_fn(|i| Peer {
+        addr: ([192, 0, 2, i as u8 + 1], 19202).into(),
+        incarnation: Nz::MIN,
+        leaf: get(f).into(),
+        name: "localhost".try_into().unwrap(),
+    });
+    (roots, peers)
+}
+#[repr(align(4096))]
+struct Aligned([u8; 4096]);
+fn open_owned_direct(write: bool) -> (u32, fs::File) {
+    assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
+    let pid = parent_pid();
+    let end = Instant::now() + WAIT;
+    let (n, sys, dev) = loop {
+        assert!(Instant::now() < end);
+        if let Some(r) = possible().into_iter().find_map(|(n, sys)| {
+            if !owns(n, pid) {
+                return None;
+            }
+            let d = OpenOptions::new()
+                .read(true)
+                .write(write)
+                .custom_flags(libc::O_DIRECT)
+                .open(format!("/dev/ublkb{n}"))
+                .ok()?;
+            assert!(d.metadata().unwrap().file_type().is_block_device() && owns(n, pid));
+            Some((n, sys, d))
+        }) {
+            break r;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(attr(&sys, "ro"), u64::from(!write));
+    assert_eq!(attr(&sys, "size"), 64);
+    assert_eq!(attr(&sys, "queue/logical_block_size"), 4096);
+    (n, dev)
 }
 fn attr(sys: &Path, key: &str) -> u64 {
     fs::read_to_string(sys.join(key))
@@ -359,3 +414,6 @@ async fn flush_and_recall_through_two_fresh_devices() {
 #[cfg(feature = "native-reader-tests")]
 #[path = "delegated_ublk/remote_reader.rs"]
 mod remote_reader;
+
+#[path = "delegated_ublk/four_guest_writer.rs"]
+mod four_guest_writer;

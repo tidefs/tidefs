@@ -30,3 +30,15 @@ Theorem one_block_preserves_neighbour k old fresh pos : pos<4096*k \/ 4096*(k+1)
  publish_block k old fresh pos=old pos.
 Proof. intros H. unfold publish_block. destruct (Z.leb_spec (4096*k) pos);
  destruct (Z.ltb_spec pos (4096*(k+1))); simpl; auto; lia. Qed.
+
+(* Independently committed adjacent writes can straddle the same canonical
+   payload. Assume the successor applies to the actual preceding image. *)
+Theorem adjacent_commits_preserve_both k old left right :
+ 0<=k<7 -> let next := publish_block (k+1) (publish_block k old left) right in
+ (forall i, 0<=i<4096 -> next (4096*k+i)=left i /\ next (4096*(k+1)+i)=right i) /\
+ (forall p, p<4096*k \/ 4096*(k+2)<=p -> next p=old p).
+Proof. intros K; cbv zeta. split.
+ - intros i I; split.
+   + rewrite one_block_preserves_neighbour by lia. now apply one_block_exact.
+   + now apply one_block_exact.
+ - intros p P. rewrite !one_block_preserves_neighbour by lia. reflexivity. Qed.

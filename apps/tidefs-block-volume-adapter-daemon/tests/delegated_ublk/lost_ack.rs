@@ -4,7 +4,6 @@
 use super::*;
 use std::{
     net::SocketAddr,
-    os::unix::fs::OpenOptionsExt,
     sync::atomic::{AtomicUsize, Ordering},
 };
 use tidefs_pool_log::write_rpc::ALPN;
@@ -18,34 +17,12 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 #[ignore = "private direct writer for the uncertain block write test"]
 fn direct_writer() {
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
-    let pid = parent_pid();
     let hit = match std::env::var("WRITE_DISPOSITION").as_deref() {
         Ok("committed") => true,
         Ok("unseen") => false,
         _ => panic!("invalid direct write fixture"),
     };
-    let end = Instant::now() + WAIT;
-    let dev = loop {
-        assert!(Instant::now() < end);
-        if let Some(d) = possible().into_iter().find_map(|(n, _)| {
-            if !owns(n, pid) {
-                return None;
-            }
-            let d = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .custom_flags(libc::O_DIRECT)
-                .open(format!("/dev/ublkb{n}"))
-                .ok()?;
-            assert!(d.metadata().unwrap().file_type().is_block_device() && owns(n, pid));
-            Some(d)
-        }) {
-            break d;
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
-    #[repr(align(4096))]
-    struct Aligned([u8; 4096]);
+    let (_, dev) = open_owned_direct(true);
     let b = Aligned(pattern());
     fs::write("armed", []).unwrap();
     let r = dev.write_at(&b.0, 7 * 4096);

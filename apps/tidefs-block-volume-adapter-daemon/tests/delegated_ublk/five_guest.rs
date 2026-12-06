@@ -19,7 +19,7 @@ fn direct() {
         std::env::var("TIDEFS_TEST_CUT_CONSUMER").as_deref(),
         Ok("1")
     );
-    let (n, dev) = open_owned_direct();
+    let (n, dev) = open_owned_direct(false);
     let expected = fs::read("expected").unwrap();
     fs::write("opened", []).unwrap();
     await_file(Path::new("read"));
@@ -58,14 +58,7 @@ async fn run(early: bool) {
     assert_eq!(get(&mut f), b"TideFS/test/three-voters/1");
     assert_eq!(get(&mut f), [5]);
     assert_eq!(get(&mut f), b"TideFS/test/peer-failover/1");
-    let mut roots = RootCertStore::empty();
-    roots.add(get(&mut f).into()).unwrap();
-    let peers = std::array::from_fn(|i| Peer {
-        addr: ([192, 0, 2, i as u8 + 1], 19202).into(),
-        incarnation: Nz::MIN,
-        leaf: get(&mut f).into(),
-        name: "localhost".try_into().unwrap(),
-    });
+    let (roots, peers) = guest_roster(&mut f);
     let me: CertificateDer = get(&mut f).into();
     let key: PrivateKeyDer = PrivatePkcs8KeyDer::from(get(&mut f)).into();
     let expected: [u8; 32] = get(&mut f).try_into().unwrap();

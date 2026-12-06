@@ -195,7 +195,11 @@ or eventual completion of an admitted call.
 `AlignedBlock.v` checks the eight logical 4 KiB blocks against the 4,032-byte
 canonical payload geometry. Each block needs exactly two adjacent frames;
 every nonempty admitted byte range needs at most two. The abstract block
-update changes exactly the requested bytes and preserves its neighbours. The
+update changes exactly the requested bytes and preserves its neighbours.
+`adjacent_commits_preserve_both` composes two such updates: if the second
+starts from the first committed image, both new blocks and every byte outside
+them have the expected values. This assumes ordered application; it does not
+prove election or flush durability. The
 proof does not establish that the Rust encoder or the disk implements this
 update. The cross-frame replay and readback test exercises that boundary.
 

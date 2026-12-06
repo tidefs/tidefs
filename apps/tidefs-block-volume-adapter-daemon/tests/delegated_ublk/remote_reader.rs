@@ -10,7 +10,6 @@ use std::{
     cell::RefCell,
     io::{Read, Write},
     net::{Ipv6Addr, SocketAddr, TcpStream},
-    os::unix::fs::OpenOptionsExt,
     sync::atomic::{AtomicUsize, Ordering},
 };
 use tidefs_block_volume_adapter_daemon::delegated_device::{
@@ -20,42 +19,6 @@ use tidefs_delegation_rpc::{authority::pairing::Lookup, Scope, VolumeCache};
 use tidefs_pool_log::{transport::Peer, Domain};
 use tidefs_rdma_stage::peer::{DemandPeer, Identity, Role};
 const SOURCE: &str = "192.0.2.1:19101";
-fn get(f: &mut fs::File) -> Vec<u8> {
-    let mut n = [0; 4];
-    f.read_exact(&mut n).unwrap();
-    let n = u32::from_le_bytes(n) as usize;
-    assert!(n <= 16384);
-    let mut b = vec![0; n];
-    f.read_exact(&mut b).unwrap();
-    b
-}
-#[repr(align(4096))]
-struct Aligned([u8; 4096]);
-fn open_owned_direct() -> (u32, fs::File) {
-    let pid = parent_pid();
-    let end = Instant::now() + WAIT;
-    let (n, sys, dev) = loop {
-        assert!(Instant::now() < end);
-        if let Some(r) = possible().into_iter().find_map(|(n, sys)| {
-            if !owns(n, pid) {
-                return None;
-            }
-            let d = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_DIRECT)
-                .open(format!("/dev/ublkb{n}"))
-                .ok()?;
-            assert!(d.metadata().unwrap().file_type().is_block_device() && owns(n, pid));
-            Some((n, sys, d))
-        }) {
-            break r;
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
-    assert_eq!(attr(&sys, "ro"), 1);
-    assert_eq!(attr(&sys, "queue/logical_block_size"), 4096);
-    (n, dev)
-}
 #[test]
 #[ignore = "private consumer for two-guest read-only ublk test"]
 fn direct_consumer() {
@@ -63,7 +26,7 @@ fn direct_consumer() {
         std::env::var("TIDEFS_TEST_DIRECT_CONSUMER").as_deref(),
         Ok("1")
     );
-    let (n, dev) = open_owned_direct();
+    let (n, dev) = open_owned_direct(false);
     let mut b = Aligned([0x55; 4096]);
     if std::env::var_os("TIDEFS_TEST_RECALL_MID_BLOCK").is_some() {
         dev.read_exact_at(&mut b.0, 5 * 4096).unwrap();

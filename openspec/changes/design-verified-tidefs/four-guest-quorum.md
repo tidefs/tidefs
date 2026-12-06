@@ -71,6 +71,33 @@ with `echo`, and run the matching test on the serial console. On exit, print
 `S9-QUORUM-EXIT=$?` and power off. Pass the boot executable, kernel, image
 directory and a **new** log directory to `private_link.py` in that order.
 
+## Stop a voter between Linux block writes
+
+Keep the same three voter images, holder bundle and private-link runner. In
+**guest 4 only**, enable io_uring and ublk, provide `/dev/ublk-control`, and
+start with no ublk exports. Instead of the socket-only client, run:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 delegated_ublk --ignored --exact four_guest_writer::takeover --nocapture
+```
+
+Build `delegated_ublk` with `--features delegated-volume` for the guest
+architecture. The test checks the service PID, device geometry and writable
+flag before using the device. A child opens it with `O_DIRECT`, writes block
+1, and observes a completed kernel flush. Guest 4 then asks the host to stop
+the voter that granted the writer. After the host acknowledges the stop, the
+child writes block 2 **once on the same descriptor**, flushes, and reads back
+both patterns and the adjacent hole. Blocks 1 and 2 share a canonical frame.
+
+The device owner requests return on a survivor. The other holder still gets
+`Busy` after the device disappears and before the owner confirms the consumer
+is gone. After the committed return, a read grant with its own certificate
+and an empty cache verifies both blocks and the hole. Stopping a second voter
+prevents a fresh cache from reading block 1; the open reader can still publish
+its previously verified block 2. Both holders run in guest 4; the three voters
+run on separate kernels. This is a cut **between** writes, not loss of an
+in-flight write reply or a physical-media flush test.
+
 ## Live partition and catch-up
 
 To keep all four kernels running, use the same credentials and voter images.
