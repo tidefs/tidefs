@@ -744,8 +744,11 @@ pair. A cache hit or known hole needs no pair, but still needs an open local
 read grant at publication.
 
 If a voter confirms that no pair exists, no source connection or receive is
-started for that frame. The adapter returns `EIO` for this block without
-copying a prefix or stopping the device. Absence does not say which holder
+started for that frame. The queue checks the verified cache for the same
+map-selected frame: a concurrent fill may have installed it during lookup.
+If it is still missing, the adapter returns `EIO` without copying a prefix or
+stopping the device. If it is present, the queue captures it and continues
+under the original read grant. Absence does not say which holder
 closed: the sink’s own recall observer and publication gate still apply. An
 incomplete lookup, invalid reply, or transfer failure is **not** this case;
 the adapter requests shutdown. If a receive was posted, the sink must drain

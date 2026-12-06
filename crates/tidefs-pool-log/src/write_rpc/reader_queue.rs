@@ -2,12 +2,12 @@
 //! One read-only export pin in addition to the per-read and per-receive pins.
 use super::*;
 use tidefs_canonical_frame::FrameRef;
-use tidefs_delegation_rpc::Access;
 use tidefs_delegation_rpc::{
-    GrantOffer, Holder, InlineLookup, Use, VolumeCache, INLINE_BLOCK_BYTES as BLOCK,
+    Access, CacheReadError, GrantOffer, Holder, InlineLookup, Use, VolumeCache,
+    INLINE_BLOCK_BYTES as BLOCK,
 };
 /// A fetch never delivers application bytes. Only capture from the verified
-/// cache can satisfy it. Unavailable refuses this read, not the attachment.
+/// cache can satisfy it. Unavailable means this route supplied no frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameAvailability {
     CheckCache,
@@ -79,15 +79,21 @@ impl ReaderQueue<'_> {
             InlineLookup::Miss(m) => {
                 let mut assembly = m.assemble().map_err(read::cache_err)?;
                 while let Some(r) = assembly.next_frame().map_err(read::cache_err)? {
-                    if fetch(r)? == FrameAvailability::Unavailable {
-                        return Ok(None);
-                    }
-                    assembly.capture().map_err(|e| match e {
-                        tidefs_delegation_rpc::CacheReadError::NotCached => {
-                            io::ErrorKind::NotFound.into()
+                    let availability = fetch(r)?;
+                    // A checked-absent peer cannot supply this frame, but an
+                    // independent fill may already have installed it locally.
+                    match assembly.capture() {
+                        Ok(()) => (),
+                        Err(CacheReadError::NotCached)
+                            if availability == FrameAvailability::Unavailable =>
+                        {
+                            return Ok(None)
                         }
-                        other => read::cache_err(other),
-                    })?;
+                        Err(CacheReadError::NotCached) => {
+                            return Err(io::ErrorKind::NotFound.into())
+                        }
+                        Err(e) => return Err(read::cache_err(e)),
+                    }
                 }
                 assembly.finish().map_err(read::cache_err)?
             }
