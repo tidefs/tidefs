@@ -28,6 +28,41 @@ impl Part {
         }
         Ok(())
     }
+    pub(super) fn target(
+        &self,
+        reader: &MemberReader,
+        id: DatasetId,
+        n: NonZeroU64,
+        linked: &BTreeSet<NonZeroU64>,
+    ) -> Result<Option<FramePlacement>, Error> {
+        let mut found = None;
+        self.visit_linked(linked, |k, raw| {
+            if k == n {
+                found = Some(file_data::root_ref(
+                    raw,
+                    reader.identity,
+                    id,
+                    n,
+                    self.table.frame.key.version,
+                )?);
+            }
+            Ok(())
+        })?;
+        Ok(found)
+    }
+    pub(super) fn binding(
+        &self,
+        reader: &MemberReader,
+        id: DatasetId,
+        n: NonZeroU64,
+        linked: &BTreeSet<NonZeroU64>,
+        expected: FramePlacement,
+    ) -> Result<bool, Error> {
+        match self.target(reader, id, n, linked)? {
+            Some(p) if p != expected => Err(Error::InvalidNamespace),
+            p => Ok(p.is_some()),
+        }
+    }
 }
 pub(super) fn part(
     reader: &MemberReader,

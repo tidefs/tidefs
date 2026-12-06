@@ -13,32 +13,26 @@ pub(super) fn admit(
     n: NonZeroU64,
     name: &[u8],
 ) -> Result<(), Error> {
-    pool.member.require_writer()?;
-    let result = (|| {
-        let (_, (part, names, linked)) = directory_observation::held(&pool.member, id)?;
-        let reader = pool.member.reader();
-        let cached = fs(&pool.catalog, id)?;
-        if names != cached.names {
-            return Err(Error::InvalidNamespace);
-        }
-        let file = match (
-            file_edit_receipt::target(reader, id, n, &part, &linked)?,
-            cached.inodes.get(&n),
-        ) {
-            (None, None) => return Ok(Admission::Missing),
-            (Some(actual), Some(file)) if actual == file.root => file,
-            _ => return Err(Error::InvalidNamespace),
-        };
-        if names.contains_key(name) {
-            return Ok(Admission::Occupied);
-        }
-        if names.len() >= Tree::Names.limit() {
-            return Ok(Admission::Full);
-        }
-        file_edit_receipt::whole(reader, id, n, file)?;
-        Ok(Admission::Ready)
-    })();
-    match result.inspect_err(|_| pool.member.fenced = true)? {
+    let answer = directory_observation::with_held_names(
+        pool,
+        id,
+        |_| Some(n),
+        |reader, cached, names, target| {
+            let Some(file) = directory_observation::bound_file(cached.inodes.get(&n), target)?
+            else {
+                return Ok(Admission::Missing);
+            };
+            if names.contains_key(name) {
+                return Ok(Admission::Occupied);
+            }
+            if names.len() >= Tree::Names.limit() {
+                return Ok(Admission::Full);
+            }
+            file_edit_receipt::whole(reader, id, n, file)?;
+            Ok(Admission::Ready)
+        },
+    )?;
+    match answer {
         Admission::Missing => Err(Error::NameNotFound),
         Admission::Occupied => Err(Error::NameExists),
         Admission::Full => Err(Error::NoSpace),

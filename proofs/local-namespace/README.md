@@ -173,3 +173,26 @@ Run `python3 proofs/local-namespace/check.py` with Rocq 9.3.0, `rocqchk`, and `r
 **Map contract.** Removing a key changes only that key’s lookup to `None`. Inserting changes only that key’s lookup to the new value and returns its previous value. The proof also requires the directory value iterator to enumerate exactly the bound inode IDs and the inode-table removal to leave other keys unchanged. It takes these laws as premises; it does not verify the standard library. The wrapper must use a private clone, resolve the source on the same map, and use the same raw names and inode equality for lookup and edit.
 
 **Still trusted or open:** the printers and output decoder, Rust primitive semantics and compiler, and the wrapper preconditions above. This is not a Verus proof of the Rust collection or persistence code. Pin allocation and release, durable root publication/crash recovery, FUSE translation and kernel behavior remain separate obligations. Mounted tests check these boundaries but do not prove them.
+
+### Where namespace checks belong
+
+The FUSE adapter owns kernel lookup references, open handles and errno replies. It
+asks the attached namespace to perform a filesystem operation; it does not choose
+an on-media root or decide which inode row is authoritative.
+
+In the canonical member, `directory_observation` loads names from the root held by
+that reader or writer. `with_held_names` checks the writer's cached names against
+that root. It completes the linked-inode scan before passing names and the optional
+placement to an operation. A missing row is not a successful early exit. `file_edit_scope::Part` owns that traversal
+and the typed placement lookup; reads, pins and edits use the same decoder. An
+ordinary refusal such as `NameExists` is a query result, not a verification error
+that should fence the writer. Read-only inode lookup does not depend on edit publication receipts. `VisitProgram`
+checks the order of row decoding, key matching and collection. `CheckedRowVisit`
+proves that a result, including absence, requires the full key sequence to match.
+
+Link and unlink decide which operands must be readable before staging. Their
+publication receipts still verify the proposed change and check the roots again
+after publication. Early verification is not a promise that later I/O cannot fail.
+The Rocq checker compares generated Rust with the checked operation expressions;
+Linux mount tests exercise dispatch and observable writes. Neither verifies the
+kernel, the Rust compiler, or the backing device's durability guarantees.

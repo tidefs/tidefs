@@ -6,24 +6,20 @@ pub(super) fn admit(
     id: DatasetId,
     name: &[u8],
 ) -> Result<Option<NonZeroU64>, Error> {
-    pool.member.require_writer()?;
-    let result = (|| {
-        let (_, (part, names, linked)) = directory_observation::held(&pool.member, id)?;
-        let cached = fs(&pool.catalog, id)?;
-        if names != cached.names {
-            return Err(Error::InvalidNamespace);
-        }
-        let Some(&n) = names.get(name) else {
-            part.visit_linked(&linked, |_, _| Ok(()))?;
-            return Ok(None);
-        };
-        let file = cached.inodes.get(&n).ok_or(Error::InvalidNamespace)?;
-        let reader = pool.member.reader();
-        file_edit_receipt::bind(reader, id, n, &part, &linked, file)?;
-        file_edit_receipt::whole(reader, id, n, file)?;
-        Ok(Some(n))
-    })();
-    result.inspect_err(|_| pool.member.fenced = true)
+    directory_observation::with_held_names(
+        pool,
+        id,
+        |names| names.get(name).copied(),
+        |reader, cached, names, target| {
+            let Some(&n) = names.get(name) else {
+                return Ok(None);
+            };
+            let file = directory_observation::bound_file(cached.inodes.get(&n), target)?
+                .ok_or(Error::InvalidNamespace)?;
+            file_edit_receipt::whole(reader, id, n, file)?;
+            Ok(Some(n))
+        },
+    )
 }
 pub(super) struct Removal<'a> {
     pub(super) id: DatasetId,

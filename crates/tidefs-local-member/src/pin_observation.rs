@@ -8,7 +8,7 @@ fn binding(
     pin: &OpenPin,
 ) -> Result<(RootStamp, Names, bool), Error> {
     let (stamp, (part, names, keys)) = directory_observation::held(writer, id)?;
-    let linked = file_edit_receipt::binding(writer.reader(), id, n, &part, &keys, &pin.file)?;
+    let linked = part.binding(writer.reader(), id, n, &keys, pin.file.root)?;
     pin.check(linked, stamp)?;
     Ok((stamp, names, linked))
 }

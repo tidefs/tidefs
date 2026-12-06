@@ -15,38 +15,63 @@ fn at_root(
     )?;
     Ok((part, names, linked))
 }
-fn checked((part, names, linked): Rows, cached: &Names) -> Result<Names, Error> {
-    part.visit_linked(&linked, |_, _| Ok(()))?;
-    if &names == cached {
-        Ok(names)
-    } else {
-        Err(Error::InvalidNamespace)
+// No caller sees a name or selected placement until the entire inode-key scan succeeds.
+fn checked(
+    reader: &MemberReader,
+    id: DatasetId,
+    (part, names, keys): Rows,
+    cached: &Names,
+    select: impl FnOnce(&Names) -> Option<NonZeroU64>,
+) -> Result<(Names, Option<FramePlacement>), Error> {
+    if &names != cached {
+        return Err(Error::InvalidNamespace);
+    }
+    let target = match select(&names) {
+        Some(n) => part.target(reader, id, n, &keys)?,
+        None => {
+            part.visit_linked(&keys, |_, _| Ok(()))?;
+            None
+        }
+    };
+    Ok((names, target))
+}
+pub(super) fn bound_file(
+    cached: Option<&FileData>,
+    target: Option<FramePlacement>,
+) -> Result<Option<&FileData>, Error> {
+    match (target, cached) {
+        (Some(p), Some(file)) => {
+            if p == file.root {
+                Ok(Some(file))
+            } else {
+                Err(Error::InvalidNamespace)
+            }
+        }
+        (None, None) => Ok(None),
+        (Some(_), None) => Err(Error::InvalidNamespace),
+        (None, Some(_)) => Err(Error::InvalidNamespace),
     }
 }
 pub(super) fn snapshot(view: &ReadOnlyNamespace) -> Result<Names, Error> {
     checked(
+        &view.reader,
+        view.dataset,
         at_root(&view.reader, view.dataset, view.catalog_root)?,
         &view.fs.names,
+        |_| None,
     )
+    .map(|(names, _)| names)
 }
 pub(super) fn inode(view: &ReadOnlyNamespace, n: NonZeroU64) -> Result<(&FileData, u32), Error> {
-    let (part, names, linked) = at_root(&view.reader, view.dataset, view.catalog_root)?;
-    if names != view.fs.names {
-        return Err(Error::InvalidNamespace);
-    }
-    let target = file_edit_receipt::target(&view.reader, view.dataset, n, &part, &linked)?;
-    match (target, view.fs.inodes.get(&n)) {
-        (Some(p), Some(file)) => {
-            if p != file.root {
-                Err(Error::InvalidNamespace)
-            } else {
-                Ok((file, names.values().filter(|v| **v == n).count() as u32))
-            }
-        }
-        (None, None) => Err(Error::NameNotFound),
-        (Some(_), None) => Err(Error::InvalidNamespace),
-        (None, Some(_)) => Err(Error::InvalidNamespace),
-    }
+    let (names, target) = checked(
+        &view.reader,
+        view.dataset,
+        at_root(&view.reader, view.dataset, view.catalog_root)?,
+        &view.fs.names,
+        |_| Some(n),
+    )?;
+    let file = bound_file(view.fs.inodes.get(&n), target)?.ok_or(Error::NameNotFound)?;
+    Ok((file, names.values().filter(|v| **v == n).count() as u32))
 }
 pub(super) fn held(writer: &FreshMember, id: DatasetId) -> Result<(RootStamp, Rows), Error> {
     let (stamp, roots) = writer.head.ok_or(Error::NoPublishedRoot)?;
@@ -55,11 +80,23 @@ pub(super) fn held(writer: &FreshMember, id: DatasetId) -> Result<(RootStamp, Ro
     let root = volume_flush::held(&scan, stamp, roots)?;
     Ok((stamp, at_root(reader, id, root.roots.catalog)?))
 }
-pub(super) fn read(pool: &mut LocalPool, id: DatasetId) -> Result<Names, Error> {
+// Query uses only immutable state. Return a semantic refusal as data; only failed verification fences the writer.
+pub(super) fn with_held_names<T>(
+    pool: &mut LocalPool,
+    id: DatasetId,
+    select: impl FnOnce(&Names) -> Option<NonZeroU64>,
+    query: impl FnOnce(&MemberReader, &Filesystem, Names, Option<FramePlacement>) -> Result<T, Error>,
+) -> Result<T, Error> {
     pool.member.require_writer()?;
     let result = (|| {
         let (_, rows) = held(&pool.member, id)?;
-        checked(rows, &fs(&pool.catalog, id)?.names)
+        let cached = fs(&pool.catalog, id)?;
+        let reader = pool.member.reader();
+        let (names, target) = checked(reader, id, rows, &cached.names, select)?;
+        query(reader, cached, names, target)
     })();
     result.inspect_err(|_| pool.member.fenced = true)
+}
+pub(super) fn read(pool: &mut LocalPool, id: DatasetId) -> Result<Names, Error> {
+    with_held_names(pool, id, |_| None, |_, _, names, _| Ok(names))
 }
