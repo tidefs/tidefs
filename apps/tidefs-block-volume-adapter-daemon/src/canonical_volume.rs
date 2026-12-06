@@ -55,7 +55,7 @@ impl CanonicalVolumeBackend {
             geometry: BlockDeviceGeometry {
                 block_size_bytes: BLOCK,
                 block_count: count,
-                discard_granularity_blocks: 0,
+                discard_granularity_blocks: usize::from(matches!(volume, Volume::Writer(_))),
                 logical_sector_size: 4096,
                 physical_sector_size: 4096,
                 optimal_io_size: 4096,
@@ -171,13 +171,19 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
     fn last_committed_root(&self) -> Option<u64> {
         self.last
     }
-    fn discard_blocks(&mut self, _: usize, _: usize, _: usize) -> Result<(), BackendError> {
+    fn discard_blocks(
+        &mut self,
+        start: usize,
+        count: usize,
+        size: usize,
+    ) -> Result<(), BackendError> {
         if self.is_read_only() {
             return Err(BackendError::ReadOnly);
         }
-        Err(BackendError::Io(std::io::Error::from_raw_os_error(
-            libc::EOPNOTSUPP,
-        )))
+        let len = count.checked_mul(size).ok_or(BackendError::OutOfBounds)?;
+        let off = self.offset(start, len, size)?;
+        self.writer()?.discard(off, len).map_err(data_error)?;
+        Ok(())
     }
     fn write_zeroes(
         &mut self,

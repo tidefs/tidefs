@@ -93,12 +93,21 @@ fn refusing_a_write_under_space_pressure_keeps_the_old_volume_and_frontier() {
 
 #[test]
 fn corrupt_reachable_data_is_not_a_hole_or_a_valid_pool() {
-    for matching_write in [false, true] {
-        check_corrupt_source(matching_write);
+    for op in [
+        DamagedAccess::Read,
+        DamagedAccess::MatchingWrite,
+        DamagedAccess::Discard,
+    ] {
+        check_corrupt_source(op);
     }
 }
 
-fn check_corrupt_source(matching_write: bool) {
+enum DamagedAccess {
+    Read,
+    MatchingWrite,
+    Discard,
+}
+fn check_corrupt_source(op: DamagedAccess) {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
     let mut p = LocalPool::create_new(&path, ID, size(32)).unwrap();
@@ -129,10 +138,10 @@ fn check_corrupt_source(matching_write: bool) {
     let damaged = std::fs::read(&path).unwrap();
     // Byte zero is damaged; bytes 5..14 still match the request. Equality
     // within that window must not authorize carrying the whole frame.
-    let access = if matching_write {
-        exported.write(5, b"allocated").map(drop)
-    } else {
-        exported.read(1, 1).map(drop)
+    let access = match op {
+        DamagedAccess::Read => exported.read(1, 1).map(drop),
+        DamagedAccess::MatchingWrite => exported.write(5, b"allocated").map(drop),
+        DamagedAccess::Discard => exported.discard(0, MAX_PAYLOAD).map(drop),
     };
     assert!(matches!(
         access,

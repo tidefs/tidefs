@@ -95,6 +95,14 @@ struct Volume {
     chunks: BTreeMap<u64, FramePlacement>,
 }
 
+// The frontends supply byte ranges. Only the storage service decides what to
+// keep, stage or unmap, and whether a successor root is necessary.
+#[derive(Clone, Copy)]
+enum VolumeUpdate<'a> {
+    Write(&'a [u8]),
+    Discard(usize),
+}
+
 fn key(id: DatasetId, kind: Kind, ordinal: u64, ver: NonZeroU64) -> FrameKey {
     let tag = match kind {
         Kind::Metadata => *b"TIDE:VOL:MAP:v1\0",
@@ -832,13 +840,35 @@ impl LocalPool {
         offset: u64,
         data: &[u8],
     ) -> Result<RootStamp, Error> {
+        self.update_volume(id, offset, VolumeUpdate::Write(data))
+    }
+    /// Clear a logical range. A verified no-change discard spends no append
+    /// space. Unmapping does not free frames from this append-only member.
+    pub fn discard_volume(
+        &mut self,
+        id: DatasetId,
+        offset: u64,
+        len: usize,
+    ) -> Result<RootStamp, Error> {
+        self.update_volume(id, offset, VolumeUpdate::Discard(len))
+    }
+    fn update_volume(
+        &mut self,
+        id: DatasetId,
+        offset: u64,
+        update: VolumeUpdate<'_>,
+    ) -> Result<RootStamp, Error> {
         self.member.require_writer()?;
         let Some(Dataset::Volume(held)) = self.catalog.get(&id.0) else {
             return Err(Error::VolumeNotFound);
         };
         let capacity = held.capacity;
-        let end = range(capacity, offset, data.len())?;
-        if data.is_empty() {
+        let (len, discard) = match update {
+            VolumeUpdate::Write(data) => (data.len(), false),
+            VolumeUpdate::Discard(len) => (len, true),
+        };
+        let end = range(capacity, offset, len)?;
+        if len == 0 {
             return Ok(self.member.head.expect("initialized pool").0);
         }
         // A Join can prove a newly written frame stable, not that the source
@@ -863,6 +893,7 @@ impl LocalPool {
             Carry,
             Stage,
         }
+        let mut removed = false;
         let mut updates = Vec::new();
         let mut pos = offset;
         for ord in first..=last {
@@ -878,23 +909,38 @@ impl LocalPool {
             let take = (bytes.len() - within).min((end - pos) as usize);
             let i = (pos - offset) as usize;
             let window = &mut bytes[within..within + take];
-            let input = &data[i..i + take];
-            let same = window == input;
-            if !same {
-                window.copy_from_slice(input);
-            }
+            let same = match update {
+                VolumeUpdate::Write(data) => {
+                    let input = &data[i..i + take];
+                    let same = window == input;
+                    if !same {
+                        window.copy_from_slice(input);
+                    }
+                    same
+                }
+                VolumeUpdate::Discard(_) => {
+                    let same = window.iter().all(|&b| b == 0);
+                    if !same {
+                        window.fill(0);
+                    }
+                    same
+                }
+            };
             pos += take as u64;
             let nonzero = include!("sparse_store.inc");
             match include!("chunk_change.inc") {
                 Change::Carry => (),
                 Change::Hole => {
-                    v.chunks.remove(&ord);
+                    removed |= v.chunks.remove(&ord).is_some();
                 }
                 Change::Stage => {
                     v.chunks.remove(&ord);
                     updates.push((ord, bytes));
                 }
             }
+        }
+        if !include!("trim_publish.inc") {
+            return Ok(self.member.head.expect("initialized pool").0);
         }
         // The remaining entries are untouched or carried. Even an identical write
         // publishes the map, catalog and allocator before returning success.
@@ -1131,6 +1177,9 @@ impl AttachedVolume {
     }
     pub fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<RootStamp, Error> {
         self.owner.write_volume(self.id, offset, bytes)
+    }
+    pub fn discard(&mut self, offset: u64, len: usize) -> Result<RootStamp, Error> {
+        self.owner.discard_volume(self.id, offset, len)
     }
     pub fn flush(&mut self) -> Result<RootStamp, Error> {
         let (id, capacity) = (self.id, self.capacity);

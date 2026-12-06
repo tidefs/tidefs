@@ -851,6 +851,33 @@ fn shared_read_only_exports_need_no_takeover_space_or_descriptor_repair() {
     for (sys, sectors) in [(&sys, "32"), (&sysb, "16")] {
         assert_eq!(fs::read_to_string(sys.join("ro")).unwrap().trim(), "1");
         assert_eq!(
+            fs::read_to_string(sys.join("queue/discard_max_hw_bytes"))
+                .unwrap()
+                .trim(),
+            "0"
+        );
+        let dev_id = sys
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .strip_prefix("ublkb")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let error =
+            tidefs_block_volume_adapter_ublk_control_runtime::trim_range_blkdev(dev_id, 0, 4096)
+                .unwrap_err();
+        assert!(
+            matches!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied
+                    | std::io::ErrorKind::ReadOnlyFilesystem
+                    | std::io::ErrorKind::Unsupported
+            ),
+            "{error}"
+        );
+        assert_eq!(
             fs::read_to_string(sys.join("size")).unwrap().trim(),
             sectors
         );
@@ -959,4 +986,71 @@ fn exact_budget_write(carry: bool) {
     assert_eq!(view.stamp().generation.get(), prior.generation.get() + 2);
     assert_eq!(view.remaining_append_bytes(), 0);
     assert_eq!(view.read_volume(VOL, 0, 8192).unwrap(), expected);
+}
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn block_discard_preserves_both_edges_and_repeats_on_a_full_member() {
+    use tidefs_block_volume_adapter_ublk_control_runtime::trim_range_blkdev;
+    use tidefs_canonical_frame::FRAME_BYTES;
+    use tidefs_local_member::MemberReader;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut p =
+        LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 19 * FRAME_BYTES as u64).unwrap();
+    p.create_volume(VOL, 1024 * 1024).unwrap();
+    let mut expected: Vec<u8> = (0..4 * 4096).map(|i| (1 + i % 251) as u8).collect();
+    let prior = p.write_volume(VOL, 0, &expected).unwrap();
+    assert_eq!(
+        p.view().unwrap().remaining_append_bytes(),
+        5 * FRAME_BYTES as u64
+    );
+    drop(p);
+    let (mut server, dev, sys) = attach(&path, prior.generation.get());
+    let n = sys
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix("ublkb")
+        .unwrap()
+        .parse()
+        .unwrap();
+    trim_range_blkdev(n, 4096, 8192)
+        .expect("writable canonical volume must accept bounded BLKDISCARD");
+    dev.sync_all().unwrap();
+    assert_eq!(
+        fs::read_to_string(sys.join("queue/discard_granularity"))
+            .unwrap()
+            .trim(),
+        "4096"
+    );
+    assert_eq!(
+        fs::read_to_string(sys.join("queue/discard_max_hw_bytes"))
+            .unwrap()
+            .trim(),
+        "131072"
+    );
+    let full = fs::read(&path).unwrap();
+    // Dropping another mapping still needs metadata; a full member cannot do it.
+    let error = trim_range_blkdev(n, 0, 4096).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ENOSPC), "{error}");
+    assert!(full == fs::read(&path).unwrap());
+    trim_range_blkdev(n, 4096, 8192)
+        .expect("repeated discard must fit without another publication");
+    dev.sync_all().unwrap();
+    assert!(full == fs::read(&path).unwrap());
+    server.0.kill().unwrap();
+    assert!(!server.0.wait().unwrap().success());
+    drop((dev, server));
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let view = reader.recover_pool(prior.generation.get() + 2).unwrap();
+    assert_eq!(view.stamp().generation.get(), prior.generation.get() + 2);
+    assert_eq!(view.remaining_append_bytes(), 0);
+    expected[4096..12288].fill(0);
+    assert_eq!(view.read_volume(VOL, 0, expected.len()).unwrap(), expected);
 }

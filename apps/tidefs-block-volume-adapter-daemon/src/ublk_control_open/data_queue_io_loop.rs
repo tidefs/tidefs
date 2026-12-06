@@ -393,12 +393,14 @@ fn run_ublk_data_queue_io_loop_impl(
                             if let Some(bytes) = fixed {
                                 parameter_report.params.basic.max_sectors = bytes / 512;
                                 parameter_report.params.basic.chunk_sectors = 0;
-                                parameter_report.params.discard.max_write_zeroes_sectors =
-                                    if backend.is_read_only() {
-                                        0
-                                    } else {
-                                        bytes / 512
-                                    };
+                                let discard = &mut parameter_report.params.discard;
+                                discard.max_discard_sectors =
+                                    discard.max_discard_sectors.min(bytes / 512);
+                                discard.max_write_zeroes_sectors = if backend.is_read_only() {
+                                    0
+                                } else {
+                                    bytes / 512
+                                };
                                 parameter_report.params.seg.max_segment_size = bytes;
                             }
                             set_params_block_size_bytes =
