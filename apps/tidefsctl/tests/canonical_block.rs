@@ -1054,3 +1054,96 @@ fn block_discard_preserves_both_edges_and_repeats_on_a_full_member() {
     expected[4096..12288].fill(0);
     assert_eq!(view.read_volume(VOL, 0, expected.len()).unwrap(), expected);
 }
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn block_zeroout_preserves_mappings_without_allocating_holes() {
+    use std::os::fd::AsRawFd;
+    use tidefs_canonical_frame::FRAME_BYTES;
+    use tidefs_local_member::MemberReader;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut pool =
+        LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 21 * FRAME_BYTES as u64).unwrap();
+    pool.create_volume(VOL, 16384).unwrap();
+    pool.write_volume(VOL, 16, b"erase me").unwrap();
+    let stamp = pool.write_volume(VOL, 8200, b"keep me").unwrap();
+    assert_eq!(
+        pool.view().unwrap().remaining_append_bytes(),
+        7 * FRAME_BYTES as u64
+    );
+    drop(pool);
+    let (mut server, dev, sys) = attach(&path, stamp.generation.get());
+    assert_eq!(
+        fs::read_to_string(sys.join("queue/write_zeroes_max_bytes"))
+            .unwrap()
+            .trim(),
+        "131072"
+    );
+    // Covers one live chunk, one hole, and the zero prefix of another live chunk.
+    let range = [0u64, 8192];
+    let zeroout = || {
+        // SAFETY: Linux BLKZEROOUT reads two u64s from this live array. The fd
+        // is the writable block device created for this test in an isolated VM.
+        let rc = unsafe { libc::ioctl(dev.as_raw_fd(), libc::_IO(0x12, 127), range.as_ptr()) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    };
+    for _ in 0..2 {
+        zeroout().unwrap();
+        dev.sync_all().unwrap();
+    }
+    // Unlike discard, even a matching zero write must publish a successor.
+    let full = fs::read(&path).unwrap();
+    let err = zeroout().unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::ENOSPC), "{err}");
+    // Coverage totals alone cannot distinguish a retained mapping from a
+    // mapping accidentally moved into its neighbouring hole. With no append
+    // space only the already-unmapped range can be discarded successfully.
+    let n = sys
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix("ublkb")
+        .unwrap()
+        .parse()
+        .unwrap();
+    use tidefs_block_volume_adapter_ublk_control_runtime::trim_range_blkdev;
+    assert_eq!(
+        trim_range_blkdev(n, 0, 4096).unwrap_err().raw_os_error(),
+        Some(libc::ENOSPC)
+    );
+    trim_range_blkdev(n, 4096, 4096).expect("zeroout must not map the interior hole");
+    assert!(full == fs::read(&path).unwrap());
+    server.0.kill().unwrap();
+    assert!(!server.0.wait().unwrap().success());
+    drop((dev, server));
+    let report = offline_status(&path, stamp.generation.get() + 3);
+    assert!(
+        report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    let status: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(
+        status["datasets"][0]["volume_mapped_bytes"], 8064,
+        "BLKZEROOUT lost a mapped chunk or filled a hole"
+    );
+    assert_eq!(status["datasets"][0]["volume_hole_bytes"], 8320);
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let view = reader.recover_pool(stamp.generation.get() + 3).unwrap();
+    assert_eq!(view.stamp().generation.get(), stamp.generation.get() + 3);
+    // The first zeroout changes one data frame. Both requests publish three metadata frames.
+    assert_eq!(view.remaining_append_bytes(), 0);
+    let mut expected = vec![0; 16384];
+    expected[8200..8207].copy_from_slice(b"keep me");
+    assert_eq!(view.read_volume(VOL, 0, expected.len()).unwrap(), expected);
+}

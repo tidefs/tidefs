@@ -3,7 +3,7 @@ From Stdlib Require Import List NArith PeanoNat Bool Lia.
 Require Import SparseWrite.
 Import ListNotations.
 Inductive change := Hole | Carry | Stage.
-Definition choose nonzero same := if nonzero:bool then if same:bool then Carry else Stage else Hole.
+Definition choose keep_mapping same := if keep_mapping:bool then if same:bool then Carry else Stage else Hole.
 Definition bytes_eq (a b:list N) := if list_eq_dec N.eq_dec a b then true else false.
 Lemma bytes_eq_exact a b : bytes_eq a b=true <-> a=b.
 Proof. unfold bytes_eq;destruct list_eq_dec;intuition congruence. Qed.
@@ -38,7 +38,7 @@ Proof. unfold fits;rewrite cost_exact,andb_true_iff,!Nat.leb_le;tauto. Qed.
 From Stdlib Require Import Strings.String.
 Local Open Scope string_scope.
 Definition arm c := match c with Hole=>"Change::Hole" | Carry=>"Change::Carry" | Stage=>"Change::Stage" end.
-Definition render := "match (nonzero, same) {
+Definition render := "match (keep_mapping, same) {
     (true, true) => " ++ arm (choose true true) ++ ",
     (true, false) => " ++ arm (choose true false) ++ ",
     (false, true) => " ++ arm (choose false true) ++ ",

@@ -100,6 +100,7 @@ struct Volume {
 #[derive(Clone, Copy)]
 enum VolumeUpdate<'a> {
     Write(&'a [u8]),
+    Zero(usize),
     Discard(usize),
 }
 
@@ -863,10 +864,12 @@ impl LocalPool {
             return Err(Error::VolumeNotFound);
         };
         let capacity = held.capacity;
-        let (len, discard) = match update {
-            VolumeUpdate::Write(data) => (data.len(), false),
-            VolumeUpdate::Discard(len) => (len, true),
+        let len = match update {
+            VolumeUpdate::Write(data) => data.len(),
+            VolumeUpdate::Zero(len) | VolumeUpdate::Discard(len) => len,
         };
+        let zero_write = matches!(update, VolumeUpdate::Zero(_));
+        let discard = matches!(update, VolumeUpdate::Discard(_));
         let end = range(capacity, offset, len)?;
         if len == 0 {
             return Ok(self.member.head.expect("initialized pool").0);
@@ -897,7 +900,9 @@ impl LocalPool {
         let mut updates = Vec::new();
         let mut pos = offset;
         for ord in first..=last {
-            let mut bytes = match v.chunks.get(&ord) {
+            let placement = v.chunks.get(&ord);
+            let present = placement.is_some();
+            let mut bytes = match placement {
                 Some(p) => self
                     .member
                     .member
@@ -918,7 +923,7 @@ impl LocalPool {
                     }
                     same
                 }
-                VolumeUpdate::Discard(_) => {
+                VolumeUpdate::Zero(_) | VolumeUpdate::Discard(_) => {
                     let same = window.iter().all(|&b| b == 0);
                     if !same {
                         window.fill(0);
@@ -928,6 +933,7 @@ impl LocalPool {
             };
             pos += take as u64;
             let nonzero = include!("sparse_store.inc");
+            let keep_mapping = include!("zero_mapping.inc");
             match include!("chunk_change.inc") {
                 Change::Carry => (),
                 Change::Hole => {
@@ -1177,6 +1183,12 @@ impl AttachedVolume {
     }
     pub fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<RootStamp, Error> {
         self.owner.write_volume(self.id, offset, bytes)
+    }
+    /// Write zeroes without turning a mapped chunk into a hole. Already absent
+    /// chunks stay absent; as with an ordinary write, a nonempty request commits.
+    pub fn write_zeroes(&mut self, offset: u64, len: usize) -> Result<RootStamp, Error> {
+        self.owner
+            .update_volume(self.id, offset, VolumeUpdate::Zero(len))
     }
     pub fn discard(&mut self, offset: u64, len: usize) -> Result<RootStamp, Error> {
         self.owner.discard_volume(self.id, offset, len)
