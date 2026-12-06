@@ -71,9 +71,7 @@ fn direct_consumer() {
         );
         assert_eq!(b.0, [0x55; 4096]);
         if disconnect {
-            println!(
-                "owned ublkb{n}: peer closed during a cold demand; EIO left 4096 bytes unchanged"
-            );
+            println!("owned ublkb{n}: failed peer demand; EIO left 4096 bytes unchanged");
             return;
         }
         // No cache fill and no new attachment after the refusal.
@@ -140,6 +138,11 @@ async fn minority_sink() {
 async fn disconnected_peer_sink() {
     run_block_sink(Profile::Disconnect).await
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "two private guests: posted receive times out on the live block device"]
+async fn unsent_frame_sink() {
+    run_block_sink(Profile::Unsent).await
+}
 fn control(which: u8) -> io::Result<u8> {
     let mut s =
         TcpStream::connect_timeout(&"192.0.2.1:19102".parse().unwrap(), Duration::from_secs(3))?;
@@ -160,9 +163,11 @@ enum Profile {
     Retired,
     Minority,
     Disconnect,
+    Unsent,
 }
 async fn run_block_sink(profile: Profile) {
     let mid_read = profile == Profile::MidRead;
+    let peer_failure = matches!(profile, Profile::Disconnect | Profile::Unsent);
     let retire = profile == Profile::Retired;
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
@@ -272,7 +277,7 @@ async fn run_block_sink(profile: Profile) {
     let (deleted, teardown) = mpsc::channel();
     let (confirmed, permit) = mpsc::channel();
     let srv = {
-        let (c, h) = (c.clone(), h.clone());
+        let (c, h, cache) = (c.clone(), h.clone(), cache.clone());
         let arm = tmp.path().join("recall-on-next-frame");
         let armed_calls = armed_calls.clone();
         thread::spawn(move || {
@@ -365,7 +370,7 @@ async fn run_block_sink(profile: Profile) {
         .env_remove("TIDEFS_TEST_RETIRED_SOURCE")
         .env_remove("TIDEFS_TEST_MINORITY")
         .env_remove("TIDEFS_TEST_PEER_DISCONNECT");
-    if profile == Profile::Disconnect {
+    if peer_failure {
         command.env("TIDEFS_TEST_PEER_DISCONNECT", "1");
     }
     if profile == Profile::Minority {
@@ -409,14 +414,14 @@ async fn run_block_sink(profile: Profile) {
     assert!(status.success());
     if mid_read {
         assert_eq!(armed_calls.load(Ordering::Relaxed), 1)
-    } else if profile != Profile::Disconnect {
+    } else if !peer_failure {
         request_writer().unwrap();
     }
     teardown
         .recv_timeout(WAIT)
         .expect("device did not reach consumer confirmation");
     assert!(possible().is_empty());
-    if profile == Profile::Disconnect {
+    if peer_failure {
         // No writer has requested recall. Only the peer error can have
         // stopped this device; deletion alone cannot discharge its pin.
         assert!(matches!(
@@ -425,6 +430,22 @@ async fn run_block_sink(profile: Profile) {
                 .1,
             RecallPoll::NoRecall
         ));
+        if profile == Profile::Unsent {
+            // A identifies the exact ordinal from the confirmed setup, not
+            // from assumptions about partition probing on this Linux build.
+            let ord = u64::from(control(6).unwrap());
+            assert!([1, 2].contains(&ord));
+            let at = ord * tidefs_canonical_frame::MAX_PAYLOAD as u64;
+            let tidefs_delegation_rpc::InlineLookup::Miss(m) =
+                cache.inline(&h, o.serial, at, 1).unwrap()
+            else {
+                panic!("discarded RX installed its frame");
+            };
+            let missing = m.missing_frames().unwrap();
+            assert_eq!(missing.len(), 1);
+            assert_eq!(missing[0].key.ordinal, ord);
+            println!("two kernels: confirmed posted receive for frame {ord}, no SEND or cache installation");
+        }
         request_writer().unwrap();
     }
     timeout(WAIT, async {
@@ -445,10 +466,10 @@ async fn run_block_sink(profile: Profile) {
     srv.join().unwrap().unwrap();
     let (_, RecallPoll::Ready(p)) = exact(async |id| c.poll_recall(id, &h, o.serial).await).await
     else {
-        panic!("reader did not retire")
+        panic!("reader did not retire after device and receive drain")
     };
     let (_, slot) = exact(async |id| c.finish_return(id, &p).await).await;
-    if profile == Profile::Disconnect {
+    if peer_failure {
         println!("two kernels: peer failure stopped the device before writer recall; return {slot} required consumer confirmation");
         return;
     }

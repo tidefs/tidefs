@@ -135,6 +135,23 @@ device before a writer requests recall. The writer still waits for consumer
 confirmation and the sink's committed return. The failed transfer never
 posted a receive; this check does not exercise completion after a post.
 
+### Withhold the SEND after the sink posts its receive
+
+Run `process_trio::two_guest::transfer::unsent_frame_source` on A and
+`remote_reader::unsent_frame_sink` on B with the same setup. After a successful
+block read, A accepts the next cold demand and prepares the requested frame.
+Preparation finishes only after B acknowledges the posted receive over the same
+authenticated connection. A keeps the prepared SEND and its queue pair alive
+but never submits it. Neither guest requests a writer recall during the read.
+
+B's direct read returns `EIO` without changing its 4,096-byte buffer. The
+normal Linux peer reader stops and drains its receive before asking the owner
+to confirm teardown. While the grant is still open, B checks that the exact
+frame A prepared is absent from its cache. A writer can acquire and commit
+only after the consumer confirms teardown and both grants return. This tests
+a posted receive with **no SEND** over software RXE; it does not test a late
+SEND racing the flush, a failed completion queue, or physical hardware.
+
 ### Lose the majority while the reader stays attached
 
 Run `process_trio::two_guest::transfer::minority_source` on A and

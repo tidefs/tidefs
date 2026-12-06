@@ -330,6 +330,13 @@ submission. An ambiguous post is distinct from a gate refusal before the
 provider ran. The model assumes authenticated
 context equality; it does not prove TLS or digest collision resistance.
 
+`device_close_and_receive_flush_are_separate` covers a read-only device and
+its posted receive on the same recalled grant. A matching flush retires the
+receive use, not the device attachment. Releasing the attachment alone cannot
+drain the receive either. The model assumes distinct pin identities and a
+trusted provider; the two-guest `unsent_frame_sink` test exercises this split
+through the Linux block device.
+
 `BlockCacheRead.v` models publication of a complete logical block from a
 checked sparse map. Each selected frame must have been observed in a verified
 cache snapshot during the pinned read; the final read gate must still be open.

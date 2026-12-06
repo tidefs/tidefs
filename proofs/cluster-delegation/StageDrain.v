@@ -92,3 +92,16 @@ Proof. intros R. rewrite empty_waits_preserve_trace.
  by (apply attributed_flush_only; auto). rewrite E. cbn [trace effects update].
  assert (same posted posted=true) as S by (apply same_exact; reflexivity). rewrite S.
  now rewrite <- (app_nil_r (repeat Again after)), empty_waits_preserve_trace. Qed.
+
+(* A reader device and its pending receive pin the same grant separately.
+   After recall, releasing just one never frees the other. The flush is
+   the attributed provider event, not the expiration of the read deadline. *)
+Theorem device_close_and_receive_flush_are_separate h posted g rx dev before after :
+ receive posted=true -> rx<>dev -> pinned h g rx -> pinned h g dev ->
+ let flushed := trace posted g rx Pending
+   (repeat Again before ++ classify_discard true posted (FlushWC (qpn posted) (wrid posted)) :: repeat Again after) in
+ can_return (run (Recall g :: flushed) h) g=false /\
+ can_return (run [Recall g; EndUse g dev] h) g=false.
+Proof. intros R D RX DEV; cbv zeta. rewrite (resumed_flush_ends_exactly_one_use _ _ _ _ _ R).
+ split; [apply (cannot_return_undrained _ _ dev _ DEV)|apply (cannot_return_undrained _ _ rx _ RX)];
+ repeat constructor; simpl; intuition congruence. Qed.

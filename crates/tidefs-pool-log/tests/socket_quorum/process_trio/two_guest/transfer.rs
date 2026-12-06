@@ -96,6 +96,11 @@ async fn minority_source() {
 async fn disconnected_peer_source() {
     run_source(Mode::Disconnect).await;
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "two private guests: withhold the SEND after authenticated receive-ready"]
+async fn unsent_frame_source() {
+    run_source(Mode::Unsent).await;
+}
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Mode {
     Scheduled,
@@ -104,12 +109,18 @@ enum Mode {
     Retire,
     Minority,
     Disconnect,
+    Unsent,
     Refuse,
 }
 async fn run_source(mode: Mode) {
     let wait_for_block = matches!(
         mode,
-        Mode::Block | Mode::MidRead | Mode::Retire | Mode::Minority | Mode::Disconnect
+        Mode::Block
+            | Mode::MidRead
+            | Mode::Retire
+            | Mode::Minority
+            | Mode::Disconnect
+            | Mode::Unsent
     );
     let dir = tempfile::tempdir().unwrap();
     let (mut f, ca, roots) = bundle();
@@ -199,6 +210,8 @@ async fn run_source(mode: Mode) {
     let mut scheduled = 0;
     let mut retired = false;
     let mut dropped_demands = None;
+    // Keep the source QP live and idle until B has finished the failed read.
+    let mut unsent = None;
     let mut paused = Vec::new();
     let mut restored = false;
     loop {
@@ -263,10 +276,16 @@ async fn run_source(mode: Mode) {
                     restored = true;
                     ctl.write_u8(4).await.unwrap();
                 }
-                5 if mode == Mode::Disconnect && dropped_demands.is_none() => {
+                5 if matches!(mode, Mode::Disconnect | Mode::Unsent)
+                    && dropped_demands.is_none() =>
+                {
                     assert!(observed.ends_with(&[5, 6]) && !observed.contains(&2));
                     dropped_demands = Some(0);
                     ctl.write_u8(5).await.unwrap();
+                }
+                6 if mode == Mode::Unsent => {
+                    let (ord, _) = unsent.as_ref().expect("no confirmed remote receive");
+                    ctl.write_u8(u8::try_from(*ord).unwrap()).await.unwrap();
                 }
                 _ => panic!("unexpected fixture control"),
             }
@@ -282,13 +301,41 @@ async fn run_source(mode: Mode) {
         sock.set_nonblocking(false).unwrap();
         if let Some(count) = &mut dropped_demands {
             assert_eq!(*count, 0, "unexpected second peer connection after failure");
-            tokio::task::block_in_place(|| {
-                // Accept the pinned TLS selector and route header, then drop
-                // this stream without a route reply, a verbs post, or a recall.
-                let _request =
-                    tidefs_rdma_stage::peer::IncomingDemand::accept(&idn, sock, &sink_leaf)
-                        .unwrap();
+            let req = tokio::task::block_in_place(|| {
+                tidefs_rdma_stage::peer::IncomingDemand::accept(&idn, sock, &sink_leaf).unwrap()
             });
+            if mode == Mode::Unsent {
+                let (voter, pair) = retry(async |i| {
+                    c.read_pair(
+                        i,
+                        Lookup {
+                            own: o,
+                            other: reader_scope(),
+                            side: Role::Source,
+                        },
+                    )
+                    .await
+                })
+                .await;
+                let peer = tidefs_rdma_stage::peer::DemandPeer {
+                    holder: &h,
+                    pair: &pair,
+                    identity: &idn,
+                    gids: gates(),
+                    cache: &cache,
+                };
+                // Preparation reads B's transcript-bound READY after the RX post.
+                // Do not call post(), drop the connected QP, or request recall.
+                let (ord, prepared) = tokio::task::block_in_place(|| {
+                    req.prepare_send_with(&peer, |r| {
+                        tokio::runtime::Handle::current()
+                            .block_on(c.warm_inline_frame(voter, &cache, &h, o.serial, r))
+                    })
+                })
+                .unwrap();
+                assert!([1, 2].contains(&ord) && !observed.contains(&ord));
+                unsent = Some((ord, prepared));
+            } // Otherwise drop the demand before replying with a route.
             *count += 1;
             continue;
         }
@@ -396,10 +443,11 @@ async fn run_source(mode: Mode) {
         println!(
             "two kernels: source loaded {loads:?} from voter on demand and sent them over RXE"
         );
-        if !retired && mode != Mode::Disconnect {
+        if !retired && !matches!(mode, Mode::Disconnect | Mode::Unsent) {
             assert!(observed.windows(2).any(|w| w[0] > w[1]));
         }
-        if mode == Mode::Disconnect {
+        if matches!(mode, Mode::Disconnect | Mode::Unsent) {
+            assert_eq!(unsent.is_some(), mode == Mode::Unsent);
             assert_eq!(dropped_demands, Some(1));
             assert!(!observed.contains(&2));
         } else if mode == Mode::Retire {
@@ -416,6 +464,7 @@ async fn run_source(mode: Mode) {
             assert_eq!(observed, [1, 2, 5, 6]);
         }
     }
+    drop(unsent); // Release only the idle source pin, never B's posted receive.
     let (_, QueueResult::Waiting(t)) =
         retry(async |id| wc.queue_writer(id, &wh, inc(2)).await).await
     else {
