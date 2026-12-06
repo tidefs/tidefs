@@ -60,15 +60,28 @@ fn bundle() -> (usize, fs::File) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "one fresh disposable voter guest; intentionally stopped by its VM owner"]
 async fn voter() {
+    serve_generation(1).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "reopen an existing slot's private persisted disk with generation two; never bootstrap"]
+async fn reopened_voter() {
+    serve_generation(2).await;
+}
+async fn serve_generation(epoch: u64) {
     let (id, mut f) = bundle();
     assert!((1..=3).contains(&id));
-    assert!(!Path::new("store").exists());
+    if epoch == 1 {
+        assert!(!Path::new("store").exists());
+    } else {
+        assert_eq!(epoch, 2);
+        assert!(Path::new("store/image").is_file());
+    }
     let raft = TcpListener::bind(addr(id, RAFT)).await.unwrap();
     let data = TcpListener::bind(addr(id, SERVICE)).await.unwrap();
-    let services = fixture_services(id, 1, raft.local_addr().unwrap(), &mut f);
+    let services = fixture_services(id, epoch, raft.local_addr().unwrap(), &mut f);
     assert_eq!(f.read(&mut [0]).unwrap(), 0);
     println!("S9-VOTER-LISTEN {id}");
-    serve_fixture(id, 1, services, raft, data, None).await;
+    serve_fixture(id, epoch, services, raft, data, None).await;
 }
 #[path = "four_guest/client.rs"]
 mod client;

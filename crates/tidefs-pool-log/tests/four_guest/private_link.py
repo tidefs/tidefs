@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Private four-port Ethernet fixture; no host interface, NAT or packet capture.
 
-Usage: python3 private_link.py [--partition] BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
+Usage: python3 private_link.py [--partition | --restart] BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
 BOOT takes kernel, initrd, inherited datagram FD, MAC. Its stdin/stdout are
 one VM's serial console. IMAGE_DIR contains guest1.gz through guest4.gz.
 """
@@ -29,7 +29,7 @@ def kill_owned(proc):
     return proc.wait(timeout=5)
 
 
-def run(boot, kernel, images, out, partition=None):
+def run(boot, kernel, images, out, partition=None, restart=None):
     out.mkdir(mode=0o700, exist_ok=False)
     ports, procs, logs, partial, boot_ids = {}, {}, {}, {}, {}
     listening, stopped = set(), []
@@ -38,15 +38,18 @@ def run(boot, kernel, images, out, partition=None):
     client_done = client_passed = False
     with ExitStack() as stack:
         sel = stack.enter_context(selectors.DefaultSelector())
-        for i, mac in macs.items():
+        def spawn(i, reopening=False):
+            mac = macs[i]
+            suffix = '-reopen' if reopening else ''
             end, wire = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
             with end:
                 ports[i] = stack.enter_context(wire)
-                logs[i] = stack.enter_context((out / f'guest{i}.log').open('xb'))
+                logs[i] = stack.enter_context((out / f'guest{i}{suffix}.log').open('xb'))
                 partial[i] = b''
-                proc = subprocess.Popen([boot, kernel, images / f'guest{i}.gz',
-                                         str(end.fileno()), mac.hex(':')],
-                                        pass_fds=(end.fileno(),), stdin=subprocess.PIPE,
+                cmd = [boot, kernel, images / f'guest{i}{suffix}.gz', str(end.fileno()), mac.hex(':')]
+                if restart and i != 4:
+                    cmd.append(restart.disk(out, i, reopening))
+                proc = subprocess.Popen(cmd, pass_fds=(end.fileno(),), stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 procs[i] = proc
                 stack.callback(proc.stdin.close)
@@ -55,11 +58,30 @@ def run(boot, kernel, images, out, partition=None):
             sel.register(wire, selectors.EVENT_READ, ('wire', i))
             sel.register(proc.stdout, selectors.EVENT_READ, ('console', i))
 
+        def stop_for_restart(i):
+            require(i not in stopped and procs[i].poll() is None, 'voter already stopped')
+            sel.unregister(ports[i])
+            sel.unregister(procs[i].stdout)
+            require(kill_owned(procs[i]) == -signal.SIGKILL, 'did not reap voter')
+            stopped.append(i)
+            ports[i].close()
+            listening.discard(i)
+
+        def start_again(i):
+            require(i in stopped, 'reopening a live voter')
+            spawn(i, True)
+            stopped.remove(i)
+
+        for i in macs:
+            spawn(i)
+
         deadline = time.monotonic() + 130
         while True:
             require(time.monotonic() < deadline, 'four-guest deadline expired')
             for key, _ in sel.select(0.1):
                 kind, i = key.data
+                if restart and (i in stopped or key.fileobj is not (ports[i] if kind == 'wire' else procs[i].stdout)):
+                    continue  # Discard stale events from a reaped VM.
                 if kind == 'wire':
                     # A stop may retire this descriptor in the same selector batch.
                     if i in stopped or client_done:
@@ -79,7 +101,8 @@ def run(boot, kernel, images, out, partition=None):
                                 dst = int.from_bytes(frame[off+2:off+4], 'big')
                                 for svc in (19201, 19202):
                                     if svc in (src, dst):
-                                        traffic[partition.phase if partition else len(stopped), i, j, svc] += 1
+                                        profile = partition or restart
+                                        traffic[profile.phase if profile else len(stopped), i, j, svc] += 1
                     continue
                 chunk = os.read(key.fd, 65536)
                 if not chunk:
@@ -87,6 +110,10 @@ def run(boot, kernel, images, out, partition=None):
                     if i == 4:
                         require(procs[i].wait(timeout=5) == 0 and client_done and client_passed,
                                 'client guest failed (inspect its console)')
+                        if restart:
+                            require(not stopped, "not all voters reopened")
+                            restart.check(traffic)
+                            return
                         if partition:
                             require(not stopped and len(set(boot_ids.values())) == 4,
                                     'unexpected stop or missing distinct boots')
@@ -117,12 +144,22 @@ def run(boot, kernel, images, out, partition=None):
                     line = line.rstrip(b'\r')
                     if m := re.fullmatch(rb'S9-BOOT-ID=([a-f0-9-]{36})', line):
                         boot_ids[i] = m[1]
+                        if restart:
+                            restart.record_boot(i, m[1])
                     if line == f'S9-VOTER-LISTEN {i}'.encode() and i <= 3:
                         listening.add(i)
                     if i != 4:
                         continue
                     if line.startswith(b'four guests:'):
                         print(line.decode(), flush=True)
+                    if m := re.fullmatch(rb'S9-POWER (OFF|ONE|REST) ([1-3])', line):
+                        require(restart is not None, 'unexpected power control')
+                        action, n = m[1].decode(), int(m[2])
+                        if action == 'OFF':
+                            require(listening == {1, 2, 3}, 'missing initial voters')
+                        restart.change(action, n, stop_for_restart, start_again)
+                        procs[4].stdin.write(f'POWERED {action} {n}\n'.encode())
+                        procs[4].stdin.flush()
                     if m := re.fullmatch(rb'S9-LINK (CUT|ROTATE|HEAL) ([1-3])', line):
                         require(partition is not None and listening == {1, 2, 3} and
                                 all(p.poll() is None for p in procs.values()),
@@ -132,7 +169,7 @@ def run(boot, kernel, images, out, partition=None):
                         procs[4].stdin.write(f'LINKED {action} {n}\n'.encode())
                         procs[4].stdin.flush()
                     if m := re.fullmatch(rb'S9-STOP-VOTER ([1-3])', line):
-                        require(partition is None, 'unexpected VM stop in partition test')
+                        require(not (partition or restart), 'unexpected VM stop')
                         n = int(m[1])
                         require(listening == {1, 2, 3} and n not in stopped and len(stopped) < 2,
                                 'unexpected or repeated VM stop request')
@@ -148,11 +185,15 @@ def run(boot, kernel, images, out, partition=None):
 
 if __name__ == '__main__':
     args = sys.argv[1:]
-    profile = None
+    profile = restart = None
     if args[:1] == ['--partition']:
         from partition_links import Partition
         profile = Partition()
         args = args[1:]
+    elif args[:1] == ['--restart']:
+        from restart_disks import Restart
+        restart = Restart()
+        args = args[1:]
     if len(args) != 4:
         sys.exit(__doc__)
-    run(*(Path(x).resolve() for x in args), partition=profile)
+    run(*(Path(x).resolve() for x in args), partition=profile, restart=restart)

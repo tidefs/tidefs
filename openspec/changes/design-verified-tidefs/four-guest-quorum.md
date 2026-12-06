@@ -105,13 +105,59 @@ proves that the previously isolated slot is necessary for a fresh majority
 after rotation, assuming distinct authenticated replies from the current
 round. The proof does not establish that an election will finish.
 
+## Cold restart of all three voters
+
+The `--restart` profile tests what the stored log can recover without a live
+peer. The holder guest keeps its reader and writer gates; it does not restart.
+Each voter has its own 64 MiB disk image on a virtio block device. Before the
+stop, a read is staged, its grant is under recall, and the next writer has a
+waiting ticket.
+
+1. The host kills and reaps all three voter VMs. The holder cannot connect to
+   any voter. No voter retains guest RAM or a listening socket.
+2. The host reboots just the former leader on its own image. It reopens its
+   log, without bootstrapping. The holder can recover the exact pre-stop write
+   receipt through service incarnation 2. A request to the same address using
+   incarnation 1 fails, as does a fresh writer-queue request to incarnation 2.
+3. The other voters reopen their images. A majority reports the same ticket.
+   The staged read cannot publish after recall. The writer still waits after
+   the reader drains locally; only the committed return permits a new grant.
+   It reads the original random block, commits a new write, and recovers that
+   write's exact receipt directly from each voter.
+
+Use the provisioning and private-link procedure above. Build guest 4 to run
+`process_trio::four_guest::client::restart::all_disks`. Include `virtio_blk`
+and ext4 in the voter initrds. For each slot N, supply both `guestN.gz` (runs
+`process_trio::four_guest::voter`) and `guestN-reopen.gz` (runs
+`process_trio::four_guest::reopened_voter`). Give the two images the same
+slot credentials. Run each test from the root of the mounted test disk.
+
+The host creates three exclusive mode-0600 raw images in the new output
+directory. It verifies the device/inode pair before reattachment and never
+accepts a user-supplied block device. Only the first-boot initrd may create
+ext4: first check that `/dev/vda` has 131072 512-byte sectors and starts with
+the exact ASCII marker `TideFS/new-disk/1/N` for its slot. The reopen initrd
+**only mounts** `/dev/vda`; a missing filesystem or `store/image` is an error,
+not permission to format or initialize. The holder still uses private
+RAM-backed ext4 storage. New voter transport incarnations are preconfigured;
+there is no automatic enrollment or discovery claim.
+
+Four fresh runs of the final client checked seven distinct kernel boots per
+run. A transport error during a positive read does not count as success: the
+client checks that its output is unchanged and retries the same grant, root,
+offset and length against the reopened services. Refusal checks do not retry.
+The [crash-replay model](../../../proofs/cluster-delegation/CrashReplay.v)
+assumes a preserved committed prefix; it does not prove that the underlying
+filesystem or drive survives physical power loss.
+
 ## Scope
 
 Both surviving voters served as replacement leader in the VM-stop runs. The
 partition runs additionally cover catch-up of still-running voters, not restart
 of a failed voter. The guests used separate RAM-backed ext4 filesystems on one
-physical machine. Neither test covers persistent-volume restart, independent
-power or disk failures, or a time bound for failover. Neither combines RDMA
-with quorum loss; the [reader transport test](two-guest-rxe.md) exercises that data path
-separately. The existing delegation models describe grant retention and return;
-they do not prove the Raft implementation or this hypervisor.
+physical machine. The cold-restart profile tests voter disk images across VM
+death on that same host, not a host power cut or independent disk failures.
+None of these profiles tests holder restart, gives a failover time bound, or
+combines RDMA with quorum loss. The [reader transport test](two-guest-rxe.md)
+exercises that data path separately. The delegation models describe grant
+retention and return; they do not prove Raft or the hypervisor.

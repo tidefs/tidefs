@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-// One disposable ARM64 Linux VM. No host disk, directory share, NAT or management socket.
+// One disposable ARM64 Linux VM. Optional private test image; no physical disk, share or NAT.
+#include <sys/stat.h>
+#include <unistd.h>
 #import <Foundation/Foundation.h>
 #import <Virtualization/Virtualization.h>
 
@@ -20,7 +22,7 @@ static VZVirtualMachine *vm;
 static Watch *watch;
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc != 5 || !VZVirtualMachine.supported) return 2;
+        if ((argc != 5 && argc != 6) || !VZVirtualMachine.supported) return 2;
         VZLinuxBootLoader *boot = [[VZLinuxBootLoader alloc]
             initWithKernelURL:[NSURL fileURLWithPath:@(argv[1])]];
         boot.initialRamdiskURL = [NSURL fileURLWithPath:@(argv[2])];
@@ -43,6 +45,19 @@ int main(int argc, char **argv) {
         config.networkDevices = @[net];
 
         NSError *error = nil;
+        if (argc == 6) {
+            struct stat st;
+            NSString *path = @(argv[5]);
+            // Refuse device nodes, symlinks, shared files and non-fixture images.
+            if (![path.lastPathComponent hasSuffix:@".tidefs-test.raw"] ||
+                lstat(argv[5], &st) || !S_ISREG(st.st_mode) || st.st_uid != getuid() ||
+                st.st_nlink != 1 || (st.st_mode & 0777) != 0600 || st.st_size != 64 * 1024 * 1024) return 2;
+            VZDiskImageStorageDeviceAttachment *disk = [[VZDiskImageStorageDeviceAttachment alloc]
+                initWithURL:[NSURL fileURLWithPath:path] readOnly:NO cachingMode:VZDiskImageCachingModeUncached
+                synchronizationMode:VZDiskImageSynchronizationModeFull error:&error];
+            if (!disk) { NSLog(@"Test disk unavailable: %@", error); return 1; }
+            config.storageDevices = @[[[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:disk]];
+        }
         if (![config validateWithError:&error]) {
             NSLog(@"Invalid guest configuration: %@", error);
             return 1;

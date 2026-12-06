@@ -145,25 +145,40 @@ async fn takeover() {
 }
 
 fn holders(dir: &Path) -> ((Client, Holder), (Client, Holder)) {
+    let mut ids = bindings(1).into_iter();
+    let mut open = |s| {
+        let (c, roots, me) = ids.next().unwrap();
+        let h = Holder::start(dir, s, roots, vec![me.cert], me.key).unwrap();
+        (c, h)
+    };
+    (open(scope()), open(reader_scope()))
+}
+fn bindings(epoch: u64) -> [(Client, RootCertStore, Cred); 2] {
     let (slot, mut f) = bundle();
     assert_eq!(slot, 4);
     let mut roots = RootCertStore::empty();
     roots.add(get(&mut f).into()).unwrap();
-    let peers = std::array::from_fn(|i| peer(addr(i + 1, SERVICE), 1, get(&mut f).into()));
-    let mut open = |s| {
-        let leaf: CertificateDer = get(&mut f).into();
-        let key: PrivateKeyDer = PrivatePkcs8KeyDer::from(get(&mut f)).into();
-        let h = Holder::start(dir, s, roots.clone(), vec![leaf.clone()], key.clone_key()).unwrap();
-        (
-            Client::new(domain(), peers.clone(), roots.clone(), vec![leaf], key).unwrap(),
-            h,
+    let peers = std::array::from_fn(|i| peer(addr(i + 1, SERVICE), epoch, get(&mut f).into()));
+    let ids = std::array::from_fn(|_| {
+        let me = Cred {
+            cert: get(&mut f).into(),
+            key: PrivatePkcs8KeyDer::from(get(&mut f)).into(),
+        };
+        let c = Client::new(
+            domain(),
+            peers.clone(),
+            roots.clone(),
+            vec![me.cert.clone()],
+            me.key.clone_key(),
         )
-    };
-    let (wc, w) = open(scope());
-    let (rc, r) = open(reader_scope());
+        .unwrap();
+        (c, roots.clone(), me)
+    });
     assert_eq!(f.read(&mut [0]).unwrap(), 0);
-    ((wc, w), (rc, r))
+    ids
 }
+#[path = "restart.rs"]
+mod restart;
 
 #[path = "partition.rs"]
 mod partition;

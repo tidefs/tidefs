@@ -102,6 +102,9 @@ second stopped voter leaves a reachable service without a majority. The
 [live partition variant](four-guest-quorum.md#live-partition-and-catch-up)
 keeps that service reachable throughout a change of majority. An isolated
 voter can replay an applied receipt without becoming a source of fresh reads.
+The [full voter restart](four-guest-quorum.md#cold-restart-of-all-three-voters)
+recovers an exact receipt from a lone disk-backed voter before the restored
+majority can resume the waiting ticket. Restart does not return the read grant.
 
 ### Implemented voter TCP transport
 
