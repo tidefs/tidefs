@@ -12,6 +12,8 @@ impl ReservationCommand {
     }
     pub fn log_payload(&self) -> Vec<u8> {
         let kind = match &self.action {
+            Action::Try(_, Access::Read, _) => 7,
+            Action::Try(_, Access::Write, _) => 8,
             Action::Read(_) => 1,
             Action::Wait(_) => 2,
             Action::Cancel(_) => 3,
@@ -29,6 +31,11 @@ impl ReservationCommand {
             b.extend(s.incarnation.get().to_le_bytes());
         };
         match &self.action {
+            Action::Try(c, _, seq) => {
+                owner(&mut b, c.scope);
+                b.extend(seq.get().to_le_bytes());
+                b.extend(c.leaf.as_ref());
+            }
             Action::Read(c) | Action::Wait(c) => {
                 owner(&mut b, c.scope);
                 b.extend(c.leaf.as_ref());
@@ -92,6 +99,22 @@ impl ReservationCommand {
                 } else {
                     Action::Wait(c)
                 }
+            }
+            7 | 8 if base == 0 => {
+                let scope = owner(&mut b)?;
+                let seq = nz(&mut b)?;
+                Action::Try(
+                    EnrolledHolder {
+                        scope,
+                        leaf: leaf(&mut b)?,
+                    },
+                    if kind == 7 {
+                        Access::Read
+                    } else {
+                        Access::Write
+                    },
+                    seq,
+                )
             }
             3 => Action::Cancel(nz(&mut b)?),
             4 => Action::Activate(nz(&mut b)?),

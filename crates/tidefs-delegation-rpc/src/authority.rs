@@ -7,7 +7,9 @@ use crate::{Access, BoundView, GrantOffer, PendingRecall, QualifiedReturn, Recal
 use rustls::pki_types::CertificateDer;
 use std::num::NonZeroU64 as Nz;
 
+mod attempt;
 mod log_record;
+use attempt::LastAttempt;
 
 const MAX_HOLDERS: usize = 128;
 const MAX_LEAF: usize = 16 * 1024;
@@ -41,6 +43,7 @@ pub struct EnrolledHolder {
 }
 #[derive(Clone)]
 enum Action {
+    Try(EnrolledHolder, Access, Nz),
     Read(EnrolledHolder),
     Wait(EnrolledHolder),
     Cancel(Nz),
@@ -49,8 +52,8 @@ enum Action {
     Release(PendingRecall),
 }
 /// An immutable proposal. Retransmit this same value, not a new acquire request.
-/// `base` makes a replay of a previously decided request a no-op even if the
-/// original holder has since returned. This is not a durable client result log.
+/// Local planning commands compare `base`; returns match a pending recall.
+/// Remote try-acquire compares a scoped sequence in the committed attempt ledger.
 #[derive(Clone)]
 pub struct ReservationCommand {
     pool: [u8; 16],
@@ -104,6 +107,7 @@ pub struct Reservations {
     rows: Vec<Row>,
     waiting: Option<(Nz, EnrolledHolder)>,
     last_serial: u64,
+    attempts: Vec<LastAttempt>,
 }
 impl Reservations {
     pub fn from_genesis(pool: [u8; 16], dataset: [u8; 16]) -> Self {
@@ -114,6 +118,7 @@ impl Reservations {
             rows: Vec::new(),
             waiting: None,
             last_serial: 0,
+            attempts: Vec::new(),
         }
     }
     fn cmd(&self, action: Action) -> ReservationCommand {
@@ -321,6 +326,12 @@ impl Reservations {
         let Some(cmd) = cmd else {
             return Ok(Decision::NoChange);
         };
+        // Remote try-acquire orders by its own scoped sequence, not by an
+        // incidental voter-local preparation slot. Replay and admission are
+        // one apply step, even for two concurrently submitted duplicates.
+        if let Action::Try(c, mode, seq) = &cmd.action {
+            return Ok(self.apply_attempt(c, *mode, *seq, view));
+        }
         // Releases are idempotent on their entire outstanding round, including
         // leaf, term and config. Do not lose one because a different reader
         // returned while this one was in flight. All other commands are CAS.
@@ -328,6 +339,7 @@ impl Reservations {
             return Ok(Decision::Stale);
         }
         let result = match &cmd.action {
+            Action::Try(..) => unreachable!("handled above"),
             Action::Read(c) | Action::Wait(c) => {
                 // The old incarnation of a cache domain still blocks its new
                 // one; do not let an active leaf represent two different scopes.
