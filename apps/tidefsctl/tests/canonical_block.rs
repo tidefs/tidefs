@@ -482,7 +482,20 @@ fn export_selects_volume_before_root_repair_and_uses_its_geometry() {
     let tip = p.write_volume(VOL, 0, &[0x43; 4096]).unwrap();
     drop(p);
     let floor = tip.generation.get();
-    let slot = (1 + floor % 2) * FRAME_BYTES as u64;
+    let inspect = || {
+        let out = offline_status(&path, floor);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let old = inspect();
+    // Advance exactly once: the inspected root is still present but no longer the tip.
+    drop(LocalPool::import(&path, ID, floor).unwrap());
+    let held = floor + 1;
+    let slot = (1 + held % 2) * FRAME_BYTES as u64;
     let backup = size - LABEL_AREA_BYTES + slot;
     let raw = OpenOptions::new()
         .read(true)
@@ -495,18 +508,47 @@ fn export_selects_volume_before_root_repair_and_uses_its_geometry() {
     raw.write_all_at(&[0; FRAME_BYTES], backup).unwrap();
     raw.sync_all().unwrap();
     let image = fs::read(&path).unwrap();
-    for (id, why) in [
-        (DatasetId([5; 16]), "VolumeNotFound"),
-        (fsid, "dataset is a filesystem"),
-        (oversized, "capacity exceeds the host ublk address range"),
+    let current = inspect();
+    assert_eq!(current["generation"], held);
+    assert_ne!(old["root_digest"], current["root_digest"]);
+    assert_eq!(current["root_copies_match"], false);
+    let command = |id, report: &serde_json::Value| {
+        let mut cmd = export_command(&path, id, floor, None);
+        cmd.arg("--expected-root-digest")
+            .arg(report["root_digest"].as_str().unwrap());
+        cmd
+    };
+    // Other deliberately killed test servers can leave entries during kernel
+    // teardown. A refused attach must not leave a new device in this guest.
+    let exports = || {
+        fs::read_dir("/sys/class/block")
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.as_encoded_bytes().starts_with(b"ublkb"))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    for (id, inspected, why) in [
+        (VOL, &old, "RootDigestMismatch"),
+        (
+            oversized,
+            &current,
+            "capacity exceeds the host ublk address range",
+        ),
+        (DatasetId([5; 16]), &current, "VolumeNotFound"),
+        (fsid, &current, "dataset is a filesystem"),
     ] {
-        expect_refused(export_command(&path, id, floor, None), why);
+        let before_devices = exports();
+        expect_refused(command(id, inspected), why);
+        assert!(
+            exports().is_subset(&before_devices),
+            "refused export added a block device"
+        );
         assert!(
             fs::read(&path).unwrap() == image,
             "refused export changed member"
         );
     }
-    let (server, dev, sys) = attach(&path, floor);
+    let (server, dev, sys) = wait_for_export(Server(command(VOL, &current).spawn().unwrap()));
     let mut repaired = [0; FRAME_BYTES];
     raw.read_exact_at(&mut repaired, backup).unwrap();
     assert_eq!(repaired, primary);
@@ -519,8 +561,8 @@ fn export_selects_volume_before_root_repair_and_uses_its_geometry() {
     drop(dev);
     drop(server);
     let member = MemberReader::open(&path, ID).unwrap();
-    let view = member.recover_pool(floor + 2).unwrap();
-    assert_eq!(view.stamp().generation.get(), floor + 2);
+    let view = member.recover_pool(held + 2).unwrap();
+    assert_eq!(view.stamp().generation.get(), held + 2);
     assert_eq!(view.read_volume(VOL, 8192, 4096).unwrap(), [0x65; 4096]);
     assert_eq!(view.read_volume(other, 0, 4096).unwrap(), [0x21; 4096]);
 }

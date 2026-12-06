@@ -126,8 +126,10 @@ impl StableExport {
             path,
             id,
             volume,
-            minimum,
-            Some(digest),
+            tidefs_local_member::RootExpectation {
+                minimum_generation: minimum,
+                expected_digest: Some(digest),
+            },
             linux_sectors,
             |sectors| Ok((sectors, reserve()?)),
         )?;

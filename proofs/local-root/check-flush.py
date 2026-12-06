@@ -10,14 +10,19 @@ import tempfile
 here = Path(__file__).resolve().parent
 artifact = here.parents[1] / 'apps/tidefs-block-volume-adapter-daemon/src/flush_receipt.rs'
 with tempfile.TemporaryDirectory() as work:
-    for unit in ('CreationReceipt', 'TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'PairEvidence', 'EmitPairEvidence', 'EmitRotation', 'ExpectedRoot', 'FlushReceipt', 'EmitFlushReceipt'):
+    # Use the same typed selector that mount-admission checks against Rust.
+    shutil.copyfile(here.parent / 'mount-admission/DatasetSelection.v', Path(work) / 'DatasetSelection.v')
+    sp.run(['rocq', 'compile', '-q', 'DatasetSelection.v'], cwd=work, check=True)
+    for unit in ('CreationReceipt', 'TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'PairEvidence', 'EmitPairEvidence', 'EmitRotation', 'ExpectedRoot', 'BlockAttach', 'InspectedVolume', 'FlushReceipt', 'EmitFlushReceipt'):
         name = unit + '.v'
         shutil.copyfile(here / name, Path(work) / name)
         source = sp.check_output(['rocq', 'compile', '-q', name], cwd=work, text=True)
-    sp.run(['rocqchk', '-silent', 'EmitFlushReceipt', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'CreationReceipt', 'TakeoverReceipt', 'EmitPairEvidence'], cwd=work, check=True)
+    sp.run(['rocqchk', '-silent', 'EmitFlushReceipt', 'InspectedVolume', 'BlockAttach', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'CreationReceipt', 'TakeoverReceipt', 'EmitPairEvidence'], cwd=work, check=True)
     claims = ('CreationReceipt.observation_exact', 'CreationReceipt.receipt_exact', 'failed_never_receipts', 'success_uses_current', 'flushed_floor',
               'raw_negative', 'raw_preserved', 'barrier_only_exact',
               'RootPublication.torn_backup_requires_prior_primary',
+              'InspectedVolume.geometry_exact',
+              'BlockAttach.stale_no_export', 'BlockAttach.visible_after_admitted_open',
               'ExpectedRoot.matches_exact', 'ExpectedRoot.admits_only_selected', 'ExpectedRoot.stale_no_takeover',
               'RootPublication.first_rotation', 'RootPublication.rotation_exact',
               'RootPublication.predecessor_repair_then_rotate', 'TakeoverBudget.generation_exact',
@@ -26,7 +31,7 @@ with tempfile.TemporaryDirectory() as work:
               'PairEvidence.unwitnessed_exact', 'PairEvidence.mirror_exact', 'PairEvidence.rotation_exact',
               'PairEvidence.accepted_pair_refines', 'PairEvidence.first_pair_cut', 'PairEvidence.second_pair_cut')
     audit = Path(work) / 'Audit.v'
-    audit.write_text('Require Import ExpectedRoot FlushReceipt TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
+    audit.write_text('Require Import InspectedVolume BlockAttach ExpectedRoot FlushReceipt TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
     checked = sp.check_output(['rocq', 'compile', '-q', audit.name], cwd=work, text=True)
     if checked.splitlines() != ['Closed under the global context'] * len(claims):
         raise SystemExit(checked)

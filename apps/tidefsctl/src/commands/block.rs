@@ -345,8 +345,10 @@ fn attach_canonical(
         id(p)?,
         id(member)?,
         id(v)?,
-        canonical.minimum_generation.unwrap_or(0),
-        canonical.expected_root_digest.map(|d| *d.as_bytes()),
+        tidefs_local_member::RootExpectation {
+            minimum_generation: canonical.minimum_generation.unwrap_or(0),
+            expected_digest: canonical.expected_root_digest.map(|d| *d.as_bytes()),
+        },
     )
     .map_err(|e| e.to_string())?;
     let shutdown = Arc::new(AtomicBool::new(false));
