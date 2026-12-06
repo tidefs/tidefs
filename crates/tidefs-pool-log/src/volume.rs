@@ -153,6 +153,9 @@ impl Domain {
     pub(super) fn has_volume(&self) -> bool {
         self.root == Self::empty_volume(self.pool, self.dataset).root
     }
+    pub(super) fn contains_scope(&self, scope: Scope) -> bool {
+        (scope.pool, scope.dataset) == (self.pool, self.dataset)
+    }
     /// Trusted local-holder adapter. The grant's real holder supplies its credential;
     /// callers cannot provide a claimed peer identity. The socket ingress derives
     /// the same immutable log record from TLS and the logical wire operands.
@@ -165,17 +168,17 @@ impl Domain {
         at: u64,
         data: &[u8],
     ) -> io::Result<PendingWrite<'a>> {
-        if !self.has_volume() || data.is_empty() || !range(at, data.len()) {
+        let (s, leaf) = h.principal();
+        if !self.contains_scope(s)
+            || data.is_empty()
+            || !range(at, data.len())
+            || !self.has_volume()
+        {
             return Err(invalid());
         }
         let pin = h
             .begin(grant, Access::Write)
             .map_err(|e| io::Error::other(format!("holder refused write: {e:?}")))?;
-        let (s, leaf) = pin.principal();
-        if (s.pool, s.dataset) != (self.pool, self.dataset) {
-            pin.complete().map_err(|_| invalid())?;
-            return Err(invalid());
-        }
         let request = WriteRequest::from_peer(s, leaf, grant, op, before, at, data)?;
         Ok(PendingWrite {
             pin: Some(pin),

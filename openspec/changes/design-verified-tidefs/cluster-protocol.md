@@ -780,11 +780,15 @@ reader attachment needs an installed **read** grant. The holder checks that
 mode before counting a use, so refusing a probe leaves a fresh writer eligible
 to attach. The standalone writer-read RPC checks the local credential and
 domain, range, voter slot and available call credit before taking a writer
-pin. A local refusal does not consume the fresh attachment. Once the read is
+pin. In-process volume reads and write preparation also check the pool,
+dataset, inline-volume profile and byte range before taking a pin. These
+checks do not authorize a read: the voter still checks the applied grant
+after the majority barrier, and the holder gates publication. Once the read is
 admitted to the grant, it counts as a use even if the caller cancels without
-receiving bytes. Cancellation drains the read pin, not the use history. The Linux backend submits one
-block to `BlockQueue`; it does not choose between receipt lookup and write
-replay. The queue saves the complete operand once. Reads use the last
+receiving bytes. Cancellation drains the read pin, not the use history.
+
+The Linux backend submits one block to `BlockQueue`; it does not choose between
+receipt lookup and write replay. The queue saves the complete operand once. Reads use the last
 committed root. While a write is unresolved, a read, flush or second write
 cannot succeed.
 

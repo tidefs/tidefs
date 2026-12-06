@@ -215,6 +215,17 @@ impl Voter {
         at: u64,
         dst: &mut [u8],
     ) -> io::Result<[u8; 32]> {
+        // Unlike a failed barrier, a locally invalid operand is not a use of
+        // the grant. In particular it must leave an unused writer attachable.
+        if !self.domain.contains_scope(h.principal().0) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if !tidefs_delegation_rpc::inline_io_range(at, dst.len()) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if !self.domain.has_volume() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         let pin = h
             .begin(grant, tidefs_delegation_rpc::Access::Read)
             .map_err(|e| io::Error::other(format!("holder read: {e:?}")))?;
