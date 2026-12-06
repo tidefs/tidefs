@@ -537,17 +537,8 @@ impl LocalPool {
     ) -> Result<RootStamp, Error> {
         let g = self.revision()?;
         valid_name(name)?;
+        hard_link::admit(self, id, n, name)?;
         let mut s = fs(&self.catalog, id)?.clone();
-        // A detached inode may still have an open pin, but not a nameable link.
-        if !s.inodes.contains_key(&n) {
-            return Err(Error::NameNotFound);
-        }
-        if s.names.contains_key(name) {
-            return Err(Error::NameExists);
-        }
-        if s.names.len() >= Tree::Names.limit() {
-            return Err(Error::NoSpace);
-        }
         s.names.insert(name.to_vec(), n);
         self.finish_link(id, s, g, n, name, FreshMember::publish_root)
     }
@@ -748,6 +739,69 @@ mod tests {
             let m = MemberReader::open(&path, owner).unwrap();
             assert_eq!(m.recover_pool(held.generation.get()).unwrap().stamp(), held);
         }
+    }
+
+    #[test]
+    fn link_refusals_validate_the_inode_table_but_do_not_read_unneeded_payload() {
+        use std::os::unix::fs::FileExt;
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let mut p =
+            LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 160 * BLOCK).unwrap();
+        p.create_filesystem(id).unwrap();
+        p.create_file(id, b"source", b"original bytes").unwrap();
+        let n = fs(&p.catalog, id).unwrap().lookup(b"source").unwrap().0;
+        for k in 1..Tree::Names.limit() {
+            p.link_inode(id, n, format!("alias-{k}").as_bytes())
+                .unwrap();
+        }
+        let tip = p.sync_directory(id).unwrap();
+        let s = fs(&p.catalog, id).unwrap();
+        let file = s.lookup(b"source").unwrap().1.root.offset;
+        let table = s.table.offset;
+        let raw = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        for off in [file, table] {
+            let at = off + tidefs_canonical_frame::HEADER_BYTES as u64;
+            let mut byte = [0];
+            raw.read_exact_at(&mut byte, at).unwrap();
+            raw.write_all_at(&[byte[0] ^ 1], at).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let collision = p.link_inode(id, n, b"alias-1");
+            if off == file {
+                assert!(matches!(collision, Err(Error::NameExists)));
+                assert!(matches!(p.link_inode(id, n, b"free"), Err(Error::NoSpace)));
+                assert!(!p.member.fenced);
+            } else {
+                assert!(matches!(collision, Err(Error::Frame(_))));
+                assert!(matches!(
+                    p.link_inode(id, n, b"free"),
+                    Err(Error::WriterFenced)
+                ));
+            }
+            assert!(std::fs::read(&path).unwrap() == before);
+            raw.write_all_at(&byte, at).unwrap();
+        }
+        drop(p);
+        let reader = MemberReader::open(&path, owner).unwrap();
+        let view = reader.recover_pool(tip.generation.get()).unwrap();
+        assert_eq!(view.stamp(), tip);
+        assert_eq!(
+            view.read_named_file(id, b"alias-1").unwrap(),
+            b"original bytes"
+        );
+        assert!(matches!(
+            view.read_named_file(id, b"free"),
+            Err(Error::NameNotFound)
+        ));
     }
 
     #[test]
