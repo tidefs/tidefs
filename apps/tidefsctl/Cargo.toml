@@ -15,6 +15,7 @@ description = "TideFS CLI for operator commands and development harnesses"
 [features]
 default = []
 block-volume = [
+    "dep:tidefs-guest-block",
     "dep:tidefs-block-volume-adapter-core",
     "dep:tidefs-block-volume-adapter-daemon",
     "dep:tidefs-block-volume-adapter-ublk-control-runtime",
@@ -98,3 +99,6 @@ tempfile = { workspace = true }
 [[bin]]
 name = "tidefsctl"
 path = "src/main.rs"
+
+[target.'cfg(all(target_os="linux", target_endian="little"))'.dependencies]
+tidefs-guest-block = { path = "../../crates/tidefs-guest-block", optional = true }

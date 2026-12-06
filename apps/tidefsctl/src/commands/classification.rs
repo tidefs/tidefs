@@ -545,6 +545,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::LiveOwnerOrOfflineInput,
         summary: "export a named Pool volume through the live owner or explicit offline devices",
     },
+    #[cfg(all(feature = "block-volume", target_os = "linux", target_endian = "little"))]
+    CommandSurface {
+        path: "block guest-read-only",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::OfflineDiscoveryOrImportInput,
+        summary: "serve one verified read-only volume from an explicit member to a private local VMM socket",
+    },
     #[cfg(feature = "block-volume")]
     CommandSurface {
         path: "block detach",

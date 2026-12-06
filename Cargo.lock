@@ -2498,6 +2498,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tidefs-guest-block"
+version = "0.421.0"
+dependencies = [
+ "rustix",
+ "tempfile",
+ "tidefs-guest-ring",
+ "tidefs-guest-volume",
+ "tidefs-local-member",
+ "vm-memory",
+]
+
+[[package]]
 name = "tidefs-guest-queue"
 version = "0.421.0"
 
@@ -4002,6 +4014,7 @@ dependencies = [
  "tidefs-dataset-lifecycle",
  "tidefs-dataset-properties",
  "tidefs-encryption",
+ "tidefs-guest-block",
  "tidefs-local-filesystem",
  "tidefs-local-member",
  "tidefs-local-object-store",

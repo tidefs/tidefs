@@ -106,6 +106,21 @@ pub enum BlockCommand {
         cluster_trusted_authority_identity: Option<PathBuf>,
     },
 
+    /// Serve one read-only canonical volume to one local vhost-user-blk VMM.
+    #[cfg(all(target_os = "linux", target_endian = "little"))]
+    GuestReadOnly {
+        /// Exact POOL_ID/VOLUME_ID (32 hex digits each).
+        target: String,
+        #[arg(long)]
+        canonical_member: String,
+        #[arg(long)]
+        device: PathBuf,
+        /// Fresh socket name in an operator-owned private directory.
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        minimum_generation: u64,
+    },
     /// Detach a ublk block device by its numeric device ID
     Detach {
         /// Numeric ublk device ID (e.g. 0 for /dev/ublkb0)
@@ -179,6 +194,35 @@ pub fn handle_block(cmd: BlockCommand) {
                 cluster_trusted_authority_identity.as_deref(),
             ) {
                 eprintln!("tidefsctl block attach: {err}");
+                process::exit(1);
+            }
+        }
+        #[cfg(all(target_os = "linux", target_endian = "little"))]
+        BlockCommand::GuestReadOnly {
+            target,
+            canonical_member,
+            device,
+            socket,
+            minimum_generation,
+        } => {
+            let _guard = super::authz::require_local_only("block guest-read-only");
+            let serve = || -> Result<(), String> {
+                use super::pool::canonical_id as id;
+                let (p, v) = target.split_once('/').ok_or("expected POOL_ID/VOLUME_ID")?;
+                tidefs_guest_block::serve_readonly(
+                    &socket,
+                    &device,
+                    tidefs_local_member::MemberIdentity {
+                        pool: id(p)?,
+                        member: id(&canonical_member)?,
+                    },
+                    tidefs_local_member::DatasetId(id(v)?),
+                    minimum_generation,
+                )
+                .map_err(|e| e.to_string())
+            };
+            if let Err(e) = serve() {
+                eprintln!("tidefsctl block guest-read-only: {e}");
                 process::exit(1);
             }
         }

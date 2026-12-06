@@ -152,6 +152,7 @@ members = [
   "crates/tidefs-canonical-frame",
   "crates/tidefs-guest-ring",
   "crates/tidefs-guest-volume",
+  "crates/tidefs-guest-block",
   "crates/tidefs-guest-queue",
   "crates/tidefs-local-member",
   "crates/tidefs-incremental-job-core",

@@ -54,6 +54,10 @@ The [read-only service](../../../crates/tidefs-guest-volume/src/lib.rs) binds a 
 
 The [request model](../../../proofs/guest-queue/ReadOnlyBlock.v) emits the Rust planner. It admits whole 512-byte sectors up to 128 KiB within the selected capacity; address calculation widens before multiplying. The [Linux handoff test](../../../crates/tidefs-guest-volume/tests/guest_volume.rs) reads the complete volume through a mapped ring after a real ublk flush, backend loss and interrupted takeover. Its frontend constructs descriptors directly. This checks the data path, not vhost-user socket negotiation, a booted guest block driver, or writable guest service.
 
+On little-endian Linux, `tidefsctl block guest-read-only` now serves that same attachment to one local VMM over a private Unix socket. It supports one direct split ring, one fixed shared-memory region, and a read-only device; socket disconnect ends the export. The guest must negotiate both `SIZE_MAX` and `SEG_MAX`. The advertised 4096 bytes per segment and 32 segments fit the backend’s 128 KiB request limit. Sector capacity is checked before the socket is bound. See the [operator command and driver test](../../../validation/guest-block/README.md).
+
+The [driver test](../../../apps/tidefsctl/tests/canonical_guest_block.rs) boots Linux with the recovered volume as its only disk, checks that `virtio_blk` owns it, and compares a full-device hash against the ublk producer’s expected bytes. The socket path has now been exercised beyond the direct-ring test. This is not a writable export, live migration, or a hardware durability result.
+
 ## Acceptance histories for the guest contracts
 
 1. Guest file rename, then `fsync(dir)` and guest-only power-off: successful barrier fixes the namespace transaction under the admitted host storage failure profile; merely returning a ring buffer with no successful FUSE response is insufficient.

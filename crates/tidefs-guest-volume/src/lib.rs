@@ -9,6 +9,7 @@ use plan::{plan, Action};
 
 pub struct ReadOnlyExport {
     volume: ReadOnlyVolume,
+    sectors: u64,
     serial: [u8; 20],
     flush: bool,
 }
@@ -28,11 +29,21 @@ impl ReadOnlyExport {
         hash.update(&volume.0);
         let mut serial = [0; 20];
         serial.copy_from_slice(&hash.finalize().to_hex().as_bytes()[..20]);
+        let bytes = attachment.capacity();
+        let sectors = include!("guest_capacity.inc").ok_or(Error::ProfileLimit)?;
         Ok(Self {
+            sectors,
             volume: attachment,
             serial,
             flush: flush_negotiated,
         })
+    }
+    /// Called by the synchronous transport when binding the negotiated feature set.
+    pub fn negotiate_flush(&mut self, enabled: bool) {
+        self.flush = enabled;
+    }
+    pub fn sectors(&self) -> u64 {
+        self.sectors
     }
     pub fn capacity(&self) -> u64 {
         self.volume.capacity()

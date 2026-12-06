@@ -117,6 +117,8 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "snapshot prune-scheduled enable",
     "snapshot prune-scheduled disable",
     "block attach",
+    #[cfg(all(target_os = "linux", target_endian = "little"))]
+    "block guest-read-only",
     "block detach",
     "filesystem create",
     "filesystem destroy",
@@ -405,6 +407,12 @@ mod tests {
             "snapshot prune",
             #[cfg(feature = "block-volume")]
             "block attach",
+            #[cfg(all(
+                feature = "block-volume",
+                target_os = "linux",
+                target_endian = "little"
+            ))]
+            "block guest-read-only",
             #[cfg(feature = "block-volume")]
             "block detach",
             "filesystem create",
