@@ -54,7 +54,7 @@ impl ReaderQueue<'_> {
             InlineLookup::Hit(r) => r,
             InlineLookup::Miss(m) => {
                 let mut assembly = m.assemble().map_err(read::cache_err)?;
-                while let Some(r) = assembly.next_frame() {
+                while let Some(r) = assembly.next_frame().map_err(read::cache_err)? {
                     fetch(r)?;
                     assembly.capture().map_err(|e| match e {
                         tidefs_delegation_rpc::CacheReadError::NotCached => {

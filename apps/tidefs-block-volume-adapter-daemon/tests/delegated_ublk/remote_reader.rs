@@ -61,6 +61,25 @@ fn direct_consumer() {
     assert_eq!(attr(&sys, "ro"), 1);
     assert_eq!(attr(&sys, "queue/logical_block_size"), 4096);
     let mut b = Aligned([0x55; 4096]);
+    if std::env::var_os("TIDEFS_TEST_RECALL_MID_BLOCK").is_some() {
+        dev.read_exact_at(&mut b.0, 5 * 4096).unwrap();
+        assert_eq!(
+            blake3::hash(&b.0).as_bytes(),
+            fs::read("expected").unwrap().as_slice()
+        );
+        dev.read_exact_at(&mut b.0, 7 * 4096).unwrap();
+        assert_eq!(b.0, [0; 4096]);
+        // Arm only after the open/probe and the positive read have completed.
+        fs::write("recall-on-next-frame", []).unwrap();
+        b.0.fill(0x55);
+        let error = dev
+            .read_at(&mut b.0, 4096)
+            .expect_err("recalled read returned a byte count");
+        assert_eq!(error.raw_os_error(), Some(libc::EIO));
+        assert_eq!(b.0, [0x55; 4096]);
+        println!("owned read-only ublkb{n}: recalled direct read returned EIO and left all 4096 sentinel bytes unchanged");
+        return;
+    }
     for (block, hashfile) in [(5, "expected"), (1, "earlier"), (5, "expected")] {
         dev.read_exact_at(&mut b.0, block * 4096).unwrap();
         assert_eq!(
@@ -76,6 +95,18 @@ fn direct_consumer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "two isolated guests, private RXE link and disposable Linux ublk"]
 async fn block_sink() {
+    run_block_sink(false).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "private Linux block device: recall before the second frame fetch"]
+async fn mid_read_sink() {
+    run_block_sink(true).await
+}
+fn request_writer() -> io::Result<()> {
+    TcpStream::connect_timeout(&"192.0.2.1:19102".parse().unwrap(), Duration::from_secs(3))?
+        .write_all(&[1])
+}
+async fn run_block_sink(mid_read: bool) {
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
     let tmp = tempfile::tempdir().unwrap();
@@ -140,6 +171,9 @@ async fn block_sink() {
         panic!("no read grant")
     };
     let cache = Arc::new(VolumeCache::default());
+    if mid_read {
+        cache.set_frame_limit(1).unwrap();
+    }
     c.prepare_read(id, &cache, &h, o.serial, 0, 0)
         .await
         .unwrap()
@@ -168,12 +202,16 @@ async fn block_sink() {
             .octets()
     });
     let count = Arc::new(AtomicUsize::new(0));
+    let armed_calls = Arc::new(AtomicUsize::new(0));
     let (deleted, teardown) = mpsc::channel();
     let (confirmed, permit) = mpsc::channel();
     let srv = {
         let (c, h, count) = (c.clone(), h.clone(), count.clone());
+        let arm = tmp.path().join("recall-on-next-frame");
+        let armed_calls = armed_calls.clone();
         thread::spawn(move || {
             let first = RefCell::new(Some(first));
+            let stop = Arc::new(AtomicBool::new(false));
             run_delegated_read_device(
                 ReaderDevice {
                     client: &c,
@@ -182,8 +220,18 @@ async fn block_sink() {
                     cache: &cache,
                     first: id,
                 },
-                Arc::new(AtomicBool::new(false)),
+                stop.clone(),
                 |r| {
+                    let armed = mid_read && arm.exists();
+                    if armed {
+                        assert_eq!(
+                            armed_calls.fetch_add(1, Ordering::Relaxed),
+                            0,
+                            "fetcher called again after observed recall"
+                        );
+                        assert_eq!(r.key.ordinal, 1);
+                    }
+
                     let sock = match first.borrow_mut().take() {
                         Some(sock) => sock,
                         None => TcpStream::connect_timeout(&addr, Duration::from_secs(3))?,
@@ -202,6 +250,18 @@ async fn block_sink() {
                             eprintln!("demand sink {} refused: {e:?}", r.key.ordinal)
                         })?;
                     count.fetch_add(1, Ordering::Relaxed);
+                    if armed {
+                        request_writer()?;
+                        let end = Instant::now() + WAIT;
+                        while !stop.load(Ordering::Acquire) {
+                            assert!(
+                                Instant::now() < end,
+                                "device observer did not close the reader"
+                            );
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+
                     Ok(())
                 },
                 || {
@@ -211,8 +271,13 @@ async fn block_sink() {
             )
         })
     };
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.env_remove("TIDEFS_TEST_RECALL_MID_BLOCK");
+    if mid_read {
+        command.env("TIDEFS_TEST_RECALL_MID_BLOCK", "1");
+    }
     let mut child = Consumer(
-        Command::new(std::env::current_exe().unwrap())
+        command
             .args([
                 "--ignored",
                 "--exact",
@@ -236,11 +301,12 @@ async fn block_sink() {
     .await
     .expect("direct consumer did not exit");
     assert!(status.success());
-    assert_eq!(count.load(Ordering::Relaxed), 4);
-    TcpStream::connect_timeout(&"192.0.2.1:19102".parse().unwrap(), Duration::from_secs(3))
-        .unwrap()
-        .write_all(&[1])
-        .unwrap();
+    if mid_read {
+        assert_eq!(armed_calls.load(Ordering::Relaxed), 1)
+    } else {
+        assert_eq!(count.load(Ordering::Relaxed), 4);
+        request_writer().unwrap();
+    }
     teardown.recv_timeout(WAIT).unwrap();
     assert!(possible().is_empty());
     assert!(matches!(
@@ -256,5 +322,9 @@ async fn block_sink() {
         panic!("reader did not retire")
     };
     let (_, slot) = exact(async |id| c.finish_return(id, &p).await).await;
+    if mid_read {
+        println!("two kernels: one-slot ublk read refused after the first RXE fill; device and consumer drained before return {slot}");
+        return;
+    }
     println!("two kernels: ublk served two selected blocks from four demanded RXE frames, repeated read and hole with no extra fills; device drain and consumer exit before return {slot}");
 }

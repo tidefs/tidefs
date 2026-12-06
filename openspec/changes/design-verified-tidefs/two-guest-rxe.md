@@ -110,6 +110,25 @@ four requested frames from a voter under its own grant and sends them over
 RXE. B still fetches no payload from a voter. This is a cold *reader cache*
 check, not a physical disk cache or storage power-cycle test.
 
+### Recall during a direct block read
+
+Use the block-device setup above, replacing `block_source` with `mid_read_source`
+and `remote_reader::block_sink` with `remote_reader::mid_read_sink`. Both readers
+retain one frame each. The consumer verifies block 5 and a hole, then requests
+block 1. Its first frame (ordinal 1) arrives over RXE. Before the fetch callback
+returns, the fixture asks the writer to queue and waits for the sink's recall
+observer to close the gate. The control signal schedules the writer; it cannot
+close the gate or acknowledge a return.
+
+In four fresh guest pairs the sink made no second fetch for frame 2. Linux
+returned `EIO` for the direct read and left all 4,096 sentinel bytes unchanged.
+The sink still reported `Draining` after device deletion. The owner confirmed
+consumer exit before returning the grant, and the writer then committed. This
+case separates two successive fetches; it does not cancel RDMA already posted,
+test a mounted filesystem, or qualify physical NIC fencing.
+
+### Refuse a source load
+
 For the refusal case, use `source.bundle` and `sink.bundle` with the
 `socket_quorum` binary in both guests. Follow the first procedure but run
 `process_trio::two_guest::transfer::cold_source` and

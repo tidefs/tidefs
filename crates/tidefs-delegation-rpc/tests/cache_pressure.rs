@@ -101,7 +101,7 @@ fn other_verified_view_at_same_ordinal_cannot_substitute_after_eviction() {
         .publish(&mut [])
         .unwrap();
     let mut read = miss(&cache, &a, 0, 4096).assemble().unwrap();
-    assert_eq!(read.next_frame(), Some(ra));
+    assert_eq!(read.next_frame().unwrap(), Some(ra));
     assert!(matches!(
         miss(&cache, &a, 0, 4096).assemble().unwrap().finish(),
         Err(CacheReadError::NotCached)
@@ -109,10 +109,10 @@ fn other_verified_view_at_same_ordinal_cannot_substitute_after_eviction() {
     warm(&a, ra, &ba);
     warm(&b, rb, &bb);
     assert!(matches!(read.capture(), Err(CacheReadError::NotCached)));
-    assert_eq!(read.next_frame(), Some(ra));
+    assert_eq!(read.next_frame().unwrap(), Some(ra));
     warm(&a, ra, &ba);
     read.capture().unwrap();
-    assert_eq!(read.next_frame(), None);
+    assert_eq!(read.next_frame().unwrap(), None);
     // Evict the selected payload and replace the map again. Only the typed private
     // read, still pinned to A, can now return the sparse prefix and A's tail.
     warm(&b, rb, &bb);

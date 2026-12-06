@@ -302,8 +302,11 @@ slice into a private block. After each fetch it looks up the exact missing
 reference and copies its slice before requesting another frame. Evicting a
 frame after that copy is harmless. If eviction wins the race **before** the
 copy, the read fails without changing the caller's buffer. A successful fetch
-callback cannot certify bytes. The final gate check still rejects a complete
-block after recall. The [five-guest RXE test](five-guest-rxe.md) exercises
+callback cannot certify bytes. Before each new fetch the queue checks its
+read grant. If the holder has already observed recall, it does not call the
+fetcher for the next missing frame. A recall racing an already selected fetch
+still needs the transport's own submission and completion checks. The final
+gate check rejects even a complete block after recall. The [five-guest RXE test](five-guest-rxe.md) exercises
 this with a one-frame source and sink across a voter leader stop.
 
 The socket test reads across an allocation boundary after cold voter restart.

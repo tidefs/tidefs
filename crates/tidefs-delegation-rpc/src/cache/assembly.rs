@@ -46,13 +46,24 @@ impl<'a> InlineFill<'a> {
     }
 }
 impl<'a> InlineAssembly<'a> {
-    pub fn next_frame(&self) -> Option<FrameRef> {
-        self.missing.front().copied()
+    /// Select a demand only while the original read grant is open. Do not
+    /// hold the gate during a fetch: the peer must still check its own pin at
+    /// submission and completion, and the block must pass its final check.
+    pub fn next_frame(&self) -> Result<Option<FrameRef>, CacheReadError> {
+        let Some(&r) = self.missing.front() else {
+            return Ok(None);
+        };
+        Ok(self
+            .staged
+            .pin
+            .as_ref()
+            .expect("pin until drop")
+            .publish_read(|| Some(r))?)
     }
     /// The fetch callback cannot supply bytes or mark a frame ready. Only
     /// the cache entry for this pool and full map-selected reference counts.
     pub fn capture(&mut self) -> Result<(), CacheReadError> {
-        let r = self.next_frame().ok_or(CacheReadError::Range)?;
+        let r = *self.missing.front().ok_or(CacheReadError::Range)?;
         let s = self
             .staged
             .cache

@@ -90,7 +90,7 @@ async fn read() {
         [0]
     );
     let mut assembly = m.assemble().unwrap();
-    let need = assembly.next_frame().unwrap();
+    let need = assembly.next_frame().unwrap().expect("missing head");
     assert_eq!(need.key.ordinal, 0);
     tokio::task::block_in_place(|| fetch(need)).unwrap();
     assembly.capture().unwrap();

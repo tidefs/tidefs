@@ -76,14 +76,20 @@ async fn block_source() {
 async fn cold_source() {
     run_source(Mode::Refuse).await;
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "source and queued writer for recall midway through a remote direct read"]
+async fn mid_read_source() {
+    run_source(Mode::MidRead).await;
+}
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Mode {
     Scheduled,
     Block,
+    MidRead,
     Refuse,
 }
 async fn run_source(mode: Mode) {
-    let wait_for_block = mode == Mode::Block;
+    let wait_for_block = matches!(mode, Mode::Block | Mode::MidRead);
     let dir = tempfile::tempdir().unwrap();
     let (mut f, ca, roots) = bundle();
     let creds: [Cred; 8] = std::array::from_fn(|_| key(&mut f));
@@ -140,6 +146,9 @@ async fn run_source(mode: Mode) {
     let (id, o) = acquire(&c, &h, Nz::MIN).await;
     assert_eq!(o.view.root_digest, root);
     let cache = VolumeCache::default();
+    if mode == Mode::MidRead {
+        cache.set_frame_limit(1).unwrap();
+    }
     if mode != Mode::Scheduled {
         c.prepare_read(id, &cache, &h, o.serial, 0, 0)
             .await
@@ -156,8 +165,8 @@ async fn run_source(mode: Mode) {
         assert_eq!(&data[..], block.as_slice());
     }
     let mut loads = vec![];
-    // A separate fixture-only signal says the consumer exited. It confers no
-    // grant and cannot complete a return. Frame service needs no order or count.
+    // A fixture signal schedules the writer, either after consumer exit or
+    // between frame demands. It cannot grant access or complete a return.
     let done = if wait_for_block {
         Some(TcpListener::bind("192.0.2.1:19102").await.unwrap())
     } else {
@@ -279,8 +288,13 @@ async fn run_source(mode: Mode) {
             "two kernels: source loaded {loads:?} from voter on demand and sent them over RXE"
         );
         assert!(observed.windows(2).any(|w| w[0] > w[1]));
-        observed.sort_unstable();
-        assert_eq!(observed, [1, 2, 5, 6]);
+        if mode == Mode::MidRead {
+            assert!(observed.ends_with(&[5, 6, 1]));
+            assert!(!observed.contains(&2));
+        } else {
+            observed.sort_unstable();
+            assert_eq!(observed, [1, 2, 5, 6]);
+        }
     }
     let (_, QueueResult::Waiting(t)) =
         retry(async |id| wc.queue_writer(id, &wh, inc(2)).await).await

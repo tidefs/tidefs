@@ -50,3 +50,20 @@ Theorem single_slot_snapshots_suffice h g root view a b : publishable h g root v
 Proof. intro P. apply complete_block_exact. split; [reflexivity|]. split; [|exact P].
  constructor; [|constructor;[|constructor]]; unfold captured; simpl;
  rewrite Nat.eqb_refl; repeat rewrite orb_true_r; reflexivity. Qed.
+
+(* A sink chooses one missing reference while holding its gate. The transport
+   runs after the choice, not under the gate. Selection neither posts an IO
+   nor licenses a later selection or publication. *)
+Definition next_demand h g root view (missing:list nat) :=
+ if publishable h g root view then hd_error missing else None.
+Theorem recall_between_demands_stops_read h g root view first rest closed es need evidence :
+ next_demand h g root view (first::rest)=Some first -> g<=closed ->
+ let after := run es (recall h closed) in
+ publishable h g root view=true /\ next_demand after g root view rest=None /\
+ complete_block after g root view need evidence=None.
+Proof. intros first_ok C; simpl. split.
+ - unfold next_demand in first_ok. destruct (publishable h g root view); congruence.
+ - split.
+   + unfold next_demand. now rewrite (recalled_fill_cannot_publish h closed g root view es C).
+   + now apply late_block_refuses.
+Qed.
