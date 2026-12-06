@@ -417,3 +417,73 @@ fn checkpoint_binds_record_holder_key_and_burned_incarnation() {
     fs::remove_file(once).unwrap();
     assert!(recover(scope, r.grant, &me).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires an unprivileged owner on a filesystem enforcing POSIX directory modes"]
+fn visible_checkpoint_rejects_an_older_retry_before_directory_sync() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    use tidefs_delegation_rpc::{Holder, ReturnPermit};
+
+    let key = KeyPair::generate().unwrap();
+    let cert = CertificateParams::default().self_signed(&key).unwrap();
+    let chain = || vec![cert.der().clone()];
+    let secret = || rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into();
+    let dir = tempfile::tempdir().unwrap();
+    let scope = Scope {
+        pool: [1; 16],
+        dataset: [2; 16],
+        holder: [3; 16],
+        incarnation: NonZeroU64::MIN,
+    };
+    let h = Holder::start(dir.path(), scope, RootCertStore::empty(), chain(), secret()).unwrap();
+    let recover = || {
+        ReturnPermit::recover_checkpoint(
+            dir.path(),
+            scope,
+            RootCertStore::empty(),
+            chain(),
+            secret(),
+        )
+    };
+    let r = Recall {
+        scope,
+        grant: NonZeroU64::MIN,
+        correlation: NonZeroU64::new(3).unwrap(),
+        term: NonZeroU64::MIN,
+        config: NonZeroU64::MIN,
+    };
+    let later = Recall {
+        grant: NonZeroU64::new(2).unwrap(),
+        correlation: NonZeroU64::new(5).unwrap(),
+        ..r.clone()
+    };
+    let old = h.recall(&r).unwrap().unwrap();
+    old.checkpoint().unwrap();
+    let new = h.recall(&later).unwrap().unwrap();
+
+    // Write + search permit a rename and reads by known name, but not the
+    // directory open for the final sync. This is not a simulated power cut.
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o300)).unwrap();
+    let first = new.checkpoint();
+    let visible = recover();
+    let equal_retry = new.checkpoint();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(first.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(visible.unwrap().binding(), new.binding());
+    assert_eq!(
+        equal_retry.unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+
+    // Even after repair the old permit must not replace the visible one.
+    let stale = old.checkpoint();
+    assert_eq!(
+        recover().unwrap().binding(),
+        new.binding(),
+        "older permit overwrote the visible checkpoint"
+    );
+    assert_eq!(stale.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    new.checkpoint().unwrap();
+    assert_eq!(recover().unwrap().binding(), new.binding());
+}

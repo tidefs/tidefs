@@ -34,6 +34,29 @@ Proof. simpl. destruct (_ && _) eqn:E; [|discriminate]. apply andb_true_iff in E
 Theorem worker_receipt_final cap hist p i es : fold_left (step cap hist) es (Reported p i)=Reported p i.
 Proof. induction es; simpl; auto. Qed.
 
+(* One live holder, one nonempty slot, serialized saves. The first result
+   component is the newest rename visible to this process; the second is the
+   caller's success bit. Neither is a prediction about a power cut. *)
+Definition same_permit (p q:permit) : {p=q}+{p<>q}.
+Proof. decide equality; apply Nat.eq_dec. Defined.
+Definition save_attempt (serial_of:permit -> nat) visible candidate renamed synced : permit * bool :=
+ let allowed := if same_permit visible candidate then true else
+   (serial_of visible <=? serial_of candidate) && fresh visible candidate in
+ if allowed && renamed then (candidate,synced) else (visible,false).
+Theorem visible_floor_after_sync_failure serial_of old p stale renamed synced :
+ (serial_of old <= serial_of p) -> fresh old p=true -> serial_of stale < serial_of p ->
+ let '(visible,ok) := save_attempt serial_of old p true false in
+ ok=false /\ visible=p /\ save_attempt serial_of visible stale renamed synced=(p,false) /\
+ save_attempt serial_of visible p true synced=(p,synced).
+Proof. intros A F L. unfold save_attempt.
+ assert (A': (serial_of old <=? serial_of p)=true) by now apply Nat.leb_le.
+ assert (L': (serial_of p <=? serial_of stale)=false) by now apply Nat.leb_gt.
+ assert (forward: (if same_permit old p then true else
+   (serial_of old <=? serial_of p) && fresh old p)=true).
+ { destruct (same_permit old p); [reflexivity|now rewrite A', F]. }
+ rewrite forward; simpl. destruct (same_permit p stale) as [E|]; [subst stale; lia|].
+ rewrite L'; destruct (same_permit p p); simpl; intuition. Qed.
+
 (* The first submission of one newly selected, drained permit. Results are
    the completed checkpoint calls for that permit, not sightings of its file:
    a failed directory sync is a failure even if the rename is already visible.

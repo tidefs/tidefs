@@ -213,6 +213,10 @@ that dropping any number of earlier tokens leaves the current registration
 intact. Dropping a worker does not release its reservation. The model assumes the
 holder's drain check and the pinned voter's authenticated receipt. It does not
 establish that a voter will reply or a worker will get CPU time.
+`visible_floor_after_sync_failure` models saves serialized by one live holder.
+Once it renames a newer permit, an older grant cannot replace it, even when
+the directory sync failed. An identical retry still needs a successful sync.
+The model does not choose which file survives a power cut.
 `first_submission_exact` models the first send of one newly selected permit:
 failed checkpoint calls do not authorize a send. A successful save still does
 not establish release; `report_requires_saved_permit_and_release` also

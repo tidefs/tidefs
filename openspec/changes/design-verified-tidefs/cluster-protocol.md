@@ -655,6 +655,18 @@ temporary file, renames it over the slot, then syncs the directory. Recovery
 checks the burned-incarnation marker, file size, tag, canonical encoding,
 and scope. `recover` also checks the expected grant. Neither call can change
 the recall round or start a new holder.
+
+A failed checkpoint can leave the new return readable by name. After rename,
+the live holder rejects attempts to save older grants or recall rounds, even
+if it could not sync the directory. Retrying the identical permit writes it
+again and requires the directory sync to succeed. Reading the file is neither
+proof it will survive a power cut nor a release receipt.
+
+The `return_tls` test `visible_checkpoint_rejects_an_older_retry_before_directory_sync`
+runs explicitly with `--ignored --exact` as an unprivileged user. It allows
+rename but denies the directory open needed for sync. It does not inject a
+media error into `fsync` or test crash persistence.
+
 The private directory must not be copied, rolled back or shared with another
 active copy of the identity. Authentication does not protect against a holder
 that controls the key and lies about its own drain.
