@@ -295,6 +295,12 @@ private bytes only. The final gate check, map and frame installation, and destin
 atomic with respect to recall. Discarding a private TCP read cannot leave a
 kernel or NIC writing into the caller's memory.
 
+Two local readers can use the same verified frames without sharing a grant.
+The client checks its credential and domain before inspecting a holder's
+map, including when a peer requests a frame by reference. A staged cache hit
+still pins the reader that selected it. Recalling that reader prevents the
+copy; it does not evict the bytes or close the other reader's grant.
+
 `VolumeCache::set_frame_limit` sets a FIFO budget of 1–32 retained payloads
 (default 32). Shrinking drops the oldest entries immediately. It does not
 remove the verified map, cancel a read, flush a device, or bound memory used

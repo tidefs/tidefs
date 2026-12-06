@@ -116,6 +116,9 @@ impl Client {
         grant: Nz,
         want: FrameRef,
     ) -> io::Result<()> {
+        // A caller with another holder's client must not inspect its map,
+        // even to reject a mismatched frame before the read RPC.
+        self.holder_scope(h)?;
         let bound =
             tidefs_delegation_rpc::FrameUse::begin_inline(h, grant, cache, want.key.ordinal)
                 .map_err(cache_err)?;
@@ -148,11 +151,7 @@ impl Client {
         len: usize,
     ) -> io::Result<PreparedRead<'a>> {
         let p = &self.peers[index(id)?];
-        let (scope, leaf) = h.principal();
-        if (scope.pool, scope.dataset, leaf) != (self.domain.pool, self.domain.dataset, &self.leaf)
-        {
-            return Err(denied());
-        }
+        self.holder_scope(h)?;
         let entry = cache.inline(h, grant, at, len).map_err(cache_err)?;
         let fill = match entry {
             InlineLookup::Hit(read) => return Ok(read),
