@@ -72,5 +72,11 @@ check('ImageBarrier', 'crates/tidefs-block-volume-adapter-core/src/image_barrier
        'coverage_exact', 'clean_no_record'))
 check('EpochRemainder', 'crates/tidefs-block-volume-adapter-core/src/epoch_remainder.rs',
       ('unchanged_exact', 'remainders_exact', 'lengths_partition'))
+check('DrainGuard', 'crates/tidefs-block-volume-adapter-core/src/drain_guard.rs',
+      ('common_block', 'distance_fits', 'needs_drain_exact', 'draining_all_unblocks', 'surviving_tail_blocks'))
+check('ImageResize', 'crates/tidefs-block-volume-adapter-core/src/image_resize.rs',
+      ('admit_exact', 'committed_count_only', 'backing_failure_preserves', 'Capacity.fits_exact', 'Capacity.issued_extent'))
+check('FileResizeCommit', 'crates/tidefs-block-volume-adapter-core/src/file_resize_commit.rs',
+      ('publish_iff', 'final_agreement', 'failure_preserves', 'no_early_publication', 'retry_after_failure'))
 check('BackingHandle', None, ('capture_live', 'retained', 'release_only_private'))
 print('Checked descriptor shapes, backing ownership, byte ranges, and buffer-free batches, exclusive tags, blocking retirement, backing completion results, exact guest data counts, and guest error signs.')
