@@ -6,10 +6,6 @@ Local Notation run h p path s b := (@walk unit string reg port reg_equal (lower_
 Definition kind_path parent := finish_path ++ [false;parent].
 Definition kind_checks s b parent := finish_checks s b (guard (root_test s) false (guard (parent_test s) parent true)).
 Local Opaque Bits.slice beq_dec vect_app Bits.plus.
-Lemma subtree_low s b : run FrameHash.LeftTree subtree_plan low_path s b = ([],low_keep_checks s b,None).
-Proof. reflexivity. Qed.
-Lemma subtree_high s b : run FrameHash.LeftTree subtree_plan load_path s b = ([],load_guards s b,None).
-Proof. reflexivity. Qed.
 Lemma subtree_leaf s b : run FrameHash.LeftTree subtree_plan (kind_path false) s b = ([],kind_checks s b false,None).
 Proof. reflexivity. Qed.
 Lemma index_parent s b : run FrameHash.BlockNo block_plan (kind_path true) s b = ([],kind_checks s b true,None).

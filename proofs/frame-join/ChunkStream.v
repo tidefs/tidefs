@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Koika Require Import CircuitSemantics LoweredSemantics Lowering.
-Require Import FrameVerify SlotRetire ReceiptLifetime BeatWrite EventCycle BeatHistory HashPair LeafSeed LeafStart MessageSchedule RoundCycle RoundHistory MixCycle FoldValue FoldCycle FoldHistory ChunkRuns ChunkCycle ParentCycle ParentHistory BlockStep.
+Require Import FrameVerify SlotRetire ReceiptLifetime BeatWrite EventCycle BeatHistory HashPair LeafSeed LeafStart MessageSchedule RoundCycle RoundHistory MixCycle FoldValue FoldCycle FoldHistory ChunkRuns ChunkCycle ParentCycle ParentHistory InputPause BlockStep.
 Local Notation regs := (ContextEnv.(env_t) R).
 (* Packets and their words below are chronological. The actual circuit's
    run_ticks and frame_words use newest-first lists. *)
@@ -33,12 +33,26 @@ Lemma quiet_append (s:regs) h early : quiet_span (run_ticks s early) h -> frame_
 Proof. induction h as [|io t IH]; [reflexivity|]. intros [Q E]. cbn [app frame_words]. rewrite run_append,E. exact (IH Q). Qed.
 Lemma packet_words (s:regs) early p : let ready := run_ticks s early in phase ready = Bits.of_nat 3 1 -> valid_packet ready p ->
  frame_words s (ticks (timing p) ++ early) = high_word p :: low_word p :: frame_words s early.
-Proof. intros ready Ph (L & H & A & Six & F & Clean). destruct (compiled_low _ _ _ L Ph) as [_ Two].
- destruct (compiled_leaf_start _ _ _ H Two) as (P & _ & _ & R & _). pose proof (f_equal (@Bits.to_N 3) R) as Zero.
- destruct (at_seventh _ _ P Zero A Six) as (Q & LastPh & I & _). destruct (finish_tick _ _ F LastPh I Clean) as [_ E].
- unfold ticks. rewrite <- app_assoc. rewrite quiet_append.
- - cbn [app frame_words run_ticks]. fold ready. rewrite H,L. reflexivity.
- - cbn [app run_ticks]. exact (conj Q E). Qed.
+Proof. intros ready Ph (Before & L & Between & H & A & Six & F & Clean). set (t:=timing p) in *.
+ destruct (input_pause_span false _ _ Ph Before) as [Lo Qlo].
+ destruct (compiled_low _ _ _ L (eq_trans (same_phase _ _ Lo) Ph)) as [_ Two].
+ destruct (input_pause_span true _ _ Two Between) as [Hi Qhi].
+ destruct (compiled_leaf_start _ _ _ H (eq_trans (same_phase _ _ Hi) Two)) as (P & _ & _ & R & _).
+ pose proof (f_equal (@Bits.to_N 3) R) as Zero. destruct (at_seventh _ _ P Zero A Six) as (Q & LastPh & I & _).
+ destruct (finish_tick _ _ F LastPh I Clean) as [_ E].
+ set (l:=low_ticks t ++ early). set (h:=before_high t ++ l).
+ assert (Low:run_ticks s l=half_state ready t) by (unfold l,low_ticks;cbn [app run_ticks];rewrite run_append;reflexivity).
+ assert (High:run_ticks s h=high_ready ready t) by (unfold h;rewrite run_append,Low;reflexivity).
+ assert (WL:frame_words s l=low_word p::frame_words s early).
+ { unfold l,low_ticks;cbn [app frame_words]. rewrite run_append. fold ready. fold (low_ready ready t).
+   rewrite L,(quiet_append s _ early Qlo). reflexivity. }
+ assert (WH:frame_words s h=frame_words s l) by (apply quiet_append; now rewrite Low).
+ assert (T:input_ticks t ++ early = high_io t::h) by (unfold input_ticks,h,l;cbn [app];now rewrite <- app_assoc).
+ unfold ticks. rewrite <- app_assoc,T.
+ rewrite quiet_append.
+ - cbn [frame_words]. rewrite High,H,WH,WL. reflexivity.
+ - cbn [run_ticks quiet_span]. rewrite High. exact (conj Q E).
+Qed.
 Lemma stream_words ps : forall (s:regs) early, let ready := run_ticks s early in phase ready = Bits.of_nat 3 1 -> accepted ready ps ->
  (block_index ready + N.of_nat (List.length ps) <= 16)%N -> frame_words s (stream_ticks ps ++ early) = rev (wire_words ps) ++ frame_words s early.
 Proof. induction ps as [|p ps IH]; intros s early ready Ph A B; [reflexivity|]. destruct A as [V Rest]. cbn [List.length] in B.

@@ -313,9 +313,9 @@ history spanning both chunks, as in `accepted_pair` below.
 
 `ChunkStream.accepted_pair` starts at block 0 of an even-numbered chunk in
 the low-word input phase. Each of the two chunks contains 16 blocks. For
-each block the trace supplies a low-word and a high-word acceptance on
-successive ticks, six committed compression rounds and an uninterrupted
-final round. The six-round interval may contain nonfiring ticks. The trace
+each block the trace supplies two accepted words, six committed compression
+rounds and an uninterrupted final round. The sender may pause before either
+word, including the first word of the frame. The six-round interval may contain nonfiring ticks. The trace
 supplies no intermediate chaining values, child hashes or block indices.
 
 The theorem checks two results on the same compiled execution:
@@ -369,10 +369,17 @@ the two-level tree from four 1024-byte chunks. It does not inspect timing,
 commands or registers.
 
 The theorem covers completed traces with the timing specified by
-`complete_block` and `completes`: the verifier accepts each block's low and
-high words on consecutive ticks and commits seven rounds per compression.
-Nonfiring ticks may occur in the six-round prefix. The proof does not cover
-arbitrary input stalls or establish liveness.
+`complete_block` and `completes`. `InputPause.input_pause_span` permits any
+finite number of ticks before either 32-byte word of every block. During
+such a pause the slot has no valid result, and the sender holds data-valid,
+reset and abort low. The data, length, LAST, command and receipt pins need
+not stay constant. The proof follows the saved low word, phase, chaining
+value, indices and saved children; it does not freeze the receipt latch.
+None of the pause ticks adds a word to the accepted history.
+
+Each compression still commits seven rounds. Its six-round prefix may include
+nonfiring ticks. The theorem does not prove that the sender eventually
+presents another word or that a result must be offered.
 
 ## What the consumer takes
 
@@ -406,8 +413,8 @@ command/binding map and outstanding storage effects to the abstract slot and
 trace. For each admitted concrete execution, each tick or software step must
 stutter or emit legal abstract events, including reset/abort and result transfer.
 The execution history must still establish tag freshness at admission and
-connect arbitrary successful offers to the accepted-word digest, including
-traces with stalls between input words.
+show that an arbitrary successful offer has a history satisfying the frame
+and compression schedule, rather than taking that schedule as a premise.
 Justify the mapping of successful file/device fences separately for
 each admitted backing profile. An unknown fence return need not mean the bytes
 are absent. The present projection allows conservative rejection and does not

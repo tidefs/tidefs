@@ -37,6 +37,18 @@ Definition joined_stream slot record words := match words with
   | [] => None
   | w::ws => let first := join_input (sample w 6 32 77 17) 0 0 0 1 record 0 in
     drive_with send_beat 77 800 (clock slot (not_valid 2) first) ws end.
+(* The input pipeline must ignore both poisoned buses, but the receipt
+   latch must still listen while the sender is not presenting a word. *)
+Definition paused_transfer slot words m t ticket binding record := match words with
+  | [] => false
+  | w::ws => let pause data ctl len rx := join_input (sample data ctl len 0 17) 0 0 0 rx record 0 in
+    let before := clock slot (not_valid 2) (pause 41 21 1 0) in
+    let half := send_beat 77 before w false 32 in
+    let receipt := clock half (not_valid 2) (pause 73 21 1 1) in
+    let again := clock receipt (not_valid 2) (pause 37 4 0 0) in
+    match drive_with send_beat 77 800 again ws with
+    | Some out => take_then_reuse out (joined_output t ticket 0 (digest m) 1) m t ticket binding record
+    | None => false end end.
 Definition histories m words t ticket binding record foreign damaged_hash :=
   let cmd := sample 0 4 0 (manifest_word m) t in
   let valid := join_input cmd 1 ticket binding 1 record 0 in
@@ -66,6 +78,7 @@ Definition histories m words t ticket binding record foreign damaged_hash :=
     (* Tag, ticket, binding or digest mismatch: not even one bit is ignored. *)
     result_is mismatch (joined_output t ticket 5 damaged_hash 0) &&
     take_then_reuse early_result success m t ticket binding record &&
+    paused_transfer slot words m t ticket binding record &&
     Nat.eqb (phase still_waiting) 4 && negb (Bits.single still_waiting.[ReceiptSeen]) &&
     forallb (fun pos => keep_waiting waiting (N.lxor record (N.shiftl 1 pos)))
       [0;64;128;192;256;511] &&

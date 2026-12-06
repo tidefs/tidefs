@@ -116,9 +116,10 @@ covers round 6 for blocks 0–14 of a chunk: the verifier writes the folded
 low-word input phase. For block 15, `ChunkHistory.chunk_ending_leaf_block`
 checks both destinations: chunks 0 and 2 save their chaining value; chunks
 1 and 3 start a parent with the saved child in the low half of its message
-and the new child in the high half. For traces with consecutive low/high
-acceptances per block, `ChunkStream.accepted_pair` connects each parent's
-message to all 64 accepted words in its two chunks. `ParentHistory.parent_block`
+and the new child in the high half. `ChunkStream.accepted_pair` connects each parent's message to the 64 accepted
+words in its two chunks. Any finite number of input-pause ticks may precede
+either half of a block: with data-valid, reset and abort clear and no result
+offered, changing the data pins cannot change the hash or count as input. `ParentHistory.parent_block`
 checks that the first completed parent is saved and the second starts the root.
 `final_parent_to_digest` follows the second parent through all seven root
 rounds to the 256-bit digest in `CV`. `CapturedDigest.captured_frame_digest`
@@ -135,7 +136,10 @@ tick. These results do not validate a physical device.
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
 and with a receipt for identical bytes written to a second extent. The early
 receipt arrives with the first data word; block halves then arrive on
-consecutive ticks. The late-receipt case inserts input stalls. After hashing,
+consecutive ticks. A second case sends the receipt between block halves while
+data-valid is clear, the length is one byte and LAST is asserted. The receipt
+counts; the bogus word does not. The late-receipt case inserts a pause before
+every input word. After hashing,
 a foreign receipt arrives with take, start and data asserted. From that same
 pending slot, the matching receipt then allows a stable transfer. In both
 orders the consumer checks the entire offered word on take and verifies that
