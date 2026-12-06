@@ -9,6 +9,8 @@ tidefsctl block guest-read-only "$pool_id/$volume_id" \
   --minimum-generation "$floor" --socket "$socket_dir/volume.sock"
 ```
 
+To verify a particular committed root, add `--expected-root-digest "$root_digest"`, using `root_digest` from canonical `pool status --json`. The export checks that digest under its shared member lock before creating the socket. A stale digest returns `RootDigestMismatch` even when the generation floor passes. This option checks the recovered tip; it does not select a historical snapshot.
+
 Run the VMM as the same user. The directory must be private, its ancestors must be trusted, and the socket name must be unused. The VMM must keep its single shared RAM mapping and backing file valid for the session. The export holds shared custody of the member and refuses a concurrent TideFS writer. It does not repair or advance the root. A member below the requested generation floor, a wrong volume, or damaged reachable data at open prevents the socket from being created. Live migration, reconnect and writable guest disks are not supported by this command.
 
 ## Writable export

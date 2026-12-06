@@ -53,9 +53,17 @@ pub fn serve_readonly(
     id: MemberIdentity,
     dataset: DatasetId,
     floor: u64,
+    expected_digest: Option<[u8; 32]>,
 ) -> Result<()> {
     private_dir(socket)?;
     let disk = ReadOnlyExport::open(member, id, dataset, floor, false).map_err(io::Error::other)?;
+    // Compare the stamp of the export we will serve. It already holds the
+    // shared member lock; do not check a separate reader and reopen by path.
+    if expected_digest.is_some_and(|digest| digest != disk.stamp().digest) {
+        return Err(io::Error::other(
+            tidefs_local_member::Error::RootDigestMismatch,
+        ));
+    }
     let listener = UnixListener::bind(socket)?;
     let _cleanup = Cleanup(socket);
     accept(listener, Disk::Pinned(disk))

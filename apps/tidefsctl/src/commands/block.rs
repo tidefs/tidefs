@@ -130,6 +130,9 @@ pub enum BlockCommand {
         socket: PathBuf,
         #[arg(long, default_value_t = 0)]
         minimum_generation: u64,
+        /// Require the recovered pool root digest (64 hex digits) before publishing the socket.
+        #[arg(long, value_name = "HEX")]
+        expected_root_digest: Option<blake3::Hash>,
     },
     /// Exclusively serve a fixed canonical volume with stable-on-write guest I/O.
     #[cfg(all(target_os = "linux", target_endian = "little"))]
@@ -232,6 +235,7 @@ pub fn handle_block(cmd: BlockCommand) {
             device,
             socket,
             minimum_generation,
+            expected_root_digest,
         } => {
             let _guard = super::authz::require_local_only("block guest-read-only");
             let serve = || -> Result<(), String> {
@@ -246,6 +250,7 @@ pub fn handle_block(cmd: BlockCommand) {
                     },
                     tidefs_local_member::DatasetId(id(v)?),
                     minimum_generation,
+                    expected_root_digest.map(|d| *d.as_bytes()),
                 )
                 .map_err(|e| e.to_string())
             };

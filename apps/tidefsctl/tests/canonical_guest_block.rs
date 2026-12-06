@@ -35,6 +35,23 @@ fn serve(member: &Path, socket: &Path, floor: u64) -> Command {
     .arg(socket);
     c
 }
+fn expect_no_socket(mut command: Command, socket: &Path, reason: &str) {
+    // Admission failures must exit without ever exposing an endpoint to the VMM.
+    let mut refused = Server(command.stderr(Stdio::piped()).spawn().unwrap());
+    let wait = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(!socket.exists());
+        if let Some(s) = refused.0.try_wait().unwrap() {
+            assert!(!s.success());
+            break;
+        }
+        assert!(Instant::now() < wait, "backend did not refuse {reason}");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let msg = std::io::read_to_string(refused.0.stderr.take().unwrap()).unwrap();
+    assert!(msg.contains(reason), "{msg}");
+    assert!(!socket.exists());
+}
 #[test]
 #[ignore = "requires fresh ublk capture, QEMU, and the ARM64 virtio-blk driver probe in isolated Linux"]
 fn fresh_ublk_cut_reopens_on_the_guest_driver() {
@@ -60,25 +77,11 @@ fn fresh_ublk_cut_reopens_on_the_guest_driver() {
     let dir = tempfile::tempdir().unwrap();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let socket = dir.path().join("vmm.sock");
-    // Admission failures must exit without ever exposing an endpoint to the VMM.
-    let mut refused = Server(
-        serve(&member, &socket, floor + 1)
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
+    expect_no_socket(
+        serve(&member, &socket, floor + 1),
+        &socket,
+        "RootBelowFloor",
     );
-    let wait = Instant::now() + Duration::from_secs(5);
-    loop {
-        assert!(!socket.exists());
-        if let Some(s) = refused.0.try_wait().unwrap() {
-            assert!(!s.success());
-            break;
-        }
-        assert!(Instant::now() < wait, "backend did not refuse floor");
-        thread::sleep(Duration::from_millis(10));
-    }
-    let msg = std::io::read_to_string(refused.0.stderr.take().unwrap()).unwrap();
-    assert!(msg.contains("RootBelowFloor"), "{msg}");
     let mut backend = Server(serve(&member, &socket, floor).spawn().unwrap());
     let end = Instant::now() + Duration::from_secs(10);
     while !socket.exists() {
@@ -299,12 +302,34 @@ fn completed_guest_write_survives_backend_kill_without_guest_flush() {
     );
     drop(disk);
     let stable = fs::read(&member).unwrap();
-    let fresh = dir.path().join("recovered.sock");
-    let mut reader = Server(
-        serve(&member, &fresh, recovered.generation.get())
-            .spawn()
-            .unwrap(),
+    // Use the operator-visible root, not a reconstruction from the guest I/O.
+    let status = ublk::offline_status(&member, floor);
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
     );
+    let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    let next = report["generation"].as_u64().unwrap();
+    let pin = report["root_digest"].as_str().unwrap();
+    assert_eq!(next, recovered.generation.get());
+    assert_eq!(
+        pin,
+        blake3::Hash::from_bytes(recovered.digest).to_hex().as_str()
+    );
+    let fresh = dir.path().join("recovered.sock");
+    let read_at = |digest: &str| {
+        let mut c = serve(&member, &fresh, floor);
+        c.args(["--expected-root-digest", digest]);
+        c
+    };
+    // The pre-write root passes the same floor but no longer names this tip.
+    expect_no_socket(read_at(hex.as_str()), &fresh, "RootDigestMismatch");
+    assert!(
+        fs::read(&member).unwrap() == stable,
+        "refused read-only pin changed the member"
+    );
+    let mut reader = Server(read_at(pin).spawn().unwrap());
     let wait = Instant::now() + Duration::from_secs(10);
     while !fresh.exists() {
         assert!(reader.0.try_wait().unwrap().is_none() && Instant::now() < wait);
@@ -328,21 +353,6 @@ fn completed_guest_write_survives_backend_kill_without_guest_flush() {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(fs::read(&member).unwrap() == stable);
-    // Use the operator-visible root, not a reconstruction from the guest I/O.
-    let status = ublk::offline_status(&member, floor);
-    assert!(
-        status.status.success(),
-        "{}",
-        String::from_utf8_lossy(&status.stderr)
-    );
-    let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
-    let next = report["generation"].as_u64().unwrap();
-    let pin = report["root_digest"].as_str().unwrap();
-    assert_eq!(next, recovered.generation.get());
-    assert_eq!(
-        pin,
-        blake3::Hash::from_bytes(recovered.digest).to_hex().as_str()
-    );
     ublk::expect_refused(host_attach(floor, hex.as_str()), "RootDigestMismatch");
     assert!(
         fs::read(&member).unwrap() == stable,
