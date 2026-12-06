@@ -65,6 +65,15 @@ impl JoinedMember {
     pub(crate) fn fence(&mut self) {
         self.session.writer.fenced = true;
     }
+    /// Never acknowledge a barrier with a Join still in flight. All canonical
+    /// pool mutations are synchronous; there is no background work to drive.
+    pub(crate) fn sync_backing(&self) -> Result<(), Error> {
+        self.require_writer()?;
+        if !self.session.drained() {
+            return Err(Error::ReceiptUnavailable);
+        }
+        Ok(self.reader().file.sync_all()?)
+    }
     pub(crate) fn publish_root(&mut self, roots: RootSet) -> Result<RootStamp, Error> {
         self.require_writer()?;
         if !self.session.drained() {

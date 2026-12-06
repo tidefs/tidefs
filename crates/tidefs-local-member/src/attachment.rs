@@ -212,7 +212,10 @@ impl AttachedNamespace {
         }
         let serial = pool.handles.next_serial()?;
         let (stamp, p) = pool.insert_file(*id, name, &[])?;
-        pins.insert(stamp.generation, pool.handles.pin(serial, p));
+        pins.insert(
+            stamp.generation,
+            pool.handles.pin(serial, *id, stamp.generation, p),
+        );
         Ok(stamp.generation)
     }
     pub fn rename(&mut self, from: &[u8], to: &[u8], noreplace: bool) -> Result<(), Error> {
@@ -243,8 +246,12 @@ impl AttachedNamespace {
         pool.unlink_file(*id, name)?;
         Ok(())
     }
-    pub fn barrier(&self, node: Option<NonZeroU64>) -> Result<RootStamp, Error> {
-        match &self.0 {
+    /// Metadata admission is not a request to flush the medium.
+    pub fn check_directory(&self) -> Result<(), Error> {
+        self.fs().map(drop)
+    }
+    pub fn barrier(&mut self, node: Option<NonZeroU64>) -> Result<RootStamp, Error> {
+        match &mut self.0 {
             State::Read(v) => {
                 if let Some(n) = node {
                     v.file_info(n)?;
@@ -253,7 +260,14 @@ impl AttachedNamespace {
             }
             State::Edit { pool, id, pins } => match node {
                 None => pool.sync_directory(*id),
-                Some(n) => pool.sync_file(pins.get(&n).ok_or(Error::NameNotFound)?),
+                Some(n) => {
+                    let h = pins.get(&n).ok_or(Error::NameNotFound)?;
+                    if (h.dataset, h.inode) != (*id, n) {
+                        pool.member.fence();
+                        return Err(Error::InvalidNamespace);
+                    }
+                    pool.sync_file(h)
+                }
             },
         }
     }

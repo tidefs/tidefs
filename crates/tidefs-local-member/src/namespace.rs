@@ -181,6 +181,8 @@ impl Walk<'_> {
 /// Local session token, not a Linux FD or an on-media identifier.
 #[derive(Debug)]
 pub struct FileHandle {
+    dataset: DatasetId,
+    inode: NonZeroU64,
     session: Weak<()>,
     serial: u64,
 }
@@ -195,10 +197,18 @@ impl OpenFiles {
     fn next_serial(&self) -> Result<u64, Error> {
         include!("handle_serial.inc").ok_or(Error::ProfileLimit)
     }
-    fn pin(&mut self, serial: u64, p: FramePlacement) -> FileHandle {
+    fn pin(
+        &mut self,
+        serial: u64,
+        dataset: DatasetId,
+        inode: NonZeroU64,
+        p: FramePlacement,
+    ) -> FileHandle {
         self.last = serial;
         self.pins.insert(serial, p);
         FileHandle {
+            dataset,
+            inode,
             serial,
             session: Arc::downgrade(&self.session),
         }
@@ -463,9 +473,9 @@ impl LocalPool {
     }
     pub fn open_file(&mut self, id: DatasetId, name: &[u8]) -> Result<FileHandle, Error> {
         self.member.require_writer()?;
-        let (_, p) = fs(&self.catalog, id)?.lookup(name)?;
+        let (inode, p) = fs(&self.catalog, id)?.lookup(name)?;
         let serial = self.handles.next_serial()?;
-        Ok(self.handles.pin(serial, p))
+        Ok(self.handles.pin(serial, id, inode, p))
     }
     pub fn read_handle(&mut self, h: &FileHandle) -> Result<Vec<u8>, Error> {
         self.member.require_writer()?;
@@ -483,17 +493,62 @@ impl LocalPool {
         self.handles.pins.remove(&h.serial);
         Ok(())
     }
-    // Every successful mutation is already committed to this member. A barrier
-    // must still check session and target rather than reporting unconditional success.
-    pub fn sync_file(&self, h: &FileHandle) -> Result<RootStamp, Error> {
+    pub fn sync_file(&mut self, h: &FileHandle) -> Result<RootStamp, Error> {
         self.member.require_writer()?;
-        self.handles.placement(h)?;
-        Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0)
+        let p = self.handles.placement(h)?; // reject a stale caller token without fencing
+        self.sync_namespace(h.dataset, Some((h.inode, p)))
     }
-    pub fn sync_directory(&self, id: DatasetId) -> Result<RootStamp, Error> {
+    pub fn sync_directory(&mut self, id: DatasetId) -> Result<RootStamp, Error> {
         self.member.require_writer()?;
         fs(&self.catalog, id)?;
-        Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0)
+        self.sync_namespace(id, None)
+    }
+    fn sync_namespace(
+        &mut self,
+        id: DatasetId,
+        pin: Option<(NonZeroU64, FramePlacement)>,
+    ) -> Result<RootStamp, Error> {
+        let result = (|| {
+            self.member.sync_backing()?;
+            let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+            let view = self.member.reader().recover_pool(stamp.generation.get())?;
+            if view.root != (RecoveredRoot { stamp, roots }) {
+                return Err(Error::AmbiguousRoots);
+            }
+            // Recovery may use one surviving label. A writable acknowledgment
+            // is stronger: both copies of our published tip must still match.
+            let pair = view.pairs[(stamp.generation.get() % 2) as usize];
+            let tip = crate::RootCopy::Valid(stamp.generation);
+            if pair.primary != tip || pair.backup != tip {
+                return Err(Error::AmbiguousRoots);
+            }
+            if view.first_free != self.member.next {
+                return Err(Error::InvalidAllocation);
+            }
+            let dataset = fs(&view.catalog, id)?;
+            if let Some((inode, p)) = pin {
+                // The walk has already checked linked file contents. A detached
+                // open may be older than *both* retained namespace roots.
+                match dataset.inodes.get(&inode) {
+                    Some(linked) if *linked != p => return Err(Error::InvalidNamespace),
+                    Some(_) => (),
+                    None => {
+                        let v =
+                            NonZeroU64::new(p.frame.key.version).ok_or(Error::InvalidNamespace)?;
+                        if v < inode
+                            || v > stamp.generation
+                            || p.frame.key != data_key(id, inode, v)
+                            || p.offset >= view.first_free
+                        {
+                            return Err(Error::InvalidNamespace);
+                        }
+                        view.reader.read_frame(&p)?;
+                    }
+                }
+            }
+            Ok(stamp)
+        })();
+        result.inspect_err(|_| self.member.fence())
     }
 }
 

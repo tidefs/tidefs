@@ -340,6 +340,7 @@ fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
     // Each operation must detect corruption without an earlier failed read.
     for op in [
         FirstAccess::Read,
+        FirstAccess::DataSync,
         FirstAccess::Truncate,
         FirstAccess::Unlink,
     ] {
@@ -349,6 +350,7 @@ fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
 
 enum FirstAccess {
     Read,
+    DataSync,
     Truncate,
     Unlink,
 }
@@ -363,7 +365,7 @@ fn corrupt_then_refuse(op: FirstAccess) {
     fs::create_dir(&point).unwrap();
     let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 20 * 4096).unwrap();
     p.create_filesystem(FS).unwrap();
-    let baseline = p.create_file(FS, b"old", DATA).unwrap();
+    let baseline = p.create_file(FS, b"old", b"initial").unwrap();
     drop(p);
     let guard = mount(dir, true, baseline.generation.get());
     let f = fs::OpenOptions::new()
@@ -372,8 +374,11 @@ fn corrupt_then_refuse(op: FirstAccess) {
         .open(point.join("old"))
         .unwrap();
     let mut b = [0; 1];
-    f.read_exact_at(&mut b, 0).unwrap();
-    assert_eq!(b, [DATA[0]]);
+    f.write_all_at(DATA, 0).unwrap();
+    if !matches!(op, FirstAccess::DataSync) {
+        f.read_exact_at(&mut b, 0).unwrap();
+        assert_eq!(b, [DATA[0]]);
+    }
     // Fault injection goes through the *test-owned backing file*, not the mount.
     // Search only this tiny image and require exactly one matching data frame.
     let raw = fs::OpenOptions::new()
@@ -400,6 +405,9 @@ fn corrupt_then_refuse(op: FirstAccess) {
     // The requested byte itself is unchanged: accepting it from a cache or
     // validating only that range would conceal the damaged frame.
     let first_error = match op {
+        FirstAccess::DataSync => f
+            .sync_data()
+            .expect_err("fdatasync acknowledged a corrupt just-written frame"),
         FirstAccess::Read => f.read_at(&mut b, 0).unwrap_err(),
         FirstAccess::Truncate => fs::OpenOptions::new()
             .write(true)
@@ -420,7 +428,7 @@ fn corrupt_then_refuse(op: FirstAccess) {
     let m = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
     assert_eq!(
         m.recover_root(0).unwrap().stamp.generation.get(),
-        baseline.generation.get() + 1
+        baseline.generation.get() + 2
     );
     assert!(matches!(
         m.recover_pool(0),
@@ -765,5 +773,105 @@ fn statfs_checks_the_held_allocator_and_inode_count_but_not_file_contents() {
     assert!(
         wrong.is_empty(),
         "unexpected statfs result (writable, role, damaged, restored): {wrong:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_fsync_follows_an_unlinked_descriptor_outside_both_retained_roots() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+    const MARK: &[u8] = b"mounted-detached-child";
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 64 * 4096).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    pool.create_file(FS, b"spare", b"replacement").unwrap();
+    let stamp = pool.create_file(FS, b"file", MARK).unwrap();
+    drop(pool);
+    let guard = mount(dir, true, stamp.generation.get());
+    let path = point.join("file");
+    let pin = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::rename(point.join("spare"), &path).unwrap();
+    assert_eq!(pin.metadata().unwrap().nlink(), 0);
+    pin.sync_data().unwrap();
+    let root = fs::File::open(&point).unwrap();
+    let before = fs::read(&member).unwrap();
+    let positions: Vec<_> = before
+        .chunks_exact(FRAME_BYTES)
+        .enumerate()
+        .filter(|(_, b)| b[HEADER_BYTES..].starts_with(MARK))
+        .map(|(i, _)| (i * FRAME_BYTES + HEADER_BYTES) as u64)
+        .collect();
+    assert_eq!(positions.len(), 1);
+    let at = positions[0];
+    let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+    raw.write_all_at(b"!", at).unwrap();
+    raw.sync_all().unwrap();
+    // Both retained graphs still recover: the bad frame belongs only to pin.
+    root.sync_all().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"replacement");
+    let outcome = pin.sync_all();
+    raw.write_all_at(&MARK[..1], at).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(
+        outcome
+            .expect_err("fsync acknowledged a corrupt detached inode")
+            .raw_os_error(),
+        Some(5)
+    );
+    assert_eq!(root.sync_all().unwrap_err().raw_os_error(), Some(5));
+    drop((raw, root, pin));
+    let _dir = unmount(guard);
+    assert!(fs::read(&member).unwrap() == before);
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_directory_sync_requires_both_copies_of_the_published_tip() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::FRAME_BYTES;
+    use tidefs_local_member::{MemberReader, RootCopy};
+    let dir = tempfile::tempdir().unwrap();
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let member = dir.path().join("member");
+    let mut pool =
+        LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 32 * FRAME_BYTES as u64).unwrap();
+    let initial = pool.create_filesystem(FS).unwrap();
+    drop(pool);
+    let guard = mount(dir, true, initial.generation.get());
+    let root = fs::File::open(&point).unwrap();
+    root.sync_all().unwrap();
+    let tip = initial.generation.checked_add(1).unwrap();
+    let primary = (1 + tip.get() % 2) * FRAME_BYTES as u64;
+    let raw = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&member)
+        .unwrap();
+    let mut original = [0];
+    raw.read_exact_at(&mut original, primary).unwrap();
+    raw.write_all_at(&[original[0] ^ 1], primary).unwrap();
+    raw.sync_all().unwrap();
+    let damaged = fs::read(&member).unwrap();
+    assert_eq!(root.sync_all().unwrap_err().raw_os_error(), Some(libc::EIO));
+    drop((root, raw));
+    let _dir = unmount(guard);
+    assert!(damaged == fs::read(&member).unwrap()); // barrier did not repair or publish
+    let reader = MemberReader::open(&member, ID).unwrap();
+    let recovered = reader.recover_pool(tip.get()).unwrap();
+    assert_eq!(recovered.stamp().generation, tip);
+    let copies = recovered.root_pairs()[(tip.get() % 2) as usize];
+    assert_eq!(
+        (copies.primary, copies.backup),
+        (RootCopy::Damaged, RootCopy::Valid(tip))
     );
 }

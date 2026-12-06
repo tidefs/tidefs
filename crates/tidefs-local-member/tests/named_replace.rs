@@ -248,7 +248,7 @@ fn edit_session_binds_io_to_inodes_and_validates_before_taking_ownership() {
         Ns::writable(&path, ID, VOL, 0),
         Err(Error::FilesystemNotFound)
     ));
-    let ro = Ns::read_only(&path, ID, FS, 0).unwrap();
+    let mut ro = Ns::read_only(&path, ID, FS, 0).unwrap();
     assert_eq!(ro.barrier(None).unwrap(), orig);
     let a = ro.lookup(b"a").unwrap();
     drop(ro);
