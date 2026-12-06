@@ -156,3 +156,10 @@ index, term or configuration. A report names an exact committed return from
 `ReleaseReceipt.v`, and later inputs cannot change it. The model assumes the
 holder's drain check and the pinned voter's authenticated receipt. It does not
 establish that a voter will reply or a worker will get CPU time.
+
+`SplitIngress.v` checks the two worker counts used for split server admission.
+Accepting or reaping ordinary workers leaves the recall count unchanged over
+any sequence of such events. Both counts remain within their own limits; a
+full recall pool cannot borrow an ordinary slot. The model starts at the two
+accept loops. It does not model TLS, the kernel socket queues, CPU scheduling
+or eventual completion of an admitted call.
