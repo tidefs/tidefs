@@ -1,20 +1,20 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 (* Observe the actual VerifyIO argument before and after the same scheduled
-   tick. Never infer admission from the simulator's phase or command register. *)
+   tick. Do not infer admission or retirement from private verifier registers. *)
 From Koika Require Import TypedSemantics.
 Require Import FrameVerify VerifyReplay JoinReplay.
 Import ListNotations.
 Local Open Scope N_scope.
 Definition response (input:N) (p:port) : Sig_denote (Sigma p) := fun _ => Bits.of_N 1726 input.
 Definition start_tick (s:state) input := interp_cycle (response input) rules schedule s.
-Definition controls (s:state) : N :=
+Definition offered_word (s:state) : N :=
   match interp_action s (response 0) CtxEmpty log_empty log_empty checked_offer with
-  | Some (_,word,_) => Bits.to_N (Bits.slice 387 4 word)
-  | None => 16 (* outside the four-bit field; the reader must reject it *) end.
+  | Some (_,word,_) => Bits.to_N word
+  | None => 2^455 (* invalid padding bit; not a legal offer *) end.
 Fixpoint octets (n:nat) (v:N) : list N := match n with
   | O => [] | S k => N.land v 255 :: octets k (N.shiftr v 8) end.
 Definition observation (s:state) input :=
-  controls s :: octets 216 input ++ [controls (start_tick s input)].
+  octets 57 (offered_word s) ++ octets 216 input ++ octets 57 (offered_word (start_tick s input)).
 Definition join_start m t ticket binding :=
   join_input (sample 0 4 0 (manifest_word m) t) 1 ticket binding 0 0 0.
 Definition start_observations m t ticket binding t2 ticket2 binding2 :=
@@ -27,17 +27,26 @@ Definition start_observations m t ticket binding t2 ticket2 binding2 :=
    observation fresh a;
    observation active b].                        (* busy: ready for a beat, not a start *)
 
-(* Resume the first admitted slot with the bytes handed off by Rust. Never
-   force a reset to make the slot look available. If the terminal offer is
-   wrong we withhold take; the host cannot see a successful second start. *)
+(* Resume the first admitted slot with the receipt handed off by Rust. The
+   reset is a separate negative trace. Only a taken stable offer may lead to
+   the second start. A wrong offer withholds take rather than forcing idle. *)
 Definition next_observation m words t ticket binding record t2 ticket2 binding2 :=
   let slot := start_tick fresh (join_start m t ticket binding) in
   match joined_stream slot record words with
   | None => []
   | Some result =>
     let stable := joined_output t ticket 0 (FrameReplay.digest m) 1 in
-    let taken := clock_else result stable (noise 0 1 32) 0 in
-    [observation taken (join_start m t2 ticket2 binding2)] end.
+    let take := if N.eqb (offered_word result) stable then noise 0 1 32 else 0 in
+    let held := start_tick result 0 in
+    let taken := start_tick held take in
+    let cmd := join_start m t2 ticket2 binding2 in
+    let second := start_tick taken cmd in
+    let aborted := start_tick second (abort_input t2) in
+    [observation result 0;                    (* result held, not consumed *)
+     observation held (N.setbit take 259);    (* reset branch also looks idle *)
+     observation held take;                   (* resume without reset *)
+     observation taken cmd;
+     observation aborted (noise 0 1 32)] end.
 
 (* Fixed-width hex avoids depending on Coq's decimal or list pretty printer.
    No expected admission decision is sent to the host. *)

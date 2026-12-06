@@ -143,12 +143,15 @@ tick. These results do not validate a physical device.
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
 and with a receipt for identical bytes written to a second extent. While the
 file session is still open, `StartReplay.v` runs scheduled start transactions
-and returns their sampled inputs and consecutive output controls to Rust. The
+and returns the input and both complete output offers of each tick to Rust. The
 host releases neither receipt for a refused start, a concurrent reset, a busy
 slot, or a start with a different dataset. The host hands off the first receipt;
 the verifier must consume it with the frame, offer the exact stable result,
-and accept a take before the second start can succeed. No reset separates
-the two commands. This is a simulator boundary, not a physical board. The early
+and accept a take before the second start can succeed. Holding the result
+or resetting to idle does not let the host retire the first command. A late
+abort request cannot undo its stable result; an addressed abort on the second
+command returns `Aborted`, not `StableLocal`. No reset separates the two
+commands. This is a simulator boundary, not a physical board. The early
 receipt arrives with the first data word; block halves then arrive on
 consecutive ticks. A second case sends the receipt between block halves while
 data-valid is clear, the length is one byte and LAST is asserted. The receipt

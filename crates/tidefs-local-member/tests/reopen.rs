@@ -6,7 +6,10 @@ use std::os::unix::fs::FileExt;
 use tidefs_canonical_frame::{
     DatasetId, FrameError, FrameKey, Kind, ObjectId, FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD,
 };
-use tidefs_local_member::{Error, FreshMember, MemberIdentity, MemberReader, LABEL_AREA_BYTES};
+use tidefs_local_member::{
+    Error, FreshMember, JoinStatus, MemberIdentity, MemberReader, VerifyInput, VerifyOffer,
+    WriteBinding, LABEL_AREA_BYTES,
+};
 
 const BLOCK: u64 = FRAME_BYTES as u64;
 const ID: MemberIdentity = MemberIdentity {
@@ -20,6 +23,32 @@ const KEY: FrameKey = FrameKey {
     ordinal: 0,
     dataset: DatasetId([5; 16]),
 };
+
+// Pack the verifier's least-significant-first output fields independently of
+// the reader. Actual taken/held/reset transactions run in the file Join replay.
+fn terminal(binding: &WriteBinding, code: u8) -> (VerifyOffer, VerifyInput, VerifyOffer) {
+    let mut out = [0; 57];
+    if code == 0 {
+        out[..32].copy_from_slice(&binding.placement.frame.digest);
+    }
+    out[32] = code;
+    out[48] = if code == 0 { 9 << 3 } else { 1 << 3 };
+    for (bit, field) in [
+        (259, binding.session.get()),
+        (323, binding.operation.get()),
+        (391, binding.ticket.get()),
+    ] {
+        for i in 0..64 {
+            out[(bit + i) / 8] |= (((field >> i) & 1) as u8) << ((bit + i) % 8);
+        }
+    }
+    let mut take = [0; 216];
+    take[32] = 1;
+    let mut idle = [0; 57];
+    idle[32] = 6;
+    idle[48] = 4 << 3;
+    (out, take, idle)
+}
 
 #[test]
 fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
@@ -86,7 +115,32 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
         session.take_receipt(&a, &first),
         Err(Error::ReceiptUnavailable)
     ));
-    session.retire(&a).unwrap();
+    let (stable, take, idle) = terminal(&a, 0);
+    // Each field can be wrong without changing the others. In particular,
+    // another ticket on the same tag is not evidence this write completed.
+    for bit in [259, 322, 323, 386, 391, 454] {
+        let mut foreign = stable;
+        foreign[bit / 8] ^= 1 << (bit % 8);
+        assert!(matches!(
+            session.observe_take(&a, &foreign, &take, &idle),
+            Err(Error::ReceiptBindingMismatch)
+        ));
+    }
+    for bit in [255, 387, 390, 455] {
+        let mut invalid = stable;
+        invalid[bit / 8] ^= 1 << (bit % 8);
+        assert!(matches!(
+            session.observe_take(&a, &invalid, &take, &idle),
+            Err(Error::InvalidJoinTransfer)
+        ));
+    }
+    assert_eq!(
+        session
+            .observe_take(&a, &stable, &take, &idle)
+            .unwrap()
+            .status,
+        JoinStatus::StableLocal
+    );
     assert!(matches!(
         session.observe_start(&a, 4, &a.join_start(), 2),
         Err(Error::ReceiptBindingMismatch)
@@ -127,10 +181,12 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
     session.take_receipt(b, second).unwrap();
     session.request_abort(a).unwrap();
     session.request_abort(a).unwrap();
+    let (aborted, take, idle) = terminal(a, 7);
     assert!(matches!(
-        session.observe_start(a, 4, &a.join_start(), 2),
-        Err(Error::ReceiptUnavailable)
+        session.observe_take(a, &aborted, &take, &idle),
+        Err(Error::InvalidJoinTransfer)
     ));
+    session.observe_start(a, 4, &a.join_start(), 2).unwrap();
     assert!(matches!(
         session.take_receipt(a, first),
         Err(Error::ReceiptUnavailable)
@@ -140,7 +196,22 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
         session.prepare(KEY, b"same"),
         Err(Error::ReceiptSlotsFull)
     ));
-    session.retire(a).unwrap();
+    let (stable, _, _) = terminal(a, 0);
+    assert!(matches!(
+        session.observe_take(a, &stable, &take, &idle),
+        Err(Error::InvalidJoinTransfer)
+    ));
+    assert!(matches!(
+        session.observe_take(b, &aborted, &take, &idle),
+        Err(Error::ReceiptBindingMismatch)
+    ));
+    assert_eq!(
+        session
+            .observe_take(a, &aborted, &take, &idle)
+            .unwrap()
+            .status,
+        JoinStatus::Aborted
+    );
     let next = session.prepare(KEY, b"same").unwrap();
     let c = next.binding();
     let next = next.submit().persist().unwrap();
@@ -152,7 +223,7 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
         Err(Error::ReceiptBindingMismatch)
     ));
     assert!(matches!(
-        session.retire(a),
+        session.observe_take(a, &aborted, &take, &idle),
         Err(Error::ReceiptBindingMismatch)
     ));
     assert!(matches!(
@@ -161,12 +232,38 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
     ));
     session.take_receipt(&c, &next).unwrap();
     let (d, fourth) = &pending[3];
-    session.observe_start(d, 4, &d.join_start(), 2).unwrap();
     session.request_abort(d).unwrap();
+    session.observe_start(d, 4, &d.join_start(), 2).unwrap();
     assert!(matches!(
         session.take_receipt(d, fourth),
         Err(Error::ReceiptUnavailable)
     ));
+    // Admission may race the request. The terminal framing error wins, not
+    // the requested abort, and no receipt is needed to consume the error.
+    let (short, take, idle) = terminal(d, 1);
+    assert_eq!(
+        session
+            .observe_take(d, &short, &take, &idle)
+            .unwrap()
+            .status,
+        JoinStatus::WrongSize
+    );
+
+    let (e, _) = &pending[4];
+    let (refused, take, idle) = terminal(e, 6);
+    let mut dirty = refused;
+    dirty[0] = 1;
+    assert!(matches!(
+        session.observe_take(e, &dirty, &take, &idle),
+        Err(Error::InvalidJoinTransfer)
+    ));
+    assert_eq!(
+        session
+            .observe_take(e, &refused, &take, &idle)
+            .unwrap()
+            .status,
+        JoinStatus::Refused
+    );
 }
 
 #[test]

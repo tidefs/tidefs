@@ -11,6 +11,7 @@ const RECEIPT_SLOTS: usize = 16;
 struct Slot {
     submitted: WriteBinding,
     state: ReceiptState,
+    abort_requested: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -18,7 +19,6 @@ enum ReceiptState {
     AwaitingAdmission,
     Admitted,
     HandedOff,
-    Aborting,
 }
 
 /// The session authority supplies a fresh nonzero ID *after* draining old I/O.
@@ -47,6 +47,39 @@ pub struct WriteBinding {
 /// Sampled input to the internal single-slot VerifyIO port, low bit first.
 /// This is not a PCIe descriptor or a host MMIO interface.
 pub type VerifyInput = [u8; 216];
+/// 455 output bits of VerifyIO, least significant byte first. Bit 455 is padding.
+pub type VerifyOffer = [u8; 57];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JoinStatus {
+    StableLocal,
+    WrongSize,
+    BadLength,
+    BadHeader,
+    BadPadding,
+    DigestMismatch,
+    Refused,
+    Aborted,
+}
+
+/// The computed digest field as offered (zero when no digest was available).
+/// Even StableLocal is not a pool commit or a namespace acknowledgement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JoinResult {
+    pub status: JoinStatus,
+    pub digest: [u8; 32],
+}
+
+fn u64_field(word: &VerifyOffer, bit: usize) -> u64 {
+    let byte = bit / 8;
+    let shift = bit % 8;
+    let mut field = [0; 8];
+    for (i, dst) in field.iter_mut().enumerate() {
+        let pair = u16::from_le_bytes([word[byte + i], word[byte + i + 1]]);
+        *dst = (pair >> shift) as u8;
+    }
+    u64::from_le_bytes(field)
+}
 
 impl WriteBinding {
     /// Drive only start and the immutable Join command. Beat, reset, abort and
@@ -196,10 +229,10 @@ impl ReceiptSession<'_> {
         if !entry.submitted.matches_start(sampled) {
             return Err(Error::ReceiptBindingMismatch);
         }
-        match entry.state {
-            ReceiptState::AwaitingAdmission => entry.state = ReceiptState::Admitted,
-            ReceiptState::Admitted | ReceiptState::HandedOff => (),
-            ReceiptState::Aborting => return Err(Error::ReceiptUnavailable),
+        // A request to abort suppresses publication, not observation. An error
+        // that won the race with the abort still belongs to the admitted Join.
+        if entry.state == ReceiptState::AwaitingAdmission {
+            entry.state = ReceiptState::Admitted;
         }
         Ok(())
     }
@@ -215,11 +248,12 @@ impl ReceiptSession<'_> {
         if receipt.0 != entry.submitted {
             return Err(Error::ReceiptBindingMismatch);
         }
+        if entry.abort_requested {
+            return Err(Error::ReceiptUnavailable);
+        }
         match entry.state {
             ReceiptState::AwaitingAdmission => return Err(Error::ReceiptNotAdmitted),
-            ReceiptState::Aborting | ReceiptState::HandedOff => {
-                return Err(Error::ReceiptUnavailable)
-            }
+            ReceiptState::HandedOff => return Err(Error::ReceiptUnavailable),
             ReceiptState::Admitted => (),
         }
         let b = receipt.0;
@@ -231,15 +265,61 @@ impl ReceiptSession<'_> {
     /// Suppress any new handoff immediately; do not free the credit or infer
     /// the fate of the storage write. Already handed-off bytes are not revoked.
     pub fn request_abort(&mut self, binding: &WriteBinding) -> Result<(), Error> {
-        self.entry(binding)?.state = ReceiptState::Aborting;
+        self.entry(binding)?.abort_requested = true;
         Ok(())
     }
 
-    /// Release the entry on terminal completion/rejection, not on timeout.
-    pub fn retire(&mut self, binding: &WriteBinding) -> Result<(), Error> {
+    /// Consume the result of a Join only on a transfer from its held offer to
+    /// idle. `sampled` is the response to `before`, not the next tick's inputs.
+    /// A timeout, a reset to idle, or a terminal result held under backpressure
+    /// does not release a credit. The transport must supply consecutive samples.
+    pub fn observe_take(
+        &mut self,
+        binding: &WriteBinding,
+        before: &VerifyOffer,
+        sampled: &VerifyInput,
+        after: &VerifyOffer,
+    ) -> Result<JoinResult, Error> {
         let i = self.index(binding)?;
+        let slot = &self.slots[i];
+        let mut idle = [0; 57];
+        idle[32] = 6; // no result, no digest
+        idle[48] = 4 << 3; // start-ready
+        let code = before[32] & 7;
+        let ctl = (before[48] >> 3) & 15;
+        if sampled[32] & 9 != 1
+            || after != &idle
+            || before[56] & 0x80 != 0
+            || ctl != (if code == 0 { 9 } else { 1 })
+        {
+            return Err(Error::InvalidJoinTransfer);
+        }
+        if u64_field(before, 259) != binding.session.get()
+            || u64_field(before, 323) != binding.operation.get()
+            || u64_field(before, 391) != binding.ticket.get()
+        {
+            return Err(Error::ReceiptBindingMismatch);
+        }
+        let mut digest = [0; 32];
+        digest.copy_from_slice(&before[..32]);
+        let admitted = slot.state != ReceiptState::AwaitingAdmission;
+        let status = match code {
+            0 if slot.state == ReceiptState::HandedOff
+                && digest == binding.placement.frame.digest =>
+            {
+                JoinStatus::StableLocal
+            }
+            1 if admitted => JoinStatus::WrongSize,
+            2 if admitted => JoinStatus::BadLength,
+            3 if admitted => JoinStatus::BadHeader,
+            4 if admitted => JoinStatus::BadPadding,
+            5 if admitted && digest != binding.placement.frame.digest => JoinStatus::DigestMismatch,
+            6 if !admitted && digest == [0; 32] => JoinStatus::Refused,
+            7 if admitted && slot.abort_requested => JoinStatus::Aborted,
+            _ => return Err(Error::InvalidJoinTransfer),
+        };
         self.slots.swap_remove(i);
-        Ok(())
+        Ok(JoinResult { status, digest })
     }
 }
 impl<'a> PreparedFrame<'a> {
@@ -255,6 +335,7 @@ impl<'a> PreparedFrame<'a> {
         self.slots.push(Slot {
             submitted: self.binding,
             state: ReceiptState::AwaitingAdmission,
+            abort_requested: false,
         });
         SubmittedFrame(self)
     }

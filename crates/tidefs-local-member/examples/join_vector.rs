@@ -4,7 +4,8 @@ use std::num::NonZeroU64;
 use std::{fmt::Write, fs, io, path::Path, process::Command};
 use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES};
 use tidefs_local_member::{
-    Error, FreshMember, MemberIdentity, MemberReader, VerifyInput, LABEL_AREA_BYTES,
+    Error, FreshMember, JoinStatus, MemberIdentity, MemberReader, VerifyInput, VerifyOffer,
+    LABEL_AREA_BYTES,
 };
 
 fn le(bytes: &[u8]) -> String {
@@ -13,14 +14,22 @@ fn le(bytes: &[u8]) -> String {
         s
     })
 }
-// Keep the receipt session live while Coq runs the start transactions. The
-// only return data are before-controls, sampled input bytes, after-controls.
-fn start_trace(
-    dir: &Path,
-    koika: &Path,
-    module: &str,
-    query: &str,
-) -> io::Result<Vec<(u8, VerifyInput, u8)>> {
+// Observed internal VerifyIO transaction: successive offers and the reply
+// between them. The simulator does not supply a verdict to the host parser.
+struct Tick {
+    before: VerifyOffer,
+    sampled: VerifyInput,
+    after: VerifyOffer,
+}
+impl Tick {
+    fn before_controls(&self) -> u8 {
+        self.before[48] >> 3 & 15
+    }
+    fn after_controls(&self) -> u8 {
+        self.after[48] >> 3 & 15
+    }
+}
+fn trace(dir: &Path, koika: &Path, module: &str, query: &str) -> io::Result<Vec<Tick>> {
     fs::write(dir.join(format!("{module}.v")), format!("From Koika Require Import TypedSemantics.\nRequire Import FrameReplay StartReplay.\nOpen Scope N_scope.\nSet Printing Width 10000.\nRedirect \"starts\" Eval vm_compute in (hex_rows ({query})).\n"))?;
     let output = dir.join("starts.out");
     if output.exists() {
@@ -45,14 +54,18 @@ fn start_trace(
         .ok_or_else(|| io::Error::other("truncated start trace"))?;
     rows.lines()
         .map(|line| {
-            if line.len() != 436 || !line.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if line.len() != 660 || !line.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(io::Error::other("malformed start observation"));
             }
-            let mut bytes = [0; 218];
+            let mut bytes = [0; 330];
             for (i, dst) in bytes.iter_mut().enumerate() {
                 *dst = u8::from_str_radix(&line[2 * i..2 * i + 2], 16).map_err(io::Error::other)?;
             }
-            Ok((bytes[0], bytes[1..217].try_into().unwrap(), bytes[217]))
+            Ok(Tick {
+                before: bytes[..57].try_into().unwrap(),
+                sampled: bytes[57..273].try_into().unwrap(),
+                after: bytes[273..].try_into().unwrap(),
+            })
         })
         .collect()
 }
@@ -115,13 +128,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         b.ticket, b.handle, b2.ticket, b2.handle
     );
     let dir = Path::new(&compiled);
-    let trace = start_trace(
+    let starts = trace(
         dir,
         &koika,
         "StartVector",
         &format!("start_observations {args}"),
     )?;
-    let [refused, reset, foreign, accepted, busy] = trace.as_slice() else {
+    let [refused, reset, foreign, accepted, busy] = starts.as_slice() else {
         return Err(io::Error::other("expected five start observations").into());
     };
     for (row, binding, receipt, mismatch) in [
@@ -130,7 +143,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (foreign, &b, &receipt, true),
         (busy, &b2, &other, false),
     ] {
-        let observed = session.observe_start(binding, row.0, &row.1, row.2);
+        let observed = session.observe_start(
+            binding,
+            row.before_controls(),
+            &row.sampled,
+            row.after_controls(),
+        );
         assert!(matches!(
             (mismatch, observed),
             (true, Err(Error::ReceiptBindingMismatch)) | (false, Err(Error::ReceiptNotAdmitted))
@@ -140,9 +158,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(Error::ReceiptNotAdmitted)
         ));
     }
-    session.observe_start(&b, accepted.0, &accepted.1, accepted.2)?;
+    session.observe_start(
+        &b,
+        accepted.before_controls(),
+        &accepted.sampled,
+        accepted.after_controls(),
+    )?;
     let record = session.take_receipt(&b, &receipt)?;
-    let next = start_trace(
+    let next = trace(
         dir,
         &koika,
         "NextVector",
@@ -155,11 +178,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             b2.handle
         ),
     )?;
-    let [next] = next.as_slice() else {
-        return Err(io::Error::other("no second start after Join").into());
+    let [held, reset_take, taken, next, aborted] = next.as_slice() else {
+        return Err(io::Error::other("incomplete terminal trace").into());
     };
-    session.observe_start(&b2, next.0, &next.1, next.2)?;
+    for no_transfer in [held, reset_take] {
+        assert!(matches!(
+            session.observe_take(
+                &b,
+                &no_transfer.before,
+                &no_transfer.sampled,
+                &no_transfer.after
+            ),
+            Err(Error::InvalidJoinTransfer)
+        ));
+    }
+    assert!(matches!(
+        session.observe_take(&b2, &taken.before, &taken.sampled, &taken.after),
+        Err(Error::ReceiptBindingMismatch)
+    ));
+    // An abort request cannot undo the prior handoff. Stable wins this race.
+    session.request_abort(&b)?;
+    let completed = session.observe_take(&b, &taken.before, &taken.sampled, &taken.after)?;
+    assert_eq!(completed.status, JoinStatus::StableLocal);
+    assert_eq!(completed.digest, b.placement.frame.digest);
+    assert!(matches!(
+        session.observe_take(&b, &taken.before, &taken.sampled, &taken.after),
+        Err(Error::ReceiptBindingMismatch)
+    ));
+    session.observe_start(
+        &b2,
+        next.before_controls(),
+        &next.sampled,
+        next.after_controls(),
+    )?;
     let other_record = session.take_receipt(&b2, &other)?;
+    // This branch takes an addressed abort before the handed-off bytes arrive.
+    session.request_abort(&b2)?;
+    let stopped = session.observe_take(&b2, &aborted.before, &aborted.sampled, &aborted.after)?;
+    assert_eq!(stopped.status, JoinStatus::Aborted);
+    assert_eq!(stopped.digest, [0; 32]);
     assert_eq!(b.placement.frame, b2.placement.frame);
     assert_ne!(b.placement.offset, b2.placement.offset);
     assert_ne!(record, other_record);

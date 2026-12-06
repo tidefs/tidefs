@@ -15,7 +15,8 @@ pub use pool::{
     AttachedNamespace, AttachedVolume, FileHandle, LocalPool, PoolView, ReadOnlyNamespace,
 };
 pub use receipt::{
-    LocalReceipt, PreparedFrame, ReceiptSession, SubmittedFrame, VerifyInput, WriteBinding,
+    JoinResult, JoinStatus, LocalReceipt, PreparedFrame, ReceiptSession, SubmittedFrame,
+    VerifyInput, VerifyOffer, WriteBinding,
 };
 pub use root::{PoolTree, RecoveredRoot, RootCopy, RootPair, RootSet, RootStamp};
 
@@ -65,6 +66,7 @@ pub enum Error {
     ReceiptSlotsFull,
     ReceiptNotAdmitted,
     ReceiptUnavailable,
+    InvalidJoinTransfer,
     ReadbackMismatch,
     MemberBusy,
     UnsupportedBacking,
@@ -370,11 +372,9 @@ mod tests {
         // Fencing writes doesn't discard the live table. Suppress the failed
         // write, but allow an earlier independent confirmation to drain.
         session.request_abort(&uncertain).unwrap();
-        assert!(matches!(
-            session.observe_start(&uncertain, 4, &uncertain.join_start(), 2),
-            Err(Error::ReceiptUnavailable)
-        ));
-        session.retire(&uncertain).unwrap();
+        session
+            .observe_start(&uncertain, 4, &uncertain.join_start(), 2)
+            .unwrap();
         session
             .observe_start(&first, 4, &first.join_start(), 2)
             .unwrap();
