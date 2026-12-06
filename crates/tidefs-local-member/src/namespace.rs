@@ -425,24 +425,8 @@ impl LocalPool {
         let (source, cached) = before.lookup(from)?;
         let mut s = before.clone();
         valid_name(to)?;
-        let displaced = match stage_rename(&mut s.names, from, to, source, mode)? {
-            RenameEffect::Keep => {
-                return rename_keep::check(&mut self.member, id, [from, to], mode, source, cached)
-            }
-            RenameEffect::Publish(displaced) => displaced,
-        };
-        let g = self.revision()?;
-        if mode == crate::RenameMode::Exchange {
-            self.finish_exchange(id, s, g, [from, to], FreshMember::publish_root)
-        } else {
-            self.finish_move(
-                id,
-                s,
-                g,
-                ([from, to], mode, displaced),
-                FreshMember::publish_root,
-            )
-        }
+        let effect = stage_rename(&mut s.names, from, to, source, mode)?;
+        include!("rename_generation.inc")
     }
     fn finish_move(
         &mut self,

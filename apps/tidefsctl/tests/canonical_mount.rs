@@ -1755,3 +1755,96 @@ fn mounted_directory_preserves_raw_max_length_name_across_rename_and_reopen() {
     assert_eq!(names, [OsStr::new("old"), max]);
     drop(unmount(guard));
 }
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn final_generation_refuses_only_renames_that_need_publication() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::FRAME_BYTES;
+    use tidefs_local_member::{AttachedNamespace, Error, MemberReader, RenameMode};
+    let dir = tempfile::tempdir().unwrap();
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let path = dir.path().join("member");
+    let size = 2 * LABEL_AREA_BYTES + 48 * FRAME_BYTES as u64;
+    let mut pool = LocalPool::create_new(&path, ID, size).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    pool.create_file(FS, b"a", b"bytes").unwrap();
+    drop(pool);
+    let mut ns = AttachedNamespace::writable(&path, ID, FS, 0).unwrap();
+    let inode = ns.lookup(b"a").unwrap();
+    ns.link(inode, b"b").unwrap();
+    let tip = ns.barrier(None).unwrap();
+    drop(ns);
+    // Seed two consecutive ownership-only descriptors using the real graph.
+    // The following production takeover, not this fixture, publishes MAX.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let slot = |generation: u64| (1 + generation % 2) * FRAME_BYTES as u64;
+    let mut sector = [0; FRAME_BYTES];
+    file.read_exact_at(&mut sector, slot(tip.generation.get()))
+        .unwrap();
+    let mut parent = tip.digest;
+    for gen in [u64::MAX - 2, u64::MAX - 1] {
+        sector[56..64].copy_from_slice(&gen.to_le_bytes());
+        sector[64..72].copy_from_slice(&(gen - 1).to_le_bytes());
+        sector[72..104].copy_from_slice(&parent);
+        let footer = FRAME_BYTES - 32;
+        parent = *blake3::hash(&sector[..footer]).as_bytes();
+        sector[footer..].copy_from_slice(&parent);
+        for base in [0, size - LABEL_AREA_BYTES] {
+            file.write_all_at(&sector, base + slot(gen)).unwrap();
+        }
+    }
+    file.sync_all().unwrap();
+    drop(file);
+    // Linux may resolve an alias rename without sending FUSE RENAME. Exercise
+    // the actual storage wrapper too, on a separate copy at the same boundary.
+    let copy = dir.path().join("direct");
+    fs::copy(&path, &copy).unwrap();
+    let mut ns = AttachedNamespace::writable(&copy, ID, FS, u64::MAX - 1).unwrap();
+    assert_eq!(ns.barrier(None).unwrap().generation.get(), u64::MAX);
+    let image = fs::read(&copy).unwrap();
+    for mode in [RenameMode::Replace, RenameMode::Exchange] {
+        ns.rename(b"a", b"b", mode).unwrap();
+    }
+    assert!(matches!(
+        ns.rename(b"a", b"b", RenameMode::NoReplace),
+        Err(Error::NameExists)
+    ));
+    assert!(matches!(
+        ns.rename(b"a", b"absent", RenameMode::Exchange),
+        Err(Error::NameNotFound)
+    ));
+    assert!(matches!(
+        ns.rename(b"a", b"c", RenameMode::Replace),
+        Err(Error::RootGenerationExhausted)
+    ));
+    drop(ns);
+    assert!(fs::read(&copy).unwrap() == image);
+    let guard = mount(dir, true, u64::MAX - 1);
+    let image = fs::read(&path).unwrap();
+    fs::rename(point.join("a"), point.join("b")).unwrap();
+    assert_eq!(
+        fs::rename(point.join("a"), point.join("c"))
+            .unwrap_err()
+            .raw_os_error(),
+        Some(rustix::io::Errno::OVERFLOW.raw_os_error())
+    );
+    let dir = unmount(guard);
+    let path = dir.path().join("member");
+    assert!(fs::read(&path).unwrap() == image);
+    let r = MemberReader::open(&path, ID).unwrap();
+    assert_eq!(
+        r.recover_pool(u64::MAX).unwrap().stamp().generation.get(),
+        u64::MAX
+    );
+    drop(r);
+    let ns = AttachedNamespace::read_only(&path, ID, FS, u64::MAX).unwrap();
+    assert_eq!(ns.lookup(b"a").unwrap(), inode);
+    assert_eq!(ns.lookup(b"b").unwrap(), inode);
+    assert!(matches!(ns.lookup(b"c"), Err(Error::NameNotFound)));
+}

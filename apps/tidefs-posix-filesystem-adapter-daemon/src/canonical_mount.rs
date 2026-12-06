@@ -93,6 +93,7 @@ mod linux {
             Error::InvalidName => libc::EINVAL,
             Error::NoSpace | Error::ProfileLimit => libc::ENOSPC,
             Error::FileTooLarge => libc::EFBIG,
+            Error::RootGenerationExhausted => libc::EOVERFLOW,
             Error::NameExists => libc::EEXIST,
             Error::ReadOnly => libc::EROFS,
             Error::DetachedWrite => libc::EOPNOTSUPP,
