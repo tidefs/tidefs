@@ -640,31 +640,17 @@ mod dispatch_tests {
         dispatcher.write_at(0, &payload).expect("write_at");
         dispatcher.flush().expect("flush");
 
-        let cmds = reap_ublk_completions(&mut dispatcher, 0);
-        let _ = cmds;
-
-        let mut read_buf = vec![0u8; 512];
-        dispatcher.submit_write(0, &payload).expect("submit_write");
-        dispatcher.submit_flush().expect("submit_flush");
-        dispatcher
-            .submit_read(0, &mut read_buf)
-            .expect("submit_read");
-
-        dispatcher.submit_and_wait(3).expect("submit_and_wait");
-
+        assert!(reap_ublk_completions(&mut dispatcher, 0).is_empty());
+        let tag = dispatcher.submit_flush().unwrap();
+        dispatcher.submit_and_wait(1).unwrap();
         let cmds = reap_ublk_completions(&mut dispatcher, 1);
-        assert_eq!(cmds.len(), 3, "expected 3 completion cmds, got {cmds:?}");
-        assert!(
-            cmds.iter().any(|cmd| cmd.result == 512),
-            "read/write completions must include byte-count status: {cmds:?}"
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(
+            (cmds[0].q_id, u64::from(cmds[0].tag), cmds[0].result),
+            (1, tag, UBLK_IO_RES_OK)
         );
-        assert!(
-            cmds.iter().any(|cmd| cmd.result == UBLK_IO_RES_OK),
-            "flush completion must keep OK status: {cmds:?}"
-        );
-        for cmd in &cmds {
-            assert_eq!(cmd.q_id, 1);
-        }
+        let mut read_buf = vec![0; payload.len()];
+        assert_eq!(dispatcher.read_at(0, &mut read_buf).unwrap(), payload.len());
         assert_eq!(&read_buf[..], &payload[..]);
     }
 }

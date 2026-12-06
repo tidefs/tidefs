@@ -66,7 +66,9 @@ The direct descriptor helper lends the backing ring only the [requested prefix](
 
 An empty write with force-unit-access (FUA) at sector zero is a [write barrier](../../../proofs/local-root/FlushReceipt.v), not a data transfer. The direct and queue-worker ring paths require a writable backing file, issue one flush, and return zero bytes only if that flush succeeds. An ordinary `FLUSH` is not a write and does not acquire this access check. The backend lends a descriptor at setup. The dispatcher [owns a duplicate](../../../proofs/host-device/BackingHandle.v) until it drops, so closing the caller’s descriptor does not change which file receives I/O. Both descriptors refer to the same open file description; the duplicate does not freeze its status flags.
 
-Blocking and queued backing reads and writes [check the entire byte range](../../../proofs/host-device/PositionalData.v) before allocating a request tag. The length must fit the ring's 32-bit field and the exclusive end must fit a signed 64-bit offset. The dispatcher never substitutes the shared file cursor or silently shortens a request to fit the field. A valid read may still complete short at EOF.
+The [deferred backing queue](../../../proofs/host-device/BackingBatch.v) accepts only flush, discard, and write-zeroes. Those requests carry a file offset and length or no payload at all. For a data transfer, use the dispatcher's blocking `read_at` or `write_at` method instead.
+
+Backing reads and writes [check the entire byte range](../../../proofs/host-device/PositionalData.v) before allocating a request tag. The length must fit the ring's 32-bit field and the exclusive end must fit a signed 64-bit offset. The dispatcher never substitutes the shared file cursor or silently shortens a request to fit the field. A valid read may still complete short at EOF.
 
 The dispatcher [checks write access and append mode](../../../proofs/host-device/BackingWriteMode.v) before it queues a positioned write or falls back to writing zeroes. A writable append-mode file can still serve a data-free barrier. Callers must not change the shared status flags while a write is outstanding.
 

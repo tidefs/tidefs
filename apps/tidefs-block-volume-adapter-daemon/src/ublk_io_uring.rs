@@ -7,10 +7,12 @@
 // pread/pwrite calls in BlockVolumeFileImage.
 #![allow(unsafe_code)]
 
+mod batch;
 mod keep_size;
 mod positional_data;
 mod write_mode;
 
+use batch::Batch;
 use std::collections::HashMap;
 use std::fs::File;
 use std::os::fd::{AsRawFd, BorrowedFd};
@@ -56,6 +58,18 @@ impl UblkIoCompletionResult {
 /// Owns a dedicated [`IoUring`] instance configured for the backing
 /// file fd and submits read/write/flush operations through standard
 /// io_uring SQEs (`IORING_OP_READ`, `IORING_OP_WRITE`, `IORING_OP_FSYNC`).
+///
+/// Deferred submissions can flush, discard, or zero a range, but cannot borrow a data buffer.
+/// Use `read_at` and `write_at` for data transfers.
+///
+/// ```compile_fail,E0599
+/// use tidefs_block_volume_adapter_daemon::ublk_io_uring::UblkIoUringDispatcher;
+/// let _ = UblkIoUringDispatcher::submit_read;
+/// ```
+/// ```compile_fail,E0599
+/// use tidefs_block_volume_adapter_daemon::ublk_io_uring::UblkIoUringDispatcher;
+/// let _ = UblkIoUringDispatcher::submit_write;
+/// ```
 pub struct UblkIoUringDispatcher {
     ring: IoUring<squeue::Entry, cqueue::Entry>,
     backing_fd: File,
@@ -313,82 +327,8 @@ impl UblkIoUringDispatcher {
 
     // ── Batch submission methods ─────────────────────────────────────
 
-    pub fn submit_read(
-        &mut self,
-        offset: u64,
-        dst: &mut [u8],
-    ) -> Result<u64, UblkIoUringDispatcherError> {
-        let len = positional_data::length(offset, dst.len())?;
-        let tag = self.alloc_tag();
-        let read_sqe = opcode::Read::new(
-            types::Fd(self.backing_fd.as_raw_fd()),
-            dst.as_mut_ptr(),
-            len,
-        )
-        .offset(offset)
-        .build()
-        .user_data(tag);
-
-        // SAFETY: The read_sqe is properly initialized with valid fd, offset,
-        // length, and user_data; the backing buffer is pinned for the I/O
-        // lifetime via self.inflight tracking. The ring is exclusively owned.
-        unsafe {
-            self.ring
-                .submission()
-                .push(&read_sqe)
-                .map_err(|_| UblkIoUringDispatcherError::SubmissionQueueFull)?;
-        }
-        self.inflight.insert(tag, InflightOp::Read);
-        Ok(tag)
-    }
-
-    /// Keep the shared file status flags stable until this request completes, not just until submission.
-    pub fn submit_write(
-        &mut self,
-        offset: u64,
-        src: &[u8],
-    ) -> Result<u64, UblkIoUringDispatcherError> {
-        self.check_write_mode(true)?;
-        let len = positional_data::length(offset, src.len())?;
-        let tag = self.alloc_tag();
-        let write_sqe = opcode::Write::new(
-            types::Fd(self.backing_fd.as_raw_fd()),
-            src.as_ptr() as *mut u8,
-            len,
-        )
-        .offset(offset)
-        .build()
-        .user_data(tag);
-
-        // SAFETY: The write_sqe is properly initialized with valid fd, offset,
-        // length, and user_data; the backing buffer is pinned for the I/O
-        // lifetime via self.inflight tracking. The ring is exclusively owned.
-        unsafe {
-            self.ring
-                .submission()
-                .push(&write_sqe)
-                .map_err(|_| UblkIoUringDispatcherError::SubmissionQueueFull)?;
-        }
-        self.inflight.insert(tag, InflightOp::Write);
-        Ok(tag)
-    }
-
     pub fn submit_flush(&mut self) -> Result<u64, UblkIoUringDispatcherError> {
-        let tag = self.alloc_tag();
-        let fsync_sqe = opcode::Fsync::new(types::Fd(self.backing_fd.as_raw_fd()))
-            .build()
-            .user_data(tag);
-
-        // SAFETY: fsync_sqe is properly initialized with valid fd and
-        // user_data; the ring is exclusively owned.
-        unsafe {
-            self.ring
-                .submission()
-                .push(&fsync_sqe)
-                .map_err(|_| UblkIoUringDispatcherError::SubmissionQueueFull)?;
-        }
-        self.inflight.insert(tag, InflightOp::Fsync);
-        Ok(tag)
+        self.enqueue(Batch::Flush)
     }
 
     pub fn submit_discard(
@@ -397,23 +337,7 @@ impl UblkIoUringDispatcher {
         len: u64,
     ) -> Result<u64, UblkIoUringDispatcherError> {
         positional_data::mutation(offset, len)?;
-        let tag = self.alloc_tag();
-        let falloc_sqe = opcode::Fallocate::new(types::Fd(self.backing_fd.as_raw_fd()), len)
-            .offset(offset)
-            .mode(libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE)
-            .build()
-            .user_data(tag);
-
-        // SAFETY: falloc_sqe is properly initialized with valid fd, offset,
-        // and length; the ring is exclusively owned.
-        unsafe {
-            self.ring
-                .submission()
-                .push(&falloc_sqe)
-                .map_err(|_| UblkIoUringDispatcherError::SubmissionQueueFull)?;
-        }
-        self.inflight.insert(tag, InflightOp::Discard);
-        Ok(tag)
+        self.enqueue(Batch::Discard(offset, len))
     }
 
     pub fn submit_write_zeroes(
@@ -422,22 +346,21 @@ impl UblkIoUringDispatcher {
         len: u64,
     ) -> Result<u64, UblkIoUringDispatcherError> {
         positional_data::mutation(offset, len)?;
-        let tag = self.alloc_tag();
-        let falloc_sqe = opcode::Fallocate::new(types::Fd(self.backing_fd.as_raw_fd()), len)
-            .offset(offset)
-            .mode(libc::FALLOC_FL_ZERO_RANGE | libc::FALLOC_FL_KEEP_SIZE)
-            .build()
-            .user_data(tag);
+        self.enqueue(Batch::WriteZeroes(offset, len))
+    }
 
-        // SAFETY: falloc_sqe is properly initialized with valid fd, offset,
-        // and length; the ring is exclusively owned.
+    fn enqueue(&mut self, command: Batch) -> Result<u64, UblkIoUringDispatcherError> {
+        let tag = self.alloc_tag();
+        let (op, entry) = command.entry(types::Fd(self.backing_fd.as_raw_fd()));
+        // SAFETY: every Batch entry contains only scalar arguments. Nothing in
+        // caller memory has to remain borrowed after enqueue returns.
         unsafe {
             self.ring
                 .submission()
-                .push(&falloc_sqe)
+                .push(&entry.user_data(tag))
                 .map_err(|_| UblkIoUringDispatcherError::SubmissionQueueFull)?;
         }
-        self.inflight.insert(tag, InflightOp::WriteZeroes);
+        self.inflight.insert(tag, op);
         Ok(tag)
     }
 
@@ -758,7 +681,7 @@ mod tests {
     }
 
     #[test]
-    fn backing_mode_rejects_append_before_queueing_or_zero_filling() {
+    fn backing_mode_rejects_append_before_zero_filling() {
         use std::os::unix::fs::FileExt;
         let temp = tempfile::NamedTempFile::new().unwrap();
         temp.as_file().write_all_at(b"abcd", 0).unwrap();
@@ -766,11 +689,7 @@ mod tests {
             .append(true)
             .open(temp.path())
             .unwrap();
-        let mut d = UblkIoUringDispatcher::new(append.as_fd()).unwrap();
-        assert_eq!(
-            d.submit_write(1, b"X"),
-            Err(UblkIoUringDispatcherError::InvalidDescriptor)
-        );
+        let d = UblkIoUringDispatcher::new(append.as_fd()).unwrap();
         assert_eq!(
             d.zero_fill_at(1, 2),
             Err(UblkIoUringDispatcherError::InvalidDescriptor)
@@ -792,7 +711,6 @@ mod tests {
         let mut d = UblkIoUringDispatcher::new(ro.as_fd()).unwrap();
         let error = UblkIoUringDispatcherError::BackingStoreError(-libc::EBADF);
         assert_eq!(d.write_at(0, b"X"), Err(error));
-        assert_eq!(d.submit_write(0, b"X"), Err(error));
         assert_eq!((d.next_tag, d.inflight_count(), d.error_ops), (0, 0, 0));
     }
 
@@ -850,22 +768,6 @@ mod tests {
     }
 
     #[test]
-    fn positional_batch_rejects_unrepresentable_extents_before_queueing() {
-        let file = create_tempfile_with_data(b"kept");
-        let mut d = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
-        let mut dst = [0xa7];
-        let denied = Err(UblkIoUringDispatcherError::InvalidDescriptor);
-        for offset in [u64::MAX, i64::MAX as u64] {
-            assert_eq!(d.submit_read(offset, &mut dst), denied);
-            assert_eq!(d.submit_write(offset, b"!"), denied);
-        }
-        assert_eq!(
-            (d.next_tag, d.inflight_count(), d.queue_processed(), dst),
-            (0, 0, false, [0xa7])
-        );
-    }
-
-    #[test]
     fn read_at_returns_correct_data() {
         let data: Vec<u8> = (0..4096u16).map(|i| (i % 256) as u8).collect();
         let file = create_tempfile_with_data(&data);
@@ -918,7 +820,7 @@ mod tests {
     }
 
     #[test]
-    fn batch_submit_and_reap_read_write_flush() {
+    fn blocking_write_flush_and_read_preserve_bytes() {
         let data = vec![0u8; 16384];
         let file = create_tempfile_with_data(&data);
         let mut dispatcher = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
@@ -1082,14 +984,8 @@ mod tests {
 
         // Push SQEs without submitting to fill the SQ.
         let mut full_err = false;
-        for i in 0..300u64 {
-            let mut buf = vec![0u8; 4096];
-            let _buf_slice: &mut [u8] = &mut buf;
-            // SAFETY: we leak the buf to keep the pointer valid for SQE.
-            // This is a test-only approach; in production, buffers come
-            // from pinned memory.
-            let leaked: &'static mut [u8] = Box::leak(buf.into_boxed_slice());
-            match dispatcher.submit_read(i * 4096, leaked) {
+        for _ in 0..=UBLK_IO_URING_DISPATCH_RING_ENTRIES {
+            match dispatcher.submit_flush() {
                 Ok(_) => {}
                 Err(UblkIoUringDispatcherError::SubmissionQueueFull) => {
                     full_err = true;

@@ -405,75 +405,44 @@ fn dispatch_descriptor_read_returns_correct_data() {
     assert_eq!(d.bytes_read, BLOCK_SIZE as u64);
 }
 
-// ── 4. Batch submit + reap using submit and submit_and_wait ──────────
+// Deferred operations have no caller-owned data buffer.
 
 #[test]
-fn batch_submit_write_flush_reap_counters() {
-    let file = create_backing_file(BLOCK_SIZE * 16);
-    let mut d = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
-
-    let wpayload: Vec<u8> = (0..BLOCK_SIZE).map(|i| (i % 253) as u8).collect();
-
-    // Submit write + flush as a batch, reap via reap_completions
-    d.submit_write(BLOCK_SIZE as u64, &wpayload)
-        .expect("submit_write");
-    d.submit_flush().expect("submit_flush");
-
-    d.submit_and_wait(2).expect("submit_and_wait");
-
-    let results = d.reap_completions();
-    assert_eq!(results.len(), 2, "expected 2 completions, got {results:?}");
-
-    assert_eq!(d.write_ops, 1);
-    assert_eq!(d.flush_ops, 1);
-    assert_eq!(d.completed_ops, 2);
-    assert_eq!(d.error_ops, 0);
-    assert_eq!(d.bytes_written, BLOCK_SIZE as u64);
-
-    // Verify durability: read back synchronously
-    let mut rbuf = vec![0u8; BLOCK_SIZE];
-    d.read_at(BLOCK_SIZE as u64, &mut rbuf).expect("read_at");
-    assert_eq!(&rbuf[..], &wpayload[..]);
-}
-
-// ── 5. reap_ublk_completions returns correct UblkSrvIoCmd ────────────
-
-#[test]
-fn reap_ublk_completions_returns_correct_ublk_cmds() {
-    let file = create_backing_file(BLOCK_SIZE * 16);
-    let mut d = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
-
-    let wpayload: Vec<u8> = (b'A'..=b'Z').cycle().take(BLOCK_SIZE).collect();
-
-    // Use blocking path for data, then batch+reap for completion verification
-    d.write_at(0, &wpayload).expect("write_at");
-    d.flush().expect("flush");
-
-    // Submit another flush and read in batch, then reap via ublk path
-    d.submit_flush().expect("submit_flush");
-    let mut rbuf = vec![0u8; BLOCK_SIZE];
-    d.submit_read(0, &mut rbuf).expect("submit_read");
-
-    d.submit_and_wait(2).expect("submit_and_wait");
-
-    let cmds = reap_ublk_completions(&mut d, 7);
-    assert_eq!(cmds.len(), 2, "expected 2 ublk cmds, got {cmds:?}");
-
-    assert!(
-        cmds.iter()
-            .any(|cmd| cmd.q_id == 7 && cmd.result == UBLK_IO_RES_OK),
-        "expected one payload-free flush completion, got {cmds:?}"
+fn buffer_free_batch_preserves_ranges_and_completion_tags() {
+    use tidefs_block_volume_adapter_daemon::ublk_io_uring::UblkIoCompletionResult;
+    let file = create_backing_file(BLOCK_SIZE * 5);
+    let mut ring = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+    let mut expected = vec![0x6a; BLOCK_SIZE * 5];
+    assert_eq!(ring.write_at(0, &expected).unwrap(), expected.len());
+    let trim = ring
+        .submit_discard(BLOCK_SIZE as u64, BLOCK_SIZE as u64)
+        .unwrap();
+    let zero = ring
+        .submit_write_zeroes((3 * BLOCK_SIZE) as u64, (2 * BLOCK_SIZE) as u64)
+        .unwrap();
+    ring.submit_and_wait(2).unwrap();
+    let completions = ring.reap_completions();
+    assert_eq!(completions.len(), 2);
+    assert!(completions.contains(&UblkIoCompletionResult::Discard { tag: trim }));
+    assert!(completions.contains(&UblkIoCompletionResult::WriteZeroes { tag: zero }));
+    let flush = ring.submit_flush().unwrap();
+    ring.submit_and_wait(1).unwrap();
+    let cmds = reap_ublk_completions(&mut ring, 7);
+    assert_eq!(cmds.len(), 1);
+    assert_eq!(
+        (cmds[0].q_id, u64::from(cmds[0].tag), cmds[0].result),
+        (7, flush, UBLK_IO_RES_OK)
     );
+    assert_eq!(ring.inflight_count(), 0);
+    expected[BLOCK_SIZE..2 * BLOCK_SIZE].fill(0);
+    expected[3 * BLOCK_SIZE..].fill(0);
+    let mut actual = vec![0; expected.len()];
+    std::os::unix::fs::FileExt::read_exact_at(&file, &mut actual, 0).unwrap();
     assert!(
-        cmds.iter()
-            .any(|cmd| cmd.q_id == 7 && cmd.result == BLOCK_SIZE as i32),
-        "expected one read byte-count completion, got {cmds:?}"
+        actual == expected,
+        "wrong backing bytes after batched ranges"
     );
-
-    assert_eq!(&rbuf[..], &wpayload[..]);
-    assert_eq!(d.read_ops, 1);
-    assert_eq!(d.flush_ops, 2);
-    assert_eq!(d.write_ops, 1);
+    assert_eq!(file.metadata().unwrap().len(), expected.len() as u64);
 }
 
 // ── 6. Flush-only reap ───────────────────────────────────────────────
