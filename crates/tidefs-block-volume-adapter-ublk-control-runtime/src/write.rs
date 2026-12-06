@@ -188,7 +188,7 @@ impl From<UblkWriteValidationError> for UblkIoDispatchResult {
 
 /// Validate a write request against the device capacity.
 ///
-/// Checks performed (in order):
+/// A barrier-only write has no data interval. Checks for data writes (in order):
 /// 1. Sector count must be non-zero.
 /// 2. Sector alignment: we assume 512-byte sectors; non-standard sizes are
 ///    rejected (the ublk kernel driver uses 512-byte sectors).
@@ -204,7 +204,14 @@ pub fn validate_write_request(
     capacity: &DeviceCapacity,
 ) -> Result<(), UblkWriteValidationError> {
     if request.sector_count == 0 {
-        return Err(UblkWriteValidationError::ZeroLength);
+        return if matches!(
+            crate::write_route::route(true, request.fua, request.start_sector == 0),
+            crate::write_route::Route::Barrier
+        ) {
+            Ok(())
+        } else {
+            Err(UblkWriteValidationError::ZeroLength)
+        };
     }
 
     // Sector size must be 512; non-standard sizes are rejected.
@@ -250,40 +257,20 @@ pub fn validate_write_request(
 ///
 /// # Errors
 ///
-/// Returns [`UblkIoDispatchResult::Refused`] if the buffer is missing or too
-/// short, or [`UblkIoDispatchResult::IoError`] on backend failure.
+/// Returns a handler error for an invalid data interval, a short transfer,
+/// or a failed backend write or flush. A barrier-only write needs no buffer.
 pub fn dispatch_write_request(
     backend: &mut dyn UblkIoBackend,
     request: &UblkWriteRequest,
     write_buf: &[u8],
 ) -> Result<UblkIoDispatchResult, UblkIoHandlerError> {
-    let byte_offset = request.byte_offset();
-    let byte_len = request.byte_len() as usize;
-
-    if byte_len == 0 {
-        return Err(UblkIoHandlerError::ZeroLengthDataOperation);
-    }
-    if write_buf.len() < byte_len {
-        return Err(UblkIoHandlerError::MissingBufferAddress);
-    }
-
-    match backend.write(byte_offset, &write_buf[..byte_len]) {
-        Ok(n) => {
-            if request.fua {
-                match backend.flush() {
-                    Ok(()) => Ok(UblkIoDispatchResult::Completed { byte_count: n }),
-                    Err(e) => Err(UblkIoHandlerError::BackendIoError(
-                        e.raw_os_error().unwrap_or(libc::EIO),
-                    )),
-                }
-            } else {
-                Ok(UblkIoDispatchResult::Completed { byte_count: n })
-            }
-        }
-        Err(e) => Err(UblkIoHandlerError::BackendIoError(
-            e.raw_os_error().unwrap_or(libc::EIO),
-        )),
-    }
+    crate::ublk_io::dispatch_write_sectors(
+        backend,
+        request.start_sector,
+        request.sector_count,
+        request.fua,
+        Some(write_buf),
+    )
 }
 
 /// Validate and dispatch a ublk write IO descriptor in a single call.
@@ -490,6 +477,18 @@ mod tests {
         let req = make_request(0, 8, false);
         let cap = capacity(1024, 512);
         assert!(validate_write_request(&req, &cap).is_ok());
+    }
+
+    #[test]
+    fn typed_barrier_requires_backend_support() {
+        let mut backend = TestBackend::new(4096);
+        let req = make_request(0, 0, true);
+        assert_eq!(
+            dispatch_write_request(&mut backend, &req, &[]),
+            Err(UblkIoHandlerError::BackendIoError(libc::EOPNOTSUPP))
+        );
+        assert!(!backend.flush_called);
+        assert!(backend.blocks.is_empty());
     }
 
     #[test]

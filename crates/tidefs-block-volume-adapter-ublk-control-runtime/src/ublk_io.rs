@@ -292,6 +292,12 @@ pub trait UblkIoBackend {
     /// Flush pending writes to durable storage.
     fn flush(&mut self) -> io::Result<()>;
 
+    /// Flush on behalf of a payload-free write. A backend must enforce write
+    /// permission before flushing; an ordinary flush alone does not establish it.
+    fn flush_write_barrier(&mut self) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP))
+    }
+
     /// Discard (unmap/hole-punch) the given byte range. May be a no-op.
     fn discard(&mut self, byte_offset: u64, byte_len: u64) -> io::Result<()>;
 
@@ -366,14 +372,17 @@ pub fn dispatch_io(
     }
 
     match desc.op {
-        UblkIoOp::Read | UblkIoOp::Write => {
+        UblkIoOp::Read => {
             let (offset, len) = span(desc.start_sector, desc.sector_count, i32::MAX as u64)?;
-            if desc.op == UblkIoOp::Read {
-                dispatch_read(backend, offset, len, read_buf)
-            } else {
-                dispatch_write(backend, offset, len, desc.fua, write_buf)
-            }
+            dispatch_read(backend, offset, len, read_buf)
         }
+        UblkIoOp::Write => dispatch_write_sectors(
+            backend,
+            desc.start_sector,
+            desc.sector_count,
+            desc.fua,
+            write_buf,
+        ),
         UblkIoOp::Flush => dispatch_flush(backend, desc),
         UblkIoOp::Discard | UblkIoOp::WriteZeroes => {
             let (offset, len) = span(desc.start_sector, desc.sector_count, u64::MAX)?;
@@ -403,6 +412,27 @@ fn dispatch_read(
         .ok_or(UblkIoHandlerError::MissingBufferAddress)?;
     let n = backend.read(offset, buf).map_err(backend_error)?;
     completed_data(len, n)
+}
+
+pub(crate) fn dispatch_write_sectors(
+    backend: &mut dyn UblkIoBackend,
+    start: u64,
+    count: u32,
+    fua: bool,
+    buf: Option<&[u8]>,
+) -> Result<UblkIoDispatchResult, UblkIoHandlerError> {
+    use crate::write_route::{route, Route};
+    match route(count == 0, fua, start == 0) {
+        Route::Barrier => {
+            backend.flush_write_barrier().map_err(backend_error)?;
+            Ok(UblkIoDispatchResult::Completed { byte_count: 0 })
+        }
+        Route::Invalid => Err(UblkIoHandlerError::ZeroLengthDataOperation),
+        Route::Ordinary => {
+            let (offset, len) = span(start, count, i32::MAX as u64)?;
+            dispatch_write(backend, offset, len, fua, buf)
+        }
+    }
 }
 
 fn dispatch_write(
@@ -554,7 +584,7 @@ fn dispatch_slot(
     backend: &mut dyn UblkIoBackend,
     desc: &UblkIoDescriptor,
 ) -> Result<UblkIoDispatchResult, UblkIoHandlerError> {
-    if !matches!(desc.op, UblkIoOp::Read | UblkIoOp::Write) {
+    if desc.sector_count == 0 || !matches!(desc.op, UblkIoOp::Read | UblkIoOp::Write) {
         return dispatch_io(backend, desc, None, None);
     }
     if desc.fua && desc.op != UblkIoOp::Write {
@@ -679,6 +709,7 @@ mod tests {
         data: HashMap<u64, Vec<u8>>,
         capacity: u64,
         flush_count: u64,
+        flush_error: Option<i32>,
         discard_count: u64,
         write_zeroes_count: u64,
     }
@@ -689,6 +720,7 @@ mod tests {
                 data: HashMap::new(),
                 capacity,
                 flush_count: 0,
+                flush_error: None,
                 discard_count: 0,
                 write_zeroes_count: 0,
             }
@@ -759,7 +791,14 @@ mod tests {
 
         fn flush(&mut self) -> io::Result<()> {
             self.flush_count += 1;
-            Ok(())
+            match self.flush_error {
+                Some(n) => Err(io::Error::from_raw_os_error(n)),
+                None => Ok(()),
+            }
+        }
+
+        fn flush_write_barrier(&mut self) -> io::Result<()> {
+            self.flush()
         }
 
         fn discard(&mut self, _byte_offset: u64, _byte_len: u64) -> io::Result<()> {
@@ -978,6 +1017,61 @@ mod tests {
         let fd = unsafe { libc::memfd_create(c"slot-copy".as_ptr(), libc::MFD_CLOEXEC) };
         assert!(fd >= 0, "{}", std::io::Error::last_os_error());
         unsafe { std::fs::File::from_raw_fd(fd) }
+    }
+
+    #[test]
+    fn typed_barrier_flushes_without_reading_a_guest_slot() {
+        let mut backend = TestBackend::new(4096);
+        let mut runtime = test_ring_with_data_file(std::fs::File::open("/dev/null").unwrap());
+        let mut desc = make_fua_write_desc(0, 0);
+        desc.q_id = u16::MAX;
+        desc.tag = u16::MAX;
+        desc.buffer_addr = 0;
+        assert_eq!(
+            dispatch_slot(&mut runtime, &mut backend, &desc),
+            Ok(UblkIoDispatchResult::Completed { byte_count: 0 })
+        );
+        assert_eq!(backend.flush_count, 1);
+        for invalid in [make_fua_write_desc(1, 0), make_write_desc(0, 0)] {
+            assert_eq!(
+                dispatch_slot(&mut runtime, &mut backend, &invalid),
+                Err(UblkIoHandlerError::ZeroLengthDataOperation)
+            );
+        }
+        assert_eq!(backend.flush_count, 1);
+        assert!(backend.data.is_empty());
+    }
+
+    #[test]
+    fn typed_barrier_reports_failed_flush_once_without_writing() {
+        let mut backend = TestBackend::new(4096);
+        backend.flush_error = Some(libc::ENOSPC);
+        let desc = make_fua_write_desc(0, 0);
+        assert_eq!(
+            dispatch_io(&mut backend, &desc, None, None),
+            Err(UblkIoHandlerError::BackendIoError(libc::ENOSPC))
+        );
+        assert_eq!(backend.flush_count, 1);
+        assert!(backend.data.is_empty());
+    }
+
+    #[test]
+    fn typed_barrier_capacity_wrappers_do_not_require_a_data_interval() {
+        let mut backend = TestBackend::new(4096);
+        let cap = crate::DeviceCapacity {
+            dev_id: 0,
+            sector_count: 0,
+            sector_size: 512,
+        };
+        let desc = make_fua_write_desc(0, 0);
+        for op in [crate::boundary::handle_write, crate::write::handle_write] {
+            assert_eq!(
+                op(&mut backend, &desc, &[], &cap),
+                UblkIoDispatchResult::Completed { byte_count: 0 }
+            );
+        }
+        assert_eq!(backend.flush_count, 2);
+        assert!(backend.data.is_empty());
     }
 
     #[test]

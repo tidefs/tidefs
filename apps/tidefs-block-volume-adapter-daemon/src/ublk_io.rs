@@ -51,7 +51,7 @@ fn classify_descriptor(
             true,
         )),
         UBLK_IO_OP_WRITE => {
-            use crate::flush_receipt::{route, Route};
+            use tidefs_block_volume_adapter_ublk_control_runtime::write_route::{route, Route};
             let fua = descriptor.op_flags & UBLK_IO_F_FUA != 0;
             let data = match route(
                 descriptor.count_or_zones == 0,

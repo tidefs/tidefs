@@ -231,8 +231,13 @@ pub fn handle_write(
         };
     }
 
-    if let Err(e) = validate_io_request(desc.start_sector, desc.sector_count, capacity) {
-        return UblkIoDispatchResult::from(e);
+    if !matches!(
+        crate::write_route::route(desc.sector_count == 0, desc.fua, desc.start_sector == 0),
+        crate::write_route::Route::Barrier
+    ) {
+        if let Err(e) = validate_io_request(desc.start_sector, desc.sector_count, capacity) {
+            return UblkIoDispatchResult::from(e);
+        }
     }
 
     match crate::ublk_io::dispatch_io(backend, desc, None, Some(write_buf)) {

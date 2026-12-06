@@ -14,12 +14,11 @@ mod positional_data;
 mod result;
 mod retirement;
 use tidefs_block_volume_adapter_ublk_control_runtime::completion_errno;
-mod write_mode;
 
 use batch::Batch;
 use std::collections::HashMap;
 use std::fs::File;
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::{FileExt, FileTypeExt};
 
 use io_uring::{cqueue, opcode, squeue, types, IoUring};
@@ -247,18 +246,13 @@ impl UblkIoUringDispatcher {
     }
 
     fn check_write_mode(&self, positioned: bool) -> Result<(), UblkIoUringDispatcherError> {
-        // SAFETY: F_GETFL takes only the backing fd and returns its current flags.
-        let flags = unsafe { libc::fcntl(self.backing_fd.as_raw_fd(), libc::F_GETFL) };
-        if flags < 0 {
-            return Err(UblkIoUringDispatcherError::BackingStoreError(
-                completion_errno::raw(std::io::Error::last_os_error().raw_os_error()),
-            ));
-        }
-        write_mode::check(
-            matches!(flags & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR),
-            flags & libc::O_APPEND != 0,
-            positioned,
-        )
+        use crate::backing_access::{check, Failure};
+        check(self.backing_fd.as_fd(), positioned).map_err(|why| match why {
+            Failure::AppendPosition => UblkIoUringDispatcherError::InvalidDescriptor,
+            other => UblkIoUringDispatcherError::BackingStoreError(completion_errno::raw(
+                std::io::Error::from(other).raw_os_error(),
+            )),
+        })
     }
 
     pub fn flush(&mut self) -> Result<(), UblkIoUringDispatcherError> {

@@ -235,7 +235,7 @@ impl UblkIoHandler {
         raw_flags: u32,
         write_buf: Option<&[u8]>,
     ) -> UblkIoHandlerResult {
-        use crate::flush_receipt::{route, Route};
+        use tidefs_block_volume_adapter_ublk_control_runtime::write_route::{route, Route};
         match route(
             desc.count_or_zones == 0,
             raw_flags & UBLK_IO_F_FUA != 0,

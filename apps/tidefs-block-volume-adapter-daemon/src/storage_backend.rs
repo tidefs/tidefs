@@ -970,6 +970,12 @@ impl UblkIoBackend for UblkIoFileImageBackend {
         }
     }
 
+    fn flush_write_barrier(&mut self) -> std::io::Result<()> {
+        use std::os::fd::AsFd;
+        crate::backing_access::check(self.image.as_fd(), false)?;
+        self.flush()
+    }
+
     fn discard(&mut self, byte_offset: u64, byte_len: u64) -> std::io::Result<()> {
         self.align_check(byte_offset, byte_len)?;
         if byte_len == 0 {
@@ -1049,6 +1055,50 @@ mod ublk_io_backend_tests {
             },
         };
         UblkIoDescriptor::from_desc(0, 0, &raw)
+    }
+
+    #[test]
+    fn typed_barrier_file_access_is_checked_before_flushing() {
+        let (dir, mut writable) = test_backend();
+        let path = dir.path().join("ublk-backend-test.img");
+        let mut read_only = UblkIoFileImageBackend::new(
+            BlockVolumeFileImage::reopen_read_only(&path, writable.image.geometry).unwrap(),
+        );
+        // A clean image syncs without creating a receipt. Write a real block
+        // so the barrier must cover a specific outstanding dirty epoch.
+        assert_eq!(writable.write(0, &[0x5a; 4096]).unwrap(), 4096);
+        let dirty = writable.image.dirty_epochs[0].epoch_id;
+        assert!(!writable.image.dirty_epochs[0].sealed_for_flush);
+        let mut barrier = make_io_desc(UBLK_IO_OP_WRITE, 0, 0);
+        barrier.fua = true;
+        assert_eq!(
+            dispatch_io(&mut writable, &barrier, None, None)
+                .unwrap()
+                .to_ublk_result(),
+            0
+        );
+        assert_eq!(writable.image.flush_barriers.len(), 1);
+        assert_eq!(writable.image.flush_barriers[0].covered_epoch_ids, [dirty]);
+        assert!(writable.image.dirty_epochs[0].sealed_for_flush);
+        assert_eq!(
+            dispatch_io(&mut read_only, &barrier, None, None)
+                .unwrap_err()
+                .to_linux_errno(),
+            libc::EBADF
+        );
+        assert!(read_only.image.flush_barriers.is_empty());
+        assert_eq!(
+            dispatch_io(
+                &mut read_only,
+                &make_io_desc(UBLK_IO_OP_FLUSH, 0, 0),
+                None,
+                None
+            )
+            .unwrap()
+            .to_ublk_result(),
+            0
+        );
+        assert!(read_only.image.flush_barriers.is_empty());
     }
 
     #[test]

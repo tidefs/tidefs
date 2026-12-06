@@ -124,6 +124,7 @@ pub mod flush_descriptor;
 pub mod queue_lifecycle;
 pub mod ublk_io;
 pub mod write;
+pub mod write_route;
 
 pub mod integrity_validation;
 pub mod target_reset_guard;

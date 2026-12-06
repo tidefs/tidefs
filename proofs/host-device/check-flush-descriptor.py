@@ -38,7 +38,7 @@ check('DescriptorWindow', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io/d
       ('granted_exact', 'short_refused', 'read_tail_untouched'))
 check('BlockProjection', 'apps/tidefs-block-volume-adapter-daemon/src/block_projection.rs',
       ('accepted', 'same_bytes', 'membership', 'round_trip', 'backing_span_exact'))
-check('BackingWriteMode', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/write_mode.rs',
+check('BackingWriteMode', 'apps/tidefs-block-volume-adapter-daemon/src/backing_write_check.rs',
       ('positioned_exact', 'barrier_exact', 'target_exact'))
 check('KeepSize', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/keep_size.rs',
       ('visible_exact', 'past_eof_no_write', 'visible_write_preserves_size'))

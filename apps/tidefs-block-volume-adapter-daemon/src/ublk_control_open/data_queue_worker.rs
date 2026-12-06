@@ -309,7 +309,7 @@ impl DataQueueWorker {
     ) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
         // Accept all kernel raw flags; FUA handled below for write durability.
         if desc.count_or_zones == 0 {
-            use crate::flush_receipt::{route, Route};
+            use tidefs_block_volume_adapter_ublk_control_runtime::write_route::{route, Route};
             if !matches!(
                 route(true, raw_flags & UBLK_IO_F_FUA != 0, desc.start_sector == 0),
                 Route::Barrier
@@ -645,7 +645,7 @@ impl DataQueueWorker {
         write_payload: Option<&[u8]>,
     ) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
         // Accept all kernel raw flags; FUA handled below for write durability.
-        use crate::flush_receipt::{route, Route};
+        use tidefs_block_volume_adapter_ublk_control_runtime::write_route::{route, Route};
         match route(
             desc.count_or_zones == 0,
             raw_flags & UBLK_IO_F_FUA != 0,

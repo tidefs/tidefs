@@ -8,6 +8,8 @@
 mod kernel_check;
 
 mod block_device_validation;
+mod backing_access;
+mod backing_write_check;
 mod block_projection;
 mod flush_receipt;
 mod shutdown;
