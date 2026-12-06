@@ -98,7 +98,7 @@ impl AttachedNamespace {
         id: DatasetId,
         minimum: u64,
     ) -> Result<Self, Error> {
-        let mut pool = LocalPool::import_checked(path, identity, minimum, |catalog| {
+        let mut pool = LocalPool::import_checked(path, identity, minimum, 0, |catalog| {
             let s = fs(catalog, id)?;
             if s.inodes.contains_key(&NonZeroU64::MIN) {
                 return Err(Error::InvalidNamespace);

@@ -94,9 +94,22 @@ To replace `old` by `tmp`, reserve the directory update, any needed inode-table 
 
 `RENAME_EXCHANGE` requires both names. When they refer to distinct inodes, the local member swaps their bindings in the verified, unpublished directory and publishes one root. It does not edit the inode table, change link counts, or retarget open descriptors. Exchanging two names for the same inode succeeds without a publication, even on a full member. The [rename model](../../../proofs/local-namespace/RenameEffects.v) supplies the map edits for all three rename modes; its proof assumes the standard map lookup, remove and insert laws. The [mounted test](../../../apps/tidefsctl/tests/canonical_mount.rs) separately checks descriptor identity, hard links, no-space refusal and read-only remount. This profile covers regular files in one directory, not cross-directory swaps.
 
+### Provision a new file-backed member
+
+Use a new path in an operator-controlled local directory. Pool, member and dataset IDs below are 32 hexadecimal digits each. The commands do not format an existing file or block device. For example, to prepare a 16 MiB pool and an empty filesystem:
+
+```sh
+tidefsctl pool create "$POOL_ID" --canonical-member "$MEMBER_ID" --devices "$MEMBER_FILE" --file-devices --member-bytes 16777216 --json
+tidefsctl filesystem create "$POOL_ID/$FS_ID" --canonical-member "$MEMBER_ID" --devices "$MEMBER_FILE" --minimum-generation 1 --json
+```
+
+The first command publishes generation 1 and reports its digest. `--member-bytes` includes both 1 MiB label areas and must be a multiple of 4096. If an I/O failure leaves a partial file, inspect it; the create command will not overwrite it. `pool status` independently reopens the member. To create a sparse block volume instead, use `tidefsctl volume create "$POOL_ID/$VOL_ID" --size 8192` with the same member, devices and floor options. `--size` is logical capacity in bytes, not preallocated data space.
+
+Offline dataset creation holds one exclusive lock from recovery through publication. It checks the ID, catalogue capacity, generation floor and [takeover budget](../../../proofs/local-root/TakeoverBudget.v) before repairing slots or publishing a writer generation. A fresh filesystem needs five free frames, a volume three; an abandoned append also costs one allocator frame after the abandoned prefix. Ordinary admission refusals leave the file unchanged. Success publishes two generations: takeover, then dataset. This does not make the two publications atomic across an I/O failure. After interruption, check status and the recovered dataset before retrying.
+
 ### Linux attachment of the bounded filesystem
 
-For an already prepared canonical member file, use `tidefsctl pool mount POOL_ID MOUNTPOINT --canonical-member MEMBER_ID --filesystem DATASET_ID --devices MEMBER_FILE` with **exactly one** of `--read-only` and `--canonical-edit`. The three IDs are 32 hexadecimal digits each. `--minimum-generation N` enforces an independently known floor. The [command](../../../apps/tidefsctl/src/commands/pool.rs) admits one local file and no cluster, encryption or nondefault runtime options. It does not create media or fall back to experimental import. The existing CLI pool creation command does not create this format yet.
+For an already prepared canonical member file, use `tidefsctl pool mount POOL_ID MOUNTPOINT --canonical-member MEMBER_ID --filesystem DATASET_ID --devices MEMBER_FILE` with **exactly one** of `--read-only` and `--canonical-edit`. The three IDs are 32 hexadecimal digits each. `--minimum-generation N` enforces an independently known floor. The [command](../../../apps/tidefsctl/src/commands/pool.rs) admits one local file and no cluster, encryption or nondefault runtime options. It does not create media or fall back to experimental import.
 
 The [adapter](../../../apps/tidefs-posix-filesystem-adapter-daemon/src/canonical_mount.rs) holds the shared read lock or exclusive writer lock until the foreground mount is destroyed. The directory must exist and be empty; unmount it externally. Both modes are private to the mounter and use nodev, nosuid, noexec, noatime, default permissions, zero attribute/entry lifetimes and direct file I/O. There is no stored mode, UID, GID or timestamp in this profile: the mount projects owner-only permissions and epoch timestamps. The edit mode adds owner write permission. It does not enable writeback caching or claim shared mmap semantics.
 

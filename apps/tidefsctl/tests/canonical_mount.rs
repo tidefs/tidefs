@@ -541,9 +541,44 @@ fn mounted_create_on_an_empty_filesystem_and_recover_its_first_file() {
     let member = dir.path().join("member");
     let point = dir.path().join("mounted");
     fs::create_dir(&point).unwrap();
-    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 1600 * 4096).unwrap();
-    let floor = p.create_filesystem(FS).unwrap().generation.get();
-    drop(p);
+    // Start at the operator surface: no library-created fixtures or implicit formatting.
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(args)
+            .arg("--canonical-member")
+            .arg("08".repeat(16))
+            .arg("--devices")
+            .arg(&member)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let pool = "07".repeat(16);
+    let size = (2 * LABEL_AREA_BYTES + 1600 * 4096).to_string();
+    let created = run(&[
+        "pool",
+        "create",
+        &pool,
+        "--file-devices",
+        "--member-bytes",
+        &size,
+    ]);
+    assert_eq!(created["generation"], 1);
+    let filesystem = run(&[
+        "filesystem",
+        "create",
+        &format!("{pool}/{}", "04".repeat(16)),
+        "--minimum-generation",
+        "1",
+    ]);
+    let floor = filesystem["generation"].as_u64().unwrap();
+    assert_eq!(floor, 3);
     let guard = mount(dir, true, floor);
     let new = |name: &str, mode| {
         fs::OpenOptions::new()

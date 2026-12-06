@@ -62,6 +62,15 @@ pub enum PoolCommand {
         /// Allow regular files as pool devices (development only)
         #[arg(long = "file-devices", hide = true)]
         file_devices: bool,
+
+        /// Create a canonical pool on one new file. Pool and member IDs are 32 hex digits.
+        /// Requires --file-devices and --member-bytes. Never formats an existing path.
+        #[arg(long, requires_all = ["file_devices", "member_bytes"], conflicts_with_all = ["redundancy", "feature_flags", "encryption_envelope"])]
+        canonical_member: Option<String>,
+
+        /// Exact new member file size in bytes, including both label areas.
+        #[arg(long, requires = "canonical_member")]
+        member_bytes: Option<u64>,
     },
 
     /// Scan devices for pool labels (discovery)
@@ -424,15 +433,33 @@ pub fn handle_pool(cmd: PoolCommand) {
             encryption_envelope,
             json,
             file_devices,
-        } => handle_pool_create(
-            pool_name,
-            devices,
-            redundancy,
-            feature_flags,
-            encryption_envelope,
-            json,
-            file_devices,
-        ),
+            canonical_member,
+            member_bytes,
+        } => {
+            let _guard = super::authz::require_local_only("pool create");
+            if let Some(member) = canonical_member {
+                if let Err(e) = create_canonical_member(
+                    &pool_name,
+                    &member,
+                    &devices,
+                    member_bytes.expect("required by clap"),
+                    json,
+                ) {
+                    eprintln!("tidefsctl pool create: {e}");
+                    process::exit(1);
+                }
+            } else {
+                handle_pool_create(
+                    pool_name,
+                    devices,
+                    redundancy,
+                    feature_flags,
+                    encryption_envelope,
+                    json,
+                    file_devices,
+                )
+            }
+        }
 
         PoolCommand::Import {
             pool_name,
@@ -650,8 +677,6 @@ fn handle_pool_create(
     json: bool,
     file_devices: bool,
 ) {
-    let _guard = super::authz::require_local_only("pool create");
-
     // encryption is a pool-level feature; all other feature flags are
     // per-filesystem (set via `tidefsctl filesystem set-strategy`).
     let encrypt_pool = feature_flags.contains("encryption");
@@ -2392,6 +2417,41 @@ mod tests {
             PoolCommand::Repair { pool, json: true } if pool == "tank"
         ));
     }
+}
+
+fn create_canonical_member(
+    pool: &str,
+    member: &str,
+    devices: &[PathBuf],
+    size: u64,
+    json: bool,
+) -> Result<(), String> {
+    use tidefs_local_member::{LocalPool, MemberIdentity};
+    let [path] = devices else {
+        return Err("canonical create requires exactly one new member path".into());
+    };
+    let id = MemberIdentity {
+        pool: canonical_id(pool)?,
+        member: canonical_id(member)?,
+    };
+    let owner = LocalPool::create_new(path, id, size).map_err(|e| e.to_string())?;
+    let stamp = owner.view().map_err(|e| e.to_string())?.stamp();
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "format": "canonical-member-v1", "pool_id": pool.to_ascii_lowercase(),
+                "member_id": member.to_ascii_lowercase(), "member_bytes": size,
+                "generation": stamp.generation.get(), "root_digest": blake3::Hash::from_bytes(stamp.digest).to_hex().as_str()
+            })
+        );
+    } else {
+        println!(
+            "Created canonical pool {pool} on member {member} ({size} bytes), generation {}",
+            stamp.generation
+        );
+    }
+    Ok(())
 }
 
 fn canonical_status(

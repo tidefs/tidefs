@@ -462,18 +462,10 @@ impl LocalPool {
         self.commit(edit)
     }
     pub fn create_filesystem(&mut self, id: DatasetId) -> Result<RootStamp, Error> {
-        self.member.require_writer()?;
-        if id.0 == self.member.member.identity.pool {
-            return Err(Error::InvalidNamespace);
-        }
         let mut edit = self.begin_edit()?;
-        if edit.catalog.contains_key(&id.0) {
-            return Err(Error::DatasetExists);
-        }
-        if edit.catalog.len() >= Tree::Catalog.limit() {
-            return Err(Error::ProfileLimit);
-        }
-        self.reserve(5)?;
+        let new = NewDataset::Filesystem;
+        new.admit(&edit.catalog, self.member.member.identity.pool, id)?;
+        self.reserve(new.frames())?;
         let g = edit.generation;
         let dir = self.stage_fs(id, g, Tree::Names, &Tree::Names.encode(&[])?)?;
         let table = self.stage_fs(id, g, Tree::Inodes, &Tree::Inodes.encode(&[])?)?;
