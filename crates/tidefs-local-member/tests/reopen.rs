@@ -43,12 +43,12 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
         session.take_receipt(&a, &first),
         Err(Error::ReceiptNotAdmitted)
     ));
-    session.acknowledge_admission(&b).unwrap();
+    session.observe_start(&b, 4, &b.join_start(), 2).unwrap();
     assert!(matches!(
         session.take_receipt(&a, &first),
         Err(Error::ReceiptNotAdmitted)
     ));
-    session.acknowledge_admission(&a).unwrap();
+    session.observe_start(&a, 4, &a.join_start(), 2).unwrap();
     let mut rejects = |wrong| {
         assert!(matches!(
             session.take_receipt(&wrong, &first),
@@ -81,14 +81,14 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
     wrong.placement.frame.payload_len -= 1;
     rejects(wrong);
     let first_record = session.take_receipt(&a, &first).unwrap();
-    session.acknowledge_admission(&a).unwrap();
+    session.observe_start(&a, 4, &a.join_start(), 2).unwrap();
     assert!(matches!(
         session.take_receipt(&a, &first),
         Err(Error::ReceiptUnavailable)
     ));
     session.retire(&a).unwrap();
     assert!(matches!(
-        session.acknowledge_admission(&a),
+        session.observe_start(&a, 4, &a.join_start(), 2),
         Err(Error::ReceiptBindingMismatch)
     ));
     assert!(matches!(
@@ -123,12 +123,12 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
     }
     let (a, first) = &pending[0];
     let (b, second) = &pending[1];
-    session.acknowledge_admission(b).unwrap();
+    session.observe_start(b, 4, &b.join_start(), 2).unwrap();
     session.take_receipt(b, second).unwrap();
     session.request_abort(a).unwrap();
     session.request_abort(a).unwrap();
     assert!(matches!(
-        session.acknowledge_admission(a),
+        session.observe_start(a, 4, &a.join_start(), 2),
         Err(Error::ReceiptUnavailable)
     ));
     assert!(matches!(
@@ -146,7 +146,7 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
     let next = next.submit().persist().unwrap();
     assert_eq!(a.placement.frame, c.placement.frame);
     assert_ne!(a.operation, c.operation);
-    session.acknowledge_admission(&c).unwrap();
+    session.observe_start(&c, 4, &c.join_start(), 2).unwrap();
     assert!(matches!(
         session.request_abort(a),
         Err(Error::ReceiptBindingMismatch)
@@ -161,7 +161,7 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
     ));
     session.take_receipt(&c, &next).unwrap();
     let (d, fourth) = &pending[3];
-    session.acknowledge_admission(d).unwrap();
+    session.observe_start(d, 4, &d.join_start(), 2).unwrap();
     session.request_abort(d).unwrap();
     assert!(matches!(
         session.take_receipt(d, fourth),

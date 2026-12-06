@@ -14,7 +14,9 @@ mod root;
 pub use pool::{
     AttachedNamespace, AttachedVolume, FileHandle, LocalPool, PoolView, ReadOnlyNamespace,
 };
-pub use receipt::{LocalReceipt, PreparedFrame, ReceiptSession, SubmittedFrame, WriteBinding};
+pub use receipt::{
+    LocalReceipt, PreparedFrame, ReceiptSession, SubmittedFrame, VerifyInput, WriteBinding,
+};
 pub use root::{PoolTree, RecoveredRoot, RootCopy, RootPair, RootSet, RootStamp};
 
 use std::fmt;
@@ -369,11 +371,13 @@ mod tests {
         // write, but allow an earlier independent confirmation to drain.
         session.request_abort(&uncertain).unwrap();
         assert!(matches!(
-            session.acknowledge_admission(&uncertain),
+            session.observe_start(&uncertain, 4, &uncertain.join_start(), 2),
             Err(Error::ReceiptUnavailable)
         ));
         session.retire(&uncertain).unwrap();
-        session.acknowledge_admission(&first).unwrap();
+        session
+            .observe_start(&first, 4, &first.join_start(), 2)
+            .unwrap();
         session.take_receipt(&first, &confirmed).unwrap();
         assert!(matches!(
             writer.persist_frame(key, b"other"),

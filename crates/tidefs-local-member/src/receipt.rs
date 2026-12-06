@@ -2,7 +2,7 @@
 //! Synchronous storage adapter for the trusted receipt-ring producer. No DMA.
 use super::{Error, FramePlacement, FreshMember};
 use std::{fs::File, io, num::NonZeroU64};
-use tidefs_canonical_frame::{FrameKey, FRAME_BYTES};
+use tidefs_canonical_frame::{FrameKey, Kind, FRAME_BYTES};
 
 // Host-side publication credits, not DMA or board slots. Keep a credit until
 // the driver observes a terminal event, even after handing the bytes to it.
@@ -42,6 +42,66 @@ pub struct WriteBinding {
     pub handle: NonZeroU64,
     pub placement: FramePlacement,
     pub placement_generation: NonZeroU64,
+}
+
+/// Sampled input to the internal single-slot VerifyIO port, low bit first.
+/// This is not a PCIe descriptor or a host MMIO interface.
+pub type VerifyInput = [u8; 216];
+
+impl WriteBinding {
+    /// Drive only start and the immutable Join command. Beat, reset, abort and
+    /// receipt inputs are all clear. The high two padding bits are unused.
+    pub fn join_start(&self) -> VerifyInput {
+        let mut bus = [0; 216];
+        let mut bit = 267;
+        let mut append = |bytes: &[u8]| {
+            for &byte in bytes {
+                let lane = (u16::from(byte) << (bit % 8)).to_le_bytes();
+                bus[bit / 8] |= lane[0];
+                bus[bit / 8 + 1] |= lane[1];
+                bit += 8;
+            }
+        };
+        let frame = &self.placement.frame;
+        let key = &frame.key;
+        let kind: u16 = match key.kind {
+            Kind::Data => 1,
+            Kind::Metadata => 2,
+        };
+        append(&kind.to_le_bytes());
+        append(&frame.payload_len.to_le_bytes());
+        append(&key.object.0);
+        append(&key.version.to_le_bytes());
+        append(&key.ordinal.to_le_bytes());
+        append(&key.dataset.0);
+        append(&frame.digest);
+        append(&self.session.get().to_le_bytes());
+        append(&self.operation.get().to_le_bytes());
+        // Join is one bit. Ticket and binding follow at bits 1084 and 1148.
+        bus[32] = 4;
+        bus[135] |= 8;
+        for (i, byte) in self
+            .ticket
+            .get()
+            .to_le_bytes()
+            .into_iter()
+            .chain(self.handle.get().to_le_bytes())
+            .enumerate()
+        {
+            bus[135 + i] |= byte << 4;
+            bus[136 + i] |= byte >> 4;
+        }
+        bus
+    }
+
+    fn matches_start(&self, sampled: &VerifyInput) -> bool {
+        let expect = self.join_start();
+        // Compare every command bit [267,1212); ignore neighbouring beat
+        // length and receipt bits, which do not belong to this transaction.
+        sampled[33] & 0xf8 == expect[33]
+            && sampled[34..151] == expect[34..151]
+            && sampled[151] & 0x0f == expect[151]
+    }
 }
 
 pub struct PreparedFrame<'a> {
@@ -117,10 +177,25 @@ impl ReceiptSession<'_> {
         Ok(&mut self.slots[i])
     }
 
-    /// Report positive admission of this exact command. An observed watermark
-    /// alone is not success: the board can also reject a submitted command.
-    pub fn acknowledge_admission(&mut self, binding: &WriteBinding) -> Result<(), Error> {
+    /// Observe one start transaction on the single-slot verifier. `before` and
+    /// `after` are bits 387..391 of consecutive offers, with `sampled` the
+    /// reply to `before`. The source must preserve this ordering across reset.
+    pub fn observe_start(
+        &mut self,
+        binding: &WriteBinding,
+        before: u8,
+        sampled: &VerifyInput,
+        after: u8,
+    ) -> Result<(), Error> {
         let entry = self.entry(binding)?;
+        // Start-ready alone -> beat-ready alone. A busy slot also asserts
+        // beat-ready, so the second offer cannot establish a start by itself.
+        if before != 4 || after != 2 || sampled[32] & 0x0c != 4 {
+            return Err(Error::ReceiptNotAdmitted);
+        }
+        if !entry.submitted.matches_start(sampled) {
+            return Err(Error::ReceiptBindingMismatch);
+        }
         match entry.state {
             ReceiptState::AwaitingAdmission => entry.state = ReceiptState::Admitted,
             ReceiptState::Admitted | ReceiptState::HandedOff => (),

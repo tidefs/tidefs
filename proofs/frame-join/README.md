@@ -60,8 +60,13 @@ An abort request prevents further handoff but does not revoke bytes already
 handed to the transport or make the entry reusable. Only a terminal event
 reported through `retire` frees the entry. A late abort, admission, or receipt
 for the old operation cannot affect its replacement. These are host adapter
-checks, not a proof of board admission. The driver must report actual admission
-and terminal events, and retain handed-off bytes across transport backpressure.
+checks, not a proof of board admission. On the internal single-slot port,
+`observe_start` checks start-ready before the tick, start with reset low on
+the sampled input, and beat-ready on the next offer. It also compares all 945
+command bits with the live binding. Beat-ready alone is not enough: a busy
+verifier can already be waiting for another word. The driver must deliver
+consecutive observations from the same slot and session, report terminal
+events, and retain handed-off bytes across transport backpressure.
 
 For a matching binding, the renderer emits the byte order from `ReceiptABI.v`.
 `FileDelivery.wire_exact` proves that those 64 bytes fill the gateware fields

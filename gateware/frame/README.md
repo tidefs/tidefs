@@ -65,8 +65,9 @@ The [regular-file adapter](../../crates/tidefs-local-member/src/receipt.rs)
 provides a read-only view of the prepared bytes and an immutable binding to the
 member, pool, frame offset, fixed placement generation, allocation generation
 and expected reference. Dropping a preparation burns its operation number, not
-its extent. `persist()` consumes it and returns the 64-byte receipt only after
-write, `sync_all` and verified readback through the locked member. This is the
+its extent. `submit()` records the binding; `persist()` returns a confirmation
+after write, `sync_all` and verified readback through the locked member. The
+session releases the 64-byte record only after observing admission. This is the
 file backend's fence, not a physical power-loss qualification or a committed
 namespace update. This synchronous path permits one outstanding preparation
 and requires a fresh session ID from its caller.
@@ -140,9 +141,14 @@ not eventual delivery. A take with reset clear leaves the slot idle on the next
 tick. These results do not validate a physical device.
 
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
-and with a receipt for identical bytes written to a second extent. The Rust
-replay driver supplies admission acknowledgements for the two submissions;
-they are test inputs, not observations from an FPGA board. The early
+and with a receipt for identical bytes written to a second extent. While the
+file session is still open, `StartReplay.v` runs scheduled start transactions
+and returns their sampled inputs and consecutive output controls to Rust. The
+host releases neither receipt for a refused start, a concurrent reset, a busy
+slot, or a start with a different dataset. The host hands off the first receipt;
+the verifier must consume it with the frame, offer the exact stable result,
+and accept a take before the second start can succeed. No reset separates
+the two commands. This is a simulator boundary, not a physical board. The early
 receipt arrives with the first data word; block halves then arrive on
 consecutive ticks. A second case sends the receipt between block halves while
 data-valid is clear, the length is one byte and LAST is asserted. The receipt
@@ -220,9 +226,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$scratch/target}"
 cargo run --quiet --locked -p tidefs-canonical-frame --example circuit_vectors \
   > "$scratch/FrameVectors.v"
 # TMPDIR must be on a filesystem admitted by the local file member.
-cargo run --quiet --locked -p tidefs-local-member --example join_vector \
-  > "$scratch/JoinVector.v"
-gateware/frame/check.sh "$KOIKA_COQ_DIR" "$scratch/FrameVectors.v" "$scratch/JoinVector.v"
+gateware/frame/check.sh "$KOIKA_COQ_DIR" "$scratch/FrameVectors.v"
 ```
 
 The generated examples compare the interpreted circuits with the production
