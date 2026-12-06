@@ -873,3 +873,56 @@ fn fresh_images_use_independent_kernel_slots() {
     }
     assert!(disks().is_empty());
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk with no competing allocations"]
+fn appearance_reports_its_own_disk_while_a_peer_is_live() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    assert!(disks().is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    let image = tmp.path().join("peer");
+    let bytes = vec![0x49; 32768];
+    fs::write(&image, &bytes).unwrap();
+    let peer = LiveDisk::image(&image, &tmp.path().join("peer.log"), 8);
+    let id = peer.identity_and_size();
+    let out = Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"))
+        .arg("ublk-dev-appearance")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    let field = |key| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key))
+            .unwrap()
+    };
+    assert_ne!(
+        Path::new(field("block_device.path=")),
+        peer.node,
+        "appearance reported the existing peer"
+    );
+    assert_eq!(field("block_device.present="), "true");
+    assert_eq!(field("block_device.size_bytes="), "4194304");
+    assert_eq!(field("block_device.logical_block_size="), "4096");
+    assert_eq!(field("block_device.read_only="), "true");
+    let seq = field("block_device.diskseq=").parse::<u64>().unwrap();
+    assert!(seq > 0 && seq != id.0.trim().parse::<u64>().unwrap());
+    assert_eq!(field("image_backed.block_zero_readable="), "true");
+    assert!(field("image_backed.bytes_read=").parse::<u64>().unwrap() >= 4096);
+    assert_eq!(field("image_backed.bytes_written="), "0");
+    assert_eq!(disks(), vec![peer.sys.clone()]);
+    assert_eq!(peer.identity_and_size(), id);
+    let mut got = vec![0; bytes.len()];
+    peer.disk.read_exact_at(&mut got, 0).unwrap();
+    assert_eq!(got, bytes);
+    peer.stop("-TERM");
+    assert_eq!(fs::read(image).unwrap(), bytes);
+    assert!(disks().is_empty());
+}

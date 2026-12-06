@@ -115,6 +115,7 @@
 #![warn(missing_docs)]
 pub mod device;
 mod device_slot;
+pub mod fixed_receipt;
 
 pub mod boundary;
 pub mod queue;

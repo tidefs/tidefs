@@ -501,7 +501,7 @@ fn print_help() {
     println!("  ublk-serve-device  alias for ublk-serve");
     println!("  ublk-acceptance-harness  run the full ublk acceptance harness (ADD_DEV→IO→fio→DEL_DEV→durability re-verify)");
     println!("  ublk-acceptance  alias for ublk-acceptance-harness");
-    println!("  ublk-device-appearance-validation  validate /dev/ublkbN geometry and permissions after START_DEV");
+    println!("  ublk-device-appearance-validation  check the geometry, permissions, and first block of a temporary read-only disk while it is serving");
     println!("  ublk-dev-appearance  alias for ublk-device-appearance-validation");
     println!("  ublk-block-device-check  alias for ublk-device-appearance-validation");
     println!("  backing-file-smoke  run the durable userspace backing-file smoke check");

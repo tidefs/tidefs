@@ -317,6 +317,7 @@ pub use acceptance_harness::run_ublk_acceptance_harness;
 pub use add_del_dev::run_ublk_control_add_del_dev_boundary;
 pub use add_dev::run_ublk_control_add_dev_boundary;
 pub use commit_and_fetch::run_ublk_data_queue_commit_and_fetch_boundary;
+pub(crate) use data_queue_io_loop::inspect_read_only_image;
 pub use data_queue_io_loop::{run_ublk_data_queue_io_loop_boundary, run_ublk_live_device};
 pub use data_queue_open::run_ublk_data_queue_open_boundary;
 pub use data_queue_worker::{
