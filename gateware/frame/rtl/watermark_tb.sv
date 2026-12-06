@@ -12,15 +12,29 @@ module watermark_test;
   reg close_req=0, release_req=0;
   wire accepted, rejected, armed_now, closed_now, released_now;
   wire [63:0] command_consumer;
-  reg [63:0] command_position=0, published_position=1;
+  reg [63:0] command_position=0; wire [63:0] published_position;
+  reg producer_write=0; reg [11:0] producer_address; reg [31:0] producer_data;
+  reg [3:0] producer_strobe=15; wire producer_write_ok;
   reg [63:0] session=64'h8000000000000001;
   tidefs_join_slot dut(.proposed(registered),.control_session(session),.registration_valid(1'b1),
     .stored_match(1'b1),.dataset(128'd0),.payload_len(32'd0),.read_ready(1'b0),
     .response_valid(1'b0),.response_tag(128'd0),.response_address(64'd0),
     .response_bytes(6'd0),.response_data(256'd0),.*);
   task tick; begin #1; clk=1; #1; clk=0; #1; end endtask
+  task word_write(input [11:0] address, input [31:0] data, input ok); begin
+    producer_address=address; producer_data=data; producer_write=1; #1;
+    if (producer_write_ok!==ok) $fatal(1,"producer write %h:%h expected %d",address,data,ok);
+    tick; producer_write=0;
+  end endtask
+  task publish(input [63:0] limit, input ok); reg [63:0] old; begin
+    old=published_position; word_write(12'h050,limit[31:0],1);
+    if (published_position!==old) $fatal(1,"low word published");
+    word_write(12'h054,limit[63:32],ok);
+    if (published_position!==(ok ? limit : old)) $fatal(1,"bad commit");
+  end endtask
   task submit(input [63:0] op,input fresh); begin
-    command_position=command_consumer; published_position=command_consumer+1'b1;
+    command_position=command_consumer;
+    if (published_position==command_consumer) publish(command_consumer+1'b1,1);
     command_valid=1; registered[191:128]=op; #1;
     if ({accepted,rejected} !== {fresh,!fresh}) $fatal(1,"wrong disposition for %h",op);
     tick; command_valid=0;
@@ -35,10 +49,10 @@ module watermark_test;
       $fatal(1,"not idle or extra offer for %h",op);
   end endtask
   // Keep the owner fresh: the ring window alone must reject the record.
-  task refuse_position(input [63:0] pos, prod, op); reg [63:0] before_pos; begin
-    before_pos=command_consumer; command_position=pos; published_position=prod;
+  task refuse_position(input [63:0] pos, op); reg [63:0] before_pos; begin
+    before_pos=command_consumer; command_position=pos;
     registered[191:128]=op; command_valid=1; #1;
-    if ({accepted,rejected}!==2'b01) $fatal(1,"position %h producer %h at %h",pos,prod,before_pos);
+    if ({accepted,rejected}!==2'b01) $fatal(1,"position %h producer %h at %h",pos,published_position,before_pos);
     tick; command_valid=0;
     if (command_consumer!==before_pos || read_offer!==0 || completion_offer!==0)
       $fatal(1,"bad ring position spent credit");
@@ -52,11 +66,12 @@ module watermark_test;
     tick; sideband=0; command_valid=1; #1; if (armed_now!==0) $fatal(1,"arm raced command");
     tick; command_valid=0; #1; if (armed_now!==1) $fatal(1,"separate arm required");
     tick; arm=0;
-    // A close racing an otherwise admissible command must consume neither
-    // the frame nor its reserved error credit. Leave it asserted for a retry.
+    // A staged low word is not a published head. Close at an empty ring wins
+    // against a racing high write, even if a genuine descriptor is present.
+    word_write(12'h050,1,1); producer_address=12'h054; producer_data=0; producer_write=1;
     registered[191:128]=1; command_valid=1; close_req=1; #1;
-    if ({closed_now,accepted,rejected}!==3'b101) $fatal(1,"close lost to fresh command");
-    tick; close_req=0; #1;
+    if ({closed_now,accepted,rejected,producer_write_ok}!==4'b1010) $fatal(1,"close lost to fresh command");
+    tick; close_req=0; producer_write=0; #1;
     if ({accepted,rejected,read_offer[192],completion_offer[512]}!==4'b0100)
       $fatal(1,"closed slot started or completed new work");
     command_valid=0; release_req=1; #1; if (released_now!==1) $fatal(1,"idle drain not released");
@@ -64,12 +79,21 @@ module watermark_test;
     session=session+1'b1; registered[127:64]=session; #1;
     if (armed_now!==1) $fatal(1,"fresh session did not arm after release");
     tick; arm=0;
-    refuse_position(0,0,1); refuse_position(0,65,1);
+    word_write(12'h054,0,0); // previous session's low word is gone
+    refuse_position(0,1); publish(65,0); refuse_position(0,1);
+    // Even if commit and a valid descriptor share an edge, that descriptor
+    // cannot consume the newly published position until the following edge.
+    word_write(12'h050,1,1); command_valid=1; producer_address=12'h054;
+    producer_write=1; producer_data=0; #1;
+    if ({producer_write_ok,accepted,rejected}!==3'b101) $fatal(1,"torn commit admitted command");
+    tick; producer_write=0; command_valid=0;
+    if (command_consumer!==0 || published_position!==1) $fatal(1,"commit moved consumer");
     for (n=1;n<=64;n=n+1) submit(n,1);
     if (command_consumer!==64) $fatal(1,"wrong consumer after one ring lap");
     // Position zero aliases the same physical entry but is not position 64.
-    refuse_position(0,65,65); refuse_position(64,63,65); refuse_position(64,129,65);
-    command_position=64; published_position=128; registered[191:128]=65;
+    publish(63,0); publish(129,0); refuse_position(64,65);
+    publish(128,1); refuse_position(0,65);
+    command_position=64; registered[191:128]=65;
     command_valid=1; #1; if (accepted!==1) $fatal(1,"legal full ring denied");
     command_valid=0;
     submit(0,0); submit(64'h7fffffffffffffff,1); submit(64'h8000000000000000,1);

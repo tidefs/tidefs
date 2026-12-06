@@ -185,7 +185,8 @@ pub struct JoinRegistration {
 }
 
 impl JoinRegistration {
-    /// Absolute position and one-past publication limit from the same observation.
+    /// Absolute position and one-past file producer at observation time. This
+    /// snapshot does not commit the RTL producer register.
     pub fn ring_window(&self) -> (u64, u64) {
         (self.position, self.producer)
     }
@@ -377,6 +378,18 @@ impl ReceiptSession {
     /// One-past published and one-past consumed positions, not operation IDs.
     pub fn command_positions(&self) -> (u64, u64) {
         self.commands.positions()
+    }
+
+    /// Snapshot the session and one-past command position for the producer
+    /// register pair. Sealing stops new submissions but lets the host publish
+    /// already queued heads. A quarantined or closed session cannot publish.
+    pub fn command_publication(&self) -> Result<(NonZeroU64, u64), Error> {
+        self.live()?;
+        self.writer.require_writer()?;
+        if matches!(self.drain, Drain::Closed | Drain::Released) {
+            return Err(Error::ReceiptSessionDraining);
+        }
+        Ok((self.id, self.commands.positions().0))
     }
 
     /// Peek without consuming. Only the head can be dispatched or rejected.

@@ -35,7 +35,10 @@ endmodule
 module tidefs_join_slot(input wire clk, command_valid, registration_valid, stored_match,
   input wire arm, close_req, release_req, input wire [63:0] control_session,
   output wire armed_now, closed_now, released_now,
-  input wire [63:0] command_position, published_position, output reg [63:0] command_consumer,
+  input wire [63:0] command_position, output reg [63:0] command_consumer,
+  input wire producer_write, input wire [11:0] producer_address,
+  input wire [31:0] producer_data, input wire [3:0] producer_strobe,
+  output wire producer_write_ok, output wire [63:0] published_position,
   input wire [1023:0] proposed, registered, input wire [127:0] dataset,
   input wire [31:0] payload_len, input wire [1725:0] sideband,
   input wire read_ready, response_valid, input wire [127:0] response_tag,
@@ -59,15 +62,17 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   wire addressed=session_id!=0 && control_session==session_id;
   assign armed_now=enabled && arm && !close_req && !release_req && lifecycle==DISARMED &&
                    control_session!=0 && control_session!=session_id && offer[389] && !command_valid;
-  assign closed_now=enabled && close_req && !arm && !release_req && addressed && lifecycle==OPEN;
+  assign closed_now=enabled && close_req && !arm && !release_req && addressed && lifecycle==OPEN &&
+                    command_consumer==published_position;
   // The host requests release only after its own queue and storage drain.
   // Never infer that drain from slot idle. Local release is a separate edge.
   assign released_now=enabled && release_req && !arm && !close_req && addressed &&
                       lifecycle==DRAINING && offer[389] && reads_drained && !command_valid;
-  // The host returns a published descriptor and sidecar by absolute position.
-  // Check before allocating any resources, including an Invalid completion.
-  wire at_head=command_position==command_consumer && published_position>command_consumer &&
-               (published_position-command_consumer)<=64'd64;
+  // Publication is separate from the descriptor response. Dispatch uses the
+  // committed value from before the edge, never the incoming write data.
+  tidefs_command_producer doorbell(.clear(!enabled || armed_now),
+    .open_session(lifecycle==OPEN && !closed_now), .addressed(addressed && !arm && !close_req && !release_req), .*);
+  wire at_head=command_position==command_consumer && command_consumer<published_position;
   wire [63:0] owner_op=registered[191:128];
   wire owner_fresh=at_head && lifecycle==OPEN && !closed_now && registered[127:64]==session_id && owner_op>watermark;
   wire reject_owned=rejected && stored_match && owner_fresh;

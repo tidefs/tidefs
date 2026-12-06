@@ -96,20 +96,34 @@ or producing a completion. This also prevents a corrected copy from starting
 a write whose stored descriptor is malformed.
 
 The slot owns `command_consumer`, the absolute 64-bit position of its next
-command. The file adapter can look up a published record at that position
-without consuming it. It returns the record's position and the producer
-position observed with it. RTL requires an exact position match and a producer
-between one and 64 entries ahead of its consumer. Position 64 and position 0
-use the same ring cell but are not interchangeable. An out-of-order record
-produces neither a read nor an `Invalid` completion, even if its owner and
-bytes are authentic.
+command. The file adapter looks up a record at that position without consuming
+it. A descriptor response carries its absolute position, **not** permission to
+advance the producer. Position 64 and position 0 use the same ring cell but
+are not interchangeable.
 
-The cursor starts at zero in a fresh session. A valid admission advances it
-on the start edge; a malformed stored head keeps its position until its error
-completion transfers. Later completion of an admitted command does not move
-the cursor again. These position checks are separate from operation-ID checks.
-The adapter still supplies the publication snapshot; there is no PCIe ring
-fetch or producer-doorbell implementation on this port.
+To publish submitted records, the host snapshots the session and one-past
+producer with `ReceiptSession::command_publication`. It writes two full
+32-bit words to the [command producer port](rtl/tidefs_command_producer.sv):
+
+| Offset | Effect for the addressed open session |
+|---|---|
+| `0x050` | Stage the low word. No new command is visible. |
+| `0x054` | Combine this high word with the staged low word and commit the pair. Write it even if the high word is unchanged. |
+
+A commit cannot move backward or put the producer more than 64 entries ahead
+of the consumer. Repeating the current position is harmless. A high-word
+attempt consumes its staged low word even when the value or byte mask is
+invalid; retry with a complete pair. Reset and session replacement discard
+the staged word. A descriptor racing a commit sees the old producer until
+the next edge. These are synchronous write-port checks, not PCIe posting,
+DMA ordering, or a full MMIO register bank.
+
+Both positions start at zero in a fresh session. A valid admission advances
+the consumer on the start edge; a malformed stored head keeps its position
+until its error completion transfers. An out-of-order record spends neither
+read nor completion credit. The slot cannot close admission while a committed
+head remains unconsumed. A closed slot cannot publish new work. These positions
+are separate from operation IDs.
 
 Reset leaves the slot disarmed. A trusted controller installs a nonzero
 `control_session` on a separate idle edge (`arm` and `armed_now`, no command or

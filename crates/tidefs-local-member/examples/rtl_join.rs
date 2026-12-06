@@ -12,6 +12,7 @@ use tidefs_local_member::{
 
 struct Rtl {
     consumer: u64,
+    published: u64,
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
@@ -71,7 +72,7 @@ struct Edge {
     sampled: VerifyInput,
     read: Option<Read>,
     completion: Option<CompletionRecord>,
-    disposition: u8, // bit 0/1: accept/reject, bit 2/3/4: arm/close/release
+    disposition: u8, // bit 0/1: accept/reject, bit 2/3/4: arm/close/release, bit 5: write OK
 }
 fn hex(line: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
     for b in bytes.iter().rev() {
@@ -91,6 +92,7 @@ impl Rtl {
         idle[48] = 4 << 3;
         Ok(Self {
             consumer: 0,
+            published: 0,
             input: child.stdin.take().unwrap(),
             output: BufReader::new(child.stdout.take().unwrap()),
             child,
@@ -119,11 +121,11 @@ impl Rtl {
         live: bool,
         sideband: &VerifyInput,
     ) -> io::Result<Edge> {
-        let (position, producer) = reg.ring_window();
+        let (position, _) = reg.ring_window();
         let mut line = Vec::with_capacity(1100);
         write!(
             line,
-            "C {} {} {position:016x} {producer:016x} ",
+            "C {} {} {position:016x} ",
             u8::from(live),
             u8::from(reg.matches_stored(command))
         )?;
@@ -147,7 +149,7 @@ impl Rtl {
         let mut row = String::new();
         self.output.read_line(&mut row)?;
         let fields: Vec<_> = row.split_whitespace().collect();
-        let [pre, post, sample, status, read, next_read, completion, next_completion, consumer] =
+        let [pre, post, sample, status, read, next_read, completion, next_completion, consumer, published] =
             fields.as_slice()
         else {
             return Err(io::Error::other(format!("missing RTL samples: {row}")));
@@ -156,6 +158,7 @@ impl Rtl {
         assert_eq!(before, self.offer, "offer changed between clocks");
         self.offer = decode(post)?;
         self.consumer = u64::from_str_radix(consumer, 16).map_err(io::Error::other)?;
+        self.published = u64::from_str_radix(published, 16).map_err(io::Error::other)?;
         self.request = Read::parse(next_read)?;
         let incoming = record(completion)?;
         let sampled: VerifyInput = decode(sample)?;
@@ -177,6 +180,27 @@ impl Rtl {
         let edge = self.edge(line)?;
         assert!(matches!(edge.disposition, 0 | 4));
         Ok(edge.disposition == 4)
+    }
+    fn producer_word(
+        &mut self,
+        session: u64,
+        address: u16,
+        strobe: u8,
+        data: u32,
+    ) -> io::Result<bool> {
+        let edge = self
+            .edge(format!("W {session:016x} {address:03x} {strobe:x} {data:08x}").into_bytes())?;
+        assert!(matches!(edge.disposition, 0 | 32));
+        Ok(edge.disposition == 32)
+    }
+    fn publish(&mut self, (owner, position): (NonZeroU64, u64)) -> io::Result<()> {
+        let session = owner.get();
+        let old = self.published;
+        assert!(self.producer_word(session, 0x50, 15, position as u32)?);
+        assert_eq!(self.published, old);
+        assert!(self.producer_word(session, 0x54, 15, (position >> 32) as u32)?);
+        assert_eq!(self.published, position);
+        Ok(())
     }
     fn close_admission(&mut self, id: u64) -> io::Result<bool> {
         let edge = self.edge(format!("Q {id:016x}").into_bytes())?;
@@ -389,6 +413,18 @@ fn abort_outstanding_read(
     rtl.expect_stale(&cmd, &registration)?; // no session installed, despite an authentic head
     assert!(!rtl.arm(0)?);
     assert!(rtl.arm(b.session.get())?);
+    // A genuine stored head is not visible until BOTH words are written.
+    let id = b.session.get();
+    assert!(!rtl.producer_word(id, 0x54, 15, 0)?); // no prior low
+    let (owner, producer) = session.command_publication()?;
+    assert_eq!((owner, producer), (b.session, 1));
+    assert!(rtl.producer_word(id, 0x50, 15, producer as u32)?);
+    rtl.expect_stale(&cmd, &registration)?;
+    assert!(!rtl.producer_word(id ^ 1, 0x54, 15, 0)?); // not this session's write
+    rtl.expect_stale(&cmd, &registration)?;
+    assert!(rtl.producer_word(id, 0x54, 15, 0)?);
+    assert_eq!(rtl.published, producer);
+    assert!(!rtl.close_admission(id)?, "closed with a published head");
     let start = rtl.descriptor(&cmd, &registration, true, &[0; 216])?;
     assert_eq!(start.disposition, 1);
     session.observe_start(&cmd, ctl(&start.before), &start.sampled, ctl(&rtl.offer))?;
@@ -545,6 +581,7 @@ fn lost_completion(
     let pending = second.binding();
     second.submit().persist()?;
     assert!(rtl.arm(b.session.get())?);
+    rtl.publish(session.command_publication()?)?;
     let admitted = rtl.descriptor(
         &command,
         &session.head_registration()?.unwrap(),
@@ -601,6 +638,10 @@ fn lost_completion(
     assert_eq!(rtl.completion, None);
     assert!(matches!(
         session.poll_completion(),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    assert!(matches!(
+        session.command_publication(),
         Err(Error::ReceiptSessionQuarantined)
     ));
     // Even replay of the good bytes and otherwise correct take samples cannot revive it.
@@ -698,6 +739,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(Error::ReceiptSessionDraining)
     ));
     assert_eq!(session.close_request()?, None); // submitted heads must still run
+    rtl.publish(session.command_publication()?)?;
     let earlier = session.head_registration()?.unwrap();
     let second = entries[1].2;
     for (case, b, command, local) in entries {
@@ -991,6 +1033,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let local = write.persist()?;
     rtl.expect_stale(&earlier.expected, &earlier)?; // released, not yet armed
     assert!(rtl.arm(fresh.get())?);
+    assert_eq!(rtl.published, 0);
+    rtl.publish(next.command_publication()?)?;
     rtl.expect_stale(&earlier.expected, &earlier)?;
     let admitted = rtl.descriptor(
         &command,
@@ -1012,6 +1056,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let closing = next.close_request()?.unwrap();
     assert!(rtl.close_admission(closing.get())?);
     next.observe_close(closing)?;
+    assert!(matches!(
+        next.command_publication(),
+        Err(Error::ReceiptSessionDraining)
+    ));
     let record = rtl.receive(&mut next, &binding)?;
     assert_eq!(
         next.release_request()?,
