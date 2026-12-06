@@ -4,53 +4,13 @@
 use super::*;
 use tidefs_pool_log::write_rpc::QueueResult;
 
-fn report(name: &str, text: String) {
-    fs::write("report.tmp", text).unwrap();
-    fs::rename("report.tmp", name).unwrap()
-}
-async fn report_from(path: &Path, ch: &mut Child) -> String {
-    timeout(Duration::from_secs(20), async {
-        loop {
-            if let Ok(s) = fs::read_to_string(path) {
-                return s;
-            }
-            if let Some(status) = ch.try_wait().unwrap() {
-                let log = fs::read_to_string(path.with_file_name("reader.log")).unwrap_or_default();
-                panic!("holder exited before {path:?}: {status}\n{log}")
-            }
-            sleep(Duration::from_millis(10)).await
-        }
-    })
-    .await
-    .expect("holder report timed out")
-}
+use super::reader_process::*;
 
 #[test]
 #[ignore = "private holder process for the automatic recall test"]
 fn reader_worker() {
     assert_eq!(std::env::var("TIDEFS_TEST_AUTO_READER").as_deref(), Ok("1"));
-    let mut input = std::io::stdin().lock();
-    let mut roots = RootCertStore::empty();
-    roots.add(get(&mut input).into()).unwrap();
-    let cert: CertificateDer = get(&mut input).into();
-    let key: PrivateKeyDer = PrivatePkcs8KeyDer::from(get(&mut input)).into();
-    let peers = std::array::from_fn(|_| {
-        peer(
-            String::from_utf8(get(&mut input)).unwrap().parse().unwrap(),
-            1,
-            get(&mut input).into(),
-        )
-    });
-    drop(input);
-    let h = Holder::start(
-        Path::new("."),
-        reader_scope(),
-        roots.clone(),
-        vec![cert.clone()],
-        key.clone_key(),
-    )
-    .unwrap();
-    let client = Client::new(domain(), peers, roots, vec![cert], key).unwrap();
+    let (h, client) = configured_reader();
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -129,30 +89,15 @@ async fn reader_worker_drains_pinned_read_and_delivers_return_after_leader_death
     let mut trio = Trio::start(dir.path(), 1, &ca, &c);
     let d = dir.path().join("reader");
     fs::create_dir(&d).unwrap();
-    let mut process = Worker(Some(
-        Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--ignored",
-                "--exact",
-                "process_trio::recall_worker::reader_worker",
-            ])
-            .env("TIDEFS_TEST_AUTO_READER", "1")
-            .current_dir(&d)
-            .stdin(Stdio::piped())
-            .stdout(fs::File::create(d.join("reader.log")).unwrap())
-            .spawn()
-            .unwrap(),
-    ));
+    let mut process = spawn_reader(
+        &d,
+        "process_trio::recall_worker::reader_worker",
+        "TIDEFS_TEST_AUTO_READER",
+        &ca,
+        &c[7],
+        &trio.service,
+    );
     let ch = process.0.as_mut().unwrap();
-    let pipe = ch.stdin.as_mut().unwrap();
-    put(pipe, &ca);
-    put(pipe, &c[7].cert);
-    put(pipe, c[7].key.secret_der());
-    for p in &trio.service {
-        put(pipe, p.addr.to_string().as_bytes());
-        put(pipe, &p.leaf)
-    }
-    pipe.flush().unwrap();
     let ready = report_from(&d.join("ready"), ch).await;
     let (id, grant) = ready.split_once(' ').unwrap();
     let id: u64 = id.parse().unwrap();

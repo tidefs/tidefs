@@ -1,0 +1,39 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import PeanoNat Bool List.
+Require Import Holder.
+(* One pool and dataset, one post-barrier snapshot. A key, root or certificate
+   is an abstract identity. Each lookup is independently authenticated. *)
+Record reader_id := Reader { who:nat; incarnation:nat }.
+Record entry := Entry { leaf:nat; serial_no:nat; view:nat; root:nat; open_read:bool }.
+Definition snapshot := reader_id -> option entry.
+Inductive side := Source | Sink.
+Definition compatible a x b y := open_read x && open_read y && negb (who a =? who b)
+ && negb (leaf x =? leaf y) && (root x =? root y).
+Definition lookup (t:snapshot) a b cert g idx digest role :=
+ match t a,t b with
+ | Some x,Some y => if (cert =? leaf x) && (g =? serial_no x) && (idx =? view x) &&
+      (digest =? root x) && compatible a x b y then
+      Some (match role with Source => ((a,x),(b,y)) | Sink => ((b,y),(a,x)) end)
+      else None
+ | _,_ => None end.
+Lemma compatible_swap a x b y : compatible a x b y=compatible b y a x.
+Proof. unfold compatible. rewrite (Nat.eqb_sym (who a)), (Nat.eqb_sym (leaf x)), (Nat.eqb_sym (root x)).
+ destruct (open_read x),(open_read y); reflexivity. Qed.
+Theorem reciprocal_pair t a b cert g idx digest p : lookup t a b cert g idx digest Source=Some p ->
+ exists x y,t a=Some x /\ t b=Some y /\ p=((a,x),(b,y)) /\ cert=leaf x /\ g=serial_no x /\ idx=view x /\ digest=root x /\
+ compatible a x b y=true /\ lookup t b a (leaf y) (serial_no y) (view y) (root y) Sink=Some p.
+Proof. unfold lookup. destruct (t a) as [x|] eqn:A; try discriminate.
+ destruct (t b) as [y|] eqn:B; try discriminate. destruct (_ && compatible _ _ _ _) eqn:E; try discriminate.
+ intros [= <-]. rewrite !andb_true_iff,!Nat.eqb_eq in E. destruct E as [[[[C G] V] D] K]. exists x,y. rewrite !Nat.eqb_refl. simpl. repeat split; auto.
+ rewrite <- (compatible_swap a x b y), K. reflexivity. Qed.
+Theorem closed_peer_not_discoverable t a b cert g idx digest role y : t b=Some y -> open_read y=false ->
+ lookup t a b cert g idx digest role=None.
+Proof. intros B C. unfold lookup,compatible. rewrite B. destruct (t a) as [x|]; [|reflexivity].
+ rewrite C. destruct (open_read x); simpl; rewrite andb_false_r; reflexivity. Qed.
+(* Endpoint setup consumes the saved serial through the existing holder gate,
+   not a synthetic Offer. A delayed discovery cannot change a returned gate. *)
+Theorem retired_pair_endpoint_refuses t a b cert g idx digest p h es id :
+ lookup t a b cert g idx digest Source=Some p -> can_return h g=true ->
+ begin_use (run es h) (serial_no (snd (fst p))) Read id=None.
+Proof. intros L R. apply reciprocal_pair in L as (x & y & _ & _ & -> & _ & -> & _).
+ simpl. apply (no_resurrection h (serial_no x)); auto. Qed.

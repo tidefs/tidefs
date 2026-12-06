@@ -342,8 +342,10 @@ applied table must contain both exact, open read offers, with different holder
 IDs and certificates and the same logical root. Each endpoint checks its own
 holder, pins its live grant, resolves the frame from its recovered map, and
 keeps the pin across setup. A past `ReadPair` does not reopen a returned grant.
-This is a trusted planning API; it does not distribute offers, pairs or fabric
-configuration to remote processes. Both holders must already have the map.
+Readers can obtain the pair independently through the
+[voter lookup](cluster-protocol.md#reader-pair-discovery). Each needs its own
+grant, the other reader's identity and incarnation, and a matching local map.
+The lookup does not provision fabric addresses or install the other grant.
 
 1. The sink opens a mutually authenticated TLS 1.3 stream with ALPN
    `tidefs-rc-frame/1`. It verifies the source name and pinned leaf. The source

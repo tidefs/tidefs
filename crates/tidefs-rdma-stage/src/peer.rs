@@ -24,11 +24,7 @@ fn invalid() -> io::Error {
 fn fail(e: Error) -> io::Error {
     io::Error::other(format!("stage: {e:?}"))
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
-pub enum Role {
-    Source,
-    Sink,
-}
+pub use tidefs_delegation_rpc::authority::pairing::Side as Role;
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub(super) struct Route {
     pub(super) gid: [u8; 16],

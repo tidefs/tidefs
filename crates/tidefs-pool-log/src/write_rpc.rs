@@ -10,6 +10,7 @@ mod recall_worker;
 pub use recall_worker::{RecallWorker, ReleaseReceipt};
 mod release;
 pub const CLOSE_ALPN: &[u8] = b"tidefs-self-close/1";
+use tidefs_delegation_rpc::authority::{pairing, ReadPair};
 mod read;
 mod writer_read;
 pub const WRITER_READ_ALPN: &[u8] = b"tidefs-writer-read/1";
@@ -61,6 +62,7 @@ pub struct Client {
     recall_peers: Option<[Peer; 3]>,
     tls: TlsConnector,
     read_tls: TlsConnector,
+    pair_tls: TlsConnector,
     writer_read_tls: TlsConnector,
     acquire_tls: TlsConnector,
     close_tls: TlsConnector,
@@ -108,6 +110,7 @@ impl Client {
                 chain.clone(),
                 key.clone_key(),
             )?,
+            pair_tls: tls::client(pairing::ALPN, roots.clone(), chain.clone(), key.clone_key())?,
             read_tls: tls::client(READ_ALPN, roots.clone(), chain.clone(), key.clone_key())?,
             tls: tls::client(ALPN, roots, chain, key)?,
             round: AtomicU64::new(1),
@@ -175,6 +178,21 @@ impl Client {
         }
         Ok(s)
     }
+    /// Discover a reader peer from one quorum-checked snapshot. A plan is not a grant.
+    pub async fn read_pair(&self, id: u64, q: pairing::Lookup) -> io::Result<ReadPair> {
+        if (q.own.scope.pool, q.own.scope.dataset) != (self.domain.pool, self.domain.dataset) {
+            return Err(denied());
+        }
+        let p = &self.peers[index(id)?];
+        let (_credit, round) = self.admission()?;
+        timeout(LIMIT, async {
+            let mut s = Self::connect(p, &self.pair_tls, pairing::ALPN).await?;
+            q.fetch(&mut s, &p.leaf, &self.leaf, id, p.incarnation, round)
+                .await
+        })
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)?
+    }
     pub async fn write(&self, id: u64, req: &WriteRequest) -> io::Result<WriteReply> {
         let p = &self.peers[index(id)?];
         let (_credit, round) = self.admission()?;
@@ -229,6 +247,7 @@ impl Server {
                 &[
                     ALPN,
                     READ_ALPN,
+                    pairing::ALPN,
                     ACQUIRE_ALPN,
                     WRITER_READ_ALPN,
                     CLOSE_ALPN,
@@ -250,6 +269,17 @@ impl Server {
             .and_then(|c| c.first())
             .ok_or_else(denied)?
             .clone();
+        if protocol == pairing::ALPN {
+            let local = self
+                .enrollment
+                .iter()
+                .find(|e| e.holder.leaf == leaf)
+                .ok_or_else(denied)?;
+            let q = pairing::Incoming::receive(&mut s, &local.holder, self.id, self.inc).await?;
+            v.barrier().await?;
+            let pair = v.inspect(|t| q.resolve(t)).ok_or_else(denied)?;
+            return q.reply(&pair).await;
+        }
         if protocol == CLOSE_ALPN {
             return self.self_close(&mut s, &leaf, v).await;
         }

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use tidefs_canonical_frame::MAX_PAYLOAD;
+pub(super) use tidefs_delegation_rpc::envelope::{header, HEADER};
 use tidefs_delegation_rpc::{
     authority::{WriteOutcome, WriteStatus},
     Scope,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-pub(super) const HEADER: usize = 84;
 const CALL: u16 = 0x0301;
 const REPLY: u16 = 0x0302;
 const PREFIX: usize = 88; // dataset, target id/incarnation, grant, op, root, offset
@@ -19,27 +19,6 @@ pub(super) fn n(b: &[u8], at: usize) -> u64 {
 }
 pub(super) fn nz(b: &[u8], at: usize) -> io::Result<Nz> {
     Nz::new(n(b, at)).ok_or_else(bad)
-}
-pub(super) fn header(
-    pool: [u8; 16],
-    sender: [u8; 16],
-    inc: Nz,
-    round: Nz,
-    kind: u16,
-    len: usize,
-) -> [u8; HEADER] {
-    let mut h = [0; HEADER];
-    h[..4].copy_from_slice(b"TDRP");
-    h[4..6].copy_from_slice(&1u16.to_le_bytes());
-    h[8..10].copy_from_slice(&kind.to_le_bytes());
-    h[12..16].copy_from_slice(&(HEADER as u32).to_le_bytes());
-    h[16..20].copy_from_slice(&(len as u32).to_le_bytes());
-    h[20..36].copy_from_slice(&pool);
-    h[36..52].copy_from_slice(&sender);
-    h[52..60].copy_from_slice(&inc.get().to_le_bytes());
-    h[60..68].copy_from_slice(&round.get().to_le_bytes());
-    h[76..].copy_from_slice(&1u64.to_le_bytes());
-    h
 }
 pub(super) async fn body(stream: &mut (impl AsyncRead + Unpin), len: usize) -> io::Result<Vec<u8>> {
     let mut b = vec![0; len];

@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::{reader_process::*, *};
+use tidefs_delegation_rpc::authority::{
+    pairing::{Lookup, Side},
+    ReadPair,
+};
+async fn retry<T>(mut call: impl AsyncFnMut(u64) -> std::io::Result<T>) -> (u64, T) {
+    timeout(Duration::from_secs(16), async {
+        loop {
+            for id in 1..=3 {
+                if let Ok(r) = call(id).await {
+                    return (id, r);
+                }
+            }
+            sleep(Duration::from_millis(20)).await
+        }
+    })
+    .await
+    .expect("no serving majority")
+}
+fn describe(p: &ReadPair) -> String {
+    let mut fields = Vec::new();
+    for (o, leaf) in [p.source(), p.sink()] {
+        fields.push(format!("{o:?} {}", blake3::hash(leaf)))
+    }
+    fields.join("\n")
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "private source process for the reader pairing test"]
+async fn source() {
+    assert_eq!(std::env::var("TIDEFS_TEST_PAIR_SOURCE").as_deref(), Ok("1"));
+    let (h, c) = configured_reader();
+    let (_, TryGrant::Granted(o)) =
+        retry(async |id| c.try_acquire(id, &h, Access::Read, Nz::MIN).await).await
+    else {
+        panic!("missing source grant")
+    };
+    let q = Lookup {
+        own: o,
+        other: second_scope(),
+        side: Side::Source,
+    };
+    let (_, pair) = retry(async |id| c.read_pair(id, q).await).await;
+    assert_eq!(pair.source().0, o);
+    report("plan", describe(&pair));
+    // The parent signals after querying the successor leader. It does not send an
+    // offer, counterpart certificate, pair, recall permit or authority handle.
+    let mut signal = [0];
+    std::io::stdin().read_exact(&mut signal).unwrap();
+    assert_eq!(signal, [1]);
+    let (_, receipt) = retry(async |id| c.prepare_return(id, &h, o.serial).await).await;
+    let permit = receipt.expect("planning must not pin the grant");
+    assert!(h.begin(pair.source().0.serial, Access::Read).is_err());
+    report("closing", o.serial.to_string());
+    std::io::stdin().read_exact(&mut signal).unwrap();
+    assert_eq!(signal, [2]);
+    let (_, n) = retry(async |id| c.finish_return(id, &permit).await).await;
+    report("released", n.to_string());
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
+    let _exclusive = ELECTION_EXPERIMENT.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (roots, c, ca) = credentials();
+    let mut trio = Trio::start(dir.path(), 1, &ca, &c);
+    let sink = Holder::start(
+        dir.path(),
+        second_scope(),
+        roots.clone(),
+        vec![c[8].cert.clone()],
+        c[8].key.clone_key(),
+    )
+    .unwrap();
+    let client = trio.client(&roots, &c[8]);
+    let (_, TryGrant::Granted(o)) =
+        retry(async |id| client.try_acquire(id, &sink, Access::Read, Nz::MIN).await).await
+    else {
+        panic!("missing sink grant")
+    };
+    let q = Lookup {
+        own: o,
+        other: reader_scope(),
+        side: Side::Sink,
+    };
+    let d = dir.path().join("reader");
+    fs::create_dir(&d).unwrap();
+    let mut child = spawn_reader(
+        &d,
+        "process_trio::pair::source",
+        "TIDEFS_TEST_PAIR_SOURCE",
+        &ca,
+        &c[7],
+        &trio.service,
+    );
+    let ch = child.0.as_mut().unwrap();
+    let report = report_from(&d.join("plan"), ch).await;
+    let (id, p) = retry(async |id| client.read_pair(id, q).await).await;
+    assert_eq!(describe(&p), report);
+    assert_eq!(p.sink(), &(o, c[8].cert.clone()));
+    assert_eq!(p.source().1, c[7].cert);
+    assert_eq!(p.source().0.scope, reader_scope());
+    let foreign = trio.client(&roots, &c[6]);
+    assert!(foreign.read_pair(id, q).await.is_err());
+    let mut wrong = q;
+    wrong.other.incarnation = inc(2);
+    assert!(client.read_pair(id, wrong).await.is_err());
+    wrong = q;
+    wrong.own.view.root_digest[0] ^= 1;
+    assert!(client.read_pair(id, wrong).await.is_err());
+    trio.workers[id as usize - 1].kill();
+    let (new, p2) = retry(async |id| client.read_pair(id, q).await).await;
+    assert_ne!(new, id);
+    assert_eq!(describe(&p2), report);
+    ch.stdin.as_mut().unwrap().write_all(&[1]).unwrap();
+    assert_eq!(
+        report_from(&d.join("closing"), ch).await,
+        p.source().0.serial.to_string()
+    );
+    assert!(client.read_pair(new, q).await.is_err());
+    assert!(matches!(
+        client.poll_recall(new, &sink, o.serial).await.unwrap(),
+        tidefs_pool_log::write_rpc::RecallPoll::NoRecall
+    ));
+    ch.stdin.as_mut().unwrap().write_all(&[2]).unwrap();
+    let idx = report_from(&d.join("released"), ch)
+        .await
+        .parse::<Nz>()
+        .unwrap();
+    assert!(idx > p.source().0.view.applied_index);
+    assert!(ch.wait().unwrap().success());
+    assert!(client.read_pair(new, q).await.is_err());
+}

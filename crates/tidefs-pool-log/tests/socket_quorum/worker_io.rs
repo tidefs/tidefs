@@ -170,3 +170,115 @@ async fn cancelled_ack_resumes_exact_return_with_ordinary_admission_full() {
     assert_eq!(receipt.index.get(), 9);
     assert_eq!(w.run().await, receipt);
 }
+
+#[tokio::test]
+async fn pinned_pair_reply_must_match_call_and_end_cleanly() {
+    use tidefs_delegation_rpc::authority::pairing::{Lookup, Side, ALPN};
+    let (roots, c, _) = credentials();
+    let d = Domain::empty_volume([88; 16], [89; 16]);
+    let l = [
+        TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        TcpListener::bind("127.0.0.1:0").await.unwrap(),
+    ];
+    let peers = std::array::from_fn(|i| Peer {
+        addr: l[i].local_addr().unwrap(),
+        name: "localhost".try_into().unwrap(),
+        incarnation: Nz::MIN,
+        leaf: c[i].cert.clone(),
+    });
+    let scope = Scope {
+        pool: d.pool,
+        dataset: d.dataset,
+        holder: [51; 16],
+        incarnation: Nz::MIN,
+    };
+    let q = Lookup {
+        own: GrantOffer {
+            scope,
+            serial: Nz::MIN,
+            mode: Access::Read,
+            view: BoundView {
+                applied_index: Nz::MIN,
+                root_digest: d.root,
+            },
+        },
+        other: Scope {
+            holder: [52; 16],
+            ..scope
+        },
+        side: Side::Sink,
+    };
+    let client = Client::new(
+        d,
+        peers,
+        roots.clone(),
+        vec![c[3].cert.clone()],
+        c[3].key.clone_key(),
+    )
+    .unwrap();
+    let acceptor = scripted_service(roots, &c[0], ALPN);
+    let mut last = None;
+    for case in [
+        "valid",
+        "old call",
+        "other side",
+        "wrong requester",
+        "oversize",
+        "trailing",
+        "short",
+        "no close",
+    ] {
+        let server = async {
+            let (mut s, call) = accept(&l[0], acceptor.clone()).await;
+            assert_eq!(call.len(), 189);
+            let mut b = call.clone();
+            match case {
+                "old call" => b = last.take().unwrap(),
+                "other side" => b[188] = 1,
+                _ => (),
+            };
+            last = Some(call.clone());
+            b.extend(2u64.to_le_bytes());
+            b.extend(2u64.to_le_bytes());
+            let me = if case == "wrong requester" {
+                &c[5].cert
+            } else {
+                &c[3].cert
+            };
+            b.extend((me.len() as u16).to_le_bytes());
+            b.extend(me.as_ref());
+            b.extend(c[4].cert.as_ref());
+            let mut h = header(
+                &call,
+                1,
+                0x030e,
+                if case == "oversize" {
+                    u32::MAX
+                } else {
+                    b.len() as u32
+                },
+            );
+            if case == "short" {
+                b.pop();
+            }
+            if case == "trailing" {
+                b.push(0);
+            }
+            h.extend(b);
+            s.write_all(&h).await.unwrap();
+            s.flush().await.unwrap();
+            if case != "no close" {
+                s.shutdown().await.unwrap();
+            }
+        };
+        let ((), result) = tokio::join!(server, client.read_pair(1, q));
+        if case == "valid" {
+            let p = result.unwrap();
+            assert_eq!(p.sink(), &(q.own, c[3].cert.clone()));
+            assert_eq!(p.source().1, c[4].cert);
+        } else {
+            assert!(result.is_err(), "accepted {case}")
+        }
+    }
+}

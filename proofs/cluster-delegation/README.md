@@ -184,3 +184,11 @@ can detach a drained queue. A refused confirmation consumes the observer and
 all later observations leave it stranded. The `delegated_ublk` guest test
 exercises both paths using process exit or a retained application copy; it
 does not model every Linux buffer or provide an external fencing mechanism.
+
+`PairLookup.v` models the read-only voter lookup in one applied snapshot. A
+successful source query binds its credential, serial, applied index and root;
+the corresponding query by the sink in that snapshot yields the identical
+ordered pair. A closed peer cannot be selected. A delayed result cannot make
+the holder accept work after that serial has been returned. The model assumes
+an authenticated principal and a post-barrier snapshot. It proves neither
+that two network calls see the same snapshot nor that a verbs queue drained.

@@ -262,6 +262,41 @@ readers of the same view. A dedicated TLS exchange then binds one encrypted
 canonical frame to their private two-sided queues. It does not negotiate a
 remote memory key or confer a write or flush delegation.
 
+### Reader pair discovery
+
+`Client::read_pair` lets two reader processes discover each other's exact
+offers and certificate leaves without sharing keys or access to voter storage.
+Each supplies its own read offer, its role (source or sink), and the other
+holder's identity and incarnation in the same dataset. It does not need to
+know the other's grant serial. The voter matches the caller's TLS leaf to its
+enrollment, takes a leader read barrier, and checks both rows in one applied
+snapshot. The rows must still be open, with different holder IDs, different
+leaves and the same logical root. The read does not append a decision.
+
+`tidefs-reader-pair/1` uses the ordinary data listener and one TLS stream per
+lookup. The `0x030d` request has the common 84-byte header and a 105-byte
+body: dataset, target slot and incarnation, own serial and applied index,
+logical root, peer holder ID and incarnation, and role (1 = source, 2 = sink).
+The `0x030e` response echoes the entire request, then gives the peer's serial
+and applied index, the caller leaf length (u16), the caller leaf and the peer
+leaf. Both leaves are nonempty and at most 16 KiB. The pinned voter, round,
+request bytes, caller leaf, declared length and authenticated end of stream
+must all match before the client constructs the ordered pair.
+
+In `process_trio::pair`, a child source and a parent sink independently
+obtained the same pair on loopback through three voter processes. After the
+leader was killed, the surviving majority returned that pair. Once the source
+started its return, the sink could no longer discover it, although the sink's
+own grant remained open. `worker_io::pinned_pair_reply_must_match_call_and_end_cleanly`
+rejects an old round, swapped role, wrong requester leaf, overlong or short
+reply, trailing bytes, and a complete body without authenticated closure.
+
+A pair describes an observation, not a reservation for future work. The peers
+may query different snapshots; if either offer has changed, their setup
+transcripts no longer match. Each must still pin its exact grant and map.
+This RPC distributes neither peer addresses nor volume data. The separate
+process test covers discovery and revocation, not a verbs payload transfer.
+
 ### Holder try-acquire
 
 `Client::try_acquire` asks for a read or write grant on the 32 KiB reference
@@ -485,7 +520,7 @@ slot and incarnation do not change. There is no fallback to the data address.
 
 | Listener | Accepted operations | Concurrent workers per voter |
 | --- | --- | --- |
-| Data | Read, writer read, write, try-acquire, queue and cancel | 1–24; default 24 |
+| Data | Read, reader pair discovery, writer read, write, try-acquire, queue and cancel | 1–24; default 24 |
 | Recall | Poll recall, voluntary close and authenticated return | 1–4; default 4 |
 
 Each accept loop has its own limit before TLS negotiation. The listeners do

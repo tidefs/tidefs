@@ -9,6 +9,7 @@ use std::num::NonZeroU64 as Nz;
 
 mod attempt;
 mod log_record;
+pub mod pairing;
 use attempt::LastAttempt;
 pub use attempt::QueuePlan;
 

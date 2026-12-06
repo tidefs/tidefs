@@ -839,3 +839,8 @@ mod aligned_block;
 
 #[path = "process_trio/block_queue.rs"]
 mod block_queue;
+
+#[path = "process_trio/pair.rs"]
+mod pair;
+#[path = "process_trio/reader_process.rs"]
+mod reader_process;

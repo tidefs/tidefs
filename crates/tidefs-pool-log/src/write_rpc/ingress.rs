@@ -56,7 +56,13 @@ impl Server {
             cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
             TlsAcceptor::from(Arc::new(cfg))
         };
-        let data_tls = accept(&[ALPN, READ_ALPN, ACQUIRE_ALPN, WRITER_READ_ALPN]);
+        let data_tls = accept(&[
+            ALPN,
+            READ_ALPN,
+            ACQUIRE_ALPN,
+            WRITER_READ_ALPN,
+            pairing::ALPN,
+        ]);
         let recall_tls = accept(&[CLOSE_ALPN, tidefs_delegation_rpc::ALPN]);
         let server = Arc::new(self);
         let mut lanes = JoinSet::new();
