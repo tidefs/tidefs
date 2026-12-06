@@ -110,3 +110,10 @@ key and exact request digest. Once found, a receipt remains the same under any
 extension of the committed prefix. An absent receipt is not a negative decision.
 This assumes authentic credentials and exact digest identities; it does not
 establish TLS or collision resistance.
+
+`SparseFill.v` checks frame selection against a complete, validated sparse map.
+Accepting a range requires exactly the references for its allocated chunks, in
+order. An empty accepted list cannot hide an allocation in that range. Even a
+fully verified reply cannot override the holder's recall floor. The proof
+assumes the map and frame identities have already been checked; it does not
+establish hash collision resistance or a property of TLS.
