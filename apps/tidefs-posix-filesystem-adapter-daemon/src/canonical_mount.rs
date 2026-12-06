@@ -70,6 +70,7 @@ mod linux {
         time::{Duration, UNIX_EPOCH},
     };
     use tidefs_local_member::{AttachedNamespace, Error};
+    use tidefs_types_vfs_core::PosixAttrs;
     const ROOT: u64 = 1;
     struct Adapter {
         view: AttachedNamespace,
@@ -142,36 +143,37 @@ mod linux {
             }
         }
         fn attr(&self, node: u64) -> Result<FileAttr, i32> {
-            let (dir, size, links) = if node == ROOT {
+            let owner = (self.uid, self.gid);
+            let writable = self.view.is_writable();
+            let a = if node == ROOT {
                 self.view.check_directory().map_err(errno)?;
-                (true, 0, 2)
+                PosixAttrs::canonical_root(owner, writable)
             } else {
-                let (len, links) = self.view.info(self.inode(node)?).map_err(errno)?;
-                (false, u64::from(len), links)
+                let (size, links) = self.view.info(self.inode(node)?).map_err(errno)?;
+                PosixAttrs::canonical_file(owner, writable, size, links)
             };
-            Ok(self.file_attr(node, size, links, dir))
+            Ok(Self::file_attr(node, a))
         }
-        fn file_attr(&self, node: u64, size: u64, links: u32, dir: bool) -> FileAttr {
+        fn file_attr(node: u64, a: PosixAttrs) -> FileAttr {
             FileAttr {
                 ino: node,
-                size,
-                blocks: size.div_ceil(512),
+                size: a.size,
+                blocks: a.blocks_512,
                 atime: UNIX_EPOCH,
                 mtime: UNIX_EPOCH,
                 ctime: UNIX_EPOCH,
                 crtime: UNIX_EPOCH,
-                kind: if dir {
+                kind: if a.is_dir() {
                     FileType::Directory
                 } else {
                     FileType::RegularFile
                 },
-                perm: (if dir { 0o500 } else { 0o400 })
-                    | if self.view.is_writable() { 0o200 } else { 0 },
-                nlink: links,
-                uid: self.uid,
-                gid: self.gid,
-                rdev: 0,
-                blksize: 4096,
+                perm: a.mode_perms() as u16,
+                nlink: a.nlink,
+                uid: a.uid,
+                gid: a.gid,
+                rdev: a.rdev,
+                blksize: a.blksize,
                 flags: 0,
             }
         }
@@ -258,7 +260,10 @@ mod linux {
                     Ok(v) => v,
                     Err(e) => return r.error(e),
                 };
-            let a = self.file_attr(node, 0, 1, false);
+            let a = Self::file_attr(
+                node,
+                PosixAttrs::canonical_file((self.uid, self.gid), self.view.is_writable(), 0, 1),
+            );
             self.remember(node);
             r.created(
                 &Duration::ZERO,

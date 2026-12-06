@@ -15,11 +15,24 @@ with tempfile.TemporaryDirectory() as work:
     audit = sp.check_output(['rocq', 'check', '-silent', '-o', 'EmitSpace'], cwd=w, text=True, stderr=sp.STDOUT)
     if audit.count(': <none>') != 4 or '* Axioms: <none>' not in audit:
         raise ValueError(audit)
-    lines = output.splitlines()
-    if not lines or any(len(line) < 2 or not (line.startswith('"') and line.endswith('"')) for line in lines):
-        raise ValueError('unexpected accounting model output')
-    raw = ''.join(line[1:-1].replace('""', '"') + '\n' for line in lines).encode()
-    rust = sp.check_output(['rustfmt', '--edition', '2021', '--emit', 'stdout'], input=raw, cwd=w)
-    if rust != (root / 'crates/tidefs-local-member/src/mount_space.rs').read_bytes():
-        raise ValueError('Rust space report differs from the checked rules')
-print('Checked canonical pool frame and dataset inode accounting.')
+    def compare(output, artifact):
+        lines = output.splitlines()
+        if not lines or any(len(line) < 2 or not (line.startswith('"') and line.endswith('"')) for line in lines):
+            raise ValueError('unexpected model output')
+        raw = ''.join(line[1:-1].replace('""', '"') + '\n' for line in lines).encode()
+        rust = sp.check_output(['rustfmt', '--edition', '2021', '--emit', 'stdout'], input=raw, cwd=w)
+        if rust != (root / artifact).read_bytes():
+            raise ValueError(f'{artifact} differs from the checked rules')
+
+    compare(output, 'crates/tidefs-local-member/src/mount_space.rs')
+    name = 'CanonicalAttrs.v'
+    (w / name).write_bytes((root / 'proofs/mount-admission' / name).read_bytes())
+    output = sp.check_output(['rocq', 'compile', '-q', name], cwd=w, text=True)
+    sp.run(['rocqchk', '-silent', 'CanonicalAttrs'], cwd=w, check=True)
+    (w / 'Audit.v').write_text('Require Import CanonicalAttrs.\n' + ''.join(
+        'Print Assumptions ' + claim + '.\n' for claim in ('write_bit_only', 'owner_only', 'sectors_cover_minimally')))
+    closed = sp.check_output(['rocq', 'compile', '-q', 'Audit.v'], cwd=w, text=True)
+    if closed.splitlines() != ['Closed under the global context'] * 3:
+        raise ValueError(closed)
+    compare(output, 'crates/tidefs-types-vfs-core/src/canonical_attrs.rs')
+print('Checked canonical space and shared POSIX attribute projections.')
