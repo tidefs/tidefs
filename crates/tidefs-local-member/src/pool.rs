@@ -16,7 +16,7 @@ use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 
 #[path = "namespace.rs"]
 mod namespace;
-pub use namespace::{AttachedNamespace, FileHandle, ReadOnlyNamespace};
+pub use namespace::{AttachedNamespace, DirectoryEntries, FileHandle, ReadOnlyNamespace};
 use namespace::{Filesystem, OpenFiles};
 
 const CHUNK: u64 = MAX_PAYLOAD as u64;

@@ -69,7 +69,7 @@ mod linux {
         os::unix::ffi::OsStrExt,
         time::{Duration, UNIX_EPOCH},
     };
-    use tidefs_local_member::{AttachedNamespace, Error};
+    use tidefs_local_member::{AttachedNamespace, DirectoryEntries, Error};
     use tidefs_types_vfs_core::{read_root_directory, PosixAttrs, ROOT_INODE_ID};
     const ROOT: u64 = ROOT_INODE_ID.get();
     struct Adapter {
@@ -83,7 +83,7 @@ mod linux {
     }
     enum Open {
         File { ino: u64, mode: i32 },
-        Directory(Vec<(Vec<u8>, NonZeroU64)>),
+        Directory(DirectoryEntries),
     }
     // The exclusive table borrow prevents another issuance between the capacity
     // check and installation. Preparation can inspect handles but cannot issue one.
@@ -156,10 +156,6 @@ mod linux {
                 .ok_or(libc::ENOENT)?;
             self.view.info(n).map_err(errno)?;
             Ok(n)
-        }
-        fn register(&mut self, open: Open) -> Result<u64, i32> {
-            issue_handle(&mut self.last_issued, &mut self.handles, |_| Ok((open, ())))
-                .map(|(fh, ())| fh)
         }
         fn remember(&mut self, ino: u64) {
             if self.view.is_writable() {
@@ -560,13 +556,13 @@ mod linux {
             if flags & libc::O_ACCMODE != libc::O_RDONLY {
                 return r.error(libc::EISDIR);
             }
-            match self
-                .view
-                .entries()
-                .map_err(errno)
-                .and_then(|v| self.register(Open::Directory(v)))
-            {
-                Ok(fh) => r.opened(fh, 0),
+            match issue_handle(&mut self.last_issued, &mut self.handles, |_| {
+                self.view
+                    .entries()
+                    .map(|names| (Open::Directory(names), ()))
+                    .map_err(errno)
+            }) {
+                Ok((fh, ())) => r.opened(fh, 0),
                 Err(e) => r.error(e),
             }
         }

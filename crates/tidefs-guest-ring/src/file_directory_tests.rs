@@ -125,3 +125,41 @@ fn sync_keeps_the_directory_open_but_cannot_sync_a_file_or_released_handle() {
         "read-only directory sync changed the member"
     );
 }
+
+#[test]
+fn fresh_dir_handles_check_metadata_without_changing_a_held_stream() {
+    use std::{fs, os::unix::fs::FileExt};
+    let (t, node) = fixture();
+    let member = t.path().join("member");
+    let before = fs::read(&member).unwrap();
+    let mut f = open(&t);
+    handle(&mut f, 1, OWNER, Op::OpenDir(0, 0), Ok(1));
+    let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+    for (i, role) in [5, 6].into_iter().enumerate() {
+        // Newest manifest and names leaf in this append-only fixture.
+        let at = before
+            .windows(12)
+            .rposition(|b| b.starts_with(b"TIDELEAF") && b[10..12] == [role, 0])
+            .unwrap();
+        raw.write_all_at(&[before[at] ^ 1], at as u64).unwrap();
+        handle(
+            &mut f,
+            1,
+            (OWNER.0 ^ 1, OWNER.1),
+            Op::OpenDir(0, 0),
+            Err(13),
+        );
+        handle(&mut f, 1, OWNER, Op::OpenDir(0, 0), Err(5));
+        read_page(
+            &mut f,
+            Query::new(1, 1, 3, 32).dir(),
+            Ok(&record(node, 4, 8, b"\xff")),
+        );
+        raw.write_all_at(&before[at..=at], at as u64).unwrap();
+        let fh = i as u64 + 2;
+        handle(&mut f, 1, OWNER, Op::OpenDir(0, 0), Ok(fh));
+        handle(&mut f, 1, OWNER, Op::ReleaseDir(fh), Ok(0));
+    }
+    handle(&mut f, 1, OWNER, Op::ReleaseDir(1), Ok(0));
+    assert!(fs::read(&member).unwrap() == before);
+}

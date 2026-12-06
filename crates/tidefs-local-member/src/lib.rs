@@ -20,7 +20,8 @@ mod receipt_queue;
 pub use receipt_queue::{ReceiptOffer, ReceiptPositions};
 mod root;
 pub use pool::{
-    AttachedNamespace, AttachedVolume, FileHandle, LocalPool, PoolView, ReadOnlyNamespace,
+    AttachedNamespace, AttachedVolume, DirectoryEntries, FileHandle, LocalPool, PoolView,
+    ReadOnlyNamespace,
 };
 pub use receipt::{
     LocalReceipt, PreparedFrame, ReceiptSession, ResolvedJoin, SubmittedFrame, VerifyInput,

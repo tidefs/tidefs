@@ -115,6 +115,36 @@ fn filesystem_leaves(
     let table = edge(Tree::Inodes, &root[64..])?;
     Ok((dir, table))
 }
+fn read_names(reader: &MemberReader, dir: FramePlacement) -> Result<Names, Error> {
+    let mut names = Names::new();
+    for row in Tree::Names.rows(&reader.read_frame(&dir)?)? {
+        let len = u16::from_le_bytes(row[..2].try_into().unwrap()) as usize;
+        if len > 255 || row[2..8].iter().chain(&row[8 + len..264]).any(|b| *b != 0) {
+            return Err(Error::InvalidNamespace);
+        }
+        let name = &row[8..8 + len];
+        valid_name(name)?;
+        if names
+            .last_key_value()
+            .is_some_and(|(k, _)| k.as_slice() >= name)
+        {
+            return Err(Error::InvalidNamespace);
+        }
+        let inode = NonZeroU64::new(u64_at(row, 264)).ok_or(Error::InvalidNamespace)?;
+        if inode.get() > dir.frame.key.version {
+            return Err(Error::InvalidNamespace);
+        }
+        names.insert(name.to_vec(), inode);
+    }
+    Ok(names)
+}
+/// Ordered raw names and inode identities captured by one successful directory open.
+pub type DirectoryEntries = Vec<(Vec<u8>, NonZeroU64)>;
+impl Filesystem {
+    fn entries(&self, reader: &MemberReader, id: DatasetId) -> Result<DirectoryEntries, Error> {
+        include!("live_directory.inc")
+    }
+}
 impl Walk<'_> {
     pub(super) fn filesystem(
         &mut self,
@@ -125,28 +155,8 @@ impl Walk<'_> {
         let (dir, table) = filesystem_leaves(self.reader, id, manifest)?;
         self.live(dir)?;
         self.live(table)?;
-        let mut names = Names::new();
-        let mut linked = BTreeSet::new();
-        for row in Tree::Names.rows(&self.reader.read_frame(&dir)?)? {
-            let len = u16::from_le_bytes(row[..2].try_into().unwrap()) as usize;
-            if len > 255 || row[2..8].iter().chain(&row[8 + len..264]).any(|b| *b != 0) {
-                return Err(Error::InvalidNamespace);
-            }
-            let name = &row[8..8 + len];
-            valid_name(name)?;
-            if names
-                .last_key_value()
-                .is_some_and(|(k, _)| k.as_slice() >= name)
-            {
-                return Err(Error::InvalidNamespace);
-            }
-            let inode = NonZeroU64::new(u64_at(row, 264)).ok_or(Error::InvalidNamespace)?;
-            if inode.get() > dir.frame.key.version {
-                return Err(Error::InvalidNamespace);
-            }
-            names.insert(name.to_vec(), inode);
-            linked.insert(inode);
-        }
+        let names = read_names(self.reader, dir)?;
+        let mut linked: BTreeSet<_> = names.values().copied().collect();
         let mut inodes = Inodes::new();
         for r in Tree::Inodes.rows(&self.reader.read_frame(&table)?)? {
             let n = NonZeroU64::new(u64_at(r, 0)).ok_or(Error::InvalidNamespace)?;
@@ -253,8 +263,8 @@ impl ReadOnlyNamespace {
     pub fn stamp(&self) -> RootStamp {
         self.root.stamp
     }
-    pub fn entries(&self) -> impl Iterator<Item = (&[u8], NonZeroU64)> {
-        self.fs.names.iter().map(|(k, n)| (k.as_slice(), *n))
+    pub fn entries(&self) -> Result<DirectoryEntries, Error> {
+        self.fs.entries(&self.reader, self.dataset)
     }
     pub fn lookup(&self, name: &[u8]) -> Result<NonZeroU64, Error> {
         self.fs.lookup(name).map(|(n, _)| n)

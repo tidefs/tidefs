@@ -940,3 +940,75 @@ fn directory_cookie_resumes_the_open_stream_after_a_short_buffer_and_rename() {
     );
     unmount(g);
 }
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn fresh_directory_stream_authenticates_names_without_opening_file_data() {
+    use std::{ffi::OsString, fs::ReadDir, os::unix::fs::FileExt};
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+    let mut t = tempfile::tempdir().unwrap();
+    let member = t.path().join("member");
+    let point = t.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut p =
+        LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 80 * FRAME_BYTES as u64).unwrap();
+    p.create_filesystem(FS).unwrap();
+    let marker = b"directory snapshot: unrelated file payload";
+    p.create_file(FS, b"a", marker).unwrap();
+    let floor = p.create_file(FS, b"z", b"last").unwrap().generation.get();
+    drop(p);
+    let names =
+        |d: ReadDir| -> io::Result<Vec<OsString>> { d.map(|e| Ok(e?.file_name())).collect() };
+    let expected = [OsString::from("a"), OsString::from("z")];
+    let mut accepted = Vec::new();
+    for (rw, role) in [(false, 6u16), (false, 5), (true, 6), (true, 5)] {
+        let guard = mount(t, rw, floor);
+        let before = fs::read(&member).unwrap();
+        let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+        let pos = |test: &dyn Fn(&[u8]) -> bool| {
+            before
+                .chunks_exact(FRAME_BYTES)
+                .enumerate()
+                .filter(|(_, b)| b.starts_with(b"TIDEFRM\0") && test(&b[HEADER_BYTES..]))
+                .map(|(i, _)| i * FRAME_BYTES + HEADER_BYTES)
+                .next_back()
+                .unwrap()
+        };
+        let set = |at: usize, flip: u8| {
+            raw.write_all_at(&[before[at] ^ flip], at as u64).unwrap();
+            raw.sync_all().unwrap();
+        };
+        let leaf =
+            |role: u16| pos(&|b| b.starts_with(b"TIDELEAF") && b[10..12] == role.to_le_bytes());
+        for unrelated in [pos(&|b| b.starts_with(marker)), leaf(7)] {
+            set(unrelated, 1);
+            assert_eq!(names(fs::read_dir(&point).unwrap()).unwrap(), expected);
+            set(unrelated, 0);
+        }
+        let held = fs::read_dir(&point).unwrap();
+        let at = leaf(role);
+        set(at, 1);
+        // OPENDIR already captured this stream; the next OPENDIR must not reuse it.
+        assert_eq!(names(held).unwrap(), expected);
+        let result = fs::read_dir(&point).and_then(&names);
+        set(at, 0);
+        if result.is_ok() {
+            accepted.push((rw, role));
+        } else {
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(5));
+            let retry = fs::read_dir(&point).and_then(&names);
+            if rw {
+                assert_eq!(retry.unwrap_err().raw_os_error(), Some(5));
+            } else {
+                assert_eq!(retry.unwrap(), expected);
+            }
+        }
+        assert!(fs::read(&member).unwrap() == before);
+        drop(raw);
+        t = unmount(guard);
+    }
+    assert!(
+        accepted.is_empty(),
+        "fresh listing accepted damaged (writable, table role): {accepted:?}"
+    );
+}

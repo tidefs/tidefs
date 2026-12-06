@@ -201,7 +201,7 @@ fn recovered_attachment_pins_the_member_and_uses_verified_ranges() {
         tidefs_local_member::ReadOnlyNamespace::open(&path, ID, FS, s.generation.get()).unwrap();
     assert_eq!(r.stamp(), s);
     let n = r.lookup(b"\xff").unwrap();
-    assert_eq!(r.entries().collect::<Vec<_>>(), [(b"\xff".as_slice(), n)]);
+    assert_eq!(r.entries().unwrap(), [(b"\xff".to_vec(), n)]);
     assert_eq!(r.file_info(n).unwrap(), (4, 1));
     assert_eq!(r.read_at(n, 2, u32::MAX).unwrap(), b"cd");
     assert!(r.read_at(n, u64::MAX, 1).unwrap().is_empty());

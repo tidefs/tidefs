@@ -463,7 +463,7 @@ fn ordinary(
                 return Err(invalid("READ capacity differs from requested size"));
             }
             let result = if word(4) == 28 {
-                directory::read(view, handles, owner, request_owner, node, &raw)
+                directory::read(handles, owner, request_owner, node, &raw)
             } else {
                 read.fetch(view, handles, owner, request_owner, node)
             };
@@ -488,7 +488,9 @@ fn ordinary(
             let extra = u32::from_le_bytes(raw[4..].try_into().unwrap());
             let is_dir = word(4) == 27;
             let opened = if is_dir {
-                handles.open_dir(owner, request_owner, node, flags, extra)
+                handles.open_dir(owner, request_owner, node, flags, extra, || {
+                    view.entries().map_err(|_| 5)
+                })
             } else {
                 handles.open(
                     owner,

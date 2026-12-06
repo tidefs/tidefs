@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use std::collections::BTreeMap;
+use tidefs_local_member::DirectoryEntries;
 
 /// Interpretation of guest file-status flags, selected by the trusted caller.
 /// Never infer the guest ABI from the backend CPU or a FUSE request.
@@ -15,10 +16,9 @@ impl GuestOpenAbi {
         include!("guest-open-flags.inc")
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Regular(u64),
-    RootDir,
+    RootDir(DirectoryEntries),
 }
 #[derive(Default)]
 pub(super) struct Handles {
@@ -41,7 +41,7 @@ impl Handles {
         if let Some(errno) = denied {
             return Err(errno);
         }
-        self.register(Kind::Regular(node))
+        self.register(|| Ok(Kind::Regular(node)))
     }
     pub(super) fn dir_mask(&self) -> u32 {
         let abi = self.abi;
@@ -54,28 +54,35 @@ impl Handles {
         node: u64,
         flags: u32,
         extra: u32,
+        capture: impl FnOnce() -> Result<DirectoryEntries, i32>,
     ) -> Result<u64, i32> {
         let mask = self.dir_mask();
         let denied: Option<i32> = include!("dir-open.inc");
         if let Some(errno) = denied {
             return Err(errno);
         }
-        self.register(Kind::RootDir)
+        self.register(|| capture().map(Kind::RootDir))
     }
-    fn register(&mut self, kind: Kind) -> Result<u64, i32> {
+    fn register(&mut self, prepare: impl FnOnce() -> Result<Kind, i32>) -> Result<u64, i32> {
         let slots = self.rows.len();
         let limit = 128;
         let last = self.last;
         let h = include!("open-next.inc").ok_or(24)?;
-        self.rows.insert(h, kind);
+        self.rows.insert(h, prepare()?);
         self.last = h;
         Ok(h)
     }
     pub(super) fn holds(&self, node: u64, fh: u64) -> bool {
-        self.rows.get(&fh) == Some(&Kind::Regular(node))
+        matches!(self.rows.get(&fh),Some(Kind::Regular(id)) if *id==node)
     }
     pub(super) fn holds_dir(&self, node: u64, fh: u64) -> bool {
-        node == 1 && self.rows.get(&fh) == Some(&Kind::RootDir)
+        self.directory(node, fh).is_some()
+    }
+    pub(super) fn directory(&self, node: u64, fh: u64) -> Option<&DirectoryEntries> {
+        match self.rows.get(&fh) {
+            Some(Kind::RootDir(names)) if node == 1 => Some(names),
+            _ => None,
+        }
     }
     pub(super) fn release_dir(&mut self, node: u64, fh: u64) -> Result<(), i32> {
         if !self.holds_dir(node, fh) {

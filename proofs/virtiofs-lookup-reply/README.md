@@ -126,7 +126,7 @@ establish that Linux sent a handle-based request.
 
 `OPENDIR`, `READDIR`, and `RELEASEDIR` enumerate the root of the pinned,
 read-only dataset. A directory handle cannot read a regular file or close a
-file handle. A page contains whole Linux directory records: `.` and `..`, then
+file handle. After checking flags and handle capacity, `OPENDIR` asks the local member to verify the manifest and names table. Failure publishes an error, not a handle. `READDIR` pages the successful handle’s snapshot rather than reading metadata again. A page contains whole Linux directory records: `.` and `..`, then
 names in byte order. The offset in each record is the index of the next row.
 The last offset returns an empty page; an out-of-range offset or a buffer too
 small for the first remaining record returns `EINVAL`. Listing a file does

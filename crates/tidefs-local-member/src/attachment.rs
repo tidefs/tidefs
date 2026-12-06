@@ -119,13 +119,17 @@ impl AttachedNamespace {
     pub fn lookup(&self, name: &[u8]) -> Result<NonZeroU64, Error> {
         self.fs()?.lookup(name).map(|(n, _)| n)
     }
-    pub fn entries(&self) -> Result<Vec<(Vec<u8>, NonZeroU64)>, Error> {
-        Ok(self
-            .fs()?
-            .names
-            .iter()
-            .map(|(k, n)| (k.clone(), *n))
-            .collect())
+    /// Reauthenticate the held manifest and its names table before opening a stream.
+    pub fn entries(&mut self) -> Result<DirectoryEntries, Error> {
+        match &mut self.0 {
+            State::Read(v) => v.entries(),
+            State::Edit { pool, id, .. } => {
+                pool.member.require_writer()?;
+                fs(&pool.catalog, *id)?
+                    .entries(pool.member.reader(), *id)
+                    .inspect_err(|_| pool.member.fence())
+            }
+        }
     }
     pub fn info(&self, n: NonZeroU64) -> Result<(u32, u32), Error> {
         match &self.0 {
