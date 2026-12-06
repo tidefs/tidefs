@@ -288,7 +288,27 @@ rounds. It then checks the final write to `CV`, the increment to `BlockNo`
 and the return to the low-word input phase on the same tick. The compression
 ticks do not accept another frame word. They need not be consecutive, but a
 firing tick must not reset or abort this slot. Block 15 ends the chunk and
-is intentionally excluded: its result follows a different register path.
+is excluded from this theorem; its two paths are checked separately below.
+
+## Completing the last block of a chunk
+
+`ChunkHistory.chunk_ending_leaf_block` starts at high-word acceptance for
+block 15. After six committed rounds and an uninterrupted final-round tick,
+the verifier resets the block number to zero. The chunk index at acceptance
+determines where the seven-round result goes:
+
+- **Chunk 0 or 2:** save the result in `EarlierLeaf`, increment the chunk
+  index and return to the low-word input phase.
+- **Chunk 1 or 3:** keep the chunk index and start a non-root parent at
+  round 0. Its 64-byte message is the previously saved child followed by the
+  new result. Its seed uses the IV, counter zero, length 64 and flag 4
+  (`PARENT`). No additional frame word is accepted during compression.
+
+The proof checks that the saved child and chunk index survive the high-word
+load and any intervening nonfiring ticks. It does not assume that the saved
+child came from the preceding chunk: proving that relationship requires a
+history spanning both chunks. Parent completion and root output also remain
+open.
 
 The returned digest is not yet proved to be the BLAKE3 hash of those same
 bytes. An arbitrary state with `ReceiptSeen` set is not proof of a fence.
