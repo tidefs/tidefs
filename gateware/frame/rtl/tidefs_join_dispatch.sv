@@ -45,6 +45,7 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   input wire read_ready, response_valid, input wire [127:0] response_tag,
   input wire [63:0] response_address, input wire [5:0] response_bytes,
   input wire [255:0] response_data, output wire [192:0] read_offer,
+  input wire receipt_valid, receipt_head_match, input wire [511:0] receipt_record, output wire receipt_take,
   input wire completion_ready, output wire [512:0] completion_offer,
   output wire accepted, rejected, output wire [1725:0] sample, output wire [454:0] offer);
   wire [1725:0] stream;
@@ -52,9 +53,11 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   wire abort_pulse;
   wire [63:0] abort_operation;
   wire [127:0] abort_tag={abort_operation,control_session};
-  // Mask raw ABORT. The same decoded pulse and tag reach the read gate and
-  // the verifier; receipt-valid/record pins remain independent on that edge.
-  wire [1725:0] controlled={abort_pulse,sideband[1724:1083],
+  // Receipt data comes from the FIFO head response, never the auxiliary bus.
+  // The verifier separately checks its captured binding and arbitrates abort.
+  wire present_receipt=receipt_valid && receipt_head_match;
+  wire [1725:0] controlled={abort_pulse,present_receipt ? receipt_record : 512'd0,
+    present_receipt,sideband[1211:1083],
     abort_pulse ? abort_tag : sideband[1082:955],sideband[954:0]};
   tidefs_stage_reader reader(.sideband(controlled),.beat_ready(offer[388]), .held(offer[387]), .*);
   wire completion_take;
@@ -137,5 +140,5 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   // the normal v1 record encoder and its reset/ready priority.
   assign offer=invalid_pending ? {invalid_owner[191:128],4'b0001,
                 invalid_owner[127:0],3'd6,256'd0} : verified_offer;
-  tidefs_frame_verify verifier(.clk(clk), .sample(sample), .offer(verified_offer));
+  tidefs_frame_verify verifier(.clk(clk), .sample(sample), .offer(verified_offer),.receipt_take(receipt_take));
 endmodule

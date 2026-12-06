@@ -661,6 +661,33 @@ impl ReceiptSession {
         Ok(self.receipts.head())
     }
 
+    /// Confirm the proposed position AND all 64 bytes against the current
+    /// file FIFO, not against the verifier manifest or an earlier snapshot.
+    pub fn matches_receipt_head(&self, proposed: &ReceiptOffer) -> Result<bool, Error> {
+        Ok(self.receipt_head()?.as_ref() == Some(proposed))
+    }
+
+    /// Only the verifier's receipt-latch handshake spends the FIFO entry.
+    /// A reported take with irreconcilable samples leaves the session fenced.
+    pub fn observe_rtl_receipt(
+        &mut self,
+        binding: &WriteBinding,
+        position: u64,
+        before: &VerifyOffer,
+        sampled: &VerifyInput,
+        taken: bool,
+    ) -> Result<(), Error> {
+        self.observe_control(sampled)?;
+        if !taken {
+            return Err(Error::InvalidReceiptTransfer);
+        }
+        let result = self.observe_receipt(binding, position, before, sampled);
+        if result.is_err() {
+            self.quarantine()?;
+        }
+        result
+    }
+
     /// Observe the actual receipt-valid and record pins at a pending slot.
     /// This establishes presentation, not a proof of the internal latch or
     /// of stable-local. Only a separate checked terminal transfer does that.

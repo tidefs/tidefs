@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 // One VerifyIO slot. Command, data, receipt and abort share one sampled edge.
 // A trusted producer supplies the receipt only after its local storage fence.
-module tidefs_frame_verify(input wire clk, input wire [1725:0] sample, output wire [454:0] offer);
+module tidefs_frame_verify(input wire clk, input wire [1725:0] sample, output wire [454:0] offer, output wire receipt_take);
   wire reset_slot=sample[259], start=sample[258], valid=sample[257], take=sample[256];
   wire [127:0] incoming_tag=sample[1082:955];
   wire incoming_join=sample[1083];
@@ -41,6 +41,8 @@ module tidefs_frame_verify(input wire clk, input wire [1725:0] sample, output wi
   wire discard=reset_slot || (held && take);
   wire stop=abort_now || refuse || (accept && wrong);
   wire [511:0] receipt={expected,binding,ticket,tag};
+  assign receipt_take=!reset_slot && pending && !stop && join_mode && !receipt_seen &&
+                      sample[1212] && sample[1724:1213]==receipt;
   // Abort before hash completion invalidates the engine. After completion,
   // leave the engine holding its digest until discard; no second 256-bit
   // register is needed. The stopped slot cannot accept another start/beat.
@@ -53,7 +55,7 @@ module tidefs_frame_verify(input wire clk, input wire [1725:0] sample, output wi
     end else if (!held) begin
       if (admit) begin
         captured<=sample[1211:267]; beats<=0; bad_header<=0; bad_padding<=0; receipt_seen<=0;
-      end else if (pending && !stop && join_mode && sample[1212] && sample[1724:1213]==receipt)
+      end else if (receipt_take)
         receipt_seen<=1;
       if (abort_now) aborted<=1;
       else if (refuse) refused<=1;

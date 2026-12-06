@@ -68,6 +68,51 @@ fn terminal(binding: &WriteBinding, code: u8) -> (VerifyOffer, VerifyInput, Veri
 }
 
 #[test]
+fn irreconcilable_rtl_receipt_take_fences_without_consuming_the_file_head() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let store = FreshMember::create_new(&path, ID, 2 * LABEL_AREA_BYTES + BLOCK).unwrap();
+    let mut session = store.receipt_session(NonZeroU64::MIN).unwrap();
+    let p = session.prepare(KEY, b"on disk, not settled").unwrap();
+    let b = p.binding();
+    let write = p.submit();
+    let cmd = write.command();
+    let local = write.persist().unwrap();
+    session.observe_start(&cmd, 4, &b.join_start(), 2).unwrap();
+    session.post_receipt(&b, &local).unwrap();
+    let head = session.receipt_head().unwrap().unwrap();
+    let mut pending = [0; 57];
+    pending[48] = 2 << 3;
+    let mut sampled = [0; 216];
+    head.drive(&mut sampled);
+    // Correct pins without a transfer do not dequeue; a reported transfer
+    // with changed bytes is uncertain and cannot be retried as success.
+    assert!(matches!(
+        session.observe_rtl_receipt(&b, head.position, &pending, &sampled, false),
+        Err(Error::InvalidReceiptTransfer)
+    ));
+    assert_eq!(session.receipt_head().unwrap(), Some(head));
+    sampled[211] ^= 1;
+    assert!(matches!(
+        session.observe_rtl_receipt(&b, head.position, &pending, &sampled, true),
+        Err(Error::InvalidReceiptTransfer)
+    ));
+    assert_eq!(session.receipt_positions().consumer, head.position);
+    assert!(matches!(
+        session.poll_completion(),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    drop(session);
+    assert_eq!(
+        MemberReader::open(&path, ID)
+            .unwrap()
+            .read_frame(&b.placement)
+            .unwrap(),
+        b"on disk, not settled"
+    );
+}
+
+#[test]
 fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");

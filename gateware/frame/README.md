@@ -380,11 +380,16 @@ whole session; timeout or link loss must be reported through `quarantine`.
 **Receipt delivery in the file transport.** After admission, `post_receipt`
 puts the generated 64-byte record into an independent 64-entry FIFO. On full,
 the caller keeps the confirmation and can retry it. Reading the head does not
-consume it. The driver routes it to the captured operation and reports the
-sampled receipt-valid bit and all 512 record pins on the pending verifier port.
-`observe_receipt` checks those pins and the head position; a held or idle offer
-does not consume the record. Presentation is not success: the file adapter
-still requires the exact stable-local terminal transfer. Once an operation
+consume it. The synchronous RTL adapter compares the proposed absolute
+position and all 64 bytes with that head. Only a confirmed head drives the
+receipt port; matching bytes on the auxiliary bus cannot settle a Join.
+The verifier checks its captured record and acknowledges the first matching
+receipt it latches. If abort wins that edge, the receipt remains queued.
+
+`observe_rtl_receipt` advances the file FIFO only after that acknowledgement
+and a check of the sampled pins, binding and position. A reported transfer
+that cannot be reconciled quarantines the session. A receipt transfer alone
+is not success: the adapter still needs the stable-local completion. Once an operation
 retires without receiving its queued bytes, the stale head can be discarded
 and counted. An abort request alone is not retirement. Clean finish waits
 for these records too. This is a synchronous software queue, not PCIe DMA.
