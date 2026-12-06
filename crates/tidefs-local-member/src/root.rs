@@ -116,10 +116,15 @@ enum RetainedPair {
     Mirror(Record),
     Rotation(Record, Record),
 }
+#[derive(Clone, Copy)]
+struct Rotation {
+    primary: NonZeroU64,
+    backup: NonZeroU64,
+}
 impl RetainedPair {
     // There are just two slot pairs. Once a rotation is seen, no later pair
     // can make an in-place descriptor repair admissible.
-    fn add_missing(&self, count: Option<u8>) -> Option<u8> {
+    fn assess_repair(&self, plan: Result<u8, Rotation>) -> Result<u8, Rotation> {
         include!("repair_status.inc")
     }
 }
@@ -161,7 +166,7 @@ impl Slot {
     }
 }
 pub(super) struct RetainedRoots {
-    pub(super) missing_copies: Option<u8>,
+    repair_plan: Result<u8, Rotation>,
     tip: Record,
     // An agreeing pair contains two independently decoded, identical records.
     mirrors: [Option<Record>; 2],
@@ -175,10 +180,13 @@ enum WitnessGoal {
     RepairMissing,
 }
 impl RetainedRoots {
+    pub(super) fn missing_copies(&self) -> Option<u8> {
+        self.repair_plan.ok()
+    }
     // A zero count requires every used pair to mirror the full record, not
     // just the generation printed by status.
     pub(super) fn check_repair(&self, before: &Self) -> Result<(), Error> {
-        if self.roots == before.roots && self.missing_copies == Some(0) {
+        if self.roots == before.roots && self.missing_copies() == Some(0) {
             Ok(())
         } else {
             Err(Error::ReadbackMismatch)
@@ -403,7 +411,12 @@ impl MemberReader {
     pub(super) fn repair_missing(&self, scan: &RetainedRoots) -> Result<usize, Error> {
         // Preflight every parity before writing either one. Two valid unequal
         // records may describe interrupted publication; neither is damage.
-        let count = scan.missing_copies.ok_or(Error::RootRotationInProgress)?;
+        let count = scan
+            .repair_plan
+            .map_err(|r| Error::RootRotationInProgress {
+                primary: r.primary,
+                backup: r.backup,
+            })?;
         for &root in scan.roots.iter().rev() {
             if scan.mirrors[(root.stamp.generation.get() % 2) as usize].is_none() {
                 self.ensure_witnesses(root, scan, WitnessGoal::RepairMissing)?;
@@ -481,7 +494,7 @@ impl MemberReader {
     pub(super) fn retained_roots(&self, minimum: u64) -> Result<RetainedRoots, Error> {
         let mut records = Vec::with_capacity(4);
         let mut mirrors = [None; 2];
-        let mut missing_copies = Some(0);
+        let mut repair_plan = Ok(0);
         let mut pairs = [RootPair {
             primary: RootCopy::Blank,
             backup: RootCopy::Blank,
@@ -501,7 +514,7 @@ impl MemberReader {
                 backup: backup.observation(),
             };
             let retained = retain_pair(primary, backup, index == 1)?;
-            missing_copies = retained.add_missing(missing_copies);
+            repair_plan = retained.assess_repair(repair_plan);
             match retained {
                 RetainedPair::Unused => (),
                 RetainedPair::Single(r) => records.push(r),
@@ -530,7 +543,7 @@ impl MemberReader {
             }
         }
         Ok(RetainedRoots {
-            missing_copies,
+            repair_plan,
             tip: *tip,
             mirrors,
             roots: records.into_iter().map(|r| r.root).collect(),

@@ -1419,3 +1419,72 @@ fn status_reports_retirement_without_authorizing_reuse() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn repair_names_both_rotation_witnesses_without_replacing_either() {
+    use tidefs_canonical_frame::FRAME_BYTES as B;
+    use tidefs_local_member::LABEL_AREA_BYTES;
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let older = zstd::bulk::decompress(
+        include_bytes!("../../../crates/tidefs-local-member/tests/fixtures/retired-volume.img.zst"),
+        2228224,
+    )
+    .unwrap();
+    let later = zstd::bulk::decompress(
+        include_bytes!(
+            "../../../crates/tidefs-local-member/tests/fixtures/retired-before-window.img.zst"
+        ),
+        2228224,
+    )
+    .unwrap();
+    let backup = later.len() - LABEL_AREA_BYTES as usize;
+    for (parity, g) in [("even", 6usize), ("odd", 7)] {
+        // Recreate the cut after the new backup was written but before its
+        // primary. The other parity has just one valid copy, not a second plan.
+        let mut cut = later.clone();
+        let slot = (1 + g % 2) * B;
+        let other = 3 * B - slot;
+        cut[slot..slot + B].copy_from_slice(&older[slot..slot + B]);
+        if g == 6 {
+            cut[other..other + B].copy_from_slice(&older[other..other + B]);
+        }
+        cut[backup + other..backup + other + B].fill(0);
+        fs::write(&path, &cut).unwrap();
+        let flags = ["--devices", "member", "--canonical-member", MEMBER];
+        let status = report(cli(
+            t.path(),
+            &[&["pool", "status", POOL][..], &flags, &["--json"]].concat(),
+        ));
+        assert_eq!(status["generation"], g);
+        assert_eq!(
+            status["root_copy_repair"],
+            serde_json::json!({"state":"rotation-in-progress"})
+        );
+        assert_eq!(
+            status["retired_datasets"],
+            serde_json::json!([{"dataset_id":"dd".repeat(16),"type":"volume","generation":5,"transition_observed":g==6}])
+        );
+        let refused = cli(
+            t.path(),
+            &[
+                &["pool", "repair", POOL][..],
+                &flags,
+                &[
+                    "--expected-root-digest",
+                    status["root_digest"].as_str().unwrap(),
+                    "--json",
+                ],
+            ]
+            .concat(),
+        );
+        assert!(!refused.status.success() && refused.stdout.is_empty());
+        assert!(
+            fs::read(&path).unwrap() == cut,
+            "refusal changed the member"
+        );
+        let why = String::from_utf8_lossy(&refused.stderr);
+        assert!(why.contains(&format!("{parity} root pair is mid-rotation (primary: generation {}, backup: generation {g}); no descriptor copies repaired",g-2)),"{why}");
+    }
+}
