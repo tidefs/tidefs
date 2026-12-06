@@ -117,3 +117,9 @@ order. An empty accepted list cannot hide an allocation in that range. Even a
 fully verified reply cannot override the holder's recall floor. The proof
 assumes the map and frame identities have already been checked; it does not
 establish hash collision resistance or a property of TLS.
+
+`PeerFrame.v` models one source/sink setup. In every event sequence from an
+unused endpoint, a send requires a posted receive and authenticated readiness,
+and at most one send occurs. A ready message for a different session does not
+advance the state. TLS exporter separation, AEAD authentication and correct
+provider behavior are assumptions; this is not a cryptographic or NIC proof.
