@@ -5,8 +5,8 @@ use std::num::NonZeroU64;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES};
 use tidefs_local_member::{
-    FreshMember, JoinStatus, MemberIdentity, MemberReader, ReceiptOffer, VerifyInput, VerifyOffer,
-    LABEL_AREA_BYTES,
+    Error, FreshMember, JoinCommand, JoinRegistration, JoinStatus, MemberIdentity, MemberReader,
+    ReceiptOffer, VerifyInput, VerifyOffer, LABEL_AREA_BYTES,
 };
 
 struct Rtl {
@@ -18,15 +18,26 @@ struct Rtl {
 fn ctl(offer: &VerifyOffer) -> u8 {
     (offer[48] >> 3) & 15
 }
-fn decode(s: &str) -> io::Result<VerifyOffer> {
-    if s.len() != 114 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
+fn decode<const N: usize>(s: &str) -> io::Result<[u8; N]> {
+    if s.len() != 2 * N || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(io::Error::other(format!("bad RTL offer: {s}")));
     }
-    let mut dst = [0; 57];
+    let mut dst = [0; N];
     for (i, b) in dst.iter_mut().rev().enumerate() {
         *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).map_err(io::Error::other)?;
     }
     Ok(dst)
+}
+struct Edge {
+    before: VerifyOffer,
+    sampled: VerifyInput,
+    disposition: u8, // 0: no transfer, 1: accepted, 2: rejected
+}
+fn hex(line: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
+    for b in bytes.iter().rev() {
+        write!(line, "{b:02x}")?;
+    }
+    Ok(())
 }
 impl Rtl {
     fn open(sim: std::ffi::OsString) -> io::Result<Self> {
@@ -47,22 +58,55 @@ impl Rtl {
     }
     fn tick(&mut self, input: &VerifyInput) -> io::Result<VerifyOffer> {
         let mut line = Vec::with_capacity(433);
-        for b in input.iter().rev() {
-            write!(line, "{b:02x}")?;
+        hex(&mut line, input)?;
+        let edge = self.edge(line)?;
+        assert_eq!(edge.disposition, 0);
+        // A caller cannot assert START by writing the auxiliary input bus.
+        let mut expected = *input;
+        expected[32] &= !4;
+        assert_eq!(edge.sampled, expected);
+        Ok(edge.before)
+    }
+    fn descriptor(
+        &mut self,
+        command: &JoinCommand,
+        reg: &JoinRegistration,
+        live: bool,
+        sideband: &VerifyInput,
+    ) -> io::Result<Edge> {
+        let mut line = Vec::with_capacity(1000);
+        write!(line, "C {} ", u8::from(live))?;
+        for field in [
+            command.as_slice(),
+            reg.expected.as_slice(),
+            &reg.dataset.0,
+            &reg.payload_len.to_le_bytes(),
+            sideband.as_slice(),
+        ] {
+            hex(&mut line, field)?;
+            line.push(b' ');
         }
+        line.pop();
+        self.edge(line)
+    }
+    fn edge(&mut self, mut line: Vec<u8>) -> io::Result<Edge> {
         line.push(b'\n');
         self.input.write_all(&line)?;
         self.input.flush()?;
         let mut row = String::new();
         self.output.read_line(&mut row)?;
-        let (pre, post) = row
-            .trim_end()
-            .split_once(' ')
-            .ok_or_else(|| io::Error::other(format!("missing RTL samples: {row}")))?;
+        let fields: Vec<_> = row.split_whitespace().collect();
+        let [pre, post, sample, status] = fields.as_slice() else {
+            return Err(io::Error::other(format!("missing RTL samples: {row}")));
+        };
         let before = decode(pre)?;
         assert_eq!(before, self.offer, "offer changed between clocks");
         self.offer = decode(post)?;
-        Ok(before)
+        Ok(Edge {
+            before,
+            sampled: decode(sample)?,
+            disposition: status.parse().map_err(io::Error::other)?,
+        })
     }
     fn close(mut self) -> io::Result<()> {
         drop(self.input);
@@ -106,6 +150,7 @@ enum Case {
     Damaged,
     Early,
     Short,
+    Aliased,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -126,8 +171,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         version: 5,
         ordinal: 7,
     };
-    use Case::{Abort, Damaged, Early, Late, Short};
-    let cases = [Late, Abort, Damaged, Early, Short];
+    use Case::{Abort, Aliased, Damaged, Early, Late, Short};
+    let cases = [Late, Abort, Aliased, Damaged, Early, Short];
     let data = b"identical bytes at separate placements";
     let store = FreshMember::create_new(
         &path,
@@ -135,23 +180,113 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         2 * LABEL_AREA_BYTES + (cases.len() * FRAME_BYTES) as u64,
     )?;
     let mut session = store.receipt_session(NonZeroU64::new(0xabcd000123451234).unwrap())?;
+    let mut entries = Vec::new();
     let mut stale = None;
     let mut placements = Vec::new();
+    let mut previous_command = None;
     for case in cases {
-        let p = session.prepare(key, data)?;
+        let frame_key = if case == Early {
+            FrameKey {
+                kind: Kind::Metadata,
+                dataset: DatasetId([0xed; 16]),
+                ..key
+            }
+        } else {
+            key
+        };
+        let p = session.prepare(frame_key, data)?;
         let b = p.binding();
-        let write = p.submit();
+        // For one queue position, store the exact bytes that belonged to its
+        // predecessor, without changing its trusted owner or staging page.
+        let write = if case == Aliased {
+            p.submit_record(previous_command.unwrap())
+        } else {
+            p.submit()
+        };
         let command = write.command();
         let local = write.persist()?;
-        let resolved = session.resolve_join(&command)?;
-        let start = resolved.start;
-        let mut image = *resolved.image;
-        let mut init = start;
+        previous_command = Some(command);
+        entries.push((case, b, command, local));
+    }
+    let second = entries[1].2;
+    for (case, b, command, local) in entries {
+        let head = session.command_head()?.unwrap();
+        assert_eq!(head, command);
+        let registration = session.head_registration()?.unwrap();
+        let mut aux = [0; 216];
         if let Some(rx) = stale {
-            ReceiptOffer::drive(&rx, &mut init);
+            ReceiptOffer::drive(&rx, &mut aux);
         }
-        let pre = rtl.tick(&init)?;
-        session.observe_start(&command, ctl(&pre), &init, ctl(&rtl.offer))?;
+        if case == Aliased {
+            let before = session.command_positions();
+            assert_ne!(registration.expected, head);
+            let edge = rtl.descriptor(&head, &registration, true, &aux)?;
+            assert_eq!(edge.disposition, 2);
+            assert_eq!(edge.sampled[32] & 4, 0);
+            assert_eq!(ctl(&rtl.offer), 4);
+            // Revalidate the stored head before consuming it. No staging page
+            // is fetched. The completion belongs to this registration, not to
+            // the predecessor whose bytes were placed in its queue entry.
+            assert!(session.reject_invalid_head()?);
+            assert_eq!(session.command_positions(), (before.0, before.1 + 1));
+            let completion = session.poll_completion()?.unwrap();
+            assert_eq!(completion.binding, b);
+            assert_eq!(completion.status, JoinStatus::Invalid);
+            assert_eq!(*completion.digest(), [0; 32]);
+            assert!(session.poll_completion()?.is_none());
+            assert!(session.post_receipt(&b, &local).is_err());
+            placements.push(b.placement);
+            continue;
+        }
+        if case == Late {
+            let pos = session.command_positions();
+            // Direct START is not an alternate admission path, even if it is authentic.
+            let bypass = b.join_start();
+            rtl.tick(&bypass)?;
+            assert_eq!(ctl(&rtl.offer), 4);
+            let missing = rtl.descriptor(&head, &registration, false, &bypass)?;
+            assert_eq!(missing.disposition, 0);
+            assert_eq!(ctl(&rtl.offer), 4);
+            let mut reject = |candidate: &JoinCommand| -> Result<(), Box<dyn std::error::Error>> {
+                let edge = rtl.descriptor(candidate, &registration, true, &bypass)?;
+                assert_eq!(edge.disposition, 2, "invalid descriptor accepted");
+                assert_eq!(edge.sampled[32] & 4, 0);
+                assert_eq!(ctl(&rtl.offer), 4);
+                assert!(matches!(
+                    session.observe_start(&head, ctl(&edge.before), &edge.sampled, ctl(&rtl.offer)),
+                    Err(Error::ReceiptNotAdmitted)
+                ));
+                Ok(())
+            };
+            // A real, valid descriptor for a different queued operation, including its page.
+            reject(&second)?;
+            for i in 0..head.len() {
+                let mut changed = head;
+                changed[i] ^= 1;
+                reject(&changed)?;
+            }
+            assert!(!session.reject_invalid_head()?); // bad observation, not a bad stored head
+            assert_eq!(session.command_positions(), pos);
+            assert!(matches!(
+                session.post_receipt(&b, &local),
+                Err(Error::ReceiptNotAdmitted)
+            ));
+            assert!(session.receipt_head()?.is_none());
+        }
+        let admitted = rtl.descriptor(&head, &registration, true, &aux)?;
+        assert_eq!(admitted.disposition, 1);
+        let start = admitted.sampled;
+        // Only fetch staging bytes after the RTL accepts. The file adapter
+        // independently checks every descriptor byte before exposing the image.
+        let mut image = *session.resolve_join(&head)?.image;
+        session.observe_start(&head, ctl(&admitted.before), &start, ctl(&rtl.offer))?;
+        if case == Late {
+            let next = session.head_registration()?.unwrap();
+            let busy = rtl.descriptor(&second, &next, true, &[0; 216])?;
+            assert_eq!(busy.disposition, 0);
+            assert_eq!(busy.sampled[32] & 4, 0);
+            assert_eq!(ctl(&rtl.offer), 2);
+        }
         session.post_receipt(&b, &local)?;
         let rx = session.receipt_head()?.unwrap();
         if case == Damaged {
@@ -209,6 +344,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Early => assert_eq!(ctl(&rtl.offer), 9),
+            Aliased => unreachable!(),
             Short => {
                 assert_eq!(ctl(&rtl.offer), 1);
                 assert_eq!(rtl.offer[32] & 7, 1);
@@ -234,7 +370,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Late | Early => JoinStatus::StableLocal,
                 Abort => JoinStatus::Aborted,
                 Damaged => JoinStatus::IntegrityMismatch,
-                Short => JoinStatus::Invalid,
+                Short | Aliased => JoinStatus::Invalid,
             }
         );
         assert_eq!(
@@ -245,6 +381,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         stale = Some(rx);
         placements.push(b.placement);
     }
+    assert!(session.head_registration()?.is_none());
     drop(
         session
             .try_finish()
@@ -257,7 +394,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     rtl.close()?;
     println!(
-        "Retired five RTL joins: early and late StableLocal, Aborted, IntegrityMismatch, Invalid; reopened all placements"
+        "Dispatched five RTL joins, rejected one aliased queue head for its original owner, and reopened all six placements"
     );
     Ok(())
 }

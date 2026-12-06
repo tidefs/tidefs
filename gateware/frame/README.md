@@ -86,15 +86,29 @@ with the captured session, operation, ticket, binding handle **and** digest.
 An addressed abort suppresses a receipt on the same edge. An offered result
 stays unchanged until reset or take.
 
+[`rtl/tidefs_join_dispatch.sv`](rtl/tidefs_join_dispatch.sv) connects that
+slot to the file transport's 128-byte Join descriptor. The file session uses
+the queue position to supply an independent registration: the expected record,
+dataset and logical payload length. The dispatcher checks the entire proposed
+record, its v1 Join fields, and the 16-page staging window. On an idle,
+non-reset edge with a valid record and registration, it either emits a verifier
+start or signals rejection without fetching a frame. A busy slot does neither.
+The auxiliary bus can carry data, receipts and addressed aborts, but cannot
+start an operation. This interface assumes a trusted registration for the
+current queue position; it does not fetch queue entries or implement DMA.
+
 From the repository root, run `gateware/frame/rtl/check-join.sh` with Icarus
 Verilog on `PATH` and `TMPDIR` on a filesystem admitted by the file member.
 The Rust `rtl_join` example writes, syncs and reads back real temporary file
 placements. It drives the simulated port and passes the actual sampled offers
 to the file session's admission and completion code. The run exercises early
 and late receipts, a receipt racing an abort, a damaged data beat despite an
-earlier valid receipt, and an early LAST. It checks all five completions and
-reopens the original placements. The bad transfer changes the wire bytes, not
-the stored bytes. `StableLocal` here denotes the file adapter's local fence,
+earlier valid receipt, and an early LAST. A sixth queue entry contains the
+exact descriptor of its predecessor. The dispatcher rejects it before any
+staging read; the host checks the stored head and delivers one `Invalid` to
+the original owner, not to the named predecessor. A bad copy of a valid head
+does not consume it. All six file placements are reopened. The damaged data
+beat changes the wire bytes, not the stored bytes. `StableLocal` here denotes the file adapter's local fence,
 not a committed pool root. The handwritten RTL is not covered by the Kôika
 compiler proof; this test has no PCIe, DMA, or physical storage target.
 

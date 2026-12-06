@@ -161,6 +161,14 @@ pub struct ResolvedJoin<'a> {
     pub image: &'a [u8; FRAME_BYTES],
 }
 
+/// Trusted metadata for the command at the consumer position. `expected` is
+/// rebuilt from the submitted registration, never copied from the queue record.
+pub struct JoinRegistration {
+    pub expected: JoinCommand,
+    pub dataset: tidefs_canonical_frame::DatasetId,
+    pub payload_len: u32,
+}
+
 /// Constructed only after a successful write, covering sync and verified
 /// readback. The placement is still a candidate, not an acknowledged pool root.
 #[derive(Debug)]
@@ -288,6 +296,25 @@ impl ReceiptSession {
     pub fn command_head(&self) -> Result<Option<JoinCommand>, Error> {
         self.live()?;
         Ok(self.commands.head().map(|(_, record)| *record))
+    }
+
+    /// Sidecar for the current queue head. Do not select this using the
+    /// proposed record's address or operation. No staging bytes are fetched.
+    pub fn head_registration(&self) -> Result<Option<JoinRegistration>, Error> {
+        self.live()?;
+        Ok(self.commands.head().map(|(op, _)| {
+            let slot = self
+                .slots
+                .iter()
+                .find(|s| s.submitted.operation == *op)
+                .expect("queued binding");
+            let frame = &slot.submitted.placement.frame;
+            JoinRegistration {
+                expected: command::encode(&slot.submitted, slot.page),
+                dataset: frame.key.dataset,
+                payload_len: frame.payload_len,
+            }
+        }))
     }
 
     /// Reject a malformed record *stored at the head*. A caller's stale or

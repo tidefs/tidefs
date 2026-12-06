@@ -26,8 +26,8 @@ pub use pool::{
 // Keep the provisioning API spelling; observations and creation share one type.
 pub use pool::DatasetSpec as NewDataset;
 pub use receipt::{
-    LocalReceipt, PreparedFrame, ReceiptSession, ResolvedJoin, SubmittedFrame, VerifyInput,
-    VerifyOffer, WriteBinding,
+    JoinRegistration, LocalReceipt, PreparedFrame, ReceiptSession, ResolvedJoin, SubmittedFrame,
+    VerifyInput, VerifyOffer, WriteBinding,
 };
 pub use root::{PoolTree, RecoveredRoot, RootCopy, RootPair, RootSet, RootStamp};
 pub use tidefs_canonical_frame::DatasetId;
