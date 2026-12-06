@@ -7,6 +7,28 @@ pub(super) struct Part {
     pub(super) table: FramePlacement,
     pub(super) rows: Vec<u8>,
 }
+impl Part {
+    pub(super) fn visit_linked(
+        &self,
+        linked: &BTreeSet<NonZeroU64>,
+        mut visit: impl FnMut(NonZeroU64, &[u8]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut keys = linked.iter();
+        for row in Tree::Inodes.rows(&self.rows)? {
+            let (birth, raw) = row.split_at(8);
+            let k = NonZeroU64::new(u64::from_le_bytes(birth.try_into().unwrap()))
+                .ok_or(Error::InvalidNamespace)?;
+            if keys.next() != Some(&k) {
+                return Err(Error::InvalidNamespace);
+            }
+            visit(k, raw)?;
+        }
+        if keys.next().is_some() {
+            return Err(Error::InvalidNamespace);
+        }
+        Ok(())
+    }
+}
 pub(super) fn part(
     reader: &MemberReader,
     id: DatasetId,

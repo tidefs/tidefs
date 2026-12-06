@@ -72,16 +72,26 @@ impl AttachedNamespace {
             }
         }
     }
-    pub fn lookup(&self, name: &[u8]) -> Result<NonZeroU64, Error> {
-        self.fs()?.lookup(name).map(|(n, _)| n)
+    pub fn lookup(&mut self, name: &[u8]) -> Result<NonZeroU64, Error> {
+        match &mut self.0 {
+            State::Read(v) => v.lookup(name),
+            State::Edit { pool, id, .. } => {
+                pool.member.require_writer()?;
+                valid_name(name)?;
+                directory_observation::read(pool, *id)?
+                    .get(name)
+                    .copied()
+                    .ok_or(Error::NameNotFound)
+            }
+        }
     }
-    pub fn entries(&self) -> Result<Vec<(Vec<u8>, NonZeroU64)>, Error> {
-        Ok(self
-            .fs()?
-            .names
-            .iter()
-            .map(|(k, n)| (k.clone(), *n))
-            .collect())
+    pub fn entries(&mut self) -> Result<Vec<(Vec<u8>, NonZeroU64)>, Error> {
+        match &mut self.0 {
+            State::Read(v) => Ok(v.entries().map(|(k, n)| (k.to_vec(), n)).collect()),
+            State::Edit { pool, id, .. } => Ok(directory_observation::read(pool, *id)?
+                .into_iter()
+                .collect()),
+        }
     }
     /// Validate the open identity without loading attributes or file bytes.
     pub fn check_file(&mut self, n: NonZeroU64) -> Result<(), Error> {
@@ -324,6 +334,59 @@ mod barrier_tests {
             let view = rd.recover_pool(stamp.generation.get()).unwrap();
             assert_eq!(view.stamp(), stamp);
             assert_eq!(view.read_named_file(id, b"file").unwrap(), b"old-longer");
+        }
+    }
+
+    #[test]
+    fn directory_observations_cannot_lose_or_retarget_a_published_name() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for fault in ["missing", "retargeted", "listing"] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 52).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(id, b"a", b"A").unwrap();
+            p.create_file(id, b"b", b"B").unwrap();
+            drop(p);
+            let mut ns = AttachedNamespace::writable(&path, owner, id, 0).unwrap();
+            let n = ns.lookup(b"b").unwrap();
+            let tip = ns.barrier(None).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            assert!(matches!(ns.lookup(b"missing"), Err(Error::NameNotFound)));
+            assert_eq!(ns.entries().unwrap().len(), 2);
+            let State::Edit { pool, .. } = &mut ns.0 else {
+                unreachable!()
+            };
+            let Dataset::Filesystem(s) = pool.catalog.get_mut(&id.0).unwrap() else {
+                unreachable!()
+            };
+            if fault == "retargeted" {
+                s.names.insert(b"a".to_vec(), n);
+            } else {
+                s.names.remove(b"a".as_slice());
+            }
+            let r = if fault == "listing" {
+                ns.entries().map(drop)
+            } else {
+                ns.lookup(b"a").map(drop)
+            };
+            assert!(
+                matches!(r, Err(Error::InvalidNamespace)),
+                "unverified directory answer {fault}: {r:?}"
+            );
+            assert!(matches!(ns.barrier(None), Err(Error::WriterFenced)));
+            drop(ns);
+            assert!(std::fs::read(&path).unwrap() == before);
+            let reader = MemberReader::open(&path, owner).unwrap();
+            assert_eq!(
+                reader.recover_pool(tip.generation.get()).unwrap().stamp(),
+                tip
+            );
         }
     }
 

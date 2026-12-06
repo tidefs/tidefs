@@ -9,15 +9,8 @@ pub(super) fn binding(
     linked: &BTreeSet<NonZeroU64>,
     file: &FileData,
 ) -> Result<bool, Error> {
-    let mut keys = linked.iter();
     let mut found = false;
-    for row in Tree::Inodes.rows(&part.rows)? {
-        let (birth, raw) = row.split_at(8);
-        let k = NonZeroU64::new(u64::from_le_bytes(birth.try_into().unwrap()))
-            .ok_or(Error::InvalidNamespace)?;
-        if keys.next() != Some(&k) {
-            return Err(Error::InvalidNamespace);
-        }
+    part.visit_linked(linked, |k, raw| {
         if k == n {
             if file_data::root_ref(raw, reader.identity, id, n, part.table.frame.key.version)?
                 != file.root
@@ -26,10 +19,8 @@ pub(super) fn binding(
             }
             found = true;
         }
-    }
-    if keys.next().is_some() {
-        return Err(Error::InvalidNamespace);
-    }
+        Ok(())
+    })?;
     Ok(found)
 }
 pub(super) fn bind(

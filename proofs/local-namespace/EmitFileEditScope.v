@@ -8,6 +8,8 @@ Definition source := ["// SPDX-License-Identifier: GPL-2.0-only WITH Linux-sysca
  "use super::*;";
  "// Return the directory identity and authenticated inode-table payload, not the writer cache.";
  "pub(super) struct Part{pub(super) directory:FramePlacement,pub(super) table:FramePlacement,pub(super) rows:Vec<u8>}";
+ "impl Part{pub(super) fn visit_linked(&self,linked:&BTreeSet<NonZeroU64>,mut visit:impl FnMut(NonZeroU64,&[u8])->Result<(),Error>)->Result<(),Error>{";
+ "let mut keys=linked.iter();for row in Tree::Inodes.rows(&self.rows)?{let (birth,raw)=row.split_at("++EmitLinkedRows.width++");let k=NonZeroU64::new(u64::from_le_bytes(birth.try_into().unwrap())).ok_or(Error::InvalidNamespace)?;if keys.next()!=Some(&k){return Err(Error::InvalidNamespace);}visit(k,raw)?;}if keys.next().is_some(){return Err(Error::InvalidNamespace);}Ok(())}}";
  "pub(super) fn part(reader:&MemberReader, id:DatasetId, catalog:FramePlacement, bytes:&[u8])->Result<Part,Error>{";
  "let mut previous=None;let mut selected=None;for row in Tree::Catalog.rows(bytes)?{let (owner,link)=catalog_writer::read_row(row,reader.identity,catalog.frame.key.version,previous)?;previous=Some(owner.0);if owner==id{let catalog_writer::Link::Filesystem(manifest)=link else{return Err(Error::InvalidNamespace);};selected=Some(manifest);}}";
  "let manifest=selected.ok_or(Error::InvalidNamespace)?;let (directory,table)=table_refs(id,reader.identity,manifest.frame.key.version,&reader.read_frame(&manifest)?)?;Ok(Part{directory,table,rows:reader.read_frame(&table)?})}";

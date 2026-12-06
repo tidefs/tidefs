@@ -11,16 +11,8 @@ pub(super) fn observe<T>(
     let pin = pool.handles.entry(h)?;
     let file = &pin.file;
     let result = (|| {
-        let (stamp, roots) = pool.member.head.ok_or(Error::NoPublishedRoot)?;
         let reader = pool.member.reader();
-        let scan = reader.retained_roots(stamp.generation.get())?;
-        let root = volume_flush::held(&scan, stamp, roots)?;
-        let (_, catalog) = root.read_catalog(reader)?;
-        let part = file_edit_scope::part(reader, id, roots.catalog, &catalog)?;
-        let (names, linked) = directory_names::read_names(
-            &reader.read_frame(&part.directory)?,
-            part.directory.frame.key.version,
-        )?;
+        let (stamp, part, names, linked) = directory_observation::held(&pool.member, id)?;
         let is_linked = file_edit_receipt::binding(reader, id, n, &part, &linked, file)?;
         pin.check(is_linked, stamp)?;
         if !is_linked {

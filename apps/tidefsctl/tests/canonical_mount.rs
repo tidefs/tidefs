@@ -1843,7 +1843,7 @@ fn final_generation_refuses_only_renames_that_need_publication() {
         u64::MAX
     );
     drop(r);
-    let ns = AttachedNamespace::read_only(&path, ID, FS, u64::MAX).unwrap();
+    let mut ns = AttachedNamespace::read_only(&path, ID, FS, u64::MAX).unwrap();
     assert_eq!(ns.lookup(b"a").unwrap(), inode);
     assert_eq!(ns.lookup(b"b").unwrap(), inode);
     assert!(matches!(ns.lookup(b"c"), Err(Error::NameNotFound)));
@@ -1966,7 +1966,7 @@ fn unchanged_file_edits_require_the_linked_inode_without_publishing() {
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
-fn mounted_read_and_seek_do_not_treat_an_unreadable_inode_table_as_unlink() {
+fn mounted_file_and_directory_queries_do_not_treat_an_unreadable_inode_table_as_absence() {
     use rustix::fs::{seek, SeekFrom};
     use std::os::unix::fs::FileExt;
     use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
@@ -1982,7 +1982,7 @@ fn mounted_read_and_seek_do_not_treat_an_unreadable_inode_table_as_unlink() {
         .generation
         .get();
     drop(p);
-    for reading in [true, false] {
+    for op in ["read", "seek", "negative lookup", "open directory"] {
         let guard = mount(dir, true, floor);
         let file = fs::OpenOptions::new()
             .read(true)
@@ -2004,20 +2004,22 @@ fn mounted_read_and_seek_do_not_treat_an_unreadable_inode_table_as_unlink() {
         let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
         raw.write_all_at(&[before[at] ^ 1], at as u64).unwrap();
         raw.sync_all().unwrap();
-        let result = if reading {
-            file.read_at(&mut [0; 1], 0).map(|_| ())
-        } else {
-            seek(&file, SeekFrom::Hole(0))
-                .map(|_| ())
-                .map_err(io::Error::from)
+        let result = match op {
+            "read" => file.read_at(&mut [0; 1], 0).map(drop),
+            "seek" => seek(&file, SeekFrom::Hole(0))
+                .map(drop)
+                .map_err(io::Error::from),
+            "negative lookup" => fs::metadata(point.join("never-present")).map(drop),
+            _ => fs::read_dir(&point)
+                .and_then(|it| it.collect::<io::Result<Vec<_>>>())
+                .map(drop),
         };
         raw.write_all_at(&before[at..=at], at as u64).unwrap();
         raw.sync_all().unwrap();
         assert_eq!(
-            result
-                .expect_err("cached pin bypassed unreadable inode table")
-                .raw_os_error(),
-            Some(5)
+            result.expect_err(op).raw_os_error(),
+            Some(5),
+            "{op} bypassed unreadable inode table"
         );
         assert_eq!(file.sync_all().unwrap_err().raw_os_error(), Some(5));
         drop((raw, file));

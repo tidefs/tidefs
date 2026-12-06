@@ -6,6 +6,8 @@ use std::sync::{Arc, Weak};
 #[path = "attachment.rs"]
 mod attachment;
 pub use attachment::AttachedNamespace;
+#[path = "directory_observation.rs"]
+mod directory_observation;
 #[path = "exchange.rs"]
 mod exchange;
 #[path = "file_birth.rs"]
