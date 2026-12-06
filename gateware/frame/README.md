@@ -139,6 +139,12 @@ samples. Three inconsistent attempts return `WouldBlock` without a position.
 A refused read is an error, not a cursor of zero. Reads are allowed for the
 addressed session while open or draining, but not after release or reset.
 
+The host's register offsets and the [read decoder](rtl/tidefs_position_read.sv)
+come from the same [word map](../../proofs/frame-join/PositionRead.v). An invalid
+address, reserved lifecycle value, or read coincident with arm, close, release,
+reset, or a register write returns no acknowledgement and zero data. Run
+`gateware/frame/rtl/check-position-read.sh` to check the proof and both outputs.
+
 The file adapter uses the sampled position to look up a descriptor. Reading
 it does not advance the file queue, authorize a staging read, or prove that
 a command completed. Those transitions still require the corresponding

@@ -114,18 +114,15 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   // a held pre-admission error has a decision ahead of its ring consumer.
   reg invalid_pending;
   wire [63:0] decided_position=invalid_pending ? command_consumer+64'd1 : command_consumer;
-  wire read_cursor=command_reg_address==12'h058 || command_reg_address==12'h05c;
-  wire read_receipts=command_reg_address==12'h098 || command_reg_address==12'h09c;
-  wire read_completions=command_reg_address==12'h0d0 || command_reg_address==12'h0d4;
-  // Same addresses for staged writes and committed readback. Never expose the
-  // low-word shadow or infer credit from the producer or a write request.
-  wire read_credit=command_reg_address==12'h0d8 || command_reg_address==12'h0dc;
-  wire read_decided=command_reg_address==12'h10c || command_reg_address==12'h110;
-  wire [63:0] position_data=read_credit ? completion_consumer : read_completions ? completion_producer : read_decided ? decided_position : read_receipts ? receipt_consumer : command_consumer;
-  wire read_high=command_reg_address==12'h0dc || command_reg_address==12'h0d4 || command_reg_address==12'h05c || command_reg_address==12'h09c || command_reg_address==12'h110;
-  assign reg_read_ok=control_access && lifecycle!=DISARMED && reg_read && !reg_write &&
-                     (read_cursor || read_decided || read_receipts || read_completions || read_credit);
-  assign reg_read_data=!reg_read_ok ? 32'd0 : read_high ? position_data[63:32] : position_data[31:0];
+  // Feed the committed consumer, not the low-word write shadow. A refused
+  // read drives both response fields to zero, including on lifecycle edges.
+  tidefs_position_read positions(.reset(sideband[259]), .lifecycle(lifecycle),
+    .session_id(session_id), .control_session(control_session), .arm(arm),
+    .close_req(close_req), .release_req(release_req), .reg_read(reg_read),
+    .reg_write(reg_write), .command_reg_address(command_reg_address),
+    .command_consumer(command_consumer), .receipt_consumer(receipt_consumer),
+    .completion_producer(completion_producer), .completion_consumer(completion_consumer),
+    .decided_position(decided_position), .reg_read_ok(reg_read_ok), .reg_read_data(reg_read_data));
   wire producer_ok, receipt_producer_ok, completion_consumer_ok, abort_ok, abort_trigger;
   tidefs_abort_registers abort_regs(.clk(clk), .clear(!enabled || armed_now || lifecycle==DISARMED || released_now),
     .write_enabled(control_access && lifecycle!=DISARMED && reg_write && !reg_read),

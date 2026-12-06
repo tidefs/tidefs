@@ -17,14 +17,7 @@ pub(super) fn read_position(
     position: Position,
     mut word: impl FnMut(u16) -> std::io::Result<u32>,
 ) -> std::io::Result<u64> {
-    let low = match position {
-        Position::Consumer => 0x058,
-        Position::ReceiptConsumer => 0x098,
-        Position::CompletionProducer => 0x0d0,
-        Position::CompletionConsumer => 0x0d8,
-        Position::Admission => 0x10c,
-    };
-    let high = low + 4;
+    let (low, high) = include!("position_words.inc");
     for _ in 0..3 {
         let hi = word(high)?;
         let lo = word(low)?;

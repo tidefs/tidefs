@@ -66,6 +66,39 @@ module watermark_test;
     if ({reg_read_ok,reg_read_data}!=={ok,want}) $fatal(1,"position register %h",addr);
     tick; reg_read=0;
   end endtask
+  // No clock edges: exercise the instantiated read decoder without updating
+  // the source counters. Distinct halves detect both bank and slice swaps.
+  task check_position_map;
+    integer a; reg [32:0] expected;
+    begin
+      force dut.command_consumer    = 64'h1111_0001_2222_0002;
+      force dut.receipt_consumer    = 64'h3333_0003_4444_0004;
+      force dut.completion_producer = 64'h5555_0005_6666_0006;
+      force dut.completion_consumer = 64'h7777_0007_8888_0008;
+      force dut.decided_position    = 64'h9999_0009_aaaa_000a;
+      reg_read=1;
+      for (a=0;a<4096;a=a+1) begin
+        command_reg_address=a[11:0]; #1;
+        case (a)
+          'h058: expected={1'b1,32'h2222_0002}; 'h05c: expected={1'b1,32'h1111_0001};
+          'h098: expected={1'b1,32'h4444_0004}; 'h09c: expected={1'b1,32'h3333_0003};
+          'h0d0: expected={1'b1,32'h6666_0006}; 'h0d4: expected={1'b1,32'h5555_0005};
+          'h0d8: expected={1'b1,32'h8888_0008}; 'h0dc: expected={1'b1,32'h7777_0007};
+          'h10c: expected={1'b1,32'haaaa_000a}; 'h110: expected={1'b1,32'h9999_0009};
+          default: expected=0;
+        endcase
+        if ({reg_read_ok,reg_read_data}!==expected) $fatal(1,"misrouted position word %h",a);
+      end
+      command_reg_address=12'h0d8;
+      arm=1; #1; if ({reg_read_ok,reg_read_data}!==0) $fatal(1,"read on arm"); arm=0;
+      close_req=1; #1; if ({reg_read_ok,reg_read_data}!==0) $fatal(1,"read on close"); close_req=0;
+      release_req=1; #1; if ({reg_read_ok,reg_read_data}!==0) $fatal(1,"read on release"); release_req=0;
+      sideband[259]=1; #1; if ({reg_read_ok,reg_read_data}!==0) $fatal(1,"read on reset"); sideband[259]=0;
+      reg_read=0;
+      release dut.command_consumer; release dut.receipt_consumer; release dut.completion_producer;
+      release dut.completion_consumer; release dut.decided_position;
+    end
+  endtask
   integer n;
   initial begin
     registered[63:0]=64'h0000000000020001; registered[127:64]=session;
@@ -89,8 +122,10 @@ module watermark_test;
     tick; close_req=0; reg_write=0; #1;
     if ({accepted,rejected,read_offer[192],completion_offer[512]}!==4'b0100)
       $fatal(1,"closed slot started or completed new work");
-    command_valid=0; release_req=1; #1; if (released_now!==1) $fatal(1,"idle drain not released");
-    tick; release_req=0; arm=1; #1; if (armed_now!==0) $fatal(1,"reused just-released ID");
+    command_valid=0; read_word(12'h058,1,0); // draining owner can still read
+    release_req=1; #1; if (released_now!==1) $fatal(1,"idle drain not released");
+    tick; release_req=0; read_word(12'h058,0,0); // disarmed, previous ID still retained
+    arm=1; #1; if (armed_now!==0) $fatal(1,"reused just-released ID");
     session=session+1'b1; registered[127:64]=session; #1;
     if (armed_now!==1) $fatal(1,"fresh session did not arm after release");
     tick; arm=0;
@@ -119,6 +154,9 @@ module watermark_test;
     if ({accepted,rejected}!==2'b00) $fatal(1,"low consumer word returned completion credit");
     command_valid=0; word_write(12'h0dc,0,1);
     read_word(12'h0dc,1,0); read_word(12'h0d8,1,64);
+    // Fault injection, not a reachable transition in the normal lifecycle.
+    force dut.lifecycle=2'd3; read_word(12'h0d8,0,0);
+    release dut.lifecycle; dut.lifecycle=2'd1; read_word(12'h0d8,1,64);
     session=session-1'b1; read_word(12'h0d8,0,0); session=session+1'b1;
     reg_write=1; read_word(12'h0dc,0,0); reg_write=0;
     // Position zero aliases the same physical entry but is not position 64.
@@ -163,6 +201,8 @@ module watermark_test;
     if ({accepted,rejected}!==2'b00) $fatal(1,"completion exhaustion admitted command");
     tick; command_valid=0;
     if (completion_offer!==0 || read_offer!==0) $fatal(1,"exhausted ring started work");
+    check_position_map;
+    $display("Addressed position readback exposes only ten words of the active owner");
     $display("Unsigned admission order holds across bit 63 and does not wrap at MAX"); $finish;
   end
 endmodule

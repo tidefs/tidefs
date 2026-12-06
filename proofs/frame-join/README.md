@@ -529,3 +529,19 @@ freshly emitted SystemVerilog with the register used by all three banks.
 assumes binary inputs, the correct decoded address, and unsigned 32-bit words
 and 64-bit positions. It does not verify the printer, surrounding session and
 readback logic, synthesis, or physical MMIO delivery.
+
+### Position readback
+
+`PositionRead.read_exact` characterizes an acknowledged 32-bit read: the caller
+is the nonzero installed owner, the slot is open or draining, no lifecycle
+request or write races the read, and the address selects the specified half of
+one of the five positions. `refusal_zero` requires both a clear acknowledgement
+and zero data on refusal. `host_word` and `no_alias` relate the host offsets to
+the decoded register words in both directions.
+
+`gateware/frame/rtl/check-position-read.sh` checks those theorems and compares
+the generated decoder and Rust offsets with the files used by the dispatcher
+and host. The proof is of one binary sample given the five position values. It
+does not establish how those values advance, coherence across three register
+reads, or physical MMIO delivery. The dispatcher replay checks the wiring at
+all 4,096 addresses with distinct data in each of the ten halves.
