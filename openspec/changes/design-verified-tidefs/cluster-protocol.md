@@ -530,12 +530,19 @@ recovered permit with `Client::finish_return`. An OK is the quorum's original
 release index, not an acknowledgment of the checkpoint. Manual senders that
 need this recovery path must call `ReturnPermit::checkpoint` before sending.
 
+If only the trusted scope and identity survived, `ReturnPermit::recover_checkpoint`
+reads that scope's single authenticated slot without a grant number. Its
+`binding()` identifies the saved grant, **not necessarily the current grant**.
+An acknowledgment for an older return says nothing about a newer reservation.
+Prefer `recover` when the caller already knows which grant must return.
+
 The local slot contains the canonical 108-byte return and a 32-byte HMAC.
 Its key is derived from the holder's original private-key encoding with HKDF,
 a distinct local context and the exact enrolled leaf. The writer syncs a
 temporary file, renames it over the slot, then syncs the directory. Recovery
 checks the burned-incarnation marker, file size, tag, canonical encoding,
-scope and grant. It cannot change the recall round or start a new holder.
+and scope. `recover` also checks the expected grant. Neither call can change
+the recall round or start a new holder.
 The private directory must not be copied, rolled back or shared with another
 active copy of the identity. Authentication does not protect against a holder
 that controls the key and lies about its own drain.
@@ -552,7 +559,8 @@ exercise three cases with three voter processes and loopback TLS:
 A superseded uncommitted round and an evicted historical receipt cannot be
 reconstructed from local evidence. These tests kill processes, not the kernel
 or the holder's storage device. They do not qualify power-loss persistence,
-RDMA drain, or fencing of a dead holder.
+RDMA drain, or fencing of a dead holder. The [holder VM restart test](four-guest-quorum.md#cold-restart-of-a-reader)
+checks the same distinction across a fresh guest kernel.
 
 ### Separate server admission for recalls
 

@@ -88,6 +88,22 @@ impl ReturnPermit {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
+        let saved = Self::recover_checkpoint(state_dir, scope, roots, chain, key)?;
+        if saved.record.grant != grant {
+            return Err(invalid());
+        }
+        Ok(saved)
+    }
+    /// Load only the authenticated return in this known scope's single slot.
+    /// Its grant may be older than a current reservation: check binding() and
+    /// attribute any receipt only to that return. Never opens an admission gate.
+    pub fn recover_checkpoint(
+        state_dir: &Path,
+        scope: Scope,
+        roots: RootCertStore,
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+    ) -> io::Result<Self> {
         let leaf = chain.first().ok_or(io::ErrorKind::InvalidInput)?.clone();
         let marker = std::fs::symlink_metadata(state_dir.join(name(scope, "once")))?;
         if !marker.is_file() || marker.len() != 0 {
@@ -108,7 +124,7 @@ impl ReturnPermit {
         }
         hmac::verify(&mac_key(&leaf, &key), &raw, &tag).map_err(|_| invalid())?;
         let record = Recall::from_record(&raw)?;
-        if record.scope != scope || record.grant != grant {
+        if record.scope != scope {
             return Err(invalid());
         }
         Ok(Self {

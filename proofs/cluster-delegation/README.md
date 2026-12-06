@@ -160,7 +160,10 @@ holder's drain check and the pinned voter's authenticated receipt. It does not
 establish that a voter will reply or a worker will get CPU time.
 `recovered_return_requires_drain` traces a recovered checkpoint to an earlier
 drained permit; `burned_gate_only_replays` rules out acquiring or changing a
-permit after death. These claims assume the private slot exposes a complete
+permit after death. `old_checkpoint_keeps_writer_waiting` connects recovered
+serials to the waiting-writer model: a historical receipt names an earlier
+release, and even a committed return of that old serial retains the newer row.
+These claims assume the private slot exposes a complete
 authenticated installed value, not that any particular storage device survives
 a power cut.
 

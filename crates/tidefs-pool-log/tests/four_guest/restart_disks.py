@@ -4,6 +4,24 @@ import os
 from pathlib import Path
 
 
+def private_disk(images, out, slot, reopening, prefix):
+    if reopening != (slot in images):
+        raise ValueError('only initial boot may create an image')
+    path = Path(out) / f'{prefix}{slot}.tidefs-test.raw'
+    if not reopening:
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600), 'wb') as f:
+            f.write(f'TideFS/new-disk/1/{slot}'.encode())
+            f.truncate(64 * 1024 * 1024)
+            f.flush()
+            os.fsync(f.fileno())
+            st = os.fstat(f.fileno())
+            images[slot] = st.st_dev, st.st_ino
+    st = path.lstat()
+    if (st.st_dev, st.st_ino) != images[slot]:
+        raise RuntimeError('guest image replaced')
+    return path
+
+
 class Restart:
     def __init__(self):
         self.phase = 0
@@ -12,21 +30,9 @@ class Restart:
         self.boots = {}
 
     def disk(self, out, slot, reopening):
-        if slot not in (1, 2, 3) or reopening != (slot in self.images):
-            raise ValueError('only initial boot may create a voter image')
-        path = Path(out) / f'voter{slot}.tidefs-test.raw'
-        if not reopening:
-            with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600), 'wb') as f:
-                f.write(f'TideFS/new-disk/1/{slot}'.encode())
-                f.truncate(64 * 1024 * 1024)
-                f.flush()
-                os.fsync(f.fileno())
-                st = os.fstat(f.fileno())
-                self.images[slot] = st.st_dev, st.st_ino
-        st = path.lstat()
-        if (st.st_dev, st.st_ino) != self.images[slot]:
-            raise RuntimeError('voter image replaced')
-        return path
+        if slot not in (1, 2, 3):
+            raise ValueError('not a voter slot')
+        return private_disk(self.images, out, slot, reopening, 'voter')
 
     def change(self, action, slot, stop, start):
         if self.phase >= 3 or action != ('OFF', 'ONE', 'REST')[self.phase]:

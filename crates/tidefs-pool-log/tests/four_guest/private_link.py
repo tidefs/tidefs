@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Private guest Ethernet fixture; no host interface, NAT or packet capture.
 
-Usage: python3 private_link.py [--partition | --restart | --rxe | --rxe-flight | --rxe-loss] BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
+Usage: python3 private_link.py [--partition | --restart | --rxe | --rxe-flight | --rxe-loss | --holder-saved | --holder-pinned] BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
 BOOT takes kernel, initrd, inherited datagram FD, MAC. Its stdin/stdout are
-one VM's serial console. IMAGE_DIR contains guest1.gz through guest4.gz (guest5.gz for --rxe).
+one VM's serial console. IMAGE_DIR contains guest1.gz through guest4.gz (also guest5.gz for RXE or holder restart). Holder restart needs guest5-reopen.gz.
 """
 import collections
 from contextlib import ExitStack
@@ -29,12 +29,13 @@ def kill_owned(proc):
     return proc.wait(timeout=5)
 
 
-def run(boot, kernel, images, out, partition=None, restart=None, rxe=None):
+def run(boot, kernel, images, out, partition=None, restart=None, rxe=None, holder=None):
     out.mkdir(mode=0o700, exist_ok=False)
     ports, procs, logs, partial, boot_ids = {}, {}, {}, {}, {}
     listening, stopped = set(), []
     traffic = collections.Counter()
-    macs = {i: bytes((2, 0, 0, 0, 9, i)) for i in range(1, 6 if rxe else 5)}
+    macs = {i: bytes((2, 0, 0, 0, 9, i)) for i in range(1, 6 if (rxe or holder) else 5)}
+    endpoints = rxe or holder
     client_done = client_passed = False
     with ExitStack() as stack:
         sel = stack.enter_context(selectors.DefaultSelector())
@@ -49,6 +50,8 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None):
                 cmd = [boot, kernel, images / f'guest{i}{suffix}.gz', str(end.fileno()), mac.hex(':')]
                 if restart and i != 4:
                     cmd.append(restart.disk(out, i, reopening))
+                if holder and i == 5:
+                    cmd.append(holder.disk(out, reopening))
                 proc = subprocess.Popen(cmd, pass_fds=(end.fileno(),), stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 procs[i] = proc
@@ -68,7 +71,7 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None):
             listening.discard(i)
 
         def start_again(i):
-            require(i in stopped, 'reopening a live voter')
+            require(i in stopped, 'reopening a live guest')
             spawn(i, True)
             stopped.remove(i)
 
@@ -77,20 +80,20 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None):
 
         deadline = time.monotonic() + 130
         while True:
-            require(time.monotonic() < deadline, 'four-guest deadline expired')
+            require(time.monotonic() < deadline, 'guest fixture deadline expired')
             for key, _ in sel.select(0.1):
                 kind, i = key.data
-                if (restart or rxe and rxe.loss) and (i in stopped or key.fileobj is not (ports[i] if kind == 'wire' else procs[i].stdout)):
+                if (restart or holder or rxe and rxe.loss) and (i in stopped or key.fileobj is not (ports[i] if kind == 'wire' else procs[i].stdout)):
                     continue  # Discard stale events from a reaped VM.
                 if kind == 'wire':
                     # A stop may retire this descriptor in the same selector batch.
-                    if i in stopped or client_done or rxe and i in rxe.done:
+                    if i in stopped or client_done or (endpoints and i in endpoints.done):
                         continue
                     frame = ports[i].recv(65535)
                     if len(frame) < 14:
                         continue
                     for j, mac in macs.items():
-                        if rxe and j in rxe.done:
+                        if endpoints and j in endpoints.done:
                             continue
                         if j != i and j not in stopped and (frame[0] & 1 or frame[:6] == mac):
                             if partition and partition.drop(i, j):
@@ -105,12 +108,20 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None):
                                 dst = int.from_bytes(frame[off+2:off+4], 'big')
                                 for svc in (19201, 19202):
                                     if svc in (src, dst):
-                                        profile = partition or restart
+                                        profile = partition or restart or holder
                                         traffic[profile.phase if profile else len(stopped), i, j, svc] += 1
                     continue
                 chunk = os.read(key.fd, 65536)
                 if not chunk:
                     sel.unregister(key.fileobj)
+                    if holder and i in (4, 5):
+                        require(procs[i].wait(timeout=5) == 0 and i in holder.passed and i in holder.done,
+                                f'holder disk guest {i} failed (inspect console)')
+                        holder.exited.add(i)
+                        if holder.exited == {4, 5}:
+                            holder.check(stopped, traffic)
+                            return
+                        continue
                     if rxe and i in (4, 5):
                         require(procs[i].wait(timeout=5) == 0 and i in rxe.done and i in rxe.passed,
                                 f'RDMA guest {i} failed (inspect its console)')
@@ -156,10 +167,18 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None):
                     line = line.rstrip(b'\r')
                     if m := re.fullmatch(rb'S9-BOOT-ID=([a-f0-9-]{36})', line):
                         boot_ids[i] = m[1]
+                        if holder:
+                            holder.record_boot(i, m[1])
                         if restart:
                             restart.record_boot(i, m[1])
                     if line == f'S9-VOTER-LISTEN {i}'.encode() and i <= 3:
                         listening.add(i)
+                    if holder and i in (4, 5):
+                        def tell_writer(msg):
+                            procs[4].stdin.write(msg + b'\n')
+                            procs[4].stdin.flush()
+                        holder.console(i, line, listening, stop_owned, start_again, tell_writer)
+                        continue
                     if rxe and i in (4, 5):
                         if i == 4 and line == b'S9-KILL-SOURCE':
                             require(rxe.loss and not stopped and listening == {1, 2, 3} and
@@ -222,7 +241,7 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None):
 
 if __name__ == '__main__':
     args = sys.argv[1:]
-    profile = restart = rxe = None
+    profile = restart = rxe = holder = None
     if args[:1] == ['--partition']:
         from partition_links import Partition
         profile = Partition()
@@ -235,6 +254,10 @@ if __name__ == '__main__':
         from rxe_link import RxeLink
         rxe = RxeLink(flight=args[0] == '--rxe-flight', loss=args[0] == '--rxe-loss')
         args = args[1:]
+    elif args[:1] in (['--holder-saved'], ['--holder-pinned']):
+        from holder_restart import HolderRestart
+        holder = HolderRestart(args[0].removeprefix('--holder-').upper().encode())
+        args = args[1:]
     if len(args) != 4:
         sys.exit(__doc__)
-    run(*(Path(x).resolve() for x in args), partition=profile, restart=restart, rxe=rxe)
+    run(*(Path(x).resolve() for x in args), partition=profile, restart=restart, rxe=rxe, holder=holder)

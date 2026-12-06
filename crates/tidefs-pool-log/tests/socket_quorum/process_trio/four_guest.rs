@@ -93,3 +93,6 @@ mod client;
 #[cfg(feature = "native-peer-tests")]
 #[path = "four_guest/rxe.rs"]
 mod rxe;
+
+#[path = "four_guest/holder_disk.rs"]
+mod holder_disk;

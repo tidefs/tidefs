@@ -150,6 +150,43 @@ The [crash-replay model](../../../proofs/cluster-delegation/CrashReplay.v)
 assumes a preserved committed prefix; it does not prove that the underlying
 filesystem or drive survives physical power loss.
 
+## Cold restart of a reader
+
+A rebooted reader can deliver a saved return, but a reboot cannot drain a
+pinned read. These two profiles use five VMs. The three voters and the writer
+stay live while the host kills and reaps the reader. A fresh reader kernel
+mounts the same ext4 disk and refuses to start the burned holder incarnation.
+It reads its saved permit **before** connecting to the writer. It gets no
+grant number or return bytes from the writer, host or a pre-crash process.
+
+Each run first commits a return for one read grant, then stages a read under a
+second grant. The writer queues behind the second grant. The run differs only
+in when the reader stops:
+
+| Reader cut | What the writer observes |
+| --- | --- |
+| `--holder-saved`: the recalled read refuses publication without changing the destination, drains, and the reader checkpoints the second grant's return. | The writer keeps the same ticket while the reader is off and after it boots. Only delivery of the second return lets the writer acquire, commit random bytes and read them back. |
+| `--holder-pinned`: the staged read still has a pin; the disk contains only the first grant's return. | The replacement twice receives the original release index for the first grant. The writer still has its waiting ticket for the second. |
+
+To reproduce, provision a fresh roster using
+`process_trio::four_guest::holder_disk::provision` instead of `four_guest::provision`.
+Give each guest only its own bundle. Build the first three images as ordinary
+voters. In `guest4.gz`, run `holder_disk::writer`; in `guest5.gz`, run
+`holder_disk::reader`; in `guest5-reopen.gz`, run `holder_disk::reopened`.
+Prefix each test name with `process_trio::four_guest::`. Guests 4 and 5 also
+use TCP 19308 on their private link to schedule checks. This connection
+cannot release a grant. Give only guest 5 a persistent block device, with the
+same first-boot marker, size check and mount-only reopen procedure as the
+voter disk test, using slot 5. Run `private_link.py` once per profile with a
+new output directory for each run.
+
+Four fresh runs per profile checked six distinct kernel boots each. The
+[return-replay model](../../../proofs/cluster-delegation/RecallWorker.v)
+proves that a receipt or release for another grant cannot remove the current
+reader or activate the writer. The experiment checks a VM process kill after a
+completed save, not a power cut during a disk flush, loss of a physical host,
+or DMA fencing. No RDMA device participates in this test.
+
 ## Scope
 
 Both surviving voters served as replacement leader in the VM-stop runs. The
@@ -157,7 +194,7 @@ partition runs additionally cover catch-up of still-running voters, not restart
 of a failed voter. The guests used separate RAM-backed ext4 filesystems on one
 physical machine. The cold-restart profile tests voter disk images across VM
 death on that same host, not a host power cut or independent disk failures.
-None of these profiles tests holder restart, gives a failover time bound, or
-combines RDMA with quorum loss. The [five-guest peer read](five-guest-rxe.md)
+Only the reader-restart profiles reboot a holder. None gives a failover time
+bound or combines a holder restart with RDMA. The [five-guest peer read](five-guest-rxe.md)
 stops a voter leader between two completed software RDMA frame transfers. The delegation models describe grant
 retention and return; they do not prove Raft or the hypervisor.

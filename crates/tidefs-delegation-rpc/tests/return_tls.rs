@@ -343,6 +343,16 @@ fn checkpoint_binds_record_holder_key_and_burned_incarnation() {
             who.key.clone_key(),
         )
     };
+    let saved = |scope, who: &Leaf| {
+        ReturnPermit::recover_checkpoint(
+            dir.path(),
+            scope,
+            roots.clone(),
+            vec![who.cert.clone()],
+            who.key.clone_key(),
+        )
+    };
+    assert!(saved(scope, &me).is_err());
     assert!(recover(scope, r.grant, &me).is_err());
     let old = h.recall(&r).unwrap().unwrap();
     old.checkpoint().unwrap();
@@ -354,6 +364,8 @@ fn checkpoint_binds_record_holder_key_and_burned_incarnation() {
     let replay = recover(scope, r.grant, &me).unwrap();
     assert_eq!(replay.binding().0, &later);
     assert!(replay.checkpoint().is_err());
+    assert_eq!(saved(scope, &me).unwrap().binding(), replay.binding());
+    assert!(saved(scope, &other).is_err());
     assert!(recover(scope, nz(5), &me).is_err());
     assert!(recover(scope, r.grant, &other).is_err());
     let entries = || fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path());
@@ -396,6 +408,7 @@ fn checkpoint_binds_record_holder_key_and_burned_incarnation() {
         .with_extension("returned");
     fs::copy(slot, other_slot).unwrap();
     assert!(recover(second, r.grant, &me).is_err());
+    assert!(saved(second, &me).is_err());
     fs::remove_file(once).unwrap();
     assert!(recover(scope, r.grant, &me).is_err());
 }

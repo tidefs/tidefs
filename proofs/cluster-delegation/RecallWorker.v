@@ -1,6 +1,7 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import List PeanoNat Bool Lia.
 Require Import ReleaseReceipt.
+Require WriterWait.
 (* One installed grant and one enrolled principal. Key is the complete bound
    return in ReleaseReceipt; order is the recall index. Ready is supplied only
    by the drained holder gate. Network errors, cancel and pauses are Quiet. *)
@@ -55,3 +56,30 @@ Proof. simpl. intro H. apply local_provenance. now right. Qed.
 Theorem burned_gate_only_replays es p suffix : disk (local_run es)=Some p ->
  fold_left local_step suffix (local_step (local_run es) Died)=Local false None (Some p).
 Proof. simpl. intros ->. induction suffix as [|e suffix IH]; simpl; auto. destruct e; exact IH. Qed.
+
+(* Scope-only recovery reads an authenticated record, not the latest grant.
+   For one enrolled scope let serial_of decode its grant. A historical reply
+   changes no rows; without it, allow even a committed release of the saved
+   serial (a stronger adversary than refusal). Neither affects another grant. *)
+Definition replay_effect cap hist p who (serial_of:permit -> nat) (committed:bool) :=
+ match lookup (key p) (cache cap hist) with
+ | Some (_,i) => (Some i,WriterWait.NoEffect)
+ | None => (None,if committed then WriterWait.DropRow who (serial_of p) else WriterWait.NoEffect)
+ end.
+Theorem old_checkpoint_keeps_writer_waiting cap hist p who serial_of committed b current writer :
+ serial_of p <> current -> WriterWait.holds b who current ->
+ let '(ack,e) := replay_effect cap hist p who serial_of committed in
+ let after := WriterWait.waiting_step writer b e in
+ WriterWait.holds after who current /\ WriterWait.activate after writer = after /\
+ (forall i, ack=Some i -> In (Returned (key p) i) hist).
+Proof. intros N H. unfold replay_effect.
+ destruct (lookup (key p) (cache cap hist)) as [[k i]|] eqn:E.
+ - split; [exact H|]. split; [now apply (WriterWait.holding_blocks _ who current)|].
+   intros j [= <-]. exact (proj2 (ack_requires_exact_release _ _ _ _ E)).
+ - destruct committed; simpl.
+   + assert (A:WriterWait.holds (WriterWait.waiting_step writer b
+            (WriterWait.DropRow who (serial_of p))) who current).
+     { apply WriterWait.hold_wait_step; [exact H|]. simpl. intuition. }
+     split; [exact A|]. split; [exact (WriterWait.holding_blocks _ _ _ _ A)|discriminate].
+   + split; [exact H|]. split; [now apply (WriterWait.holding_blocks _ who current)|discriminate].
+Qed.
