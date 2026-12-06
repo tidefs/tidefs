@@ -981,3 +981,127 @@ fn offline_volume_status_counts_only_current_mapped_logical_bytes() {
     }
     assert!(damaged == fs::read(&path).unwrap());
 }
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn discover_labelled_members_without_claiming_recovery() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_local_member::{FreshMember, MemberIdentity, LABEL_AREA_BYTES};
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("one");
+    let b = dir.path().join("two");
+    let size = 2 * LABEL_AREA_BYTES + 4096;
+    let first = MemberIdentity {
+        pool: [0xaa; 16],
+        member: [0xbb; 16],
+    };
+    let second = MemberIdentity {
+        pool: [0xcc; 16],
+        member: [0xdd; 16],
+    };
+    // Both files have verified identity sectors but no published root.
+    drop(FreshMember::create_new(&a, first, size).unwrap());
+    let owner = FreshMember::create_new(&b, second, size).unwrap();
+    let scan = || {
+        cli(
+            dir.path(),
+            &[
+                "pool",
+                "scan",
+                "--canonical",
+                "--json",
+                "--devices",
+                "one",
+                "two",
+            ],
+        )
+    };
+    let busy = scan();
+    assert!(!busy.status.success() && busy.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&busy.stderr).contains("MemberBusy"),
+        "{}",
+        String::from_utf8_lossy(&busy.stderr)
+    );
+    drop(owner);
+    let before = fs::read(&b).unwrap();
+    let labels = report(scan());
+    assert_eq!(
+        labels,
+        serde_json::json!({"format":"canonical-member-v1", "verification":"identity-labels-only", "devices":[
+            {"path":"one", "pool_id":POOL, "member_id":MEMBER},
+            {"path":"two", "pool_id":"cc".repeat(16), "member_id":"dd".repeat(16)}
+        ]})
+    );
+    let status = cli(
+        dir.path(),
+        &[
+            "pool",
+            "status",
+            POOL,
+            "--devices",
+            "one",
+            "--canonical-member",
+            MEMBER,
+        ],
+    );
+    assert!(!status.status.success() && status.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&status.stderr).contains("NoPublishedRoot"));
+    assert!(before == fs::read(&b).unwrap());
+    // A report must not erase the identity of a good path in machine output.
+    let opaque = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"not-utf8-\xff");
+    fs::hard_link(&a, dir.path().join(opaque)).unwrap();
+    let probe = |json: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.current_dir(dir.path())
+            .args(["pool", "scan", "--canonical"]);
+        if json {
+            cmd.arg("--json");
+        }
+        cmd.args(["--devices", "one"]).arg(opaque).output().unwrap()
+    };
+    let text = probe(false);
+    assert!(text.status.success());
+    assert!(String::from_utf8_lossy(&text.stdout).contains("roots not checked"));
+    let refused_path = probe(true);
+    assert!(!refused_path.status.success() && refused_path.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused_path.stderr).contains("non-UTF-8"));
+    // Neither conflicting valid sectors nor identical invalid ones identify this file.
+    let mut other = [0; 4096];
+    fs::File::open(&a)
+        .unwrap()
+        .read_exact_at(&mut other, 0)
+        .unwrap();
+    let raw = fs::OpenOptions::new().write(true).open(&b).unwrap();
+    raw.write_all_at(&other, size - LABEL_AREA_BYTES).unwrap();
+    let refused = || {
+        let out = scan();
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("LabelMismatch"));
+    };
+    refused();
+    // Two genuine matching labels from a larger member must not verify in
+    // this file, even though their checksum and embedded IDs are correct.
+    let larger = dir.path().join("larger");
+    drop(FreshMember::create_new(&larger, second, size + 4096).unwrap());
+    fs::File::open(&larger)
+        .unwrap()
+        .read_exact_at(&mut other, 0)
+        .unwrap();
+    for offset in [0, size - LABEL_AREA_BYTES] {
+        raw.write_all_at(&other, offset).unwrap();
+    }
+    let wrong_size = fs::read(&b).unwrap();
+    refused();
+    assert!(wrong_size == fs::read(&b).unwrap());
+    // Isolate checksum damage: start from a sector with the correct size.
+    fs::File::open(&a)
+        .unwrap()
+        .read_exact_at(&mut other, 0)
+        .unwrap();
+    other[4095] ^= 1;
+    for offset in [0, size - LABEL_AREA_BYTES] {
+        raw.write_all_at(&other, offset).unwrap();
+    }
+    refused();
+}

@@ -94,6 +94,12 @@ A second block-device test flushed successfully, damaged a distinct volume refer
 
 Run only in a disposable guest with no existing ublk exports, `prlimit` from util-linux, `TMPDIR` on an admitted local filesystem and `/dev/ublk-control`: `TIDEFS_TEST_ISOLATED_UBLK=1 cargo test --locked -p tidefsctl --features block-volume --test canonical_block -- --ignored`. Set `TIDEFS_TEST_CUT_IMAGE` to a new file path to retain the interrupted healthy-control image before recovery. The [captured member and history](../../../crates/tidefs-local-member/tests/fixtures/README.md) are also replayed by the ordinary storage tests without root or ublk.
 
+### Discover canonical file identities
+
+`tidefsctl pool scan --canonical --devices FILE... [--json]` reports the pool and member IDs on each named file, in argument order. It reads both identity sectors under a shared lock and requires both to match the canonical encoding for the actual file size. An unreadable, busy or mismatched member makes the command fail without printing a partial inventory. Each file is observed separately; this is not a simultaneous view of a pool. `--json` requires UTF-8 paths.
+
+The result verifies **identity labels only**. Even a member with no published root can have valid labels. Use `pool status` with the reported IDs to check the published root and its data. Scan neither imports nor repairs the member.
+
 ### Read-only status of a canonical member
 
 `tidefsctl pool status POOL_ID --canonical-member MEMBER_ID --devices MEMBER_FILE [--minimum-generation N] [--expected-root-digest DIGEST] [--check-append-space] [--json]` takes a shared lock and verifies the retained graphs before reporting a generation and root digest. It does not repair slots, advance ownership, or fall back to another format. A writer holding the file, conflicting descriptors, a damaged reachable frame, or a root below the requested floor produces an error rather than a partial success report.
