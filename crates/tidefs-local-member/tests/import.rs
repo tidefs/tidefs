@@ -396,6 +396,20 @@ fn exact_source_refusal_precedes_repair_and_append_for_both_writers() {
             Err(Error::RootDigestMismatch)
         ));
         assert_eq!(fs::read(&path).unwrap(), before);
+        // A matching digest grants no permission to repair for the wrong
+        // dataset kind. The admitted path below proves repair was needed.
+        if filesystem {
+            assert!(matches!(
+                AttachedVolume::open_exact(&path, ID, V, g, latest.digest),
+                Err(Error::VolumeNotFound)
+            ));
+        } else {
+            assert!(matches!(
+                AttachedNamespace::writable_exact(&path, ID, V, g, latest.digest),
+                Err(Error::FilesystemNotFound)
+            ));
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
         // A lower floor does not request the older generation. Exact refers to
         // the digest selected by this scan, not to the subsequent takeover root.
         let successor = attach(g - 1, latest.digest).unwrap();

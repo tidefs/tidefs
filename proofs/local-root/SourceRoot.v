@@ -21,3 +21,22 @@ Definition run {S A} expected scan (state:S) (take:Permit->S->(Error+A)*S) := ma
 Theorem stale_before_takeover {S A} d p (s:S) (take:Permit->S->(Error+A)*S) : d<>digest p -> run (Some d) (inr p) s take=(inl mismatch_error,s).
 Proof. unfold run,review,gate,differs;destruct (eqd d (digest p));congruence. Qed.
 End Review.
+
+(* The recovered permit carries the catalog checked by both writable attachment
+   kinds. Admission may refuse a selected source; it cannot elect another one. *)
+Section Dataset.
+Context {Digest Permit Error:Type} (eqd:forall x y:Digest,{x=y}+{x<>y})
+ (mismatch:Error) (digest:Permit->Digest) (dataset:Permit->Error+unit).
+Definition admit expected scan : Error+Permit := match review eqd mismatch digest expected scan with
+ | inl e=>inl e | inr p=>match dataset p with inl e=>inl e | inr _=>inr p end end.
+Theorem admitted_exact expected scan p : admit expected scan=inr p <->
+ scan=inr p /\ (expected=None \/ expected=Some(digest p)) /\ dataset p=inr tt.
+Proof. unfold admit;split.
+ - destruct (review _ _ _ _ _) as [e|q] eqn:R;[discriminate|].
+   destruct (dataset q) as [e|[]] eqn:A;[discriminate|]. intros [= <-];apply permit_exact in R;tauto.
+ - intros (S&E&A). rewrite (proj2 (permit_exact _ _ _ _ _ _) (conj S E)),A;reflexivity. Qed.
+Theorem refused_dataset_before_repair {State Reply} expected p e (s:State) (take:Permit->State->(Error+Reply)*State) :
+ (expected=None \/ expected=Some(digest p)) -> dataset p=inl e ->
+ (match admit expected (inr p) with inl err=>(inl err,s) | inr q=>take q s end)=(inl e,s).
+Proof. intros E A;unfold admit;rewrite (proj2 (permit_exact _ _ _ _ _ _) (conj eq_refl E)),A;reflexivity. Qed.
+End Dataset.

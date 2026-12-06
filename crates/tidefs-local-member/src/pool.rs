@@ -511,8 +511,7 @@ impl LocalPool {
                 ..
             },
             permit,
-        ) = source.recover(&member)?;
-        admit(&catalog)?;
+        ) = source.select(&member, &admit)?;
         drop(catalog);
         let (wanted, previous) = (permit.selected, permit.previous);
         let end = member.layout.backup();

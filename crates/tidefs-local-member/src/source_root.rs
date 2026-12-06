@@ -12,14 +12,16 @@ impl SourceRoot {
             digest: None,
         }
     }
-    pub(super) fn recover(
+    pub(super) fn select(
         self,
         member: &MemberReader,
+        admit: impl FnOnce(&Catalog) -> Result<(), Error>,
     ) -> Result<(PoolView<'_>, crate::root::RepairPermit), Error> {
         let (view, permit) = member.recover_for_import(self.minimum)?;
         if self.digest.is_some_and(|d| d != view.stamp().digest) {
             Err(Error::RootDigestMismatch)
         } else {
+            admit(&view.catalog)?;
             Ok((view, permit))
         }
     }
