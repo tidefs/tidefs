@@ -14,6 +14,40 @@ fn size(slots: u64) -> u64 {
 }
 
 #[test]
+fn empty_write_requires_the_held_volume_root_without_publishing() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut p = LocalPool::create_new(&path, ID, size(32)).unwrap();
+    let tip = p.create_volume(VOL, BLOCK).unwrap();
+    let healthy = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        p.write_volume(VOL, BLOCK + 1, &[]),
+        Err(Error::InvalidVolume)
+    ));
+    assert_eq!(p.write_volume(VOL, BLOCK, &[]).unwrap(), tip);
+    assert!(std::fs::read(&path).unwrap() == healthy);
+
+    // Lose one copy of the held descriptor in this private image. The other
+    // copy is readable, but the live writer may no longer certify the pair.
+    let raw = OpenOptions::new().write(true).open(&path).unwrap();
+    let slot = (1 + tip.generation.get() % 2) * BLOCK;
+    raw.write_all_at(&[0; FRAME_BYTES], slot).unwrap();
+    let damaged = std::fs::read(&path).unwrap();
+    let result = p.write_volume(VOL, BLOCK, &[]);
+    assert!(matches!(result, Err(Error::AmbiguousRoots)), "{result:?}");
+    assert!(std::fs::read(&path).unwrap() == damaged);
+    raw.write_all_at(&healthy[slot as usize..slot as usize + FRAME_BYTES], slot)
+        .unwrap();
+    for input in [&[][..], b"x"] {
+        assert!(matches!(
+            p.write_volume(VOL, 0, input),
+            Err(Error::WriterFenced)
+        ));
+    }
+    assert!(std::fs::read(&path).unwrap() == healthy);
+}
+
+#[test]
 fn sparse_volume_and_cross_frame_overwrite_survive_file_close_and_reopen() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");

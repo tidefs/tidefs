@@ -216,7 +216,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'VolumePeers.same_envelopes', 'VolumePeers.same_graph', 'VolumePeers.peer_roots', 'VolumePeers.pool_scope',
                 'VolumeWhole.outside_lookup', 'VolumeWhole.map_scope', 'VolumeWhole.outside_ordinals', 'VolumeWhole.whole_volume',
                 'VolumeNeighbors.covers', 'VolumeNeighbors.bytes', 'VolumeNeighbors.missing_source', 'VolumeNeighbors.retained_neighbors',
-                'VolumeAdmission.preview_before', 'VolumeAdmission.prepared_source', 'VolumeAdmission.no_start', 'VolumeAdmission.staged_past_frontier',
+                'VolumeAdmission.preview_before', 'VolumeAdmission.prepared_source', 'VolumeAdmission.no_start', 'VolumeAdmission.staged_past_frontier', 'VolumeAdmission.observed_source', 'VolumeAdmission.unchanged_observation', 'VolumeAdmission.unchanged_exact', 'VolumeAdmission.stage_exact',
                 'VolumeReceipt.final_root', 'VolumeReceipt.written_range', 'VolumeReceipt.flush_authority', 'VolumeIoReply.integrity_refusal', 'VolumeIoReply.other_causes',
                 'VolumePublication.agree_exact', 'VolumePublication.preview_catalog', 'VolumePublication.selected_updates', 'VolumePublication.selected_range', 'LabelReview.reviewed_cut', 'LabelReview.final_observations',
                 'LabelReview.pair_exact', 'LabelReview.ack_iff', 'VolumeCut.retained', 'VolumeCut.exact_tip', 'VolumeCut.admitted_chain', 'VolumeCut.interrupted_range', 'GenesisScan.insert_perm', 'GenesisScan.ordered', 'GenesisScan.finish_retained',

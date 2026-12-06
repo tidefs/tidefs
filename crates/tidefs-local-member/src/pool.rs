@@ -631,18 +631,18 @@ impl LocalPool {
         ) -> Result<FramePlacement, Error>,
         publish: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<RootStamp, Error> {
-        let g = self.revision()?;
+        self.member.require_writer()?;
         let mut catalog = self.catalog.clone();
         let Some(Dataset::Volume(v)) = catalog.get_mut(&id.0) else {
             return Err(Error::VolumeNotFound);
         };
         let end = range(v.capacity, offset, data.len())?;
-        if data.is_empty() {
-            return Ok(self.member.head.expect("initialized pool").0);
+        // A no-op receipts the observed source; only an update needs a successor.
+        if let Some(stamp) = volume_receipt::write_source(&mut self.member, id, v, data.is_empty())?
+        {
+            return Ok(stamp);
         }
-        // A final receipt cannot prevent an append through stale authority.
-        // Verify the source root, allocator and map before staging any data.
-        volume_receipt::admit(&self.member, id, v).inspect_err(|_| self.member.fenced = true)?;
+        let g = self.revision()?;
         let (first, last) = include!("volume_range_ends.inc");
         let new = (first..=last)
             .filter(|ord| !v.chunks.contains_key(ord))

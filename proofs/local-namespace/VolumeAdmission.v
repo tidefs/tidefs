@@ -2,6 +2,18 @@
 From Stdlib Require Import Lists.List NArith.NArith Arith.PeanoNat Bool.Bool Lia.
 Require VolumeReceipt VolumePublication VolumeMapWrite VolumeRange VolumeAppend TakeoverReceipt VolumeCut GenesisScan FilesystemTrace Frame RootCatalog RootHeader SelectedFile Frontier Row Catalog PoolTrace.
 Import ListNotations.
+Inductive write_step (S:Type) := Unchanged (stamp:S) | Stage.
+Arguments Unchanged {S}. Arguments Stage {S}.
+Definition route {S} (empty:bool) (s:S) := if empty then Unchanged s else Stage.
+Definition start_write {S} empty (source:option S) := option_map (route empty) source.
+Theorem unchanged_exact {S} empty source (s:S) : start_write empty source=Some (Unchanged s) <-> empty=true /\ source=Some s.
+Proof. destruct empty,source;cbn;split;intros;congruence || intuition congruence. Qed.
+Theorem stage_exact {S} empty (source:option S) : start_write empty source=Some Stage <-> empty=false /\ exists s,source=Some s.
+Proof. destruct empty,source;cbn;split;intros H;try discriminate;try (destruct H as [E _];discriminate).
+ - split;[reflexivity|eauto].
+ - reflexivity.
+ - destruct H as [_ [s H]];discriminate. Qed.
+
 Section BeforeWrites.
 Variables (hash:Frame.hash_fn) (disk:Frame.disk) (size:N) (ctx:RootHeader.context) (eqe:forall a b:VolumeMapWrite.entry,{a=b}+{a<>b}).
 Variables (links:RetainedSelection.descriptor->RetainedSelection.descriptor->bool) (even:bool) (p b x y:RootCatalog.slot) (old:RootCatalog.record) (roots:RootReferences.roots) (stamp:RootHeader.octets) (cursor:N) (id:list N) (cap:N) (cache:list VolumeMapWrite.entry).
@@ -31,4 +43,15 @@ Proof. unfold start,prepare;destruct authority,space;cbn [andb option_map];intro
 Theorem staged_past_frontier space page pos input us g t replies after last ps : VolumeCut.version old<VolumeCut.version tip -> Forall (fun e=>Row.fits (VolumeMapWrite.row e)) cache -> prepare space page pos input=Some us ->
  VolumeAppend.stage hash size id g t replies cursor disk us=Some(after,last,ps) -> exists bound,Frontier.read_root hash disk ctx size roots=Some bound /\ (forall a,(a<bound)%N -> after a=disk a) /\ last=(bound+N.of_nat(length us)*Frame.block)%N /\ forall i q,places i=Some q -> after (FilesystemTrace.address q)=disk (FilesystemTrace.address q).
 Proof. intros G F P W;destruct (prepared_source _ _ _ _ _ G F P) as (_&_&B&Old&_);destruct (VolumeAppend.prefix_unchanged _ _ _ _ _ _ _ _ _ _ _ _ W) as [Keep End];exists cursor;split;[exact B|];split;[exact Keep|];split;[exact End|intros i q H;apply Keep;exact (Old i q H)]. Qed.
+(* An empty request needs neither allocation space nor a successor generation.
+   It is a read of the held write source, not a flush or a new publication. *)
+Definition observation := if authority then Some tip else None.
+Theorem observed_source r : VolumeCut.version old<VolumeCut.version tip -> observation=Some r ->
+ r=tip /\ TakeoverReceipt.mirror p b=Some old /\ TakeoverReceipt.mirror x y=Some tip /\
+ Frontier.read_root hash disk ctx size roots=Some cursor /\
+ VolumePublication.preview eqe hash disk size cursor ctx roots id cap cache []=true.
+Proof. intros G;unfold observation;destruct authority eqn:A;[|discriminate]. intros [= <-]. unfold authority in A.
+ apply (VolumeReceipt.final_root _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ G) in A as (_&P&B&F&M);auto. Qed.
+Theorem unchanged_observation r : start_write true observation=Some (Unchanged r) <-> observation=Some r.
+Proof. rewrite unchanged_exact;intuition. Qed.
 End BeforeWrites.
