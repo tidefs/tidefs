@@ -158,8 +158,10 @@ committed log; it does not prove enrollment, TLS or leader election.
 holder. `refused_calls_preserve_writer` checks that any number of pre-admission
 refusals leave the holder untouched. `cancelled_admitted_read_spends_writer`
 checks the other side: cancellation leaves no outstanding read pin but does
-not restore the fresh grant’s use counter. The model takes the outcome of the
-local credential, slot, range and credit checks as input.
+not restore the fresh grant’s use counter. Both properties cover a read-mode
+pin taken by the local voter and a write-mode pin taken by the writer RPC on
+a writer grant. The model takes local admission as input; it does not check
+the Rust scope, profile, byte-range or RPC-budget predicates.
 A staged response requires an open writer and an exact applied root;
 a closing writer cannot stage bytes. Once the holder recalls the serial, later
 events cannot make even a previously staged response publishable. The model

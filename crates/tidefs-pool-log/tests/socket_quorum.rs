@@ -336,9 +336,20 @@ async fn only_enrolled_socket_peers_can_elect_and_preserve_a_reservation() {
         push(&target, &new_dispatch, &offered),
         (Ok(()), Ok(Received::Offered))
     ));
+    // This group serves reservations only: even a genuine delivered writer
+    // cannot read a volume here. The refusal must leave its first use intact.
+    let mut dst = [0x55];
+    assert_eq!(
+        r.read_volume(&writer, next.serial, 0, &mut dst)
+            .await
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::Unsupported
+    );
+    assert_eq!(dst, [0x55]);
     writer
-        .begin(next.serial, Access::Write)
-        .unwrap()
+        .attach_writer(next)
+        .expect("unsupported volume spent the grant")
         .complete()
         .unwrap();
     for (_, task) in tasks {
@@ -759,6 +770,10 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     let bytes = b"both frames";
     let mut dst = [0x55; 15];
     let init = read_majority(v, &w, o.serial, at - 2, &mut dst).await;
+    assert!(
+        w.attach_writer(o).is_err(),
+        "a completed voter read must count as a writer use"
+    );
     assert_eq!(init, d.root);
     assert_eq!(dst, [0; 15]);
     let mut op = d

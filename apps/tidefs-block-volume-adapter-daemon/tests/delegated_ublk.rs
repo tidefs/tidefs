@@ -304,6 +304,13 @@ async fn flush_and_recall_through_two_fresh_devices() {
             &cache
         )
         .is_err());
+    // A read past the volume is not a use of the first writer.
+    let mut dst = [0x55];
+    assert!(group.voters[id as usize - 1]
+        .read_volume(h, o.serial, tidefs_pool_log::VOLUME_BYTES, &mut dst)
+        .await
+        .is_err());
+    assert_eq!(dst, [0x55]);
     let (entered, wait) = mpsc::channel();
     let (confirm, until) = mpsc::channel();
     let srv = attach(
@@ -357,6 +364,13 @@ async fn flush_and_recall_through_two_fresh_devices() {
         panic!("successor still blocked")
     };
     assert!(g.view.applied_index > released);
+    // A write prepared for another volume must not spend the successor's
+    // first use either. No pending write is constructed or submitted.
+    let mut dataset = g.scope.dataset;
+    dataset[0] ^= 1;
+    assert!(tidefs_pool_log::Domain::empty_volume(g.scope.pool, dataset)
+        .prepare_write(n, g.serial, Nz::MIN, g.view.root_digest, 0, b"foreign")
+        .is_err());
     let (deleted, teardown) = mpsc::channel();
     let (refuse, decision) = mpsc::channel();
     let srv = attach(
