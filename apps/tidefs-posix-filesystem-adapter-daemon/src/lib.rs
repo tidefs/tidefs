@@ -2020,11 +2020,6 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
     let session = fuser::spawn_mount2(adapter, &config.mountpoint, &options)
         .map_err(|e| format!("FUSE mount: {e}"))?;
 
-    if session.guard.is_finished() {
-        return Err(
-            "FUSE background session exited during mount; refusing a hung mountpoint".to_string(),
-        );
-    }
     let initialized = session
         .wait_until_initialized(std::time::Duration::from_secs(MOUNT_FUSE_INIT_TIMEOUT_SECS))
         .map_err(|error| format!("wait for FUSE INIT: {error}"))?;
@@ -2194,12 +2189,6 @@ fn start_cluster_vfs_rpc_mount_with_shutdown(
     ];
     let session = fuser::spawn_mount2(adapter, &mountpoint, &options)
         .map_err(|error| format!("cluster client FUSE mount: {error}"))?;
-    if session.guard.is_finished() {
-        return Err(
-            "cluster client FUSE session exited during mount; refusing a hung mountpoint"
-                .to_string(),
-        );
-    }
     let initialized = session
         .wait_until_initialized(Duration::from_secs(MOUNT_FUSE_INIT_TIMEOUT_SECS))
         .map_err(|error| format!("wait for cluster client FUSE INIT: {error}"))?;

@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{io, ops::DerefMut};
 
 use crate::abort::{AbortHandle, AbortRegistry};
@@ -39,32 +39,53 @@ pub(crate) enum SessionACL {
     Owner,
 }
 
+mod wait_policy;
+use wait_policy::{Answer, Notice};
+
 #[derive(Debug, Default)]
 struct SessionReadiness {
-    initialized: Mutex<bool>,
+    first: Mutex<Option<Notice<io::Error>>>,
     changed: Condvar,
 }
 
+// The join handle keeps the original error. Each waiter gets the same errno,
+// or the kind and diagnostic text if this was not a syscall error.
+fn copy_wait_error(error: &io::Error) -> io::Error {
+    match error.raw_os_error() {
+        Some(errno) => io::Error::from_raw_os_error(errno),
+        None => io::Error::new(error.kind(), error.to_string()),
+    }
+}
+
 impl SessionReadiness {
-    fn mark_initialized(&self) {
-        let mut initialized = match self.initialized.lock() {
-            Ok(initialized) => initialized,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        *initialized = true;
-        self.changed.notify_all();
+    fn publish(&self, notice: Notice<io::Error>) {
+        let mut state = self.first.lock().unwrap_or_else(|e| e.into_inner());
+        if wait_policy::install(&mut state, notice) {
+            self.changed.notify_all();
+        }
     }
 
     fn wait_until_initialized(&self, timeout: Duration) -> io::Result<bool> {
-        let initialized = self
-            .initialized
+        let start = Instant::now();
+        let mut state = self
+            .first
             .lock()
             .map_err(|_| io::Error::other("FUSE session readiness lock was poisoned"))?;
-        let (initialized, _) = self
-            .changed
-            .wait_timeout_while(initialized, timeout, |initialized| !*initialized)
-            .map_err(|_| io::Error::other("FUSE session readiness wait was poisoned"))?;
-        Ok(*initialized)
+        loop {
+            let remaining = timeout.saturating_sub(start.elapsed());
+            match wait_policy::observe(state.as_ref(), remaining.is_zero()) {
+                Answer::Initialized => return Ok(true),
+                Answer::Stopped(error) => return Err(copy_wait_error(error)),
+                Answer::TimedOut => return Ok(false),
+                Answer::Sleep => {
+                    state = self
+                        .changed
+                        .wait_timeout(state, remaining)
+                        .map_err(|_| io::Error::other("FUSE session readiness wait was poisoned"))?
+                        .0;
+                }
+            }
+        }
     }
 }
 
@@ -282,7 +303,7 @@ impl<FS: Filesystem> Session<FS> {
 
     pub(crate) fn mark_initialized(&mut self) {
         self.initialized = true;
-        self.readiness.mark_initialized();
+        self.readiness.publish(Notice::Receipt);
     }
 
     /// Unmount the filesystem
@@ -332,7 +353,7 @@ pub struct BackgroundSession {
     pub mountpoint: PathBuf,
     /// Thread guard of the background session
     pub guard: JoinHandle<io::Result<()>>,
-    /// Successful kernel FUSE INIT completion shared with the session thread.
+    /// First INIT receipt or pre-INIT worker exit, shared with the session thread.
     readiness: Arc<SessionReadiness>,
     /// Object for creating Notifiers for client use
     #[cfg(feature = "abi-7-11")]
@@ -368,7 +389,7 @@ impl BackgroundSession {
             // session thread is invisible to the daemon is_finished()
             // detection because JoinHandle drops the panic payload when
             // the handle is leaked/dropped without a join.
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| se.run())) {
+            let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| se.run())) {
                 Ok(result) => result,
                 Err(panic_payload) => {
                     let msg: String = if let Some(s) = panic_payload.downcast_ref::<&str>() {
@@ -386,7 +407,18 @@ impl BackgroundSession {
                         "FUSE session thread panicked: {msg}"
                     )))
                 }
-            }
+            };
+            // Publish before dropping the filesystem: teardown can block, but
+            // this worker can no longer produce an INIT reply.
+            let error = match &result {
+                Ok(()) => io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "FUSE session ended before INIT reply completion",
+                ),
+                Err(error) => copy_wait_error(error),
+            };
+            se.readiness.publish(Notice::Exit(error));
+            result
         });
         Ok(BackgroundSession {
             mountpoint,
@@ -403,8 +435,9 @@ impl BackgroundSession {
     /// Returning `Ok(true)` means the callback accepted a matching ABI and
     /// the device write returned the complete INIT reply length. This does
     /// not promise that the mount is still live.
-    /// `Ok(false)` means the timeout elapsed first. A caller should also inspect
-    /// [`Self::guard`] when distinguishing a slow handshake from early exit.
+    /// `Ok(false)` means the deadline elapsed while startup was pending.
+    /// If the worker exits first, return its error, or `UnexpectedEof` for a
+    /// clean pre-INIT end. A later exit does not revoke a completed INIT.
     pub fn wait_until_initialized(&self, timeout: Duration) -> io::Result<bool> {
         self.readiness.wait_until_initialized(timeout)
     }
