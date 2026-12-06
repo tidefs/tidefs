@@ -92,7 +92,7 @@ impl BlockQueue<'_> {
     pub async fn write(&mut self, id: u64, block: usize, bytes: &[u8]) -> io::Result<WriteOutcome> {
         index(id)?;
         self.stage(block, bytes)?;
-        self.retry(id).await
+        self.submit_saved(id).await
     }
     fn stage(&mut self, block: usize, bytes: &[u8]) -> io::Result<()> {
         let at = Self::offset(block, bytes.len())?;
@@ -113,22 +113,13 @@ impl BlockQueue<'_> {
         self.next = op.get().checked_add(1).and_then(Nz::new);
         Ok(())
     }
-    pub async fn retry(&mut self, id: u64) -> io::Result<WriteOutcome> {
-        // A separate recall observer may have closed the real gate without
-        // touching this queue. Do not select the mutating protocol once seen.
-        if !self.can_submit() {
-            return self
-                .reconcile(id)
-                .await?
-                .ok_or_else(|| io::ErrorKind::WouldBlock.into());
-        }
-        self.submit_saved(id).await
-    }
-    fn can_submit(&mut self) -> bool {
-        self.stopped |= self.pin.publish_committed(self.root, &[], &mut []).is_err();
-        !self.stopped
-    }
     async fn submit_saved(&mut self, id: u64) -> io::Result<WriteOutcome> {
+        // Another observer may have closed the gate during a receipt lookup.
+        // Select the data RPC only for a still-open attachment.
+        self.stopped |= self.pin.publish_committed(self.root, &[], &mut []).is_err();
+        if self.stopped {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let r = self.client.write(id, self.operand()?).await?;
         self.settle(r)
     }

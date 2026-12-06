@@ -14,6 +14,14 @@ impl BlockQueue<'_> {
         }
         Ok(None)
     }
+    /// Resume the existing operand, including after cancellation. Check every
+    /// receipt route before considering a resend to the specified data voter.
+    pub async fn retry(&mut self, id: u64) -> io::Result<WriteOutcome> {
+        if let Some((_, outcome)) = self.find_receipt(id).await? {
+            return Ok(outcome);
+        }
+        self.submit_saved(id).await
+    }
     /// Submit one new block under the existing pin. Stage it once. After a lost reply
     /// inspect each receipt route before considering any further data call.
     /// Cancellation leaves the saved operand on the queue, not a reusable tag.
@@ -27,9 +35,6 @@ impl BlockQueue<'_> {
         self.stage(block, bytes)?;
         let mut last = io::Error::from(io::ErrorKind::WouldBlock);
         for id in slots {
-            if !self.can_submit() {
-                break;
-            }
             match self.submit_saved(id).await {
                 Ok(o) => return Ok((id, o)),
                 Err(e) if self.pending() && interrupted(&e) => last = e,
