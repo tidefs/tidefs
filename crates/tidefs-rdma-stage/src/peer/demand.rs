@@ -148,9 +148,8 @@ impl<'a> DemandPeer<'a, '_> {
         name: ServerName<'static>,
         ordinal: u64,
     ) -> Result<(), ReceiveError<'a>> {
-        let (rx, len) = self.start_fetch(socket, name, ordinal)?;
-        let mut scratch = [0; tidefs_canonical_frame::MAX_PAYLOAD];
-        rx.finish_receive_until(&mut scratch[..len], Instant::now() + Duration::from_secs(3))
+        let (rx, _) = self.start_fetch(socket, name, ordinal)?;
+        rx.finish_into(None, Instant::now() + Duration::from_secs(3))
     }
     /// Return the posted receive and expected payload length. The caller must
     /// poll this same flight. Dropping it pending does not retire the holder pin.

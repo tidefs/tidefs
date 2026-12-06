@@ -83,16 +83,27 @@ impl<'a> FrameUse<'a> {
     /// Call only after the transport has retrieved the exact receive completion.
     /// A rejected result is discarded; nothing is copied on any validation error.
     pub fn publish(self, frame: &[u8], dst: &mut [u8]) -> Result<(), CacheReadError> {
+        self.publish_to(frame, Some(dst))
+    }
+    /// A cache-only receive has no caller buffer. A member read that is not
+    /// bound to a cache cannot use this as a successful no-op.
+    pub fn install(self, frame: &[u8]) -> Result<(), CacheReadError> {
+        self.publish_to(frame, None)
+    }
+    fn publish_to(self, frame: &[u8], dst: Option<&mut [u8]>) -> Result<(), CacheReadError> {
         let result = match verify(&self.expected, frame) {
-            Ok(bytes) if bytes.len() == dst.len() => match self.cache {
-                Some(cache) => cache.publish_peer(&self.pin, self.expected, bytes, dst),
-                None => self
+            Err(_) => Err(CacheReadError::InvalidFrame),
+            Ok(bytes) if dst.as_ref().is_some_and(|d| d.len() != bytes.len()) => {
+                Err(CacheReadError::Range)
+            }
+            Ok(bytes) => match (self.cache, dst) {
+                (Some(cache), dst) => cache.publish_peer(&self.pin, self.expected, bytes, dst),
+                (None, Some(dst)) => self
                     .pin
                     .publish_read(|| dst.copy_from_slice(bytes))
                     .map_err(Into::into),
+                (None, None) => Err(CacheReadError::WrongView),
             },
-            Ok(_) => Err(CacheReadError::Range),
-            Err(_) => Err(CacheReadError::InvalidFrame),
         };
         self.pin.complete()?;
         result

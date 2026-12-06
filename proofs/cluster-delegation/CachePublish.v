@@ -6,8 +6,9 @@ Import ListNotations.
 
 (* The recovered map and the pinned grant must agree; the cache only holds
    immutable content, not authority. Here a view is an opaque identity, not a
-   proof of digest collision resistance. The lock makes this check and the two
-   effects (copy + install) one step relative to recall. *)
+   proof of digest collision resistance. The lock makes the check, cache install
+   and optional destination copy one step relative to recall. A cache-only
+   fill uses the same predicate; a later block publication checks it again. *)
 Definition publishable h g (selected staged:nat) := (stopped h <? g) &&
   match resident h with
   | Some s => (serial (ticket s) =? g) &&

@@ -755,6 +755,14 @@ a frame still missing at selection needs a fresh pair. A fill after selection
 may still race a fetch. Cache hits and known holes need no pair, but still
 need an open local read grant at publication.
 
+A peer fill for the block reader installs the verified payload without copying
+it to a throwaway output buffer. This is not zero-copy: the receiver still
+copies the matched frame out of registered staging, opens and verifies it,
+and stores the immutable payload. Installation checks the pinned grant even
+when there is no caller buffer. A later block read checks its own grant
+before publishing bytes. A receive with an explicit destination still has
+to match its full payload length, including when that destination is empty.
+
 A successful fetch does not reserve a cache slot. If a sibling evicts that
 frame before the original read captures its slice, an open reader returns
 `EIO` for this request without copying any bytes, retrying in the queue, or

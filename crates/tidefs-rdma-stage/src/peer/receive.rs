@@ -50,8 +50,15 @@ impl<'a> PeerFlight<'a> {
     /// Finish this posted receive, or return its discard-only observer when
     /// the deadline expires. A timeout neither copies bytes nor issues a retry.
     pub fn finish_receive_until(
-        mut self,
+        self,
         dst: &mut [u8],
+        end: Instant,
+    ) -> Result<(), ReceiveError<'a>> {
+        self.finish_into(Some(dst), end)
+    }
+    pub(super) fn finish_into(
+        mut self,
+        mut dst: Option<&mut [u8]>,
         end: Instant,
     ) -> Result<(), ReceiveError<'a>> {
         if self.lane.flight.as_ref().map(|f| f.op) != Some(Op::Recv) {
@@ -61,7 +68,7 @@ impl<'a> PeerFlight<'a> {
             if Instant::now() >= end {
                 return Err(self.abandon_receive(io::ErrorKind::TimedOut.into()));
             }
-            match self.poll(dst).map_err(fail)? {
+            match self.poll_into(dst.as_deref_mut()).map_err(fail)? {
                 Progress::Published => return Ok(()),
                 Progress::Pending => std::thread::yield_now(),
                 Progress::Sent => return Err(invalid().into()),

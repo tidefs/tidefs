@@ -298,7 +298,7 @@ impl VolumeCache {
         pin: &Use<'_>,
         frame: FrameRef,
         bytes: &[u8],
-        dst: &mut [u8],
+        dst: Option<&mut [u8]>,
     ) -> Result<(), CacheReadError> {
         let e = Entry {
             pool: pin.principal().0.pool,
@@ -306,11 +306,13 @@ impl VolumeCache {
             data: bytes.into(),
         };
         let mut state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
-        // Same lock order as PreparedRead::publish. Install and copy in one
+        // Same lock order as PreparedRead::publish. Install and any copy share one
         // admission check; never replace the cache's logical map from a WC.
         Ok(pin.publish_read(|| {
             state.insert(e);
-            dst.copy_from_slice(bytes)
+            if let Some(dst) = dst {
+                dst.copy_from_slice(bytes)
+            }
         })?)
     }
 }
