@@ -21,6 +21,7 @@ struct Fault {
     armed: bool,
     target: Option<PoolTree>, // None selects the allocator for the takeover tests.
     matched: bool,
+    unwind_after_credit: bool,
     injected: bool,
     starts: u64,
     owner: Option<NonZeroU64>,
@@ -62,11 +63,19 @@ impl FileJoinPort for PoolPort {
         }
     }
     fn write_word(&mut self, owner: NonZeroU64, address: u16, data: u32) -> io::Result<()> {
-        if self.rtl.register_word(owner.get(), address, 15, data)? {
-            Ok(())
-        } else {
-            Err(io::Error::other("register write refused"))
+        if !self.rtl.register_word(owner.get(), address, 15, data)? {
+            return Err(io::Error::other("register write refused"));
         }
+        if address == 0x0dc {
+            let mut probe = self.loss.lock().unwrap();
+            if probe.matched && std::mem::take(&mut probe.unwind_after_credit) {
+                // The high word really committed. Unwind outside the probe lock
+                // and without invoking a process-global panic hook in this replay.
+                drop(probe);
+                std::panic::resume_unwind(Box::new(InterruptedCredit));
+            }
+        }
+        Ok(())
     }
     fn read_word(&mut self, owner: NonZeroU64, address: u16) -> io::Result<u32> {
         let word = self.rtl.read_word(owner, address)?;
@@ -145,6 +154,51 @@ impl FileJoinPort for PoolPort {
     }
 }
 
+struct InterruptedCredit;
+
+fn unwind_after_credit(
+    sim: &std::ffi::OsStr,
+    id: MemberIdentity,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("member");
+    let vol = DatasetId([33; 16]);
+    let mut pool =
+        LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 32 * FRAME_BYTES as u64)?;
+    pool.create_volume(vol, 8192)?;
+    drop(pool);
+    let (port, probe) = PoolPort::new(sim, Failure::LostProducerRead, false)?;
+    let mut disk = AttachedVolume::open_with_file_port(&path, id, vol, 0, port)?;
+    let committed = disk.write(0, b"before")?;
+    assert_eq!(disk.flush()?, committed);
+    probe.lock().unwrap().unwind_after_credit = true;
+    let interrupted =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| disk.write(0, b"orphan")));
+    assert!(
+        matches!(interrupted, Err(p) if p.is::<InterruptedCredit>()),
+        "allocator credit callback did not unwind"
+    );
+    assert!(
+        matches!(disk.read(0, 6), Err(Error::WriterFenced)),
+        "caught callback unwind left the volume reader live"
+    );
+    let starts = probe.lock().unwrap().starts;
+    assert!(matches!(disk.write(0, b"retry!"), Err(Error::WriterFenced)));
+    assert!(matches!(disk.flush(), Err(Error::WriterFenced)));
+    assert_eq!(probe.lock().unwrap().starts, starts);
+    drop(disk);
+    let reader = MemberReader::open(&path, id)?;
+    let view = reader.recover_pool(0)?;
+    assert_eq!(view.stamp(), committed);
+    assert_eq!(view.read_volume(vol, 0, 6)?, b"before");
+    assert_eq!(
+        view.inspect_append_recovery()?.abandoned_prefix_bytes,
+        4 * FRAME_BYTES as u64
+    );
+    println!("Caught unwind after allocator credit fenced the volume; reopen retained its acknowledged bytes");
+    Ok(())
+}
+
 #[path = "guest.rs"]
 mod guest;
 
@@ -155,6 +209,7 @@ pub(super) fn recovery(
     sim: std::ffi::OsString,
     id: MemberIdentity,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    unwind_after_credit(&sim, id)?;
     for failure in [Failure::LostProducerRead, Failure::DamagedBeat] {
         try_recovery(sim.clone(), id, failure)?;
     }

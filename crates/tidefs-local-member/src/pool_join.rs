@@ -17,6 +17,8 @@ pub struct JoinEdge {
 /// Trusted synchronous port for a private regular-file Join slot. Implementations
 /// must report actual transfers, not predictions. No DMA or background access:
 /// the port and its slot belong exclusively to this pool for their lifetime.
+/// If a callback unwinds during a confirmed append, the unwind propagates.
+/// Catching it does not restore the writer; drop the writer and reopen the pool.
 /// Dropping a pool is not an acknowledgement that a physical device drained.
 pub trait FileJoinPort: Send + Sync {
     fn arm(&mut self, owner: NonZeroU64) -> io::Result<()>;

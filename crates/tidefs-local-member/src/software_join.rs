@@ -24,6 +24,20 @@ impl Deref for JoinedMember {
     }
 }
 
+// Once the file confirms an append, a failed or unwound Join must fence
+// its writer. An empty completion ring is not a transaction outcome.
+struct PendingJoin<'a> {
+    writer: &'a mut JoinedMember,
+    complete: bool,
+}
+impl Drop for PendingJoin<'_> {
+    fn drop(&mut self) {
+        if !self.complete {
+            self.writer.fence();
+        }
+    }
+}
+
 // Capture only the command identity relevant to receipt matching. The full
 // command (including its handle and address) is checked against the trusted
 // registration before reading the frame. Do not compare a receipt to itself.
@@ -106,19 +120,25 @@ impl JoinedMember {
         let prepared = self.session.prepare(key, payload)?;
         let binding = prepared.binding();
         let confirmation = prepared.submit().persist()?;
-        let result = match &mut self.port {
-            Some(port) => {
-                crate::pool_join::finish(port.as_mut(), &mut self.session, &binding, &confirmation)
-                    .map(|()| binding.placement)
-            }
-            None => self.finish_join(binding, confirmation),
+        let mut pending = PendingJoin {
+            writer: self,
+            complete: false,
         };
-        // File I/O is already confirmed; even an invalid receipt now leaves
-        // an abandoned extent, not permission to retry or publish this root.
-        if result.is_err() {
-            self.fence();
-        }
-        result
+        let writer = &mut *pending.writer;
+        let placement = match &mut writer.port {
+            Some(port) => {
+                crate::pool_join::finish(
+                    port.as_mut(),
+                    &mut writer.session,
+                    &binding,
+                    &confirmation,
+                )?;
+                binding.placement
+            }
+            None => writer.finish_join(binding, confirmation)?,
+        };
+        pending.complete = true;
+        Ok(placement)
     }
 
     fn finish_join(

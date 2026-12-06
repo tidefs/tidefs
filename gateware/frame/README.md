@@ -361,6 +361,12 @@ post-take producer read or by changing a staging beat before hashing. Both
 cases fence the writer. Reopening recovers the previous root and volume bytes,
 even though the replacement data can be read directly from the abandoned extent.
 
+A callback can also unwind after the RTL accepts the final completion credit
+but before the writer gets the placement. Catching that unwind does not make
+the write successful: reads, retries, and flushes on the same attached volume
+return `WriterFenced`. The replay reopens the prior root and finds the four
+frames from the interrupted overwrite outside its allocation frontier.
+
 `LocalPool::import_with_file_port` opens an existing pool for writing;
 `AttachedVolume::open_with_file_port` selects an existing volume under the same
 exclusive lock. Import verifies the retained graph, checks the requested volume
