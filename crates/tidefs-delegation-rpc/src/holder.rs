@@ -53,7 +53,7 @@ struct Gate {
     stopped: u64,
     active: Option<GrantOffer>,
     pins: usize,
-    watching: bool,
+    watched_serial: Option<NonZeroU64>,
     writer_used: bool,
 }
 impl Gate {
@@ -151,10 +151,11 @@ impl Holder {
         if gate.active != Some(offer) {
             return Err(GateError::NoGrant);
         }
-        if gate.watching {
+        if gate.watched_serial == Some(offer.serial) {
             return Err(GateError::Occupied);
         }
-        gate.watching = true;
+        // A worker still awaiting an older release ACK does not own this grant.
+        gate.watched_serial = Some(offer.serial);
         Ok(GrantWatch {
             holder: self,
             offer,
@@ -270,7 +271,9 @@ impl GrantWatch<'_> {
 impl Drop for GrantWatch<'_> {
     fn drop(&mut self) {
         if let Ok(mut g) = self.holder.lock() {
-            g.watching = false
+            if g.watched_serial == Some(self.offer.serial) {
+                g.watched_serial = None;
+            }
         }
     }
 }

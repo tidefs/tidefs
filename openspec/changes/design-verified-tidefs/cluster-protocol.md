@@ -571,8 +571,8 @@ process restart is not itself a term change or proof of a physical fence.
 ### Holder recall worker
 
 After installing a grant, the holder can run `Client::recall_worker(...).run()`
-concurrently with its application. Only one worker can observe a holder at a
-time. It requires the exact installed offer, including its view and mode. Its
+concurrently with its application. Only one worker can observe the installed
+grant. Registration requires its exact offer, including view and mode. Its
 registration does not count as an I/O pin: if the application has drained, the
 worker can return the grant it is watching. An open-row poll cannot renew it.
 
@@ -584,11 +584,13 @@ or a time-to-recover guarantee. Release still requires a drained permit. The
 worker keeps that permit across ambiguous sends and missing-row replies, and
 replaces it only with a later recall index for the same grant and nondecreasing
 term and configuration. When it verifies the matching release receipt, the
-worker drops its observer registration before `run()` returns. Keeping the
-completed worker to read that receipt again does not block a worker for a
-later grant on the same holder. Dropping the completed worker cannot clear
-the later registration. A paused or still-unacknowledged worker retains its
-registration; a local send alone does not transfer it.
+worker drops its watch token before `run()` returns. If the release commits
+but the ACK is lost, the holder can install a later committed offer while
+the old worker still holds its permit. The later grant can register its own
+observer immediately. Resuming or dropping the old worker cannot clear that
+registration: the holder clears it only for the matching serial. A local
+send is not evidence that a successor may be installed. If no voter retains
+the exact receipt, the old worker may never report an index.
 
 Cancelling `run()` pauses the worker. Before its first send of each drained
 round, the worker checkpoints the permit on a blocking filesystem thread. It
