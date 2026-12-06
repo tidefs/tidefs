@@ -2661,7 +2661,7 @@ fn canonical_status(
     let stamp = view.stamp();
     let digest = blake3::Hash::from_bytes(stamp.digest).to_hex();
     let pairs = view.root_pairs();
-    let redundant = pairs.iter().all(|p| p.primary == p.backup);
+    let missing = view.missing_root_copies();
     let datasets = view
         .dataset_inventory()
         .map(|(id, spec)| (canonical_hex(id.0), spec));
@@ -2676,11 +2676,16 @@ fn canonical_status(
         let slots: Vec<_> = pairs.into_iter().enumerate().map(|(parity,p)| {
             serde_json::json!({"parity":parity, "primary":slot(p.primary), "backup":slot(p.backup)})
         }).collect();
+        let repair = match missing {
+            Some(0) => serde_json::json!({"state":"not-needed","copies":0}),
+            Some(n) => serde_json::json!({"state":"copies-missing","copies":n}),
+            None => serde_json::json!({"state":"rotation-in-progress"}),
+        };
         let mut report = serde_json::json!({
             "format":"canonical-member-v1",
             "pool_id":pool.to_ascii_lowercase(), "member_id":member.to_ascii_lowercase(),
             "generation":stamp.generation.get(), "root_digest":digest.as_str(),
-            "root_copies_match":redundant, "root_slots":slots,
+            "root_copies_match":missing == Some(0), "root_slots":slots, "root_copy_repair":repair,
             "member_bytes":view.member_bytes(), "committed_append_bytes":view.remaining_append_bytes(), "datasets":rows
         });
         if let Some(space) = recovery {
@@ -2718,6 +2723,14 @@ fn canonical_status(
                     println!("  volume {id}: {capacity} logical bytes ({mapped_bytes} mapped, {hole_bytes} holes)")
                 }
             }
+        }
+        match missing {
+            Some(0) => println!("Root descriptor repair: not needed"),
+            Some(n) => println!(
+                "Root descriptor repair: {n} missing {}",
+                if n == 1 { "copy" } else { "copies" }
+            ),
+            None => println!("Root descriptor repair: blocked by an interrupted rotation"),
         }
         for (i, p) in pairs.iter().enumerate() {
             println!("Parity {i}: primary {}, backup {}", p.primary, p.backup);
