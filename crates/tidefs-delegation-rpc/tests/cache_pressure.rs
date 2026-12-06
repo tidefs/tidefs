@@ -12,18 +12,21 @@ use tidefs_delegation_rpc::{
 };
 const POOL: [u8; 16] = [3; 16];
 const DS: DatasetId = DatasetId([4; 16]);
+fn scope(id: u8) -> Scope {
+    Scope {
+        pool: POOL,
+        dataset: DS.0,
+        holder: [id; 16],
+        incarnation: Nz::MIN,
+    }
+}
 fn holder(dir: &Path, id: u8, applied: u64, refs: &[FrameRef]) -> Holder {
     let key = KeyPair::generate().unwrap();
     let cert = CertificateParams::new(vec!["localhost".into()])
         .unwrap()
         .self_signed(&key)
         .unwrap();
-    let scope = Scope {
-        pool: POOL,
-        dataset: DS.0,
-        holder: [id; 16],
-        incarnation: Nz::MIN,
-    };
+    let scope = scope(id);
     let h = Holder::start(
         dir,
         scope,
@@ -123,6 +126,38 @@ fn other_verified_view_at_same_ordinal_cannot_substitute_after_eviction() {
         cache.inline(&a, Nz::MIN, off, 1).unwrap(),
         InlineLookup::Miss(_)
     ));
+}
+
+#[test]
+fn a_missing_frame_does_not_hide_recall() {
+    let dir = tempfile::tempdir().unwrap();
+    let (r, _) = frame(0, 3, 0x31);
+    let h = holder(dir.path(), 1, 8, &[r]);
+    let cache = VolumeCache::default();
+    miss(&cache, &h, 0, 0)
+        .stage(vec![r], &[])
+        .unwrap()
+        .publish(&mut [])
+        .unwrap();
+    let mut read = miss(&cache, &h, 0, 4096).assemble().unwrap();
+    assert_eq!(read.next_frame().unwrap(), Some(r));
+    let recall = tidefs_delegation_rpc::Recall {
+        scope: scope(1),
+        grant: Nz::MIN,
+        correlation: Nz::MIN,
+        term: Nz::MIN,
+        config: Nz::MIN,
+    };
+    assert!(matches!(read.capture(), Err(CacheReadError::NotCached)));
+    assert!(h.recall(&recall).unwrap().is_none());
+    assert!(matches!(
+        read.capture(),
+        Err(CacheReadError::Gate(
+            tidefs_delegation_rpc::GateError::Retired
+        ))
+    ));
+    drop(read);
+    assert!(h.recall(&recall).unwrap().is_some());
 }
 
 #[test]

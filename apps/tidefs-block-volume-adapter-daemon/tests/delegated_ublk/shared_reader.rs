@@ -13,35 +13,8 @@ async fn closing_one_device_cannot_return_the_other() {
     let tmp = tempfile::tempdir().unwrap();
     let group = Group::start(tmp.path()).await;
     let [(rc, r), (wc, w)] = &group.owners;
-    let (id, TryGrant::Granted(seed)) =
-        exact(async |id| wc.try_acquire(id, w, Access::Write, Nz::MIN).await).await
-    else {
-        panic!("no seed writer")
-    };
+    let (id, offer) = grant_reader(&group).await;
     let off = 7 * 4096;
-    let mut op = group
-        .domain
-        .prepare_write(
-            w,
-            seed.serial,
-            Nz::MIN,
-            seed.view.root_digest,
-            off,
-            &pattern(),
-        )
-        .unwrap();
-    let ack = wc.write(id, op.request()).await.unwrap();
-    assert_eq!(op.resolve(&ack).unwrap().status, WriteStatus::Written);
-    let permit = wc
-        .prepare_return(id, w, seed.serial)
-        .await
-        .unwrap()
-        .unwrap();
-    wc.finish_return(id, &permit).await.unwrap();
-    let TryGrant::Granted(offer) = rc.try_acquire(id, r, Access::Read, Nz::MIN).await.unwrap()
-    else {
-        panic!("no reader")
-    };
     let cache = Arc::new(VolumeCache::default());
     rc.prepare_read(id, &cache, r, offer.serial, off, 4096)
         .await
@@ -141,4 +114,143 @@ async fn closing_one_device_cannot_return_the_other() {
     assert!(next.view.applied_index > release);
     assert_eq!(next.view.root_digest, offer.view.root_digest);
     println!("ublkb{first} and ublkb{second} read the same 4096 bytes; one close retired the serial, but ticket {ticket} waited for the other consumer and return {release}");
+}
+
+// Both cases read the same allocated final block, not a synthetic cache entry.
+async fn grant_reader(group: &Group) -> (u64, GrantOffer) {
+    let [(rc, r), (wc, w)] = &group.owners;
+    let (id, TryGrant::Granted(seed)) =
+        exact(async |id| wc.try_acquire(id, w, Access::Write, Nz::MIN).await).await
+    else {
+        panic!("no seed writer")
+    };
+    let off = 7 * 4096;
+    let mut op = group
+        .domain
+        .prepare_write(
+            w,
+            seed.serial,
+            Nz::MIN,
+            seed.view.root_digest,
+            off,
+            &pattern(),
+        )
+        .unwrap();
+    let ack = wc.write(id, op.request()).await.unwrap();
+    assert_eq!(op.resolve(&ack).unwrap().status, WriteStatus::Written);
+    let permit = wc
+        .prepare_return(id, w, seed.serial)
+        .await
+        .unwrap()
+        .unwrap();
+    wc.finish_return(id, &permit).await.unwrap();
+    let TryGrant::Granted(offer) = rc.try_acquire(id, r, Access::Read, Nz::MIN).await.unwrap()
+    else {
+        panic!("no reader")
+    };
+    (id, offer)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "isolated guest: two Linux devices competing for one verified cache slot"]
+async fn eviction_after_fetch_refuses_one_read_not_the_device() {
+    assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
+    assert!(possible().is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    let group = Group::start(tmp.path()).await;
+    let [(rc, r), _] = &group.owners;
+    let (id, offer) = grant_reader(&group).await;
+    let cache = Arc::new(VolumeCache::default());
+    cache.set_frame_limit(1).unwrap();
+    rc.prepare_read(id, &cache, r, offer.serial, 0, 0)
+        .await
+        .unwrap()
+        .publish(&mut [])
+        .unwrap();
+    let head = 7;
+    let off = 7 * 4096;
+    // Pause A after the verified head arrived, before the queue captures it.
+    // B consumes that head, then installs the tail in the same slot.
+    let launch = |pause: bool| {
+        let (client, holder, cache) = (rc.clone(), r.clone(), cache.clone());
+        let rt = tokio::runtime::Handle::current();
+        let (arrived, filled) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = stop.clone();
+        let srv = thread::spawn(move || {
+            run_delegated_read_device(
+                ReaderDevice {
+                    client: &client,
+                    holder: &holder,
+                    cache: &cache,
+                    offer,
+                    first: id,
+                },
+                signal,
+                |f| {
+                    rt.block_on(client.warm_inline_frame(id, &cache, &holder, offer.serial, f))?;
+                    let first = {
+                        let mut calls = seen.lock().unwrap();
+                        calls.push(f.key.ordinal);
+                        calls.len() == 1
+                    };
+                    if pause && first {
+                        arrived.send(f.key.ordinal).unwrap();
+                        wait.recv_timeout(WAIT).unwrap();
+                    }
+                    Ok(())
+                },
+                || Ok(()),
+            )
+        });
+        (srv, stop, calls, filled, resume)
+    };
+    let pid = std::process::id();
+    let (a, stop_a, a_calls, filled, resume) = launch(true);
+    let (first, left) = open_owned_direct_except(pid, false, None);
+    let (b, stop_b, b_calls, _, _) = launch(false);
+    let (second, right) = open_owned_direct_except(pid, false, Some(first));
+    thread::scope(|s| {
+        let left_read = s.spawn(|| {
+            let mut out = Aligned([0x55; 4096]);
+            assert_eq!(
+                left.read_at(&mut out.0, off).unwrap_err().raw_os_error(),
+                Some(libc::EIO)
+            );
+            assert_eq!(out.0, [0x55; 4096]);
+        });
+        assert_eq!(filled.recv_timeout(WAIT).unwrap(), head);
+        let mut out = Aligned([0x55; 4096]);
+        assert_eq!(right.read_at(&mut out.0, off).unwrap(), 4096);
+        assert_eq!(out.0, pattern());
+        assert_eq!(*b_calls.lock().unwrap(), [head + 1]);
+        resume.send(()).unwrap();
+        left_read.join().unwrap();
+    });
+    assert_eq!(*a_calls.lock().unwrap(), [head]);
+    assert!(
+        !stop_a.load(Ordering::Acquire),
+        "eviction retired the reader device"
+    );
+    assert!(owns(first, pid) && owns(second, pid) && !r.is_retired(offer.serial).unwrap());
+    let mut again = Aligned([0x55; 4096]);
+    assert_eq!(left.read_at(&mut again.0, off).unwrap(), 4096);
+    assert_eq!(again.0, pattern());
+    assert_eq!(*a_calls.lock().unwrap(), [head, head]);
+    drop((left, right));
+    stop_a.store(true, Ordering::Release);
+    stop_b.store(true, Ordering::Release);
+    a.join().unwrap().unwrap();
+    b.join().unwrap().unwrap();
+    let p = rc
+        .prepare_return(id, r, offer.serial)
+        .await
+        .unwrap()
+        .unwrap();
+    rc.finish_return(id, &p).await.unwrap();
+    assert!(possible().is_empty());
+    println!("ublkb{first} lost its fetched head to ublkb{second}'s tail; one EIO left 4096 bytes unchanged, same descriptor retry read the committed block");
 }

@@ -755,6 +755,17 @@ a frame still missing at selection needs a fresh pair. A fill after selection
 may still race a fetch. Cache hits and known holes need no pair, but still
 need an open local read grant at publication.
 
+A successful fetch does not reserve a cache slot. If a sibling evicts that
+frame before the original read captures its slice, an open reader returns
+`EIO` for this request without copying any bytes, retrying in the queue, or
+stopping the device. A later request on the same descriptor starts at the
+grant gate. If recall has already closed that gate, the missing frame is
+not reported as an ordinary cache miss. Authentication and transport errors
+still propagate even if another reader has filled the cache.
+`cluster::shared_reader::eviction_after_fetch_refuses_one_read_not_the_device`
+checks the eviction between two Linux devices on a one-frame cache. It uses
+verified voter fills to schedule the race, not a simultaneous RDMA receive.
+
 If a voter confirms that no pair exists, no source connection or receive is
 started for that frame. The queue checks the verified cache for the same
 map-selected frame: a concurrent fill may have installed it during lookup.
@@ -765,8 +776,8 @@ closed: the sink’s own recall observer and publication gate still apply. An
 interrupted lookup gives no pair decision, but it can fail the current block
 without stopping the device if no peer connection has started. An invalid
 reply or peer transfer error still requests shutdown. If a receive was
-posted, the sink must drain it before the owner confirms consumer shutdown. Neither a failed drain nor a
-failed confirmation permits a clean return. There is no voter payload
+posted, the sink must drain it before the owner confirms consumer shutdown.
+Neither a failed drain nor a failed confirmation permits a clean return. There is no voter payload
 fallback, automatic source replacement, or CLI attachment in this profile.
 
 Two read-only devices on **one holder and grant** have separate lifetime

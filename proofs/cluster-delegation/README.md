@@ -352,7 +352,10 @@ from the cache snapshot taken at selection. Under an open grant,
 `open_read_needs_no_demand` shows that no demand is needed exactly when all
 remaining frames are resident. Neither result predicts a later cache snapshot.
 `single_slot_snapshots_suffice` checks that the two frames can come from
-different snapshots. `recall_between_demands_stops_read` checks the sink's
+different snapshots. `eviction_between_fill_and_capture` distinguishes the
+reader that missed the head from its sibling that already captured it. A
+fresh read can capture the two frames in the opposite order.
+`recall_between_demands_stops_read` checks the sink's
 next selection and final publication after the read grant closes. It does
 not model cancellation of a fetch already selected or prove that a device has
 drained. An absent map is distinct from a block with no allocated frames. Neither an unfilled allocation nor a delayed fill

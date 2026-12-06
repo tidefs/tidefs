@@ -134,3 +134,18 @@ Proof. intros M B Other. rewrite complete_block_exact. split.
    intros n N. change (existsb (Nat.eqb n) now || captured before n=true).
    apply orb_true_iff. destruct (Other n N) as [->|A]; auto. left.
    apply existsb_exists. exists missing. split; auto using Nat.eqb_refl. Qed.
+
+(* A fill is not a capture: in a single-slot cache A requested head, but
+   only saw tail after B installed it. B captured head before eviction.
+   A fresh A read can capture tail first, then head, under its own gate. *)
+Theorem eviction_between_fill_and_capture h g view a b : a<>b ->
+ publishable h g view view=true ->
+ let block := complete_block h g view view (Some [a;b]) in
+ block (captured [[b]])=None /\ block (captured [[a];[b]])=Some [a;b] /\
+ block (captured [[b];[a]])=Some [a;b].
+Proof. intros Ne G; cbv zeta. split.
+ - unfold complete_block. simpl. rewrite (proj2 (Nat.eqb_neq a b) Ne). reflexivity.
+ - split; [now apply single_slot_snapshots_suffice|].
+   apply complete_block_exact. split; [reflexivity|]. split; [|exact G].
+   constructor; [|constructor;[|constructor]]; unfold captured; simpl;
+   rewrite Nat.eqb_refl; repeat rewrite orb_true_r; reflexivity. Qed.
