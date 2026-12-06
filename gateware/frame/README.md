@@ -214,6 +214,18 @@ host can return the locked writer and install a fresh ID. The slot refuses
 immediate reuse of the released ID; the controller remains responsible for
 freshness across all incarnations.
 
+If the slot enters its reserved lifecycle encoding, it stops issuing staging
+reads, exposing completions, and accepting ring traffic. A clock edge in that
+state quarantines the slot until reset; returning the state bits to `OPEN` or
+`DRAINING` does not restore service. An already-issued read still owes its
+matching return. The slot accounts for that return without forwarding its bytes.
+
+The [fault replay](rtl/lifecycle_fault_tb.sv) checks these cases and refuses
+clean release even from an otherwise idle quarantined slot. In the file-pool
+replay, the same fault hides an allocator's held `StableLocal` result before
+transfer. Neither the overwrite nor a failed writable takeover publishes a
+successor root. This tests the reserved encoding, not arbitrary state corruption.
+
 Reset is destructive: it forgets the session and does not drain queues,
 cancel DMA or resolve writes. The file adapter quarantines live work on
 reset. The clean release handshake does not establish physical DMA containment.

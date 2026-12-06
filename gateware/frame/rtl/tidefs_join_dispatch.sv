@@ -49,6 +49,24 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   input wire [511:0] receipt_record, output wire receipt_take, receipt_discard,
   input wire completion_ready, input wire [63:0] completion_position, output wire [512:0] completion_offer,
   output wire accepted, rejected, output wire [1725:0] sample, output wire [454:0] offer);
+  // Session installation is a separate trusted control transaction. Descriptor
+  // traffic, idle time and terminal takes cannot open or replace a session.
+  localparam DISARMED=2'd0, OPEN=2'd1, DRAINING=2'd2;
+  reg [1:0] lifecycle;
+  reg [63:0] session_id, watermark;
+  wire enabled=!sideband[259];
+  wire addressed=session_id!=0 && control_session==session_id;
+  // A reserved encoding is neither a drain nor permission to reuse the slot.
+  // Block external service on this edge; remember the fault even if the state
+  // bits later look valid. Only an explicit destructive reset clears it.
+  localparam RESERVED=2'd3;
+  reg lifecycle_fault;
+  wire healthy=enabled && !lifecycle_fault && lifecycle!=RESERVED;
+  wire service=healthy && (lifecycle==OPEN || lifecycle==DRAINING);
+  always @(posedge clk) begin
+    if (!enabled) lifecycle_fault<=0;
+    else if (lifecycle==RESERVED) lifecycle_fault<=1;
+  end
   wire [1725:0] stream;
   wire reads_drained;
   wire abort_pulse;
@@ -60,19 +78,15 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   wire [1725:0] controlled={abort_pulse,present_receipt ? receipt_record : 512'd0,
     present_receipt,sideband[1211:1083],
     abort_pulse ? abort_tag : sideband[1082:955],sideband[954:0]};
-  tidefs_stage_reader reader(.sideband(controlled),.beat_ready(offer[388]), .held(offer[387]), .*);
+  tidefs_stage_reader reader(.sideband(controlled),.beat_ready(service && offer[388]), .held(offer[387]), .*);
   wire completion_take;
   wire completion_sink;
-  tidefs_join_completion completion(.completion_ready(completion_sink),.reset_slot(sideband[259]), .*);
+  wire [512:0] held_completion;
+  tidefs_join_completion completion(.completion_ready(completion_sink),.reset_slot(sideband[259]),
+    .completion_offer(held_completion), .*);
+  assign completion_offer=service ? held_completion : 513'd0;
   // Raw auxiliary TAKE cannot bypass the completion consumer.
   wire [1725:0] reply={stream[1725:257],completion_take,stream[255:0]};
-  // Session installation is a separate trusted control transaction. Descriptor
-  // traffic, idle time and terminal takes cannot open or replace a session.
-  localparam DISARMED=2'd0, OPEN=2'd1, DRAINING=2'd2;
-  reg [1:0] lifecycle;
-  reg [63:0] session_id, watermark;
-  wire enabled=!sideband[259];
-  wire addressed=session_id!=0 && control_session==session_id;
   // One live slot reserves exactly one terminal publication at admission.
   // An unread entry occupies its credit until the host commits its consumer.
   reg [63:0] completion_producer;
@@ -80,14 +94,14 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   wire completion_space=completion_producer!=64'hffff_ffff_ffff_ffff &&
                         completion_producer-completion_consumer<64'd64;
   assign completion_sink=completion_ready && addressed && completion_position==completion_producer &&
-                         lifecycle!=DISARMED && !arm && !close_req && !release_req && completion_space;
+                         service && !arm && !close_req && !release_req && completion_space;
   always @(posedge clk) begin
     if (!enabled || armed_now) completion_producer<=0;
     else if (completion_take) completion_producer<=completion_producer+64'd1;
   end
   wire [63:0] receipt_producer;
   reg [63:0] receipt_consumer;
-  wire receipt_head=enabled && lifecycle!=DISARMED && receipt_valid && receipt_head_match &&
+  wire receipt_head=service && receipt_valid && receipt_head_match &&
                     receipt_record[63:0]==session_id && receipt_record[127:64]!=0 &&
                     receipt_position==receipt_consumer && receipt_consumer<receipt_producer;
   // In this single-slot transport, older operation IDs are spent. The
@@ -99,17 +113,17 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
     if (!enabled || armed_now) receipt_consumer<=0;
     else if (receipt_take || receipt_discard) receipt_consumer<=receipt_consumer+64'd1;
   end
-  assign armed_now=enabled && arm && !close_req && !release_req && lifecycle==DISARMED &&
+  assign armed_now=healthy && arm && !close_req && !release_req && lifecycle==DISARMED &&
                    control_session!=0 && control_session!=session_id && offer[389] && !command_valid;
-  assign closed_now=enabled && close_req && !arm && !release_req && addressed && lifecycle==OPEN &&
+  assign closed_now=service && close_req && !arm && !release_req && addressed && lifecycle==OPEN &&
                     command_consumer==published_position;
   // The host requests release only after its own queue and storage drain.
   // Never infer that drain from slot idle. Local release is a separate edge.
-  assign released_now=enabled && release_req && !arm && !close_req && addressed &&
+  assign released_now=service && release_req && !arm && !close_req && addressed &&
                       lifecycle==DRAINING && offer[389] && reads_drained && receipt_consumer==receipt_producer &&
                       completion_consumer==completion_producer && !command_valid;
   // Reads return a single pre-edge word; they never consume a descriptor.
-  wire control_access=enabled && addressed && !arm && !close_req && !release_req;
+  wire control_access=service && addressed && !arm && !close_req && !release_req;
   // One-past the last ring decision, NOT the operation-ID watermark. Only
   // a held pre-admission error has a decision ahead of its ring consumer.
   reg invalid_pending;
@@ -118,14 +132,14 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   // read drives both response fields to zero, including on lifecycle edges.
   tidefs_position_read positions(.reset(sideband[259]), .lifecycle(lifecycle),
     .session_id(session_id), .control_session(control_session), .arm(arm),
-    .close_req(close_req), .release_req(release_req), .reg_read(reg_read),
+    .close_req(close_req), .release_req(release_req), .reg_read(reg_read && !lifecycle_fault),
     .reg_write(reg_write), .command_reg_address(command_reg_address),
     .command_consumer(command_consumer), .receipt_consumer(receipt_consumer),
     .completion_producer(completion_producer), .completion_consumer(completion_consumer),
     .decided_position(decided_position), .reg_read_ok(reg_read_ok), .reg_read_data(reg_read_data));
   wire producer_ok, receipt_producer_ok, completion_consumer_ok, abort_ok, abort_trigger;
-  tidefs_abort_registers abort_regs(.clk(clk), .clear(!enabled || armed_now || lifecycle==DISARMED || released_now),
-    .write_enabled(control_access && lifecycle!=DISARMED && reg_write && !reg_read),
+  tidefs_abort_registers abort_regs(.clk(clk), .clear(!service || released_now),
+    .write_enabled(control_access && reg_write && !reg_read),
     .address(command_reg_address), .strobe(reg_strobe), .data(reg_data),
     .write_ok(abort_ok), .trigger(abort_trigger), .operation(abort_operation));
   // Only an already pending Join owns the current watermark. A stale trigger
@@ -134,18 +148,18 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   assign reg_write_ok=producer_ok || receipt_producer_ok || completion_consumer_ok || abort_ok;
   // Dispatch uses the committed producer from before the edge.
   tidefs_ring_cursor doorbell(.device_position(command_consumer),.clear(!enabled || armed_now),
-    .open_session(lifecycle==OPEN && !closed_now), .addressed(control_access && !reg_read),
+    .open_session(service && lifecycle==OPEN && !closed_now), .addressed(control_access && !reg_read),
     .producer_address(command_reg_address), .producer_strobe(reg_strobe), .producer_data(reg_data),
     .producer_write(reg_write), .producer_write_ok(producer_ok), .*);
   // Unlike new commands, receipts for admitted operations can be published
   // after close. The receipt and command banks never share a staged low word.
   tidefs_ring_cursor #(.LOW(12'h090)) receipt_doorbell(.clk(clk), .clear(!enabled || armed_now),
-    .open_session(lifecycle!=DISARMED), .addressed(control_access && !reg_read),
+    .open_session(service), .addressed(control_access && !reg_read),
     .producer_address(command_reg_address), .producer_strobe(reg_strobe), .producer_data(reg_data),
     .producer_write(reg_write), .producer_write_ok(receipt_producer_ok),
     .device_position(receipt_consumer), .published_position(receipt_producer));
   tidefs_ring_cursor #(.LOW(12'h0d8),.IS_CONSUMER(1)) completion_ack(.clk(clk), .clear(!enabled || armed_now),
-    .open_session(lifecycle!=DISARMED), .addressed(control_access && !reg_read),
+    .open_session(service), .addressed(control_access && !reg_read),
     .producer_address(command_reg_address), .producer_strobe(reg_strobe), .producer_data(reg_data),
     .producer_write(reg_write), .producer_write_ok(completion_consumer_ok),
     .device_position(completion_producer), .published_position(completion_consumer));
@@ -160,7 +174,7 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
     else if (released_now) lifecycle<=DISARMED;
     else if (accepted || reject_owned) watermark<=owner_op;
   end
-  tidefs_join_dispatch dispatch(.slot_idle(offer[389] && completion_space), .sideband(reply), .*);
+  tidefs_join_dispatch dispatch(.slot_idle(healthy && offer[389] && completion_space), .sideband(reply), .*);
   // An unconfirmed proposal can be refused, but cannot occupy the slot or
   // retire a command. Only the stored entry owns a future error completion.
   reg [191:0] invalid_owner;

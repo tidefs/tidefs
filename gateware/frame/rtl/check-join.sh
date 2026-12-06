@@ -12,6 +12,8 @@ iverilog -g2012 -Wall -s command_producer_test -o "$work/producer.vvp" "$here/co
 vvp "$work/producer.vvp"
 iverilog -g2012 -Wall -s read_drain_test -o "$work/drain.vvp" "$here/read_drain_tb.sv" "$here/tidefs_stage_reader.sv" "$here/tidefs_read_credits.sv"
 vvp "$work/drain.vvp"
+iverilog -g2012 -Wall -s lifecycle_fault_test -o "$work/lifecycle.vvp" "$here/lifecycle_fault_tb.sv" "$@"
+vvp "$work/lifecycle.vvp"
 iverilog -g2012 -Wall -s watermark_test -o "$work/watermark.vvp" "$here/watermark_tb.sv" "$@"
 vvp "$work/watermark.vvp"
 iverilog -g2012 -Wall -s verify_io_test -o "$work/verify.vvp" "$here/verify_io_tb.sv" "$@"

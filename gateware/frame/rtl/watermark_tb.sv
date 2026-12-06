@@ -155,8 +155,11 @@ module watermark_test;
     command_valid=0; word_write(12'h0dc,0,1);
     read_word(12'h0dc,1,0); read_word(12'h0d8,1,64);
     // Fault injection, not a reachable transition in the normal lifecycle.
-    force dut.lifecycle=2'd3; read_word(12'h0d8,0,0);
-    release dut.lifecycle; dut.lifecycle=2'd1; read_word(12'h0d8,1,64);
+    // Test the read decoder without clocking the fault (lifecycle_fault_tb
+    // separately checks sticky quarantine once a rising edge samples it).
+    command_reg_address=12'h0d8; reg_read=1; force dut.lifecycle=2'd3; #1;
+    if ({reg_read_ok,reg_read_data}!==0) $fatal(1,"read on reserved encoding");
+    release dut.lifecycle; dut.lifecycle=2'd1; reg_read=0; read_word(12'h0d8,1,64);
     session=session-1'b1; read_word(12'h0d8,0,0); session=session+1'b1;
     reg_write=1; read_word(12'h0dc,0,0); reg_write=0;
     // Position zero aliases the same physical entry but is not position 64.

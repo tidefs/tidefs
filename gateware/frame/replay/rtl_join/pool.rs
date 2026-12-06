@@ -7,6 +7,7 @@ use tidefs_local_member::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failure {
+    ReservedAtCompletion,
     RegressedCreditHigh,
     DroppedCreditCommit,
     LostCreditRead,
@@ -171,7 +172,28 @@ impl FileJoinPort for PoolPort {
         Err(io::Error::from(io::ErrorKind::TimedOut).into())
     }
     fn take(&mut self, id: NonZeroU64, pos: u64) -> io::Result<(JoinEdge, CompletionRecord)> {
+        let upset = {
+            let mut probe = self.loss.lock().unwrap();
+            let upset = self.failure == Failure::ReservedAtCompletion
+                && probe.armed
+                && probe.matched
+                && !probe.injected;
+            probe.injected |= upset;
+            upset
+        };
+        if upset {
+            let held = self.rtl.completion.expect("allocator result not held");
+            assert_eq!(held[24..28], (JoinStatus::StableLocal as u32).to_le_bytes());
+            self.rtl.edge(b"X".to_vec())?;
+        }
         let e = self.rtl.ready(id.get(), pos, &[0; 216])?;
+        if upset {
+            assert!(
+                e.completion.is_none(),
+                "reserved slot delivered allocator result"
+            );
+            assert_eq!(e.sampled[32] & 1, 0, "reserved slot took allocator result");
+        }
         let record = e
             .completion
             .ok_or_else(|| io::Error::other("missing held record"))?;
@@ -239,6 +261,7 @@ pub(super) fn recovery(
 ) -> Result<(), Box<dyn std::error::Error>> {
     unwind_after_credit(&sim, id)?;
     for failure in [
+        Failure::ReservedAtCompletion,
         Failure::RegressedCreditHigh,
         Failure::DroppedCreditCommit,
         Failure::LostCreditRead,
@@ -270,6 +293,9 @@ fn try_recovery(
     fault.lock().unwrap().armed = true;
     let result = pool.write_volume(vol, 0, b"orphan");
     match failure {
+        Failure::ReservedAtCompletion => assert!(
+            matches!(result, Err(Error::Io(e)) if e.kind()==io::ErrorKind::Other && e.to_string()=="missing held record")
+        ),
         Failure::RegressedCreditHigh => assert!(
             matches!(&result,Err(Error::Io(e)) if e.kind()==io::ErrorKind::InvalidData),
             "regressed credit high allowed overwrite: {result:?}"
@@ -379,6 +405,9 @@ fn takeover(
     let (port, rejected) = PoolPort::new(sim, failure, true)?;
     let denied = LocalPool::import_with_file_port(path, id, prior.generation.get(), port);
     match failure {
+        Failure::ReservedAtCompletion => assert!(
+            matches!(denied, Err(Error::Io(e)) if e.kind()==io::ErrorKind::Other && e.to_string()=="missing held record")
+        ),
         Failure::RegressedCreditHigh => {
             assert!(matches!(denied,Err(Error::Io(e)) if e.kind()==io::ErrorKind::InvalidData))
         }
