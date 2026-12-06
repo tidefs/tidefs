@@ -413,6 +413,46 @@ hosts, interoperability between RNICs, device reset, error flush, or fencing
 after a process dies. There is no automatic RDMA transport selection in the
 TCP inline-volume read path.
 
+### Filling the inline cache from another reader
+
+`Endpoint::open_inline` binds one allocated frame in the 32 KiB volume to an
+endpoint's live read grant. The sender and receiver each obtain the ordered
+pair from a voter and check their own local map. The receiver can fetch just
+the map: a zero-length `Client::prepare_read`, published into an empty slice,
+verifies all allocated references but requests no frame bytes. A hole has no
+frame to transfer. A cached frame alone is not evidence of its position in a
+new root.
+
+`send_cached` rebuilds the canonical frame from the sender's verified cached
+payload and checks the full reference before using the authenticated queue.
+On a matching full receive, the receiver decrypts and verifies the frame.
+While holding the cache lock, it checks the read grant and performs both the
+application copy and cache insertion. If recall wins, it does neither. A
+receive completion cannot replace the logical map. Installing a new checked
+map can make an unchanged immutable frame usable again without a payload RPC.
+
+To run the process test in the disposable Linux RXE guest described above:
+
+```sh
+export TIDEFS_TEST_LOCAL_RC_GID=$(cat /sys/class/infiniband/rxe0/ports/1/gids/0)
+cargo test --locked -p tidefs-pool-log --features native-peer-tests \
+  --test socket_quorum -- --ignored --exact \
+  process_trio::peer_cache::discovered_peer_fills_cache_and_recalled_receive_cannot_warm_it
+```
+
+On three fresh guest boots, a writer committed a 4 KiB block. A source
+process fetched its frames; a separate receiver fetched only the map. The
+first RXE transfer supplied the expected bytes and a subsequent cache hit.
+On the second, the source completed its send before the receiver was
+recalled. The receive left the destination untouched, and a fresh reader grant
+still missed that frame. After a later write changed another frame, peer setup
+refused the stale map. Refreshing only the map made the original frame a hit.
+
+This test uses three voter processes and two reader processes in **one Linux
+guest**, with one software RXE device. It does not measure bandwidth, qualify
+an RNIC or a second machine, or connect this path to an ordinary mounted read.
+The caller still selects the peer, socket and fabric addresses.
+
 ## Sources, evidence and integration order
 
 The [Raft extended paper](https://raft.github.io/raft.pdf) (§§5–8) governs replicated decisions. [RFC 8881 §10.4](https://www.rfc-editor.org/rfc/rfc8881.html#section-10.4) distinguishes recall and return; its lease-expiry policy is **not** adopted.

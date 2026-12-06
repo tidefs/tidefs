@@ -48,6 +48,21 @@ struct CacheState {
     frames: VecDeque<Entry>,
     map: Option<inline::Map>,
 }
+impl CacheState {
+    fn insert(&mut self, e: Entry) {
+        if self
+            .frames
+            .iter()
+            .any(|entry| entry.pool == e.pool && entry.frame == e.frame)
+        {
+            return;
+        }
+        if self.frames.len() == CACHE_FRAMES {
+            self.frames.pop_front();
+        }
+        self.frames.push_back(e);
+    }
+}
 impl Default for VolumeCache {
     fn default() -> Self {
         Self {
@@ -159,18 +174,8 @@ impl PreparedRead<'_> {
                 if let Some(map) = self.map.take() {
                     state.map = Some(map)
                 }
-                let frames = &mut state.frames;
                 for e in self.fills.drain(..) {
-                    if frames
-                        .iter()
-                        .any(|entry| entry.pool == e.pool && entry.frame == e.frame)
-                    {
-                        continue;
-                    }
-                    if frames.len() == CACHE_FRAMES {
-                        frames.pop_front();
-                    }
-                    frames.push_back(e);
+                    state.insert(e);
                 }
                 dst.copy_from_slice(&self.bytes);
             })?;

@@ -844,3 +844,7 @@ mod block_queue;
 mod pair;
 #[path = "process_trio/reader_process.rs"]
 mod reader_process;
+
+#[cfg(all(target_os = "linux", feature = "native-peer-tests"))]
+#[path = "process_trio/peer_cache.rs"]
+mod peer_cache;

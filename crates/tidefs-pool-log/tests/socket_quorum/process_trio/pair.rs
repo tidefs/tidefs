@@ -4,20 +4,6 @@ use tidefs_delegation_rpc::authority::{
     pairing::{Lookup, Side},
     ReadPair,
 };
-async fn retry<T>(mut call: impl AsyncFnMut(u64) -> std::io::Result<T>) -> (u64, T) {
-    timeout(Duration::from_secs(16), async {
-        loop {
-            for id in 1..=3 {
-                if let Ok(r) = call(id).await {
-                    return (id, r);
-                }
-            }
-            sleep(Duration::from_millis(20)).await
-        }
-    })
-    .await
-    .expect("no serving majority")
-}
 fn describe(p: &ReadPair) -> String {
     let mut fields = Vec::new();
     for (o, leaf) in [p.source(), p.sink()] {

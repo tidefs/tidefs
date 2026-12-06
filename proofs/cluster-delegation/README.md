@@ -192,3 +192,10 @@ ordered pair. A closed peer cannot be selected. A delayed result cannot make
 the holder accept work after that serial has been returned. The model assumes
 an authenticated principal and a post-barrier snapshot. It proves neither
 that two network calls see the same snapshot nor that a verbs queue drained.
+
+`PeerCache.v` connects a verified map selection, a matched receive and the
+holder's publication check. A zero-length range witnesses no payload. A stale
+map cannot select a frame, and a receive after recall changes neither the
+destination nor the installed frame identities. The model assumes correct
+root and frame verification and authenticated completions; it does not prove
+the provider, lock implementation, encryption or cache replacement policy.

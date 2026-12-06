@@ -22,7 +22,7 @@ pub(super) async fn report_from(path: &Path, ch: &mut Child) -> String {
     .expect("holder report timed out")
 }
 
-pub(super) fn configured_reader() -> (Holder, Client) {
+pub(super) fn reader_credentials() -> (RootCertStore, Cred, [Peer; 3]) {
     let mut input = std::io::stdin().lock();
     let mut roots = RootCertStore::empty();
     roots.add(get(&mut input).into()).unwrap();
@@ -35,7 +35,10 @@ pub(super) fn configured_reader() -> (Holder, Client) {
             get(&mut input).into(),
         )
     });
-    drop(input);
+    (roots, Cred { cert, key }, peers)
+}
+pub(super) fn configured_reader() -> (Holder, Client) {
+    let (roots, Cred { cert, key }, peers) = reader_credentials();
     let h = Holder::start(
         Path::new("."),
         reader_scope(),
@@ -76,4 +79,19 @@ pub(super) fn spawn_reader(
     }
     pipe.flush().unwrap();
     process
+}
+
+pub(super) async fn retry<T>(mut call: impl AsyncFnMut(u64) -> std::io::Result<T>) -> (u64, T) {
+    timeout(Duration::from_secs(16), async {
+        loop {
+            for id in 1..=3 {
+                if let Ok(r) = call(id).await {
+                    return (id, r);
+                }
+            }
+            sleep(Duration::from_millis(20)).await
+        }
+    })
+    .await
+    .expect("no serving majority")
 }

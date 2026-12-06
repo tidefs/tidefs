@@ -3334,6 +3334,7 @@ dependencies = [
  "tempfile",
  "tidefs-canonical-frame",
  "tidefs-delegation-rpc",
+ "tidefs-rdma-stage",
  "tokio",
  "tokio-rustls",
 ]

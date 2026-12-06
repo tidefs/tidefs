@@ -294,8 +294,9 @@ reply, trailing bytes, and a complete body without authenticated closure.
 A pair describes an observation, not a reservation for future work. The peers
 may query different snapshots; if either offer has changed, their setup
 transcripts no longer match. Each must still pin its exact grant and map.
-This RPC distributes neither peer addresses nor volume data. The separate
-process test covers discovery and revocation, not a verbs payload transfer.
+This RPC distributes neither peer addresses nor volume data. The pairing test
+covers discovery and revocation. A separate [RXE cache fill test](delegation.md#filling-the-inline-cache-from-another-reader)
+uses the discovered pair to transfer frame bytes between two reader processes.
 
 ### Holder try-acquire
 

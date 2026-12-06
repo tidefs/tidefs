@@ -207,3 +207,67 @@ impl<'a> InlineFill<'a> {
         Ok(self.staged)
     }
 }
+
+impl VolumeCache {
+    // Only the complete verified sparse map can supply this reference. A
+    // cached payload by itself is not evidence that the volume points to it.
+    pub(crate) fn peer_ref(&self, pin: &Use<'_>, ordinal: u64) -> Result<FrameRef, CacheReadError> {
+        let scope = pin.principal().0;
+        let view = pin.read_view().ok_or(CacheReadError::WrongView)?;
+        let state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
+        let map = state
+            .map
+            .as_ref()
+            .filter(|m| {
+                (m.pool, m.dataset, m.root) == (scope.pool, scope.dataset, view.root_digest)
+            })
+            .ok_or(CacheReadError::WrongView)?;
+        map.refs
+            .iter()
+            .find(|r| r.key.ordinal == ordinal && r.key.version <= view.applied_index.get())
+            .copied()
+            .ok_or(CacheReadError::Range)
+    }
+    pub(crate) fn peer_bytes(
+        &self,
+        pin: &Use<'_>,
+        r: FrameRef,
+        out: &mut [u8; FRAME_BYTES],
+    ) -> Result<(), CacheReadError> {
+        let pool = pin.principal().0.pool;
+        let data = self
+            .state
+            .lock()
+            .map_err(|_| CacheReadError::Poisoned)?
+            .frames
+            .iter()
+            .find(|e| e.pool == pool && e.frame == r)
+            .map(|e| e.data.clone())
+            .ok_or(CacheReadError::InvalidFrame)?;
+        let mut frame = [0; FRAME_BYTES];
+        if tidefs_canonical_frame::encode_into(r.key, &data, &mut frame) != Ok(r) {
+            return Err(CacheReadError::InvalidFrame);
+        }
+        Ok(pin.publish_read(|| out.copy_from_slice(&frame))?)
+    }
+    pub(crate) fn publish_peer(
+        &self,
+        pin: &Use<'_>,
+        frame: FrameRef,
+        bytes: &[u8],
+        dst: &mut [u8],
+    ) -> Result<(), CacheReadError> {
+        let e = Entry {
+            pool: pin.principal().0.pool,
+            frame,
+            data: bytes.into(),
+        };
+        let mut state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
+        // Same lock order as PreparedRead::publish. Install and copy in one
+        // admission check; never replace the cache's logical map from a WC.
+        Ok(pin.publish_read(|| {
+            state.insert(e);
+            dst.copy_from_slice(bytes)
+        })?)
+    }
+}

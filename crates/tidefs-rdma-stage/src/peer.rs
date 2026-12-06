@@ -168,6 +168,18 @@ impl<'a, P: Idle> Setup<'a, P> {
         map: &VolumeProjection<'_>,
         ordinal: u64,
     ) -> io::Result<Self> {
+        Self::with_frame(port, h, pair, role, gid, |serial| {
+            FrameUse::begin(h, serial, map, ordinal)
+        })
+    }
+    fn with_frame(
+        port: P,
+        h: &'a Holder,
+        pair: &ReadPair,
+        role: Role,
+        gid: [u8; 16],
+        begin: impl FnOnce(NonZeroU64) -> Result<FrameUse<'a>, CacheReadError>,
+    ) -> io::Result<Self> {
         let ((o, local), (_, remote)) = match role {
             Role::Source => (pair.source(), pair.sink()),
             Role::Sink => (pair.sink(), pair.source()),
@@ -175,7 +187,7 @@ impl<'a, P: Idle> Setup<'a, P> {
         if h.principal() != (o.scope, local) {
             return Err(denied());
         }
-        let f = FrameUse::begin(h, o.serial, map, ordinal).map_err(|e| fail(Error::Read(e)))?;
+        let f = begin(o.serial).map_err(|e| fail(Error::Read(e)))?;
         let ctx = context(pair, &f);
         let v = f.view();
         let pin = IdleUse(Some(f));
@@ -287,6 +299,40 @@ impl<'a> Endpoint<'a> {
         Ok(Self(Setup::new(
             port, h, pair, role, gids[1], map, ordinal,
         )?))
+    }
+    /// The receiver needs only a verified map; the sender must also have the
+    /// canonical payload in its cache when it calls `send_cached`.
+    pub fn open_inline(
+        h: &'a Holder,
+        pair: &ReadPair,
+        role: Role,
+        gids: [[u8; 16]; 2],
+        cache: &'a tidefs_delegation_rpc::VolumeCache,
+        ordinal: u64,
+    ) -> io::Result<Self> {
+        let port = crate::native::Native::for_peer()?;
+        if port.route().gid != gids[0] {
+            return Err(denied());
+        }
+        Ok(Self(Setup::with_frame(
+            port,
+            h,
+            pair,
+            role,
+            gids[1],
+            |serial| FrameUse::begin_inline(h, serial, cache, ordinal),
+        )?))
+    }
+    pub fn send_cached(self, id: &Identity, socket: TcpStream) -> io::Result<PeerFlight<'a>> {
+        let mut frame = [0; FRAME_BYTES];
+        self.0
+            .pin
+            .0
+            .as_ref()
+            .unwrap()
+            .encode_cached(&mut frame)
+            .map_err(|e| fail(Error::Read(e)))?;
+        self.send(id, socket, &frame)
     }
     pub fn receive(
         self,

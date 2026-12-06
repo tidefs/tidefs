@@ -11,6 +11,9 @@ documentation.workspace = true
 authors.workspace = true
 description = "Fixed-membership pool Raft log for TideFS delegations and inline volume writes"
 
+[features]
+native-peer-tests = ["tidefs-rdma-stage/verbs"]
+
 [dependencies]
 tidefs-canonical-frame = { path = "../tidefs-canonical-frame" }
 tokio = { workspace = true, features = ["net", "io-util", "rt", "time"] }
@@ -23,6 +26,7 @@ serde_json.workspace = true
 tidefs-delegation-rpc = { path = "../tidefs-delegation-rpc" }
 
 [dev-dependencies]
+tidefs-rdma-stage = { path = "../tidefs-rdma-stage" }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
