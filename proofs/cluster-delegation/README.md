@@ -111,7 +111,11 @@ property, byte-level codec correctness, Raft, or hardware persistence.
 `WriteHistory.v` checks when a replica may return an old write receipt without
 a leader round trip. Lookup must match the authenticated leaf, scoped operation
 key and exact request digest. Once found, a receipt remains the same under any
-extension of the committed prefix. An absent receipt is not a negative decision.
+extension of the committed prefix. `scanned_receipt_has_witness` traces any
+receipt found across routes to one responding replica. If every responding
+history is a prefix of the same committed log, `follower_scan_agrees_with_committed_prefix`
+shows that looking up the operand in that log gives the same decision. An
+absent receipt is not a negative decision.
 This assumes authentic credentials and exact digest identities; it does not
 establish TLS or collision resistance.
 

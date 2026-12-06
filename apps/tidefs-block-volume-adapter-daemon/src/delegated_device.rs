@@ -24,9 +24,6 @@ fn runtime() -> io::Result<Runtime> {
         .enable_all()
         .build()
 }
-fn slots(first: u64) -> impl Iterator<Item = u64> {
-    (0..3).map(move |d| (first - 1 + d) % 3 + 1)
-}
 fn geometry() -> BlockDeviceGeometry {
     BlockDeviceGeometry {
         block_size_bytes: BLOCK,
@@ -62,20 +59,14 @@ impl BlockVolumeStorageBackend for Device<'_> {
             return Err(BackendError::MisalignedRange);
         }
         let mut b = vec![0; BLOCK];
-        let mut last = io::Error::other("no readable voter");
-        for id in slots(self.slot.get()) {
-            match self.rt.block_on(self.queue.read(id, start, &mut b)) {
-                Ok(()) => {
-                    self.slot.set(id);
-                    return Ok(BackendReadResult {
-                        payload: Some(b),
-                        completion_class: Completed,
-                    });
-                }
-                Err(e) => last = e,
-            }
-        }
-        Err(last.into())
+        let id = self
+            .rt
+            .block_on(self.queue.read_routed(self.slot.get(), start, &mut b))?;
+        self.slot.set(id);
+        Ok(BackendReadResult {
+            payload: Some(b),
+            completion_class: Completed,
+        })
     }
     fn write_blocks(
         &mut self,
@@ -89,30 +80,10 @@ impl BlockVolumeStorageBackend for Device<'_> {
         if self.queue.pending() {
             return Err(BackendError::BackingStoreUnavailable);
         }
-        let first = self.slot.get();
-        let mut result = self.rt.block_on(self.queue.write(first, start, b));
-        // A lost data reply does not imply the original voter's independent
-        // receipt route is down. Check its applied history before asking
-        // another voter to retry. A miss does not finish the pending write.
-        if result.is_err() && self.queue.pending() {
-            match self.rt.block_on(self.queue.reconcile(first)) {
-                Ok(Some(outcome)) => result = Ok(outcome),
-                Ok(None) => (),
-                Err(e) => result = Err(e),
-            }
-        }
-        let mut used = first;
-        for id in slots(first).skip(1) {
-            if result.is_ok() || !self.queue.pending() {
-                break;
-            }
-            used = id;
-            result = self.rt.block_on(self.queue.retry(id));
-        }
-        if let Err(e) = result {
-            self.shutdown.store(true, Ordering::Release);
-            return Err(e.into());
-        }
+        let (used, _) = self
+            .rt
+            .block_on(self.queue.write_routed(self.slot.get(), start, b))
+            .inspect_err(|_| self.shutdown.store(true, Ordering::Release))?;
         self.slot.set(used);
         Ok(BackendWriteResult {
             completion_class: Completed,

@@ -30,3 +30,28 @@ Theorem historical_reply_persists actual key hash hist later r :
  recover actual key hash hist=Some r -> recover actual key hash (hist++later)=Some r.
 Proof. unfold recover. destruct (first actual key hist) as [x|] eqn:E; [|discriminate].
  now rewrite (first_prefix _ _ _ later _ E). Qed.
+
+(* One recovery pass over independent applied prefixes. None in routes is
+   an interrupted lookup, not an empty or negative committed history. The
+   first exact decision (including refusal) ends the pass. Invalid replies
+   are terminal in the client and are not inputs to this successful scan. *)
+Fixpoint scan actual key hash (routes:list (option (list receipt))) :=
+ match routes with
+ | [] => None
+ | None::rest => scan actual key hash rest
+ | Some hist::rest => match recover actual key hash hist with
+   | Some r => Some r | None => scan actual key hash rest end
+ end.
+Theorem scanned_receipt_has_witness routes actual key hash r :
+ scan actual key hash routes=Some r ->
+ exists hist, In (Some hist) routes /\ recover actual key hash hist=Some r.
+Proof. induction routes as [|[hist|] rest IH]; simpl; [discriminate| |].
+ - destruct (recover actual key hash hist) as [x|] eqn:E.
+   + intros [= <-]. exists hist. auto.
+   + intro S. apply IH in S as [h [I X]]. exists h. auto.
+ - intro S. apply IH in S as [h [I X]]. exists h. auto. Qed.
+Theorem follower_scan_agrees_with_committed_prefix routes committed actual key hash r :
+ (forall h, In (Some h) routes -> exists suffix, committed=h++suffix) ->
+ scan actual key hash routes=Some r -> recover actual key hash committed=Some r.
+Proof. intros prefix S. apply scanned_receipt_has_witness in S as [h [I E]].
+ destruct (prefix h I) as [suffix ->]. now apply historical_reply_persists. Qed.

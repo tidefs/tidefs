@@ -66,6 +66,26 @@ fn index(id: u64) -> io::Result<usize> {
         Err(denied())
     }
 }
+// The order is shared; what is safe to do at the next slot depends on the RPC.
+fn voter_slots(first: u64) -> io::Result<[u64; 3]> {
+    let start = index(first)?;
+    Ok(std::array::from_fn(|n| ((start + n) % 3 + 1) as u64))
+}
+fn interrupted(e: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    matches!(
+        e.kind(),
+        ConnectionRefused
+            | ConnectionAborted
+            | ConnectionReset
+            | NotConnected
+            | UnexpectedEof
+            | TimedOut
+            | BrokenPipe
+            | HostUnreachable
+            | NetworkUnreachable
+    )
+}
 /// The trusted roster (slot 1, 2, 3) is for this domain and this RPC role,
 /// not voter transport credentials. The caller chooses which slot to try.
 pub struct Client {
@@ -242,36 +262,18 @@ impl Client {
         self.probe_read_roster(preferred, |slot| self.read_pair_outcome(slot, q))
             .await
     }
-    // Only immutable control lookups use this pass. Each candidate gets a
-    // new pinned stream and round. Never pass a verbs post or mutation here.
-    async fn probe_read_roster<T, F: std::future::Future<Output = io::Result<T>>>(
+    // Each network attempt has its own pinned stream and round. Read-only
+    // lookup or read at a fixed root; never pass a post or mutation here.
+    async fn probe_read_roster<T>(
         &self,
         preferred: u64,
-        mut probe: impl FnMut(u64) -> F,
+        mut probe: impl AsyncFnMut(u64) -> io::Result<T>,
     ) -> io::Result<(u64, T)> {
-        use io::ErrorKind::*;
-        let first = index(preferred)?;
-        for step in 0..self.peers.len() {
-            let slot = ((first + step) % self.peers.len()) as u64 + 1;
+        let mut slots = voter_slots(preferred)?.into_iter().peekable();
+        while let Some(slot) = slots.next() {
             match probe(slot).await {
-                Ok(answer) => return Ok((slot, answer)),
-                Err(e)
-                    if step + 1 < self.peers.len()
-                        && matches!(
-                            e.kind(),
-                            ConnectionRefused
-                                | ConnectionAborted
-                                | ConnectionReset
-                                | NotConnected
-                                | UnexpectedEof
-                                | TimedOut
-                                | BrokenPipe
-                                | HostUnreachable
-                                | NetworkUnreachable
-                        ) =>
-                {
-                    continue
-                }
+                Ok(value) => return Ok((slot, value)),
+                Err(e) if slots.peek().is_some() && interrupted(&e) => continue,
                 Err(e) => return Err(e),
             }
         }

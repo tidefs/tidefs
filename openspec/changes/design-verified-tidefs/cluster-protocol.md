@@ -757,16 +757,23 @@ does not attach this backend.
 
 An attachment takes the holder's single write pin **before** device setup. A
 previously used writer cannot start a new attachment at operation ID one or
-reset the current root by replaying the offer. Each write saves its complete
-operand before sending it. Reads use the latest committed root. Until an exact
-write decision arrives there is no successful guest flush, read or second
-write. If the first write call fails with its operand still pending, the daemon
-checks the original voter's read-only receipt route. If still unresolved, it
-tries the remaining voters with the same operand: only receipt lookup is
-allowed once the holder observes recall. An unresolved write stops the device. Flush does not invent a storage
-barrier: the single queue has no write-back cache and all prior successful
-writes already have committed receipts. An applied Raft index is not reported
-as a txg root pointer.
+reset the current root by replaying the offer. The Linux backend submits one
+block to `BlockQueue`; it does not choose between receipt lookup and write
+replay. The queue saves the complete operand once. Reads use the last
+committed root. While a write is unresolved, a read, flush or second write
+cannot succeed.
+
+If a data call is interrupted, the queue asks the same voter for its applied
+receipt, then the other configured voters. An exact receipt settles the write
+without another data call. A miss says only that this replica has no matching
+receipt. If the pass finds none, the queue can send **the same saved operand**
+to the next data route, but only if the local writer gate is still open. It
+tries at most three data routes, with at most three receipt lookups after
+each interrupted call. A malformed reply or failed identity check ends the
+pass. The adapter stops the device if the write cannot be settled. A receipt
+does not release the attachment or authorize a new write. The single queue
+has no write-back cache: flush reports the preceding committed write index,
+not a txg root pointer or a new storage barrier.
 
 A separate thread polls for recall even when the device is idle. Recall closes
 the gate and requests shutdown; it does not release the pin. Clean teardown
@@ -812,13 +819,20 @@ before delivery. In both cases the observer sees recall before the relay
 closes the stream. Only the original voter's receipt route is reachable
 from the device client; the voters themselves still have quorum.
 
-The adapter asks the original voter for the exact receipt before trying
-another voter. When the receipt exists, Linux returns 4,096 bytes without
+The queue checks the original voter's exact receipt first. When the receipt exists, Linux returns 4,096 bytes without
 resubmitting the write. The waiting writer can read those bytes only after
 device teardown, consumer confirmation and committed return. When the
 receipt is missing and the other voters are unreachable, the direct write
 returns `EIO`, the final flush fails, and deleting the device does not
 release the grant. `EIO` is not proof that an ambiguous write never committed.
+
+For the open-grant case, run `cluster::lost_ack::follower_receipt`. The relay
+withholds a committed reply until the followers have applied that index. The
+original receipt route is unavailable, and all subsequent write routes refuse
+connections. A follower supplies the exact receipt. The direct write returns
+4,096 bytes with **zero** subsequent write connections. Only then does the
+fixture request recall. The successor verifies the root and block after
+consumer confirmation and committed return.
 
 The two consumers are real processes; the three voters share a process and
 use TLS over guest loopback. This tests a raw block consumer, not a mounted

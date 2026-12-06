@@ -78,10 +78,23 @@ impl BlockQueue<'_> {
             .read_pinned(id, &self.pin, self.offer.serial, self.root, at, dst)
             .await
     }
+    /// Recheck the same committed root and pin at each candidate. Only an
+    /// interrupted read may move to another slot; a bad reply is terminal.
+    pub async fn read_routed(&self, first: u64, block: usize, dst: &mut [u8]) -> io::Result<u64> {
+        let (slot, ()) = self
+            .client
+            .probe_read_roster(first, async |id| self.read(id, block, dst).await)
+            .await?;
+        Ok(slot)
+    }
     /// Save the complete operand before any await. Cancellation or an ambiguous
     /// transport result leaves precisely this request eligible for recovery.
     pub async fn write(&mut self, id: u64, block: usize, bytes: &[u8]) -> io::Result<WriteOutcome> {
         index(id)?;
+        self.stage(block, bytes)?;
+        self.retry(id).await
+    }
+    fn stage(&mut self, block: usize, bytes: &[u8]) -> io::Result<()> {
         let at = Self::offset(block, bytes.len())?;
         self.open()?;
         let op = self
@@ -98,18 +111,24 @@ impl BlockQueue<'_> {
             bytes,
         )?);
         self.next = op.get().checked_add(1).and_then(Nz::new);
-        self.retry(id).await
+        Ok(())
     }
     pub async fn retry(&mut self, id: u64) -> io::Result<WriteOutcome> {
         // A separate recall observer may have closed the real gate without
         // touching this queue. Do not select the mutating protocol once seen.
-        if self.stopped || self.pin.publish_committed(self.root, &[], &mut []).is_err() {
-            self.stopped = true;
+        if !self.can_submit() {
             return self
                 .reconcile(id)
                 .await?
                 .ok_or_else(|| io::ErrorKind::WouldBlock.into());
         }
+        self.submit_saved(id).await
+    }
+    fn can_submit(&mut self) -> bool {
+        self.stopped |= self.pin.publish_committed(self.root, &[], &mut []).is_err();
+        !self.stopped
+    }
+    async fn submit_saved(&mut self, id: u64) -> io::Result<WriteOutcome> {
         let r = self.client.write(id, self.operand()?).await?;
         self.settle(r)
     }
@@ -183,3 +202,6 @@ impl BlockQueue<'_> {
         self.pin.retire_and_complete().map_err(|_| denied())
     }
 }
+
+#[path = "block_routing.rs"]
+mod routing;
