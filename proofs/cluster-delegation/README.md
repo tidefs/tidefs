@@ -123,3 +123,9 @@ unused endpoint, a send requires a posted receive and authenticated readiness,
 and at most one send occurs. A ready message for a different session does not
 advance the state. TLS exporter separation, AEAD authentication and correct
 provider behavior are assumptions; this is not a cryptographic or NIC proof.
+
+`TryAcquire.v` composes the remote attempt counter with the reservation table.
+An old number cannot create a reservation, and a successful retry needs the
+same serial in an open row. The non-queuing acquisition preserves writer
+exclusion. The model assumes a correctly authenticated scope and an ordered
+committed log; it does not prove enrollment, TLS or leader election.
