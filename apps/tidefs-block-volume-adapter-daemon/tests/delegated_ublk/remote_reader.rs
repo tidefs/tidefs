@@ -31,13 +31,7 @@ fn get(f: &mut fs::File) -> Vec<u8> {
 }
 #[repr(align(4096))]
 struct Aligned([u8; 4096]);
-#[test]
-#[ignore = "private consumer for two-guest read-only ublk test"]
-fn direct_consumer() {
-    assert_eq!(
-        std::env::var("TIDEFS_TEST_DIRECT_CONSUMER").as_deref(),
-        Ok("1")
-    );
+fn open_owned_direct() -> (u32, fs::File) {
     let pid = parent_pid();
     let end = Instant::now() + WAIT;
     let (n, sys, dev) = loop {
@@ -60,6 +54,16 @@ fn direct_consumer() {
     };
     assert_eq!(attr(&sys, "ro"), 1);
     assert_eq!(attr(&sys, "queue/logical_block_size"), 4096);
+    (n, dev)
+}
+#[test]
+#[ignore = "private consumer for two-guest read-only ublk test"]
+fn direct_consumer() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_DIRECT_CONSUMER").as_deref(),
+        Ok("1")
+    );
+    let (n, dev) = open_owned_direct();
     let mut b = Aligned([0x55; 4096]);
     if std::env::var_os("TIDEFS_TEST_RECALL_MID_BLOCK").is_some() {
         dev.read_exact_at(&mut b.0, 5 * 4096).unwrap();
@@ -413,3 +417,6 @@ async fn run_block_sink(profile: Profile) {
     }
     println!("two kernels: ublk served two selected blocks from four demanded RXE frames, repeated read and hole with no extra fills; device drain and consumer exit before return {slot}");
 }
+
+#[path = "five_guest.rs"]
+mod five_guest;

@@ -3,19 +3,6 @@
 use super::*;
 use crate::process_trio::peer_cache::poll;
 use tidefs_rdma_stage::{Error, Progress};
-fn serial(what: &str) {
-    let mut s = String::new();
-    std::io::stdin().read_line(&mut s).unwrap();
-    assert_eq!(s.trim_end(), what);
-}
-async fn ticket(ids: &[u64], w: &Node) -> Nz {
-    let (_, QueueResult::Waiting(t)) =
-        live(ids, async |id| w.c.queue_writer(id, &w.h, inc(2)).await).await
-    else {
-        panic!("writer bypassed a retained reader")
-    };
-    t
-}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "five isolated guests: stop a voter with a posted RXE receive"]
 async fn source() {

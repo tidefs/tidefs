@@ -80,6 +80,42 @@ BOOT KERNEL IMAGE_DIR NEW_LOG_DIR`. Guests 4 and 5 use port 19302 for peer
 setup and 19301 for fixture sequencing. Only the peer connection authenticates
 frame setup; only the holder services can issue or return a grant.
 
+## Stop the leader during a Linux direct read
+
+A process in guest 5 opens its parent’s fresh, read-only ublk device with
+`O_DIRECT`. It submits a single 4 KiB read at block 5. The source in guest 4
+loads frame 5 under its own grant and waits for its SEND completion. The
+private switch then stops and reaps the voter that authorized that frame.
+Only after the stop does the source accept the request for frame 6 and obtain
+a pair and payload from a surviving voter. The read returns all 4,096 bytes
+and matches the provisioned digest. A repeat read and a hole require no further
+frame transfers. Block zero is a hole so a kernel probe cannot warm the two
+target frames before the consumer starts.
+
+The consumer closes the descriptor but keeps the block in memory. After the
+writer queues, the source returns its grant and the sink's recall observer
+tears down the device. The consumer can still hash its saved bytes. The sink
+has no return permit, and the quorum still reports the same waiting writer
+ticket. The owner confirms consumer exit before committing the sink return;
+only then does the writer obtain its grant and commit a different root. This
+checks one supervised consumer, not revocation of copies outside that owner.
+
+Use the `provision` bundles and `--rxe` switch above. In guest 4, run
+`process_trio::four_guest::rxe::transfer::block::source` from `socket_quorum`.
+For guest 5, build the adapter test binary:
+
+```sh
+cargo test --locked -p tidefs-block-volume-adapter-daemon --features native-reader-tests \
+  --test delegated_ublk --no-run
+```
+
+Use a disposable guest with `/dev/ublk-control` and **no existing ublk
+exports**. Load `ublk_drv`, set `TIDEFS_TEST_ISOLATED_UBLK=1`, and run
+`delegated_ublk --ignored --exact remote_reader::five_guest::sink --nocapture`.
+The sink starts its own consumer. Use the same private RXE addresses, GIDs,
+serial consoles, and voter commands as the queue test; no consumer callback
+supplies data or fakes the voter stop.
+
 ## Stop the leader with a receive outstanding
 
 Use the same five-guest roster and credentials. Replace the guest 4 and 5 test
@@ -139,7 +175,7 @@ is unchanged. Only now can the sink obtain the permit and commit its return. The
 the quorum again and gets the same waiting ticket. Nothing in this sequence
 fences the dead holder or grants its authority to a replacement.
 
-All three profiles use software RDMA on one physical host. Source loss tests
+These profiles use software RDMA on one physical host. Source loss tests
 one pending receive with no matching send, not a physical NIC reset, host
 power loss, or a peer dying during hardware DMA. The successful-completion
 race and untrusted or ambiguous completion cases are scripted checks, not
