@@ -539,9 +539,17 @@ one of the five positions. `refusal_zero` requires both a clear acknowledgement
 and zero data on refusal. `host_word` and `no_alias` relate the host offsets to
 the decoded register words in both directions.
 
-`gateware/frame/rtl/check-position-read.sh` checks those theorems and compares
-the generated decoder and Rust offsets with the files used by the dispatcher
-and host. The proof is of one binary sample given the five position values. It
-does not establish how those values advance, coherence across three register
-reads, or physical MMIO delivery. The dispatcher replay checks the wiring at
-all 4,096 addresses with distinct data in each of the ten halves.
+`PositionSample.ordered_sample` covers three successive reads of one bank. If
+the position is nondecreasing, matching outer high words mean that combining
+the first high with the middle low gives exactly the middle position. A carry
+requires a fresh triple. `reject_regression` rules out a decrease within a
+triple or below the high retained from a previous attempt. `bounded_observation`
+shows that any returned position comes from a middle read within the attempt
+budget; it does not promise that a rapidly moving counter can be sampled.
+
+`gateware/frame/rtl/check-position-read.sh` checks both proofs and compares
+the emitted decoder, Rust offsets, and three-attempt sampler with the checked-in
+implementations. The dispatcher replay checks all 4,096 addresses with distinct
+data in the ten halves. These checks assume ordered reads from one incarnation
+and no counter wrap. They do not establish physical MMIO delivery or detect
+a reset or corrupted sample that happens to give indistinguishable words.

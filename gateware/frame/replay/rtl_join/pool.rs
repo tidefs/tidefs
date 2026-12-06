@@ -7,6 +7,7 @@ use tidefs_local_member::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failure {
+    RegressedCreditHigh,
     DroppedCreditCommit,
     LostCreditRead,
     LostProducerRead,
@@ -91,6 +92,17 @@ impl FileJoinPort for PoolPort {
     fn read_word(&mut self, owner: NonZeroU64, address: u16) -> io::Result<u32> {
         let word = self.rtl.read_word(owner, address)?;
         let mut fault = self.loss.lock().unwrap();
+        if self.failure == Failure::RegressedCreditHigh
+            && address == 0x0dc
+            && fault.armed
+            && fault.matched
+            && !fault.injected
+        {
+            // Corrupt only the first high response. A blind retry would see a
+            // perfectly good second triple after the impossible regression.
+            fault.injected = true;
+            return Ok(word.checked_add(1).unwrap());
+        }
         if fault.armed
             && fault.matched
             && matches!(
@@ -227,6 +239,7 @@ pub(super) fn recovery(
 ) -> Result<(), Box<dyn std::error::Error>> {
     unwind_after_credit(&sim, id)?;
     for failure in [
+        Failure::RegressedCreditHigh,
         Failure::DroppedCreditCommit,
         Failure::LostCreditRead,
         Failure::LostProducerRead,
@@ -257,6 +270,10 @@ fn try_recovery(
     fault.lock().unwrap().armed = true;
     let result = pool.write_volume(vol, 0, b"orphan");
     match failure {
+        Failure::RegressedCreditHigh => assert!(
+            matches!(&result,Err(Error::Io(e)) if e.kind()==io::ErrorKind::InvalidData),
+            "regressed credit high allowed overwrite: {result:?}"
+        ),
         Failure::LostProducerRead | Failure::LostCreditRead => {
             assert!(matches!(result,Err(Error::Io(e)) if e.kind()==io::ErrorKind::TimedOut))
         }
@@ -362,6 +379,9 @@ fn takeover(
     let (port, rejected) = PoolPort::new(sim, failure, true)?;
     let denied = LocalPool::import_with_file_port(path, id, prior.generation.get(), port);
     match failure {
+        Failure::RegressedCreditHigh => {
+            assert!(matches!(denied,Err(Error::Io(e)) if e.kind()==io::ErrorKind::InvalidData))
+        }
         Failure::LostProducerRead | Failure::LostCreditRead => {
             assert!(matches!(denied,Err(Error::Io(e)) if e.kind()==io::ErrorKind::TimedOut))
         }

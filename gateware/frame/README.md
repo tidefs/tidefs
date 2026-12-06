@@ -133,9 +133,12 @@ head remains unconsumed. A closed slot cannot publish new work. These positions
 are separate from operation IDs.
 
 To read the device consumer, `ReceiptSession::read_command_consumer` reads
-`0x05c` (high), `0x058` (low), then `0x05c` again. If the high word changed,
-the low word may be from either side of a carry: the host discards all three
-samples. Three inconsistent attempts return `WouldBlock` without a position.
+`0x05c` (high), `0x058` (low), then `0x05c` again. If the high word advances,
+the host discards the low word and starts another triple. The observed high
+is a lower bound for that retry. Three carries return `WouldBlock`; a high
+word that decreases within or between attempts returns `InvalidData` without
+another read. On a non-wrapping counter in one incarnation, a successful
+sample equals the full position at the middle read.
 A refused read is an error, not a cursor of zero. Reads are allowed for the
 addressed session while open or draining, but not after release or reset.
 
@@ -143,7 +146,7 @@ The host's register offsets and the [read decoder](rtl/tidefs_position_read.sv)
 come from the same [word map](../../proofs/frame-join/PositionRead.v). An invalid
 address, reserved lifecycle value, or read coincident with arm, close, release,
 reset, or a register write returns no acknowledgement and zero data. Run
-`gateware/frame/rtl/check-position-read.sh` to check the proof and both outputs.
+`gateware/frame/rtl/check-position-read.sh` to check the decoder, host offsets, and generated sampling loop.
 
 The file adapter uses the sampled position to look up a descriptor. Reading
 it does not advance the file queue, authorize a staging read, or prove that
@@ -502,8 +505,9 @@ one-past polled position at `0x0d8/0x0dc` (low/high). The consumer cannot go
 backward or pass the producer. Reads of the same words return the committed
 consumer, never the staged low word. Before returning a placement, the pool
 reads high/low/high and checks the absolute position against its polled count.
-If the high write was dropped or the readback is lost, the pool fences its writer
-without publishing the candidate root. Both cases are exercised on volume
+If the high write is dropped, the readback is lost, or the sampled high word
+regresses, the pool fences its writer without publishing the candidate root.
+These cases are exercised on volume
 overwrite and writable takeover. Clean release waits for the committed consumer
 to catch up; polling alone cannot release the device. These synchronous checks
 do not establish DMA ordering.

@@ -18,17 +18,14 @@ pub(super) fn read_position(
     mut word: impl FnMut(u16) -> std::io::Result<u32>,
 ) -> std::io::Result<u64> {
     let (low, high) = include!("position_words.inc");
-    for _ in 0..3 {
-        let hi = word(high)?;
-        let lo = word(low)?;
-        if word(high)? == hi {
-            return Ok((u64::from(hi) << 32) | u64::from(lo));
-        }
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::WouldBlock,
-        "unstable command ring position",
-    ))
+    let regressed = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "ring position high word regressed",
+        )
+    };
+    let unstable = || std::io::Error::new(std::io::ErrorKind::WouldBlock, "unstable ring position");
+    include!("position_sample.inc")
 }
 
 // A private, 4 KiB aligned address window per simulated transport session.
@@ -145,6 +142,40 @@ mod consumer_tests {
         .unwrap();
         assert_eq!(value, 0x8000_0000_0000_0000);
         assert_eq!(words.next(), None);
+    }
+
+    #[test]
+    fn a_retry_cannot_forget_the_high_word_that_caused_it() {
+        let mut words = [(0xdc, 0), (0xd8, 41), (0xdc, 1), (0xdc, 0)].into_iter();
+        let err = read_position(Position::CompletionConsumer, |addr| {
+            let (expected, word) = words.next().expect("read after regression");
+            assert_eq!(addr, expected);
+            Ok(word)
+        })
+        .unwrap_err();
+        assert_eq!(words.next(), None);
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn sample_max_value_and_propagate_lost_final_high() {
+        let mut sample = [u32::MAX; 3].into_iter();
+        assert_eq!(
+            read_position(Position::Admission, |_| Ok(sample.next().unwrap())).unwrap(),
+            u64::MAX
+        );
+        assert!(sample.next().is_none());
+        let mut calls = 0;
+        let err = read_position(Position::Admission, |_| {
+            calls += 1;
+            match calls {
+                1 | 2 => Ok(u32::MAX),
+                3 => Err(io::ErrorKind::TimedOut.into()),
+                _ => panic!("retried lost read"),
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]
