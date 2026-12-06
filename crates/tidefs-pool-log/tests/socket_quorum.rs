@@ -1141,3 +1141,6 @@ async fn cancelling_writer_read_drains_only_its_pin_and_late_reply_cannot_publis
         assert!(h.recall(&recall).unwrap().is_some());
     }
 }
+
+#[path = "socket_quorum/worker_io.rs"]
+mod worker_io;

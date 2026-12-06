@@ -785,3 +785,6 @@ async fn queued_writer_after_takeover_needs_each_readers_polled_return() {
         .unwrap();
     assert_eq!(&dst, b"done");
 }
+
+#[path = "process_trio/recall_worker.rs"]
+mod recall_worker;

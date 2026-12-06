@@ -192,7 +192,9 @@ digest of that exact log request. It returns the decision index, root, byte
 count and status. A successful count must equal the requested count; a refusal
 must report zero. Trailing bytes, a bare FIN or a transport timeout do not
 resolve a pending operation. Both directions have a three-second call deadline;
-each service has 24 incoming call slots and each client has 12 outgoing slots.
+each service has 24 incoming call slots. Each client has 12 ordinary outgoing
+slots and two additional slots reserved for recall polls, voluntary close and
+returns.
 
 A replica can answer an **exact saved decision** from its applied prefix, even
 after the writer returns. This neither appends an entry nor claims that the
@@ -417,8 +419,9 @@ or configuration changed. The holder closes its gate and reports `Draining`
 or a permit. The existing authenticated return/receipt path and committed
 release, not the poll, unblock the writer. Holders must poll or receive a
 callback; if an unresponsive holder never returns, no timeout can bypass it.
-The waiting writer must retry activation. There is no background delivery,
-automatic failover routing or bounded handoff-time guarantee in this path.
+The waiting writer must retry activation. Holders may drive the
+[recall worker](#holder-recall-worker) instead of issuing individual polls.
+Neither approach guarantees a handoff deadline.
 
 The `process_trio` test queues behind two readers, cancels and requeues while
 a read is pinned, and kills the serving leader. After the new majority commits
@@ -428,3 +431,40 @@ to activate. A second writer queues behind the first: an unresolved late write
 gets a committed refusal without changing the root, and the successor reads
 back the earlier bytes. All three voters are separate processes on one host;
 process restart is not itself a term change or proof of a physical fence.
+
+
+### Holder recall worker
+
+After installing a grant, the holder can run `Client::recall_worker(...).run()`
+concurrently with its application. Only one worker can observe a holder at a
+time. It requires the exact installed offer, including its view and mode. Its
+registration does not count as an I/O pin: if the application has drained, the
+worker can return the grant it is watching. An open-row poll cannot renew it.
+
+The worker starts with a caller-provided voter slot. A failed poll rotates to
+another of the three pinned service identities; a successful open-row poll
+keeps the responding slot. Polls use a 100 ms delay, backing off on failure to
+at most two seconds between attempts. These are pacing intervals, not a lease
+or a time-to-recover guarantee. Release still requires a drained permit. The
+worker keeps that permit across ambiguous sends and missing-row replies, and
+replaces it only with a later recall index for the same grant and nondecreasing
+term and configuration. It finishes only with the matching release receipt.
+
+Cancelling the `run()` future pauses progress. Keep the worker object to resume
+with the same permit or retrieve its receipt; discarding the object can lose
+this volatile evidence. Neither cancellation nor object destruction reopens
+the gate, releases the reservation or completes application/device work. There
+is no same-incarnation process restart or persistently supervised daemon here.
+A lost pin or unreachable holder can still block a writer indefinitely. The
+client's two reserved slots do not reserve server workers or NIC resources.
+
+The loopback crash test runs the reader in a separate process with its own
+credential, alongside three voter processes and a writer in the test parent.
+The parent queues the writer, kills the serving voter and lets a staged read
+finish. The reader's worker finds another voter without a routing update; the
+staged bytes never reach the application. After the worker obtains its release
+receipt, the writer activates, commits and reads back its bytes. A separate
+scripted TLS test fills ordinary client admission, pauses a return before its
+ACK, sends a mismatched ACK, and accepts only the matching one on retry.
+These tests do not establish progress under server overload, multi-host timing,
+holder crash recovery or hardware fencing.
