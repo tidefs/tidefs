@@ -13,6 +13,11 @@ use tidefs_local_member::{
     AttachedNamespace, DatasetId, Error, MemberIdentity, MemberReader, RootStamp,
 };
 
+#[derive(Clone, Copy)]
+pub(super) enum Mode {
+    ReadOnly,
+    Edit,
+}
 struct Candidate {
     point: PathBuf,
     old_dev: u64,
@@ -27,6 +32,7 @@ impl Candidate {
         dataset: DatasetId,
         floor: u64,
         digest: [u8; 32],
+        mode: Mode,
     ) -> io::Result<Self> {
         let point = tempfile::tempdir()?;
         let old_dev = fs::metadata(point.path())?.dev();
@@ -40,7 +46,10 @@ impl Candidate {
                 &hex(&id.member),
                 "--filesystem",
                 &hex(&dataset.0),
-                "--canonical-edit",
+                match mode {
+                    Mode::ReadOnly => "--read-only",
+                    Mode::Edit => "--canonical-edit",
+                },
                 "--minimum-generation",
                 &floor.to_string(),
                 "--expected-root-digest",
@@ -111,9 +120,10 @@ pub(super) fn refuse(
     ds: DatasetId,
     floor: u64,
     digest: [u8; 32],
+    mode: Mode,
     reason: &str,
 ) -> io::Result<()> {
-    let mut m = Candidate::start(ctl, member, id, ds, floor, digest)?;
+    let mut m = Candidate::start(ctl, member, id, ds, floor, digest, mode)?;
     let status = m.wait(false)?;
     if status.is_none_or(|s| s.success()) || m.mounted()? || !m.diagnostic().contains(reason) {
         return Err(io::Error::other(format!(
@@ -139,28 +149,60 @@ pub(super) fn take_over(
         .stamp;
     assert_ne!(released.digest, prior.digest);
     let before = fs::read(member)?;
-    // Same admissible generation floor for both attempts. Only the digest differs.
+    let floor = released.generation.get();
+    let mut expected = (0..811).map(|i| (i * 13 + 1) as u8).collect::<Vec<_>>();
+    for mode in [Mode::ReadOnly, Mode::Edit] {
+        refuse(
+            ctl,
+            member,
+            id,
+            ds,
+            floor,
+            prior.digest,
+            mode,
+            "RootDigestMismatch",
+        )?;
+        assert!(
+            fs::read(member)? == before,
+            "stale host mount changed the member"
+        );
+    }
+    let mut reader = Candidate::start(ctl, member, id, ds, floor, released.digest, Mode::ReadOnly)?;
+    if let Some(status) = reader.wait(true)? {
+        return Err(io::Error::other(format!(
+            "host reader {status}: {}",
+            reader.diagnostic()
+        )));
+    }
+    let fresh = reader.point.join("fresh");
+    assert_eq!(fs::metadata(&fresh)?.ino(), guest_ino);
+    assert_eq!(fs::read(&fresh)?, expected);
+    assert_eq!(
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&fresh)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(rustix::io::Errno::ROFS.raw_os_error())
+    );
     refuse(
         ctl,
         member,
         id,
         ds,
-        released.generation.get(),
-        prior.digest,
-        "RootDigestMismatch",
+        floor,
+        released.digest,
+        Mode::Edit,
+        "MemberBusy",
     )?;
+    assert!(reader.unmount());
+    assert!(reader.wait(false)?.is_some_and(|s| s.success()));
+    drop(reader);
     assert!(
         fs::read(member)? == before,
-        "stale host mount changed the member"
+        "host reader or refused writer changed member bytes"
     );
-    let mut m = Candidate::start(
-        ctl,
-        member,
-        id,
-        ds,
-        released.generation.get(),
-        released.digest,
-    )?;
+    let mut m = Candidate::start(ctl, member, id, ds, floor, released.digest, Mode::Edit)?;
     if let Some(status) = m.wait(true)? {
         return Err(io::Error::other(format!(
             "host mount {status}: {}",
@@ -169,7 +211,6 @@ pub(super) fn take_over(
     }
     let p = m.point.join("fresh");
     let f = fs::OpenOptions::new().read(true).write(true).open(&p)?;
-    let mut expected = (0..811).map(|i| (i * 13 + 1) as u8).collect::<Vec<_>>();
     assert_eq!(fs::read(&p)?, expected);
     assert_eq!(f.metadata()?.ino(), guest_ino);
     let patch = b"host\0FUSE\xff";
