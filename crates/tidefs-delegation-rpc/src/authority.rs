@@ -12,6 +12,7 @@ mod log_record;
 use attempt::LastAttempt;
 
 const MAX_HOLDERS: usize = 128;
+const RELEASE_RECEIPTS: usize = 128;
 const MAX_LEAF: usize = 16 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -100,6 +101,11 @@ struct Row {
     client: EnrolledHolder,
     closing: Option<LogPosition>,
 }
+/// Either a committed recall the holder may drain, or an undecided proposal.
+pub enum SelfClose {
+    Pending(PendingRecall),
+    Propose(ReservationCommand),
+}
 pub struct Reservations {
     pool: [u8; 16],
     dataset: [u8; 16],
@@ -107,6 +113,7 @@ pub struct Reservations {
     rows: Vec<Row>,
     waiting: Option<(Nz, EnrolledHolder)>,
     last_serial: u64,
+    releases: std::collections::VecDeque<(PendingRecall, Nz)>,
     attempts: Vec<LastAttempt>,
 }
 impl Reservations {
@@ -118,6 +125,7 @@ impl Reservations {
             rows: Vec::new(),
             waiting: None,
             last_serial: 0,
+            releases: Default::default(),
             attempts: Vec::new(),
         }
     }
@@ -265,6 +273,24 @@ impl Reservations {
             holder_leaf: row.client.leaf.clone(),
         })
     }
+    /// A holder may ask to close only its own exact row. None means unknown,
+    /// not a successful return. A repeated request reuses the pending round
+    /// unless a newer committed term/configuration invalidated it.
+    pub fn self_close(&self, scope: Scope, grant: Nz, leaf: &[u8]) -> Option<SelfClose> {
+        let row = self.rows.iter().find(|r| {
+            r.offer.scope == scope && r.offer.serial == grant && r.client.leaf.as_ref() == leaf
+        })?;
+        Some(if let Some(p) = self.pending(scope, grant) {
+            SelfClose::Pending(p)
+        } else {
+            SelfClose::Propose(self.recall(row.offer).ok()?)
+        })
+    }
+    /// Receipts can acknowledge only prior exact release entries. Evicting
+    /// the oldest receipt can lose an acknowledgement, never revive a row.
+    pub fn release_receipt(&self, p: &PendingRecall) -> Option<Nz> {
+        self.releases.iter().find(|(r, _)| r == p).map(|(_, i)| *i)
+    }
     pub fn propose_return(&self, evidence: &QualifiedReturn<'_>) -> Option<ReservationCommand> {
         let r = &evidence.0.recall;
         let p = self.pending(r.scope, r.grant)?;
@@ -397,6 +423,10 @@ impl Reservations {
                 } else {
                     self.rows
                         .retain(|row| row.offer.scope != r.scope || row.offer.serial != r.grant);
+                    if self.releases.len() == RELEASE_RECEIPTS {
+                        self.releases.pop_front();
+                    }
+                    self.releases.push_back((p.clone(), pos.index));
                     Decision::Released
                 }
             }

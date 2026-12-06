@@ -15,6 +15,8 @@ use rustls::server::WebPkiClientVerifier;
 use rustls::{ClientConfig, RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 
 pub mod authority;
+mod incoming;
+pub use incoming::IncomingReturn;
 mod cache;
 pub mod control;
 pub use cache::{

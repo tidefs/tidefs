@@ -173,6 +173,7 @@ impl Holder {
         }
         Ok(Some(ReturnPermit {
             record: r.clone(),
+            leaf: self.leaf.clone(),
             tls: self.tls.clone(),
         }))
     }
@@ -243,10 +244,15 @@ impl Use<'_> {
 /// Constructible only after closing the gate and draining the grant. May be
 /// replayed on a fresh connection after an unknown delivery outcome.
 pub struct ReturnPermit {
+    leaf: CertificateDer<'static>,
     record: Recall,
     tls: Arc<ClientConfig>,
 }
 impl ReturnPermit {
+    /// Immutable identity of a return that already passed the local drain gate.
+    pub fn binding(&self) -> (&Recall, &CertificateDer<'static>) {
+        (&self.record, &self.leaf)
+    }
     /// Routes (DNS identity and leaf pin) come from the trusted authority view.
     /// Success means written to the stream, not received or quorum committed.
     pub fn send(

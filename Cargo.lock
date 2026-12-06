@@ -2656,6 +2656,8 @@ dependencies = [
  "tempfile",
  "tidefs-canonical-frame",
  "tidefs-local-member",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
