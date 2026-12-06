@@ -96,6 +96,8 @@ Run only in a disposable guest with no existing ublk exports, `prlimit` from uti
 
 ### Repair missing copies of canonical root descriptors
 
+Canonical `pool status` reports whether descriptor repair is needed at the inspected root. In JSON, `root_copy_repair.state` is `not-needed` (zero copies), `copies-missing` (one or two copies), or `rotation-in-progress` (no count). A rotation blocks repair even if the other pair has a missing copy. Status does not take a write lock, reserve the member, or promise that a later repair will succeed.
+
 Use `tidefsctl pool repair POOL_ID --canonical-member MEMBER_ID --devices FILE --expected-root-digest DIGEST [--json]` on an offline member. Take the digest from `pool status`. Repair holds an exclusive lock, verifies the retained graphs and the selected digest, and copies a surviving descriptor only to its missing or checksum-damaged mate. It refuses to overwrite a valid descriptor from an interrupted publication. A successful report includes the number of copies restored and the unchanged generation and digest, after a fresh verification under the same lock.
 
 This does not reconstruct data or a missing root, repair identity labels, import the pool, or publish a generation. If I/O fails during repair, an earlier copy may already have been restored; inspect the file and retry with the verified digest. A successful repeat reports zero repaired copies.

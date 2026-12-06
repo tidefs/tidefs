@@ -83,6 +83,11 @@ fn create_publishes_a_reopenable_genesis_and_never_reformats_a_member() {
         "--json",
     ]));
     assert_eq!(status["root_copies_match"], true);
+    // The unused parity is blank on a fresh pool; it needs no repair.
+    assert_eq!(
+        status["root_copy_repair"],
+        serde_json::json!({"state":"not-needed","copies":0})
+    );
     assert_eq!(status["datasets"], serde_json::json!([]));
     assert_eq!(status["member_bytes"], 4194304);
     assert_eq!(
@@ -1161,6 +1166,36 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
         ]);
         cmd
     };
+    let status = |json: bool| {
+        let mut args = vec![
+            "pool",
+            "status",
+            POOL,
+            "--devices",
+            "member",
+            "--canonical-member",
+            MEMBER,
+            "--expected-root-digest",
+            digest.as_str(),
+        ];
+        if json {
+            args.push("--json");
+        }
+        cli(dir.path(), &args)
+    };
+    let inspect = |expected: serde_json::Value, image: &[u8]| {
+        let current = report(status(true));
+        assert_eq!(current["root_digest"], digest.as_str());
+        assert_eq!(
+            current["root_copy_repair"], expected,
+            "missing or incorrect repair assessment"
+        );
+        assert_eq!(current["root_copies_match"], expected["copies"] == 0);
+        assert!(
+            fs::read(&path).unwrap() == image,
+            "status modified the member"
+        );
+    };
     let repair = |digest: &str| repair_command(digest, None).output().unwrap();
     let refused = |digest: &str, error: &str, expected: &[u8]| {
         let output = repair(digest);
@@ -1181,6 +1216,10 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
     damaged[odd..odd + B].fill(0);
     fs::write(&path, &damaged).unwrap();
     let reader = MemberReader::open(&path, id).unwrap();
+    inspect(
+        serde_json::json!({"state":"copies-missing","copies":2}),
+        &damaged,
+    );
     refused(&digest, "MemberBusy", &damaged);
     drop(reader);
     refused(&"00".repeat(32), "RootDigestMismatch", &damaged);
@@ -1189,6 +1228,10 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
     let mut split = damaged.clone();
     split[odd..odd + B].copy_from_slice(&genesis);
     fs::write(&path, &split).unwrap();
+    inspect(serde_json::json!({"state":"rotation-in-progress"}), &split);
+    let text = status(false);
+    assert!(text.status.success());
+    assert!(String::from_utf8_lossy(&text.stdout).contains("blocked by an interrupted rotation"));
     refused(&digest, "RootRotationInProgress", &split);
 
     // A surviving descriptor is not a repair source unless its data verifies.
@@ -1200,6 +1243,8 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
         .unwrap();
     corrupt[pos] ^= 1;
     fs::write(&path, &corrupt).unwrap();
+    let invalid = status(true);
+    assert!(!invalid.status.success() && invalid.stdout.is_empty());
     refused(&digest, "DigestMismatch", &corrupt);
 
     // First repair the tip's primary; Linux then refuses the predecessor's
@@ -1212,6 +1257,10 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
     assert!(
         fs::read(&path).unwrap() == partial,
         "interruption must preserve both source witnesses"
+    );
+    inspect(
+        serde_json::json!({"state":"copies-missing","copies":1}),
+        &partial,
     );
     let retry = report(repair(&digest));
     assert_eq!(retry["repaired_root_copies"], 1);
@@ -1229,4 +1278,8 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
             "only the two bad copies may change"
         );
     }
+    inspect(
+        serde_json::json!({"state":"not-needed","copies":0}),
+        &pristine,
+    );
 }

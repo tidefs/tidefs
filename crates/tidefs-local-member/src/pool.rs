@@ -220,6 +220,7 @@ pub enum DatasetInventory {
 /// The verified live view is tied to the reader that supplied it. Do not mix
 /// a recovered map with a file opened for another member or generation.
 pub struct PoolView<'a> {
+    missing_root_copies: Option<u8>,
     pairs: [crate::RootPair; 2],
     reader: &'a MemberReader,
     root: RecoveredRoot,
@@ -230,6 +231,12 @@ impl PoolView<'_> {
     /// Even and odd root pairs, observed while verifying this view, without repair.
     pub fn root_pairs(&self) -> [crate::RootPair; 2] {
         self.pairs
+    }
+    /// Number of descriptor copies missing at this verified root. None means
+    /// a pair contains two valid generations: descriptor repair cannot proceed.
+    /// A shared reader does not establish write custody.
+    pub fn missing_root_copies(&self) -> Option<u8> {
+        self.missing_root_copies
     }
     pub fn stamp(&self) -> RootStamp {
         self.root.stamp
@@ -481,6 +488,7 @@ impl MemberReader {
             previous = walk.seen;
             frontier = start;
             view = Some(PoolView {
+                missing_root_copies: scanned.missing_copies,
                 pairs: scanned.pairs,
                 reader: self,
                 root,
