@@ -876,3 +876,6 @@ mod peer_cache;
 #[cfg(feature = "native-peer-tests")]
 #[path = "process_trio/two_guest.rs"]
 mod two_guest;
+
+#[path = "process_trio/reader_queue.rs"]
+mod reader_queue;

@@ -165,6 +165,6 @@ impl Client {
         .map_err(|_| io::ErrorKind::TimedOut)?
     }
 }
-fn cache_err(e: tidefs_delegation_rpc::CacheReadError) -> io::Error {
+pub(super) fn cache_err(e: tidefs_delegation_rpc::CacheReadError) -> io::Error {
     io::Error::other(format!("delegated read: {e:?}"))
 }

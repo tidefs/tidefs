@@ -352,3 +352,7 @@ async fn flush_and_recall_through_two_fresh_devices() {
         v.stop().await.unwrap()
     }
 }
+
+#[cfg(feature = "native-reader-tests")]
+#[path = "delegated_ublk/remote_reader.rs"]
+mod remote_reader;

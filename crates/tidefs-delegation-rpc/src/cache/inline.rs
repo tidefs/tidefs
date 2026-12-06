@@ -167,6 +167,35 @@ impl<'a> InlineFill<'a> {
     pub fn request(&self) -> InlineRange {
         self.range
     }
+    /// Immutable identities missing from this range in a previously verified
+    /// complete map. Absence of the map is an error, never a list of holes.
+    pub fn missing_frames(&self) -> Result<Vec<FrameRef>, CacheReadError> {
+        let state = self
+            .staged
+            .cache
+            .state
+            .lock()
+            .map_err(|_| CacheReadError::Poisoned)?;
+        let q = self.range;
+        let m = state
+            .map
+            .as_ref()
+            .filter(|m| {
+                (m.pool, m.dataset, m.root) == (q.scope.pool, q.scope.dataset, q.view.root_digest)
+            })
+            .ok_or(CacheReadError::WrongView)?;
+        Ok(m.refs
+            .iter()
+            .filter(|r| {
+                q.covers(r.key.ordinal)
+                    && !state
+                        .frames
+                        .iter()
+                        .any(|e| e.pool == m.pool && e.frame == **r)
+            })
+            .copied()
+            .collect())
+    }
     /// Verify the full sparse map and exactly the touched, allocated frames, in
     /// order. No socket task ever receives the output buffer or cache lock.
     pub fn stage(

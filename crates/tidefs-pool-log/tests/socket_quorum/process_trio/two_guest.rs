@@ -32,16 +32,18 @@ fn provision() {
     }
     put(&mut a, &c[7].cert);
     put(&mut a, &block);
-    let mut b = output("sink.bundle");
-    put(&mut b, &ca);
-    put_cred(&mut b, &c[7]);
-    for v in &c[3..6] {
-        put(&mut b, &v.cert)
+    for (name, data) in [
+        ("sink.bundle", &block[..tidefs_canonical_frame::MAX_PAYLOAD]),
+        ("block-sink.bundle", &block[..]),
+    ] {
+        let mut b = output(name);
+        put(&mut b, &ca);
+        put_cred(&mut b, &c[7]);
+        for v in &c[3..6] {
+            put(&mut b, &v.cert)
+        }
+        put(&mut b, blake3::hash(data).as_bytes());
     }
-    put(
-        &mut b,
-        blake3::hash(&block[..tidefs_canonical_frame::MAX_PAYLOAD]).as_bytes(),
-    );
 }
 #[cfg(target_os = "linux")]
 #[path = "two_guest/transfer.rs"]

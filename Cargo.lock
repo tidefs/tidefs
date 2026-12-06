@@ -2370,6 +2370,7 @@ dependencies = [
  "tidefs-local-object-store",
  "tidefs-pool-log",
  "tidefs-pool-runtime",
+ "tidefs-rdma-stage",
  "tidefs-types-package-profile-catalog",
  "tidefs-ublk-abi",
  "tokio",

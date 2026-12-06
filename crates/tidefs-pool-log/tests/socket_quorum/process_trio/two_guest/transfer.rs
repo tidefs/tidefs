@@ -64,6 +64,14 @@ fn identity(roots: &RootCertStore, c: &Cred) -> Identity {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "two isolated guests: source, writer and three voters"]
 async fn source() {
+    run_source(false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "source for remote read-only Linux block device"]
+async fn block_source() {
+    run_source(true).await;
+}
+async fn run_source(wait_for_block: bool) {
     let dir = tempfile::tempdir().unwrap();
     let (mut f, ca, roots) = bundle();
     let creds: [Cred; 8] = std::array::from_fn(|_| key(&mut f));
@@ -124,6 +132,17 @@ async fn source() {
         let ep = Endpoint::open_inline(&h, &pair, Role::Source, gates(), &cache, ordinal).unwrap();
         let mut tx = ep.send_cached(&idn, sock).unwrap();
         assert_eq!(poll(&mut tx, &mut []).unwrap(), Progress::Sent);
+    }
+    if wait_for_block {
+        // Test scheduling only. Receiving this byte cannot close or release a grant.
+        use tokio::io::AsyncReadExt;
+        timeout(Duration::from_secs(30), async {
+            let (mut s, from) = l.accept().await.unwrap();
+            assert_eq!(from.ip(), std::net::IpAddr::from([192, 0, 2, 2]));
+            assert_eq!(s.read_u8().await.unwrap(), 1);
+        })
+        .await
+        .unwrap();
     }
     let (_, QueueResult::Waiting(t)) =
         retry(async |id| wc.queue_writer(id, &wh, inc(2)).await).await

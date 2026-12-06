@@ -577,6 +577,20 @@ from copying into the destination. This exercises the cluster RPCs with three
 processes on one host. It does not attach a Linux block device or certify guest
 flush, reset, multi-block atomicity or a storage power-loss boundary.
 
+### Delegated reader at the Linux block queue
+
+`run_delegated_read_device` takes
+an installed read grant, a verified inline map, and a frame-fetch callback.
+It pins the grant across the device lifetime. A block request passes only
+missing allocated frame references to the callback, never the application's
+buffer. Callback success is not a cache hit: the queue resolves the whole
+block from the checked map again, then publishes under the holder gate. A
+missing map or frame, a failed fetch, or recall before publication fails the
+read without publishing partial data. Device errors request shutdown rather
+than silently falling back to voter payload reads. The read-only device uses
+the same recall observer and consumer-quiescence requirement as the writer.
+See the [two-guest ublk check](two-guest-rxe.md#read-through-a-linux-block-device).
+
 ### Delegated writer at the Linux block queue
 
 The optional `delegated-volume` library entry point `run_delegated_device`

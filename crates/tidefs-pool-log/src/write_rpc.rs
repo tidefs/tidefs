@@ -3,7 +3,9 @@
 //! credential fingerprint reach the state machine. A missing reply is unknown.
 mod acquire;
 mod block_queue;
+mod reader_queue;
 pub use block_queue::BlockQueue;
+pub use reader_queue::ReaderQueue;
 mod ingress;
 pub use ingress::SplitLimits;
 mod recall_worker;

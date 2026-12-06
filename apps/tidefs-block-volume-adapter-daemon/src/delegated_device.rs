@@ -27,6 +27,18 @@ fn runtime() -> io::Result<Runtime> {
 fn slots(first: u64) -> impl Iterator<Item = u64> {
     (0..3).map(move |d| (first - 1 + d) % 3 + 1)
 }
+fn geometry() -> BlockDeviceGeometry {
+    BlockDeviceGeometry {
+        block_size_bytes: BLOCK,
+        block_count: VOLUME_BYTES as usize / BLOCK,
+        discard_granularity_blocks: 0,
+        logical_sector_size: BLOCK as u64,
+        physical_sector_size: BLOCK as u64,
+        optimal_io_size: BLOCK as u64,
+        min_io_size: BLOCK as u64,
+        alignment_offset: 0,
+    }
+}
 struct Device<'a> {
     queue: BlockQueue<'a>,
     rt: Runtime,
@@ -38,16 +50,7 @@ impl BlockVolumeStorageBackend for Device<'_> {
         Some(BLOCK as u32)
     }
     fn geometry(&self) -> BlockDeviceGeometry {
-        BlockDeviceGeometry {
-            block_size_bytes: BLOCK,
-            block_count: VOLUME_BYTES as usize / BLOCK,
-            discard_granularity_blocks: 0,
-            logical_sector_size: BLOCK as u64,
-            physical_sector_size: BLOCK as u64,
-            optimal_io_size: BLOCK as u64,
-            min_io_size: BLOCK as u64,
-            alignment_offset: 0,
-        }
+        geometry()
     }
     fn read_blocks(
         &self,
@@ -155,6 +158,18 @@ pub fn run_delegated_device(
         slot: Cell::new(first),
         shutdown: shutdown.clone(),
     };
+    serve_observed(client, h, o, first, observer, &mut dev, shutdown)?;
+    dev.queue.finish_quiesced(confirm_consumers_gone)
+}
+fn serve_observed(
+    client: &Client,
+    h: &Holder,
+    o: GrantOffer,
+    first: u64,
+    observer: Runtime,
+    dev: &mut dyn BlockVolumeStorageBackend,
+    shutdown: Arc<AtomicBool>,
+) -> io::Result<()> {
     // Poll independently of the blocking kernel fetch loop. Draining is a request
     // to stop the device, never evidence that its last completion has run.
     thread::scope(|scope| {
@@ -175,12 +190,11 @@ pub fn run_delegated_device(
                 thread::sleep(Duration::from_millis(100));
             }
         });
-        let result = run_ublk_live_device(None, &mut dev, shutdown, false, 1, 1, 30)
-            .map_err(io::Error::other);
+        let result =
+            run_ublk_live_device(None, dev, shutdown, false, 1, 1, 30).map_err(io::Error::other);
         drop(guard);
-        result
-    })?;
-    dev.queue.finish_quiesced(confirm_consumers_gone)
+        result.map(|_| ())
+    })
 }
 struct Stop(Arc<AtomicBool>);
 impl Drop for Stop {
@@ -188,3 +202,6 @@ impl Drop for Stop {
         self.0.store(true, Ordering::Release)
     }
 }
+
+mod reader;
+pub use reader::{run_delegated_read_device, ReaderDevice};

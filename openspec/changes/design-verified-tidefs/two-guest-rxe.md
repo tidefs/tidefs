@@ -67,3 +67,34 @@ The guests used separate RXE devices over virtio Ethernet on one physical
 host, with no NAT, bridge to a real LAN or shared volume. This exercises the
 cross-kernel reader path, not physical RNIC DMA, device fencing, independent
 power failure, automatic peer selection, or a mounted volume read.
+
+### Read through a Linux block device
+
+The block variant starts a fresh, read-only ublk export on B. Provision the
+same way, but give B `block-sink.bundle` **instead of** `sink.bundle`: its
+expected digest covers the entire 4 KiB logical block. Use a disposable guest
+with `/dev/ublk-control`, io_uring, devtmpfs, sysfs and **no existing ublk
+exports**. Keep the same trusted GIDs, private addresses and role-specific
+`TIDEFS_TEST_GUEST_BUNDLE`. Run these two tests concurrently:
+
+```sh
+# A: three voters, source reader and queued writer
+cargo test --locked -p tidefs-pool-log --features native-peer-tests \
+  --test socket_quorum -- --ignored --exact --nocapture \
+  process_trio::two_guest::transfer::block_source
+
+# B: isolated RXE/ublk guest only
+TIDEFS_TEST_ISOLATED_UBLK=1 cargo test --locked \
+  -p tidefs-block-volume-adapter-daemon --features native-reader-tests \
+  --test delegated_ublk -- --ignored --exact --nocapture remote_reader::block_sink
+```
+
+On three fresh guest pairs, a separate consumer on B checked that its device
+was read-only and issued aligned `O_DIRECT` reads. The first 4 KiB block
+required two RXE frames. Its digest matched; repeating the read and reading a
+fully sparse block required no additional frame transfers. The consumer
+exited before the harness requested a writer on A. Even after kernel device
+deletion, the sink still reported `Draining` until the owner confirmed
+consumer quiescence. It then returned the read grant and A committed a write.
+The test does not mount a filesystem or use physical NICs. The caller still
+configures the peer and supplies the source-side frame schedule.

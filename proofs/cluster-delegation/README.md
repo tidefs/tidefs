@@ -207,3 +207,10 @@ outside a writer queue. This assumes the storage model preserves the committed
 prefix and that `Returned` represents qualified evidence; process exit and
 queue cancellation are not such evidence. It does not prove a dead holder
 can be recovered or fenced.
+
+`BlockCacheRead.v` models publication of a complete logical block from a
+checked sparse map. Success requires every touched allocation to be present
+and the final read gate to be open. An absent map is distinct from a block
+with no allocated frames. Neither an unfilled allocation nor a delayed fill
+after recall can yield a successful block. The model covers frame identities
+and publication, not byte offsets, the Linux block queue or device fencing.

@@ -32,6 +32,7 @@ tidefs-types-package-profile-catalog = { workspace = true }
 
 [features]
 delegated-volume = ["dep:tidefs-pool-log", "dep:tidefs-delegation-rpc", "dep:tokio"]
+native-reader-tests = ["delegated-volume", "tidefs-rdma-stage/verbs"]
 ublk-host = []
 
 [[bin]]
@@ -39,6 +40,7 @@ name = "tidefs-block-volume-adapter-daemon"
 path = "src/main.rs"
 
 [dev-dependencies]
+tidefs-rdma-stage = { path = "../../crates/tidefs-rdma-stage" }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
