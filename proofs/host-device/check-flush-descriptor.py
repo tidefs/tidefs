@@ -44,5 +44,7 @@ check('KeepSize', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/kee
       ('visible_exact', 'past_eof_no_write', 'visible_write_preserves_size'))
 check('PositionalData', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/positional_data.rs',
       ('positional_exact', 'positional_excludes_cursor', 'mutation_exact', 'fallback_piece_inside'))
+check('BackingBatch', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/batch.rs',
+      ('admitted_exact', 'operation_and_range'))
 check('BackingHandle', None, ('capture_live', 'retained', 'release_only_private'))
-print('Checked generated FLUSH, buffer, and projection rules; verified backing-handle identity, write mode, release, and keep-size zero spans and exact positional data and mutation spans.')
+print('Checked descriptor shapes, backing ownership, byte ranges, and buffer-free batch operations.')
