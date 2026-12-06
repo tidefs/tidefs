@@ -8,17 +8,35 @@ mount -t devtmpfs devtmpfs /dev
 exec </dev/console >/dev/console 2>&1
 mount -t sysfs sysfs /sys
 if [ -f /load-virtio ]; then sh /load-virtio; fi
-for delay in 1 2 3 4 5; do [ ! -b /dev/vda ] || break; sleep 1; done
-[ -b /dev/vda ]
 sys=/sys/class/block/vda
-[ "$(basename "$(readlink -f "$sys/device/driver")")" = virtio_blk ]
-sectors=$(cat "$sys/size")
-block=$(cat "$sys/queue/logical_block_size")
-readonly=$(cat "$sys/ro")
-# Bound the test even if a backend reports the wrong capacity. Hash exactly
-# what Linux returns, independent of the host's expected bytes or digest.
-[ "$sectors" -gt 0 ] && [ "$sectors" -le 8192 ] || exit 1
-printf 'guest-block max-segment=%s max-segments=%s\n' "$(cat "$sys/queue/max_segment_size")" "$(cat "$sys/queue/max_segments")"
-if [ -r "$sys/serial" ]; then printf 'guest-block serial=%s\n' "$(cat "$sys/serial")"; fi
-result=$(sha256sum /dev/vda)
-printf 'guest-block sectors=%s block=%s ro=%s sha256=%s\n' "$sectors" "$block" "$readonly" "${result%% *}"
+wait_disk() {
+    for delay in 1 2 3 4 5; do
+        if [ -b /dev/vda ] && [ -d "$sys" ]; then return 0; fi
+        sleep 1
+    done
+    return 1
+}
+observe() {
+    [ "$(readlink -f "$sys/device")" = "$device" ]
+    [ "$(readlink -f "$device/driver")" = "$driver" ]
+    sectors=$(cat "$sys/size")
+    [ "$sectors" -gt 0 ] && [ "$sectors" -le 8192 ] || exit 1
+    block=$(cat "$sys/queue/logical_block_size"); ro=$(cat "$sys/ro")
+    size_max=$(cat "$sys/queue/max_segment_size"); seg_max=$(cat "$sys/queue/max_segments")
+    serial=
+    if [ -r "$sys/serial" ]; then serial=$(cat "$sys/serial"); fi
+    result=$(sha256sum /dev/vda)
+    printf 'guest-block %s sectors=%s block=%s ro=%s size_max=%s seg_max=%s sha256=%s serial=%s\n' \
+        "$1" "$sectors" "$block" "$ro" "$size_max" "$seg_max" "${result%% *}" "$serial"
+}
+wait_disk
+device=$(readlink -f "$sys/device"); id=$(basename "$device")
+driver=$(readlink -f "$device/driver")
+[ "$driver" = /sys/bus/virtio/drivers/virtio_blk ]
+observe before
+printf '%s' "$id" >"$driver/unbind"
+[ ! -e "$device/driver" ] && [ ! -e "$sys" ] && [ ! -b /dev/vda ] || exit 1
+echo 'guest-block unbound'
+printf '%s' "$id" >"$driver/bind"
+wait_disk
+observe after

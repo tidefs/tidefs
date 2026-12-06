@@ -168,6 +168,19 @@ impl Setup {
                 let n = state()?;
                 self.base = Some(u16::try_from(n).map_err(|_| bad("invalid base"))?);
             }
+            // No ring has been bound on the setup path. Keep the device-wide
+            // negotiation and memory region, but retire this queue before ACK.
+            11 => {
+                require(self.owner && b == [0; 8], "unbound stop request")?;
+                stop_reply(
+                    || {
+                        let base = self.base.ok_or_else(|| bad("unbound stop without base"))?;
+                        self.reset_queue();
+                        Ok(base)
+                    },
+                    |n| send_base(sock, n),
+                )?;
+            }
             12..=14 => {
                 let v = scalar()?;
                 require(
@@ -273,6 +286,89 @@ mod tests {
         assert_eq!(u32at(&config, 8) * u32at(&config, 12), MAX_DATA_BYTES);
         for (off, n) in [(6, 16), (22, 18), (255, 1)] {
             assert_eq!(get(off, n), config[off as usize..(off + n) as usize]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod unbound_stop_tests {
+    use super::*;
+    use std::{net::Shutdown, os::fd::OwnedFd};
+
+    #[test]
+    fn before_bind_matches_checked_stop_cases() {
+        // owner, valid request, configured base, expected reply
+        let cases = include_str!("../../../proofs/guest-unbound-stop/cases.txt");
+        for (i, want) in cases.trim().bytes().enumerate() {
+            let (owner, valid, present) = (i & 4 != 0, i & 2 != 0, i & 1 != 0);
+            let (mut sock, mut peer) = UnixStream::pair().unwrap();
+            let (kick, kick_peer) = UnixStream::pair().unwrap();
+            let (call, call_peer) = UnixStream::pair().unwrap();
+            let backing = tempfile::tempfile().unwrap();
+            let mut s = Setup {
+                owner,
+                base: present.then_some(65534),
+                n: Some(32),
+                enabled: true,
+                addresses: Some([16, 32, 64]),
+                features: FEATURES & !SEG_MAX,
+                protocol: CONFIG,
+                region: Some(Region {
+                    gpa: 2048,
+                    user: 4096,
+                    offset: 0,
+                    len: 8192,
+                    file: backing,
+                }),
+                kick: Some(File::from(OwnedFd::from(kick))),
+                call: Some(File::from(OwnedFd::from(call))),
+            };
+            assert!(!s.ready());
+            // Deliberately empty backing file: this stop needs no mapped ring.
+            let result = s.apply(
+                &mut sock,
+                wire::Message {
+                    code: 11,
+                    body: if valid { vec![0; 8] } else { vec![1; 8] },
+                    files: vec![],
+                },
+                8192,
+            );
+            sock.shutdown(Shutdown::Write).unwrap();
+            let mut reply = Vec::new();
+            peer.read_to_end(&mut reply).unwrap();
+            assert_eq!(s.owner, owner);
+            assert_eq!((s.features, s.protocol), (FEATURES & !SEG_MAX, CONFIG));
+            assert_eq!(s.region.as_ref().unwrap().file.metadata().unwrap().len(), 0);
+            if want == b'R' {
+                result.unwrap();
+                assert_eq!(
+                    reply,
+                    [11u32, 5, 8, 0, 65534]
+                        .into_iter()
+                        .flat_map(u32::to_le_bytes)
+                        .collect::<Vec<_>>()
+                );
+                assert!(
+                    !s.enabled
+                        && s.base.is_none()
+                        && s.n.is_none()
+                        && s.addresses.is_none()
+                        && s.kick.is_none()
+                        && s.call.is_none()
+                );
+                for mut peer in [kick_peer, call_peer] {
+                    peer.set_nonblocking(true).unwrap();
+                    assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+                }
+            } else {
+                assert_eq!(want, b'-');
+                assert!(result.is_err() && reply.is_empty());
+                assert!(s.enabled && s.kick.is_some() && s.call.is_some());
+                assert_eq!(s.base, present.then_some(65534));
+                assert_eq!(s.n, Some(32));
+                assert_eq!(s.addresses, Some([16, 32, 64]));
+            }
         }
     }
 }

@@ -27,6 +27,8 @@ cargo test --locked -p tidefsctl --features block-volume --test canonical_guest_
   fresh_ublk_cut_reopens_on_the_guest_driver -- --exact --ignored --nocapture
 ```
 
-The producer writes and flushes through Linux ublk, loses the server, and captures an interrupted takeover. The consumer first refuses a floor above the recovered generation, then opens the capture at that generation. The booted guest has no raw disk fallback: it checks the driver for `/dev/vda`, reports the serial, geometry, queue limits and read-only flag, and hashes all bytes. The expected hash stays outside the guest. The test also checks that the backend exits, removes the socket and leaves the member byte-for-byte unchanged.
+The producer writes and flushes through Linux ublk, loses the server, and captures an interrupted takeover. The consumer first refuses a floor above the recovered generation, then opens the capture at that generation. The booted guest has no raw disk fallback: it checks the driver for `/dev/vda`, reports the serial, geometry, queue limits and read-only flag, and hashes all bytes. It unbinds `virtio_blk`, checks that both the disk and driver binding disappear, then binds the same device and repeats the read. The host checks both observations against the ublk producer’s expected hash and serial, not against each other. The test also checks that the backend exits, removes the socket and leaves the member byte-for-byte unchanged.
 
 The [transport proof check](../../proofs/guest-queue/check-block-transport.py) covers the abstract queue start and stop rules, representable sector capacity and aggregate transfer limits. It does not verify the VMM, ancillary FD handling, the kernel or storage hardware.
+
+To check the probe’s verdict without booting a guest, run `python3 proofs/guest-block-driver-rebind/check.py`. It checks that a missing removal, an out-of-order marker or a wrong second digest fails. This tests the verdict, not the device.

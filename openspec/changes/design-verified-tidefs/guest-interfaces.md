@@ -58,6 +58,8 @@ On little-endian Linux, `tidefsctl block guest-read-only` now serves that same a
 
 The [driver test](../../../apps/tidefsctl/tests/canonical_guest_block.rs) boots Linux with the recovered volume as its only disk, checks that `virtio_blk` owns it, and compares a full-device hash against the ublk producer’s expected bytes. The socket path has now been exercised beyond the direct-ring test. This is not a writable export, live migration, or a hardware durability result.
 
+Stopping a queue does not end this read-only export. Before a ring is bound, the server can return its configured index only if the owner and base are present and the stop names queue zero. It drops the provisional queue fields and notification FDs before replying, without mapping guest RAM. Once bound, even a disabled queue must instead return the index reached by completed requests. The fixed memory region and volume remain available for fresh queue setup on the same connection. The Linux probe checks an actual `virtio_blk` unbind and rebind with full-device reads on both sides; a separate socket test covers a stop before binding and a paused queue whose index wrapped. Neither test establishes reconnect or migration.
+
 ## Acceptance histories for the guest contracts
 
 1. Guest file rename, then `fsync(dir)` and guest-only power-off: successful barrier fixes the namespace transaction under the admitted host storage failure profile; merely returning a ring buffer with no successful FUSE response is insufficient.

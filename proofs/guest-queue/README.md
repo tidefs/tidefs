@@ -135,3 +135,7 @@ cargo test --locked -p tidefs-guest-volume --test guest_volume \
 ```
 
 The consumer uses the observed generation, reads all 128 KiB including holes, checks the last valid and first invalid sectors, and compares the member file before and after. The test does not connect a VMM.
+
+### Stopping before or after queue binding
+
+`python3 proofs/guest-unbound-stop/check.py` checks the pre-bind stop rule and emits the eight owner/request/base cases compared against `Setup::apply`. With no bound ring there is no completed-I/O index to recover. A valid stop releases queue state, preserves the device-wide region and returns the configured base exactly once. A stop with no base does not acknowledge index zero. For a live or disabled bound ring, the existing transport stop rule still requires the binding to retire successfully before any reply. Run `cargo test --locked -p tidefs-guest-block --lib` on Linux for socket tests of both paths, including a reconfiguration on the same connection and a cursor crossing 65535.

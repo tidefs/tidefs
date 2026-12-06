@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 #![cfg(all(target_os = "linux", target_endian = "little"))]
 mod setup;
+#[cfg(test)]
+mod stop_tests;
 mod wire;
 use rustix::event::{poll, PollFd, PollFlags};
 use std::{
@@ -88,6 +90,13 @@ fn send(sock: &mut UnixStream, code: u32, b: &[u8]) -> Result<()> {
     )?;
     sock.write_all(b)
 }
+fn send_base(sock: &mut UnixStream, cursor: u16) -> Result<()> {
+    send(
+        sock,
+        11,
+        &[0u32.to_le_bytes(), u32::from(cursor).to_le_bytes()].concat(),
+    )
+}
 fn stop_reply(
     stop: impl FnOnce() -> Result<u16>,
     reply: impl FnOnce(u16) -> Result<()>,
@@ -133,14 +142,13 @@ fn run(mut socket: UnixStream, mut disk: ReadOnlyExport) -> Result<()> {
                         11 => {
                             require(m.files.is_empty() && m.body == [0; 8], "stop request")?;
                             stop_reply(
-                                || ring.stop(),
-                                |n| {
-                                    send(
-                                        &mut socket,
-                                        11,
-                                        &[0u32.to_le_bytes(), u32::from(n).to_le_bytes()].concat(),
-                                    )
+                                || {
+                                    // The binding owns the consumed cursor, even when paused.
+                                    let cursor = ring.stop()?;
+                                    s.reset_queue();
+                                    Ok(cursor)
                                 },
+                                |cursor| send_base(&mut socket, cursor),
                             )?;
                             return Ok(false);
                         }
@@ -184,7 +192,6 @@ fn run(mut socket: UnixStream, mut disk: ReadOnlyExport) -> Result<()> {
         if ended {
             return Ok(());
         }
-        s.reset_queue();
     }
 }
 
@@ -196,7 +203,7 @@ mod tests {
         let (mut socket, mut peer) = UnixStream::pair().unwrap();
         let result = stop_reply(
             || Err(bad("injected uncertain completion")),
-            |idx| send(&mut socket, 11, &u32::from(idx).to_le_bytes()),
+            |idx| send_base(&mut socket, idx),
         );
         assert!(result.is_err());
         drop(socket);
