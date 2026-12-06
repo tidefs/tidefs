@@ -419,7 +419,11 @@ impl ReadOnlyNamespace {
         admit: impl FnOnce(&Catalog) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         let reader = MemberReader::open(path, identity)?;
-        let mut recovered = reader.recover_pool(expectation)?;
+        let (mut recovered, records) = reader.read_verified_catalog(expectation.into())?;
+        if let Some(record) = records.get(&dataset.0) {
+            return Err(record.refusal(dataset));
+        }
+
         admit(&recovered.catalog)?;
         let Some(Dataset::Filesystem(fs)) = recovered.catalog.remove(&dataset.0) else {
             return Err(Error::FilesystemNotFound);

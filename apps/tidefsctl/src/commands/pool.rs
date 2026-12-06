@@ -2738,7 +2738,7 @@ fn canonical_status(
         }
         if !view.retired.is_empty() {
             println!(
-                "Inspection only: attachment, repair and writable import refuse this catalog."
+                "Only live filesystems can be mounted read-only. Block attachment, repair and writable import refuse this catalog."
             );
         }
         match missing {

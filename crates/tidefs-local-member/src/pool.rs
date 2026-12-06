@@ -23,7 +23,7 @@ pub use retired_inventory::{PoolInventory, RetiredKind, Retirement};
 #[derive(Clone, Copy)]
 enum CatalogUse {
     Ordinary,
-    Inventory,
+    VerifyRetirements,
 }
 #[path = "namespace.rs"]
 mod namespace;
@@ -471,11 +471,7 @@ impl Walk<'_> {
                 _ => {
                     let record = Retirement::decode(tag, row, revision)?;
                     if let CatalogUse::Ordinary = usage {
-                        return Err(Error::UnsupportedRetirementRecord {
-                            dataset: id,
-                            kind: record.kind.name(),
-                            generation: record.generation.get(),
-                        });
+                        return Err(record.refusal(id));
                     }
                     records.insert(id.0, record);
                     continue;
