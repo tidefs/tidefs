@@ -2,6 +2,28 @@
 From Stdlib Require Import List PeanoNat Bool Lia.
 Require Import Holder Reservations CachePublish CommittedWrite.
 Import ListNotations.
+(* A locally refused call has no holder event. After local admission, a
+   successful Begin consumes the fresh use ID even if the read is cancelled.
+   The model abstracts the RPC credential, slot, range and credit checks. *)
+Definition writer_call (ready:bool) g id := if ready then [Begin g Write id] else [].
+Theorem refused_calls_preserve_writer h g ids :
+ run (flat_map (writer_call false g) ids) h=h.
+Proof. induction ids; simpl; auto. Qed.
+Theorem cancelled_admitted_read_spends_writer floor g id : floor<g -> 0<id ->
+ let t := Grant g Write in let fresh := Holder floor (Some (Slot t 0 [])) in
+ run (writer_call true g id ++ [EndUse g id]) fresh=Holder floor (Some (Slot t id [])).
+Proof. intros F I. set (t:=Grant g Write).
+ change (end_use (step (Holder floor (Some (Slot t 0 []))) (Begin g Write id)) g id = Holder floor (Some (Slot t id []))).
+ assert (B:begin_use (Holder floor (Some (Slot t 0 []))) g Write id =
+   Some (Holder floor (Some (Slot t id [id])))).
+ { apply Nat.ltb_lt in F,I. cbn [t begin_use ticket right high serial resident pins stopped permits].
+   now rewrite Nat.eqb_refl,F,I. }
+ cbn [step]; rewrite B. cbn [end_use resident ticket serial t pins high stopped].
+ rewrite Nat.eqb_refl. cbn [remove]. destruct (Nat.eq_dec id id); [|congruence].
+ change ((if g <=? floor then Holder floor None else Holder floor (Some (Slot t id []))) = Holder floor (Some (Slot t id []))).
+ assert ((g <=? floor)=false) as L by (apply Nat.leb_gt; lia).
+ now rewrite L. Qed.
+
 (* Server stage is a snapshot after a successful barrier. The frame reader is
    represented by bytes indexed by the applied root. Local publication is a
    later event; a captured reply is immutable, not continued authority. *)

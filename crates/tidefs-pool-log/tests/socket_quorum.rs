@@ -1092,7 +1092,7 @@ async fn cancelling_writer_read_drains_only_its_pin_and_late_reply_cannot_publis
     )
     .unwrap();
     let server = scripted_service(roots, &c[0], WRITER_READ_ALPN);
-    h.offer(GrantOffer {
+    let offer = GrantOffer {
         scope,
         serial: Nz::MIN,
         mode: Access::Write,
@@ -1100,8 +1100,8 @@ async fn cancelling_writer_read_drains_only_its_pin_and_late_reply_cannot_publis
             applied_index: Nz::MIN,
             root_digest: d.root,
         },
-    })
-    .unwrap();
+    };
+    h.offer(offer).unwrap();
     let mut dst = [0x55; 4];
     for cancel in [true, false] {
         let mut op = Box::pin(client.read_writer(1, &h, Nz::MIN, d.root, 0, &mut dst));
@@ -1119,6 +1119,10 @@ async fn cancelling_writer_read_drains_only_its_pin_and_late_reply_cannot_publis
         if cancel {
             drop(op);
             assert_eq!(dst, [0x55; 4]);
+            assert!(
+                client.attach_block_queue(&h, offer).is_err(),
+                "cancelled admitted read restored an unused grant"
+            );
             h.begin(Nz::MIN, Access::Write).unwrap().complete().unwrap();
             continue;
         }

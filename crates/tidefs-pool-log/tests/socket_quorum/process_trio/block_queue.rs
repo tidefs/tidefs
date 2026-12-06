@@ -4,6 +4,24 @@
 use super::*;
 use tidefs_delegation_rpc::INLINE_BLOCK_BYTES as BLOCK;
 use tidefs_pool_log::write_rpc::{QueueResult, RecallPoll};
+async fn readback(
+    q: &tidefs_pool_log::write_rpc::BlockQueue<'_>,
+    id: u64,
+    block: usize,
+    expected: &[u8; BLOCK],
+) {
+    observe_slot(async || {
+        let mut dst = [0x55; BLOCK];
+        let result = q.read(id, block, &mut dst).await;
+        if result.is_err() {
+            assert_eq!(dst, [0x55; BLOCK]);
+        } else {
+            assert_eq!(&dst, expected);
+        }
+        result
+    })
+    .await;
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unknown_write_blocks_flush_and_settled_receipt_does_not_detach() {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
@@ -81,8 +99,7 @@ async fn unknown_write_blocks_flush_and_settled_receipt_does_not_detach() {
     );
     assert!(!q.pending());
     assert_eq!(q.flush().unwrap(), first.index);
-    q.read(id, 1, &mut dst).await.unwrap();
-    assert_eq!(dst, b);
+    readback(&q, id, 1, &b).await;
     // No replica can have the second operand yet: the first route is dead.
     // Missing receipts must neither settle it nor prevent the still-open
     // queue from submitting its saved operand at the surviving leader.
@@ -129,12 +146,9 @@ async fn unknown_write_blocks_flush_and_settled_receipt_does_not_detach() {
         panic!("writer still blocked after committed release")
     };
     let q2 = next.attach_block_queue(&peer, g).unwrap();
-    q2.read(id, 1, &mut dst).await.unwrap();
-    assert_eq!(dst, b);
-    q2.read(id, 2, &mut dst).await.unwrap();
-    assert_eq!(dst, [0xe9; BLOCK]);
-    q2.read(id, 3, &mut dst).await.unwrap();
-    assert_eq!(dst, [0xab; BLOCK]);
+    for (block, expected) in [(1, b), (2, [0xe9; BLOCK]), (3, [0xab; BLOCK])] {
+        readback(&q2, id, block, &expected).await;
+    }
     // The caller lost its device-teardown evidence. Even without pending writes
     // a dropped queue must not be reconstructed or returned in this incarnation.
     assert!(q2
@@ -146,4 +160,42 @@ async fn unknown_write_blocks_flush_and_settled_receipt_does_not_detach() {
         .await
         .unwrap()
         .is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refused_writer_reads_leave_grant_available_for_attachment() {
+    let _exclusive = ELECTION_EXPERIMENT.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (roots, c, ca) = credentials();
+    let t = Trio::start(dir.path(), 1, &ca, &c);
+    let wc = t.client(&roots, &c[6]);
+    let next = t.client(&roots, &c[8]);
+    let h = Holder::start(
+        dir.path(),
+        scope(),
+        roots.clone(),
+        vec![c[6].cert.clone()],
+        c[6].key.clone_key(),
+    )
+    .unwrap();
+    let (slot, o) = t.writer(&wc, &h).await;
+    let id = slot as u64 + 1;
+    // Local refusals must not consume this grant's one fresh attachment.
+    let mut probe = [0x55];
+    for (client, slot, at) in [(&next, id, 0), (&wc, 0, 0), (&wc, id, u64::MAX)] {
+        assert!(client
+            .read_writer(slot, &h, o.serial, o.view.root_digest, at, &mut probe)
+            .await
+            .is_err());
+        assert_eq!(probe, [0x55]);
+    }
+    let mut q = wc
+        .attach_block_queue(&h, o)
+        .expect("a locally rejected probe consumed the fresh writer");
+    let (_, written) = q.write_routed(id, 1, &[0x37; BLOCK]).await.unwrap();
+    let mut dst = [0x55; BLOCK];
+    q.read_routed(id, 1, &mut dst).await.unwrap();
+    assert_eq!(dst, [0x37; BLOCK]);
+    assert_eq!(q.flush().unwrap(), written.index);
+    q.finish_quiesced(|| Ok(())).unwrap();
 }

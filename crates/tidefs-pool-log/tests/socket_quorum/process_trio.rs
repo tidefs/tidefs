@@ -16,6 +16,28 @@ use tidefs_delegation_rpc::{authority::WriteStatus, GrantOffer};
 use tidefs_pool_log::write_rpc::{Client, Enrollment, Server, TryGrant};
 const ID: &str = "TIDEFS_TEST_TRIO_SLOT";
 const EPOCH: &str = "TIDEFS_TEST_TRIO_EPOCH";
+// A one-worker listener can close the next connection while the previous
+// reply is still winding down. Repeat only an observation on the same slot.
+async fn observe_slot<T>(mut observe: impl AsyncFnMut() -> std::io::Result<T>) -> T {
+    timeout(Duration::from_secs(3), async {
+        loop {
+            match observe().await {
+                Ok(v) => return v,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
+                    ) =>
+                {
+                    sleep(Duration::from_millis(10)).await
+                }
+                Err(e) => panic!("slot observation failed: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("slot never returned an observation")
+}
 fn domain() -> Domain {
     Domain::empty_volume([41; 16], [42; 16])
 }

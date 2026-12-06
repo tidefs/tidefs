@@ -265,10 +265,8 @@ async fn receipt_requires_original_identity_and_operands_even_for_reused_op() {
     let mut other = domain
         .prepare_write(&w, o.serial, Nz::MIN, o.view.root_digest, 0, b"bbbb")
         .unwrap();
-    assert!(wc
-        .write_receipt(id, other.request())
+    assert!(observe_slot(|| wc.write_receipt(id, other.request()))
         .await
-        .unwrap()
         .is_none());
     assert!(other.resolve(&hit).is_err());
     assert!(foreign.write_receipt(id, original.request()).await.is_err());
@@ -285,9 +283,8 @@ async fn receipt_requires_original_identity_and_operands_even_for_reused_op() {
         .await
         .is_err());
     assert_eq!(
-        wc.write_receipt(id, original.request())
+        observe_slot(|| wc.write_receipt(id, original.request()))
             .await
-            .unwrap()
             .unwrap()
             .outcome(),
         written

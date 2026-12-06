@@ -134,9 +134,25 @@ async fn cancelled_ack_resumes_exact_return_with_ordinary_admission_full() {
     // The old worker retains its saved permit, not the next grant's observer slot.
     let next = GrantOffer {
         serial: Nz::new(2).unwrap(),
+        mode: Access::Write,
         ..offer
     };
     h.offer(next).unwrap();
+    // All twelve ordinary calls are still outstanding. Admission refuses
+    // this otherwise valid read before touching the writer's fresh-use bit.
+    let mut dst = [0x55];
+    assert_eq!(
+        client
+            .read_writer(1, &h, next.serial, next.view.root_digest, 0, &mut dst)
+            .await
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(dst, [0x55]);
+    let queue = client
+        .attach_block_queue(&h, next)
+        .expect("full RPC budget consumed the fresh writer");
     let current = client.recall_worker(&h, next, 1).unwrap();
     assert!(client.recall_worker(&h, next, 1).is_err());
     calls.abort_all();
@@ -182,6 +198,7 @@ async fn cancelled_ack_resumes_exact_return_with_ordinary_admission_full() {
     assert!(client.recall_worker(&h, next, 1).is_err());
     drop(current);
     assert!(client.recall_worker(&h, next, 1).is_ok());
+    queue.finish_quiesced(|| Ok(())).unwrap();
 }
 
 #[tokio::test]

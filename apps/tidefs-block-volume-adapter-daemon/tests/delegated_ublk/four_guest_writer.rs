@@ -99,6 +99,12 @@ async fn handoff(lose_ack: bool) {
     else {
         panic!("no writer")
     };
+    let mut probe = [0x55];
+    assert!(rc
+        .read_writer(old, &w, o.serial, o.view.root_digest, 0, &mut probe)
+        .await
+        .is_err());
+    assert_eq!(probe, [0x55]);
     let (deleted, teardown) = mpsc::channel();
     let (confirm, until) = mpsc::channel();
     let srv = attach(

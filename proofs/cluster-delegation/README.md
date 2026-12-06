@@ -155,7 +155,12 @@ exclusion. The model assumes a correctly authenticated scope and an ordered
 committed log; it does not prove enrollment, TLS or leader election.
 
 `WriterRead.v` separates the authority's read from its later publication at the
-holder. A staged response requires an open writer and an exact applied root;
+holder. `refused_calls_preserve_writer` checks that any number of pre-admission
+refusals leave the holder untouched. `cancelled_admitted_read_spends_writer`
+checks the other side: cancellation leaves no outstanding read pin but does
+not restore the fresh grant’s use counter. The model takes the outcome of the
+local credential, slot, range and credit checks as input.
+A staged response requires an open writer and an exact applied root;
 a closing writer cannot stage bytes. Once the holder recalls the serial, later
 events cannot make even a previously staged response publishable. The model
 assumes the leader barrier, the authenticated reply and the frame reader; it
