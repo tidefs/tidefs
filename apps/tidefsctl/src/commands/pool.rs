@@ -79,6 +79,10 @@ pub enum PoolCommand {
         #[arg(short = 'd', long = "devices", required = true, num_args = 1..)]
         devices: Vec<PathBuf>,
 
+        /// Read both canonical identity labels; does not verify roots or import a member.
+        #[arg(long)]
+        canonical: bool,
+
         /// Output as JSON
         #[arg(long = "json")]
         json: bool,
@@ -513,7 +517,20 @@ pub fn handle_pool(cmd: PoolCommand) {
                 handle_pool_status(pool_name, devices, json)
             }
         }
-        PoolCommand::Scan { devices, json } => handle_pool_scan(devices, json),
+        PoolCommand::Scan {
+            devices,
+            canonical,
+            json,
+        } => {
+            if canonical {
+                if let Err(e) = scan_canonical_labels(&devices, json) {
+                    eprintln!("tidefsctl pool scan: {e}");
+                    process::exit(1);
+                }
+            } else {
+                handle_pool_scan(devices, json)
+            }
+        }
         PoolCommand::List => handle_removed_pool_list(),
         PoolCommand::Export {
             pool_name,
@@ -1046,6 +1063,39 @@ fn pool_scan_capability_lines(entry: &tidefs_pool_scan::DeviceScanEntry) -> [Str
         ),
         format!("discard_capability={}", entry.discard_capability.as_str()),
     ]
+}
+
+fn scan_canonical_labels(devices: &[PathBuf], json: bool) -> Result<(), String> {
+    use tidefs_local_member::MemberReader;
+    // Do not emit a partial inventory if a later path cannot be identified.
+    let rows = devices
+        .iter()
+        .map(|path| {
+            let id = MemberReader::scan_identity(path).map_err(|e| format!("{path:?}: {e}"))?;
+            Ok::<_, String>((path, canonical_hex(id.pool), canonical_hex(id.member)))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if json {
+        let devices = rows
+            .into_iter()
+            .map(|(path, pool, member)| {
+                let path = path.to_str().ok_or_else(|| {
+                    format!("{path:?}: cannot represent a non-UTF-8 path in JSON")
+                })?;
+                Ok::<_, String>(serde_json::json!({"path":path,"pool_id":pool,"member_id":member}))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        println!(
+            "{}",
+            serde_json::json!({"format":"canonical-member-v1","verification":"identity-labels-only","devices":devices})
+        );
+    } else {
+        println!("Canonical identity labels (roots not checked):");
+        for (path, pool, member) in rows {
+            println!("  {path:?}: pool {pool}, member {member}");
+        }
+    }
+    Ok(())
 }
 
 fn handle_pool_scan(devices: Vec<PathBuf>, json: bool) {
@@ -2558,7 +2608,7 @@ fn canonical_status(
     let redundant = pairs.iter().all(|p| p.primary == p.backup);
     let datasets = view
         .dataset_inventory()
-        .map(|(id, spec)| (format!("{:032x}", u128::from_be_bytes(id.0)), spec));
+        .map(|(id, spec)| (canonical_hex(id.0), spec));
     if json {
         let rows: Vec<_> = datasets.map(|(id, spec)| match spec {
             DatasetInventory::Filesystem { names, files, logical_bytes } => serde_json::json!({
@@ -2619,6 +2669,10 @@ fn canonical_status(
     }
     Ok(())
 }
+fn canonical_hex(id: [u8; 16]) -> String {
+    format!("{:032x}", u128::from_be_bytes(id))
+}
+
 /// A canonical ID is not a pool name or a comma-separated device list.
 pub(super) fn canonical_id(s: &str) -> Result<[u8; 16], String> {
     if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {

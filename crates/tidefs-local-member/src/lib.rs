@@ -218,16 +218,29 @@ fn identity_label(id: MemberIdentity, layout: Layout) -> [u8; FRAME_BYTES] {
     label
 }
 
-fn check_labels(file: &File, id: MemberIdentity, layout: Layout) -> Result<(), Error> {
-    let expected = identity_label(id, layout);
+fn read_labels(
+    file: &File,
+    layout: Layout,
+    expected_id: Option<MemberIdentity>,
+) -> Result<MemberIdentity, Error> {
     let mut bytes = [0; FRAME_BYTES];
-    for offset in [0, layout.backup()] {
-        file.read_exact_at(&mut bytes, offset)?;
-        if bytes != expected {
-            return Err(Error::LabelMismatch { offset });
-        }
+    file.read_exact_at(&mut bytes, 0)?;
+    let id = expected_id.unwrap_or_else(|| MemberIdentity {
+        pool: bytes[16..32].try_into().unwrap(),
+        member: bytes[32..48].try_into().unwrap(),
+    });
+    // Re-encode even during discovery: two identical sectors need not be
+    // valid labels, belong to this format, or describe the opened file size.
+    let expected = identity_label(id, layout);
+    if bytes != expected {
+        return Err(Error::LabelMismatch { offset: 0 });
     }
-    Ok(())
+    let offset = layout.backup();
+    file.read_exact_at(&mut bytes, offset)?;
+    if bytes != expected {
+        return Err(Error::LabelMismatch { offset });
+    }
+    Ok(id)
 }
 
 /// Read-only frame access. Reads never trust an on-media payload length, promote
@@ -244,6 +257,23 @@ impl MemberReader {
     }
 
     fn open_locked(path: &Path, expected: MemberIdentity, writer: bool) -> Result<Self, Error> {
+        let (file, layout) = Self::lock_file(path, writer)?;
+        read_labels(&file, layout, Some(expected))?;
+        Ok(Self {
+            file,
+            identity: expected,
+            layout,
+        })
+    }
+
+    /// Discover a candidate identity from matching canonical labels. This
+    /// checks neither the root graph nor freshness and never grants a writer.
+    pub fn scan_identity(path: &Path) -> Result<MemberIdentity, Error> {
+        let (file, layout) = Self::lock_file(path, false)?;
+        read_labels(&file, layout, None)
+    }
+
+    fn lock_file(path: &Path, writer: bool) -> Result<(File, Layout), Error> {
         // Do not block opening a FIFO or follow a replaced final symlink before
         // checking the opened object's type. Ancestor custody is still required.
         let file = OpenOptions::new()
@@ -259,12 +289,7 @@ impl MemberReader {
         import::lock(&file, writer)?;
         // Re-read size under the lock: creation may have overlapped the first stat.
         let layout = Layout::new(file.metadata()?.len())?;
-        check_labels(&file, expected, layout)?;
-        Ok(Self {
-            file,
-            identity: expected,
-            layout,
-        })
+        Ok((file, layout))
     }
 
     fn check_placement(&self, reference: &FramePlacement) -> Result<(), Error> {
@@ -342,7 +367,7 @@ impl FreshMember {
         file.write_all_at(&label, layout.backup())?;
         file.write_all_at(&label, 0)?;
         file.sync_all()?;
-        check_labels(&file, id, layout)?;
+        read_labels(&file, layout, Some(id))?;
         directory.sync_all()?;
         Ok(Self {
             member: MemberReader {
