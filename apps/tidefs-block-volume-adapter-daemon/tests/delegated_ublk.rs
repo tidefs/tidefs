@@ -78,18 +78,21 @@ fn flushes(sys: &Path) -> u64 {
 fn pattern() -> [u8; 4096] {
     std::array::from_fn(|i| ((i * 19 + i / 127 + 3) % 251) as u8)
 }
-#[test]
-#[ignore = "private consumer process: requires explicit disposable Linux guest"]
-fn raw_consumer() {
-    assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
+fn parent_pid() -> u32 {
     let proc_status = fs::read_to_string("/proc/self/status").unwrap();
-    let pid = proc_status
+    proc_status
         .lines()
         .find_map(|s| s.strip_prefix("PPid:"))
         .unwrap()
         .trim()
         .parse()
-        .unwrap();
+        .unwrap()
+}
+#[test]
+#[ignore = "private consumer process: requires explicit disposable Linux guest"]
+fn raw_consumer() {
+    assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
+    let pid = parent_pid();
     let write = match std::env::var("CONSUMER_MODE").unwrap().as_str() {
         "write" => true,
         "retain" => false,

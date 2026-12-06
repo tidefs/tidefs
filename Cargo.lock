@@ -2374,6 +2374,7 @@ dependencies = [
  "tidefs-types-package-profile-catalog",
  "tidefs-ublk-abi",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

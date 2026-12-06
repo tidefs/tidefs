@@ -88,3 +88,23 @@ Proof. unfold history_event. destruct (WriteHistory.recover who op hash hist) as
  destruct (Nat.eqb hash (WriteHistory.digest v)); inversion E; subst.
  clear -F. induction hist as [|x xs IH]; simpl in F; [discriminate|].
  destruct (_ && _) eqn:T in F; [inversion F; now left|right; auto]. Qed.
+
+(* The reply to the mutating request is lost; the original voter's separate
+   lookup is still reachable after closure. A successful lookup changes the
+   write decision only. In particular it cannot reopen or detach the queue. *)
+Theorem recalled_origin_hit_settles_without_detach who op k hist r prior :
+ WriteHistory.recover who op k hist=Some r ->
+ CommittedWrite.code (WriteHistory.decided r)=CommittedWrite.Written ->
+ k<>0 -> prior<CommittedWrite.slot (WriteHistory.decided r) ->
+ step (Queue k prior true false) (history_event who op k hist)=
+ Queue 0 (CommittedWrite.slot (WriteHistory.decided r)) true false.
+Proof. intros H W K A. pose proof (WriteHistory.historical_reply_exact _ _ _ _ _ H) as [_ [_ D]].
+ unfold history_event; rewrite H,W,<-D. cbn [step detached pending applied closed].
+ apply Nat.eqb_neq in K. apply Nat.ltb_lt in A. now rewrite K,Nat.eqb_refl,A. Qed.
+Theorem recalled_origin_miss_blocks_clean_close who op k hist prior :
+ WriteHistory.recover who op k hist=None -> k<>0 ->
+ let after := step (Queue k prior true false) (history_event who op k hist) in
+ flush after=None /\ step after CleanClose=Queue k prior true false.
+Proof. intros H K; cbv zeta. rewrite (replica_miss_preserves_queue _ _ _ _ _ H).
+ split; [now apply unknown_blocks_flush|]. cbn [step pending detached].
+ apply Nat.eqb_neq in K. now rewrite K. Qed.

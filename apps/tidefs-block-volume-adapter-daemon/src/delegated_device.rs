@@ -91,6 +91,16 @@ impl BlockVolumeStorageBackend for Device<'_> {
         }
         let first = self.slot.get();
         let mut result = self.rt.block_on(self.queue.write(first, start, b));
+        // A lost data reply does not imply the original voter's independent
+        // receipt route is down. Check its applied history before asking
+        // another voter to retry. A miss does not finish the pending write.
+        if result.is_err() && self.queue.pending() {
+            match self.rt.block_on(self.queue.reconcile(first)) {
+                Ok(Some(outcome)) => result = Ok(outcome),
+                Ok(None) => (),
+                Err(e) => result = Err(e),
+            }
+        }
         let mut used = first;
         for id in slots(first).skip(1) {
             if result.is_ok() || !self.queue.pending() {

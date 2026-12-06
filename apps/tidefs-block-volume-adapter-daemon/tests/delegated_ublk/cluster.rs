@@ -28,6 +28,11 @@ async fn listeners() -> [TcpListener; 3] {
 pub(super) struct Group {
     pub owners: [(Arc<Client>, Arc<Holder>); 2],
     pub voters: Vec<Voter>,
+    domain: Domain,
+    roots: RootCertStore,
+    data: [Peer; 3],
+    recall: [std::net::SocketAddr; 3],
+    creds: [Cred; 8],
 }
 impl Group {
     pub async fn start(dir: &Path) -> Self {
@@ -135,6 +140,17 @@ impl Group {
             .unwrap();
             (Arc::new(c), Arc::new(h))
         });
-        Self { owners, voters }
+        Self {
+            owners,
+            voters,
+            domain: d,
+            roots,
+            data: dp,
+            recall: rp,
+            creds,
+        }
     }
 }
+
+#[path = "lost_ack.rs"]
+mod lost_ack;

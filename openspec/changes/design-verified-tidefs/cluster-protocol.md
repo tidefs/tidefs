@@ -726,8 +726,10 @@ previously used writer cannot start a new attachment at operation ID one or
 reset the current root by replaying the offer. Each write saves its complete
 operand before sending it. Reads use the latest committed root. Until an exact
 write decision arrives there is no successful guest flush, read or second
-write. The daemon tries the same operand on the other configured voters before
-reporting failure and requesting shutdown. Flush does not invent a storage
+write. If the first write call fails with its operand still pending, the daemon
+checks the original voter's read-only receipt route. If still unresolved, it
+tries the remaining voters with the same operand: only receipt lookup is
+allowed once the holder observes recall. An unresolved write stops the device. Flush does not invent a storage
 barrier: the single queue has no write-back cache and all prior successful
 writes already have committed receipts. An applied Raft index is not reported
 as a txg root pointer.
@@ -767,6 +769,22 @@ block and the adjacent hole through the successor's new device. That child
 closed its descriptor but stayed alive and supplied its cached bytes after
 device deletion. Refusing confirmation kept the next writer waiting, even
 after the second child exited.
+
+To test a lost write reply on the same disposable guest, repeat the command
+above with `cluster::lost_ack::committed`, then `cluster::lost_ack::unseen`.
+The consumer submits one aligned 4 KiB direct write. A test relay either
+forwards the write and withholds its genuine reply, or discards the write
+before delivery. In both cases the observer sees recall before the relay
+closes the stream. Only the original voter's receipt route is reachable
+from the device client; the voters themselves still have quorum.
+
+The adapter asks the original voter for the exact receipt before trying
+another voter. When the receipt exists, Linux returns 4,096 bytes without
+resubmitting the write. The waiting writer can read those bytes only after
+device teardown, consumer confirmation and committed return. When the
+receipt is missing and the other voters are unreachable, the direct write
+returns `EIO`, the final flush fails, and deleting the device does not
+release the grant. `EIO` is not proof that an ambiguous write never committed.
 
 The two consumers are real processes; the three voters share a process and
 use TLS over guest loopback. This tests a raw block consumer, not a mounted
