@@ -315,9 +315,13 @@ not release the pin. The discard observer accepts `IBV_WC_WR_FLUSH_ERR` for
 its own QP and work-request ID, or a matching receive success that raced the
 flush. It does not read error-WC opcode or length, copy bytes, or reuse the
 QP. An empty poll changes nothing. A mismatched completion, a failed QP
-transition or a failed CQ poll retains the pin and staging. A demand-fetch
-timeout tries this drain for a bounded time and still reports failure; it
-does not resubmit. See the [five-guest source-loss check](five-guest-rxe.md#stop-the-source-before-its-send).
+transition or a failed CQ poll retains the pin and staging. After a definite receive post, a fetch deadline or a failed TLS readiness
+write requests a local flush and returns a `ReceiveError`. If the transition
+succeeds, `into_parts()` supplies the error and a discard-only observer. The
+caller can fail the read and retain the observer. `wait_until` borrows it:
+a second deadline leaves the same completion queue available for a later
+poll. The discard cannot publish bytes or resubmit work. An error without
+an observer is not evidence that the grant drained. See the [five-guest source-loss check](five-guest-rxe.md#stop-the-source-before-its-send).
 
 `cargo test --locked -p tidefs-rdma-stage --features verbs` exercises actual
 holder gates and recovered frames with **scripted** completions. The separate
@@ -377,13 +381,14 @@ The lookup does not provision fabric addresses or install the other grant.
 4. Only a matching successful full receive completion allows decryption. The
    receiver checks the AEAD tag, verifies the canonical frame and rechecks the
    holder's read gate before publishing. Any ambiguous post or abandoned
-   pending receive keeps its registered memory and grant pin quarantined. In
-   particular, losing `Ready` after posting can cost a pin indefinitely. A
-   three-second limit on socket waits is not proof of device quiescence.
+   pending receive keeps its registered memory and grant pin quarantined. A
+   sink that loses `Ready` after a definite post can drain its own receive
+   as described above; it cannot infer what the source received.
 
 `peer::tests::one_frame_tls_binds_both_readers_route_and_session` uses real
 TLS connections, two independently enrolled holders and scripted queues. It
-checks missing `Ready`, a misconfigured GID, an unrelated CA-valid certificate,
+checks both a pre-post refusal and loss of the TLS write side just after the
+receive post, a misconfigured GID, an unrelated CA-valid certificate,
 ciphertext carried over from a previous connection with identical descriptors,
 and recall before publication. `PeerFrame.v` checks the one-send ordering rule;
 it assumes correct peer behavior and authenticated sessions. The three-voter

@@ -30,15 +30,15 @@ fn binding(ctx: [u8; 32], req: [u8; 16]) -> [u8; 32] {
 /// Each call consumes a fresh stream and QP. The server chooses neither a
 /// grant nor a key from wire fields. No implicit reconnect after a post.
 #[cfg(feature = "verbs")]
-pub struct DemandPeer<'a> {
+pub struct DemandPeer<'a, 'p> {
     pub holder: &'a Holder,
-    pub pair: &'a ReadPair,
-    pub identity: &'a Identity,
+    pub pair: &'p ReadPair,
+    pub identity: &'p Identity,
     pub gids: [[u8; 16]; 2],
     pub cache: &'a tidefs_delegation_rpc::VolumeCache,
 }
 #[cfg(feature = "verbs")]
-impl<'a> DemandPeer<'a> {
+impl<'a> DemandPeer<'a, '_> {
     fn check(&self, role: Role) -> io::Result<()> {
         let (o, leaf) = match role {
             Role::Source => self.pair.source(),
@@ -64,7 +64,7 @@ impl<'a> DemandPeer<'a> {
     ) -> io::Result<u64> {
         let (ord, prepared) = self.prepare_send_with(socket, load)?;
         let mut sent = prepared.post()?;
-        complete(&mut sent, &mut [], Progress::Sent)?;
+        complete_send(&mut sent)?;
         Ok(ord)
     }
     /// Prepare one encrypted SEND for a peer that has already posted its
@@ -110,21 +110,10 @@ impl<'a> DemandPeer<'a> {
         socket: TcpStream,
         name: ServerName<'static>,
         ordinal: u64,
-    ) -> io::Result<()> {
-        let (mut rx, len) = self.start_fetch(socket, name, ordinal)?;
+    ) -> Result<(), ReceiveError<'a>> {
+        let (rx, len) = self.start_fetch(socket, name, ordinal)?;
         let mut scratch = [0; tidefs_canonical_frame::MAX_PAYLOAD];
-        let result = complete(&mut rx, &mut scratch[..len], Progress::Published);
-        if matches!(&result,Err(e) if e.kind()==io::ErrorKind::TimedOut) {
-            let mut drain = rx.discard_receive().map_err(fail)?;
-            let end = Instant::now() + Duration::from_secs(3);
-            while drain.poll().map_err(fail)?.is_none() {
-                if Instant::now() >= end {
-                    break;
-                }
-                std::thread::yield_now();
-            }
-        }
-        result
+        rx.finish_receive_until(&mut scratch[..len], Instant::now() + Duration::from_secs(3))
     }
     /// Return the posted receive and expected payload length. The caller must
     /// poll this same flight. Dropping it pending does not retire the holder pin.
@@ -133,7 +122,7 @@ impl<'a> DemandPeer<'a> {
         socket: TcpStream,
         name: ServerName<'static>,
         ordinal: u64,
-    ) -> io::Result<(PeerFlight<'a>, usize)> {
+    ) -> Result<(PeerFlight<'a>, usize), ReceiveError<'a>> {
         self.check(Role::Sink)?;
         let req = selector(ordinal)?;
         let mut ep = Endpoint::open_inline(
@@ -153,11 +142,11 @@ impl<'a> DemandPeer<'a> {
     }
 }
 #[cfg(feature = "verbs")]
-fn complete(f: &mut PeerFlight<'_>, dst: &mut [u8], wanted: Progress) -> io::Result<()> {
+fn complete_send(f: &mut PeerFlight<'_>) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        match f.poll(dst).map_err(fail)? {
-            p if p == wanted => return Ok(()),
+        match f.poll(&mut []).map_err(fail)? {
+            Progress::Sent => return Ok(()),
             Progress::Pending if Instant::now() < deadline => std::thread::yield_now(),
             Progress::Pending => return Err(io::ErrorKind::TimedOut.into()),
             _ => return Err(invalid()),

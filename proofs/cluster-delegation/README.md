@@ -95,6 +95,8 @@ return protocol implements that premise rather than proving it cryptographically
 receive needs a matching success. In discard mode, a flush report can retire
 the local pin only after an explicit flush request for a receive and an exact
 QP and work-ID match. An empty CQ or the request alone cannot discharge it.
+`resumed_flush_ends_exactly_one_use` shows that empty polls before and after
+a matching flush produce exactly one end-use event for the posted receive.
 Once quarantined, even a later matching report cannot release it. The model
 assumes the provider attributes completions correctly; it does not verify DMA,
 the C shim, or hardware teardown.

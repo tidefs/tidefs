@@ -13,7 +13,9 @@ use std::{
 };
 use tidefs_delegation_rpc::authority::ReadPair;
 mod link;
+mod receive;
 pub use link::Identity;
+pub use receive::ReceiveError;
 const LABEL: &[u8] = b"EXPORTER-TideFS-RC-one-frame-v1";
 fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
@@ -300,14 +302,14 @@ impl<'a, P: Idle> Setup<'a, P> {
         id: &Identity,
         socket: TcpStream,
         name: ServerName<'static>,
-    ) -> io::Result<PeerFlight<'a>> {
+    ) -> Result<PeerFlight<'a>, ReceiveError<'a>> {
         if self.role != Role::Sink || id.leaf() != &self.local {
-            return Err(denied());
+            return Err(denied().into());
         }
         let s = id.client(socket, name, &self.remote)?;
         self.sink_on(s)
     }
-    fn sink_on(mut self, mut s: link::Link) -> io::Result<PeerFlight<'a>> {
+    fn sink_on(mut self, mut s: link::Link) -> Result<PeerFlight<'a>, ReceiveError<'a>> {
         let local = self.idle.route();
         let call = header(1, self.ctx, local);
         s.write(&call)?;
@@ -323,13 +325,14 @@ impl<'a, P: Idle> Setup<'a, P> {
         };
         self.idle.connect(remote)?;
         let mut lane = Lane::new(Box::new(self.idle));
-        // A TLS failure after the post drops a pending lane into quarantine.
         lane.post(self.pin.0.take().unwrap(), None).map_err(fail)?;
-        s.write(&ctx)?;
-        s.close()?;
-        Ok(PeerFlight {
+        PeerFlight {
             lane,
             open: Some(open),
+        }
+        .announce_receive(|| {
+            s.write(&ctx)?;
+            s.close()
         })
     }
     fn source(
@@ -440,7 +443,7 @@ impl<'a> Endpoint<'a> {
         id: &Identity,
         socket: TcpStream,
         source_name: ServerName<'static>,
-    ) -> io::Result<PeerFlight<'a>> {
+    ) -> Result<PeerFlight<'a>, ReceiveError<'a>> {
         self.0.sink(id, socket, source_name)
     }
     pub fn send(

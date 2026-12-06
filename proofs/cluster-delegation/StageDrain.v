@@ -65,3 +65,19 @@ Theorem discard_without_evidence_keeps_pin h posted g id requested reports :
  can_return (run (trace posted g id Pending (map (classify_discard requested posted) reports)) h) g=false.
 Proof. intros P H. apply no_matching_completion_no_return; auto. intro I.
  apply in_map_iff in I as [r [E I]]. rewrite Forall_forall in H. exact (H r I E). Qed.
+
+(* Splitting one discard observation across bounded waits does not reset
+   its phase or invent a holder event. Only empty polls may be elided. *)
+Lemma empty_waits_preserve_trace posted g id p n os :
+ trace posted g id p (repeat Again n ++ os) = trace posted g id p os.
+Proof. induction n; simpl; auto. destruct p; simpl; apply IHn. Qed.
+Theorem resumed_flush_ends_exactly_one_use posted g id before after :
+ receive posted=true ->
+ trace posted g id Pending
+  (repeat Again before ++ classify_discard true posted (FlushWC (qpn posted) (wrid posted)) :: repeat Again after)
+ = [EndUse g id].
+Proof. intros R. rewrite empty_waits_preserve_trace.
+ assert (classify_discard true posted (FlushWC (qpn posted) (wrid posted))=Successful posted) as E
+ by (apply attributed_flush_only; auto). rewrite E. cbn [trace effects update].
+ assert (same posted posted=true) as S by (apply same_exact; reflexivity). rewrite S.
+ now rewrite <- (app_nil_r (repeat Again after)), empty_waits_preserve_trace. Qed.

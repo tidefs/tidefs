@@ -25,6 +25,9 @@ fn route(n: u8) -> Route {
 #[derive(Default)]
 struct State {
     received: bool,
+    cut_ready: Option<TcpStream>,
+    flush_requested: bool,
+    deliver_flush: bool,
     posts: u8,
     connected: u8,
     sealed: Option<[u8; FRAME_BYTES]>,
@@ -56,13 +59,33 @@ impl Port for Script {
             assert!(b.received);
             b.sealed = Some(*bytes)
         } else {
-            b.received = true
+            b.received = true;
+            if let Some(s) = b.cut_ready.take() {
+                // The receive is definitely posted. Only the TLS write side is lost.
+                s.shutdown(std::net::Shutdown::Write)?;
+            }
         }
         b.posts += 1;
         Ok(())
     }
+    fn flush(&mut self) -> io::Result<()> {
+        let mut b = self.bus.lock().unwrap();
+        assert!(self.role == Role::Sink && b.received && !b.flush_requested);
+        b.flush_requested = true;
+        Ok(())
+    }
     fn poll(&mut self) -> io::Result<Option<Completion>> {
-        Ok(self.bus.lock().unwrap().sealed.map(|_| Completion {
+        let b = self.bus.lock().unwrap();
+        if b.deliver_flush {
+            assert!(b.flush_requested);
+            return Ok(Some(Completion {
+                id: 1,
+                qp: self.qp(),
+                kind: CompletionKind::Flushed,
+                len: 0,
+            }));
+        }
+        Ok(b.sealed.map(|_| Completion {
             id: 1,
             qp: self.qp(),
             kind: CompletionKind::Success(if self.role == Role::Source {
@@ -292,6 +315,7 @@ fn exercise(native: bool, close_prepared: bool) {
         "wrong-gid",
         "foreign-leaf",
         "no-ready",
+        "ready-cut",
         "success",
         "cross-session",
         "recall",
@@ -329,10 +353,13 @@ fn exercise(native: bool, close_prepared: bool) {
         let sock = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (accepted, _) = listener.accept().unwrap();
         let bad = matches!(case, "wrong-gid" | "foreign-leaf" | "no-ready");
+        if case == "ready-cut" {
+            bus.lock().unwrap().cut_ready = Some(sock.try_clone().unwrap());
+        }
         std::thread::scope(|t| {
             let tx = t.spawn(|| {
                 let res = a.source(&aid, accepted, &f.bytes);
-                if bad {
+                if bad || case == "ready-cut" {
                     assert!(res.is_err())
                 } else {
                     assert_eq!(res.unwrap().poll(&mut []).unwrap(), Progress::Sent)
@@ -361,8 +388,33 @@ fn exercise(native: bool, close_prepared: bool) {
                 drop(sink)
             } else {
                 let res = sink.sink(&bid, sock, "localhost".try_into().unwrap());
-                if bad {
-                    assert!(res.is_err())
+                if case == "ready-cut" {
+                    let Err(error) = res else {
+                        panic!("sink accepted a failed Ready write")
+                    };
+                    let (cause, drain) = error.into_parts();
+                    assert_eq!(cause.kind(), io::ErrorKind::BrokenPipe);
+                    let mut drain = drain.expect("lost CQ after confirmed receive post");
+                    assert_eq!(
+                        drain
+                            .wait_until(Instant::now() + Duration::from_millis(1))
+                            .unwrap_err()
+                            .kind(),
+                        io::ErrorKind::TimedOut
+                    );
+                    {
+                        let mut b = bus.lock().unwrap();
+                        assert!(b.flush_requested && b.sealed.is_none());
+                        assert_eq!(b.posts, 1);
+                        b.deliver_flush = true;
+                    }
+                    assert_eq!(drain.poll().unwrap(), Some(DiscardedReceive::Flushed));
+                    assert!(drain.poll().is_err());
+                } else if bad {
+                    let Err(error) = res else {
+                        panic!("sink accepted wrong route")
+                    };
+                    assert!(error.into_parts().1.is_none());
                 } else {
                     let mut rx = res.unwrap();
                     tx.join().unwrap();

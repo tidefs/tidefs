@@ -120,22 +120,32 @@ async fn sink() {
         RecallPoll::Draining
     ));
     assert_eq!(rx.poll(&mut dst).unwrap(), Progress::Pending);
-    let mut drain = rx.discard_receive().unwrap();
+    let (timeout_error, observer) = tokio::task::block_in_place(|| {
+        rx.finish_receive_until(
+            &mut dst,
+            std::time::Instant::now() + Duration::from_millis(25),
+        )
+    })
+    .unwrap_err()
+    .into_parts();
+    assert_eq!(timeout_error.kind(), std::io::ErrorKind::TimedOut);
+    let mut drain = observer.expect("timeout discarded the only CQ observer");
+    assert_eq!(
+        drain
+            .wait_until(std::time::Instant::now())
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::TimedOut
+    );
     assert!(matches!(
         live(&ALL, async |i| n.c.poll_recall(i, &n.h, o.serial).await)
             .await
             .1,
         RecallPoll::Draining
     ));
-    let result = timeout(Duration::from_secs(5), async {
-        loop {
-            if let Some(done) = drain.poll().unwrap() {
-                break done;
-            }
-            sleep(Duration::from_millis(2)).await
-        }
+    let result = tokio::task::block_in_place(|| {
+        drain.wait_until(std::time::Instant::now() + Duration::from_secs(5))
     })
-    .await
     .unwrap();
     assert_eq!(result, DiscardedReceive::Flushed);
     assert!(dst.iter().all(|b| *b == 0x55));

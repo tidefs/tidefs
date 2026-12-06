@@ -397,7 +397,14 @@ async fn run_sink(refuse: bool) {
                 Some(s) => s,
                 None => dial().await,
             };
-            assert!(svc.fetch(sock, "localhost".try_into().unwrap(), 0).is_err());
+            let (_, drain) = svc
+                .fetch(sock, "localhost".try_into().unwrap(), 0)
+                .unwrap_err()
+                .into_parts();
+            assert!(
+                drain.is_none(),
+                "pre-post refusal unexpectedly owns a drain"
+            );
             assert!(matches!(
                 cache.inline(&h, o.serial, 0, 1).unwrap(),
                 InlineLookup::Miss(_)

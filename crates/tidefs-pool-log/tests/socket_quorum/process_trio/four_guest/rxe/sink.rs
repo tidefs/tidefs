@@ -27,8 +27,12 @@ async fn read() {
     let mut ords = vec![];
     // Use the same on-demand peer path for the first reads and the last
     // private read that will race recall. No client buffer reaches the peer.
+    let mut pending = None;
     let mut fetch = |r: tidefs_canonical_frame::FrameRef| -> std::io::Result<()> {
         tokio::runtime::Handle::current().block_on(async {
+            if pending.is_some() {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
             expect(&mut ctl, b'P').await;
             let (id, pair) = sink
                 .c
@@ -54,7 +58,12 @@ async fn read() {
                 socket(TcpStream::connect(addr(4, DATA)).await?),
                 "localhost".try_into().unwrap(),
                 r.key.ordinal,
-            )?;
+            )
+            .map_err(|e| {
+                let (cause, drain) = e.into_parts();
+                pending = drain;
+                cause
+            })?;
             signal(&mut ctl, b'F').await;
             Ok(())
         })
@@ -131,7 +140,14 @@ async fn read() {
         )
         .await
         .is_err());
-    queue.finish_quiesced(|| Ok(())).unwrap();
+    queue
+        .finish_quiesced(|| {
+            if let Some(drain) = pending.as_mut() {
+                drain.wait_until(std::time::Instant::now() + Duration::from_secs(3))?;
+            }
+            Ok(())
+        })
+        .unwrap();
     let (_, RecallPoll::Ready(p)) = live(&ALL, async |id| {
         sink.c.poll_recall(id, &sink.h, o.serial).await
     })

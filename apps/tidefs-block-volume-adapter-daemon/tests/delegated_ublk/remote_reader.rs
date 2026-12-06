@@ -211,6 +211,7 @@ async fn run_block_sink(mid_read: bool) {
         let armed_calls = armed_calls.clone();
         thread::spawn(move || {
             let first = RefCell::new(Some(first));
+            let pending = RefCell::new(None);
             let stop = Arc::new(AtomicBool::new(false));
             run_delegated_read_device(
                 ReaderDevice {
@@ -222,6 +223,9 @@ async fn run_block_sink(mid_read: bool) {
                 },
                 stop.clone(),
                 |r| {
+                    if pending.borrow().is_some() {
+                        return Err(io::ErrorKind::WouldBlock.into());
+                    }
                     let armed = mid_read && arm.exists();
                     if armed {
                         assert_eq!(
@@ -246,8 +250,10 @@ async fn run_block_sink(mid_read: bool) {
                     eprintln!("demand sink requests {}", r.key.ordinal);
                     demand
                         .fetch(sock, "localhost".try_into().unwrap(), r.key.ordinal)
-                        .inspect_err(|e| {
-                            eprintln!("demand sink {} refused: {e:?}", r.key.ordinal)
+                        .map_err(|e| {
+                            let (cause, drain) = e.into_parts();
+                            *pending.borrow_mut() = drain;
+                            cause
                         })?;
                     count.fetch_add(1, Ordering::Relaxed);
                     if armed {
@@ -265,6 +271,9 @@ async fn run_block_sink(mid_read: bool) {
                     Ok(())
                 },
                 || {
+                    if let Some(drain) = pending.borrow_mut().as_mut() {
+                        drain.wait_until(Instant::now() + WAIT)?;
+                    }
                     deleted.send(()).unwrap();
                     permit.recv_timeout(WAIT).map_err(io::Error::other)
                 },

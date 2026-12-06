@@ -123,10 +123,11 @@ process_trio::four_guest::rxe::transfer::loss::sink
 Run `private_link.py --rxe-loss BOOT KERNEL IMAGE_DIR NEW_LOG_DIR`. The sink
 posts the receive and polls it once. After the source sees the readiness
 acknowledgment, the host kills and reaps the source VM before it can submit
-the send. The sink still sees a pending receive after recall. It moves its
-own dedicated queue pair to the error state and checks again: it still has
-no return permit. Only after polling the matching flushed work completion
-can the sink obtain the permit and commit its return. The writer then asks
+the send. After recall, the pending receive exceeds its read deadline. The
+sink gets a timeout and a discard observer for its dedicated queue pair.
+Even after a second wait with no remaining time, it has no return permit.
+It resumes the same observer and matches the flushed receive. The read buffer
+is unchanged. Only now can the sink obtain the permit and commit its return. The writer then asks
 the quorum again and gets the same waiting ticket. Nothing in this sequence
 fences the dead holder or grants its authority to a replacement.
 
