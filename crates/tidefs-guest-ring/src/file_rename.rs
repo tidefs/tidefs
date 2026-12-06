@@ -13,14 +13,8 @@ pub(super) fn apply(
     op: u32,
     arg: &[u8],
 ) -> i32 {
-    if request_owner != persona.owner {
-        return 13;
-    }
-    if !view.is_writable() {
-        return 30;
-    }
-    if !persona.grant.permits(Grant::RENAME) {
-        return 1;
+    if let Some(errno) = include!("rename-gate.inc") {
+        return errno;
     }
     let result = (|| {
         let fixed = match op {
