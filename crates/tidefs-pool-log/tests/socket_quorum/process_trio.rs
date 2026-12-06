@@ -85,9 +85,19 @@ impl Drop for Worker {
 struct Trio {
     workers: [Worker; 3],
     service: [Peer; 3],
+    recall: Option<[SocketAddr; 3]>,
 }
 impl Trio {
     fn start(dir: &Path, epoch: u64, ca: &CertificateDer<'static>, creds: &[Cred; 11]) -> Self {
+        Self::start_mode(dir, epoch, ca, creds, false)
+    }
+    fn start_mode(
+        dir: &Path,
+        epoch: u64,
+        ca: &CertificateDer<'static>,
+        creds: &[Cred; 11],
+        split: bool,
+    ) -> Self {
         let mut workers: [Worker; 3] = std::array::from_fn(|i| {
             let path = dir.join(format!("slot-{}", i + 1));
             if epoch == 1 {
@@ -98,6 +108,7 @@ impl Trio {
                     .args(["--ignored", "--exact", "process_trio::voter_process"])
                     .env(ID, (i + 1).to_string())
                     .env(EPOCH, epoch.to_string())
+                    .env("TIDEFS_TEST_SPLIT_INGRESS", if split { "1" } else { "0" })
                     .current_dir(path)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::null())
@@ -105,14 +116,21 @@ impl Trio {
                     .unwrap(),
             ))
         });
-        let bound: [(SocketAddr, SocketAddr); 3] = std::array::from_fn(|i| {
+        let bound: [(SocketAddr, SocketAddr, Option<SocketAddr>); 3] = std::array::from_fn(|i| {
             let p = dir.join(format!("slot-{}/ports-{epoch}", i + 1));
             let until = Instant::now() + Duration::from_secs(8);
             loop {
                 match fs::read_to_string(&p) {
                     Ok(s) => {
-                        let (a, b) = s.split_once(' ').unwrap();
-                        break (a.parse().unwrap(), b.parse().unwrap());
+                        let mut parts = s
+                            .split_whitespace()
+                            .map(|p| p.parse::<SocketAddr>().unwrap());
+                        let a = parts.next().unwrap();
+                        let b = parts.next().unwrap();
+                        let recall = parts.next();
+                        assert_eq!(recall.is_some(), split);
+                        assert_eq!(parts.next(), None);
+                        break (a, b, recall);
                     }
                     Err(e)
                         if e.kind() == std::io::ErrorKind::NotFound && Instant::now() < until =>
@@ -128,7 +146,7 @@ impl Trio {
         for (i, w) in workers.iter_mut().enumerate() {
             let stdin = w.0.as_mut().unwrap().stdin.as_mut().unwrap();
             put(stdin, ca);
-            for (j, (addr, _)) in bound.iter().enumerate() {
+            for (j, (addr, _, _)) in bound.iter().enumerate() {
                 put(stdin, addr.to_string().as_bytes());
                 put(stdin, &creds[j].cert)
             }
@@ -140,17 +158,25 @@ impl Trio {
             put(stdin, &creds[8].cert);
             stdin.flush().unwrap()
         }
-        Self { workers, service }
+        Self {
+            workers,
+            service,
+            recall: split.then(|| bound.map(|(_, _, r)| r.unwrap())),
+        }
     }
     fn client(&self, roots: &RootCertStore, me: &Cred) -> Client {
-        Client::new(
+        let client = Client::new(
             domain(),
             self.service.clone(),
             roots.clone(),
             vec![me.cert.clone()],
             me.key.clone_key(),
         )
-        .unwrap()
+        .unwrap();
+        match self.recall {
+            Some(addrs) => client.with_recall_addresses(addrs).unwrap(),
+            None => client,
+        }
     }
     // During election/boot any IO error is unknown. Retry ONLY the same attempt
     // on the trusted three slots. Busy or Stale is a decision, not a redirect.
@@ -194,11 +220,19 @@ fn voter_process() {
 async fn run_voter(id: usize, epoch: u64) {
     let net_sock = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let data_sock = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let ports = format!(
+    let recall_sock = match std::env::var("TIDEFS_TEST_SPLIT_INGRESS").as_deref() {
+        Ok("1") => Some(TcpListener::bind("127.0.0.1:0").await.unwrap()),
+        Ok("0") => None,
+        _ => panic!("missing listener profile"),
+    };
+    let mut ports = format!(
         "{} {}",
         net_sock.local_addr().unwrap(),
         data_sock.local_addr().unwrap()
     );
+    if let Some(l) = &recall_sock {
+        ports.push_str(&format!(" {}", l.local_addr().unwrap()))
+    }
     fs::write("ports.tmp", ports).unwrap();
     fs::rename("ports.tmp", format!("ports-{epoch}")).unwrap();
     let mut input = std::io::stdin().lock();
@@ -263,7 +297,15 @@ async fn run_voter(id: usize, epoch: u64) {
     .unwrap();
     let a = v.clone();
     let n = tokio::spawn(async move { net.serve(net_sock, a).await });
-    let d = tokio::spawn(svc.serve(data_sock, v.clone()));
+    let d = match recall_sock {
+        None => tokio::spawn(svc.serve(data_sock, v.clone())),
+        Some(r) => tokio::spawn(svc.serve_split(
+            data_sock,
+            r,
+            v.clone(),
+            tidefs_pool_log::write_rpc::SplitLimits::new(1, 1).unwrap(),
+        )),
+    };
     if id == 1 && epoch == 1 {
         v.bootstrap().await.unwrap()
     }
@@ -788,3 +830,6 @@ async fn queued_writer_after_takeover_needs_each_readers_polled_return() {
 
 #[path = "process_trio/recall_worker.rs"]
 mod recall_worker;
+
+#[path = "process_trio/split_ingress.rs"]
+mod split_ingress;

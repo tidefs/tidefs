@@ -192,7 +192,7 @@ digest of that exact log request. It returns the decision index, root, byte
 count and status. A successful count must equal the requested count; a refusal
 must report zero. Trailing bytes, a bare FIN or a transport timeout do not
 resolve a pending operation. Both directions have a three-second call deadline;
-each service has 24 incoming call slots. Each client has 12 ordinary outgoing
+the default shared listener has 24 incoming call slots. Each client has 12 ordinary outgoing
 slots and two additional slots reserved for recall polls, voluntary close and
 returns.
 
@@ -456,7 +456,8 @@ this volatile evidence. Neither cancellation nor object destruction reopens
 the gate, releases the reservation or completes application/device work. There
 is no same-incarnation process restart or persistently supervised daemon here.
 A lost pin or unreachable holder can still block a writer indefinitely. The
-client's two reserved slots do not reserve server workers or NIC resources.
+client's two reserved slots do not by themselves reserve server workers. Use
+the split-listener configuration below for separate server admission.
 
 The loopback crash test runs the reader in a separate process with its own
 credential, alongside three voter processes and a writer in the test parent.
@@ -468,3 +469,38 @@ scripted TLS test fills ordinary client admission, pauses a return before its
 ACK, sends a mismatched ACK, and accepts only the matching one on retry.
 These tests do not establish progress under server overload, multi-host timing,
 holder crash recovery or hardware fencing.
+
+
+### Separate server admission for recalls
+
+`Server::serve` keeps the shared listener. To keep ordinary calls from taking
+all recall workers, use `Server::serve_split` with two bound listeners on each
+voter and configure clients with `with_recall_addresses`. Supply the three
+recall addresses in the same slot order as the data addresses. An address
+selects a route, not a principal: the expected TLS name, pinned leaf, voter
+slot and incarnation do not change. There is no fallback to the data address.
+
+| Listener | Accepted operations | Concurrent workers per voter |
+| --- | --- | --- |
+| Data | Read, writer read, write, try-acquire, queue and cancel | 1–24; default 24 |
+| Recall | Poll recall, voluntary close and authenticated return | 1–4; default 4 |
+
+Each accept loop has its own limit before TLS negotiation. The listeners do
+not lend slots to each other. A full listener drops a new connection without
+creating another worker. Each worker uses the same three-second deadline and
+the same authorization and commit checks as the shared listener. Raft voter
+traffic uses its own existing endpoint.
+
+`process_trio::split_ingress::committed_return_can_pass_one_occupied_data_slot`
+uses three voter processes on one host. With one worker in each pool, a writer
+retry occupies the data slot and a second ordinary call is refused. The reader
+polls while pinned, drains, and obtains a committed release receipt on the
+recall listener. The original data connection then receives the correlated
+write grant with an applied index after release. The writer commits and reads
+back its bytes. Neither a wrong listener nor a route to another voter's leaf
+can substitute for the configured peer.
+
+This reserves application worker slots, not bandwidth, CPU, file descriptors,
+Raft log space or progress at the storage device. Recall traffic can exhaust
+its own slots, and a holder whose work never drains can still block a writer.
+No cross-host latency or overload bound has been measured.
