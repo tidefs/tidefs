@@ -68,6 +68,8 @@ An empty write with force-unit-access (FUA) at sector zero is a [write barrier](
 
 The [deferred backing queue](../../../proofs/host-device/BackingBatch.v) accepts only flush, discard, and write-zeroes. Those requests carry a file offset and length or no payload at all. For a data transfer, use the dispatcher's blocking `read_at` or `write_at` method instead.
 
+A blocking read, write, or flush needs the backing ring to itself. If a batch has a queued or unreaped request, the blocking call returns `EBUSY` and leaves that request intact. A [blocking wait](../../../proofs/host-device/BlockingRetirement.v) retries after interruption. On a hard wait error, the dispatcher returns without a matching completion only if the sole request is still in the submission queue and it closes the private ring. If Linux may have consumed the request and its completion is missing, the process aborts rather than release a buffer Linux might still use. This rule assumes one submitter, no kernel submission polling, and one completion per request.
+
 Backing reads and writes [check the entire byte range](../../../proofs/host-device/PositionalData.v) before allocating a request tag. The length must fit the ring's 32-bit field and the exclusive end must fit a signed 64-bit offset. The dispatcher never substitutes the shared file cursor or silently shortens a request to fit the field. A valid read may still complete short at EOF.
 
 The dispatcher [checks write access and append mode](../../../proofs/host-device/BackingWriteMode.v) before it queues a positioned write or falls back to writing zeroes. A writable append-mode file can still serve a data-free barrier. Callers must not change the shared status flags while a write is outstanding.

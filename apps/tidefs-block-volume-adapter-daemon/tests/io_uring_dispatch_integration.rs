@@ -408,6 +408,47 @@ fn dispatch_descriptor_read_returns_correct_data() {
 // Deferred operations have no caller-owned data buffer.
 
 #[test]
+fn blocking_ops_leave_a_batch_completion_for_its_owner() {
+    use tidefs_block_volume_adapter_daemon::ublk_io_uring::UblkIoCompletionResult;
+    let file = create_backing_file(BLOCK_SIZE);
+    let mut ring = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+    let first = ring.submit_flush().unwrap();
+    ring.submit_and_wait(1).unwrap(); // ready but not reaped by the batch caller
+    let flush = ring.flush();
+    assert_eq!(
+        ring.reap_completions(),
+        [UblkIoCompletionResult::Flush { tag: first }],
+        "blocking flush stole the pending completion"
+    );
+    assert_eq!(flush.unwrap_err().linux_errno(), -libc::EBUSY);
+
+    let second = ring.submit_flush().unwrap(); // queued, not yet submitted
+    let mut dst = [0x73; 16];
+    assert_eq!(
+        ring.read_at(0, &mut dst).unwrap_err().linux_errno(),
+        -libc::EBUSY
+    );
+    assert_eq!(
+        ring.write_at(0, &[0x65; 16]).unwrap_err().linux_errno(),
+        -libc::EBUSY
+    );
+    assert_eq!(dst, [0x73; 16]);
+    assert_eq!(ring.inflight_count(), 1);
+    ring.submit_and_wait(1).unwrap();
+    assert_eq!(
+        ring.reap_completions(),
+        [UblkIoCompletionResult::Flush { tag: second }]
+    );
+    assert_eq!((ring.read_ops, ring.write_ops, ring.flush_ops), (0, 0, 2));
+    let mut backing = [0xff; 16];
+    std::os::unix::fs::FileExt::read_exact_at(&file, &mut backing, 0).unwrap();
+    assert_eq!(backing, [0; 16]);
+    assert_eq!(ring.write_at(0, &[0x65; 16]).unwrap(), 16);
+    assert_eq!(ring.read_at(0, &mut dst).unwrap(), 16);
+    assert_eq!(dst, [0x65; 16]);
+}
+
+#[test]
 fn buffer_free_batch_preserves_ranges_and_completion_tags() {
     use tidefs_block_volume_adapter_daemon::ublk_io_uring::UblkIoCompletionResult;
     let file = create_backing_file(BLOCK_SIZE * 5);

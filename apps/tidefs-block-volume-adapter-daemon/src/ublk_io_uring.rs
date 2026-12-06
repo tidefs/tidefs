@@ -8,8 +8,10 @@
 #![allow(unsafe_code)]
 
 mod batch;
+mod blocking;
 mod keep_size;
 mod positional_data;
+mod retirement;
 mod write_mode;
 
 use batch::Batch;
@@ -71,7 +73,7 @@ impl UblkIoCompletionResult {
 /// let _ = UblkIoUringDispatcher::submit_write;
 /// ```
 pub struct UblkIoUringDispatcher {
-    ring: IoUring<squeue::Entry, cqueue::Entry>,
+    ring: Option<IoUring<squeue::Entry, cqueue::Entry>>,
     backing_fd: File,
     next_tag: u64,
     inflight: HashMap<u64, InflightOp>,
@@ -111,7 +113,8 @@ pub enum UblkIoUringDispatcherError {
     IoUringSubmitErrno(i32),
     IoUringSubmitMissingErrno,
     SubmissionQueueFull,
-    CompletionMissing,
+    OutstandingRequests,
+    RingClosed,
     UnsupportedOperation,
     InvalidDescriptor,
     BackingStoreError(i32),
@@ -126,7 +129,8 @@ impl UblkIoUringDispatcherError {
             Self::IoUringSubmitErrno(_) => "io_uring_submit_errno",
             Self::IoUringSubmitMissingErrno => "io_uring_submit_missing_errno",
             Self::SubmissionQueueFull => "submission_queue_full",
-            Self::CompletionMissing => "completion_missing",
+            Self::OutstandingRequests => "outstanding_requests",
+            Self::RingClosed => "ring_closed",
             Self::UnsupportedOperation => "unsupported_operation",
             Self::InvalidDescriptor => "invalid_descriptor",
             Self::BackingStoreError(_) => "backing_store_error",
@@ -139,8 +143,8 @@ impl UblkIoUringDispatcherError {
             Self::BackingStoreError(errno) => errno,
             Self::IoUringSetupErrno(errno) | Self::IoUringSubmitErrno(errno) => -errno,
             Self::IoUringSetupMissingErrno | Self::IoUringSubmitMissingErrno => -libc::EIO,
-            Self::SubmissionQueueFull => -libc::EBUSY,
-            Self::CompletionMissing => -libc::EIO,
+            Self::SubmissionQueueFull | Self::OutstandingRequests => -libc::EBUSY,
+            Self::RingClosed => -libc::EIO,
             Self::UnsupportedOperation => -libc::EOPNOTSUPP,
             Self::InvalidDescriptor => -libc::EINVAL,
         }
@@ -159,7 +163,7 @@ impl UblkIoUringDispatcher {
                 UblkIoUringDispatcherError::IoUringSetupErrno(err.raw_os_error().unwrap_or(0))
             })?;
         Ok(Self {
-            ring,
+            ring: Some(ring),
             backing_fd: File::from(backing_fd),
             next_tag: 0,
             inflight: HashMap::with_capacity(UBLK_IO_URING_DISPATCH_RING_ENTRIES as usize),
@@ -193,32 +197,15 @@ impl UblkIoUringDispatcher {
         dst: &mut [u8],
     ) -> Result<usize, UblkIoUringDispatcherError> {
         let len = positional_data::length(offset, dst.len())?;
-        let tag = self.alloc_tag();
-        let read_sqe = opcode::Read::new(
+        let entry = opcode::Read::new(
             types::Fd(self.backing_fd.as_raw_fd()),
             dst.as_mut_ptr(),
             len,
         )
         .offset(offset)
-        .build()
-        .user_data(tag);
-
-        // SAFETY: The read_sqe is properly initialized with valid fd, offset,
-        // length, and user_data; the backing buffer is pinned for the I/O
-        // lifetime via self.inflight tracking. The ring is exclusively owned.
-        unsafe {
-            self.ring
-                .submission()
-                .push(&read_sqe)
-                .map_err(|_| UblkIoUringDispatcherError::SubmissionQueueFull)?;
-        }
-        self.inflight.insert(tag, InflightOp::Read);
-
-        self.ring.submit_and_wait(1).map_err(|err| {
-            UblkIoUringDispatcherError::IoUringSubmitErrno(err.raw_os_error().unwrap_or(0))
-        })?;
-
-        self.reap_one(tag)
+        .build();
+        // SAFETY: dst is exclusively borrowed for the entire blocking call.
+        unsafe { self.run_blocking(InflightOp::Read, entry) }
     }
 
     /// Keep the shared file status flags stable until the write completes.
@@ -229,32 +216,11 @@ impl UblkIoUringDispatcher {
     ) -> Result<usize, UblkIoUringDispatcherError> {
         self.check_write_mode(true)?;
         let len = positional_data::length(offset, src.len())?;
-        let tag = self.alloc_tag();
-        let write_sqe = opcode::Write::new(
-            types::Fd(self.backing_fd.as_raw_fd()),
-            src.as_ptr() as *mut u8,
-            len,
-        )
-        .offset(offset)
-        .build()
-        .user_data(tag);
-
-        // SAFETY: The write_sqe is properly initialized with valid fd, offset,
-        // length, and user_data; the backing buffer is pinned for the I/O
-        // lifetime via self.inflight tracking. The ring is exclusively owned.
-        unsafe {
-            self.ring
-                .submission()
-                .push(&write_sqe)
-                .map_err(|_| UblkIoUringDispatcherError::SubmissionQueueFull)?;
-        }
-        self.inflight.insert(tag, InflightOp::Write);
-
-        self.ring.submit_and_wait(1).map_err(|err| {
-            UblkIoUringDispatcherError::IoUringSubmitErrno(err.raw_os_error().unwrap_or(0))
-        })?;
-
-        self.reap_one(tag)
+        let entry = opcode::Write::new(types::Fd(self.backing_fd.as_raw_fd()), src.as_ptr(), len)
+            .offset(offset)
+            .build();
+        // SAFETY: src stays readable and immutably borrowed until retirement.
+        unsafe { self.run_blocking(InflightOp::Write, entry) }
     }
 
     /// A data-free FUA write still requires write access. Append mode is fine:
@@ -280,27 +246,9 @@ impl UblkIoUringDispatcher {
     }
 
     pub fn flush(&mut self) -> Result<(), UblkIoUringDispatcherError> {
-        let tag = self.alloc_tag();
-        let fsync_sqe = opcode::Fsync::new(types::Fd(self.backing_fd.as_raw_fd()))
-            .build()
-            .user_data(tag);
-
-        // SAFETY: fsync_sqe is properly initialized with valid fd and
-        // user_data; the ring is exclusively owned.
-        unsafe {
-            self.ring
-                .submission()
-                .push(&fsync_sqe)
-                .map_err(|_| UblkIoUringDispatcherError::SubmissionQueueFull)?;
-        }
-        self.inflight.insert(tag, InflightOp::Fsync);
-
-        self.ring.submit_and_wait(1).map_err(|err| {
-            UblkIoUringDispatcherError::IoUringSubmitErrno(err.raw_os_error().unwrap_or(0))
-        })?;
-
-        let _ = self.reap_one(tag)?;
-        Ok(())
+        let entry = opcode::Fsync::new(types::Fd(self.backing_fd.as_raw_fd())).build();
+        // SAFETY: fsync carries no borrowed memory.
+        unsafe { self.run_blocking(InflightOp::Fsync, entry) }.map(|_| ())
     }
 
     pub fn discard_at(&mut self, offset: u64, len: u64) -> Result<(), UblkIoUringDispatcherError> {
@@ -349,33 +297,26 @@ impl UblkIoUringDispatcher {
         self.enqueue(Batch::WriteZeroes(offset, len))
     }
 
-    fn enqueue(&mut self, command: Batch) -> Result<u64, UblkIoUringDispatcherError> {
-        let tag = self.alloc_tag();
-        let (op, entry) = command.entry(types::Fd(self.backing_fd.as_raw_fd()));
-        // SAFETY: every Batch entry contains only scalar arguments. Nothing in
-        // caller memory has to remain borrowed after enqueue returns.
-        unsafe {
-            self.ring
-                .submission()
-                .push(&entry.user_data(tag))
-                .map_err(|_| UblkIoUringDispatcherError::SubmissionQueueFull)?;
-        }
-        self.inflight.insert(tag, op);
-        Ok(tag)
-    }
-
     /// Submit all pending SQEs. Returns the number submitted.
     pub fn submit_all(&mut self) -> Result<usize, UblkIoUringDispatcherError> {
-        self.ring.submit().map_err(|err| {
-            UblkIoUringDispatcherError::IoUringSubmitErrno(err.raw_os_error().unwrap_or(0))
-        })
+        self.ring
+            .as_ref()
+            .ok_or(UblkIoUringDispatcherError::RingClosed)?
+            .submit()
+            .map_err(|err| {
+                UblkIoUringDispatcherError::IoUringSubmitErrno(err.raw_os_error().unwrap_or(0))
+            })
     }
 
     /// Submit pending SQEs and wait for at least `want` completions.
     pub fn submit_and_wait(&mut self, want: usize) -> Result<usize, UblkIoUringDispatcherError> {
-        self.ring.submit_and_wait(want).map_err(|err| {
-            UblkIoUringDispatcherError::IoUringSubmitErrno(err.raw_os_error().unwrap_or(0))
-        })
+        self.ring
+            .as_ref()
+            .ok_or(UblkIoUringDispatcherError::RingClosed)?
+            .submit_and_wait(want)
+            .map_err(|err| {
+                UblkIoUringDispatcherError::IoUringSubmitErrno(err.raw_os_error().unwrap_or(0))
+            })
     }
 
     /// Poll the CQ and reap all available completions. Non-blocking.
@@ -384,67 +325,55 @@ impl UblkIoUringDispatcher {
         // Drain available CQEs in a loop (no borrow conflict since we
         // drop the CompletionQueue after each iteration).
         loop {
-            let cqe = self.ring.completion().next();
+            let cqe = self.ring.as_mut().and_then(|r| r.completion().next());
             let Some(cqe) = cqe else {
                 break;
             };
-            let tag = cqe.user_data();
-            let result = cqe.result();
-
-            let Some(op) = self.inflight.remove(&tag) else {
-                continue;
-            };
-
-            if result < 0 {
-                self.error_ops += 1;
-                results.push(UblkIoCompletionResult::Error {
-                    tag,
-                    errno: -result,
-                });
-                continue;
-            }
-
-            let byte_count = result as usize;
-            match op {
-                InflightOp::Read => {
-                    self.bytes_read += byte_count as u64;
-                    self.read_ops += 1;
-                    self.completed_ops += 1;
-                    results.push(UblkIoCompletionResult::Read {
-                        tag,
-                        bytes: byte_count,
-                    });
-                }
-                InflightOp::Write => {
-                    self.bytes_written += byte_count as u64;
-                    self.write_ops += 1;
-                    self.completed_ops += 1;
-                    results.push(UblkIoCompletionResult::Write {
-                        tag,
-                        bytes: byte_count,
-                    });
-                }
-                InflightOp::Fsync => {
-                    self.flush_ops += 1;
-                    self.completed_ops += 1;
-                    results.push(UblkIoCompletionResult::Flush { tag });
-                }
-                InflightOp::Discard => {
-                    self.discard_ops += 1;
-                    self.completed_ops += 1;
-                    results.push(UblkIoCompletionResult::Discard { tag });
-                }
-                InflightOp::WriteZeroes => {
-                    self.write_zeroes_ops += 1;
-                    self.completed_ops += 1;
-                    results.push(UblkIoCompletionResult::WriteZeroes { tag });
-                }
+            if let Some(done) = self.record_cqe(cqe.user_data(), cqe.result()) {
+                results.push(done);
             }
         }
         results
     }
 
     // ── Private helpers ──────────────────────────────────────────────
+
+    fn record_cqe(&mut self, tag: u64, result: i32) -> Option<UblkIoCompletionResult> {
+        let op = self.inflight.remove(&tag)?;
+        if result < 0 {
+            self.error_ops += 1;
+            return Some(UblkIoCompletionResult::Error {
+                tag,
+                errno: -result,
+            });
+        }
+        self.completed_ops += 1;
+        let bytes = result as usize;
+        Some(match op {
+            InflightOp::Read => {
+                self.read_ops += 1;
+                self.bytes_read += bytes as u64;
+                UblkIoCompletionResult::Read { tag, bytes }
+            }
+            InflightOp::Write => {
+                self.write_ops += 1;
+                self.bytes_written += bytes as u64;
+                UblkIoCompletionResult::Write { tag, bytes }
+            }
+            InflightOp::Fsync => {
+                self.flush_ops += 1;
+                UblkIoCompletionResult::Flush { tag }
+            }
+            InflightOp::Discard => {
+                self.discard_ops += 1;
+                UblkIoCompletionResult::Discard { tag }
+            }
+            InflightOp::WriteZeroes => {
+                self.write_zeroes_ops += 1;
+                UblkIoCompletionResult::WriteZeroes { tag }
+            }
+        })
+    }
 
     fn alloc_tag(&mut self) -> u64 {
         let tag = self.next_tag;
@@ -535,61 +464,6 @@ impl UblkIoUringDispatcher {
             InflightOp::Read | InflightOp::Write | InflightOp::Fsync => {}
         }
         self.completed_ops += 1;
-    }
-
-    /// After submit_and_wait, reap CQEs until we find `wanted_tag` and
-    /// return its byte count, or return an error.
-    fn reap_one(&mut self, wanted_tag: u64) -> Result<usize, UblkIoUringDispatcherError> {
-        loop {
-            let cqe = self.ring.completion().next();
-            let Some(cqe) = cqe else {
-                return Err(UblkIoUringDispatcherError::CompletionMissing);
-            };
-            let tag = cqe.user_data();
-            let result = cqe.result();
-
-            let Some(op) = self.inflight.remove(&tag) else {
-                continue;
-            };
-
-            if result < 0 {
-                self.error_ops += 1;
-                if tag == wanted_tag {
-                    return Err(UblkIoUringDispatcherError::BackingStoreError(result));
-                }
-                continue;
-            }
-
-            let byte_count = result as usize;
-            match op {
-                InflightOp::Read => {
-                    self.bytes_read += byte_count as u64;
-                    self.read_ops += 1;
-                    self.completed_ops += 1;
-                }
-                InflightOp::Write => {
-                    self.bytes_written += byte_count as u64;
-                    self.write_ops += 1;
-                    self.completed_ops += 1;
-                }
-                InflightOp::Fsync => {
-                    self.flush_ops += 1;
-                    self.completed_ops += 1;
-                }
-                InflightOp::Discard => {
-                    self.discard_ops += 1;
-                    self.completed_ops += 1;
-                }
-                InflightOp::WriteZeroes => {
-                    self.write_zeroes_ops += 1;
-                    self.completed_ops += 1;
-                }
-            }
-
-            if tag == wanted_tag {
-                return Ok(byte_count);
-            }
-        }
     }
 }
 
@@ -974,6 +848,51 @@ mod tests {
         dispatcher.read_at(0, &mut buf).expect("read_at");
         assert_eq!(&buf[..8192], vec![0u8; 8192]);
         assert_eq!(&buf[8192..], vec![0x5au8; 4096]);
+    }
+
+    #[test]
+    fn wrapped_backing_tag_preserves_unreaped_owner() {
+        use std::os::unix::fs::FileExt;
+        let file = tempfile::tempfile().unwrap();
+        let payload = [0x5a; 4096];
+        file.write_all_at(&payload, 0).unwrap();
+        let mut d = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+        assert_eq!(d.submit_flush().unwrap(), 0);
+        // Move only the cursor. Keep tag zero in the real ring until after wrap.
+        d.next_tag = u64::MAX;
+        assert_eq!(d.submit_flush().unwrap(), u64::MAX);
+        assert_eq!(d.next_tag, 0);
+        for ready in [false, true] {
+            if ready {
+                d.submit_and_wait(2).unwrap();
+            }
+            assert_eq!(
+                d.submit_write_zeroes(0, 4096),
+                Err(UblkIoUringDispatcherError::OutstandingRequests)
+            );
+            assert_eq!(d.inflight_count(), 2);
+        }
+        let mut receipts = d.reap_completions();
+        receipts.sort_by_key(|r| r.tag());
+        assert_eq!(
+            receipts,
+            [
+                UblkIoCompletionResult::Flush { tag: 0 },
+                UblkIoCompletionResult::Flush { tag: u64::MAX }
+            ]
+        );
+        assert_eq!(d.inflight_count(), 0);
+        // Reusing the retired tag is safe. No refused write-zeroes was queued.
+        assert_eq!(d.submit_flush().unwrap(), 0);
+        d.submit_and_wait(1).unwrap();
+        assert_eq!(
+            d.reap_completions(),
+            [UblkIoCompletionResult::Flush { tag: 0 }]
+        );
+        assert_eq!((d.flush_ops, d.write_zeroes_ops, d.error_ops), (3, 0, 0));
+        let mut actual = [0; 4096];
+        file.read_exact_at(&mut actual, 0).unwrap();
+        assert_eq!(actual, payload);
     }
 
     #[test]
