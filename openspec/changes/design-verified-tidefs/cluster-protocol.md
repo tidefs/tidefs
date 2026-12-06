@@ -778,8 +778,11 @@ previously used writer cannot start a new attachment at operation ID one or
 reset the current root by replaying the offer. An immutable-cache probe or
 reader attachment needs an installed **read** grant. The holder checks that
 mode before counting a use, so refusing a probe leaves a fresh writer eligible
-to attach. A real committed read using a writer grant does count as a use,
-even after its pin drains. The Linux backend submits one
+to attach. The standalone writer-read RPC checks the local credential and
+domain, range, voter slot and available call credit before taking a writer
+pin. A local refusal does not consume the fresh attachment. Once the read is
+admitted to the grant, it counts as a use even if the caller cancels without
+receiving bytes. Cancellation drains the read pin, not the use history. The Linux backend submits one
 block to `BlockQueue`; it does not choose between receipt lookup and write
 replay. The queue saves the complete operand once. Reads use the last
 committed root. While a write is unresolved, a read, flush or second write

@@ -177,6 +177,18 @@ impl Client {
         }));
         Ok(self)
     }
+    // Enrollment is stable for the holder's lifetime. Checking it does not
+    // claim a grant or consume a writer's one fresh attachment.
+    fn holder_scope(
+        &self,
+        h: &tidefs_delegation_rpc::Holder,
+    ) -> io::Result<tidefs_delegation_rpc::Scope> {
+        let (s, leaf) = h.principal();
+        if (s.pool, s.dataset, leaf) != (self.domain.pool, self.domain.dataset, &self.leaf) {
+            return Err(denied());
+        }
+        Ok(s)
+    }
     fn recall_peer(&self, id: u64) -> io::Result<&Peer> {
         Ok(&self.recall_peers.as_ref().unwrap_or(&self.peers)[index(id)?])
     }

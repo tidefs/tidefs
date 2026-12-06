@@ -22,12 +22,7 @@ pub struct ReaderQueue<'a> {
 }
 impl Client {
     pub(super) fn check_read_offer(&self, h: &Holder, o: GrantOffer) -> io::Result<()> {
-        let (s, leaf) = h.principal();
-        if !self.domain.has_volume()
-            || (s.pool, s.dataset, leaf) != (self.domain.pool, self.domain.dataset, &self.leaf)
-            || o.scope != s
-            || o.mode != Access::Read
-        {
+        if self.holder_scope(h)? != o.scope || o.mode != Access::Read {
             return Err(denied());
         }
         Ok(())

@@ -77,6 +77,15 @@ impl Drop for ReadPin<'_> {
         }
     }
 }
+// A bounded, locally admitted call. The queue already owns a writer pin;
+// a standalone read must pass local admission before taking a fresh one.
+pub(super) struct WriterReadRound<'a> {
+    peer: &'a Peer,
+    tls: &'a TlsConnector,
+    id: u64,
+    round: Nz,
+    _credit: tokio::sync::SemaphorePermit<'a>,
+}
 impl Client {
     /// Read an exact committed writer view without populating the immutable cache.
     /// The destination is unchanged on transport, view, or publication failure.
@@ -89,31 +98,48 @@ impl Client {
         at: u64,
         dst: &mut [u8],
     ) -> io::Result<()> {
+        self.holder_scope(h)?;
+        if !valid(at, dst.len()) {
+            return Err(denied());
+        }
+        let call = self.writer_read_round(id)?;
         let pin = ReadPin(Some(h.begin(grant, Access::Write).map_err(|_| denied())?));
-        self.read_pinned(id, pin.0.as_ref().unwrap(), grant, root, at, dst)
+        call.read(pin.0.as_ref().unwrap(), grant, root, at, dst)
             .await
     }
-    pub(super) async fn read_pinned(
-        &self,
-        id: u64,
+    pub(super) fn writer_read_round(&self, id: u64) -> io::Result<WriterReadRound<'_>> {
+        let peer = &self.peers[index(id)?];
+        let (_credit, round) = self.admission()?;
+        Ok(WriterReadRound {
+            peer,
+            tls: &self.writer_read_tls,
+            id,
+            round,
+            _credit,
+        })
+    }
+}
+impl WriterReadRound<'_> {
+    pub(super) async fn read(
+        self,
         pin: &Use<'_>,
         grant: Nz,
         root: [u8; 32],
         at: u64,
         dst: &mut [u8],
     ) -> io::Result<()> {
-        let p = &self.peers[index(id)?];
-        let (scope, leaf) = pin.principal();
-        if (scope.pool, scope.dataset, leaf) != (self.domain.pool, self.domain.dataset, &self.leaf)
-            || !valid(at, dst.len())
-        {
-            return Err(denied());
-        }
-        let (_credit, round) = self.admission()?;
+        let Self {
+            peer: p,
+            tls,
+            id,
+            round,
+            _credit,
+        } = self;
+        let scope = pin.principal().0;
         pin.publish_committed(root, &[], &mut [])
             .map_err(|_| denied())?;
         timeout(LIMIT, async {
-            let mut s = Self::connect(p, &self.writer_read_tls, WRITER_READ_ALPN).await?;
+            let mut s = Client::connect(p, tls, WRITER_READ_ALPN).await?;
             let mut b = scope.dataset.to_vec();
             for num in [id, p.incarnation.get(), grant.get()] {
                 b.extend(num.to_le_bytes())

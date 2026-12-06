@@ -25,12 +25,7 @@ impl Client {
         h: &'a Holder,
         o: GrantOffer,
     ) -> io::Result<BlockQueue<'a>> {
-        let (s, leaf) = h.principal();
-        if !self.domain.has_volume()
-            || (s.pool, s.dataset, leaf) != (self.domain.pool, self.domain.dataset, &self.leaf)
-        {
-            return Err(denied());
-        }
+        self.holder_scope(h)?;
         let pin = h.attach_writer(o).map_err(|_| denied())?;
         Ok(BlockQueue {
             client: self,
@@ -75,7 +70,8 @@ impl BlockQueue<'_> {
         let at = Self::offset(block, dst.len())?;
         self.open()?;
         self.client
-            .read_pinned(id, &self.pin, self.offer.serial, self.root, at, dst)
+            .writer_read_round(id)?
+            .read(&self.pin, self.offer.serial, self.root, at, dst)
             .await
     }
     /// Recheck the same committed root and pin at each candidate. Only an
