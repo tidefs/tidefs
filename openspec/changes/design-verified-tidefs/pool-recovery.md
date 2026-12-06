@@ -56,6 +56,16 @@ For an ordinary volume write, a touched chunk whose **complete** replacement is 
 
 With the `block-volume` feature enabled, `tidefsctl block attach POOL_ID/VOLUME_ID --canonical-member MEMBER_ID --devices MEMBER_FILE [--read-only] [--minimum-generation N] [--expected-root-digest HEX]` serves an existing canonical volume. All three IDs are 32 hexadecimal digits. By default, the [backend](../../../apps/tidefs-block-volume-adapter-daemon/src/canonical_volume.rs) verifies the dataset before writer takeover; it holds the single-member exclusive lock for the session. This command neither creates media nor guesses a format. It admits one queue, 4 KiB logical blocks and requests up to 128 KiB. Capacity comes from the recovered volume; append space and the bounded map can still run out. No online resize, cluster authority or transparent reconnect.
 
+To resize an offline canonical volume, close all member attachments, then run:
+
+```sh
+tidefsctl volume resize "$POOL_ID/$VOLUME_ID" --size "$BYTES" \
+  --canonical-member "$MEMBER_ID" --devices "$MEMBER_FILE" \
+  --expected-root-digest "$ROOT_DIGEST" --json
+```
+
+The size must be a positive multiple of 4 KiB. Growth preserves existing data and exposes zeroes; it needs two append frames for metadata, or four if a mapped short final chunk must be extended. Shrink refuses to cut through or remove any mapped chunk, even one containing only zeroes. A changed size is verified at the new root before success is reported. A matching size returns the current receipt without takeover. A busy member, stale expectation, protected tail, or insufficient append space is refused before repair or publication. Reattach to see the new capacity; this is not online resize.
+
 Writable ublk exports accept 4 KiB-aligned `BLKDISCARD` requests up to 128 KiB. Discard zeroes the requested bytes, preserves both neighbours, and unmaps chunks whose replacement is all zero. Changed mappings need room for the map, catalog, allocator and any changed nonzero edge frames; a verified repeat with no map change consumes no append space. This is logical discard, not physical reclamation or secure erasure. Read-only exports do not advertise discard. Guest discard is not enabled.
 
 On a writable canonical ublk export, `WRITE_ZEROES` (including Linux `BLKZEROOUT`) preserves existing logical mappings, even when the last nonzero byte is cleared. Already absent chunks stay holes. Unlike discard, a nonempty zero write publishes a new root, including when its bytes already read as zero. Changed mapped chunks need new data frames; unchanged mapped chunks reuse their verified frames. Neither path promises physical erasure.

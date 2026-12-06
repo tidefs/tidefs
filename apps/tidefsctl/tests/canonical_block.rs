@@ -1147,3 +1147,93 @@ fn block_zeroout_preserves_mappings_without_allocating_holes() {
     expected[8200..8207].copy_from_slice(b"keep me");
     assert_eq!(view.read_volume(VOL, 0, expected.len()).unwrap(), expected);
 }
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn offline_resize_changes_the_next_block_geometry() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    let mut pool = LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 40 * 4096).unwrap();
+    let base = pool.create_volume(VOL, 8192).unwrap().generation.get();
+    drop(pool);
+    let resize = |size: u64, floor: u64, digest: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.args([
+            "volume",
+            "resize",
+            &format!("{}/{}", "07".repeat(16), "04".repeat(16)),
+            "--canonical-member",
+            &"08".repeat(16),
+            "--minimum-generation",
+            &floor.to_string(),
+            "--size",
+            &size.to_string(),
+            "--json",
+            "--devices",
+        ])
+        .arg(&path);
+        if let Some(d) = digest {
+            cmd.args(["--expected-root-digest", d]);
+        }
+        let output = cmd.output().unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stderr)));
+        assert_eq!(report["ok"], output.status.success());
+        report
+    };
+    let (srv, dev, _) = attach(&path, base);
+    let pattern: Vec<_> = (0..4096).map(|i| (i % 251 + 1) as u8).collect();
+    dev.write_all_at(&pattern, 4096).unwrap();
+    dev.sync_all().unwrap();
+    assert!(resize(24576, base, None)["error"]
+        .as_str()
+        .unwrap()
+        .contains("MemberBusy"));
+    drop(dev);
+    drop(srv);
+    let grown = resize(24576, base, None);
+    assert_eq!(grown["volume_capacity_bytes"], 24576);
+    let g = grown["generation"].as_u64().unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let digest = grown["root_digest"].as_str().unwrap();
+    assert!(resize(16384, g, Some(&"00".repeat(32)))["error"]
+        .as_str()
+        .unwrap()
+        .contains("RootDigestMismatch"));
+    assert_eq!(
+        resize(24576, g, Some(digest))["root_digest"],
+        grown["root_digest"]
+    );
+    assert!(resize(4096, g, None)["error"]
+        .as_str()
+        .unwrap()
+        .contains("VolumeTailAllocated"));
+    assert!(resize(16384, g + 1, None)["error"]
+        .as_str()
+        .unwrap()
+        .contains("RootBelowFloor"));
+    assert!(
+        fs::read(&path).unwrap() == bytes,
+        "no-op or refusal modified the member"
+    );
+    let (srv, dev, sys) = attach(&path, g);
+    assert_eq!(fs::read_to_string(sys.join("size")).unwrap().trim(), "48");
+    let mut observed = vec![0xff; 24576 - 4096];
+    dev.read_exact_at(&mut observed, 4096).unwrap();
+    assert_eq!(&observed[..4096], &pattern);
+    assert!(observed[4096..].iter().all(|&b| b == 0));
+    drop(dev);
+    drop(srv);
+    let shrunk = resize(16384, g, None);
+    let (srv, dev, sys) = attach(&path, shrunk["generation"].as_u64().unwrap());
+    assert_eq!(fs::read_to_string(sys.join("size")).unwrap().trim(), "32");
+    assert_eq!(dev.read_at(&mut observed[..4096], 16384).unwrap(), 0);
+    dev.read_exact_at(&mut observed[..4096], 4096).unwrap();
+    assert_eq!(&observed[..4096], &pattern);
+    drop(dev);
+    drop(srv);
+}

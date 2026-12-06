@@ -184,14 +184,18 @@ pub struct FilesystemCreateArgs {
     pub target: String,
 
     #[command(flatten)]
-    canonical: CanonicalCreate,
+    canonical: CanonicalDatasetMember,
 
     /// Block devices for offline/not-yet-imported catalog access
     #[arg(short = 'd', long = "devices", num_args = 1..)]
     pub devices: Option<Vec<PathBuf>>,
 
     /// Initial filesystem property in key=value form
-    #[arg(long = "property", value_name = "KEY=VALUE")]
+    #[arg(
+        long = "property",
+        value_name = "KEY=VALUE",
+        conflicts_with = "canonical_member"
+    )]
     pub properties: Vec<String>,
 
     /// Emit machine-parseable JSON
@@ -211,7 +215,7 @@ pub struct VolumeCreateArgs {
     pub target: String,
 
     #[command(flatten)]
-    canonical: CanonicalCreate,
+    canonical: CanonicalDatasetMember,
 
     /// Block devices for offline/not-yet-imported catalog access
     #[arg(short = 'd', long = "devices", num_args = 1..)]
@@ -222,7 +226,11 @@ pub struct VolumeCreateArgs {
     pub size: u64,
 
     /// Initial volume property in key=value form
-    #[arg(long = "property", value_name = "KEY=VALUE")]
+    #[arg(
+        long = "property",
+        value_name = "KEY=VALUE",
+        conflicts_with = "canonical_member"
+    )]
     pub properties: Vec<String>,
 
     /// Emit machine-parseable JSON
@@ -237,7 +245,7 @@ pub struct VolumeCreateArgs {
 
 #[derive(Debug)]
 struct DatasetCreateArgs {
-    canonical: CanonicalCreate,
+    canonical: CanonicalDatasetMember,
     target: String,
     devices: Option<Vec<PathBuf>>,
     size: Option<u64>,
@@ -293,6 +301,9 @@ pub struct DatasetListArgs {
 pub struct DatasetResizeArgs {
     /// Volume target in <pool>/<name> form
     pub target: String,
+
+    #[command(flatten)]
+    canonical: CanonicalDatasetMember,
 
     /// New exact committed capacity in bytes
     #[arg(long = "size", value_name = "BYTES")]
@@ -1094,9 +1105,9 @@ fn destroy_catalog_subtree(catalog: &mut DatasetCatalog, path: &str) -> Result<u
 }
 
 #[derive(Args, Debug)]
-struct CanonicalCreate {
-    /// Create on one offline canonical member file. Target is POOL_ID/DATASET_ID (32 hex each).
-    #[arg(long, requires = "devices", conflicts_with = "properties")]
+struct CanonicalDatasetMember {
+    /// Use one offline canonical member file. Target is POOL_ID/DATASET_ID (32 hex each).
+    #[arg(long, requires = "devices")]
     canonical_member: Option<String>,
     /// Reject older recovered roots before taking ownership.
     #[arg(long, requires = "canonical_member")]
@@ -1106,22 +1117,47 @@ struct CanonicalCreate {
     expected_root_digest: Option<blake3::Hash>,
 }
 
+fn canonical_dataset<'a>(
+    devices: Option<&'a [PathBuf]>,
+    target: &DatasetTarget,
+    member: &str,
+) -> Result<
+    (
+        &'a std::path::Path,
+        tidefs_local_member::MemberIdentity,
+        tidefs_local_member::DatasetId,
+    ),
+    String,
+> {
+    use super::pool::canonical_id;
+    let Some([path]) = devices else {
+        return Err("canonical dataset operation requires exactly one member path".into());
+    };
+    Ok((
+        path,
+        tidefs_local_member::MemberIdentity {
+            pool: canonical_id(&target.pool)?,
+            member: canonical_id(member)?,
+        },
+        tidefs_local_member::DatasetId(canonical_id(&target.dataset)?),
+    ))
+}
+impl CanonicalDatasetMember {
+    fn expectation(&self) -> tidefs_local_member::RootExpectation {
+        tidefs_local_member::RootExpectation {
+            minimum_generation: self.minimum_generation.unwrap_or(0),
+            expected_digest: self.expected_root_digest.map(|d| *d.as_bytes()),
+        }
+    }
+}
 fn create_canonical_dataset(
     args: &DatasetCreateArgs,
     object_type: DatasetTypeArg,
     target: &DatasetTarget,
     member: &str,
 ) -> Result<(), String> {
-    use super::pool::canonical_id;
-    use tidefs_local_member::{DatasetId, DatasetSpec, LocalPool, MemberIdentity};
-    let Some([path]) = args.devices.as_deref() else {
-        return Err("canonical create requires exactly one member path".into());
-    };
-    let identity = MemberIdentity {
-        pool: canonical_id(&target.pool)?,
-        member: canonical_id(member)?,
-    };
-    let dataset = DatasetId(canonical_id(&target.dataset)?);
+    use tidefs_local_member::{DatasetSpec, LocalPool};
+    let (path, identity, dataset) = canonical_dataset(args.devices.as_deref(), target, member)?;
     // The command parser requires --size for volumes and does not define it for filesystems.
     let new = match args.size {
         None => DatasetSpec::Filesystem,
@@ -1130,10 +1166,7 @@ fn create_canonical_dataset(
     let stamp = LocalPool::create_dataset_offline(
         path,
         identity,
-        tidefs_local_member::RootExpectation {
-            minimum_generation: args.canonical.minimum_generation.unwrap_or(0),
-            expected_digest: args.canonical.expected_root_digest.map(|d| *d.as_bytes()),
-        },
+        args.canonical.expectation(),
         dataset,
         new,
     )
@@ -1393,6 +1426,29 @@ fn handle_resize(args: DatasetResizeArgs) {
         );
     }
 
+    if let Some(member) = &args.canonical.canonical_member {
+        let (path, identity, dataset) = canonical_dataset(args.devices.as_deref(), &target, member)
+            .unwrap_or_else(|e| exit_dataset_error(command, e, args.json));
+        let stamp = tidefs_local_member::LocalPool::resize_volume_offline(
+            path,
+            identity,
+            args.canonical.expectation(),
+            dataset,
+            args.size,
+        )
+        .unwrap_or_else(|e| exit_dataset_error(command, e.to_string(), args.json));
+        if args.json {
+            print_json_or_exit(
+                serde_json::json!({"ok":true,"operation":"resize","format":"canonical-member-v1","pool_id":target.pool.to_ascii_lowercase(),"member_id":member.to_ascii_lowercase(),"dataset_id":target.dataset.to_ascii_lowercase(),"volume_capacity_bytes":args.size,"generation":stamp.generation.get(),"root_digest":blake3::Hash::from_bytes(stamp.digest).to_hex().as_str()}),
+            );
+        } else {
+            println!(
+                "Canonical volume {}: {} bytes, generation {}",
+                args.target, args.size, stamp.generation
+            );
+        }
+        return;
+    }
     let live_args = super::live_owner::live_admin_args([
         ("name", LivePoolAdminArg::String(target.dataset.clone())),
         ("type", LivePoolAdminArg::String("volume".to_string())),

@@ -113,6 +113,11 @@ pub enum Error {
     InvalidLeaf,
     InvalidAllocation,
     InvalidVolume,
+    VolumeTailAllocated,
+    ResizeUnconfirmed {
+        published: RootStamp,
+        cause: Box<Error>,
+    },
     InvalidNamespace,
     InvalidName,
     NameExists,
@@ -161,6 +166,7 @@ impl fmt::Display for Error {
             }
             Self::ExpectedVolume => f.write_str("requested dataset is a filesystem, not a volume"),
             Self::UnwitnessedRootPair { odd, observed } => write!(f,"member storage: AmbiguousRoots: {} root pair has no valid copy (primary: {}, backup: {})",if *odd {"odd"} else {"even"},observed.primary,observed.backup),
+            Self::ResizeUnconfirmed { published,cause } => write!(f,"volume resize published generation {} ({}), but readback failed: {cause}; inspect the member before retrying",published.generation,blake3::Hash::from_bytes(published.digest).to_hex()),
             Self::CreationUnconfirmed { published, cause } => write!(f, "dataset creation published generation {} ({}), but readback failed: {cause}; inspect the member before retrying", published.generation, blake3::Hash::from_bytes(published.digest).to_hex()),
             other => write!(f, "member storage: {other:?}"),
         }

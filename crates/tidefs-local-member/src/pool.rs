@@ -18,6 +18,8 @@ use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 mod mount_selection;
 #[path = "namespace.rs"]
 mod namespace;
+#[path = "volume_resize.rs"]
+mod volume_resize;
 #[path = "volume_usage.rs"]
 mod volume_usage;
 pub use namespace::{
@@ -264,11 +266,7 @@ impl PoolView<'_> {
         self.append_frontier().map(|(_, budget)| budget)
     }
     fn append_frontier(&self) -> Result<(u64, AppendRecovery), Error> {
-        let first = self.first_free;
-        let end = self.reader.layout.backup();
-        let next = crate::import::after_abandoned(&self.reader.file, first, end)?;
-        let budget = takeover_budget(first, next, end).ok_or(Error::InvalidAllocation)?;
-        Ok((next, budget))
+        append_frontier(self.reader, self.first_free)
     }
     pub fn volume_capacity(&self, id: DatasetId) -> Option<u64> {
         match self.catalog.get(&id.0)? {
@@ -507,6 +505,101 @@ pub struct LocalPool {
     catalog: Catalog,
     handles: OpenFiles,
 }
+// Keep the verified selection and the same exclusive member lock between
+// inspection and mutation. An unchanged offline request may drop this value
+// without queue reservation, owner publication or descriptor repair.
+struct PendingTakeover {
+    member: MemberReader,
+    scanned: crate::root::RetainedRoots,
+    root: RecoveredRoot,
+    first_free: u64,
+}
+impl PendingTakeover {
+    fn inspect<T>(
+        path: &Path,
+        id: MemberIdentity,
+        expectation: RootExpectation,
+        select: impl FnOnce(&PoolView<'_>) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
+        let member = MemberReader::open_locked(path, id, true)?;
+        member.file.sync_all()?;
+        let (scanned, view) = member.inspect_pool(expectation)?;
+        let selected = select(&view)?;
+        let root = view.root;
+        let first_free = view.first_free;
+        drop(view);
+        Ok((
+            Self {
+                member,
+                scanned,
+                root,
+                first_free,
+            },
+            selected,
+        ))
+    }
+    fn finish<T>(
+        self,
+        mutation_frames: u64,
+        reserve: impl FnOnce() -> Result<T, Error>,
+        join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
+        publish: impl FnOnce(&mut JoinedMember, RootSet) -> Result<RootStamp, Error>,
+    ) -> Result<(LocalPool, T), Error> {
+        let Self {
+            member,
+            scanned,
+            root,
+            first_free,
+        } = self;
+        let id = member.identity;
+        let g = root.stamp.generation;
+        let generation =
+            takeover_generation(g, mutation_frames).ok_or(Error::RootGenerationExhausted)?;
+        let end = member.layout.backup();
+        let (next, space) = append_frontier(&member, first_free)?;
+        if !takeover_fits(space.post_takeover_append_bytes, mutation_frames) {
+            return Err(Error::NoSpace);
+        }
+        // Finish caller preparation after storage admission but before the first
+        // possible repair. Keep its guard alive through publication and readback.
+        let prepared = reserve()?;
+        let mut writer = join(FreshMember {
+            member,
+            next,
+            head: Some((root.stamp, root.roots)),
+            fenced: false,
+            owner_pid: std::process::id(),
+        })?;
+        // Neither reservation nor port refusal may repair a descriptor.
+        writer.reader().prepare_takeover(&scanned)?;
+        let mut roots = root.roots;
+        if space.abandoned_prefix_bytes != 0 {
+            let free = encode_allocator(next + BLOCK, end)?;
+            roots.allocator =
+                writer.persist_frame(PoolTree::Allocator.key(id.pool, generation), &free)?;
+        }
+        // The takeover generation also consumes the abandoned writer's next
+        // logical revision. Never return an owner before both slots acknowledge it.
+        let stamp = publish(&mut writer, roots)?;
+        // Descriptor readback attests sectors, not the children they reference.
+        // Final verification is read-only. Never roll back a visible successor.
+        let after = writer.reader().retained_roots(generation.get())?;
+        after.check_takeover(&scanned, RecoveredRoot { stamp, roots })?;
+        let final_view = writer.reader().verify_retained(&after)?;
+        if final_view.first_free != writer.next {
+            return Err(Error::InvalidAllocation);
+        }
+        let catalog = final_view.catalog;
+        Ok((
+            LocalPool {
+                member: writer,
+                catalog,
+                handles: OpenFiles::default(),
+            },
+            prepared,
+        ))
+    }
+}
 // Reserve the takeover generation and, when requested, the following dataset
 // publication. Return the first generation, not the end of the reservation.
 fn takeover_generation(g: NonZeroU64, frames: u64) -> Option<NonZeroU64> {
@@ -514,6 +607,12 @@ fn takeover_generation(g: NonZeroU64, frames: u64) -> Option<NonZeroU64> {
 }
 fn takeover_budget(first: u64, next: u64, end: u64) -> Option<AppendRecovery> {
     include!("takeover_budget.inc")
+}
+fn append_frontier(reader: &MemberReader, first: u64) -> Result<(u64, AppendRecovery), Error> {
+    let end = reader.layout.backup();
+    let next = crate::import::after_abandoned(&reader.file, first, end)?;
+    let budget = takeover_budget(first, next, end).ok_or(Error::InvalidAllocation)?;
+    Ok((next, budget))
 }
 fn takeover_fits(post: Option<u64>, frames: u64) -> bool {
     include!("takeover_fits.inc")
@@ -673,59 +772,8 @@ impl LocalPool {
         join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
         publish: impl FnOnce(&mut JoinedMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<(Self, T), Error> {
-        let member = MemberReader::open_locked(path, id, true)?;
-        member.file.sync_all()?;
-        let (scanned, view) = member.inspect_pool(expectation.into())?;
-        let selected = admit(&view)?;
-        let root = view.root;
-        let g = root.stamp.generation;
-        let generation =
-            takeover_generation(g, mutation_frames).ok_or(Error::RootGenerationExhausted)?;
-        let end = member.layout.backup();
-        let (next, space) = view.append_frontier()?;
-        if !takeover_fits(space.post_takeover_append_bytes, mutation_frames) {
-            return Err(Error::NoSpace);
-        }
-        drop(view);
-        // Finish caller preparation after storage admission but before the first
-        // possible repair. Keep its guard alive through publication and readback.
-        let prepared = reserve(selected)?;
-        let mut writer = join(FreshMember {
-            member,
-            next,
-            head: Some((root.stamp, root.roots)),
-            fenced: false,
-            owner_pid: std::process::id(),
-        })?;
-        // A refused port must not even repair an existing descriptor copy.
-        // Joining takes ownership of the same locked file; there is no reopen.
-        writer.reader().prepare_takeover(&scanned)?;
-        let mut roots = root.roots;
-        if space.abandoned_prefix_bytes != 0 {
-            let free = encode_allocator(next + BLOCK, end)?;
-            roots.allocator =
-                writer.persist_frame(PoolTree::Allocator.key(id.pool, generation), &free)?;
-        }
-        // The takeover generation also consumes the abandoned writer's next
-        // logical revision. Never return an owner before both slots acknowledge it.
-        let stamp = publish(&mut writer, roots)?;
-        // Descriptor readback attests sectors, not the children they reference.
-        // Final verification is read-only. Never roll back a visible successor.
-        let after = writer.reader().retained_roots(generation.get())?;
-        after.check_takeover(&scanned, RecoveredRoot { stamp, roots })?;
-        let final_view = writer.reader().verify_retained(&after)?;
-        if final_view.first_free != writer.next {
-            return Err(Error::InvalidAllocation);
-        }
-        let catalog = final_view.catalog;
-        Ok((
-            Self {
-                member: writer,
-                catalog,
-                handles: OpenFiles::default(),
-            },
-            prepared,
-        ))
+        let (pending, selected) = PendingTakeover::inspect(path, id, expectation.into(), admit)?;
+        pending.finish(mutation_frames, || reserve(selected), join, publish)
     }
 
     fn revision(&self) -> Result<NonZeroU64, Error> {
