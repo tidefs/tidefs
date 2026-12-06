@@ -8,8 +8,9 @@ pub(crate) enum Error {
     RangeOverflow,
     OutOfRange,
 }
-const SECTOR: u128 = 512;
-const _: () = assert!(crate::LINUX_SECTOR_SIZE_BYTES as u128 == SECTOR);
+use tidefs_block_volume_adapter_ublk_control_runtime::runtime_byte_span;
+const SECTOR: usize = runtime_byte_span::SECTOR_BYTES as usize;
+const _: () = assert!(crate::LINUX_SECTOR_SIZE_BYTES as usize == SECTOR);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Span {
     pub start_block: usize,
@@ -18,7 +19,6 @@ pub(crate) struct Span {
     pub len: u64,
 }
 pub(crate) fn project(size: usize, capacity: usize, start: u64, count: u32) -> Result<Span, Error> {
-    let (size, start, count) = (size as u128, u128::from(start), u128::from(count));
     if size < SECTOR {
         return Err(Error::BlockSizeBelowLinuxSector);
     }
@@ -28,22 +28,24 @@ pub(crate) fn project(size: usize, capacity: usize, start: u64, count: u32) -> R
     if count == 0 {
         return Err(Error::ZeroLengthDataOperation);
     }
-    let unit = size / SECTOR;
-    if start % unit != 0 || count % unit != 0 {
+    let unit = (size / SECTOR) as u64;
+    if start % unit != 0 || u64::from(count) % unit != 0 {
         return Err(Error::SectorRangeNotBlockAligned);
     }
-    if (start + count) * SECTOR > i64::MAX as u128 {
-        return Err(Error::RangeOverflow);
-    }
+    let (offset, len) =
+        runtime_byte_span::span(start, count, u64::MAX).map_err(|why| match why {
+            runtime_byte_span::Error::Empty => Error::ZeroLengthDataOperation,
+            _ => Error::RangeOverflow,
+        })?;
     let a = start / unit;
-    let b = count / unit;
-    if a + b > capacity as u128 {
+    let b = u64::from(count) / unit;
+    if u128::from(a) + u128::from(b) > capacity as u128 {
         return Err(Error::OutOfRange);
     }
     Ok(Span {
         start_block: a as usize,
         block_count: b as usize,
-        offset: (start * SECTOR) as u64,
-        len: (count * SECTOR) as u64,
+        offset,
+        len,
     })
 }

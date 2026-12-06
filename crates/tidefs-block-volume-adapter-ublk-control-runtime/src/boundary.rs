@@ -159,7 +159,7 @@ pub fn handle_read(
 
 /// Validate and dispatch a ublk discard descriptor.
 ///
-/// A zero-length discard is accepted (no-op). All other boundary checks apply.
+/// An ordinary zero-length discard completes locally. All other boundary checks apply.
 #[must_use]
 pub fn handle_discard(
     backend: &mut dyn UblkIoBackend,
@@ -172,11 +172,12 @@ pub fn handle_discard(
         };
     }
 
-    // Zero-length discard is a no-op, skip capacity checks.
-    if desc.sector_count > 0 {
-        if let Err(e) = validate_io_request(desc.start_sector, desc.sector_count, capacity) {
-            return UblkIoDispatchResult::from(e);
-        }
+    // This wrapper accepts an ordinary empty discard without issuing backend I/O.
+    if desc.sector_count == 0 && !desc.fua {
+        return UblkIoDispatchResult::Completed { byte_count: 0 };
+    }
+    if let Err(e) = validate_io_request(desc.start_sector, desc.sector_count, capacity) {
+        return UblkIoDispatchResult::from(e);
     }
 
     match crate::ublk_io::dispatch_io(backend, desc, None, None) {
@@ -250,12 +251,14 @@ mod tests {
     struct TestBackend {
         blocks: HashMap<u64, Vec<u8>>,
         capacity_bytes: u64,
+        discards: usize,
     }
 
     impl TestBackend {
         fn new(sector_count: u64) -> Self {
             Self {
                 blocks: HashMap::new(),
+                discards: 0,
                 capacity_bytes: sector_count * 512,
             }
         }
@@ -279,6 +282,7 @@ mod tests {
         }
 
         fn discard(&mut self, _byte_offset: u64, _byte_len: u64) -> std::io::Result<()> {
+            self.discards += 1;
             Ok(())
         }
 
@@ -427,15 +431,26 @@ mod tests {
         let desc = make_desc(crate::ublk_io::UblkIoOp::Discard, 100, 16);
         let result = handle_discard(&mut backend, &desc, &cap);
         assert!(matches!(result, UblkIoDispatchResult::Completed { .. }));
+        assert_eq!(backend.discards, 1);
     }
 
     #[test]
-    fn handle_discard_zero_length_accepted() {
+    fn handle_discard_zero_length_accepted_without_backend_io() {
         let mut backend = TestBackend::new(4096);
         let cap = capacity(4096);
-        let desc = make_desc(crate::ublk_io::UblkIoOp::Discard, 0, 0);
-        let result = handle_discard(&mut backend, &desc, &cap);
-        assert!(matches!(result, UblkIoDispatchResult::Completed { .. }));
+        for start in [0, u64::MAX] {
+            let mut desc = make_desc(crate::ublk_io::UblkIoOp::Discard, start, 0);
+            assert_eq!(
+                handle_discard(&mut backend, &desc, &cap),
+                UblkIoDispatchResult::Completed { byte_count: 0 }
+            );
+            desc.fua = true;
+            assert_eq!(
+                handle_discard(&mut backend, &desc, &cap).to_ublk_result(),
+                -libc::EINVAL
+            );
+        }
+        assert_eq!(backend.discards, 0);
     }
 
     #[test]

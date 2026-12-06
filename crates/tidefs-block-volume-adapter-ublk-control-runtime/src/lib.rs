@@ -118,6 +118,7 @@ pub mod device;
 pub mod boundary;
 pub mod queue;
 pub mod backend_receipt;
+pub mod runtime_byte_span;
 pub mod completion_errno;
 pub mod flush_descriptor;
 pub mod queue_lifecycle;
