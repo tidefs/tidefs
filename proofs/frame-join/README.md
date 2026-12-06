@@ -272,8 +272,23 @@ that select it; neither alone would establish the register update.
 accepted. After six committed, uninterrupted round steps, `MixState` equals
 six applications of the word-level round, starting from the leaf seed and
 using the accepted block’s message schedule. Nonfiring ticks do not count.
-This identifies the input to round 6, not the chaining value that round
-produces.
+This identifies the input to round 6.
+
+## Completing an ordinary leaf block
+
+`FoldHistory.ordinary_leaf_block` follows a block from its accepted high
+word through all seven committed rounds. For block numbers 0–14, the next
+chaining value is the XOR of the low and high 256-bit halves of the final
+round result. The seed uses the block and chunk numbers and the chaining
+register at high-word acceptance. The compression message is the saved low
+word followed by the accepted high word.
+
+The proof checks that the block number and leaf mode survive the first six
+rounds. It then checks the final write to `CV`, the increment to `BlockNo`
+and the return to the low-word input phase on the same tick. The compression
+ticks do not accept another frame word. They need not be consecutive, but a
+firing tick must not reset or abort this slot. Block 15 ends the chunk and
+is intentionally excluded: its result follows a different register path.
 
 The returned digest is not yet proved to be the BLAKE3 hash of those same
 bytes. An arbitrary state with `ReceiptSeen` set is not proof of a fence.

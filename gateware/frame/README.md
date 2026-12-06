@@ -110,8 +110,11 @@ entry to the final round, without assuming one step per elapsed clock.
 whole round, for arbitrary state and message words. `MixCycle.compiled_mix_step`
 proves that a nonfinal round writes that result to `MixState` using the old
 registers. `leaf_final_round_state` follows those writes from the accepted
-high word to the start of round 6. The final round’s chaining-value write,
-block/chunk progression and final digest remain unproved.
+high word to the start of round 6. `FoldHistory.ordinary_leaf_block` also
+covers round 6 for blocks 0–14 of a chunk: the verifier writes the folded
+256-bit chaining value, increments the block number and returns to the
+low-word input phase. The chunk-ending block (15), parent nodes and final
+frame digest remain separate proof obligations.
 
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
 and with a receipt for identical bytes written to a second extent. It checks
