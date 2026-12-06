@@ -86,14 +86,15 @@ def run(vectors):
                       f'seen_header={header}; seen_padding={pad}; hash_done={1-pending}; '
                       f'expected_hash=0; actual_hash={mismatch}; finish_case({code});', file=out)
         subprocess.run(['iverilog','-g2012','-Wall','-s','checker_test','-o','sim',
-                        str(HERE/'tidefs_frame_check.sv'),str(HERE/'tidefs_hash_round.sv'),str(HERE/'tb.sv')], cwd=work, check=True)
+                        str(HERE/'tidefs_frame_check.sv'),str(HERE/'tidefs_hash_round.sv'),
+                        str(HERE/'tidefs_frame_hash.sv'),str(HERE/'tb.sv')], cwd=work, check=True)
         sim = subprocess.run(['vvp','sim'], cwd=work, text=True, stdout=subprocess.PIPE)
         output = sim.stdout
         if sim.returncode:
             sys.exit(output or f'vvp failed with status {sim.returncode}')
         if not re.search(rf'^PASSED {len(names)+32+128} frame-check cases, \d+ sampled beats$', output, re.M):
             raise ValueError('simulator did not finish all cases')
-        if full_frames == 0 or f'PASSED {full_frames} complete frame hashes through round RTL' not in output.splitlines():
+        if full_frames == 0 or f'PASSED {full_frames} complete frame hashes through clocked RTL' not in output.splitlines():
             raise ValueError('simulator did not hash every complete frame')
         print(output, end='')
 

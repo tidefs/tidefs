@@ -54,13 +54,27 @@ occupies bits 31:0 of each port. The module has no clock or command state.
 local binding. To regenerate this module, use `rtl/emit.sh "$KOIKA_COQ_DIR" round`
 from the `gateware/frame` directory.
 
-The replay command above drives both modules. For every 4,096-byte frame,
-its testbench runs seven rounds per compression and
-combines the four chunks into the root. It compares all 256 digest bits
-with Rust BLAKE3 over the received bytes, then uses the **computed** digest
-for the frame verdict. Short and long frames are tested for size rejection;
-they are not hashed. The replay does not test the scheduled controller's
-admission, stalls, reset or receipt handling in RTL.
+### Clocked frame hash engine
+
+[`rtl/tidefs_frame_hash.sv`](rtl/tidefs_frame_hash.sv) drives the emitted round
+with a handwritten controller. After synchronous reset, it accepts a start
+and 128 ordered 32-byte beats on the [Exchange port](#fixed-frame-hash-engine).
+It sequences the leaf blocks and three tree merges internally. It holds the
+256-bit digest until the caller takes it or resets the engine. Reset invalidates
+the operation; it does not erase the datapath registers.
+
+The replay command above sends beats, not compression blocks or tree nodes.
+For each complete frame it checks the engine's digest against Rust BLAKE3,
+then uses that digest for the frame verdict. It tests short and long inputs
+for size rejection without submitting them to the fixed-size hash engine.
+
+`check.sh` also runs a cycle comparison. [`HashClockTrace.v`](rtl/HashClockTrace.v)
+steps the Kôika rule and records the complete pre-edge offer. Icarus replays
+the same commands and compares every ready bit, result-valid bit, and digest,
+including the final idle offer. The trace resets after half a block and on
+the last root round; it then completes two frames, consuming one result and
+resetting the other. The comparison covers these histories, not all possible
+traces. Neither the engine nor this test handles storage receipts or DMA.
 
 ## Single-frame verifier
 
@@ -325,12 +339,13 @@ one round before root completion, reuse with a different frame, an altered
 payload and nonzero padding. `HashCircuit.v` applies the pinned compiler
 theorem to this rule and the constant-propagated next-register circuits.
 It establishes one-step correspondence, not correctness of BLAKE3 for every
-input. The multi-slot controller, RTL emission for the scheduled engine, and board integration remain
+input. The clocked SystemVerilog controller is checked by differential simulation,
+not by this theorem. The multi-slot controller and board integration remain
 separate obligations.
 
 ## Recheck
 
-Use Python 3, the repository's Rust toolchain, Coq 8.20.1 (`coqc` and `coqchk`), and
+Use Python 3, Icarus Verilog (`iverilog` and `vvp`), the repository's Rust toolchain, Coq 8.20.1 (`coqc` and `coqchk`), and
 Kôika `mit-plv/koika` at `8921e30434d9e351c49df84c9aa14e72b0456ad0`.
 `KOIKA_COQ_DIR` must contain `CircuitSemantics.vo`, `TypeInference.vo`,
 `Parsing.vo`, `Desugaring.vo`, `TypedSemantics.vo`,
