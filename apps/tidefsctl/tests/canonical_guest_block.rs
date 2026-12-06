@@ -8,20 +8,16 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 use tidefs_local_member::{
     AttachedVolume, DatasetId, Error, MemberIdentity, MemberReader, RootCopy,
 };
-struct Server(Child);
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
+#[path = "support/ublk.rs"]
+mod ublk;
+use ublk::Server;
 fn serve(member: &Path, socket: &Path, floor: u64) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
     c.args([
@@ -139,6 +135,10 @@ fn fresh_ublk_cut_reopens_on_the_guest_driver() {
 fn completed_guest_write_survives_backend_kill_without_guest_flush() {
     use std::os::unix::process::ExitStatusExt;
     use tidefs_local_member::ReadOnlyVolume;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
     let input = |key| PathBuf::from(std::env::var_os(key).expect(key));
     let dir = tempfile::tempdir().unwrap();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -279,6 +279,15 @@ fn completed_guest_write_survives_backend_kill_without_guest_flush() {
         MemberReader::open(&member, id),
         Err(Error::MemberBusy)
     ));
+    let host_attach = |floor, digest: &str| {
+        let mut c = ublk::export_command(&member, volume, floor, None);
+        c.args(["--expected-root-digest", digest]);
+        c
+    };
+    // The guest is idle at its completion marker but still owns the writer.
+    let held = fs::read(&member).unwrap();
+    ublk::expect_refused(host_attach(floor, hex.as_str()), "MemberBusy");
+    assert!(fs::read(&member).unwrap() == held);
     backend.0.kill().unwrap();
     assert_eq!(backend.0.wait().unwrap().signal(), Some(9));
     drop(guest);
@@ -319,5 +328,50 @@ fn completed_guest_write_survives_backend_kill_without_guest_flush() {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(fs::read(&member).unwrap() == stable);
+    // Use the operator-visible root, not a reconstruction from the guest I/O.
+    let status = ublk::offline_status(&member, floor);
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    let next = report["generation"].as_u64().unwrap();
+    let pin = report["root_digest"].as_str().unwrap();
+    assert_eq!(next, recovered.generation.get());
+    assert_eq!(
+        pin,
+        blake3::Hash::from_bytes(recovered.digest).to_hex().as_str()
+    );
+    ublk::expect_refused(host_attach(floor, hex.as_str()), "RootDigestMismatch");
+    assert!(
+        fs::read(&member).unwrap() == stable,
+        "stale guest pin changed member"
+    );
+    let (host, dev, sys) = ublk::wait_for_export(Server(host_attach(next, pin).spawn().unwrap()));
+    assert_eq!(fs::read_to_string(sys.join("size")).unwrap().trim(), "256");
+    use std::os::unix::fs::FileExt;
+    let mut actual = vec![0; want.len()];
+    dev.read_exact_at(&mut actual, 0).unwrap();
+    assert_eq!(
+        sha(&actual),
+        digest,
+        "host did not serve the guest's acknowledged image"
+    );
+    // Keep the guest page intact and fill a separate hole through the host.
+    const OFFSET: usize = 65536;
+    want[OFFSET..OFFSET + 4096].fill(0xa6);
+    dev.write_all_at(&want[OFFSET..OFFSET + 4096], OFFSET as u64)
+        .unwrap();
+    dev.sync_all().unwrap();
+    drop(dev);
+    ublk::stop_export(host);
+    let disk = ReadOnlyVolume::open(&member, id, volume, next + 2).unwrap();
+    assert_eq!(disk.stamp().generation.get(), next + 2);
+    assert!(
+        disk.read(0, want.len()).unwrap() == want,
+        "guest or host data lost on reopen"
+    );
+    println!("Pinned host ublk recovered guest generation {next} and reopened its own acknowledged generation {}",disk.stamp().generation);
     println!("Guest direct OUT acknowledged without a flush; killed writer and recovered generation {} SHA256 {digest}",recovered.generation);
 }

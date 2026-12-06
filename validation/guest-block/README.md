@@ -46,7 +46,9 @@ The [transport proof check](../../proofs/guest-queue/check-block-transport.py) c
 
 To check the probe’s verdict without booting a guest, run `python3 proofs/guest-block-driver-rebind/check.py`. It checks that a missing removal, an out-of-order marker or a wrong second digest fails. This tests the verdict, not the device.
 
-To test writer loss with the same disposable setup, run the following **after the ublk producer**. The test takes a private copy of the captured member. An ARM64 guest copies one 4 KiB page to a previously sparse offset using direct I/O, with the disk held open and no `fsync`. After the completion marker, the host kills the backend while the guest is still attached. A second boot reads the recovered volume through a fresh read-only export and compares its full hash to the independently expected image. This is a process-loss test, not a power-cut test.
+To test writer loss with the same disposable setup, run the following **after the ublk producer**. The test takes a private copy of the captured member. An ARM64 guest copies one 4 KiB page to a previously sparse offset using direct I/O, with the disk held open and no `fsync`. After the completion marker, the host kills the backend while the guest is still attached. A second boot reads the recovered volume through a fresh read-only export and compares its full hash to the independently expected image.
+
+The host then takes the volume back through ublk. While the guest writer still holds the member, a host attach must report `MemberBusy`. After the backend exits, the guest’s original root digest must report `RootDigestMismatch` without changing the member. The test attaches with the digest from offline `pool status --json`, checks the full volume through the host block device, and writes and flushes a different page. After a clean device shutdown, both pages must survive reopen. This tests backend process loss, not a power cut or a physical FPGA.
 
 ```sh
 cargo test --locked -p tidefsctl --features block-volume --test canonical_guest_block \
