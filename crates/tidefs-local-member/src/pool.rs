@@ -881,10 +881,10 @@ impl ReadOnlyVolume {
         path: &Path,
         identity: MemberIdentity,
         id: DatasetId,
-        minimum: u64,
+        expectation: impl Into<RootExpectation>,
     ) -> Result<Self, Error> {
         let reader = MemberReader::open(path, identity)?;
-        let view = reader.recover_pool(minimum)?;
+        let view = reader.recover_pool(expectation)?;
         let capacity = mount_selection::volume_capacity(&view.catalog, id)?;
         let (root, catalog) = (view.root, view.catalog);
         Ok(Self {

@@ -23,10 +23,10 @@ Proof. destruct verified as [[[g d] c]|];unfold inspected.
    + split;[discriminate|intros (g' & d' & c' & [= <- <- <-] & G & D & _)].
      assert (H:admit same floor want (Some(g,d))=true) by (apply (admits_only_selected same equality);exists g,d;auto). congruence.
  - split;[discriminate|intros (? & ? & ? & H & _);discriminate]. Qed.
-Theorem geometry_exact floor want verified id cap :
- inspected floor want verified (fun c=>mount Edit (option_map for_volume (c id)))=Some([StartTakeover],Allow cap) <->
+Theorem geometry_exact floor want verified id m cap :
+ inspected floor want verified (fun c=>mount m (option_map for_volume (c id)))=Some([match m with View=>ExposeReader | Edit=>StartTakeover end],Allow cap) <->
  exists g d c, verified=Some((g,d),c) /\ floor<=g /\ (want=None \/ want=Some d) /\ c id=Some(Volume cap).
-Proof. rewrite inspected_exact;split;intros (g & d & c & S & G & D & Vv);exists g,d,c;repeat split;auto;now apply export_exact. Qed.
+Proof. rewrite inspected_exact;split;intros (g & d & c & S & G & D & Vv);exists g,d,c;repeat split;auto;[exact (proj1 (volume_mode_exact c id m cap) Vv)|exact (proj2 (volume_mode_exact c id m cap) Vv)]. Qed.
 Lemma fs_mode {c:catalog} id m obj : mount m (option_map for_filesystem (c id))=
  ([match m with View=>ExposeReader | Edit=>StartTakeover end],Allow obj) <-> c id=Some(Filesystem false obj).
 Proof. destruct m;destruct (c id) as [[[] a|v]|];cbn;intuition congruence. Qed.

@@ -44,15 +44,9 @@ impl CanonicalVolumeBackend {
             path,
             MemberIdentity { pool, member },
             DatasetId(id),
-            expectation.minimum_generation,
+            expectation,
         )
         .map_err(map)?;
-        if expectation
-            .expected_digest
-            .is_some_and(|pin| pin != v.stamp().digest)
-        {
-            return Err(map(Error::RootDigestMismatch));
-        }
         let count = block_count(v.capacity()).map_err(map)?;
         Ok(Self::new(Volume::Reader(Box::new(v)), count))
     }

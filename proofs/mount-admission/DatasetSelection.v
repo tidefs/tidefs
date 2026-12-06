@@ -55,9 +55,15 @@ Definition for_volume {F V} (r:row F V) := match r with
 Theorem filesystem_row_exact {I F V} (c:I->option(row F V)) id obj :
  select (option_map for_filesystem (c id))=Allow obj <-> c id=Some(Filesystem false obj).
 Proof. destruct (c id) as [[[] x|v]|]; cbn; intuition congruence. Qed.
+(* Read-only block admission uses the same typed capacity as writer admission,
+   but never starts takeover, irrespective of the free suffix. *)
+Theorem volume_mode_exact {I F V} (c:I->option(row F V)) id m cap :
+ mount m (option_map for_volume (c id))=
+ ([match m with View=>ExposeReader | Edit=>StartTakeover end],Allow cap) <-> c id=Some(Volume cap).
+Proof. destruct m;destruct (c id) as [[b x|v]|]; cbn; intuition congruence. Qed.
 Theorem export_exact {I F V} (c:I->option(row F V)) id capacity :
  mount Edit (option_map for_volume (c id))=([StartTakeover],Allow capacity) <-> c id=Some(Volume capacity).
-Proof. destruct (c id) as [[b x|v]|]; cbn; intuition congruence. Qed.
+Proof. apply (volume_mode_exact c id Edit capacity). Qed.
 Theorem export_refuses {F V} (r:option(row F V)) p :
  mount Edit (option_map for_volume r)=([],Refuse p) <->
  (r=None /\ p=Missing) \/ (exists b x,r=Some(Filesystem b x) /\ p=OtherKind).
