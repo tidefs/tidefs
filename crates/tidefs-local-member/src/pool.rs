@@ -508,10 +508,18 @@ impl MemberReader {
         &self,
         expectation: RootExpectation,
     ) -> Result<(crate::root::RetainedRoots, PoolView<'_>), Error> {
+        self.inspect_catalog(expectation, CatalogUse::Ordinary)
+            .map(|(scan, view, _)| (scan, view))
+    }
+    fn inspect_catalog(
+        &self,
+        expectation: RootExpectation,
+        usage: CatalogUse,
+    ) -> Result<(crate::root::RetainedRoots, PoolView<'_>, Retirements), Error> {
         let scanned = self.retained_roots(expectation.minimum_generation)?;
-        let view = self.verify_retained(&scanned)?;
+        let (view, records) = self.walk_retained(&scanned, usage)?;
         expectation.confirm(view.stamp())?;
-        Ok((scanned, view))
+        Ok((scanned, view, records))
     }
     fn verify_retained(&self, scanned: &crate::root::RetainedRoots) -> Result<PoolView<'_>, Error> {
         self.walk_retained(scanned, CatalogUse::Ordinary)
@@ -596,8 +604,7 @@ impl PendingTakeover {
         expectation: RootExpectation,
         select: impl FnOnce(&PoolView<'_>) -> Result<T, Error>,
     ) -> Result<(Self, T), Error> {
-        let member = MemberReader::open_locked(path, id, true)?;
-        member.file.sync_all()?;
+        let member = MemberReader::open_exclusive_synced(path, id)?;
         let (scanned, view) = member.inspect_pool(expectation)?;
         let selected = select(&view)?;
         let root = view.root;
@@ -704,13 +711,21 @@ impl LocalPool {
             minimum_generation: 0,
             expected_digest: Some(expected_digest),
         };
-        let (locked, ()) = PendingTakeover::inspect(path, id, expectation, |_| Ok(()))?;
-        let repaired = locked.member.repair_missing(&locked.scanned)?;
+        let member = MemberReader::open_exclusive_synced(path, id)?;
+        // Unlike takeover, this operation only needs the verified descriptors.
+        // Never feed the live-only projection into a catalog publisher.
+        let inspect = || {
+            let (scan, view, _) =
+                member.inspect_catalog(expectation, CatalogUse::VerifyRetirements)?;
+            Ok::<_, Error>((scan, view.stamp()))
+        };
+        let (before, _) = inspect()?;
+        let repaired = member.repair_missing(&before)?;
         // Re-read every descriptor and verify the graph while still holding the
         // same exclusive lock. A successful write is not itself a repair receipt.
-        let (after, view) = locked.member.inspect_pool(expectation)?;
-        after.check_repair(&locked.scanned)?;
-        Ok((view.stamp(), repaired))
+        let (after, stamp) = inspect()?;
+        after.check_repair(&before)?;
+        Ok((stamp, repaired))
     }
     pub fn create_new(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
         Self::create_using(path, id, size, JoinedMember::new)

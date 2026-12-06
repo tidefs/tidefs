@@ -2676,7 +2676,6 @@ fn canonical_status(
             serde_json::json!({"parity":parity, "primary":slot(p.primary), "backup":slot(p.backup)})
         }).collect();
         let repair = match missing {
-            _ if !view.retired.is_empty() => serde_json::json!({"state":"unsupported-retirement"}),
             Some(0) => serde_json::json!({"state":"not-needed","copies":0}),
             Some(n) => serde_json::json!({"state":"copies-missing","copies":n}),
             None => serde_json::json!({"state":"rotation-in-progress"}),
@@ -2738,13 +2737,10 @@ fn canonical_status(
         }
         if !view.retired.is_empty() {
             println!(
-                "Live filesystems and volumes can be attached read-only. Repair and writable import refuse this catalog."
+                "Live filesystems and volumes can be attached read-only. Writable import refuses this catalog."
             );
         }
         match missing {
-            _ if !view.retired.is_empty() => {
-                println!("Root descriptor repair: blocked by retirement records")
-            }
             Some(0) => println!("Root descriptor repair: not needed"),
             Some(n) => println!(
                 "Root descriptor repair: {n} missing {}",
