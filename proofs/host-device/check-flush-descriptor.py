@@ -80,6 +80,8 @@ check('FileResizeCommit', 'crates/tidefs-block-volume-adapter-core/src/file_resi
       ('publish_iff', 'final_agreement', 'failure_preserves', 'no_early_publication', 'retry_after_failure'))
 check('ResizePrepare', 'crates/tidefs-block-volume-adapter-core/src/resize_prepare.rs',
       ('live_exact', 'new_epoch_excludes_old', 'commit_consumes', 'refusal_preserves', 'append_exact'))
+check('DeviceSlot', 'crates/tidefs-block-volume-adapter-ublk-control-runtime/src/device_slot.rs',
+      ('admitted', 'zero_is_concrete', 'recovery_exact', 'publish_disjoint', 'two_live_disjoint'))
 check('ServeSignal', 'apps/tidefs-block-volume-adapter-daemon/src/serve_signal.rs',
       ('hangup_no_effect', 'external_wake_no_effect', 'waiter_finish_only', 'shutdown_latches',
        'signal_trace_preserves_devices'))
