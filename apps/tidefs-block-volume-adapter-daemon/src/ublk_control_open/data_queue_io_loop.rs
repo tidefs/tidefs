@@ -23,6 +23,7 @@ use tidefs_block_volume_adapter_ublk_control_runtime::fixed_receipt::FixedDevice
 type Notify<'a> = &'a mut dyn FnMut(FixedDeviceReceipt) -> io::Result<()>;
 struct UblkDataQueueIoLoopConfig<'a> {
     ready: Option<Notify<'a>>,
+    initial_probe_blocks: Option<usize>,
     reconnect_device: Option<(u32, u32)>,
     max_iterations: Option<u32>,
     shutdown: Option<Arc<AtomicBool>>,
@@ -176,6 +177,7 @@ pub fn run_ublk_live_device(
         backend,
         UblkDataQueueIoLoopConfig {
             ready: None,
+            initial_probe_blocks: None,
             reconnect_device,
             max_iterations: None,
             shutdown: Some(shutdown),
@@ -195,8 +197,16 @@ pub fn run_ublk_live_device(
 /// separate thread so the queue owner can service the partition scan and read.
 pub(crate) fn inspect_read_only_image<T: Send>(
     mut image: BlockVolumeFileImage,
+    initial_probe_blocks: Option<usize>,
     inspect: impl FnOnce(&std::fs::File, &FixedDeviceReceipt) -> io::Result<T> + Send,
 ) -> Result<(T, UblkDataQueueIoLoopReport), AppError> {
+    if let Some(initial) = initial_probe_blocks {
+        if initial == 0 || initial > BlockVolumeStorageBackend::geometry(&image).block_count {
+            return Err(AppError::new(
+                "probe prefix is empty or exceeds its prepared backing",
+            ));
+        }
+    }
     struct StopOnDrop(Arc<AtomicBool>);
     impl Drop for StopOnDrop {
         fn drop(&mut self) {
@@ -222,6 +232,7 @@ pub(crate) fn inspect_read_only_image<T: Send>(
             &mut image,
             UblkDataQueueIoLoopConfig {
                 ready: Some(&mut notify),
+                initial_probe_blocks,
                 reconnect_device: None,
                 max_iterations: None,
                 shutdown: Some(Arc::clone(&shutdown)),
@@ -235,8 +246,8 @@ pub(crate) fn inspect_read_only_image<T: Send>(
         let service = result?;
         service.clean_close_result(true).map_err(AppError::new)?;
         let disk = observation
-            .ok_or_else(|| AppError::new("appearance disk never started"))?
-            .map_err(|_| AppError::new("appearance observer panicked"))?
+            .ok_or_else(|| AppError::new("probe disk never started"))?
+            .map_err(|_| AppError::new("probe observer panicked"))?
             .map_err(|e| AppError::new(format!("observe live block device: {e}")))?;
         Ok((disk, service))
     })
@@ -255,6 +266,7 @@ pub fn run_ublk_data_queue_io_loop_boundary(
         backend,
         UblkDataQueueIoLoopConfig {
             ready: None,
+            initial_probe_blocks: None,
             reconnect_device,
             max_iterations: Some(max_iterations),
             shutdown: None,
@@ -272,6 +284,7 @@ fn run_ublk_data_queue_io_loop_impl(
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
     let UblkDataQueueIoLoopConfig {
         mut ready,
+        initial_probe_blocks,
         reconnect_device,
         max_iterations,
         shutdown,
@@ -284,12 +297,12 @@ fn run_ublk_data_queue_io_loop_impl(
     let mut inputs = UblkControlOpenInputs::read_host()?;
     let mut add_dev_input =
         UblkControlAddDevInput::from_nr_hw_queues_and_depth(nr_hw_queues, queue_depth);
-    // Only the read-only appearance probe requests a start notification here.
+    // Only the private read-only probes request a start notification here.
     // It uses a fresh fixed disk and a single logical block per request.
     let probing = ready.is_some();
     let fixed = if probing {
         if !backend.is_read_only() {
-            return Err(AppError::new("appearance requires a read-only backing"));
+            return Err(AppError::new("probe requires a read-only backing"));
         }
         Some(4096)
     } else {
@@ -507,7 +520,12 @@ fn run_ublk_data_queue_io_loop_impl(
                         add_dev_completed = true;
                         add_dev_dev_id = Some(add_outcome.dev_info.dev_id);
                         ublk_device_pair_created = true;
-                        let geometry = backend.geometry();
+                        // Only the resize probe advertises a prefix of a prepared image.
+                        // Workers retain the full backing geometry when Linux grows the disk.
+                        let mut geometry = backend.geometry();
+                        if let Some(initial) = initial_probe_blocks {
+                            geometry.block_count = initial;
+                        }
                         let requested = (add_dev_input.nr_hw_queues, add_dev_input.queue_depth);
                         let granted = (
                             add_outcome.dev_info.nr_hw_queues,
@@ -1014,7 +1032,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         stop_dev_attempted = true;
                                                         match stop_probe_and_retire_tags(control_device.as_fd(), add_outcome.dev_info.dev_id, &mut data_queue_runtime, add_dev_input.queue_depth) {
                                                             Ok(()) => stop_dev_uring_cmd_completed = true,
-                                                            Err(e) => eprintln!("appearance device stop failed: {e}"),
+                                                            Err(e) => eprintln!("probe device stop failed: {e}"),
                                                         }
                                                     } else if fixed.is_some() {
                                                         stop_dev_attempted = true;

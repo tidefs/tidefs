@@ -384,6 +384,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         Some("resize-smoke") => {
             let report = run_ublk_control_resize_smoke_boundary()?;
             report.print();
+            if !report.growth_verified() {
+                return Err(Box::new(AppError::new("online growth was not verified")));
+            }
             Ok(())
         }
         Some("help" | "--help" | "-h") => {

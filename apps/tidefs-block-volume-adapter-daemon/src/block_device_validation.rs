@@ -179,7 +179,7 @@ pub fn run_block_device_appearance_validation() -> Result<UblkDeviceAppearanceRe
     }
     let image = BlockVolumeFileImage::reopen_read_only(&path, geometry)
         .map_err(|e| AppError::new(format!("open appearance image: {e}")))?;
-    let (disk, service) = inspect_read_only_image(image, |f, r| {
+    let (disk, service) = inspect_read_only_image(image, None, |f, r| {
         inspect(f, r, &block_sysfs::directory(r.dev_id), &expected)
     })?;
     Ok(UblkDeviceAppearanceReport {
@@ -205,7 +205,7 @@ mod tests {
         let geo = BlockVolumeGeometryRecord::new(BlockVolumeId::new(1), BLOCK, BLOCKS, 1);
         let image = BlockVolumeFileImage::reopen_read_only(&path, geo).unwrap();
         let mut node = None;
-        let result = inspect_read_only_image(image, |_, receipt| {
+        let result = inspect_read_only_image(image, None, |_, receipt| {
             node = Some(ublk_block_device_path(receipt.dev_id));
             for stale in [
                 FixedDeviceReceipt {

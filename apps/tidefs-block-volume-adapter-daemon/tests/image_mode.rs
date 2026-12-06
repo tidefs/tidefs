@@ -1064,3 +1064,68 @@ fn inventory_scan_does_not_publish_partial_results_for_a_stable_disk() {
     disk.stop("-TERM");
     assert!(disks().is_empty());
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk with no competing allocations"]
+fn resize_probe_witnesses_its_disk_and_leaves_the_peer_unchanged() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    assert!(disks().is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("peer");
+    let bytes = vec![0x4a; 32768];
+    fs::write(&path, &bytes).unwrap();
+    let peer = LiveDisk::image(&path, &tmp.path().join("peer.log"), 8);
+    let before = peer.identity_and_size();
+    let out = Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"))
+        .arg("resize-smoke")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success(),
+        "{text} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        text.lines()
+            .any(|l| l == "update_size.growth_verified=true"),
+        "no verified grow of a separate live disk: {text}"
+    );
+    let field = |key| text.lines().find_map(|s| s.strip_prefix(key)).unwrap();
+    let old = field("update_size.original_dev_sectors=")
+        .parse::<u64>()
+        .unwrap();
+    let target = field("update_size.resized_dev_sectors=")
+        .parse::<u64>()
+        .unwrap();
+    assert!(old > 0 && target > old);
+    assert_eq!(
+        field("update_size.observed_before_sectors=")
+            .parse::<u64>()
+            .unwrap(),
+        old
+    );
+    assert_eq!(
+        field("update_size.observed_after_sectors=")
+            .parse::<u64>()
+            .unwrap(),
+        target
+    );
+    assert_eq!(field("update_size.tail_verified="), "true");
+    assert_eq!(field("ublk_device_pair_deleted="), "true");
+    assert_ne!(
+        peer.node.file_name().unwrap().to_str().unwrap(),
+        format!("ublkb{}", field("update_size.outcome_dev_id="))
+    );
+    assert_eq!(disks(), vec![peer.sys.clone()]);
+    assert_eq!(peer.identity_and_size(), before);
+    let mut read = vec![0; 32768];
+    peer.disk.read_exact_at(&mut read, 0).unwrap();
+    assert_eq!(read, bytes);
+    peer.stop("-TERM");
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    assert!(disks().is_empty());
+}

@@ -117,6 +117,7 @@ pub mod device;
 pub mod block_sysfs;
 mod device_slot;
 pub mod fixed_receipt;
+mod resize_command;
 
 pub mod boundary;
 pub mod queue;
@@ -1800,7 +1801,7 @@ impl UblkControlUpdateSizeSpec {
             request_raw: request.raw(),
             request_direction: request.direction(),
             request_size: request.size(),
-            params_len: core::mem::size_of::<UblkParams>(),
+            params_len: 0,
             control_queue_id: u16::MAX,
             uring_cmd_sqe_bytes: 128,
             mutates_control_state: true,
@@ -1917,16 +1918,14 @@ pub fn build_update_size_spec(
 ///
 /// Returns [`UblkControlUpdateSizeError`] on failure.
 pub fn build_update_size_ctrl_cmd(
-    input: &mut UblkControlUpdateSizeInput,
+    input: &UblkControlUpdateSizeInput,
 ) -> Result<UblkSrvCtrlCmd, UblkControlUpdateSizeError> {
     validate_update_size_input(*input)?;
-    Ok(UblkSrvCtrlCmd {
-        dev_id: input.dev_id,
-        queue_id: u16::MAX,
-        len: core::mem::size_of::<UblkParams>() as u16,
-        addr: (&mut input.params as *mut UblkParams) as usize as u64,
-        ..UblkSrvCtrlCmd::default()
-    })
+    // UPDATE_SIZE takes sectors inline, unlike SET_PARAMS.
+    Ok(resize_command::command(
+        input.dev_id,
+        input.params.basic.dev_sectors,
+    ))
 }
 
 /// Encode Update Size Cmd80.
@@ -1978,8 +1977,7 @@ pub fn issue_update_size(
     let mut ring = IoUring::<squeue::Entry128, cqueue::Entry>::builder()
         .build(UBLK_CONTROL_UPDATE_SIZE_RING_ENTRIES)
         .map_err(map_update_size_io_uring_setup_error)?;
-    let mut input = input;
-    let command = build_update_size_ctrl_cmd(&mut input)?;
+    let command = build_update_size_ctrl_cmd(&input)?;
     let entry = opcode::UringCmd80::new(types::Fd(fd.as_raw_fd()), spec.request_raw)
         .cmd(encode_update_size_cmd80(command))
         .build()
@@ -9881,7 +9879,7 @@ fn update_size_spec_from_input_binds_dev_sectors_and_params() {
     );
     assert_eq!(spec.request_direction, UblkIoctlDirection::ReadWrite);
     assert_eq!(usize::from(spec.request_size), size_of::<UblkSrvCtrlCmd>());
-    assert_eq!(spec.params_len, core::mem::size_of::<UblkParams>());
+    assert_eq!(spec.params_len, 0);
     assert_eq!(spec.control_queue_id, u16::MAX);
     assert_eq!(spec.uring_cmd_sqe_bytes, 128);
     assert!(spec.mutates_control_state);
@@ -9968,13 +9966,16 @@ fn update_size_outcome_preserves_target_device_and_params() {
 
 #[test]
 fn update_size_ctrl_cmd_encodes_into_uring_cmd80_payload() {
-    let mut input =
-        UblkControlUpdateSizeInput::from_kernel_dev_id_and_params(42, valid_update_size_params());
-    let command = build_update_size_ctrl_cmd(&mut input).unwrap();
-    let payload = encode_update_size_cmd80(command);
-
-    assert_eq!(usize::from(command.len), core::mem::size_of::<UblkParams>());
-    assert!(payload.len() >= 80);
+    // Exercise every byte of the inline word, not just small sector counts.
+    let mut params = valid_update_size_params();
+    params.basic.dev_sectors = 0x0102_0304_0506_0708;
+    let input = UblkControlUpdateSizeInput::from_kernel_dev_id_and_params(42, params);
+    let payload = encode_update_size_cmd80(build_update_size_ctrl_cmd(&input).unwrap());
+    assert_eq!(&payload[..4], &42u32.to_ne_bytes());
+    assert_eq!(&payload[4..6], &u16::MAX.to_ne_bytes());
+    assert_eq!(&payload[6..16], &[0; 10]); // no parameter buffer
+    assert_eq!(&payload[16..24], &params.basic.dev_sectors.to_ne_bytes());
+    assert_eq!(&payload[24..], &[0; 56]);
 }
 
 #[test]

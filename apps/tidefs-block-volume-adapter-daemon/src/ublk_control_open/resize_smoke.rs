@@ -1,25 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-#![allow(unused_assignments)]
 use super::*;
+use std::os::unix::fs::FileExt;
+use tidefs_block_volume_adapter_core::{
+    BlockVolumeFileImage, BlockVolumeGeometryRecord, BlockVolumeId,
+};
+#[path = "resize_witness.rs"]
+mod resize_witness;
+
+// Read from offset zero both times on one open sysfs attribute: a recycled
+// ublkbN name must not let a second disk stand in for the one we started.
+fn sectors(size: &std::fs::File) -> Option<u64> {
+    let mut bytes = [0; 32];
+    let n = size.read_at(&mut bytes, 0).ok()?;
+    std::str::from_utf8(&bytes[..n]).ok()?.trim().parse().ok()
+}
 use tidefs_block_volume_adapter_ublk_control_runtime::{
-    issue_update_size, resolve_resize_policy, UblkControlUpdateSizeCommand,
-    UblkControlUpdateSizeError, UblkControlUpdateSizeInput, UblkControlUpdateSizeOutcome,
-    UblkControlUpdateSizeSpec, UblkResizeRefusalReason,
-    BLOCK_VOLUME_UBLK_CONTROL_UPDATE_SIZE_GATE_OW_301Y, TIDEFS_UBLK_ADD_DEV_AUTO_DEV_ID,
+    block_sysfs, issue_update_size, resolve_resize_policy, UblkControlUpdateSizeError,
+    UblkControlUpdateSizeInput, UblkControlUpdateSizeOutcome, UblkResizeRefusalReason,
+    BLOCK_VOLUME_UBLK_CONTROL_UPDATE_SIZE_GATE_OW_301Y,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UblkControlResizeSmokeFailureClass {
     HostNotAdmitted,
-    ControlOpenFailed,
-    FeatureProbeFailed,
-    RequiredFeaturesMissing,
-    AddDevFailed,
-    AddDevDidNotReturnDeviceId,
-    ParameterBuildFailed,
-    SetParamsFailed,
-    DataQueueFetchesNotReady,
-    StartDevFailed,
     UpdateSizeFailed,
     UpdateSizeUringCmdCompleted,
     ResizeExplicitlyRefused,
@@ -29,15 +32,6 @@ impl UblkControlResizeSmokeFailureClass {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::HostNotAdmitted => "host_not_admitted",
-            Self::ControlOpenFailed => "control_open_failed",
-            Self::FeatureProbeFailed => "feature_probe_failed",
-            Self::RequiredFeaturesMissing => "required_features_missing",
-            Self::AddDevFailed => "add_dev_failed",
-            Self::AddDevDidNotReturnDeviceId => "add_dev_did_not_return_device_id",
-            Self::ParameterBuildFailed => "parameter_build_failed",
-            Self::SetParamsFailed => "set_params_failed",
-            Self::DataQueueFetchesNotReady => "data_queue_fetches_not_ready",
-            Self::StartDevFailed => "start_dev_failed",
             Self::UpdateSizeFailed => "update_size_failed",
             Self::UpdateSizeUringCmdCompleted => "update_size_uring_cmd_completed",
             Self::ResizeExplicitlyRefused => "resize_explicitly_refused",
@@ -56,6 +50,9 @@ pub struct UblkControlResizeSmokeReport {
     pub update_size_errno: Option<i32>,
     pub update_size_error: Option<UblkControlUpdateSizeError>,
     pub update_size_outcome: Option<UblkControlUpdateSizeOutcome>,
+    pub tail_verified: bool,
+    pub observed_before: Option<u64>,
+    pub observed_after: Option<u64>,
     pub original_dev_sectors: u64,
     pub resized_dev_sectors: u64,
     pub ublk_device_pair_deleted: bool,
@@ -65,7 +62,35 @@ pub struct UblkControlResizeSmokeReport {
 }
 
 impl UblkControlResizeSmokeReport {
+    pub fn growth_verified(&self) -> bool {
+        let receipt = self.start_dev_uring_cmd_completed
+            && self.update_size_completed
+            && self.update_size_outcome.as_ref().is_some_and(|o| {
+                Some(o.dev_id) == self.start_dev_target_dev_id
+                    && o.params.basic.dev_sectors == self.resized_dev_sectors
+            });
+        resize_witness::verified(
+            receipt,
+            self.ublk_device_pair_deleted,
+            self.tail_verified,
+            self.original_dev_sectors,
+            self.resized_dev_sectors,
+            self.observed_before,
+            self.observed_after,
+        )
+    }
     pub fn print(&self) {
+        for (key, value) in [
+            ("before", self.observed_before),
+            ("after", self.observed_after),
+        ] {
+            match value {
+                Some(n) => println!("update_size.observed_{key}_sectors={n}"),
+                None => println!("update_size.observed_{key}_sectors=none"),
+            }
+        }
+        println!("update_size.tail_verified={}", self.tail_verified);
+        println!("update_size.growth_verified={}", self.growth_verified());
         println!("gate={}", self.gate);
         println!("failure_class={}", self.failure_class.as_str());
         println!(
@@ -132,229 +157,104 @@ impl UblkControlResizeSmokeReport {
 }
 
 pub fn run_ublk_control_resize_smoke_boundary() -> Result<UblkControlResizeSmokeReport, AppError> {
-    let resize_policy = resolve_resize_policy(true);
-    if let Some(reason) = resize_policy.reason {
-        return Ok(UblkControlResizeSmokeReport {
-            gate: BLOCK_VOLUME_UBLK_CONTROL_UPDATE_SIZE_GATE_OW_301Y,
-            failure_class: UblkControlResizeSmokeFailureClass::ResizeExplicitlyRefused,
-            start_dev_target_dev_id: None,
-            start_dev_uring_cmd_completed: false,
-            update_size_attempted: false,
-            update_size_completed: false,
-            update_size_errno: None,
-            update_size_error: None,
-            update_size_outcome: None,
-            original_dev_sectors: 0,
-            resized_dev_sectors: 0,
-            ublk_device_pair_deleted: false,
-            resize_supported: false,
-            resize_refusal_reason: Some(reason),
-            resize_refusal_guest_errno: Some(reason.guest_errno()),
-        });
-    }
+    run_resize_smoke(UblkControlOpenInputs::read_host()?)
+}
 
-    let mut inputs = UblkControlOpenInputs::read_host()?;
-    let mut probe_result = None;
-    let mut add_dev_result = None;
-    let mut _set_params_input = None;
-    let mut set_params_result = None;
-    let mut _start_dev_input = None;
-    let mut start_dev_result = None;
-    let mut del_dev_result = None;
-    let mut update_size_result: Option<
-        Result<UblkControlUpdateSizeOutcome, UblkControlUpdateSizeError>,
-    > = None;
-    let add_dev_input = UblkControlAddDevInput::conservative_tidefs();
-    let mut start_dev_readiness = UblkControlStartDevReadiness::from_queue_geometry(
-        add_dev_input.nr_hw_queues,
-        add_dev_input.queue_depth,
-        0,
-    );
-
-    let mut original_dev_sectors: u64 = 0;
-    let mut resized_dev_sectors: u64 = 0;
-    let mut dev_id_for_update: Option<u32> = None;
-    let mut params_for_update = UblkParams::default();
-
-    if inputs.should_attempt_control_open() {
-        match open_control_device_file(&inputs.control_path) {
-            Ok(control_device) => {
-                inputs.control_open_result = Some(Ok(()));
-                let current_probe_result = issue_get_features(control_device.as_fd());
-                if current_probe_result.as_ref().is_ok_and(|outcome| {
-                    outcome
-                        .features
-                        .contains(TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES)
-                }) {
-                    let current_add_dev_result =
-                        issue_add_dev(control_device.as_fd(), add_dev_input);
-                    if let Ok(outcome) = &current_add_dev_result {
-                        dev_id_for_update = Some(outcome.dev_info.dev_id);
-                        if let Ok(parameter_report) = build_ublk_parameter_spec_report() {
-                            original_dev_sectors = parameter_report.params.basic.dev_sectors;
-                            params_for_update = parameter_report.params;
-                            resized_dev_sectors = original_dev_sectors.saturating_mul(2);
-                            let set_params =
-                                UblkControlSetParamsInput::from_kernel_dev_id_and_params(
-                                    outcome.dev_info.dev_id,
-                                    parameter_report.params,
-                                );
-                            let current_set_params_result =
-                                issue_set_params(control_device.as_fd(), set_params);
-                            if current_set_params_result.is_ok() {
-                                let data_queue_input =
-                                    UblkDataQueueRuntimeOpenInput::from_kernel_dev_id(
-                                        outcome.dev_info.dev_id,
-                                        0,
-                                        add_dev_input.nr_hw_queues,
-                                        add_dev_input.queue_depth,
-                                    );
-                                let data_queue_path =
-                                    ublk_data_queue_device_path(data_queue_input.dev_id);
-                                if let Ok(mut data_queue_runtime) =
-                                    open_data_queue_runtime(&data_queue_path, data_queue_input)
-                                {
-                                    if let Ok(fetch_outcome) =
-                                        submit_runtime_fetch_reqs_without_wait(
-                                            &mut data_queue_runtime,
-                                        )
-                                    {
-                                        start_dev_readiness = fetch_outcome.start_dev_readiness();
-                                        let _ = start_dev_readiness.all_fetches_ready();
-                                    }
-                                }
-                                let daemon_pid =
-                                    i32::try_from(std::process::id()).unwrap_or(i32::MAX);
-                                let current_start_dev_input =
-                                    UblkControlStartDevInput::from_kernel_dev_id_and_daemon_pid(
-                                        outcome.dev_info.dev_id,
-                                        daemon_pid,
-                                    );
-                                if start_dev_readiness.all_fetches_ready() {
-                                    start_dev_result = Some(issue_start_dev(
-                                        control_device.as_fd(),
-                                        current_start_dev_input,
-                                        start_dev_readiness,
-                                    ));
-                                }
-                                _start_dev_input = Some(current_start_dev_input);
-
-                                if start_dev_result.as_ref().is_some_and(|r| r.is_ok()) {
-                                    let mut resized_params = params_for_update;
-                                    resized_params.basic.dev_sectors = resized_dev_sectors;
-                                    let update_input =
-                                        UblkControlUpdateSizeInput::from_kernel_dev_id_and_params(
-                                            outcome.dev_info.dev_id,
-                                            resized_params,
-                                        );
-                                    update_size_result = Some(issue_update_size(
-                                        control_device.as_fd(),
-                                        update_input,
-                                    ));
-                                }
-                            }
-                            set_params_result = Some(current_set_params_result);
-                            _set_params_input = Some(set_params);
-                        }
-
-                        let del_input =
-                            UblkControlDelDevInput::from_kernel_dev_id(outcome.dev_info.dev_id);
-                        del_dev_result = Some(issue_del_dev(control_device.as_fd(), del_input));
-                    }
-                    add_dev_result = Some(current_add_dev_result);
-                }
-                probe_result = Some(current_probe_result);
-            }
-            Err(error_class) => {
-                inputs.control_open_result = Some(Err(error_class));
-            }
-        }
-    }
-
-    let mut failure_class = UblkControlResizeSmokeFailureClass::HostNotAdmitted;
-    let mut start_dev_target_dev_id = None;
-    let mut start_dev_uring_cmd_completed = false;
-    let mut update_size_attempted = false;
-    let mut update_size_completed = false;
-    let mut update_size_errno = None;
-    let mut update_size_error = None;
-    let mut update_size_outcome = None;
-    let mut ublk_device_pair_deleted = false;
-
-    if inputs.control_open_result.is_none() {
-        failure_class = UblkControlResizeSmokeFailureClass::HostNotAdmitted;
-    } else if inputs
-        .control_open_result
-        .as_ref()
-        .is_some_and(|r| r.is_err())
-    {
-        failure_class = UblkControlResizeSmokeFailureClass::ControlOpenFailed;
-    } else if probe_result.as_ref().is_none_or(|r| r.is_err()) {
-        failure_class = UblkControlResizeSmokeFailureClass::FeatureProbeFailed;
-    } else if add_dev_result.is_none() {
-        failure_class = UblkControlResizeSmokeFailureClass::RequiredFeaturesMissing;
-    } else if add_dev_result.as_ref().is_some_and(|r| r.is_err()) {
-        failure_class = UblkControlResizeSmokeFailureClass::AddDevFailed;
-    } else if dev_id_for_update.is_none()
-        || dev_id_for_update == Some(TIDEFS_UBLK_ADD_DEV_AUTO_DEV_ID)
-    {
-        failure_class = UblkControlResizeSmokeFailureClass::AddDevDidNotReturnDeviceId;
-    } else if set_params_result.is_none() {
-        failure_class = UblkControlResizeSmokeFailureClass::ParameterBuildFailed;
-    } else if set_params_result.as_ref().is_some_and(|r| r.is_err()) {
-        failure_class = UblkControlResizeSmokeFailureClass::SetParamsFailed;
-    } else if !start_dev_readiness.all_fetches_ready() {
-        failure_class = UblkControlResizeSmokeFailureClass::DataQueueFetchesNotReady;
-    } else {
-        match start_dev_result {
-            Some(Ok(outcome)) => {
-                start_dev_target_dev_id = Some(outcome.dev_id);
-                start_dev_uring_cmd_completed = true;
-                match update_size_result {
-                    Some(Ok(outcome)) => {
-                        update_size_attempted = true;
-                        update_size_completed = true;
-                        update_size_outcome = Some(outcome);
-                        failure_class =
-                            UblkControlResizeSmokeFailureClass::UpdateSizeUringCmdCompleted;
-                    }
-                    Some(Err(error)) => {
-                        update_size_attempted = true;
-                        update_size_errno = error.errno();
-                        update_size_error = Some(error);
-                        failure_class = UblkControlResizeSmokeFailureClass::UpdateSizeFailed;
-                    }
-                    None => {
-                        failure_class = UblkControlResizeSmokeFailureClass::UpdateSizeFailed;
-                    }
-                }
-            }
-            Some(Err(_)) => {
-                failure_class = UblkControlResizeSmokeFailureClass::StartDevFailed;
-            }
-            None => {
-                failure_class = UblkControlResizeSmokeFailureClass::StartDevFailed;
-            }
-        }
-    }
-
-    ublk_device_pair_deleted = del_dev_result.as_ref().is_some_and(|r| r.is_ok());
-
-    Ok(UblkControlResizeSmokeReport {
+pub(super) fn run_resize_smoke(
+    inputs: UblkControlOpenInputs,
+) -> Result<UblkControlResizeSmokeReport, AppError> {
+    let reason = resolve_resize_policy(true).reason;
+    let mut report = UblkControlResizeSmokeReport {
         gate: BLOCK_VOLUME_UBLK_CONTROL_UPDATE_SIZE_GATE_OW_301Y,
-        failure_class,
-        start_dev_target_dev_id,
-        start_dev_uring_cmd_completed,
-        update_size_attempted,
-        update_size_completed,
-        update_size_errno,
-        update_size_error,
-        update_size_outcome,
-        original_dev_sectors,
-        resized_dev_sectors,
-        ublk_device_pair_deleted,
-        resize_supported: true,
-        resize_refusal_reason: None,
-        resize_refusal_guest_errno: None,
-    })
+        failure_class: if reason.is_some() {
+            UblkControlResizeSmokeFailureClass::ResizeExplicitlyRefused
+        } else {
+            UblkControlResizeSmokeFailureClass::HostNotAdmitted
+        },
+        start_dev_target_dev_id: None,
+        start_dev_uring_cmd_completed: false,
+        update_size_attempted: false,
+        update_size_completed: false,
+        update_size_errno: None,
+        update_size_error: None,
+        update_size_outcome: None,
+        observed_before: None,
+        observed_after: None,
+        tail_verified: false,
+        original_dev_sectors: 0,
+        resized_dev_sectors: 0,
+        ublk_device_pair_deleted: false,
+        resize_supported: reason.is_none(),
+        resize_refusal_reason: reason,
+        resize_refusal_guest_errno: reason.map(|r| r.guest_errno()),
+    };
+    if reason.is_some() || !inputs.should_attempt_control_open() {
+        return Ok(report);
+    }
+    const BLOCK: usize = 4096;
+    const INITIAL: usize = 1024;
+    const TARGET: usize = 2 * INITIAL;
+    const TAIL: [u8; BLOCK] = [0x59; BLOCK];
+    let geo = BlockVolumeGeometryRecord::new(BlockVolumeId::new(1), BLOCK, TARGET, 1);
+    let dir = tempfile::tempdir()
+        .map_err(|e| AppError::new(format!("create resize probe directory: {e}")))?;
+    let path = dir.path().join("grow.img");
+    let file = std::fs::File::create_new(&path)
+        .map_err(|e| AppError::new(format!("create resize probe image: {e}")))?;
+    let bytes = (TARGET * BLOCK) as u64;
+    let tail_offset = bytes - BLOCK as u64;
+    file.set_len(bytes)
+        .and_then(|_| file.write_all_at(&TAIL, tail_offset))
+        .map_err(|e| AppError::new(format!("prepare resize probe image: {e}")))?;
+    drop(file);
+    let image = BlockVolumeFileImage::reopen_read_only(&path, geo)
+        .map_err(|e| AppError::new(format!("open resize probe image: {e}")))?;
+    let params = build_ublk_parameter_spec_report_with_geometry(geo, 1, 16, true)
+        .map_err(|e| AppError::new(format!("prepare resize parameters: {e:?}")))?
+        .params;
+    report.original_dev_sectors = (INITIAL * BLOCK / 512) as u64;
+    report.resized_dev_sectors = params.basic.dev_sectors;
+    let (_, service) = inspect_read_only_image(image, Some(INITIAL), |disk, receipt| {
+        let sys = block_sysfs::directory(receipt.dev_id);
+        let size = std::fs::File::open(sys.join("size"))?;
+        if block_sysfs::read_attribute::<u64>(&sys, "diskseq")? != receipt.diskseq {
+            return Err(std::io::Error::from_raw_os_error(libc::ESTALE));
+        }
+        report.observed_before = sectors(&size);
+        if report.observed_before != Some(report.original_dev_sectors) {
+            return Err(std::io::Error::other(
+                "probe did not start at the expected capacity",
+            ));
+        }
+        let control = open_control_device_file(&inputs.control_path)
+            .map_err(|e| std::io::Error::other(format!("open resize control: {e:?}")))?;
+        report.start_dev_target_dev_id = Some(receipt.dev_id);
+        report.update_size_attempted = true;
+        let input =
+            UblkControlUpdateSizeInput::from_kernel_dev_id_and_params(receipt.dev_id, params);
+        match issue_update_size(control.as_fd(), input) {
+            Ok(outcome) => {
+                report.update_size_outcome = Some(outcome);
+                report.update_size_completed = true;
+                report.failure_class =
+                    UblkControlResizeSmokeFailureClass::UpdateSizeUringCmdCompleted;
+            }
+            Err(e) => {
+                report.update_size_errno = e.errno();
+                report.update_size_error = Some(e);
+                report.failure_class = UblkControlResizeSmokeFailureClass::UpdateSizeFailed;
+            }
+        }
+        report.observed_after = sectors(&size);
+        if report.update_size_completed && report.observed_after == Some(report.resized_dev_sectors)
+        {
+            let mut actual = [0; BLOCK];
+            disk.read_exact_at(&mut actual, tail_offset)?;
+            report.tail_verified = actual == TAIL;
+        }
+        Ok(())
+    })?;
+    report.start_dev_uring_cmd_completed = service.start_dev_uring_cmd_completed;
+    report.ublk_device_pair_deleted = service.ublk_device_pair_deleted;
+    Ok(report)
 }
