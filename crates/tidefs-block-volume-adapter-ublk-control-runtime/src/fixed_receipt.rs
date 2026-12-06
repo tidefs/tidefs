@@ -65,8 +65,15 @@ impl FixedDeviceReceipt {
         let pid = i32::try_from(std::process::id()).map_err(|_| stale())?;
         owner(control, id, pid)?;
         let boot_id = boot()?;
-        let seq = fs::read_to_string(format!("/sys/class/block/ublkb{id}/diskseq"))?;
-        let diskseq = seq.trim().parse::<u64>().map_err(|_| stale())?;
+        let diskseq =
+            super::block_sysfs::read_attribute(&super::block_sysfs::directory(id), "diskseq")
+                .map_err(|e| {
+                    if e.kind() == io::ErrorKind::InvalidData {
+                        stale()
+                    } else {
+                        e
+                    }
+                })?;
         if diskseq == 0 {
             return Err(stale());
         }

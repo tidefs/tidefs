@@ -2055,6 +2055,7 @@ dependencies = [
  "blake3",
  "io-uring",
  "libc",
+ "tempfile",
  "tidefs-ublk-abi",
 ]
 

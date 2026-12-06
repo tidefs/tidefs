@@ -114,6 +114,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
 pub mod device;
+pub mod block_sysfs;
 mod device_slot;
 pub mod fixed_receipt;
 
@@ -6155,96 +6156,8 @@ impl DeviceCapacity {
     }
 }
 
-// ── Device enumeration ───────────────────────────────────────────────
-
-/// On success, returns a list of `(block_device_path, dev_id)` for each
-/// ublk block device found under `/dev/ublkb*`.
-///
-/// The function is non-mutating: it only inspects the filesystem namespace.
-///
-/// # Errors
-///
-/// Returns `io::Error` if `/dev` cannot be read.
-pub fn enumerate_ublk_devices() -> io::Result<Vec<(std::path::PathBuf, u32)>> {
-    let mut devices = Vec::new();
-    let dev_dir = std::path::Path::new("/dev");
-    let entries = std::fs::read_dir(dev_dir)?;
-
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if let Some(num_str) = name.strip_prefix("ublkb") {
-                if let Ok(dev_id) = num_str.parse::<u32>() {
-                    devices.push((path.clone(), dev_id));
-                }
-            }
-        }
-    }
-    Ok(devices)
-}
-
-/// Query the capacity of a ublk block device from sysfs.
-///
-/// Reads `/sys/block/ublkbN/size` (512-byte sectors) and
-/// `/sys/block/ublkbN/queue/logical_block_size` (request alignment).
-///
-/// # Errors
-///
-/// Returns `io::Error` if the sysfs entries cannot be read.
-pub fn query_device_capacity(dev_id: u32) -> io::Result<DeviceCapacity> {
-    let size_path = format!("/sys/block/ublkb{dev_id}/size");
-    let sector_size_path = format!("/sys/block/ublkb{dev_id}/queue/logical_block_size");
-
-    let sector_count_raw = std::fs::read_to_string(&size_path)
-        .map_err(|e| io::Error::new(e.kind(), format!("read {size_path}: {e}")))?;
-    let sector_count: u64 = sector_count_raw.trim().parse().map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("parse sector count: {e}"),
-        )
-    })?;
-
-    let sector_size_raw = std::fs::read_to_string(&sector_size_path)
-        .map_err(|e| io::Error::new(e.kind(), format!("read {sector_size_path}: {e}")))?;
-    let sector_size: u32 = sector_size_raw.trim().parse().map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("parse sector size: {e}"),
-        )
-    })?;
-
-    Ok(DeviceCapacity {
-        dev_id,
-        sector_count,
-        sector_size,
-    })
-}
-
-/// Enumerate all ublk devices and query their capacity from sysfs.
-///
-/// # Errors
-///
-/// Returns the first `io::Error` encountered during enumeration or
-/// capacity query, except `NotFound` which skips transient device entries.
-pub fn enumerate_device_capacities() -> io::Result<Vec<DeviceCapacity>> {
-    let devices = enumerate_ublk_devices()?;
-    let mut capacities = Vec::with_capacity(devices.len());
-    for (_path, dev_id) in devices {
-        match query_device_capacity(dev_id) {
-            Ok(cap) => capacities.push(cap),
-            Err(e) => {
-                // Skip devices whose sysfs entries are not available
-                // (e.g., device being torn down concurrently).
-                if e.kind() == io::ErrorKind::NotFound {
-                    continue;
-                }
-                return Err(e);
-            }
-        }
-    }
-    Ok(capacities)
-}
+mod capacity_inventory;
+pub use capacity_inventory::{enumerate_device_capacities, enumerate_ublk_devices, query_device_capacity};
 
 #[cfg(test)]
 mod tests {

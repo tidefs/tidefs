@@ -51,7 +51,7 @@ use tidefs_block_volume_adapter_core::{
     BLOCK_VOLUME_QUEUE_ADMISSION_GATE_OW_301B, BLOCK_VOLUME_RESIZE_FENCE_GATE_OW_301F,
 };
 use tidefs_block_volume_adapter_ublk_control_runtime::{
-    enumerate_device_capacities, UblkIoctlDispatch, BLOCK_VOLUME_UBLK_CONTROL_ADD_DEV_GATE_OW_301Q,
+    enumerate_device_capacities, BLOCK_VOLUME_UBLK_CONTROL_ADD_DEV_GATE_OW_301Q,
     BLOCK_VOLUME_UBLK_CONTROL_DEL_DEV_GATE_OW_301R,
     BLOCK_VOLUME_UBLK_CONTROL_READONLY_PROBE_GATE_OW_301P,
     BLOCK_VOLUME_UBLK_CONTROL_SET_PARAMS_GATE_OW_301S,
@@ -1270,11 +1270,9 @@ fn open_ublk_serve_backing(
 fn run_ublk_enumerate_devices() -> Result<(), AppError> {
     let capacities = enumerate_device_capacities()
         .map_err(|e| AppError::new(format!("enumerate ublk devices: {e}")))?;
-    let dispatch = UblkIoctlDispatch::from_command_number(tidefs_ublk_abi::UBLK_CMD_GET_DEV_INFO);
     eprintln!(
-        "ublk device enumeration: {} device(s) found (dispatch {})",
-        capacities.len(),
-        dispatch.as_str(),
+        "ublk device enumeration: {} device(s) found",
+        capacities.len()
     );
     for cap in &capacities {
         eprintln!(

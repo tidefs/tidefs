@@ -978,3 +978,89 @@ fn inventory_capacity_matches_the_open_disk_instead_of_the_logical_block_unit() 
     live.stop("-TERM");
     assert!(disks().is_empty());
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk with no competing allocations"]
+fn inventory_scan_does_not_count_a_dev_alias_twice() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    assert!(disks().is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    let open = |name, blocks: usize| {
+        let p = tmp.path().join(name);
+        fs::write(&p, vec![0; blocks * 4096]).unwrap();
+        LiveDisk::image(&p, &p.with_extension("log"), blocks)
+    };
+    let a = open("first", 8);
+    let b = open("second", 16);
+    let name = a.node.file_name().unwrap().to_str().unwrap();
+    let alias = a
+        .node
+        .with_file_name(format!("ublkb0{}", name.strip_prefix("ublkb").unwrap()));
+    std::os::unix::fs::symlink(&a.node, &alias).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"))
+        .arg("ublk-enumerate-devices")
+        .output();
+    fs::remove_file(alias).unwrap();
+    let out = result.unwrap();
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{text}");
+    let rows: Vec<_> = text
+        .lines()
+        .filter(|s| s.trim_start().starts_with("ublkb"))
+        .collect();
+    assert_eq!(rows.len(), 2, "alias inflated the inventory: {text}");
+    for (device, bytes) in [(&a, 32768), (&b, 65536)] {
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.trim_start().starts_with(&format!(
+                    "{}:",
+                    device.node.file_name().unwrap().to_str().unwrap()
+                )) && r.contains(&format!("= {bytes} bytes")))
+                .count(),
+            1
+        );
+    }
+    a.stop("-TERM");
+    b.stop("-TERM");
+    assert!(disks().is_empty());
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and private devtmpfs"]
+fn inventory_scan_does_not_publish_partial_results_for_a_stable_disk() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    assert!(disks().is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("disk");
+    fs::write(&path, vec![0; 32768]).unwrap();
+    let disk = LiveDisk::image(&path, &tmp.path().join("disk.log"), 8);
+    let stable = disk.identity_and_size();
+    let held = disk
+        .node
+        .with_file_name(format!("inventory-test-{}", std::process::id()));
+    assert!(!held.exists());
+    fs::rename(&disk.node, &held).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"))
+        .arg("ublk-enumerate-devices")
+        .output();
+    fs::rename(&held, &disk.node).unwrap();
+    assert_eq!(disk.identity_and_size(), stable);
+    let out = result.unwrap();
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        !out.status.success(),
+        "reported a complete inventory without a stable disk: {text}"
+    );
+    assert!(
+        text.contains("enumerate ublk devices") && !text.contains("device(s) found"),
+        "{text}"
+    );
+    disk.stop("-TERM");
+    assert!(disks().is_empty());
+}

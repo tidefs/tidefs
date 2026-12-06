@@ -11,13 +11,14 @@ use std::{
     io::{self, Seek, SeekFrom},
     os::unix::fs::{FileExt, MetadataExt},
     path::{Path, PathBuf},
-    str::FromStr,
 };
 use tidefs_block_volume_adapter_core::{
     BlockVolumeFileImage, BlockVolumeGeometryRecord, BlockVolumeId,
 };
 use tidefs_block_volume_adapter_ublk_control_runtime::{
-    fixed_receipt::FixedDeviceReceipt, ublk_block_device_path, DeviceCapacity,
+    block_sysfs::{self, read_attribute as attr},
+    fixed_receipt::FixedDeviceReceipt,
+    ublk_block_device_path,
 };
 #[path = "appearance_rule.rs"]
 mod rule;
@@ -98,19 +99,6 @@ impl UblkDeviceAppearanceReport {
         println!("image_backed.size_matches_geometry=true");
     }
 }
-fn attr<T: FromStr>(sys: &Path, name: &str) -> io::Result<T> {
-    let path = sys.join(name);
-    fs::read_to_string(&path)
-        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?
-        .trim()
-        .parse()
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("malformed {}", path.display()),
-            )
-        })
-}
 fn inspect(
     mut disk: &File,
     r: &FixedDeviceReceipt,
@@ -118,11 +106,7 @@ fn inspect(
     expected: &[u8; BLOCK],
 ) -> io::Result<LiveDisk> {
     let before = attr(sys, "diskseq")?;
-    let capacity = DeviceCapacity {
-        dev_id: r.dev_id,
-        sector_count: attr(sys, "size")?,
-        sector_size: attr(sys, "queue/logical_block_size")?,
-    };
+    let capacity = block_sysfs::read_capacity(sys, r.dev_id)?;
     let sysbytes = u64::try_from(capacity.total_bytes())
         .map_err(|_| io::Error::other("sysfs capacity exceeds u64"))?;
     let logical = capacity.sector_size;
@@ -196,12 +180,7 @@ pub fn run_block_device_appearance_validation() -> Result<UblkDeviceAppearanceRe
     let image = BlockVolumeFileImage::reopen_read_only(&path, geometry)
         .map_err(|e| AppError::new(format!("open appearance image: {e}")))?;
     let (disk, service) = inspect_read_only_image(image, |f, r| {
-        inspect(
-            f,
-            r,
-            &PathBuf::from(format!("/sys/class/block/ublkb{}", r.dev_id)),
-            &expected,
-        )
+        inspect(f, r, &block_sysfs::directory(r.dev_id), &expected)
     })?;
     Ok(UblkDeviceAppearanceReport {
         host,
