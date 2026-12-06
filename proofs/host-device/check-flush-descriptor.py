@@ -82,6 +82,9 @@ check('ResizePrepare', 'crates/tidefs-block-volume-adapter-core/src/resize_prepa
       ('live_exact', 'new_epoch_excludes_old', 'commit_consumes', 'refusal_preserves', 'append_exact'))
 check('ImageCreate', 'crates/tidefs-block-volume-adapter-core/src/image_create.rs',
       ('publish_exact', 'visible_result', 'retry_preserves', 'late_collision'))
+check('ImageLease', 'crates/tidefs-block-volume-adapter-core/src/image_lease.rs',
+      ('writer_alone', 'reader_exact', 'acquired_safe', 'close_preserves', 'visible_needs_lease'),
+      ('ImageMode', 'ImageCreate'))
 check('ImageMode', 'crates/tidefs-block-volume-adapter-core/src/image_mode.rs',
       ('observer_only', 'effects_agree_with_open', 'reader_trace', 'reader_advertisement', 'writer_advertisement'))
 check('BackingHandle', None, ('capture_live', 'retained', 'release_only_private'))
