@@ -78,5 +78,7 @@ check('ImageResize', 'crates/tidefs-block-volume-adapter-core/src/image_resize.r
       ('admit_exact', 'committed_count_only', 'backing_failure_preserves', 'Capacity.fits_exact', 'Capacity.issued_extent'))
 check('FileResizeCommit', 'crates/tidefs-block-volume-adapter-core/src/file_resize_commit.rs',
       ('publish_iff', 'final_agreement', 'failure_preserves', 'no_early_publication', 'retry_after_failure'))
+check('ResizePrepare', 'crates/tidefs-block-volume-adapter-core/src/resize_prepare.rs',
+      ('live_exact', 'new_epoch_excludes_old', 'commit_consumes', 'refusal_preserves', 'append_exact'))
 check('BackingHandle', None, ('capture_live', 'retained', 'release_only_private'))
 print('Checked descriptor shapes, backing ownership, byte ranges, and buffer-free batches, exclusive tags, blocking retirement, backing completion results, exact guest data counts, and guest error signs.')
