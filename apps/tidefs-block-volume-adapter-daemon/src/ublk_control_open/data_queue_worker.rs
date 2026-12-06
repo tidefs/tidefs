@@ -615,7 +615,7 @@ impl DataQueueWorker {
         write_payload: Option<&[u8]>,
     ) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
         // Accept all kernel raw flags; FUA handled below for write durability.
-        use crate::storage_backend::flush_receipt::{route, Route};
+        use crate::flush_receipt::{route, Route};
         match route(
             desc.count_or_zones == 0,
             raw_flags & UBLK_IO_F_FUA != 0,
@@ -755,7 +755,7 @@ impl DataQueueWorker {
         backend: &mut dyn BlockVolumeStorageBackend,
         kind: BarrierType,
     ) -> Result<(), DataQueueWorkerError> {
-        use crate::storage_backend::flush_receipt::{flush_with_root, raw_errno};
+        use crate::flush_receipt::{flush_with_root, raw_errno};
         match flush_with_root(backend) {
             Ok(root) => {
                 self.barrier_audit

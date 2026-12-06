@@ -139,9 +139,6 @@ impl From<std::io::Error> for BackendError {
     }
 }
 
-#[path = "flush_receipt.rs"]
-pub(crate) mod flush_receipt;
-
 #[path = "canonical_volume.rs"]
 mod canonical_volume;
 pub use canonical_volume::CanonicalVolumeBackend;
