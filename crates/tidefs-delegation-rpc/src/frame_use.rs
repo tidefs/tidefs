@@ -2,7 +2,7 @@
 //! One asynchronous immutable-frame fill against a pinned volume map. The
 //! transport owns this until its last device access has completed. Dropping it
 //! with an uncertain result intentionally leaves the holder pin outstanding.
-use crate::{Access, CacheReadError, Holder, Use, VolumeCache};
+use crate::{CacheReadError, Holder, Use, VolumeCache};
 use std::num::NonZeroU64;
 use tidefs_canonical_frame::{verify, FrameRef, FRAME_BYTES};
 use tidefs_local_member::VolumeProjection;
@@ -27,8 +27,8 @@ impl<'a> FrameUse<'a> {
         if (scope.pool, scope.dataset) != (map.pool(), map.dataset().0) {
             return Err(CacheReadError::WrongView);
         }
-        let pin = holder.begin(grant, Access::Read)?;
-        if pin.read_view().map(|v| v.root_digest) != Some(map.digest()) {
+        let (pin, view) = holder.begin_read_view(grant)?;
+        if view.root_digest != map.digest() {
             pin.complete()?;
             return Err(CacheReadError::WrongView);
         }
@@ -46,7 +46,7 @@ impl<'a> FrameUse<'a> {
         cache: &'a VolumeCache,
         ordinal: u64,
     ) -> Result<Self, CacheReadError> {
-        let pin = h.begin(grant, Access::Read)?;
+        let (pin, _) = h.begin_read_view(grant)?;
         match cache.peer_ref(&pin, ordinal) {
             Ok(expected) => Ok(Self {
                 pin,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use crate::{Access, GateError, Holder, Use};
+use crate::{GateError, Holder, Use};
 use std::{
     collections::VecDeque,
     num::NonZeroU64,
@@ -104,7 +104,7 @@ impl VolumeCache {
         offset: u64,
         len: usize,
     ) -> Result<PreparedRead<'a>, CacheReadError> {
-        let pin = holder.begin(serial, Access::Read)?;
+        let (pin, view) = holder.begin_read_view(serial)?;
         let mut staged = PreparedRead {
             cache: self,
             pin: Some(pin),
@@ -113,14 +113,7 @@ impl VolumeCache {
             map: None,
         };
         let s = holder.scope();
-        if s.pool != map.pool()
-            || s.dataset != map.dataset().0
-            || staged
-                .pin
-                .as_ref()
-                .and_then(Use::read_view)
-                .map(|v| v.root_digest)
-                != Some(map.digest())
+        if s.pool != map.pool() || s.dataset != map.dataset().0 || view.root_digest != map.digest()
         {
             return Err(CacheReadError::WrongView);
         }

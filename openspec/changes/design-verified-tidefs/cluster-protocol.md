@@ -769,7 +769,11 @@ does not attach this backend.
 
 An attachment takes the holder's single write pin **before** device setup. A
 previously used writer cannot start a new attachment at operation ID one or
-reset the current root by replaying the offer. The Linux backend submits one
+reset the current root by replaying the offer. An immutable-cache probe or
+reader attachment needs an installed **read** grant. The holder checks that
+mode before counting a use, so refusing a probe leaves a fresh writer eligible
+to attach. A real committed read using a writer grant does count as a use,
+even after its pin drains. The Linux backend submits one
 block to `BlockQueue`; it does not choose between receipt lookup and write
 replay. The queue saves the complete operand once. Reads use the last
 committed root. While a write is unresolved, a read, flush or second write

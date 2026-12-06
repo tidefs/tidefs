@@ -140,7 +140,7 @@ impl VolumeCache {
         offset: u64,
         len: usize,
     ) -> Result<InlineLookup<'a>, CacheReadError> {
-        let pin = h.begin(grant, Access::Read)?;
+        let (pin, view) = h.begin_read_view(grant)?;
         let mut staged = PreparedRead {
             cache: self,
             pin: Some(pin),
@@ -151,11 +151,7 @@ impl VolumeCache {
         let range = InlineRange {
             scope: h.scope(),
             grant,
-            view: staged
-                .pin
-                .as_ref()
-                .and_then(Use::read_view)
-                .ok_or(CacheReadError::WrongView)?,
+            view,
             offset,
             len: u32::try_from(len).map_err(|_| CacheReadError::Range)?,
         };

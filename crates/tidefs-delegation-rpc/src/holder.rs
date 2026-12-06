@@ -184,6 +184,29 @@ impl Holder {
     /// Pin the exact grant for a new use. Timeouts/cancellation do not complete
     /// the work; losing a token intentionally leaves a pin requiring fencing.
     pub fn begin(&self, serial: NonZeroU64, mode: Access) -> Result<Use<'_>, GateError> {
+        self.begin_checked(serial, |o| {
+            if o.mode == Access::Read && mode == Access::Write {
+                Err(GateError::ReadOnly)
+            } else {
+                Ok(())
+            }
+        })
+        .map(|(pin, ())| pin)
+    }
+    /// A cache, immutable frame or reader device requires a frozen view. A
+    /// writer can serve committed reads, but cannot supply this view. Reject
+    /// it before recording any use against its one fresh attachment.
+    pub fn begin_read_view(&self, serial: NonZeroU64) -> Result<(Use<'_>, BoundView), GateError> {
+        self.begin_checked(serial, |o| match o.mode {
+            Access::Read => Ok(o.view),
+            Access::Write => Err(GateError::NoGrant),
+        })
+    }
+    fn begin_checked<T>(
+        &self,
+        serial: NonZeroU64,
+        check: impl FnOnce(GrantOffer) -> Result<T, GateError>,
+    ) -> Result<(Use<'_>, T), GateError> {
         let mut g = self.lock()?;
         let o = g
             .active
@@ -192,9 +215,7 @@ impl Holder {
         if serial.get() <= g.stopped {
             return Err(GateError::Retired);
         }
-        if o.mode == Access::Read && mode == Access::Write {
-            return Err(GateError::ReadOnly);
-        }
+        let selected = check(o)?;
         if g.pins == 128 || (o.mode == Access::Write && g.pins != 0) {
             return Err(GateError::AtCapacity);
         }
@@ -202,11 +223,14 @@ impl Holder {
             g.writer_used = true;
         }
         g.pins += 1;
-        Ok(Use {
-            holder: self,
-            serial,
-            read_view: (o.mode == Access::Read).then_some(o.view),
-        })
+        Ok((
+            Use {
+                holder: self,
+                serial,
+                read_view: (o.mode == Access::Read).then_some(o.view),
+            },
+            selected,
+        ))
     }
     /// Apply an authenticated recall; retry after drain if it returns None.
     /// No waiting for workers or socket I/O while holding the admission lock.

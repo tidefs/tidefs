@@ -39,8 +39,8 @@ impl Client {
         cache: &'a VolumeCache,
     ) -> io::Result<ReaderQueue<'a>> {
         self.check_read_offer(h, o)?;
-        let pin = h.begin(o.serial, Access::Read).map_err(|_| denied())?;
-        if pin.read_view() != Some(o.view) {
+        let (pin, view) = h.begin_read_view(o.serial).map_err(|_| denied())?;
+        if view != o.view {
             pin.complete().map_err(|_| denied())?;
             return Err(denied());
         }
