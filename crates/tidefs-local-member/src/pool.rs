@@ -758,6 +758,52 @@ impl LocalPool {
     }
 }
 
+/// A fixed volume in one verified root, pinned by a shared member lock.
+/// No takeover, repair or publication on this path.
+pub struct ReadOnlyVolume {
+    reader: MemberReader,
+    root: RecoveredRoot,
+    catalog: Catalog,
+    id: DatasetId,
+    capacity: u64,
+}
+impl ReadOnlyVolume {
+    pub fn open(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        minimum: u64,
+    ) -> Result<Self, Error> {
+        let reader = MemberReader::open(path, identity)?;
+        let view = reader.recover_pool(minimum)?;
+        let capacity = mount_selection::volume_capacity(&view.catalog, id)?;
+        let (root, catalog) = (view.root, view.catalog);
+        Ok(Self {
+            reader,
+            root,
+            catalog,
+            id,
+            capacity,
+        })
+    }
+    pub fn capacity(&self) -> u64 {
+        self.capacity
+    }
+    pub fn stamp(&self) -> RootStamp {
+        self.root.stamp
+    }
+    pub fn read(&self, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
+        // Unlike a writer, read-only recovery can use a surviving copy.
+        let scanned = self
+            .reader
+            .retained_roots(self.root.stamp.generation.get())?;
+        if scanned.roots.last() != Some(&self.root) {
+            return Err(Error::AmbiguousRoots);
+        }
+        read_published_range(&self.reader, self.root, &self.catalog, self.id, offset, len)
+    }
+}
+
 /// Exclusive fixed-size export. No reopen/replay of old kernel requests.
 pub struct AttachedVolume {
     owner: LocalPool,

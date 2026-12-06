@@ -119,3 +119,19 @@ out-of-range addresses, aliases, and wrong-length service replies. The family
 is exhaustive only for the chosen four-slot graph, not for the wire protocol.
 
 The shared ring does not constitute a guest block export. For the mounted filesystem consumer see the [virtiofs probe](../../validation/guest-virtiofs/README.md).
+
+## Read-only block requests
+
+`python3 proofs/guest-queue/check-readonly.py` checks the Rocq read bounds, opcode decisions, and the integer widths used by the Rust planner, then compares the generated Rust expression with the one compiled by `tidefs-guest-volume`. The theorem starts at a decoded request for a selected fixed-capacity volume; it does not prove socket negotiation, storage integrity or the Rust compiler. `cargo test --locked -p tidefs-guest-volume` exercises the service using two views of the same ring memory, including errors after a successful read-only open.
+
+To repeat the fresh handoff **inside a disposable Linux VM with working ublk, io_uring, prlimit, a local writable TMPDIR, and no existing ublk exports**, use a new capture path and run the producer before the consumer:
+
+```sh
+export TIDEFS_TEST_CUT_IMAGE="$(mktemp -d)/member.img" TIDEFS_TEST_ISOLATED_UBLK=1
+cargo test --locked -p tidefsctl --features block-volume --test canonical_block \
+  acknowledged_block_write_survives_server_loss_and_torn_takeover -- --exact --ignored
+cargo test --locked -p tidefs-guest-volume --test guest_volume \
+  fresh_ublk_cut_serves_the_guest_ring -- --exact --ignored
+```
+
+The consumer uses the observed generation, reads all 128 KiB including holes, checks the last valid and first invalid sectors, and compares the member file before and after. The test does not connect a VMM.

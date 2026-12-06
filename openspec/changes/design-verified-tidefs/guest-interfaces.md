@@ -48,6 +48,12 @@ Fixed reference budgets for the design, not performance claims: 128 slots per or
 
 **Block outcomes.** Return protocol `OK`, `IOERR` or `UNSUPP` as appropriate, not host errno on the guest wire. A bad header with no safe writable status byte is a device/queue failure, not permission to store a status at an unchecked location. Reads/writes succeeding in the reference profile transfer the entire admitted request. A failing write in the presence of media/transport uncertainty need not have transferred zero bytes: recovery follows the storage fault model. A failed flush must not be reported as success to release a queue credit. Attachments never derive a guest file/rename guarantee from the host block status.
 
+### Implemented read-only block request path
+
+The [read-only service](../../../crates/tidefs-guest-volume/src/lib.rs) binds a single canonical volume before serving a direct split ring. It opens the member under a shared lock, verifies both retained graphs when present, and uses the same volume selection and range reader as the host writer. On each read it rechecks the pinned root, catalog, volume map and requested data frames. A missing map entry can supply zeros only after the map verifies. An I/O error returns a status byte and no payload, even when the fault is in the last frame of a multi-frame read. The service never publishes a root. A negotiated flush acknowledges no writes: this attachment accepts none.
+
+The [request model](../../../proofs/guest-queue/ReadOnlyBlock.v) emits the Rust planner. It admits whole 512-byte sectors up to 128 KiB within the selected capacity; address calculation widens before multiplying. The [Linux handoff test](../../../crates/tidefs-guest-volume/tests/guest_volume.rs) reads the complete volume through a mapped ring after a real ublk flush, backend loss and interrupted takeover. Its frontend constructs descriptors directly. This checks the data path, not vhost-user socket negotiation, a booted guest block driver, or writable guest service.
+
 ## Acceptance histories for the guest contracts
 
 1. Guest file rename, then `fsync(dir)` and guest-only power-off: successful barrier fixes the namespace transaction under the admitted host storage failure profile; merely returning a ring buffer with no successful FUSE response is insufficient.

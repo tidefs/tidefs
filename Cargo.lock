@@ -2514,6 +2514,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tidefs-guest-volume"
+version = "0.421.0"
+dependencies = [
+ "blake3",
+ "tempfile",
+ "tidefs-guest-ring",
+ "tidefs-local-member",
+ "vm-memory",
+ "zstd",
+]
+
+[[package]]
 name = "tidefs-incremental-job-core"
 version = "0.421.0"
 dependencies = [
