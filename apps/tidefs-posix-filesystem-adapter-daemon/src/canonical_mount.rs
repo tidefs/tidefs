@@ -12,6 +12,7 @@ pub struct CanonicalMount {
     dataset: DatasetId,
     minimum: u64,
     edit: bool,
+    expected_root: Option<[u8; 32]>,
 }
 impl CanonicalMount {
     pub fn new(
@@ -44,7 +45,16 @@ impl CanonicalMount {
             dataset: DatasetId(id(dataset, "filesystem ID")?),
             minimum,
             edit,
+            expected_root: None,
         })
+    }
+    /// Reject a different elected root before writer takeover can publish or repair.
+    pub fn require_writer_root(mut self, digest: [u8; 32]) -> Result<Self, String> {
+        if !self.edit {
+            return Err("an expected writer root requires --canonical-edit".into());
+        }
+        self.expected_root = Some(digest);
+        Ok(self)
     }
 }
 #[cfg(not(target_os = "linux"))]
@@ -671,13 +681,19 @@ mod linux {
                 "mountpoint must be an existing empty directory outside the member path".into(),
             );
         }
-        let op = if c.edit {
-            AttachedNamespace::writable
-        } else {
-            AttachedNamespace::read_only
-        };
-        let view = op(&c.member, c.identity, c.dataset, c.minimum)
-            .map_err(|e| format!("canonical mount admission: {e}"))?;
+        let view = match (c.edit, c.expected_root) {
+            (true, Some(digest)) => AttachedNamespace::writable_exact(
+                &c.member, c.identity, c.dataset, c.minimum, digest,
+            ),
+            (true, None) => {
+                AttachedNamespace::writable(&c.member, c.identity, c.dataset, c.minimum)
+            }
+            (false, None) => {
+                AttachedNamespace::read_only(&c.member, c.identity, c.dataset, c.minimum)
+            }
+            (false, Some(_)) => return Err("expected writer root on read-only mount".into()),
+        }
+        .map_err(|e| format!("canonical mount admission: {e}"))?;
         let adapter = Adapter {
             view,
             atomic_trunc: false,

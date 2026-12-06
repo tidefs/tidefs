@@ -84,6 +84,10 @@ fn a_zero_exit_cannot_hide_a_missing_or_failed_observation() {
 }
 
 #[cfg(all(target_os = "linux", feature = "canonical-lookup"))]
+#[path = "support/fuse_handoff.rs"]
+mod fuse_handoff;
+
+#[cfg(all(target_os = "linux", feature = "canonical-lookup"))]
 mod linux {
     use super::*;
     use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
@@ -339,6 +343,11 @@ mod linux {
     fn exclusive_guest_create_survives_worker_loss() {
         mount_probe(Probe::CreateCut);
     }
+    #[test]
+    #[ignore = "requires QEMU guest assets, tidefsctl, /dev/fuse, and fusermount"]
+    fn guest_to_host_fuse_exact_root_handoff() {
+        mount_probe(Probe::HostHandoff);
+    }
     #[derive(PartialEq, Eq, Clone, Copy)]
     enum Probe {
         ReadOnly,
@@ -350,6 +359,7 @@ mod linux {
         StageCut,
         InstallCut,
         CreateCut,
+        HostHandoff,
     }
     fn mount_probe(probe: Probe) {
         let edit = probe != Probe::ReadOnly;
@@ -362,6 +372,7 @@ mod linux {
             Probe::WriteCut => ("write", Some("write-synced")),
             Probe::ResizeCut => ("resize", Some("resize-synced")),
             Probe::LinkCut => ("link", Some("link-synced")),
+            Probe::HostHandoff => ("handoff", None),
             Probe::CreateCut => ("create", Some("create-synced")),
             Probe::StageCut => ("stage", Some("stage-synced")),
             Probe::InstallCut => ("install", Some("install-synced")),
@@ -504,7 +515,7 @@ mod linux {
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>();
-                if probe == Probe::CreateCut {
+                if matches!(probe, Probe::CreateCut | Probe::HostHandoff) {
                     cmd.args(["--allow-ops", "create,write"]);
                 } else if save {
                     cmd.args(["--allow-ops", "resize,write,rename"]);
@@ -539,6 +550,17 @@ mod linux {
                 thread::sleep(Duration::from_millis(10));
             }
             check_import(&member, id, LockStage::Mounted)?;
+            if probe == Probe::HostHandoff {
+                fuse_handoff::refuse(
+                    &asset("TIDEFS_PROBE_TIDEFSCTL"),
+                    &member,
+                    id,
+                    dataset,
+                    stamp.generation.get(),
+                    stamp.digest,
+                    "MemberBusy",
+                )?;
+            }
             vm.0.stdin
                 .take()
                 .ok_or_else(|| io::Error::other("missing guest serial input"))?
@@ -688,6 +710,36 @@ mod linux {
             assert_eq!(view.read(n, 0, 4096).unwrap(), expected.as_bytes());
             assert_eq!(view.entries().unwrap().len(), 1);
             eprintln!("mounted rename: killed worker after directory fsync; recovered only the replacement with all 4032 bytes");
+            return;
+        }
+        if probe == Probe::HostHandoff {
+            let marks = serial
+                .lines()
+                .filter_map(|s| s.strip_prefix("TIDEFS-MOUNT:"));
+            assert!(
+                matches!(backend, Ok(Some(_)))
+                    && status.as_ref().is_ok_and(ExitStatus::success)
+                    && diag.is_empty()
+                    && marks.eq(["handoff-mounted", "handoff-synced", "unmounted", "guest-ok"])
+                    && lock_trace.eq(["waiting", "continued"]),
+                "handoff: {backend:?}; QEMU {status:?} {diag}; guest {serial}"
+            );
+            let ids = serial
+                .lines()
+                .filter_map(|s| s.strip_prefix("TIDEFS-HANDOFF-INODE:"))
+                .map(|s| s.parse::<u64>().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(ids.len(), 1);
+            fuse_handoff::take_over(
+                &asset("TIDEFS_PROBE_TIDEFSCTL"),
+                &member,
+                id,
+                dataset,
+                stamp,
+                ids[0],
+            )
+            .unwrap();
+            eprintln!("mounted handoff: guest unmounted; host FUSE rejected busy and stale roots, then verified, updated and renamed the guest inode");
             return;
         }
         if edit {

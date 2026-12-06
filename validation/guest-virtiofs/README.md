@@ -160,3 +160,15 @@ cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test moun
 ```
 
 The guest creates `fresh` with `O_CREAT|O_EXCL|O_RDWR` on a `create,write` export. It checks the empty file's mode and link count, writes 811 bytes using the returned descriptor, and verifies that repeating the exclusive open fails with `EEXIST`. A separate open sees the same inode and all 811 bytes. After the guest syncs the file and parent directory, the host kills the worker without close or unmount. An independent host reader verifies the new name and contents and both original files.
+
+## Guest-to-host FUSE handoff
+
+The host needs `/dev/fuse`, `fusermount3` or `fusermount` on `PATH`, and permission to mount in its private test directory. Use the same guest assets as above, rebuild the initramfs from this checkout, and point `TIDEFS_PROBE_TIDEFSCTL` at a `tidefsctl` built for the host:
+
+```sh
+export TIDEFS_PROBE_TIDEFSCTL=/absolute/path/to/tidefsctl
+cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test mounted_virtiofs \
+  linux::guest_to_host_fuse_exact_root_handoff -- --exact --ignored --nocapture
+```
+
+While the guest holds the writer lock, a host `tidefsctl pool mount --canonical-edit` must fail with `MemberBusy`. The guest then creates `fresh`, writes 811 bytes, syncs the file and parent directory, closes its descriptors, and unmounts. Using the released generation as its floor, the host first tries the pre-guest digest: it must get `RootDigestMismatch` and leave the member byte-for-byte unchanged. With the released digest, the host FUSE mount must see the guest's inode number and file contents. The host updates that inode, syncs it, renames it to `from-host`, syncs the parent, and unmounts. A fresh reader checks the name, inode, all bytes, and both neighboring files on the same member. This is a sequential handoff, not concurrent write sharing.

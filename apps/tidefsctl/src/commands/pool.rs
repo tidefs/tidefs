@@ -185,9 +185,12 @@ pub enum PoolCommand {
         /// Mount one canonical member. Pool and --filesystem are raw 32-hex IDs.
         #[arg(long, requires_all=["devices","filesystem"], conflicts_with_all=["rebuild_only","relatime","encryption_envelope","encryption_passphrase","encryption_salt"])]
         canonical_member: Option<String>,
-        /// Exclusively edit and rename existing bounded files (no create or truncate).
+        /// Mount the bounded canonical filesystem for exclusive editing.
         #[arg(long, requires = "canonical_member", conflicts_with = "read_only")]
         canonical_edit: bool,
+        /// Require this committed root under the writer lock before taking ownership.
+        #[arg(long, requires = "canonical_edit", conflicts_with = "read_only")]
+        expected_root_digest: Option<blake3::Hash>,
         /// Refuse a recovered canonical root below this independently known generation.
         #[arg(long, requires = "canonical_member")]
         minimum_generation: Option<u64>,
@@ -520,6 +523,7 @@ pub fn handle_pool(cmd: PoolCommand) {
         PoolCommand::Mount {
             canonical_member,
             canonical_edit,
+            expected_root_digest,
             minimum_generation,
             pool_name,
             mountpoint,
@@ -551,6 +555,11 @@ pub fn handle_pool(cmd: PoolCommand) {
             #[cfg(feature = "cluster")]
             cluster_trusted_vfs_rpc_peer_identity,
         } => {
+            // Never ignore an explicit root precondition on another mount path.
+            if expected_root_digest.is_some() && (!canonical_edit || canonical_member.is_none()) {
+                eprintln!("tidefsctl: --expected-root-digest requires --canonical-edit and --canonical-member");
+                process::exit(1);
+            }
             if let Some(member_id) = canonical_member {
                 let result = (|| -> Result<(), String> {
                     #[cfg(feature = "cluster")]
@@ -588,6 +597,10 @@ pub fn handle_pool(cmd: PoolCommand) {
                         minimum_generation.unwrap_or(0),
                         canonical_edit,
                     )?;
+                    let config = match expected_root_digest {
+                        Some(d) => config.require_writer_root(*d.as_bytes())?,
+                        None => config,
+                    };
                     tidefs_posix_filesystem_adapter_daemon::run_mount(config)
                 })();
                 if let Err(e) = result {
@@ -2184,6 +2197,37 @@ mod tests {
     fn redundancy_rejects_bad_erasure_shape() {
         let err = parse_pool_redundancy_policy("erasure=2").unwrap_err();
         assert!(err.contains("erasure=D+P"));
+    }
+
+    #[test]
+    fn mount_expected_root_requires_canonical_writer_and_valid_digest() {
+        use clap::Parser;
+        let hex = "aa".repeat(32);
+        let parse = |mode, digest| {
+            PoolCommand::try_parse_from([
+                "pool",
+                "mount",
+                "tank",
+                "/point",
+                mode,
+                "--expected-root-digest",
+                digest,
+                "--canonical-member",
+                "aa",
+                "--filesystem",
+                "bb",
+                "--devices",
+                "member",
+            ])
+        };
+        assert!(parse("--read-only", &hex).is_err());
+        let nonhex = "g0".repeat(32);
+        for bad in ["", "00", nonhex.as_str()] {
+            assert!(parse("--canonical-edit", bad).is_err());
+        }
+        assert!(
+            matches!(parse("--canonical-edit",&hex),Ok(PoolCommand::Mount{canonical_edit:true,expected_root_digest:Some(d),..}) if *d.as_bytes()==[0xaa;32])
+        );
     }
 
     #[test]
