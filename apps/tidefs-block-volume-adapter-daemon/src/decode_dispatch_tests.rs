@@ -537,12 +537,11 @@ fn raw_decode_unaligned_sector_start_returns_misaligned_error() {
     let raw = raw_desc_bytes(UBLK_IO_OP_READ, 0, 1, 8, 0x1000_0000);
     let desc = desc_from_raw_bytes(&raw);
 
-    let result = worker.process_one(&mut image, 1, &desc).expect("read");
     assert_eq!(
-        result.completion_class,
-        BlockVolumeCompletionClass::Completed
+        worker.process_one(&mut image, 1, &desc).unwrap_err(),
+        DataQueueWorkerError::SectorRangeNotBlockAligned
     );
-    assert!(result.byte_count > 0);
+    assert_eq!((worker.read_ops, worker.bytes_read), (0, 0));
 }
 
 #[test]
@@ -555,12 +554,11 @@ fn raw_decode_unaligned_sector_count_returns_misaligned_error() {
     let raw = raw_desc_bytes(UBLK_IO_OP_READ, 0, 8, 7, 0x1000_0000);
     let desc = desc_from_raw_bytes(&raw);
 
-    let result = worker.process_one(&mut image, 1, &desc).expect("read");
     assert_eq!(
-        result.completion_class,
-        BlockVolumeCompletionClass::Completed
+        worker.process_one(&mut image, 1, &desc).unwrap_err(),
+        DataQueueWorkerError::SectorRangeNotBlockAligned
     );
-    assert!(result.byte_count > 0);
+    assert_eq!((worker.read_ops, worker.bytes_read), (0, 0));
 }
 
 #[test]
