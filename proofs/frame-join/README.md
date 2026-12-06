@@ -307,7 +307,31 @@ determines where the seven-round result goes:
 The proof checks that the saved child and chunk index survive the high-word
 load and any intervening nonfiring ticks. It does not assume that the saved
 child came from the preceding chunk: proving that relationship requires a
-history spanning both chunks.
+history spanning both chunks, as in `accepted_pair` below.
+
+## From 64 accepted words to a parent message
+
+`ChunkStream.accepted_pair` starts at block 0 of an even-numbered chunk in
+the low-word input phase. Each of the two chunks contains 16 blocks. For
+each block the trace supplies a low-word and a high-word acceptance on
+successive ticks, six committed compression rounds and an uninterrupted
+final round. The six-round interval may contain nonfiring ticks. The trace
+supplies no intermediate chaining values, child hashes or block indices.
+
+The theorem checks two results on the same compiled execution:
+
+- The accepted-word history consists of the 64 supplied 32-byte words, in
+  order (`frame_words` stores them newest first). No extra word was accepted
+  during compression.
+- The parent starts at round 0 with flag 4 and a message containing the
+  first chunk's hash followed by the second's. Each hash folds its 16 blocks
+  in order, starts from the IV regardless of stale `CV`, and uses the actual
+  chunk number. The parent reads its left child from the register written
+  when the first chunk ended; the trace does not supply that child.
+
+This covers either 2048-byte pair on the stated timing. It does not derive
+that timing from an arbitrary host trace or show that the saved first parent
+survives the second pair.
 
 ## From the final parent to the stored digest
 
