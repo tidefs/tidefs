@@ -52,6 +52,7 @@ struct Gate {
     active: Option<GrantOffer>,
     pins: usize,
     watching: bool,
+    writer_used: bool,
 }
 impl Gate {
     fn settle(&mut self) {
@@ -131,6 +132,7 @@ impl Holder {
             Some(o) if o == offer => Ok(()),
             Some(_) => Err(GateError::Occupied),
             None => {
+                g.writer_used = false;
                 g.active = Some(offer);
                 Ok(())
             }
@@ -152,6 +154,27 @@ impl Holder {
             offer,
         })
     }
+    /// Reserve an unused writer incarnation/serial for one block attachment.
+    /// A replayed offer must not reset its operation counter or captured root.
+    pub fn attach_writer(&self, o: GrantOffer) -> Result<Use<'_>, GateError> {
+        let mut g = self.lock()?;
+        if g.active != Some(o) || o.mode != Access::Write {
+            return Err(GateError::NoGrant);
+        }
+        if o.serial.get() <= g.stopped {
+            return Err(GateError::Retired);
+        }
+        if g.writer_used || g.pins != 0 {
+            return Err(GateError::Occupied);
+        }
+        g.writer_used = true;
+        g.pins = 1;
+        Ok(Use {
+            holder: self,
+            serial: o.serial,
+            read_view: None,
+        })
+    }
     /// Pin the exact grant for a new use. Timeouts/cancellation do not complete
     /// the work; losing a token intentionally leaves a pin requiring fencing.
     pub fn begin(&self, serial: NonZeroU64, mode: Access) -> Result<Use<'_>, GateError> {
@@ -168,6 +191,9 @@ impl Holder {
         }
         if g.pins == 128 || (o.mode == Access::Write && g.pins != 0) {
             return Err(GateError::AtCapacity);
+        }
+        if o.mode == Access::Write {
+            g.writer_used = true;
         }
         g.pins += 1;
         Ok(Use {
@@ -273,6 +299,15 @@ impl Use<'_> {
             return Err(GateError::Retired);
         }
         dst.copy_from_slice(src);
+        Ok(())
+    }
+    /// Retire this serial before giving up its last attachment pin. The caller
+    /// must already have quiesced the device, including all later-visible work.
+    pub fn retire_and_complete(self) -> Result<(), GateError> {
+        let mut g = self.holder.lock()?;
+        g.stopped = g.stopped.max(self.serial.get());
+        g.pins -= 1;
+        g.settle();
         Ok(())
     }
     pub fn complete(self) -> Result<(), GateError> {

@@ -89,15 +89,29 @@ impl Client {
         at: u64,
         dst: &mut [u8],
     ) -> io::Result<()> {
+        let pin = ReadPin(Some(h.begin(grant, Access::Write).map_err(|_| denied())?));
+        self.read_pinned(id, pin.0.as_ref().unwrap(), grant, root, at, dst)
+            .await
+    }
+    pub(super) async fn read_pinned(
+        &self,
+        id: u64,
+        pin: &Use<'_>,
+        grant: Nz,
+        root: [u8; 32],
+        at: u64,
+        dst: &mut [u8],
+    ) -> io::Result<()> {
         let p = &self.peers[index(id)?];
-        let (scope, leaf) = h.principal();
+        let (scope, leaf) = pin.principal();
         if (scope.pool, scope.dataset, leaf) != (self.domain.pool, self.domain.dataset, &self.leaf)
             || !valid(at, dst.len())
         {
             return Err(denied());
         }
         let (_credit, round) = self.admission()?;
-        let pin = ReadPin(Some(h.begin(grant, Access::Write).map_err(|_| denied())?));
+        pin.publish_committed(root, &[], &mut [])
+            .map_err(|_| denied())?;
         timeout(LIMIT, async {
             let mut s = Self::connect(p, &self.writer_read_tls, WRITER_READ_ALPN).await?;
             let mut b = scope.dataset.to_vec();
@@ -127,10 +141,7 @@ impl Client {
             if b[..32] != want {
                 return Err(bad());
             }
-            pin.0
-                .as_ref()
-                .unwrap()
-                .publish_committed(root, &b[32..], dst)
+            pin.publish_committed(root, &b[32..], dst)
                 .map_err(|_| denied())
         })
         .await

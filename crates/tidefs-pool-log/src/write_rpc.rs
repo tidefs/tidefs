@@ -2,6 +2,8 @@
 //! Authenticated one-call streams. No client-supplied WAL bytes or claimed
 //! credential fingerprint reach the state machine. A missing reply is unknown.
 mod acquire;
+mod block_queue;
+pub use block_queue::BlockQueue;
 mod ingress;
 pub use ingress::SplitLimits;
 mod recall_worker;

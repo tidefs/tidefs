@@ -836,3 +836,6 @@ mod split_ingress;
 
 #[path = "process_trio/aligned_block.rs"]
 mod aligned_block;
+
+#[path = "process_trio/block_queue.rs"]
+mod block_queue;
