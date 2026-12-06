@@ -13,6 +13,7 @@ description = "Fixed-membership pool Raft log for TideFS delegations and inline 
 
 [features]
 delegated-frame-source = ["dep:tidefs-rdma-stage"]
+delegated-frame-sink = ["dep:tidefs-rdma-stage"]
 native-peer-tests = ["delegated-frame-source"]
 
 [dependencies]

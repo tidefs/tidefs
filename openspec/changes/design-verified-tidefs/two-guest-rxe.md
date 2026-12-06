@@ -115,12 +115,12 @@ check, not a physical disk cache or storage power-cycle test.
 With the same bundles and feature flags, run
 `process_trio::two_guest::transfer::retired_source` on A and
 `remote_reader::retired_source_sink` on B. The source keeps its listener
-open after its voluntary return commits. No writer has queued yet. On four
-fresh guest pairs, B could still reread cached block 5, but its direct read
-of block 1 needed a missing frame. The adapter could no longer discover an
-open source. Linux returned `EIO` and left all 4,096 destination bytes
-unchanged. A accepted no new data connection. The writer subsequently
-waited for the sink's own return before writing. This checks an orderly
+open after its voluntary return commits. No writer has queued yet. Block 1 still needs a
+frame from A; block 5 is already verified in B’s cache. When B reads block 1,
+the voter confirms that no pair exists. Linux returns `EIO` without changing
+any of the 4,096 destination bytes. On the **same open descriptor**, B then
+reads and verifies block 5 and a sparse block. A accepts no new data
+connection. The writer subsequently waits for B’s return before writing. This checks an orderly
 source return, not source death, timeout fencing, or an RDMA hardware fault.
 
 ### Recall during a direct block read

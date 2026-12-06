@@ -33,6 +33,10 @@ pub(super) struct Route {
     pub(super) qpn: u32,
     pub(super) psn: u32,
 }
+/// Both provisioned and wire RC routes require a nonzero unicast GID.
+pub fn valid_unicast_gid(g: &[u8; 16]) -> bool {
+    *g != [0; 16] && g[0] != 0xff
+}
 impl Route {
     fn encode(self) -> [u8; 24] {
         let mut b = [0; 24];
@@ -47,8 +51,7 @@ impl Route {
             qpn: u32::from_le_bytes(b[16..20].try_into().unwrap()),
             psn: u32::from_le_bytes(b[20..].try_into().unwrap()),
         };
-        if gid == [0; 16]
-            || gid[0] == 0xff
+        if !valid_unicast_gid(&gid)
             || r.gid != gid
             || r.qpn == 0
             || r.qpn >= 1 << 24

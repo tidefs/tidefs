@@ -2,9 +2,7 @@
 //! Source side of one authenticated, receiver-selected RC frame request.
 use super::Client;
 use std::io;
-use tidefs_delegation_rpc::{
-    authority::pairing::Lookup, Access, GrantOffer, Holder, Scope, VolumeCache,
-};
+use tidefs_delegation_rpc::{authority::pairing::Lookup, GrantOffer, Holder, Scope, VolumeCache};
 use tidefs_rdma_stage::peer::{DemandPeer, Identity, IncomingDemand, Role};
 use tokio::runtime::Handle;
 
@@ -61,11 +59,9 @@ impl FrameSource<'_> {
         first: u64,
         req: IncomingDemand,
     ) -> Result<SentFrame, FrameSourceError> {
-        let (scope, leaf) = self.holder.principal();
-        if self.offer.scope != scope || self.offer.mode != Access::Read || leaf != &self.client.leaf
-        {
-            return Err(FrameSourceError::Lookup(super::denied()));
-        }
+        self.client
+            .check_read_offer(self.holder, self.offer)
+            .map_err(FrameSourceError::Lookup)?;
         let (voter, pair) = rt
             .block_on(self.client.locate_read_pair_outcome(
                 first,

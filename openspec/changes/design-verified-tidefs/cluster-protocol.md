@@ -712,38 +712,37 @@ flush, reset, multi-block atomicity or a storage power-loss boundary.
 
 ### Delegated reader at the Linux block queue
 
-`run_delegated_read_device` takes
-an installed read grant, a verified inline map, and a frame-fetch callback.
-It pins the grant across the device lifetime. A block request passes only
-missing allocated frame references to the callback, never the application's
-buffer. Callback success is not a cache hit: the queue resolves the whole
-block from the checked map again, then publishes under the holder gate. A
-missing map or frame, a failed fetch, or recall before publication fails the
-read without publishing partial data. Device errors request shutdown rather
-than silently falling back to voter payload reads. The read-only device uses
-the same recall observer and consumer-quiescence requirement as the writer.
-The optional `delegated-peer-reader` feature supplies `run_peer_read_device`,
-a blocking library entry point for the same queue. The owner provides the
-sink grant and identity, source scope, address, TLS name and local/remote
-GIDs. Before creating the device, `prepare_reader_map` checks the complete
-map under the local grant using a zero-length read. If a cold lookup loses
-its connection or times out, it can try each of the other configured voters
-once. Each new stream has its own pin, round and deadline. It does not merge
-partial replies or fetch payload. A failed local gate or invalid map ends the
-pass. A matching cached map needs no voter round; the returned slot in that
-case is only a hint, not evidence that the voter was reachable. The adapter
-uses the hint for its recall observer and first peer lookup. For each missing frame it obtains a new quorum-checked
-read pair **before** dialing the source. It remembers the last voter slot,
-not the last pair. Local cache hits and holes need no peer lookup; the sink
-still checks its own grant before publishing. A pair lookup is not a lease:
-both peers check their local gates before posting. No peer lookup can fence
-an already posted receive.
+The Linux adapter owns the ublk queue, device lifetime and consumer shutdown.
+`run_delegated_read_device` pins an installed read grant for that lifetime and
+accepts a callback for missing frames. `run_peer_read_device` connects the
+same device to the cluster reader. Neither entry point owns a second copy of
+the grant table, cache map or block-assembly rules.
 
-A failed peer fetch stops the device. If the receive error supplies a drain
-handle, the adapter waits for its local completion before asking the owner
-to confirm consumer shutdown. A failed drain or confirmation prevents clean
-return. The library does not choose a replacement source, enroll a holder,
-or attach a device through the CLI.
+| Layer | Responsibility on a peer-backed read |
+| --- | --- |
+| Pool log (`Client`, `FrameSink`, `FrameSource`) | Check the reader offer, look up the current pair at a voter, and use that pair for one transfer. The source checks the pair after authenticating the demand; the sink checks before dialing. |
+| Delegation and cache (`Holder`, `VolumeCache`) | Pin the local grant, verify the map and immutable frame identities, assemble the block privately, and check the gate before publication. `ReaderQueue` passes a missing reference to its callback, never the caller’s buffer. Callback success is not a cache hit. |
+| RDMA stage (`DemandPeer`, `ReceiveDrain`) | Check the peer and fabric route, submit the operation, attribute completions, and retain an observer for an unresolved posted receive. A local completion does not prove remote publication or grant return. |
+| Linux block adapter | Translate the read result to bytes or a device error. On teardown, require receive drain and consumer quiescence. It does not choose voters, interpret TLS replies, or retry a verbs post. |
+
+Before device creation, the sink requests the complete map under its grant
+using a zero-length read. A cold lookup can try each configured voter once
+after transport interruption. Each network attempt has its own pin, round and
+deadline; it cannot merge partial replies or fetch payload. A matching local
+map needs no voter round. The returned slot is only a hint for the recall
+observer and next lookup. For each missing frame, the sink requests a fresh
+pair. A cache hit or known hole needs no pair, but still needs an open local
+read grant at publication.
+
+If a voter confirms that no pair exists, no source connection or receive is
+started for that frame. The adapter returns `EIO` for this block without
+copying a prefix or stopping the device. Absence does not say which holder
+closed: the sink’s own recall observer and publication gate still apply. An
+incomplete lookup, invalid reply, or transfer failure is **not** this case;
+the adapter requests shutdown. If a receive was posted, the sink must drain
+it before the owner confirms consumer shutdown. Neither a failed drain nor a
+failed confirmation permits a clean return. There is no voter payload
+fallback, automatic source replacement, or CLI attachment in this profile.
 
 See the [two-guest ublk check](two-guest-rxe.md#read-through-a-linux-block-device).
 

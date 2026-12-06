@@ -2,7 +2,7 @@
 use super::*;
 use tidefs_canonical_frame::FrameRef;
 use tidefs_delegation_rpc::VolumeCache;
-use tidefs_pool_log::write_rpc::ReaderQueue;
+use tidefs_pool_log::write_rpc::{FrameAvailability, ReaderQueue};
 /// Preload the complete map under `offer`. A fill must install an exact verified
 /// frame in this cache; its return value is not evidence that bytes arrived.
 pub struct ReaderDevice<'a> {
@@ -17,7 +17,9 @@ struct Backend<'a, F> {
     fetch: F,
     stop: Arc<AtomicBool>,
 }
-impl<F: Fn(FrameRef) -> io::Result<()>> BlockVolumeStorageBackend for Backend<'_, F> {
+impl<F: Fn(FrameRef) -> io::Result<FrameAvailability>> BlockVolumeStorageBackend
+    for Backend<'_, F>
+{
     fn is_read_only(&self) -> bool {
         true
     }
@@ -40,10 +42,14 @@ impl<F: Fn(FrameRef) -> io::Result<()>> BlockVolumeStorageBackend for Backend<'_
             return Err(io::Error::from(io::ErrorKind::BrokenPipe).into());
         }
         let mut b = vec![0; BLOCK];
-        if let Err(e) = self.q.read(start, &mut b, &self.fetch) {
-            self.stop.store(true, Ordering::Release);
-            return Err(e.into());
-        };
+        match self.q.read_if_available(start, &mut b, &self.fetch) {
+            Ok(Some(())) => (),
+            Ok(None) => return Err(io::Error::from_raw_os_error(libc::EIO).into()),
+            Err(e) => {
+                self.stop.store(true, Ordering::Release);
+                return Err(e.into());
+            }
+        }
         Ok(BackendReadResult {
             payload: Some(b),
             completion_class: Completed,
@@ -79,6 +85,19 @@ pub fn run_delegated_read_device(
     spec: ReaderDevice<'_>,
     stop: Arc<AtomicBool>,
     fetch: impl Fn(FrameRef) -> io::Result<()>,
+    confirm_consumers_gone: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    serve_reader(
+        spec,
+        stop,
+        |r| fetch(r).map(|()| FrameAvailability::CheckCache),
+        confirm_consumers_gone,
+    )
+}
+pub(super) fn serve_reader(
+    spec: ReaderDevice<'_>,
+    stop: Arc<AtomicBool>,
+    fetch: impl Fn(FrameRef) -> io::Result<FrameAvailability>,
     confirm_consumers_gone: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let ReaderDevice {

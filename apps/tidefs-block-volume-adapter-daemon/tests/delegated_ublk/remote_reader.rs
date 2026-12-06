@@ -98,7 +98,17 @@ fn direct_consumer() {
             Some(libc::EIO)
         );
         assert_eq!(b.0, [0x55; 4096]);
-        println!("owned ublkb{n}: cached direct read survived source return; cold read returned EIO without copying");
+        // A missing source is not revocation of this sink. Reuse the same fd
+        // only after the refused request, without a new attachment or grant.
+        assert_eq!(
+            dev.read_at(&mut b.0, 5 * 4096)
+                .expect("cached block after checked-absent cold miss"),
+            4096
+        );
+        assert_eq!(blake3::hash(&b.0).as_bytes(), expected.as_slice());
+        assert_eq!(dev.read_at(&mut b.0, 7 * 4096).unwrap(), 4096);
+        assert_eq!(b.0, [0; 4096]);
+        println!("owned ublkb{n}: cold miss returned EIO without copying; same fd then served verified block and hole");
         return;
     }
     for (block, hashfile) in [(5, "expected"), (1, "earlier"), (5, "expected")] {

@@ -14,7 +14,6 @@ description = "TideFS block-volume adapter daemon for live ublk serving and host
 
 [dependencies]
 tidefs-rdma-stage = { path = "../../crates/tidefs-rdma-stage", features = ["verbs"], optional = true }
-rustls-pki-types = { version = "1", optional = true }
 tidefs-pool-log = { path = "../../crates/tidefs-pool-log", optional = true }
 tidefs-delegation-rpc = { path = "../../crates/tidefs-delegation-rpc", optional = true }
 tokio = { workspace = true, features = ["rt", "net", "time"], optional = true }
@@ -34,8 +33,8 @@ tidefs-types-package-profile-catalog = { workspace = true }
 
 [features]
 delegated-volume = ["dep:tidefs-pool-log", "dep:tidefs-delegation-rpc", "dep:tokio"]
-delegated-peer-reader = ["delegated-volume", "dep:tidefs-rdma-stage", "dep:rustls-pki-types"]
-native-reader-tests = ["delegated-peer-reader"]
+delegated-peer-reader = ["delegated-volume", "tidefs-pool-log/delegated-frame-sink"]
+native-reader-tests = ["delegated-peer-reader", "dep:tidefs-rdma-stage"]
 ublk-host = []
 
 [[bin]]

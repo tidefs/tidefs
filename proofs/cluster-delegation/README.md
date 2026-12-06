@@ -273,6 +273,11 @@ context equality; it does not prove TLS or digest collision resistance.
 checked sparse map. Each selected frame must have been observed in a verified
 cache snapshot during the pinned read; the final read gate must still be open.
 `assembled_block_has_witness` traces each private slice back to a snapshot.
+`checked_miss_separates_block_results` connects this to the pair-lookup model:
+a checked absence has a voter snapshot as its witness; a missing allocated
+frame prevents publication of that block. A later block depends on its own
+verified frames and open grant, not on the earlier absence. The theorem does
+not promise that the device or grant remains live.
 `single_slot_snapshots_suffice` checks that the two frames can come from
 different snapshots. `recall_between_demands_stops_read` checks the sink's
 next selection and final publication after the read grant closes. It does

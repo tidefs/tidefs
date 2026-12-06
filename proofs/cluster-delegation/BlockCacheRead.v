@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import List PeanoNat Bool.
-Require Import Holder CachePublish SparseFill.
+Require Import Holder CachePublish SparseFill PairLookup.
 Import ListNotations.
 (* An installed map supplies the entire list of allocated frame identities in
    the requested block. None means unknown, not a sparse block. A cache entry
@@ -67,3 +67,18 @@ Proof. intros first_ok C; simpl. split.
    + unfold next_demand. now rewrite (recalled_fill_cannot_publish h closed g root view es C).
    + now apply late_block_refuses.
 Qed.
+
+(* The absence is a decision about a pair, not a hole in the logical volume
+   or a recall of the sink. The next block has its own cache and gate checks;
+   both may have changed since the refused demand. *)
+Theorem checked_miss_separates_block_results attempts sink src cert g idx digest
+    h lo hi rows missing resident later next_need next_resident :
+ observe_pair attempts sink src cert g idx digest Sink=Some None ->
+ In missing rows -> touches lo hi missing=true -> resident (identity missing)=false ->
+ (exists t, In (Validated t) attempts /\ lookup t sink src cert g idx digest Sink=None) /\
+ complete_block h g digest digest (required lo hi (Some rows)) resident=None /\
+ (forall staged refs, complete_block later g digest staged next_need next_resident=Some refs <->
+    next_need=Some refs /\ Forall (fun n=>next_resident n=true) refs /\ publishable later g digest staged=true).
+Proof. intros A M T P. split.
+ - exact (checked_decision_witness _ _ _ _ _ _ _ _ _ A).
+ - split; [eapply missing_allocation_refuses; eauto | intros; apply complete_block_exact]. Qed.
