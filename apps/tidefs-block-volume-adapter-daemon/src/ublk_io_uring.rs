@@ -7,6 +7,8 @@
 // pread/pwrite calls in BlockVolumeFileImage.
 #![allow(unsafe_code)]
 
+mod write_mode;
+
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 
@@ -201,11 +203,13 @@ impl UblkIoUringDispatcher {
         self.reap_one(tag)
     }
 
+    /// Keep the shared file status flags stable until the write completes.
     pub fn write_at(
         &mut self,
         offset: u64,
         src: &[u8],
     ) -> Result<usize, UblkIoUringDispatcherError> {
+        self.check_write_mode(true)?;
         let len = src.len().min(u32::MAX as usize) as u32;
         let tag = self.alloc_tag();
         let write_sqe = opcode::Write::new(
@@ -238,6 +242,11 @@ impl UblkIoUringDispatcher {
     /// A data-free FUA write still requires write access. Append mode is fine:
     /// the fsync does not issue a positioned write or change the file length.
     pub(crate) fn flush_write_barrier(&mut self) -> Result<(), UblkIoUringDispatcherError> {
+        self.check_write_mode(false)?;
+        self.flush()
+    }
+
+    fn check_write_mode(&self, positioned: bool) -> Result<(), UblkIoUringDispatcherError> {
         // SAFETY: F_GETFL takes only the backing fd and returns its current flags.
         let flags = unsafe { libc::fcntl(self.backing_fd.as_raw_fd(), libc::F_GETFL) };
         if flags < 0 {
@@ -245,10 +254,11 @@ impl UblkIoUringDispatcher {
                 crate::flush_receipt::raw_errno(&std::io::Error::last_os_error()),
             ));
         }
-        if !matches!(flags & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR) {
-            return Err(UblkIoUringDispatcherError::BackingStoreError(-libc::EBADF));
-        }
-        self.flush()
+        write_mode::check(
+            matches!(flags & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR),
+            flags & libc::O_APPEND != 0,
+            positioned,
+        )
     }
 
     pub fn flush(&mut self) -> Result<(), UblkIoUringDispatcherError> {
@@ -328,11 +338,13 @@ impl UblkIoUringDispatcher {
         Ok(tag)
     }
 
+    /// Keep the shared file status flags stable until this request completes, not just until submission.
     pub fn submit_write(
         &mut self,
         offset: u64,
         src: &[u8],
     ) -> Result<u64, UblkIoUringDispatcherError> {
+        self.check_write_mode(true)?;
         let len = src.len().min(u32::MAX as usize) as u32;
         let tag = self.alloc_tag();
         let write_sqe = opcode::Write::new(
@@ -556,6 +568,7 @@ impl UblkIoUringDispatcher {
     }
 
     fn zero_fill_at(&self, offset: u64, len: u64) -> Result<(), UblkIoUringDispatcherError> {
+        self.check_write_mode(true)?;
         if offset > i64::MAX as u64 {
             return Err(UblkIoUringDispatcherError::InvalidDescriptor);
         }
@@ -697,6 +710,94 @@ mod tests {
         let mut bytes = [0; 4];
         file.read_exact_at(&mut bytes, 0).unwrap();
         assert_eq!(&bytes, b"kept");
+    }
+
+    #[test]
+    fn backing_mode_checks_current_flags_on_blocking_writes() {
+        use std::io::{Seek, SeekFrom};
+        use std::os::unix::fs::FileExt;
+        let mut file = create_tempfile_with_data(b"abcd");
+        file.seek(SeekFrom::Start(2)).unwrap();
+        let mut d = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+        // SAFETY: this test owns the shared open file description; the flag
+        // changes occur between operations, never concurrently with a write.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0);
+        assert_eq!(
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags | libc::O_APPEND) },
+            0
+        );
+        let written = d.write_at(0, b"X");
+        assert_eq!(
+            (
+                written,
+                file.metadata().unwrap().len(),
+                d.next_tag,
+                d.queue_processed()
+            ),
+            (
+                Err(UblkIoUringDispatcherError::InvalidDescriptor),
+                4,
+                0,
+                false
+            )
+        );
+        let mut actual = [0; 4];
+        assert_eq!(d.read_at(0, &mut actual).unwrap(), 4);
+        assert_eq!(&actual, b"abcd");
+        assert_eq!(
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags) },
+            0
+        );
+        assert_eq!(d.write_at(1, b"Z").unwrap(), 1);
+        file.read_exact_at(&mut actual, 0).unwrap();
+        assert_eq!(
+            (
+                actual,
+                file.stream_position().unwrap(),
+                file.metadata().unwrap().len()
+            ),
+            (*b"aZcd", 2, 4)
+        );
+    }
+
+    #[test]
+    fn backing_mode_rejects_append_before_queueing_or_zero_filling() {
+        use std::os::unix::fs::FileExt;
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        temp.as_file().write_all_at(b"abcd", 0).unwrap();
+        let append = std::fs::OpenOptions::new()
+            .append(true)
+            .open(temp.path())
+            .unwrap();
+        let mut d = UblkIoUringDispatcher::new(append.as_fd()).unwrap();
+        assert_eq!(
+            d.submit_write(1, b"X"),
+            Err(UblkIoUringDispatcherError::InvalidDescriptor)
+        );
+        assert_eq!(
+            d.zero_fill_at(1, 2),
+            Err(UblkIoUringDispatcherError::InvalidDescriptor)
+        );
+        assert_eq!(
+            (d.next_tag, d.inflight_count(), d.queue_processed()),
+            (0, 0, false)
+        );
+        assert_eq!(temp.as_file().metadata().unwrap().len(), 4);
+        let mut actual = [0; 4];
+        temp.as_file().read_exact_at(&mut actual, 0).unwrap();
+        assert_eq!(&actual, b"abcd");
+    }
+
+    #[test]
+    fn backing_mode_refuses_read_only_before_allocating_a_tag() {
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        let ro = std::fs::File::open(temp.path()).unwrap();
+        let mut d = UblkIoUringDispatcher::new(ro.as_fd()).unwrap();
+        let error = UblkIoUringDispatcherError::BackingStoreError(-libc::EBADF);
+        assert_eq!(d.write_at(0, b"X"), Err(error));
+        assert_eq!(d.submit_write(0, b"X"), Err(error));
+        assert_eq!((d.next_tag, d.inflight_count(), d.error_ops), (0, 0, 0));
     }
 
     #[test]
