@@ -26,7 +26,9 @@ pub use cache::{
 mod frame_use;
 pub use frame_use::FrameUse;
 mod holder;
-pub use holder::{Access, BoundView, GateError, GrantOffer, Holder, ReturnPermit, Scope, Use};
+pub use holder::{
+    Access, BoundView, GateError, GrantOffer, GrantWatch, Holder, ReturnPermit, Scope, Use,
+};
 
 pub const ALPN: &[u8] = b"tidefs-return/1";
 pub const RECORD_BYTES: usize = 108;

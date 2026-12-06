@@ -2,6 +2,8 @@
 //! Authenticated one-call streams. No client-supplied WAL bytes or claimed
 //! credential fingerprint reach the state machine. A missing reply is unknown.
 mod acquire;
+mod recall_worker;
+pub use recall_worker::{RecallWorker, ReleaseReceipt};
 mod release;
 pub const CLOSE_ALPN: &[u8] = b"tidefs-self-close/1";
 mod read;
@@ -61,6 +63,7 @@ pub struct Client {
     leaf: CertificateDer<'static>,
     round: AtomicU64,
     calls: Semaphore,
+    recall_calls: Semaphore,
 }
 impl Client {
     pub fn new(
@@ -103,6 +106,7 @@ impl Client {
             tls: tls::client(ALPN, roots, chain, key)?,
             round: AtomicU64::new(1),
             calls: Semaphore::new(12),
+            recall_calls: Semaphore::new(2),
         })
     }
     fn credit(&self) -> io::Result<tokio::sync::SemaphorePermit<'_>> {
@@ -112,11 +116,19 @@ impl Client {
     }
     fn admission(&self) -> io::Result<(tokio::sync::SemaphorePermit<'_>, Nz)> {
         let credit = self.credit()?;
+        Ok((credit, self.next_round()?))
+    }
+    fn recall_credit(&self) -> io::Result<tokio::sync::SemaphorePermit<'_>> {
+        self.recall_calls
+            .try_acquire()
+            .map_err(|_| io::ErrorKind::WouldBlock.into())
+    }
+    fn next_round(&self) -> io::Result<Nz> {
         let n = self
             .round
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |r| r.checked_add(1))
             .map_err(|_| io::Error::other("round exhausted"))?;
-        Ok((credit, Nz::new(n).unwrap()))
+        Ok(Nz::new(n).unwrap())
     }
     async fn connect(
         p: &Peer,

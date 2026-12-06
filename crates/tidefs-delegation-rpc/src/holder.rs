@@ -51,6 +51,7 @@ struct Gate {
     stopped: u64,
     active: Option<GrantOffer>,
     pins: usize,
+    watching: bool,
 }
 impl Gate {
     fn settle(&mut self) {
@@ -135,6 +136,22 @@ impl Holder {
             }
         }
     }
+    /// One recall observer for the exact installed grant. This is not an IO pin:
+    /// the observer must not prevent the work it watches from draining.
+    pub fn watch(&self, offer: GrantOffer) -> Result<GrantWatch<'_>, GateError> {
+        let mut gate = self.lock()?;
+        if gate.active != Some(offer) {
+            return Err(GateError::NoGrant);
+        }
+        if gate.watching {
+            return Err(GateError::Occupied);
+        }
+        gate.watching = true;
+        Ok(GrantWatch {
+            holder: self,
+            offer,
+        })
+    }
     /// Pin the exact grant for a new use. Timeouts/cancellation do not complete
     /// the work; losing a token intentionally leaves a pin requiring fencing.
     pub fn begin(&self, serial: NonZeroU64, mode: Access) -> Result<Use<'_>, GateError> {
@@ -176,6 +193,28 @@ impl Holder {
             leaf: self.leaf.clone(),
             tls: self.tls.clone(),
         }))
+    }
+}
+
+/// Exclusive observation only. Dropping this token does not alter the active
+/// grant, retirement floor, or outstanding use count.
+pub struct GrantWatch<'a> {
+    holder: &'a Holder,
+    offer: GrantOffer,
+}
+impl GrantWatch<'_> {
+    pub fn offer(&self) -> GrantOffer {
+        self.offer
+    }
+    pub fn holder(&self) -> &Holder {
+        self.holder
+    }
+}
+impl Drop for GrantWatch<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.holder.lock() {
+            g.watching = false
+        }
     }
 }
 
