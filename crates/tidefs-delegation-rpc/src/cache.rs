@@ -54,12 +54,16 @@ struct CacheState {
     map: Option<inline::Map>,
 }
 impl CacheState {
-    fn insert(&mut self, e: Entry) {
-        if self
-            .frames
+    // A canonical frame reference does not include its pool. Every retained
+    // payload lookup, including duplicate detection, must check both.
+    fn payload(&self, pool: [u8; 16], frame: &FrameRef) -> Option<&Arc<[u8]>> {
+        self.frames
             .iter()
-            .any(|entry| entry.pool == e.pool && entry.frame == e.frame)
-        {
+            .find(|e| e.pool == pool && e.frame == *frame)
+            .map(|e| &e.data)
+    }
+    fn insert(&mut self, e: Entry) {
+        if self.payload(e.pool, &e.frame).is_some() {
             return;
         }
         if self.frames.len() == self.limit {
@@ -136,10 +140,8 @@ impl VolumeCache {
                     .state
                     .lock()
                     .map_err(|_| CacheReadError::Poisoned)?
-                    .frames
-                    .iter()
-                    .find(|e| e.pool == s.pool && e.frame == frame)
-                    .map(|e| e.data.clone());
+                    .payload(s.pool, &frame)
+                    .cloned();
                 let data = match hit {
                     Some(d) => d,
                     None => {

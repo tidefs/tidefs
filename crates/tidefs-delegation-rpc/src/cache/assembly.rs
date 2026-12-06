@@ -10,14 +10,10 @@ pub struct InlineAssembly<'a> {
 impl CacheState {
     // Copy only the overlap named by the pinned map, never by ordinal alone.
     fn capture_slice(&self, range: InlineRange, bytes: &mut [u8], r: &FrameRef) -> bool {
-        let Some(e) = self
-            .frames
-            .iter()
-            .find(|e| e.pool == range.scope.pool && e.frame == *r)
-        else {
+        let Some(data) = self.payload(range.scope.pool, r) else {
             return false;
         };
-        inline::copy_overlap(range, bytes, r, &e.data);
+        inline::copy_overlap(range, bytes, r, data);
         true
     }
 }

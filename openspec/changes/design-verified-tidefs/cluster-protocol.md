@@ -295,6 +295,11 @@ private bytes only. The final gate check, map and frame installation, and destin
 atomic with respect to recall. Discarding a private TCP read cannot leave a
 kernel or NIC writing into the caller's memory.
 
+The cache keys each retained payload by pool and full canonical frame
+reference. Two pools can have identical frame references: installing one
+pool's map does not make the other pool's payload a hit. Local reads, block
+assembly and peer sends all use the same lookup.
+
 Two local readers can use the same verified frames without sharing a grant.
 The client checks its credential and domain before inspecting a holder's
 map, including when a peer requests a frame by reference. A staged cache hit

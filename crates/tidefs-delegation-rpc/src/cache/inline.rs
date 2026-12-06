@@ -102,15 +102,15 @@ impl Map {
             && (self.pool, self.dataset, self.root) == (scope.pool, scope.dataset, view.root_digest)
     }
     // Only called with a validated range and a checked map. Caller owns private bytes.
-    fn render(
+    fn render<'a>(
         &self,
         q: InlineRange,
         bytes: &mut [u8],
-        mut get: impl FnMut(&FrameRef) -> Option<Arc<[u8]>>,
+        mut get: impl FnMut(&FrameRef) -> Option<&'a [u8]>,
     ) -> bool {
         for r in self.refs.iter().filter(|r| q.covers(r.key.ordinal)) {
             let Some(data) = get(r) else { return false };
-            copy_overlap(q, bytes, r, &data);
+            copy_overlap(q, bytes, r, data);
         }
         true
     }
@@ -166,11 +166,7 @@ impl VolumeCache {
             .filter(|m| m.matches(range.scope, range.view))
         {
             if map.render(range, &mut staged.bytes, |r| {
-                state
-                    .frames
-                    .iter()
-                    .find(|e| e.pool == map.pool && e.frame == *r)
-                    .map(|e| e.data.clone())
+                state.payload(map.pool, r).map(AsRef::as_ref)
             }) {
                 return Ok(InlineLookup::Hit(staged));
             }
@@ -197,15 +193,8 @@ impl<'a> InlineFill<'a> {
             .as_ref()
             .filter(|m| m.matches(q.scope, q.view))
             .ok_or(CacheReadError::WrongView)?;
-        Ok(m.refs
-            .iter()
-            .filter(|r| {
-                q.covers(r.key.ordinal)
-                    && !state
-                        .frames
-                        .iter()
-                        .any(|e| e.pool == m.pool && e.frame == **r)
-            })
+        Ok(m.touched(q)
+            .filter(|r| state.payload(m.pool, r).is_none())
             .copied()
             .collect())
     }
@@ -240,7 +229,7 @@ impl<'a> InlineFill<'a> {
                 .fills
                 .iter()
                 .find(|e| e.frame == *r)
-                .map(|e| e.data.clone())
+                .map(|e| e.data.as_ref())
         });
         if !ok {
             return Err(CacheReadError::InvalidFrame);
@@ -279,10 +268,8 @@ impl VolumeCache {
             .state
             .lock()
             .map_err(|_| CacheReadError::Poisoned)?
-            .frames
-            .iter()
-            .find(|e| e.pool == pool && e.frame == r)
-            .map(|e| e.data.clone());
+            .payload(pool, &r)
+            .cloned();
         let Some(data) = data else {
             pin.publish_read(|| ())?;
             return Err(CacheReadError::NotCached);
