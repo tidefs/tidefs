@@ -80,14 +80,20 @@ impl FrameSink<'_> {
         self.slot
     }
     /// Drive the owner runtime (including its I/O driver on current-thread
-    /// runtimes). Checked absence happens before dialing;
-    /// errors after a post cannot be mistaken for that decision.
+    /// runtimes). Only a verified pair can start a peer connection.
     pub fn fetch(&mut self, rt: &Runtime, r: FrameRef) -> io::Result<FrameAvailability> {
         if self.pending.is_some() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
+        // An interrupted lookup supplied neither a pair nor frame bytes. No
+        // peer connection or receive exists yet. Don't retire the device for
+        // this miss, or treat a later transport failure as safe to retry.
         let (slot, pair) =
-            rt.block_on(self.client.locate_read_pair_outcome(self.slot, self.lookup))?;
+            match rt.block_on(self.client.locate_read_pair_outcome(self.slot, self.lookup)) {
+                Ok(answer) => answer,
+                Err(e) if super::interrupted(&e) => return Ok(FrameAvailability::Unavailable),
+                Err(e) => return Err(e),
+            };
         self.slot = slot;
         let Some(pair) = pair else {
             return Ok(FrameAvailability::Unavailable);

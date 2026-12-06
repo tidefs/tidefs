@@ -75,8 +75,8 @@ impl ReaderQueue<'_> {
                 let mut assembly = m.assemble().map_err(read::cache_err)?;
                 while let Some(r) = assembly.next_frame().map_err(read::cache_err)? {
                     let availability = fetch(r)?;
-                    // A checked-absent peer cannot supply this frame, but an
-                    // independent fill may already have installed it locally.
+                    // Even when discovery supplied no route, an independent
+                    // fill may already have installed the verified frame.
                     match assembly.capture() {
                         Ok(()) => (),
                         Err(CacheReadError::NotCached)

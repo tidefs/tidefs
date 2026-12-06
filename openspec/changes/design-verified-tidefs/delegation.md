@@ -535,6 +535,13 @@ consumer even after the device disappears. A separate
 the leader after the sink posts a receive but before the matching source send.
 A definite late completion can retire that receive without installing its frame.
 
+An already attached reader treats an interrupted pair lookup as a failure
+of that frame request, not a recall or a checked absence. It does not dial
+the source. If the required frame is still missing, the block read fails
+without publishing a prefix. A later request rechecks the grant and cache;
+a cold retry needs fresh discovery. This rule does not cover authentication
+or decoding errors, errors on the peer connection, or an outstanding receive.
+
 ### RXE across two Linux kernels
 
 The [two-guest check](two-guest-rxe.md) places the receiver on a second guest
