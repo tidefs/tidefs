@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use std::path::Path;
-use tidefs_local_member::{AttachedNamespace, DatasetId, Error, MemberIdentity};
+use tidefs_local_member::{AttachedNamespace, DatasetId, Error, MemberIdentity, RootExpectation};
 
 #[cfg(target_os = "linux")]
 #[path = "file_worker.rs"]
@@ -187,13 +187,13 @@ impl FileExport {
         path: &Path,
         member: MemberIdentity,
         dataset: DatasetId,
-        minimum: u64,
+        expectation: impl Into<RootExpectation>,
         guest_owner: (u32, u32),
         max_nodes: usize,
         memory: FileQueueMemory,
     ) -> std::result::Result<Self, Error> {
         Ok(Self::from_namespace(
-            AttachedNamespace::read_only(path, member, dataset, minimum)?,
+            AttachedNamespace::read_only(path, member, dataset, expectation)?,
             guest_owner,
             Grant::READ_ONLY,
             max_nodes,

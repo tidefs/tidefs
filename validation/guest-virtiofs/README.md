@@ -28,6 +28,8 @@ TIDEFS_PROBE_KERNEL="$kernel" TIDEFS_PROBE_INITRD="$probe_dir/initrd.gz" \
 
 Set `TIDEFS_PROBE_QEMU` to use a specific QEMU binary. Remove the generated initrd when finished. Look for **one passed test**: the mounted case is Linux-only and is ignored unless selected. Omit `--ignored` and the test name to run the acceptance check and, on Linux, the worker handoff rejection test without QEMU. Cargo supplies the worker executable; when copying the test to another Linux machine, also copy the matching worker and point `TIDEFS_PROBE_WORKER` at it.
 
+With the same assets, select `linux::refuse_retained_root_before_serving_guest_files` to check a stale expected digest. The worker must exit with `RootDigestMismatch` without returning queue positions or serving file bytes. A guest-side mount marker is not a successful file read.
+
 ## What counts as a pass
 
 The host requires fifteen guest observations in order: read-only mount, rejected mutation attempts, `ENOENT` for the missing name, six-byte `dd` match, binary `cat` match, successful data and hole seeks, successful file sync and continued read, empty attribute lists, `ENODATA` for `user.absent`, matching filesystem space on the root and a file, an exact `ls -1 /mnt` listing (`other` and `records`), successful directory sync and enumeration on the same descriptor, matching owner and non-owner access results, successful unmount, and successful guest init completion. It separately requires a successful backend result with queue positions, a zero QEMU exit and empty QEMU stderr. A missing, extra or out-of-order probe marker fails the test. The host gives QEMU 45 seconds; a timeout aborts the run rather than treating an incomplete transcript as a pass. On failure it reports the backend result, QEMU status, diagnostic stream and guest serial output.
@@ -84,6 +86,8 @@ The positive run used QEMU 7.2.22 and Linux 6.1.0-50-arm64. The missing-name che
 
 ## Mounted unlink
 
+`--expected-root-digest DIGEST` pins a read-only session. To edit, use a single `--allow-OP DIGEST` or `--allow-ops OP[,OP...] DIGEST`. Valid operations are `create`, `link`, `rename`, `resize`, `unlink`, and `write`. The worker passes that exact set to the guest file handlers only after the common member layer checks the selected root under lock. A retained predecessor cannot activate the export. A Linux mount marker alone is not a storage reply.
+
 With the same kernel, worker, and freshly built initramfs as the read-only test, run:
 
 ```sh
@@ -94,6 +98,8 @@ cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test moun
 This test creates a fresh member. It explicitly grants the worker permission to unlink files from the selected root, then mounts it `rw` in the guest. The guest opens `other`, unlinks it, checks `ENOENT` on a new open, reads the original six bytes from the still-open descriptor, and syncs the directory. After unmount and worker exit, a host reader verifies the deletion and all 4,032 bytes of `records`. This test covers a normally completed operation and clean shutdown. It does not exercise a crash, concurrent namespace writers, or general writable mounts.
 
 ## Rename and worker loss
+
+`linux::refuse_retained_root_before_guest_rename` starts the worker with `--allow-rename` and the digest of the immediately preceding root. Both copies of that root are still valid. The worker must return `RootDigestMismatch` without reporting final queue positions or changing any member bytes.
 
 With the same disposable guest and worker, run:
 

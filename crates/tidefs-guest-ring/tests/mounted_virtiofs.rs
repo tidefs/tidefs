@@ -301,57 +301,92 @@ mod linux {
     #[test]
     #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
     fn mount_read_unmount() {
-        mount_probe(Probe::ReadOnly);
+        mount_probe(Probe::ReadOnly, false);
     }
     #[test]
     #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
     fn mount_unlink_sync_recover() {
-        mount_probe(Probe::Unlink);
+        mount_probe(Probe::Unlink, false);
     }
     #[test]
     #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
     fn synced_guest_replace_survives_worker_loss() {
-        mount_probe(Probe::RenameCut);
+        mount_probe(Probe::RenameCut, false);
     }
     #[test]
     #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
     fn synced_guest_file_write_survives_worker_loss() {
-        mount_probe(Probe::WriteCut);
+        mount_probe(Probe::WriteCut, false);
     }
     #[test]
     #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
     fn synced_guest_regrowth_survives_worker_loss() {
-        mount_probe(Probe::ResizeCut);
+        mount_probe(Probe::ResizeCut, false);
     }
     #[test]
     #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
     fn synced_guest_hard_link_survives_worker_loss() {
-        mount_probe(Probe::LinkCut);
+        mount_probe(Probe::LinkCut, false);
     }
     #[test]
     #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
     fn synced_staging_file_does_not_replace_destination() {
-        mount_probe(Probe::StageCut);
+        mount_probe(Probe::StageCut, false);
     }
     #[test]
     #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
     fn synced_install_preserves_old_open_reader() {
-        mount_probe(Probe::InstallCut);
+        mount_probe(Probe::InstallCut, false);
     }
     #[test]
     #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
     fn exclusive_guest_create_survives_worker_loss() {
-        mount_probe(Probe::CreateCut);
+        mount_probe(Probe::CreateCut, false);
     }
     #[test]
     #[ignore = "requires QEMU guest assets, tidefsctl, /dev/fuse, and fusermount"]
     fn guest_to_host_fuse_exact_root_handoff() {
-        mount_probe(Probe::HostHandoff);
+        mount_probe(Probe::HostHandoff, false);
     }
     #[test]
     #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
     fn refuse_retained_root_before_guest_resize() {
-        mount_probe(Probe::StaleResize);
+        mount_probe(Probe::ResizeCut, true);
+    }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn refuse_retained_root_before_serving_guest_files() {
+        mount_probe(Probe::ReadOnly, true);
+    }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn refuse_retained_root_before_guest_unlink() {
+        mount_probe(Probe::Unlink, true);
+    }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn refuse_retained_root_before_guest_file_write() {
+        mount_probe(Probe::WriteCut, true);
+    }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn refuse_retained_root_before_guest_rename() {
+        mount_probe(Probe::RenameCut, true);
+    }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn refuse_retained_root_before_guest_link() {
+        mount_probe(Probe::LinkCut, true);
+    }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn refuse_retained_root_before_guest_create_and_write() {
+        mount_probe(Probe::CreateCut, true);
+    }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn refuse_retained_root_before_guest_save_and_install() {
+        mount_probe(Probe::InstallCut, true);
     }
     #[derive(PartialEq, Eq, Clone, Copy)]
     enum Probe {
@@ -360,24 +395,22 @@ mod linux {
         RenameCut,
         WriteCut,
         ResizeCut,
-        StaleResize,
         LinkCut,
         StageCut,
         InstallCut,
         CreateCut,
         HostHandoff,
     }
-    fn mount_probe(probe: Probe) {
+    fn mount_probe(probe: Probe, stale: bool) {
         let edit = probe != Probe::ReadOnly;
         let write = probe == Probe::WriteCut;
-        let stale = probe == Probe::StaleResize;
-        let resize = matches!(probe, Probe::ResizeCut | Probe::StaleResize);
+        let resize = probe == Probe::ResizeCut;
         let (mode, completed) = match probe {
             Probe::ReadOnly => ("ro", None),
             Probe::Unlink => ("unlink", None),
             Probe::RenameCut => ("rename", Some("replace-synced")),
             Probe::WriteCut => ("write", Some("write-synced")),
-            Probe::ResizeCut | Probe::StaleResize => ("resize", Some("resize-synced")),
+            Probe::ResizeCut => ("resize", Some("resize-synced")),
             Probe::LinkCut => ("link", Some("link-synced")),
             Probe::HostHandoff => ("handoff", None),
             Probe::CreateCut => ("create", Some("create-synced")),
@@ -524,22 +557,23 @@ mod linux {
             let worker_out = t.path().join("worker.stdout");
             let worker_err = t.path().join("worker.stderr");
             let mut cmd = worker_command(input, &member, pid, size);
-            if edit {
-                let selected = if stale { previous } else { stamp };
-                let hex = selected
+            let selected = if stale { previous } else { stamp };
+            if matches!(probe, Probe::CreateCut | Probe::HostHandoff) {
+                cmd.args(["--allow-ops", "create,write"]);
+            } else if save {
+                cmd.args(["--allow-ops", "resize,write,rename"]);
+            } else if edit {
+                cmd.arg(format!("--allow-{mode}"));
+            } else {
+                cmd.arg("--expected-root-digest");
+            }
+            cmd.arg(
+                selected
                     .digest
                     .iter()
                     .map(|b| format!("{b:02x}"))
-                    .collect::<String>();
-                if matches!(probe, Probe::CreateCut | Probe::HostHandoff) {
-                    cmd.args(["--allow-ops", "create,write"]);
-                } else if save {
-                    cmd.args(["--allow-ops", "resize,write,rename"]);
-                } else {
-                    cmd.arg(format!("--allow-{mode}"));
-                }
-                cmd.arg(hex);
-            }
+                    .collect::<String>(),
+            );
             let mut worker = Managed(
                 cmd.stdout(File::create(&worker_out)?)
                     .stderr(File::create(&worker_err)?)
@@ -553,7 +587,7 @@ mod linux {
                     || !log(&worker_out)?.is_empty()
                 {
                     return Err(io::Error::other(format!(
-                        "expected stale resize refusal; worker {status}: {msg}"
+                        "expected stale {mode} refusal; worker {status}: {msg}"
                     )));
                 }
                 return Ok(None);
@@ -626,7 +660,7 @@ mod linux {
             }
             read_bases(&log(&worker_out)?).map(Some)
         })();
-        if backend.is_err() || cut {
+        if backend.is_err() || cut || stale {
             let _ = vm.0.kill();
         }
         let status = vm.wait_until(end);
@@ -641,10 +675,11 @@ mod linux {
             assert!(
                 !serial
                     .lines()
-                    .any(|l| l.trim_end() == "TIDEFS-MOUNT:resize-synced"),
+                    .filter_map(|s| s.trim_end().strip_prefix("TIDEFS-MOUNT:"))
+                    .any(|m| m.ends_with("-synced") || m.ends_with("-matched") || m == "guest-ok"),
                 "{serial}"
             );
-            assert!(unchanged, "refused resize changed member bytes");
+            assert!(unchanged, "refused {mode} changed member bytes");
             return;
         }
         let lock_trace = serial

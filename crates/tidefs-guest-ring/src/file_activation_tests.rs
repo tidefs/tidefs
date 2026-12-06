@@ -77,7 +77,16 @@ impl Rig {
     }
 }
 fn serve(peer: UnixStream, file: &File, path: &Path) -> Result<Option<FileQueueBases>> {
-    serve_authorized_file_peer(
+    serve_at(peer, file, path, 0, FileAccess::ReadOnly(None))
+}
+fn serve_at(
+    peer: UnixStream,
+    file: &File,
+    path: &Path,
+    minimum: u64,
+    access: FileAccess,
+) -> Result<Option<FileQueueBases>> {
+    serve_with_access(
         peer,
         file,
         FileRamWindow {
@@ -89,11 +98,12 @@ fn serve(peer: UnixStream, file: &File, path: &Path) -> Result<Option<FileQueueB
             path,
             member: ID,
             dataset: FS,
-            minimum: 0,
+            minimum,
             guest_open_abi: crate::GuestOpenAbi::Strict,
             guest_owner: OWNER,
             max_nodes: 1,
         },
+        access,
     )
 }
 fn sockets() -> (UnixStream, UnixStream) {
@@ -131,12 +141,65 @@ fn each_missing_setup_item_leaves_a_posted_init_untouched() {
 fn last_enable_activates_both_queues_and_disconnect_fences_them() {
     let (t, node) = fixture();
     let path = t.path().join("member");
+    let stamp = || {
+        tidefs_local_member::MemberReader::open(&path, ID)
+            .unwrap()
+            .recover_pool(0)
+            .unwrap()
+            .stamp()
+    };
+    let old = stamp();
+    drop(LocalPool::import(&path, ID, 0).unwrap());
+    let tip = stamp();
+    let floor = old.generation.get();
+    let current = FileAccess::ReadOnly(Some(tip.digest));
+    // Complete setup with INIT already posted. A retained predecessor still
+    // meets the floor, but must not publish the waiting reply or touch RAM.
+    let saved = std::fs::read(&path).unwrap();
+    for access in [
+        FileAccess::ReadOnly(Some(old.digest)),
+        FileAccess::Edit(crate::FileGrants::UNLINK, old.digest),
+        FileAccess::Edit(crate::FileGrants::RENAME, old.digest),
+        FileAccess::Edit(crate::FileGrants::WRITE, old.digest),
+        FileAccess::Edit(crate::FileGrants::LINK, old.digest),
+        FileAccess::Edit(crate::FileGrants::RESIZE, old.digest),
+        FileAccess::Edit(crate::FileGrants::CREATE, old.digest),
+        FileAccess::Edit(
+            crate::FileGrants::CREATE.union(crate::FileGrants::WRITE),
+            old.digest,
+        ),
+        FileAccess::Edit(
+            crate::FileGrants::RESIZE
+                .union(crate::FileGrants::WRITE)
+                .union(crate::FileGrants::RENAME),
+            old.digest,
+        ),
+    ] {
+        let rig = Rig::new();
+        let before = read::<4096>(&rig.g, 0);
+        let (mut tx, rx) = sockets();
+        rig.all_except(&mut tx, 12);
+        rig.send(&mut tx, 12);
+        let e = serve_at(rx, &rig.file, &path, floor, access)
+            .err()
+            .expect("stale digest activated the guest export");
+        assert!(
+            matches!(
+                e.get_ref()
+                    .and_then(|e| e.downcast_ref::<tidefs_local_member::Error>()),
+                Some(tidefs_local_member::Error::RootDigestMismatch)
+            ),
+            "{e}"
+        );
+        assert_eq!(read::<4096>(&rig.g, 0), before);
+        assert!(std::fs::read(&path).unwrap() == saved);
+    }
     let mut rig = Rig::new();
     let approved = rig.file.try_clone().unwrap();
     let (mut tx, rx) = sockets();
     let before = read::<4096>(&rig.g, 0);
     thread::scope(|scope| {
-        let worker = scope.spawn(move || serve(rx, &approved, &path));
+        let worker = scope.spawn(move || serve_at(rx, &approved, &path, floor, current));
         let _guard = Guard(tx.try_clone().unwrap());
         setup(&mut tx);
         rig.send(&mut tx, 12);

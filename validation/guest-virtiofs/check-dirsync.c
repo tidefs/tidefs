@@ -11,11 +11,23 @@
 #include <sys/syscall.h>
 #include <linux/fs.h>
 
+/* A namespace edit must not acquire file-data writes, even on a rw mount. */
+static int reject_write_open(int dir)
+{
+    errno = 0;
+    int fd = openat(dir, "records", O_WRONLY);
+    if (fd < 0 && errno == EROFS) return 0;
+    if (fd >= 0) close(fd);
+    fputs("namespace-only grant did not refuse write-open with EROFS\n", stderr);
+    return 1;
+}
+
 /* Keep both descriptors open across the last unlink. */
 static int unlink_and_sync(void)
 {
     int dir = open("/mnt", O_RDONLY | O_DIRECTORY);
     if (dir < 0) { perror("open root"); return 1; }
+    if (reject_write_open(dir)) return 1;
     int fd = openat(dir, "other", O_RDONLY);
     if (fd < 0) { perror("open other"); return 1; }
     errno = 0;
@@ -44,6 +56,11 @@ static int replace_and_sync(void)
     int src = openat(dir, "records", O_RDONLY), dst = openat(dir, "other", O_RDONLY);
     struct stat ss, ds, ns;
     if (src < 0 || dst < 0 || fstat(src, &ss) || fstat(dst, &ds) || ss.st_ino == ds.st_ino) return 1;
+    if (reject_write_open(dir)) return 1;
+    errno = 0;
+    if (linkat(dir, "records", dir, "alias", 0) != -1 || errno != EPERM) {
+        perror("rename-only link"); return 1;
+    }
     /* This grant must not silently acquire UNLINK. */
     errno = 0;
     if (unlinkat(dir, "other", 0) != -1 || errno != EPERM) { perror("rename-only unlink"); return 1; }
@@ -72,6 +89,14 @@ static int overwrite_and_wait(void)
     if (fd < 0) { perror("open records O_RDWR"); return 1; }
     errno = 0;
     if (ftruncate(fd, 17) != -1 || errno != EPERM) { perror("write-only grant ftruncate"); return 1; }
+    errno = 0;
+    if (rename("/mnt/records", "/mnt/other") != -1 || errno != EPERM) {
+        perror("write-only grant: rename"); return 1;
+    }
+    errno = 0;
+    if (unlink("/mnt/other") != -1 || errno != EPERM) {
+        perror("write-only grant: unlink"); return 1;
+    }
     unsigned char patch[97], actual[97];
     for (unsigned i = 0; i < sizeof(patch); i++) patch[i] = (unsigned char)(i * 43);
     if (pwrite(fd, patch, sizeof(patch), 193) != sizeof(patch)) { perror("pwrite records"); return 1; }
@@ -114,6 +139,11 @@ static int link_and_wait(void)
     int src = openat(dir, "records", O_RDONLY);
     struct stat before, after, alias;
     if (src < 0 || fstat(src, &before) || before.st_nlink != 1) return 1;
+    if (reject_write_open(dir)) return 1;
+    errno = 0;
+    if (renameat(dir, "records", dir, "other") != -1 || errno != EPERM) {
+        perror("link-only rename"); return 1;
+    }
     if (linkat(dir, "records", dir, "alias", 0)) { perror("link records as alias"); return 1; }
     errno = 0;
     if (linkat(dir, "records", dir, "other", 0) != -1 || errno != EEXIST) return 1;
@@ -150,6 +180,8 @@ static int save_and_wait(int before_rename)
     errno=0;
     if (unlinkat(dir,"other",0)!=-1 || errno!=EPERM) { perror("ungranted unlink");return 1; }
     if (fstatat(dir,"other",&ns,0) || ns.st_ino!=os.st_ino || pread(old,actual,sizeof(actual),0)!=6 || memcmp(actual,"second",6)) return 1;
+    errno=0;
+    if (openat(dir,"fresh",O_CREAT|O_EXCL|O_RDWR,0600)!=-1 || errno!=EPERM) { perror("save grant: create"); return 1; }
     if (before_rename) { puts("TIDEFS-MOUNT:stage-synced"); fflush(stdout); for (;;) pause(); }
     if (renameat(dir,"records",dir,"other") || fsync(dir)) { perror("install and sync");return 1; }
     int installed=openat(dir,"other",O_RDONLY);
@@ -168,6 +200,10 @@ static int create_and_sync(int handoff)
     struct stat created, named;
     if (fstat(fd,&created) || created.st_size != 0 || created.st_nlink != 1 ||
         (created.st_mode & 07777) != 0600) return 1;
+    errno=0;
+    if (renameat(dir,"fresh",dir,"other")!=-1 || errno!=EPERM) { perror("create,write grant: rename"); return 1; }
+    errno=0;
+    if (ftruncate(fd,1)!=-1 || errno!=EPERM) { perror("create,write grant: resize"); return 1; }
     unsigned char data[811], readback[812];
     for (size_t i=0;i<sizeof(data);i++) data[i]=(unsigned char)(i*13+1);
     if (pwrite(fd,data,sizeof(data),0)!=sizeof(data)) { perror("write through CREATE handle"); return 1; }
