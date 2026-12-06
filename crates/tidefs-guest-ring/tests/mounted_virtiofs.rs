@@ -621,6 +621,7 @@ mod linux {
                     dataset,
                     stamp.generation.get(),
                     stamp.digest,
+                    fuse_handoff::Mode::Edit,
                     "MemberBusy",
                 )?;
             }
@@ -814,7 +815,7 @@ mod linux {
                 ids[0],
             )
             .unwrap();
-            eprintln!("mounted handoff: guest unmounted; host FUSE rejected busy and stale roots, then verified, updated and renamed the guest inode");
+            eprintln!("mounted handoff: guest unmounted; host FUSE refused stale reads and edits; a pinned reader excluded the writer, then the writer updated and renamed the guest inode");
             return;
         }
         if edit {
