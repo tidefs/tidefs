@@ -45,6 +45,9 @@ check('KeepSize', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/kee
 check('PositionalData', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/positional_data.rs',
       ('positional_exact', 'positional_excludes_cursor', 'mutation_exact', 'fallback_piece_inside'))
 check('BackingBatch', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/batch.rs',
-      ('admitted_exact', 'operation_and_range'))
+      ('admitted_exact', 'operation_and_range', 'blocking_exclusive', 'blocking_refusal_untouched',
+       'live_tag_refuses', 'failed_push_untouched', 'queued_exact', 'queued_reaps_its_owner'))
+check('BlockingRetirement', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/retirement.rs',
+      ('finish_receipt', 'discard_exact', 'return_requires_retirement', 'returning_trace'))
 check('BackingHandle', None, ('capture_live', 'retained', 'release_only_private'))
-print('Checked descriptor shapes, backing ownership, byte ranges, and buffer-free batch operations.')
+print('Checked descriptor shapes, backing ownership, byte ranges, and buffer-free batches, exclusive tags, and blocking retirement.')
