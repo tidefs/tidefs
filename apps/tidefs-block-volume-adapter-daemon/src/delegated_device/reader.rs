@@ -39,17 +39,16 @@ impl<F: Fn(FrameRef) -> io::Result<()>> BlockVolumeStorageBackend for Backend<'_
         if self.stop.load(Ordering::Acquire) {
             return Err(io::Error::from(io::ErrorKind::BrokenPipe).into());
         }
-        let mut b = vec![0; BLOCK];
-        match self.q.read_if_available(start, &mut b, &self.fetch) {
-            Ok(Some(())) => (),
+        let block = match self.q.read_owned_if_available(start, &self.fetch) {
+            Ok(Some(block)) => block,
             Ok(None) => return Err(io::Error::from_raw_os_error(libc::EIO).into()),
             Err(e) => {
                 self.stop.store(true, Ordering::Release);
                 return Err(e.into());
             }
-        }
+        };
         Ok(BackendReadResult {
-            payload: Some(b),
+            payload: Some(block),
             completion_class: Completed,
         })
     }

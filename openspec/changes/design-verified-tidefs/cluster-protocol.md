@@ -322,7 +322,11 @@ read grant. If the holder has already observed recall, it does not call the
 fetcher for the next missing frame. A recall racing an already selected fetch
 still needs the transport's own submission and completion checks. The final
 gate check rejects even a complete block after recall. The [five-guest RXE test](five-guest-rxe.md) exercises
-this with a one-frame source and sink across a voter leader stop.
+this with a one-frame source and sink across a voter leader stop. The read-only
+ublk backend takes ownership of that private block under the same publication
+check as a slice copy. It does not allocate another block for the result or
+lend cache memory. The queue worker still copies the requested sector range
+into the device buffer; consumer and device teardown still precede return.
 
 The socket test reads across an allocation boundary after cold voter restart.
 With the holder data listener stopped, warm bytes and a verified hole remain

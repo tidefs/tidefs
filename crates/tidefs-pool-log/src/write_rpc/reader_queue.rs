@@ -3,7 +3,7 @@
 use super::*;
 use tidefs_canonical_frame::FrameRef;
 use tidefs_delegation_rpc::{
-    Access, CacheReadError, GrantOffer, Holder, InlineLookup, Use, VolumeCache,
+    Access, CacheReadError, GrantOffer, Holder, InlineLookup, PreparedRead, Use, VolumeCache,
     INLINE_BLOCK_BYTES as BLOCK,
 };
 #[must_use = "dropping a live reader attachment strands its device pin"]
@@ -52,9 +52,33 @@ impl ReaderQueue<'_> {
         &self,
         block: usize,
         dst: &mut [u8],
-        mut fetch: impl FnMut(FrameRef) -> io::Result<()>,
+        fetch: impl FnMut(FrameRef) -> io::Result<()>,
     ) -> io::Result<Option<()>> {
-        if dst.len() != BLOCK || block >= crate::VOLUME_BYTES as usize / BLOCK {
+        if dst.len() != BLOCK {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.prepare_if_available(block, fetch)?
+            .map(|r| r.publish(dst))
+            .transpose()
+            .map_err(read::cache_err)
+    }
+    /// As `read_if_available`, but return the assembled block without copying it.
+    pub fn read_owned_if_available(
+        &self,
+        block: usize,
+        fetch: impl FnMut(FrameRef) -> io::Result<()>,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.prepare_if_available(block, fetch)?
+            .map(PreparedRead::publish_owned)
+            .transpose()
+            .map_err(read::cache_err)
+    }
+    fn prepare_if_available(
+        &self,
+        block: usize,
+        mut fetch: impl FnMut(FrameRef) -> io::Result<()>,
+    ) -> io::Result<Option<PreparedRead<'_>>> {
+        if block >= crate::VOLUME_BYTES as usize / BLOCK {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let result = match self
@@ -78,7 +102,7 @@ impl ReaderQueue<'_> {
                 assembly.finish().map_err(read::cache_err)?
             }
         };
-        result.publish(dst).map(Some).map_err(read::cache_err)
+        Ok(Some(result))
     }
     pub fn finish_quiesced(self, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         confirm()?;

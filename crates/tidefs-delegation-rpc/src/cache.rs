@@ -173,16 +173,27 @@ pub struct PreparedRead<'a> {
     map: Option<inline::Map>,
 }
 impl PreparedRead<'_> {
-    pub fn publish(mut self, dst: &mut [u8]) -> Result<(), CacheReadError> {
+    pub fn publish(self, dst: &mut [u8]) -> Result<(), CacheReadError> {
         if dst.len() != self.bytes.len() {
             return Err(CacheReadError::Range);
         }
+        self.publish_with(|bytes| dst.copy_from_slice(bytes))
+    }
+    /// Publish the private result itself, not a reference to retained cache memory.
+    pub fn publish_owned(self) -> Result<Vec<u8>, CacheReadError> {
+        self.publish_with(std::mem::take)
+    }
+    fn publish_with<T>(
+        mut self,
+        deliver: impl FnOnce(&mut Vec<u8>) -> T,
+    ) -> Result<T, CacheReadError> {
         let mut state = self
             .cache
             .state
             .lock()
             .map_err(|_| CacheReadError::Poisoned)?;
-        self.pin
+        Ok(self
+            .pin
             .as_ref()
             .expect("pin until drop")
             .publish_read(|| {
@@ -192,9 +203,8 @@ impl PreparedRead<'_> {
                 for e in self.fills.drain(..) {
                     state.insert(e);
                 }
-                dst.copy_from_slice(&self.bytes);
-            })?;
-        Ok(())
+                deliver(&mut self.bytes)
+            })?)
     }
 }
 impl Drop for PreparedRead<'_> {
