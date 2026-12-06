@@ -7,6 +7,20 @@ pub struct InlineAssembly<'a> {
     range: InlineRange,
     missing: VecDeque<FrameRef>,
 }
+impl CacheState {
+    // Copy only the overlap named by the pinned map, never by ordinal alone.
+    fn capture_slice(&self, range: InlineRange, bytes: &mut [u8], r: &FrameRef) -> bool {
+        let Some(e) = self
+            .frames
+            .iter()
+            .find(|e| e.pool == range.scope.pool && e.frame == *r)
+        else {
+            return false;
+        };
+        inline::copy_overlap(range, bytes, r, &e.data);
+        true
+    }
+}
 impl<'a> InlineFill<'a> {
     /// Keep the original read pin. Only a complete checked map can identify
     /// holes. Snapshot already cached slices before fetching a missing frame:
@@ -25,18 +39,11 @@ impl<'a> InlineFill<'a> {
             .filter(|m| m.matches(q.scope, q.view))
             .ok_or(CacheReadError::WrongView)?;
         self.staged.bytes.fill(0);
-        let mut missing = VecDeque::new();
-        for r in m.touched(q) {
-            if let Some(e) = s
-                .frames
-                .iter()
-                .find(|e| e.pool == q.scope.pool && e.frame == *r)
-            {
-                inline::copy_overlap(q, &mut self.staged.bytes, r, &e.data)
-            } else {
-                missing.push_back(*r)
-            }
-        }
+        let missing = m
+            .touched(q)
+            .filter(|r| !s.capture_slice(q, &mut self.staged.bytes, r))
+            .copied()
+            .collect();
         drop(s);
         Ok(InlineAssembly {
             staged: self.staged,
@@ -46,19 +53,25 @@ impl<'a> InlineFill<'a> {
     }
 }
 impl<'a> InlineAssembly<'a> {
-    /// Select a demand only while the original read grant is open. Do not
-    /// hold the gate during a fetch: the peer must still check its own pin at
-    /// submission and completion, and the block must pass its final check.
-    pub fn next_frame(&self) -> Result<Option<FrameRef>, CacheReadError> {
-        let Some(&r) = self.missing.front() else {
+    /// Recheck all pending slices before choosing a demand: an independent
+    /// fill may have arrived, and fetching its neighbour could evict it.
+    /// Nothing is posted under the cache or grant lock.
+    pub fn next_frame(&mut self) -> Result<Option<FrameRef>, CacheReadError> {
+        if self.missing.is_empty() {
             return Ok(None);
-        };
-        Ok(self
+        }
+        let state = self
             .staged
-            .pin
-            .as_ref()
-            .expect("pin until drop")
-            .publish_read(|| Some(r))?)
+            .cache
+            .state
+            .lock()
+            .map_err(|_| CacheReadError::Poisoned)?;
+        let pin = self.staged.pin.as_ref().expect("pin until drop");
+        Ok(pin.publish_read(|| {
+            self.missing
+                .retain(|r| !state.capture_slice(self.range, &mut self.staged.bytes, r));
+            self.missing.front().copied()
+        })?)
     }
     /// The fetch callback cannot supply bytes or mark a frame ready. Only
     /// the cache entry for this pool and full map-selected reference counts.
@@ -70,12 +83,9 @@ impl<'a> InlineAssembly<'a> {
             .state
             .lock()
             .map_err(|_| CacheReadError::Poisoned)?;
-        let e = s
-            .frames
-            .iter()
-            .find(|e| e.pool == self.range.scope.pool && e.frame == r)
-            .ok_or(CacheReadError::NotCached)?;
-        inline::copy_overlap(self.range, &mut self.staged.bytes, &r, &e.data);
+        if !s.capture_slice(self.range, &mut self.staged.bytes, &r) {
+            return Err(CacheReadError::NotCached);
+        }
         self.missing.pop_front();
         Ok(())
     }

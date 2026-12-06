@@ -741,9 +741,13 @@ using a zero-length read. A cold lookup can try each configured voter once
 after transport interruption. Each network attempt has its own pin, round and
 deadline; it cannot merge partial replies or fetch payload. A matching local
 map needs no voter round. The returned slot is only a hint for the recall
-observer and next lookup. For each missing frame, the sink requests a fresh
-pair. A cache hit or known hole needs no pair, but still needs an open local
-read grant at publication.
+observer and next lookup. Before selecting a frame to fetch, the pinned read
+copies the slices of any pending frames now in the verified cache. If both
+frames of a block were missing but a concurrent read has filled its tail,
+fetching the head can no longer evict the only copy needed by this read. Only
+a frame still missing at selection needs a fresh pair. A fill after selection
+may still race a fetch. Cache hits and known holes need no pair, but still
+need an open local read grant at publication.
 
 If a voter confirms that no pair exists, no source connection or receive is
 started for that frame. The queue checks the verified cache for the same
