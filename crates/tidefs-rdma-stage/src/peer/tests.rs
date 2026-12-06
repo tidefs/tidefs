@@ -22,6 +22,70 @@ fn route(n: u8) -> Route {
         psn: 30 + n as u32,
     }
 }
+// Fixed v1 vectors, not a second copy of the encoder. Source and sink
+// have distinct serials, applied indices, identities and certificate bytes.
+#[test]
+fn frame_context_matches_v1_in_both_directions() {
+    use tidefs_canonical_frame::{FrameKey, FrameRef, Kind, ObjectId};
+    let mut rows = Reservations::from_genesis([3; 16], [4; 16]);
+    let pos = |index| LogPosition {
+        index: nz(index),
+        term: nz(1),
+        config: nz(1),
+    };
+    rows.apply_committed(pos(1), [5; 32], None).unwrap();
+    let [a, b] = [1u8, 2].map(|i| {
+        let scope = Scope {
+            pool: [3; 16],
+            dataset: [4; 16],
+            holder: [i; 16],
+            incarnation: nz(0x109 + u64::from(i)),
+        };
+        let cmd = rows
+            .acquire(
+                EnrolledHolder {
+                    scope,
+                    leaf: vec![8, i].into(),
+                },
+                Access::Read,
+            )
+            .unwrap();
+        let Decision::Offered(o) = rows
+            .apply_committed(pos(u64::from(i) + 1), [5; 32], Some(&cmd))
+            .unwrap()
+        else {
+            panic!("expected a reader")
+        };
+        o
+    });
+    let frame = FrameRef {
+        key: FrameKey {
+            kind: Kind::Data,
+            dataset: DatasetId([4; 16]),
+            object: ObjectId([7; 16]),
+            ordinal: 0x102,
+            version: 1,
+        },
+        payload_len: 1,
+        digest: [6; 32],
+    };
+    assert_eq!(
+        context(&rows.read_pair(a, b).unwrap(), frame),
+        [
+            0xc6, 0x7f, 0xaf, 0xb1, 0xcd, 0xaa, 0x56, 0x5b, 0xa3, 0x19, 0xaf, 0x0b, 0x87, 0x56,
+            0x6b, 0x0a, 0xac, 0x11, 0x01, 0x41, 0x08, 0x32, 0xfa, 0xee, 0xce, 0x46, 0x3c, 0xba,
+            0xd5, 0x7c, 0xc4, 0xc1
+        ]
+    );
+    assert_eq!(
+        context(&rows.read_pair(b, a).unwrap(), frame),
+        [
+            0x41, 0x07, 0x28, 0xa1, 0x72, 0xc9, 0x92, 0xa5, 0x70, 0xda, 0x34, 0x7c, 0x7f, 0xef,
+            0xbc, 0x87, 0x61, 0x63, 0x85, 0xb4, 0x04, 0x84, 0x00, 0xf4, 0x7d, 0xb0, 0x63, 0x4d,
+            0x9b, 0xe4, 0x15, 0x6c
+        ]
+    );
+}
 #[derive(Default)]
 struct State {
     received: bool,
