@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Private four-port Ethernet fixture; no host interface, NAT or packet capture.
+"""Private guest Ethernet fixture; no host interface, NAT or packet capture.
 
-Usage: python3 private_link.py [--partition | --restart] BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
+Usage: python3 private_link.py [--partition | --restart | --rxe] BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
 BOOT takes kernel, initrd, inherited datagram FD, MAC. Its stdin/stdout are
-one VM's serial console. IMAGE_DIR contains guest1.gz through guest4.gz.
+one VM's serial console. IMAGE_DIR contains guest1.gz through guest4.gz (guest5.gz for --rxe).
 """
 import collections
 from contextlib import ExitStack
@@ -29,12 +29,12 @@ def kill_owned(proc):
     return proc.wait(timeout=5)
 
 
-def run(boot, kernel, images, out, partition=None, restart=None):
+def run(boot, kernel, images, out, partition=None, restart=None, rxe=None):
     out.mkdir(mode=0o700, exist_ok=False)
     ports, procs, logs, partial, boot_ids = {}, {}, {}, {}, {}
     listening, stopped = set(), []
     traffic = collections.Counter()
-    macs = {i: bytes((2, 0, 0, 0, 9, i)) for i in range(1, 5)}
+    macs = {i: bytes((2, 0, 0, 0, 9, i)) for i in range(1, 6 if rxe else 5)}
     client_done = client_passed = False
     with ExitStack() as stack:
         sel = stack.enter_context(selectors.DefaultSelector())
@@ -84,16 +84,20 @@ def run(boot, kernel, images, out, partition=None, restart=None):
                     continue  # Discard stale events from a reaped VM.
                 if kind == 'wire':
                     # A stop may retire this descriptor in the same selector batch.
-                    if i in stopped or client_done:
+                    if i in stopped or client_done or rxe and i in rxe.done:
                         continue
                     frame = ports[i].recv(65535)
                     if len(frame) < 14:
                         continue
                     for j, mac in macs.items():
+                        if rxe and j in rxe.done:
+                            continue
                         if j != i and j not in stopped and (frame[0] & 1 or frame[:6] == mac):
                             if partition and partition.drop(i, j):
                                 continue
                             ports[j].send(frame)
+                            if rxe:
+                                rxe.observe(len(stopped), i, j, frame)
                             # IPv4 TCP to the fixture's Raft or holder service.
                             if frame[12:14] == b'\x08\x00' and len(frame) >= 38 and frame[23] == 6:
                                 off = 14 + (frame[14] & 15) * 4
@@ -107,6 +111,14 @@ def run(boot, kernel, images, out, partition=None, restart=None):
                 chunk = os.read(key.fd, 65536)
                 if not chunk:
                     sel.unregister(key.fileobj)
+                    if rxe and i in (4, 5):
+                        require(procs[i].wait(timeout=5) == 0 and i in rxe.done and i in rxe.passed,
+                                f'RDMA guest {i} failed (inspect its console)')
+                        rxe.exited.add(i)
+                        if rxe.exited == {4, 5}:
+                            rxe.check(boot_ids, stopped, traffic)
+                            return
+                        continue
                     if i == 4:
                         require(procs[i].wait(timeout=5) == 0 and client_done and client_passed,
                                 'client guest failed (inspect its console)')
@@ -148,6 +160,18 @@ def run(boot, kernel, images, out, partition=None, restart=None):
                             restart.record_boot(i, m[1])
                     if line == f'S9-VOTER-LISTEN {i}'.encode() and i <= 3:
                         listening.add(i)
+                    if rxe and i in (4, 5):
+                        if i == 5 and line == b'S9-SINK-RETURNED':
+                            require(len(stopped) == 1 and not rxe.returned, 'unexpected sink milestone')
+                            rxe.returned = True
+                            procs[4].stdin.write(b'SINK-RETURNED\n')
+                            procs[4].stdin.flush()
+                        if line.startswith(b'five guests:'):
+                            print(line.decode(), flush=True)
+                        if line.startswith(b'test result: ok. 1 passed;'):
+                            rxe.passed.add(i)
+                        if line == b'S9-QUORUM-EXIT=0':
+                            rxe.done.add(i)
                     if i != 4:
                         continue
                     if line.startswith(b'four guests:'):
@@ -171,7 +195,7 @@ def run(boot, kernel, images, out, partition=None, restart=None):
                     if m := re.fullmatch(rb'S9-STOP-VOTER ([1-3])', line):
                         require(not (partition or restart), 'unexpected VM stop')
                         n = int(m[1])
-                        require(listening == {1, 2, 3} and n not in stopped and len(stopped) < 2,
+                        require(listening == {1, 2, 3} and n not in stopped and len(stopped) < (1 if rxe else 2),
                                 'unexpected or repeated VM stop request')
                         require(procs[n].poll() is None, 'selected voter already dead')
                         sel.unregister(ports[n])
@@ -179,13 +203,15 @@ def run(boot, kernel, images, out, partition=None, restart=None):
                         stopped.append(n)  # Disconnect the port before confirming the stop.
                         procs[4].stdin.write(f'STOPPED {n}\n'.encode())
                         procs[4].stdin.flush()
+                    if rxe:
+                        continue
                     client_done |= line == b'S9-QUORUM-EXIT=0'
                     client_passed |= line.startswith(b'test result: ok. 1 passed;')
 
 
 if __name__ == '__main__':
     args = sys.argv[1:]
-    profile = restart = None
+    profile = restart = rxe = None
     if args[:1] == ['--partition']:
         from partition_links import Partition
         profile = Partition()
@@ -194,6 +220,10 @@ if __name__ == '__main__':
         from restart_disks import Restart
         restart = Restart()
         args = args[1:]
+    elif args[:1] == ['--rxe']:
+        from rxe_link import RxeLink
+        rxe = RxeLink()
+        args = args[1:]
     if len(args) != 4:
         sys.exit(__doc__)
-    run(*(Path(x).resolve() for x in args), partition=profile, restart=restart)
+    run(*(Path(x).resolve() for x in args), partition=profile, restart=restart, rxe=rxe)

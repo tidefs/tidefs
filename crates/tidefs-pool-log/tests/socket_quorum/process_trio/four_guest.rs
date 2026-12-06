@@ -5,7 +5,7 @@ use super::*;
 use std::os::unix::fs::OpenOptionsExt;
 const MAGIC: &[u8] = b"TideFS/test/three-voters/1";
 fn addr(id: usize, port: u16) -> SocketAddr {
-    assert!((1..=4).contains(&id));
+    assert!((1..=5).contains(&id));
     ([192, 0, 2, id as u8], port).into()
 }
 const RAFT: u16 = 19201;
@@ -14,21 +14,33 @@ const SERVICE: u16 = 19202;
 #[ignore = "offline provisioning only; requires a private empty fixture directory"]
 fn provision() {
     let path = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_PROVISION_DIR").unwrap());
-    let output = |id: usize| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path.join(format!("guest{id}.bundle")))
-            .unwrap();
-        put(&mut f, MAGIC);
-        put(&mut f, &[id as u8]);
-        f
-    };
+    let (c, ca) = provision_voters(&path);
+    let mut f = output(&path, 4);
+    put(&mut f, &ca);
+    for cert in &c[3..6] {
+        put(&mut f, &cert.cert)
+    }
+    for h in &c[6..8] {
+        put(&mut f, &h.cert);
+        put(&mut f, h.key.secret_der());
+    }
+}
+fn output(path: &Path, id: usize) -> fs::File {
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path.join(format!("guest{id}.bundle")))
+        .unwrap();
+    put(&mut f, MAGIC);
+    put(&mut f, &[id as u8]);
+    f
+}
+fn provision_voters(path: &Path) -> ([Cred; 11], CertificateDer<'static>) {
     let (_, c, ca) = credentials();
     for id in 1..=3 {
         let i = id - 1;
-        let mut f = output(id);
+        let mut f = output(path, id);
         put(&mut f, &ca);
         for (j, cert) in c[..3].iter().enumerate() {
             put(&mut f, addr(j + 1, RAFT).to_string().as_bytes());
@@ -41,15 +53,7 @@ fn provision() {
             put(&mut f, &h.cert)
         }
     }
-    let mut f = output(4);
-    put(&mut f, &ca);
-    for cert in &c[3..6] {
-        put(&mut f, &cert.cert)
-    }
-    for h in &c[6..8] {
-        put(&mut f, &h.cert);
-        put(&mut f, h.key.secret_der());
-    }
+    (c, ca)
 }
 fn bundle() -> (usize, fs::File) {
     let mut f = fs::File::open(std::env::var_os("TIDEFS_TEST_GUEST_BUNDLE").unwrap()).unwrap();
@@ -85,3 +89,7 @@ async fn serve_generation(epoch: u64) {
 }
 #[path = "four_guest/client.rs"]
 mod client;
+
+#[cfg(feature = "native-peer-tests")]
+#[path = "four_guest/rxe.rs"]
+mod rxe;

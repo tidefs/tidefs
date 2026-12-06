@@ -478,6 +478,15 @@ that lock. There is no implicit
 payload fallback or retry of ambiguous verbs work. Interrupted TCP reads and
 writes may retry the same syscall under the original absolute deadline.
 
+`Client::locate_read_pair` starts at a configured voter slot and visits each
+slot at most once. Connection loss, timeout or an incomplete stream can move
+the same read-only lookup to the next slot. Each attempt has its own deadline,
+TLS checks, correlation and quorum barrier; an explicit local permission or
+decoding error ends the pass. The result is one voter's complete checked pair,
+not two grants assembled from different replies. This API never submits or
+retries a verbs operation. The [five-guest check](five-guest-rxe.md) exercises
+it during a single block read interrupted between frame transfers.
+
 ### RXE across two Linux kernels
 
 The [two-guest check](two-guest-rxe.md) places the receiver on a second guest

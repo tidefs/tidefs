@@ -190,7 +190,9 @@ successful source query binds its credential, serial, applied index and root;
 the corresponding query by the sink in that snapshot yields the identical
 ordered pair. A closed peer cannot be selected. A delayed result cannot make
 the holder accept work after that serial has been returned. The model assumes
-an authenticated principal and a post-barrier snapshot. It proves neither
+an authenticated principal and a post-barrier snapshot. Successful rediscovery
+takes both rows from one validated round; switching voters cannot reopen a
+retired local gate. The model proves neither
 that two network calls see the same snapshot nor that a verbs queue drained.
 
 `PeerCache.v` connects a verified map selection, a matched receive and the

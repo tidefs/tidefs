@@ -86,15 +86,19 @@ async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
     assert_eq!(p.source().1, c[7].cert);
     assert_eq!(p.source().0.scope, reader_scope());
     let foreign = trio.client(&roots, &c[6]);
-    assert!(foreign.read_pair(id, q).await.is_err());
+    assert!(foreign.locate_read_pair(id, q).await.is_err());
+    assert!(client.locate_read_pair(0, q).await.is_err());
     let mut wrong = q;
     wrong.other.incarnation = inc(2);
-    assert!(client.read_pair(id, wrong).await.is_err());
+    assert!(client.locate_read_pair(id, wrong).await.is_err());
     wrong = q;
     wrong.own.view.root_digest[0] ^= 1;
-    assert!(client.read_pair(id, wrong).await.is_err());
+    assert!(client.locate_read_pair(id, wrong).await.is_err());
     trio.workers[id as usize - 1].kill();
     let (new, p2) = retry(async |id| client.read_pair(id, q).await).await;
+    let (found, rediscovered) = client.locate_read_pair(id, q).await.unwrap();
+    assert_ne!(found, id);
+    assert_eq!(describe(&rediscovered), report);
     assert_ne!(new, id);
     assert_eq!(describe(&p2), report);
     ch.stdin.as_mut().unwrap().write_all(&[1]).unwrap();
@@ -102,7 +106,7 @@ async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
         report_from(&d.join("closing"), ch).await,
         p.source().0.serial.to_string()
     );
-    assert!(client.read_pair(new, q).await.is_err());
+    assert!(client.locate_read_pair(new, q).await.is_err());
     assert!(matches!(
         client.poll_recall(new, &sink, o.serial).await.unwrap(),
         tidefs_pool_log::write_rpc::RecallPoll::NoRecall
@@ -114,5 +118,5 @@ async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
         .unwrap();
     assert!(idx > p.source().0.view.applied_index);
     assert!(ch.wait().unwrap().success());
-    assert!(client.read_pair(new, q).await.is_err());
+    assert!(client.locate_read_pair(new, q).await.is_err());
 }

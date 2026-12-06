@@ -195,6 +195,42 @@ impl Client {
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
     }
+    /// Look up the same immutable read-pair request across the configured roster.
+    /// A transport interruption starts a *new* pinned TLS round at the next slot.
+    /// Only a complete quorum-checked answer is returned. Never retries data IO.
+    pub async fn locate_read_pair(
+        &self,
+        preferred: u64,
+        q: pairing::Lookup,
+    ) -> io::Result<(u64, ReadPair)> {
+        use io::ErrorKind::*;
+        let first = index(preferred)?;
+        for step in 0..self.peers.len() {
+            let slot = ((first + step) % self.peers.len()) as u64 + 1;
+            match self.read_pair(slot, q).await {
+                Ok(pair) => return Ok((slot, pair)),
+                Err(e)
+                    if step + 1 < self.peers.len()
+                        && matches!(
+                            e.kind(),
+                            ConnectionRefused
+                                | ConnectionAborted
+                                | ConnectionReset
+                                | NotConnected
+                                | UnexpectedEof
+                                | TimedOut
+                                | BrokenPipe
+                                | HostUnreachable
+                                | NetworkUnreachable
+                        ) =>
+                {
+                    continue
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!("fixed three-voter roster")
+    }
     pub async fn write(&self, id: u64, req: &WriteRequest) -> io::Result<WriteReply> {
         let p = &self.peers[index(id)?];
         let (_credit, round) = self.admission()?;

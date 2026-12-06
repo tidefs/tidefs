@@ -2,7 +2,10 @@
 use super::*;
 use tidefs_delegation_rpc::{CacheReadError, VolumeCache};
 use tidefs_pool_log::write_rpc::{QueueResult, RecallPoll};
-async fn live<T>(ids: &[u64], mut call: impl AsyncFnMut(u64) -> std::io::Result<T>) -> (u64, T) {
+pub(super) async fn live<T>(
+    ids: &[u64],
+    mut call: impl AsyncFnMut(u64) -> std::io::Result<T>,
+) -> (u64, T) {
     timeout(Duration::from_secs(30), async {
         loop {
             for &id in ids {
@@ -16,7 +19,7 @@ async fn live<T>(ids: &[u64], mut call: impl AsyncFnMut(u64) -> std::io::Result<
     .await
     .expect("no authoritative response from the surviving services")
 }
-fn stop_guest(id: u64) {
+pub(super) fn stop_guest(id: u64) {
     assert!((1..=3).contains(&id));
     println!("S9-STOP-VOTER {id}");
     std::io::stdout().flush().unwrap();

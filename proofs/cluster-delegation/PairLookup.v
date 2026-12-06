@@ -37,3 +37,26 @@ Theorem retired_pair_endpoint_refuses t a b cert g idx digest p h es id :
  begin_use (run es h) (serial_no (snd (fst p))) Read id=None.
 Proof. intros L R. apply reciprocal_pair in L as (x & y & _ & _ & -> & _ & -> & _).
  simpl. apply (no_resurrection h (serial_no x)); auto. Qed.
+
+(* Each attempt is a fresh, correlated round to one configured voter. A
+   complete validated answer belongs to one post-barrier snapshot. Pins and
+   cryptographic verification are assumptions here. A terminal refusal is not
+   a grant; only an interrupted round advances to the next attempt. *)
+Inductive probe := Interrupted | Terminal | Validated (t:snapshot).
+Fixpoint locate attempts a b cert g idx digest role := match attempts with
+ | nil => None
+ | cons Interrupted more => locate more a b cert g idx digest role
+ | cons Terminal _ => None
+ | cons (Validated t) _ => lookup t a b cert g idx digest role end.
+Theorem located_pair_single_snapshot attempts a b cert g idx digest role p :
+ locate attempts a b cert g idx digest role = Some p ->
+ exists t, In (Validated t) attempts /\ lookup t a b cert g idx digest role = Some p.
+Proof. induction attempts as [|r more IH]; simpl; [discriminate|].
+ destruct r; simpl; [|discriminate|].
+ - intro L. destruct (IH L) as (t & I & E). exists t. tauto.
+ - intro L. exists t. tauto. Qed.
+Theorem retired_located_pair_refuses attempts a b cert g idx digest p h es id :
+ locate attempts a b cert g idx digest Source=Some p -> can_return h g=true ->
+ begin_use (run es h) (serial_no (snd (fst p))) Read id=None.
+Proof. intros L R. destruct (located_pair_single_snapshot _ _ _ _ _ _ _ _ _ L) as (t & _ & S).
+ eapply retired_pair_endpoint_refuses; eauto. Qed.

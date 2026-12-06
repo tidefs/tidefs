@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Observe only RoCEv2 UDP header fields on the private source/sink link."""
+from collections import Counter
+
+
+class RxeLink:
+    def __init__(self):
+        self.returned = False
+        self.packets = Counter()
+        self.done = set()
+        self.passed = set()
+        self.exited = set()
+
+    def observe(self, phase, src, dst, frame):
+        if frame[12:14] == b'\x86\xdd' and len(frame) >= 62 and frame[20] == 17:
+            udp = 54  # The fixture RXE provider uses no IPv6 extension headers.
+        elif frame[12:14] == b'\x08\x00' and len(frame) >= 42 and frame[23] == 17:
+            ihl = (frame[14] & 15) * 4
+            if ihl < 20 or len(frame) < 14 + ihl + 8 or int.from_bytes(frame[20:22], 'big') & 0x1fff:
+                return
+            udp = 14 + ihl
+        else:
+            return
+        if int.from_bytes(frame[udp+2:udp+4], 'big') != 4791:
+            return
+        if {src, dst} != {4, 5}:
+            raise RuntimeError('unexpected RDMA route')
+        self.packets[phase, src, dst] += 1
+
+    def check(self, boot_ids, stopped, traffic):
+        if not self.returned or self.done != {4, 5} or self.passed != self.done or len(stopped) != 1:
+            raise RuntimeError('both endpoints must pass after one leader stop')
+        if len(set(boot_ids.values())) != 5:
+            raise RuntimeError('missing a guest boot identity')
+        for phase in (0, 1):
+            if not (self.packets[phase, 4, 5] and self.packets[phase, 5, 4]):
+                raise RuntimeError('missing RDMA traffic on one side of the stop')
+        x, y = sorted({1, 2, 3} - set(stopped))
+        if not (traffic[1, x, y, 19201] and traffic[1, y, x, 19201]):
+            raise RuntimeError('surviving voters did not exchange Raft traffic')
+        for holder in (4, 5):
+            if not any(traffic[1, holder, n, 19202] and traffic[1, n, holder, 19202] for n in (x, y)):
+                raise RuntimeError('holder did not exchange service traffic with a survivor')
+        print('five boots; stopped voter', stopped, '; RXE packets (stop count, source, sink):', dict(self.packets))

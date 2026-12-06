@@ -158,6 +158,6 @@ of a failed voter. The guests used separate RAM-backed ext4 filesystems on one
 physical machine. The cold-restart profile tests voter disk images across VM
 death on that same host, not a host power cut or independent disk failures.
 None of these profiles tests holder restart, gives a failover time bound, or
-combines RDMA with quorum loss. The [reader transport test](two-guest-rxe.md)
-exercises that data path separately. The delegation models describe grant
+combines RDMA with quorum loss. The [five-guest peer read](five-guest-rxe.md)
+stops a voter leader between two completed software RDMA frame transfers. The delegation models describe grant
 retention and return; they do not prove Raft or the hypervisor.
