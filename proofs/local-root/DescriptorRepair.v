@@ -22,3 +22,22 @@ Definition accept same even odd := same && even && odd.
 Theorem receipt_exact s e o : accept s e o=true <-> s=true /\ e=true /\ o=true.
 Proof. destruct s,e,o;cbn;intuition congruence. Qed.
 End Repair.
+
+(* Only a successful destination write, sync, destination readback and source
+   recheck acknowledges a copy. An unacknowledged attempt may have changed
+   bytes. A final receipt requires a separate complete graph/pair readback. *)
+Inductive copy_observation := CheckedCopy | UnconfirmedCopy (bytes_changed:bool).
+Inductive repair_outcome := Incomplete (confirmed:nat) | Receipt (confirmed:nat).
+Fixpoint observe (completed:nat) steps (final_verified:bool) :=
+ match steps with
+ | [] => if final_verified then Receipt completed else Incomplete completed
+ | CheckedCopy::rest => observe (S completed) rest final_verified
+ | UnconfirmedCopy _::_ => Incomplete completed
+ end.
+Theorem failure_counts_only_checked n k changed rest v :
+ observe n (repeat CheckedCopy k ++ UnconfirmedCopy changed :: rest) v = Incomplete (n+k).
+Proof. revert n;induction k;intro n;cbn;[now rewrite PeanoNat.Nat.add_0_r|];rewrite IHk,PeanoNat.Nat.add_succ_r;reflexivity. Qed.
+Theorem final_check_not_a_copy n k :
+ observe n (repeat CheckedCopy k) false = Incomplete (n+k) /\
+ observe n (repeat CheckedCopy k) true = Receipt (n+k).
+Proof. revert n;induction k;intro n;cbn;[now rewrite PeanoNat.Nat.add_0_r|];rewrite PeanoNat.Nat.add_succ_r;apply IHk. Qed.

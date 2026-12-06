@@ -31,6 +31,7 @@ with tempfile.TemporaryDirectory() as work:
               'RepairStatus.same_plan', 'RepairStatus.ordered_witness',
               'RepairStatus.report_blocks_iff', 'RepairStatus.report_count_exact', 'RepairStatus.repaired_status',
               'DescriptorRepair.copy_preserves', 'DescriptorRepair.split_no_plan', 'DescriptorRepair.replay', 'DescriptorRepair.receipt_exact',
+              'DescriptorRepair.failure_counts_only_checked', 'DescriptorRepair.final_check_not_a_copy',
               'IdentityLabels.select_exact', 'IdentityLabels.discovery_binds_open', 'IdentityLabels.complete_only',
               'CreationReceipt.observation_exact', 'CreationReceipt.receipt_exact', 'failed_never_receipts', 'success_uses_current', 'flushed_floor',
               'raw_negative', 'raw_preserved', 'barrier_only_exact',

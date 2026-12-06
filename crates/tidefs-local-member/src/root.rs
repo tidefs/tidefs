@@ -180,6 +180,13 @@ enum WitnessGoal {
     RepairMissing,
 }
 impl RetainedRoots {
+    pub(super) fn incomplete_repair(&self, confirmed: usize, cause: Error) -> Error {
+        Error::RepairUnconfirmed {
+            inspected: self.tip.root.stamp,
+            confirmed,
+            cause: Box::new(cause),
+        }
+    }
     pub(super) fn missing_copies(&self) -> Option<u8> {
         self.repair_plan.ok()
     }
@@ -417,12 +424,17 @@ impl MemberReader {
                 primary: r.primary,
                 backup: r.backup,
             })?;
+        let mut confirmed = 0;
         for &root in scan.roots.iter().rev() {
             if scan.mirrors[(root.stamp.generation.get() % 2) as usize].is_none() {
-                self.ensure_witnesses(root, scan, WitnessGoal::RepairMissing)?;
+                self.ensure_witnesses(root, scan, WitnessGoal::RepairMissing)
+                    .map_err(|e| scan.incomplete_repair(confirmed, e))?;
+                // The destination was synced and reread and its source rechecked.
+                confirmed += 1;
             }
         }
-        Ok(usize::from(count))
+        debug_assert_eq!(confirmed, usize::from(count));
+        Ok(confirmed)
     }
     fn ensure_witnesses(
         &self,
