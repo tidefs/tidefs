@@ -13,6 +13,8 @@ mod backing_write_check;
 mod block_projection;
 mod flush_receipt;
 mod shutdown;
+mod temp_backing_file;
+use temp_backing_file::TempBackingFile;
 mod ublk_completion;
 mod ublk_control_open;
 mod ublk_io;
@@ -476,6 +478,7 @@ fn print_help() {
     println!("  ublk-device-enumerate  alias for ublk-enumerate-devices");
     println!("  ublk-enumerate-devices  enumerate ublk devices and query capacity");
     println!("  ublk-serve  serve a live block device backed by a regular file or block device (SIGINT to stop)");
+    println!("    --create requires a new regular-file name; omit it to reopen an existing image");
     println!("  ublk-live  alias for ublk-serve");
     println!("  ublk-serve-device  alias for ublk-serve");
     println!("  ublk-acceptance-harness  run the full ublk acceptance harness (ADD_DEV→IO→fio→DEL_DEV→durability re-verify)");
@@ -929,48 +932,6 @@ impl FileBackingSmokeReport {
     }
 }
 
-#[derive(Debug)]
-struct TempBackingFile {
-    path: PathBuf,
-}
-
-impl TempBackingFile {
-    fn new() -> Result<Self, AppError> {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|err| AppError::new(format!("clock before unix epoch: {err}")))?
-            .as_nanos();
-        let mut path = env::temp_dir();
-        path.push(format!(
-            "tidefs-block-volume-file-backing-{}-{nonce}.img",
-            process::id()
-        ));
-        let _ = fs::remove_file(&path);
-        Ok(Self { path })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn remove(&self) -> Result<bool, AppError> {
-        match fs::remove_file(&self.path) {
-            Ok(()) => Ok(!self.path.exists()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
-            Err(err) => Err(AppError::new(format!(
-                "remove backing file `{}`: {err}",
-                self.path.display()
-            ))),
-        }
-    }
-}
-
-impl Drop for TempBackingFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct AppError {
     message: String,
@@ -1291,9 +1252,18 @@ fn open_ublk_serve_backing(
                 .map_err(|err| file_image_error("ublk-serve reopen regular-file read-only", err))
         }
         UblkServeBacking::RegularFile(path) if create => {
-            eprintln!("tidefs ublk-serve: creating zeroed regular-file backing");
-            BlockVolumeFileImage::create_zeroed(path, geometry)
-                .map_err(|err| file_image_error("ublk-serve create regular-file backing", err))
+            eprintln!("tidefs ublk-serve: creating a new zeroed regular-file backing");
+            BlockVolumeFileImage::create_zeroed(path, geometry).map_err(|err| match err {
+                BlockVolumeFileImageError::Io(e)
+                    if e.kind() == std::io::ErrorKind::AlreadyExists =>
+                {
+                    AppError::new(format!(
+                        "ublk-serve: backing `{}` already exists; omit --create to reopen it",
+                        path.display()
+                    ))
+                }
+                other => file_image_error("ublk-serve create regular-file backing", other),
+            })
         }
         UblkServeBacking::RegularFile(path) => {
             eprintln!("tidefs ublk-serve: reopening existing regular-file backing");

@@ -14,6 +14,7 @@ description = "TideFS block-volume adapter core: shared trait contracts and type
 
 [dependencies]
 libc = "0.2"
+tempfile = { workspace = true }
 tidefs-block-allocator = { workspace = true }
 
 [dev-dependencies]

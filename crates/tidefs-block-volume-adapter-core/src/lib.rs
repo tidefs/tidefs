@@ -43,6 +43,7 @@ mod drain_guard;
 mod epoch_remainder;
 mod file_resize_commit;
 mod image_barrier;
+mod image_create;
 mod image_mode;
 use image_mode::Mode;
 mod image_resize;
@@ -4690,23 +4691,25 @@ impl BlockVolumeFileImage {
         self.file.as_raw_fd()
     }
 
+    /// Publish a fresh, zero-filled regular file. An occupied name is never replaced.
+    /// A failed size operation leaves no partial image at the requested path.
+    /// This does not sync the image or its parent directory for crash durability.
+    ///
     /// # Errors
     ///
-    /// Returns [`BlockVolumeFileImageError::InvalidGeometry`] if the geometry record is invalid,
-    /// [`BlockVolumeFileImageError::CapacityTooLarge`] if the computed capacity overflows `u64`,
-    /// or [`BlockVolumeFileImageError::Io`] if the backing file cannot be created or truncated.
+    /// Returns an error for invalid geometry, a staging or sizing failure, or
+    /// a failed no-replace publication (including an existing symlink).
     pub fn create_zeroed(
         path: impl AsRef<Path>,
         geometry: BlockVolumeGeometryRecord,
     ) -> Result<Self, BlockVolumeFileImageError> {
-        let capacity_bytes = file_image_capacity_bytes(geometry)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(path)?;
-        file.set_len(capacity_bytes)?;
+        let capacity = file_image_capacity_bytes(geometry)?;
+        let path = path.as_ref();
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let file = image_create::publish(path, parent, capacity)?;
         Ok(Self::new(file, geometry, Mode::Writer))
     }
 

@@ -16,9 +16,6 @@ use crate::ublk_control_open::{
     UblkDataQueueFetchReqSubmissionReport, UblkDataQueueIoLoopReport, UblkDataQueueOpenReport,
 };
 use crate::AppError;
-use std::env;
-use std::process;
-use std::time::SystemTime;
 use tidefs_block_volume_adapter_core::{
     BlockRangeRecord, BlockVolumeFileImage, BlockVolumeGeometryRecord, BlockVolumeId,
 };
@@ -266,21 +263,10 @@ pub fn run_block_device_appearance_validation() -> Result<UblkDeviceAppearanceRe
     let fetch_req_submission_report = run_ublk_data_queue_fetch_req_submission_boundary()?;
     let commit_and_fetch_report = run_ublk_data_queue_commit_and_fetch_boundary()?;
     let geometry = BlockVolumeGeometryRecord::new(BlockVolumeId::new(301_093), 4096, 1024, 1);
-    let backing_path = {
-        let nonce = SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|err| AppError::new(format!("clock before unix epoch: {err}")))?
-            .as_nanos();
-        let mut path = env::temp_dir();
-        path.push(format!(
-            "tidefs-block-volume-validation-{}-{nonce}.img",
-            process::id()
-        ));
-        path
-    };
-    let _ = std::fs::remove_file(&backing_path);
+    let backing = crate::temp_backing_file::TempBackingFile::new()?;
+    let backing_path = backing.path();
     let mut image =
-        BlockVolumeFileImage::create_zeroed(&backing_path, geometry).map_err(|err| {
+        BlockVolumeFileImage::create_zeroed(backing_path, geometry).map_err(|err| {
             AppError::new(format!("create zeroed backing file for validation: {err}"))
         })?;
     let io_loop_report =
@@ -295,7 +281,7 @@ pub fn run_block_device_appearance_validation() -> Result<UblkDeviceAppearanceRe
     let image_discard_ops_ev = io_loop_report.image_discard_ops;
     let image_write_zeroes_ops_ev = io_loop_report.image_write_zeroes_ops;
 
-    let image_file_size_bytes = std::fs::metadata(&backing_path).ok().map(|m| m.len());
+    let image_file_size_bytes = std::fs::metadata(backing_path).ok().map(|m| m.len());
     let expected_bytes =
         u64::try_from(geometry.block_count as u128 * geometry.block_size_bytes as u128).ok();
     let image_size_matches_geometry = match (image_file_size_bytes, expected_bytes) {
@@ -305,7 +291,6 @@ pub fn run_block_device_appearance_validation() -> Result<UblkDeviceAppearanceRe
     let image_block_zero_readable = image.read_blocks(BlockRangeRecord::new(0, 1)).is_ok();
 
     drop(image);
-    let _ = std::fs::remove_file(&backing_path);
 
     // After START_DEV + io_loop, check for the block device.
     // The actual dev_id comes from add_dev; use the start_dev target.

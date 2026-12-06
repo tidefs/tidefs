@@ -80,6 +80,8 @@ A failed ublk request returns a [negative Linux error](../../../proofs/host-devi
 
 The dispatcher [checks write access and append mode](../../../proofs/host-device/BackingWriteMode.v) before it queues a positioned write or falls back to writing zeroes. A writable append-mode file can still serve a data-free barrier. Callers must not change the shared status flags while a write is outstanding.
 
+`ublk-serve --create` requires a vacant regular-file name. The [file-image creation protocol](../../../proofs/host-device/ImageCreate.v) sizes a private file in the same directory before publishing it without replacement. A retry or a competing creator cannot overwrite the winner. Omit `--create` to reopen an existing image. Publication does not sync the parent directory or establish power-loss durability.
+
 The [image open mode](../../../proofs/host-device/ImageMode.v) applies for the life of the handle. A read-only image serves reads but refuses writes, flushes, range changes, and resize before issuing file I/O or recording a receipt. Its Linux disk advertises neither discard nor write-zeroes. This protects the handle; it does not prevent writes through a separate writable open.
 
 A [file-image shrink](../../../proofs/host-device/DrainGuard.v) returns `EBUSY` before truncation if any block in the removed tail is still pending. Flush and retry under the same fence. A write entirely inside the retained prefix does not block shrink. The file-backed fence [resizes the held file before publishing capacity](../../../proofs/host-device/FileResizeCommit.v); a backing error leaves both geometries and the preparation unchanged. This ordering is not a crash-atomic transaction.

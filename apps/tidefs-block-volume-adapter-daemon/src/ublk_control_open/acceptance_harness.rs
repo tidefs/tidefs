@@ -433,20 +433,9 @@ pub fn run_ublk_acceptance_harness() -> Result<UblkAcceptanceHarnessReport, AppE
 
     // Phase 4: Build backing image
     let geometry = BlockVolumeGeometryRecord::new(BlockVolumeId::new(301_094), 4096, 1024, 1);
-    let backing_path = {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| AppError::new(format!("clock error: {e}")))?
-            .as_nanos();
-        let mut p = std::env::temp_dir();
-        p.push(format!(
-            "tidefs-ublk-acceptance-{}-{nonce}.img",
-            std::process::id()
-        ));
-        p
-    };
-    let _ = std::fs::remove_file(&backing_path);
-    let mut image = BlockVolumeFileImage::create_zeroed(&backing_path, geometry)
+    let backing = crate::temp_backing_file::TempBackingFile::new()?;
+    let backing_path = backing.path();
+    let mut image = BlockVolumeFileImage::create_zeroed(backing_path, geometry)
         .map_err(|e| AppError::new(format!("create backing file: {e}")))?;
 
     // Phase 5: SET_PARAMS
@@ -520,7 +509,7 @@ pub fn run_ublk_acceptance_harness() -> Result<UblkAcceptanceHarnessReport, AppE
     drop(image);
 
     // Phase 11: Durability — re-open the same backing file and verify data
-    let durability_verify = match BlockVolumeFileImage::reopen_existing(&backing_path, geometry) {
+    let durability_verify = match BlockVolumeFileImage::reopen_existing(backing_path, geometry) {
         Ok(mut image_durability) => {
             let dpass = 'durability: {
                 // Reload ublk lifecycle for the second pass.
@@ -656,10 +645,7 @@ pub fn run_ublk_acceptance_harness() -> Result<UblkAcceptanceHarnessReport, AppE
 
     // Classify acceptance status
     let (acceptance_status, durability_block_reason) =
-        classify_acceptance(&first_verify, durability_verify.as_ref(), &backing_path);
-
-    // Clean up backing file
-    let _ = std::fs::remove_file(&backing_path);
+        classify_acceptance(&first_verify, durability_verify.as_ref(), backing_path);
 
     Ok(UblkAcceptanceHarnessReport {
         acceptance_status,
