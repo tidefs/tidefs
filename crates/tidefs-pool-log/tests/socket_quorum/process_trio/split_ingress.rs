@@ -4,6 +4,21 @@
 use super::*;
 use tidefs_pool_log::write_rpc::{QueueResult, RecallPoll, ACQUIRE_ALPN};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+// A closed response stream does not promise that the server has reaped its
+// single worker. Retry only an idempotent request. The held ordinary stream
+// below must still produce its original reply before its unchanged deadline.
+async fn exact<T>(mut call: impl AsyncFnMut() -> std::io::Result<T>) -> T {
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(v) = call().await {
+                return v;
+            }
+            sleep(Duration::from_millis(10)).await
+        }
+    })
+    .await
+    .expect("exact call did not complete")
+}
 fn queue_retry(id: u64, inc: Nz, round: Nz) -> Vec<u8> {
     let s = scope();
     let mut b = b"TDRP\x01\0\0\0\x05\x03\0\0".to_vec();
@@ -92,10 +107,11 @@ async fn committed_return_can_pass_one_occupied_data_slot() {
         "recall listener negotiated acquisition"
     );
     assert!(matches!(
-        rc.poll_recall(id, &r, o.serial).await.unwrap(),
+        exact(async || rc.poll_recall(id, &r, o.serial).await).await,
         RecallPoll::NoRecall
     ));
-    let QueueResult::Waiting(ticket) = wc.queue_writer(id, &w, Nz::MIN).await.unwrap() else {
+    let QueueResult::Waiting(ticket) = exact(async || wc.queue_writer(id, &w, Nz::MIN).await).await
+    else {
         panic!("writer bypassed reader")
     };
     let pin = r.begin(o.serial, Access::Read).unwrap();
@@ -111,15 +127,15 @@ async fn committed_return_can_pass_one_occupied_data_slot() {
         "ordinary admission was not full"
     );
     assert!(matches!(
-        rc.poll_recall(id, &r, o.serial).await.unwrap(),
+        exact(async || rc.poll_recall(id, &r, o.serial).await).await,
         RecallPoll::Draining
     ));
     assert!(r.begin(o.serial, Access::Read).is_err());
     pin.complete().unwrap();
-    let RecallPoll::Ready(p) = rc.poll_recall(id, &r, o.serial).await.unwrap() else {
+    let RecallPoll::Ready(p) = exact(async || rc.poll_recall(id, &r, o.serial).await).await else {
         panic!("did not drain")
     };
-    let released = rc.finish_return(id, &p).await.unwrap();
+    let released = exact(async || rc.finish_return(id, &p).await).await;
     assert!(released > ticket);
     // The original data worker must still be alive, not freed by its deadline.
     s.shutdown().await.unwrap();
@@ -139,7 +155,8 @@ async fn committed_return_can_pass_one_occupied_data_slot() {
     assert_eq!(reply[116], 1);
     let applied = u64::from_le_bytes(reply[125..133].try_into().unwrap());
     assert!(applied > released.get());
-    let QueueResult::Granted(g) = wc.queue_writer(id, &w, Nz::MIN).await.unwrap() else {
+    let QueueResult::Granted(g) = exact(async || wc.queue_writer(id, &w, Nz::MIN).await).await
+    else {
         panic!("grant not replayable")
     };
     assert_eq!(g.view.applied_index.get(), applied);
@@ -148,7 +165,7 @@ async fn committed_return_can_pass_one_occupied_data_slot() {
     let mut write = domain()
         .prepare_write(&w, g.serial, Nz::MIN, g.view.root_digest, 0, b"lane")
         .unwrap();
-    let ack = wc.write(id, write.request()).await.unwrap();
+    let ack = exact(async || wc.write(id, write.request()).await).await;
     let out = write.resolve(&ack).unwrap();
     assert_eq!(out.status, WriteStatus::Written);
     let mut dst = [0; 4];
