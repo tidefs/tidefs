@@ -65,7 +65,6 @@ pub struct FileQueueMemory {
     hiprio: FileRing,
 }
 impl FileQueueMemory {
-    #[cfg(target_os = "linux")]
     pub(crate) fn initial_cursors(&self) -> Result<()> {
         for ring in [&self.requests, &self.hiprio] {
             if index(&self.map, ring.layout.used + 2)? != ring.base {
@@ -156,6 +155,18 @@ mod file_resize;
 #[path = "file_write.rs"]
 mod file_write;
 
+/// Trusted selection for a guest queue backed by a private synchronous file
+/// port. No request or vhost-user control message selects these fields.
+pub struct FilePortExportConfig<'a> {
+    pub path: &'a Path,
+    pub member: MemberIdentity,
+    pub dataset: DatasetId,
+    pub root: tidefs_local_member::RootStamp,
+    pub grants: FileGrants,
+    pub guest_owner: (u32, u32),
+    pub guest_open_abi: GuestOpenAbi,
+    pub max_nodes: usize,
+}
 /// One locked dataset and one guest attachment's lookup counts. `open` is read-only. The
 /// guest uid/gid select an export persona, never credentials on the host.
 pub struct FileExport {
@@ -189,6 +200,34 @@ impl FileExport {
             memory,
         ))
     }
+    /// Bind one prevalidated queue pair and one exact filesystem root. Refused
+    /// queue bases or empty edit grants must not acquire member ownership.
+    pub fn open_with_file_port(
+        config: FilePortExportConfig<'_>,
+        memory: FileQueueMemory,
+        port: Box<dyn tidefs_local_member::FileJoinPort>,
+    ) -> Result<Self> {
+        if config.grants == Grant::READ_ONLY {
+            return Err(invalid("no file edit granted"));
+        }
+        memory.initial_cursors()?;
+        let view = AttachedNamespace::writable_exact_with_file_port(
+            config.path,
+            config.member,
+            config.dataset,
+            config.root,
+            port,
+        )
+        .map_err(io::Error::other)?;
+        Ok(Self::from_namespace(
+            view,
+            config.guest_owner,
+            config.grants,
+            config.max_nodes,
+            memory,
+        )
+        .with_guest_open_abi(config.guest_open_abi))
+    }
     pub(crate) fn from_namespace(
         view: AttachedNamespace,
         guest_owner: (u32, u32),
@@ -210,7 +249,6 @@ impl FileExport {
             hiprio: memory.hiprio,
         }
     }
-    #[cfg(any(test, target_os = "linux"))]
     pub(crate) fn with_guest_open_abi(mut self, abi: GuestOpenAbi) -> Self {
         self.handles.abi = abi;
         self

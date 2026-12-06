@@ -2517,8 +2517,10 @@ version = "0.421.0"
 name = "tidefs-guest-ring"
 version = "0.421.0"
 dependencies = [
+ "blake3",
  "rustix",
  "tempfile",
+ "tidefs-canonical-frame",
  "tidefs-guest-queue",
  "tidefs-local-member",
  "tidefs-types-vfs-core",

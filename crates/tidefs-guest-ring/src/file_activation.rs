@@ -223,6 +223,19 @@ pub fn serve_authorized_edits_peer(
     }
     serve_with_access(peer, approved_ram, window, config, Some((grants, digest)))
 }
+/// Clocked-file variant of supervisor-authorized edits. Negotiate the same
+/// memory window, rings and eventfds before opening the selected member.
+pub fn serve_authorized_edits_peer_with_file_port(
+    peer: UnixStream,
+    approved_ram: &File,
+    window: FileRamWindow,
+    config: crate::FilePortExportConfig<'_>,
+    port: Box<dyn tidefs_local_member::FileJoinPort>,
+) -> Result<Option<FileQueueBases>> {
+    activate_with(peer, approved_ram, window, |memory| {
+        FileExport::open_with_file_port(config, memory, port)
+    })
+}
 /// Permit a new root entry for an already referenced, linked regular inode.
 pub fn serve_authorized_link_peer(
     peer: UnixStream,
@@ -311,6 +324,39 @@ fn serve_with_access(
     config: FileExportConfig<'_>,
     edit: Option<(Grant, [u8; 32])>,
 ) -> Result<Option<FileQueueBases>> {
+    activate_with(peer, approved_ram, window, |memory| {
+        let view = match edit {
+            Some((_, d)) => AttachedNamespace::writable_exact(
+                config.path,
+                config.member,
+                config.dataset,
+                config.minimum,
+                d,
+            ),
+            None => AttachedNamespace::read_only(
+                config.path,
+                config.member,
+                config.dataset,
+                config.minimum,
+            ),
+        }
+        .map_err(io::Error::other)?;
+        let export = FileExport::from_namespace(
+            view,
+            config.guest_owner,
+            edit.map_or(Grant::READ_ONLY, |(g, _)| g),
+            config.max_nodes,
+            memory,
+        );
+        Ok(export.with_guest_open_abi(config.guest_open_abi))
+    })
+}
+fn activate_with(
+    peer: UnixStream,
+    approved_ram: &File,
+    window: FileRamWindow,
+    open: impl FnOnce(FileQueueMemory) -> Result<FileExport>,
+) -> Result<Option<FileQueueBases>> {
     let mut control = FileControlStream::from_authorized_peer(peer);
     let mut pending = Pending::default();
     while !pending.ready() {
@@ -321,29 +367,5 @@ fn serve_with_access(
     }
     let socket = control.into_socket()?;
     let (memory, h, r) = pending.bind(approved_ram, window)?;
-    let view = match edit {
-        Some((_, d)) => AttachedNamespace::writable_exact(
-            config.path,
-            config.member,
-            config.dataset,
-            config.minimum,
-            d,
-        ),
-        None => {
-            AttachedNamespace::read_only(config.path, config.member, config.dataset, config.minimum)
-        }
-    }
-    .map_err(io::Error::other)?;
-    let export = FileExport::from_namespace(
-        view,
-        config.guest_owner,
-        edit.map_or(Grant::READ_ONLY, |(g, _)| g),
-        config.max_nodes,
-        memory,
-    );
-    Ok(Some(
-        export
-            .with_guest_open_abi(config.guest_open_abi)
-            .run_on_control(h, r, &socket)?,
-    ))
+    Ok(Some(open(memory)?.run_on_control(h, r, &socket)?))
 }

@@ -145,6 +145,9 @@ impl FileJoinPort for PoolPort {
     }
 }
 
+#[path = "guest.rs"]
+mod guest;
+
 #[path = "namespace.rs"]
 mod namespace;
 
@@ -156,6 +159,7 @@ pub(super) fn recovery(
         try_recovery(sim.clone(), id, failure)?;
     }
     namespace::rename_recovery(&sim, id)?;
+    guest::write_recovery(&sim, id)?;
     Ok(())
 }
 fn try_recovery(

@@ -384,6 +384,20 @@ later name exchange fences the writer. Read-only reopen sees neither half of
 the exchange. A fresh writer can repeat it and publish both names together.
 This exercises the filesystem attachment, not a mounted FUSE or guest session.
 
+`FileExport::open_with_file_port` binds the guest file queue to an exact root,
+explicit edit grants, and a private file port selected by the supervisor. It
+checks the initial used indices before taking writer custody. The Linux
+`serve_authorized_edits_peer_with_file_port` entry point also requires the usual
+memory-window, ring, and eventfd checks. The command-line worker is unchanged.
+
+The [split-ring replay](../../crates/tidefs-guest-ring/examples/rtl_join/guest.rs)
+sends FUSE INIT, LOOKUP, OPEN, WRITE, and FSYNC through a shared mapping. After
+one acknowledged write it loses the catalog completion on the next write. The
+reply and used entry both report 16 bytes: an `EIO` header, no write count, and
+no change to the reply body. A retry and FSYNC return `EIO`; reopening the member
+recovers the acknowledged bytes. This replay runs without a mounted guest or a
+physical FPGA.
+
 The [regular-file adapter](../../crates/tidefs-local-member/src/receipt.rs)
 provides a read-only view of the prepared bytes and an immutable binding to the
 member, pool, frame offset, fixed placement generation, allocation generation

@@ -24,9 +24,15 @@ vm-memory = { version = "=0.18.0", default-features = false, features = ["backen
 rustix = { version = "1", features = ["event", "fs", "net"], optional = true }
 
 [dev-dependencies]
+blake3 = { version = "=1.5.5", default-features = false, features = ["pure"] }
+tidefs-canonical-frame = { path = "../tidefs-canonical-frame" }
 tempfile.workspace = true
 
 [[bin]]
 name = "tidefs-virtiofs-worker"
 path = "src/bin/virtiofs-worker/main.rs"
+required-features = ["canonical-lookup"]
+
+[[example]]
+name = "rtl_join"
 required-features = ["canonical-lookup"]
