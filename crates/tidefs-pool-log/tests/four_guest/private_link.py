@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Private four-port Ethernet fixture; no host interface, NAT or packet capture.
+
+Usage: python3 private_link.py BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
+BOOT takes kernel, initrd, inherited datagram FD, MAC. Its stdin/stdout are
+one VM's serial console. IMAGE_DIR contains guest1.gz through guest4.gz.
+"""
+import collections
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import re
+import selectors
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def kill_owned(proc):
+    if proc.poll() is None:
+        proc.kill()
+    return proc.wait(timeout=5)
+
+
+def run(boot, kernel, images, out):
+    out.mkdir(mode=0o700, exist_ok=False)
+    ports, procs, logs, partial, boot_ids = {}, {}, {}, {}, {}
+    listening, stopped = set(), []
+    traffic = collections.Counter()
+    macs = {i: bytes((2, 0, 0, 0, 9, i)) for i in range(1, 5)}
+    client_done = client_passed = False
+    with ExitStack() as stack:
+        sel = stack.enter_context(selectors.DefaultSelector())
+        for i, mac in macs.items():
+            end, wire = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+            with end:
+                ports[i] = stack.enter_context(wire)
+                logs[i] = stack.enter_context((out / f'guest{i}.log').open('xb'))
+                partial[i] = b''
+                proc = subprocess.Popen([boot, kernel, images / f'guest{i}.gz',
+                                         str(end.fileno()), mac.hex(':')],
+                                        pass_fds=(end.fileno(),), stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                procs[i] = proc
+                stack.callback(proc.stdin.close)
+                stack.callback(proc.stdout.close)
+                stack.callback(kill_owned, proc)
+            sel.register(wire, selectors.EVENT_READ, ('wire', i))
+            sel.register(proc.stdout, selectors.EVENT_READ, ('console', i))
+
+        deadline = time.monotonic() + 130
+        while True:
+            require(time.monotonic() < deadline, 'four-guest deadline expired')
+            for key, _ in sel.select(0.1):
+                kind, i = key.data
+                if kind == 'wire':
+                    # A stop may retire this descriptor in the same selector batch.
+                    if i in stopped or client_done:
+                        continue
+                    frame = ports[i].recv(65535)
+                    if len(frame) < 14:
+                        continue
+                    for j, mac in macs.items():
+                        if j != i and j not in stopped and (frame[0] & 1 or frame[:6] == mac):
+                            ports[j].send(frame)
+                            # IPv4 TCP to the fixture's Raft or holder service.
+                            if frame[12:14] == b'\x08\x00' and len(frame) >= 38 and frame[23] == 6:
+                                off = 14 + (frame[14] & 15) * 4
+                                src = int.from_bytes(frame[off:off+2], 'big')
+                                dst = int.from_bytes(frame[off+2:off+4], 'big')
+                                for svc in (19201, 19202):
+                                    if svc in (src, dst):
+                                        traffic[len(stopped), i, j, svc] += 1
+                    continue
+                chunk = os.read(key.fd, 65536)
+                if not chunk:
+                    sel.unregister(key.fileobj)
+                    if i == 4:
+                        require(procs[i].wait(timeout=5) == 0 and client_done and client_passed,
+                                'client guest failed (inspect its console)')
+                        require(len(stopped) == 2 and len(set(boot_ids.values())) == 4,
+                                'missing VM stop or independent boot IDs')
+                        # A healthy follower can reply without initiating a connection.
+                        seen = {a for (phase, a, b, svc) in traffic
+                                if svc == 19201 and a <= 3 and b <= 3}
+                        require(seen == {1, 2, 3}, 'missing inter-voter TCP participation')
+                        x, y = sorted({1, 2, 3} - {stopped[0]})
+                        require(traffic[1, x, y, 19201] and traffic[1, y, x, 19201],
+                                'no bidirectional Raft traffic on the surviving pair')
+                        last, = {1, 2, 3} - set(stopped)
+                        require(traffic[2, 4, last, 19202] and traffic[2, last, 4, 19202],
+                                'sole voter did not exchange service traffic with the holder')
+                        print('four separate boots; stopped slots', stopped,
+                              '; packets (stop count, source, destination, port):', dict(traffic))
+                        return
+                    require(i in stopped, f'voter {i} exited unexpectedly')
+                    continue
+                logs[i].write(chunk)
+                logs[i].flush()
+                *lines, partial[i] = (partial[i] + chunk).split(b'\n')
+                require(len(partial[i]) < 65536, 'overlong console line')
+                for line in lines:
+                    line = line.rstrip(b'\r')
+                    if m := re.fullmatch(rb'S9-BOOT-ID=([a-f0-9-]{36})', line):
+                        boot_ids[i] = m[1]
+                    if line == f'S9-VOTER-LISTEN {i}'.encode() and i <= 3:
+                        listening.add(i)
+                    if i != 4:
+                        continue
+                    if line.startswith(b'four guests:'):
+                        print(line.decode(), flush=True)
+                    if m := re.fullmatch(rb'S9-STOP-VOTER ([1-3])', line):
+                        n = int(m[1])
+                        require(listening == {1, 2, 3} and n not in stopped and len(stopped) < 2,
+                                'unexpected or repeated VM stop request')
+                        require(procs[n].poll() is None, 'selected voter already dead')
+                        sel.unregister(ports[n])
+                        require(kill_owned(procs[n]) == -signal.SIGKILL, 'VM runner not reaped by SIGKILL')
+                        stopped.append(n)  # Disconnect the port before confirming the stop.
+                        procs[4].stdin.write(f'STOPPED {n}\n'.encode())
+                        procs[4].stdin.flush()
+                    client_done |= line == b'S9-QUORUM-EXIT=0'
+                    client_passed |= line.startswith(b'test result: ok. 1 passed;')
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 5:
+        sys.exit(__doc__)
+    run(*(Path(x).resolve() for x in sys.argv[1:]))

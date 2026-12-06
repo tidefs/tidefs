@@ -259,59 +259,81 @@ async fn run_voter(id: usize, epoch: u64) {
     }
     fs::write("ports.tmp", ports).unwrap();
     fs::rename("ports.tmp", format!("ports-{epoch}")).unwrap();
-    let mut input = std::io::stdin().lock();
+    let services = fixture_services(
+        id,
+        epoch,
+        net_sock.local_addr().unwrap(),
+        &mut std::io::stdin().lock(),
+    );
+    // Parent holds the pipe until death. No test RPC to inspect/manipulate Raft.
+    std::thread::spawn(|| {
+        let _ = std::io::stdin().read(&mut [0]);
+        std::process::exit(81)
+    });
+    serve_fixture(id, epoch, services, net_sock, data_sock, recall_sock).await;
+}
+fn fixture_services(
+    id: usize,
+    epoch: u64,
+    addr: SocketAddr,
+    input: &mut impl Read,
+) -> (VoterNet, Server) {
     let mut roots = RootCertStore::empty();
-    roots.add(get(&mut input).into()).unwrap();
+    roots.add(get(input).into()).unwrap();
     let roster: [Peer; 3] = std::array::from_fn(|_| {
         peer(
-            String::from_utf8(get(&mut input)).unwrap().parse().unwrap(),
+            String::from_utf8(get(input)).unwrap().parse().unwrap(),
             epoch,
-            get(&mut input).into(),
+            get(input).into(),
         )
     });
-    assert_eq!(roster[id - 1].addr, net_sock.local_addr().unwrap());
+    assert_eq!(roster[id - 1].addr, addr);
     let local = roster[id - 1].leaf.clone();
-    let key = PrivatePkcs8KeyDer::from(get(&mut input)).into();
+    let key = PrivatePkcs8KeyDer::from(get(input)).into();
     let svc = Server::new(
         domain(),
         id as u64,
         inc(epoch),
         roots.clone(),
-        vec![get(&mut input).into()],
-        PrivatePkcs8KeyDer::from(get(&mut input)).into(),
+        vec![get(input).into()],
+        PrivatePkcs8KeyDer::from(get(input)).into(),
     )
     .unwrap()
     .with_enrollment(vec![
         Enrollment {
             holder: EnrolledHolder {
                 scope: scope(),
-                leaf: get(&mut input).into(),
+                leaf: get(input).into(),
             },
             maximum: Access::Write,
         },
         Enrollment {
             holder: EnrolledHolder {
                 scope: reader_scope(),
-                leaf: get(&mut input).into(),
+                leaf: get(input).into(),
             },
             maximum: Access::Read,
         },
         Enrollment {
             holder: EnrolledHolder {
                 scope: second_scope(),
-                leaf: get(&mut input).into(),
+                leaf: get(input).into(),
             },
             maximum: Access::Write,
         },
     ])
     .unwrap();
-    drop(input);
-    // Parent holds the pipe until death. No test RPC to inspect/manipulate Raft.
-    std::thread::spawn(|| {
-        let _ = std::io::stdin().read(&mut [0]);
-        std::process::exit(81)
-    });
     let net = VoterNet::new(domain(), id as u64, roster, roots, vec![local], key).unwrap();
+    (net, svc)
+}
+async fn serve_fixture(
+    id: usize,
+    epoch: u64,
+    (net, svc): (VoterNet, Server),
+    net_sock: TcpListener,
+    data_sock: TcpListener,
+    recall_sock: Option<TcpListener>,
+) {
     let path = Path::new("./store");
     let v = if epoch == 1 {
         Voter::create(path, domain(), id as u64, net.clone()).await
@@ -879,3 +901,6 @@ mod two_guest;
 
 #[path = "process_trio/reader_queue.rs"]
 mod reader_queue;
+
+#[path = "process_trio/four_guest.rs"]
+mod four_guest;

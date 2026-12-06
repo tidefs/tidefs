@@ -95,6 +95,11 @@ storage/power domains, or an RDMA carrier. Different local heartbeat tick
 cadences reduce repeated split votes after partition without choosing an election
 winner; no fixed failover time is claimed.
 
+The [four-guest quorum check](four-guest-quorum.md) exercises a different
+failure boundary: one voter per Linux guest. A stopped leader's replacement
+preserves the waiting writer ticket through read-grant drain and return. A
+second stopped voter leaves a reachable service without a majority.
+
 ### Implemented voter TCP transport
 
 [`VoterNet`](../../../crates/tidefs-pool-log/src/transport.rs) carries vote
