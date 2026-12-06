@@ -35,4 +35,14 @@ with tempfile.TemporaryDirectory() as work:
     if closed.splitlines() != ['Closed under the global context'] * 3:
         raise ValueError(closed)
     compare(output, 'crates/tidefs-types-vfs-core/src/canonical_attrs.rs')
-print('Checked canonical space and shared POSIX attribute projections.')
+    for name in ('DirectoryPage.v', 'EmitDirectory.v'):
+        (w / name).write_bytes((root / 'proofs/mount-admission' / name).read_bytes())
+        output = sp.check_output(['rocq', 'compile', '-q', name], cwd=w, text=True)
+    sp.run(['rocqchk', '-silent', 'EmitDirectory'], cwd=w, check=True)
+    (w / 'DirectoryAudit.v').write_text('Require Import DirectoryPage.\n' + ''.join(
+        'Print Assumptions ' + claim + '.\n' for claim in ('eof_exact', 'scan_exact', 'resume_exact', 'first_unfit', 'first_fits')))
+    closed = sp.check_output(['rocq', 'compile', '-q', 'DirectoryAudit.v'], cwd=w, text=True)
+    if closed.splitlines() != ['Closed under the global context'] * 5:
+        raise ValueError(closed)
+    compare(output, 'crates/tidefs-types-vfs-core/src/canonical_directory.rs')
+print('Checked canonical space, attributes and directory page rules.')

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
+use tidefs_types_vfs_core::{read_root_directory, ROOT_INODE_ID};
 
 pub(super) fn read(
     view: &AttachedNamespace,
@@ -22,31 +23,28 @@ pub(super) fn read(
     }
     // All handles refer to the same immutable directory for this attachment.
     let entries = view.entries().map_err(|_| 5)?;
-    let rows = [(b".".as_slice(), 1, 4u32), (b"..".as_slice(), 1, 4u32)]
-        .into_iter()
-        .chain(
-            entries
-                .iter()
-                .map(|(name, id)| (name.as_slice(), id.get(), 8u32)),
-        );
-    let count = entries.len() + 2;
-    let offset = wide(8);
-    let start: usize = (include!("dir-index.inc"))?;
     let budget = word(16) as usize;
     let mut page = Vec::new();
-    for (i, (name, id, kind)) in rows.enumerate().skip(start) {
-        let cost = include!("dir-cost.inc");
-        if cost > budget - page.len() {
-            return include!("dir-full.inc");
-        }
-        let at = page.len();
-        page.resize(at + cost, 0);
-        let row = &mut page[at..];
-        row[..8].copy_from_slice(&id.to_le_bytes());
-        row[8..16].copy_from_slice(&(i as u64 + 1).to_le_bytes());
-        row[16..20].copy_from_slice(&(name.len() as u32).to_le_bytes());
-        row[20..24].copy_from_slice(&kind.to_le_bytes());
-        row[24..24 + name.len()].copy_from_slice(name);
-    }
+    read_root_directory(
+        &entries,
+        usize::try_from(wide(8)).ok(),
+        |ino, next, name| {
+            let kind: u32 = if ino == ROOT_INODE_ID { 4 } else { 8 }; // Linux DT_DIR / DT_REG
+            let cost = include!("dir-cost.inc");
+            if cost > budget - page.len() {
+                return false;
+            }
+            let at = page.len();
+            page.resize(at + cost, 0);
+            let row = &mut page[at..];
+            row[..8].copy_from_slice(&ino.get().to_le_bytes());
+            row[8..16].copy_from_slice(&next.to_le_bytes());
+            row[16..20].copy_from_slice(&(name.len() as u32).to_le_bytes());
+            row[20..24].copy_from_slice(&kind.to_le_bytes());
+            row[24..24 + name.len()].copy_from_slice(name);
+            true
+        },
+    )
+    .map_err(|_| 22)?;
     Ok(page)
 }

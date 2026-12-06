@@ -28,12 +28,8 @@ Proof. unfold open_gate;destruct o,r;cbn;try (intuition congruence);destruct (N.
 Open Scope string_scope.
 Definition err opt := match opt with Some n=>"Some("++NilZero.string_of_uint(N.to_uint n)++")"|None=>"None" end.
 Definition digits (n:N) := NilZero.string_of_uint(N.to_uint n).
-Definition step c := match classify c with Scan=>"Ok(k)"|End=>"Ok(k)"|Reject=>"Err(22)" end.
-Definition full b := match blocked b with Send=>"Ok(page)"|BadBuffer=>"Err(22)" end.
 Set Printing Width 1200.
 Redirect "dir-flags" Eval vm_compute in ("if matches!(abi, GuestOpenAbi::LinuxArm64) { "++digits(mask true)++" } else { "++digits(mask false)++" }").
 Redirect "dir-open" Eval vm_compute in ("if request_owner != owner { "++err(open_gate false true 0 0 true)++" } else if node != 1 { "++err(open_gate true false 0 0 true)++" } else if flags & 3 != 0 { "++err(open_gate true true 1 0 true)++" } else if flags & !mask != 0 || extra != 0 { "++err(open_gate true true 0 1 true)++" } else { None }").
-Redirect "dir-index" Eval vm_compute in ("match usize::try_from(offset) { Ok(k) if k <= count => "++step (Some Lt)++", _ => "++step None++" }").
-Redirect "dir-full" Eval vm_compute in ("if page.is_empty() { "++full false++" } else { "++full true++" }").
 
 Redirect "dir-cost" Eval vm_compute in ("("++digits (N.of_nat header_bytes)++"usize + name.len()).next_multiple_of("++digits (N.of_nat alignment)++")").

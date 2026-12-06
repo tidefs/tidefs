@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory() as work:
                           ('overlap', 'extent-overlap.inc'), ('turn', 'file-service-turn.inc'),
                           ('wake', 'file-wake.inc'), *[(key, key + '.inc') for key in
                           ('init-kind','init-minor','init-pages', 'init-accept', 'init-propose', 'init-decline',
-                           'attr-gate','attr-positive','dir-cost','dir-flags','dir-open','dir-index','dir-full','statfs-gate','statfs-body','statfs-tail','getxattr-key','getxattr-absent','listxattr-gate','listxattr-answer','file-stat-gate','handle-stat-gate','file-stat-attr',
+                           'attr-gate','attr-positive','dir-cost','dir-flags','dir-open','statfs-gate','statfs-body','statfs-tail','getxattr-key','getxattr-absent','listxattr-gate','listxattr-answer','file-stat-gate','handle-stat-gate','file-stat-attr',
                            'file-stat-entry','file-stat-out','open-gate','open-next','open-positive',
                            'seek-gate','seek-position','read-window','read-gate','read-data','read-empty','scatter-admit','scatter-take','vhost-offset','vhost-table-bytes','vhost-unlogged',
                            'control-deadline','control-site','control-shape','control-header','control-ready','activation-queue','activation-ready','stop-visits','stop-action','terminal-release','terminal-call','preboot-park','preboot-install','preboot-reject','preboot-error-install','queue-error-notify','live-call-own','live-call-peer','guest-open-flags','flush-status','fsync-status','sync-held','destroy-header','destroy-tail')],

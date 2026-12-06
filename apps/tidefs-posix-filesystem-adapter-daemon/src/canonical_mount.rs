@@ -70,8 +70,8 @@ mod linux {
         time::{Duration, UNIX_EPOCH},
     };
     use tidefs_local_member::{AttachedNamespace, Error};
-    use tidefs_types_vfs_core::PosixAttrs;
-    const ROOT: u64 = 1;
+    use tidefs_types_vfs_core::{read_root_directory, PosixAttrs, ROOT_INODE_ID};
+    const ROOT: u64 = ROOT_INODE_ID.get();
     struct Adapter {
         view: AttachedNamespace,
         atomic_trunc: bool,
@@ -94,6 +94,46 @@ mod linux {
     ) -> Result<(u64, T), i32> {
         include!("canonical_mount/open_issue.inc")
     }
+    fn directory_page(names: &[(Vec<u8>, NonZeroU64)], offset: i64, mut r: ReplyDirectory) {
+        let result = read_root_directory(names, usize::try_from(offset).ok(), |ino, next, name| {
+            let kind = if ino == ROOT_INODE_ID {
+                FileType::Directory
+            } else {
+                FileType::RegularFile
+            };
+            !r.add(ino.get(), next, kind, OsStr::from_bytes(name))
+        });
+        match result {
+            Ok(()) => r.ok(),
+            Err(_) => r.error(libc::EINVAL),
+        }
+    }
+
+    #[test]
+    fn undersized_fuse_directory_reply_is_not_eof() {
+        // Unlike the application's getdents64 buffer, this is the exact
+        // capacity passed to the FUSE reply builder. One dot record is 32B.
+        let capture = fuser::CapturingSender::new();
+        let page = |off, size| {
+            directory_page(&[], off, ReplyDirectory::new(1, capture.clone(), size));
+            let buf = capture.take_data();
+            let errno = i32::from_ne_bytes(buf[4..8].try_into().unwrap());
+            (errno, buf[16..].to_vec())
+        };
+        assert_eq!(page(0, 31), (-libc::EINVAL, vec![]));
+        for (off, name) in [(0_i64, b".".as_slice()), (1, b"..".as_slice())] {
+            let (errno, payload) = page(off, 32);
+            assert_eq!(errno, 0);
+            assert_eq!(payload.len(), 32);
+            assert_eq!(
+                i64::from_ne_bytes(payload[8..16].try_into().unwrap()),
+                off + 1
+            );
+            assert_eq!(&payload[24..24 + name.len()], name);
+        }
+        assert_eq!(page(2, 0), (0, vec![]));
+    }
+
     fn errno(e: Error) -> i32 {
         match e {
             Error::NameNotFound => libc::ENOENT,
@@ -530,14 +570,7 @@ mod linux {
                 Err(e) => r.error(e),
             }
         }
-        fn readdir(
-            &mut self,
-            _: &Request<'_>,
-            ino: u64,
-            fh: u64,
-            offset: i64,
-            mut r: ReplyDirectory,
-        ) {
+        fn readdir(&mut self, _: &Request<'_>, ino: u64, fh: u64, offset: i64, r: ReplyDirectory) {
             let Some(Open::Directory(names)) = self.handles.get(&fh) else {
                 return r.error(libc::EBADF);
             };
@@ -547,24 +580,7 @@ mod linux {
             if let Err(e) = self.view.check_directory() {
                 return r.error(errno(e));
             }
-            let Ok(start) = usize::try_from(offset) else {
-                return r.error(libc::EINVAL);
-            };
-            let dots = [
-                (ROOT, FileType::Directory, b".".as_slice()),
-                (ROOT, FileType::Directory, b"..".as_slice()),
-            ];
-            let rows = dots.into_iter().chain(
-                names
-                    .iter()
-                    .map(|(name, n)| (n.get(), FileType::RegularFile, name.as_slice())),
-            );
-            for (i, (ino, ty, name)) in rows.enumerate().skip(start) {
-                if r.add(ino, i as i64 + 1, ty, OsStr::from_bytes(name)) {
-                    break;
-                }
-            }
-            r.ok()
+            directory_page(names, offset, r)
         }
         fn releasedir(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: i32, r: ReplyEmpty) {
             if ino != ROOT || !matches!(self.handles.get(&fh), Some(Open::Directory(_))) {

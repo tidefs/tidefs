@@ -132,7 +132,8 @@ The last offset returns an empty page; an out-of-range offset or a buffer too
 small for the first remaining record returns `EINVAL`. Listing a file does
 not grant a lookup reference. Nested directories and `READDIRPLUS` are outside
 this implementation. The [directory model](../virtiofs-root-readdir/RootDir.v)
-checks the access rule, record alignment, page budget, and resume position.
+checks the guest access rule, record alignment, and page budget. Cookie validation
+and whole-entry progress use the [same page rules as host FUSE](../mount-admission/DirectoryPage.v).
 
 `STATFS` on the root or a referenced file reports the pinned pool’s data area
 in 4,096-byte frames. `bfree` counts the unused suffix at the recovered

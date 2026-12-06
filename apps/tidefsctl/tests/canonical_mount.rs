@@ -875,3 +875,68 @@ fn mounted_directory_sync_requires_both_copies_of_the_published_tip() {
         (RootCopy::Damaged, RootCopy::Valid(tip))
     );
 }
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn directory_cookie_resumes_the_open_stream_after_a_short_buffer_and_rename() {
+    use rustix::fs::RawDir;
+    use std::{
+        io::{Seek, SeekFrom},
+        mem::MaybeUninit,
+    };
+    // One getdents64 record for these sizes. Do not lose records in userspace
+    // by reading ahead into another buffer between seeks.
+    #[repr(align(8))]
+    struct Buffer([MaybeUninit<u8>; 272]);
+    let next = |fd: &fs::File, bytes: usize| -> Result<Option<(Vec<u8>, u64)>, rustix::io::Errno> {
+        let mut buf = Buffer([MaybeUninit::uninit(); 272]);
+        let mut it = RawDir::new(fd, &mut buf.0[..bytes]);
+        it.next()
+            .transpose()
+            .map(|row| row.map(|r| (r.file_name().to_bytes().to_vec(), r.next_entry_cookie())))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let long = "a".repeat(240);
+    let mut pool = LocalPool::create_new(
+        &dir.path().join("member"),
+        ID,
+        2 * LABEL_AREA_BYTES + 80 * 4096,
+    )
+    .unwrap();
+    pool.create_filesystem(FS).unwrap();
+    pool.create_file(FS, long.as_bytes(), b"A").unwrap();
+    let tip = pool.create_file(FS, b"z", b"Z").unwrap();
+    drop(pool);
+    let g = mount(dir, true, tip.generation.get());
+    let mut fd = fs::File::open(&point).unwrap();
+    assert_eq!(next(&fd, 32).unwrap().unwrap().0, b".");
+    let (dotdot, resume) = next(&fd, 32).unwrap().unwrap();
+    assert_eq!(dotdot, b"..");
+    fs::rename(point.join("z"), point.join("y")).unwrap();
+    assert_eq!(next(&fd, 32), Err(rustix::io::Errno::INVAL));
+    assert_eq!(next(&fd, 272).unwrap().unwrap().0, long.as_bytes());
+    let (last, end) = next(&fd, 32).unwrap().unwrap();
+    assert_eq!(last, b"z");
+    assert_eq!(next(&fd, 32).unwrap(), None);
+    fd.seek(SeekFrom::Start(end + 1)).unwrap();
+    assert_eq!(
+        next(&fd, 32),
+        Err(rustix::io::Errno::INVAL),
+        "an offset past this stream was accepted as EOF"
+    );
+    fd.seek(SeekFrom::Start(resume)).unwrap();
+    assert_eq!(next(&fd, 272).unwrap().unwrap().0, long.as_bytes());
+    assert_eq!(next(&fd, 32).unwrap().unwrap().0, b"z");
+    drop(fd);
+    let names = fs::read_dir(&point)
+        .unwrap()
+        .map(|r| r.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [std::ffi::OsStr::new(&long), std::ffi::OsStr::new("y")]
+    );
+    unmount(g);
+}
