@@ -20,13 +20,12 @@ fn scope(id: u8) -> Scope {
         incarnation: Nz::MIN,
     }
 }
-fn holder(dir: &Path, id: u8, applied: u64, refs: &[FrameRef]) -> Holder {
+fn holder(dir: &Path, scope: Scope, applied: u64, refs: &[FrameRef]) -> Holder {
     let key = KeyPair::generate().unwrap();
     let cert = CertificateParams::new(vec!["localhost".into()])
         .unwrap()
         .self_signed(&key)
         .unwrap();
-    let scope = scope(id);
     let h = Holder::start(
         dir,
         scope,
@@ -41,7 +40,12 @@ fn holder(dir: &Path, id: u8, applied: u64, refs: &[FrameRef]) -> Holder {
         mode: Access::Read,
         view: BoundView {
             applied_index: Nz::new(applied).unwrap(),
-            root_digest: volume_root(POOL, DS, INLINE_BYTES, refs.iter()),
+            root_digest: volume_root(
+                scope.pool,
+                DatasetId(scope.dataset),
+                INLINE_BYTES,
+                refs.iter(),
+            ),
         },
     })
     .unwrap();
@@ -76,8 +80,8 @@ fn other_verified_view_at_same_ordinal_cannot_substitute_after_eviction() {
     let (rb, bb) = frame(1, 3, 0xbb);
     assert_eq!(ra.key, rb.key);
     assert_ne!(ra.digest, rb.digest);
-    let a = holder(dir.path(), 1, 8, &[ra]);
-    let b = holder(dir.path(), 2, 8, &[rb]);
+    let a = holder(dir.path(), scope(1), 8, &[ra]);
+    let b = holder(dir.path(), scope(2), 8, &[rb]);
     let cache = VolumeCache::default();
     cache.set_frame_limit(1).unwrap();
     for limit in [0, 33, usize::MAX] {
@@ -133,8 +137,8 @@ fn cache_only_completion_requires_verified_bytes_and_its_own_open_grant() {
     use tidefs_delegation_rpc::{FrameUse, GateError, Recall};
     let dir = tempfile::tempdir().unwrap();
     let (r, bytes) = frame(0, 3, 0x31);
-    let a = holder(dir.path(), 1, 8, &[r]);
-    let b = holder(dir.path(), 2, 8, &[r]);
+    let a = holder(dir.path(), scope(1), 8, &[r]);
+    let b = holder(dir.path(), scope(2), 8, &[r]);
     let cache = VolumeCache::default();
     miss(&cache, &a, 0, 0)
         .stage(vec![r], &[])
@@ -186,7 +190,7 @@ fn cache_only_completion_requires_verified_bytes_and_its_own_open_grant() {
 fn a_missing_frame_does_not_hide_recall() {
     let dir = tempfile::tempdir().unwrap();
     let (r, _) = frame(0, 3, 0x31);
-    let h = holder(dir.path(), 1, 8, &[r]);
+    let h = holder(dir.path(), scope(1), 8, &[r]);
     let cache = VolumeCache::default();
     miss(&cache, &h, 0, 0)
         .stage(vec![r], &[])
@@ -220,7 +224,7 @@ fn selecting_a_missing_head_preserves_a_newly_resident_tail() {
     let (head, a) = frame(0, 3, 0x31);
     let (tail, b) = frame(1, 3, 0x72);
     let refs = [head, tail];
-    let h = holder(dir.path(), 1, 8, &refs);
+    let h = holder(dir.path(), scope(1), 8, &refs);
     let cache = VolumeCache::default();
     cache.set_frame_limit(1).unwrap();
     miss(&cache, &h, 0, 0)
@@ -259,11 +263,11 @@ fn reused_map_must_fit_the_whole_pinned_view() {
     let (newest, _) = frame(0, 7, 0x71);
     let (older, bytes) = frame(1, 2, 0x21);
     let rows = [newest, older];
-    let installed = holder(dir.path(), 1, 8, &rows);
-    let boundary = holder(dir.path(), 2, 7, &rows);
+    let installed = holder(dir.path(), scope(1), 8, &rows);
+    let boundary = holder(dir.path(), scope(2), 7, &rows);
     // Deliberately inconsistent local offer: don't assume a healthy quorum
     // ever issues this combination of root and index.
-    let early = holder(dir.path(), 3, 6, &rows);
+    let early = holder(dir.path(), scope(3), 6, &rows);
     let cache = VolumeCache::default();
     let offset = MAX_PAYLOAD as u64;
     assert!(matches!(
@@ -307,4 +311,50 @@ fn reused_map_must_fit_the_whole_pinned_view() {
         .unwrap()
         .finish()
         .unwrap();
+}
+
+#[test]
+fn identical_frame_reference_in_another_pool_is_still_a_miss() {
+    use tidefs_delegation_rpc::FrameUse;
+    let dir = tempfile::tempdir().unwrap();
+    let (frame, bytes) = frame(0, 3, 0x71);
+    let a = holder(dir.path(), scope(1), 8, &[frame]);
+    let b = holder(
+        dir.path(),
+        Scope {
+            pool: [9; 16],
+            ..scope(1)
+        },
+        8,
+        &[frame],
+    );
+    let cache = VolumeCache::default();
+    miss(&cache, &a, 0, 1)
+        .stage(vec![frame], &bytes)
+        .unwrap()
+        .publish(&mut [0])
+        .unwrap();
+    // Install B's complete map, not its payload. The same canonical bytes
+    // are already present for A; even the full frame reference is identical.
+    miss(&cache, &b, 0, 0)
+        .stage(vec![frame], &[])
+        .unwrap()
+        .publish(&mut [])
+        .unwrap();
+    let fill = miss(&cache, &b, 0, 1);
+    assert_eq!(fill.missing_frames().unwrap(), [frame]);
+    let mut read = fill.assemble().unwrap();
+    assert_eq!(read.next_frame().unwrap(), Some(frame));
+    let peer = FrameUse::begin_inline(&b, Nz::MIN, &cache, 0).unwrap();
+    let mut out = [0x55; FRAME_BYTES];
+    assert!(matches!(
+        peer.encode_cached(&mut out),
+        Err(CacheReadError::NotCached)
+    ));
+    assert_eq!(out, [0x55; FRAME_BYTES]);
+    peer.install(&bytes).unwrap();
+    read.capture().unwrap();
+    let mut dst = [0x55];
+    read.finish().unwrap().publish(&mut dst).unwrap();
+    assert_eq!(dst, [0x71]);
 }

@@ -27,6 +27,18 @@ Proof. intros I T M. destruct (complete_block h g root view (required lo hi (Som
  apply complete_block_exact in E as [R [P _]]. simpl in R. inversion R; subst.
  rewrite Forall_forall in P. assert (In (identity r) (map identity (filter (touches lo hi) rows))) as A.
  { apply in_map,filter_In. auto. } specialize (P _ A). congruence. Qed.
+(* Residency is indexed by (pool, full canonical reference). A verified map
+   for this pool does not import entries from a different pool. *)
+Definition resident_payload (entries:list (nat*nat)) pool frame :=
+ existsb (fun e => (fst e =? pool) && (snd e =? frame)) entries.
+Theorem foreign_pool_cannot_supply_block lo hi rows r h g root view pool entries :
+ In r rows -> touches lo hi r=true -> ~ In (pool,identity r) entries ->
+ complete_block h g root view (required lo hi (Some rows)) (resident_payload entries pool)=None.
+Proof. intros I T M. apply (missing_allocation_refuses _ _ _ r); auto.
+ unfold resident_payload. destruct (existsb _ entries) eqn:E; [|reflexivity].
+ apply existsb_exists in E as [[p f] [InE Eq]]. apply andb_true_iff in Eq as [P F].
+ simpl in P,F. apply Nat.eqb_eq in P,F. subst. contradiction. Qed.
+
 Theorem late_block_refuses h closed g root view need present es : g<=closed ->
  complete_block (run es (recall h closed)) g root view need present=None.
 Proof. intro C. unfold complete_block. destruct need as [rs|]; auto.
