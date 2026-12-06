@@ -2561,7 +2561,10 @@ fn canonical_status(
         .map(|(id, spec)| (format!("{:032x}", u128::from_be_bytes(id.0)), spec));
     if json {
         let rows: Vec<_> = datasets.map(|(id, spec)| match spec {
-            DatasetInventory::Filesystem => serde_json::json!({"dataset_id":id,"type":"filesystem"}),
+            DatasetInventory::Filesystem { names, files, logical_bytes } => serde_json::json!({
+                "dataset_id":id,"type":"filesystem","filesystem_names":names,
+                "filesystem_files":files,"filesystem_logical_bytes":logical_bytes
+            }),
             DatasetInventory::Volume { capacity, mapped_bytes, hole_bytes } => serde_json::json!({"dataset_id":id,"type":"volume","volume_capacity_bytes":capacity,"volume_mapped_bytes":mapped_bytes,"volume_hole_bytes":hole_bytes}),
         }).collect();
         let slots: Vec<_> = pairs.into_iter().enumerate().map(|(parity,p)| {
@@ -2598,7 +2601,9 @@ fn canonical_status(
         println!("Datasets: {}", datasets.len());
         for (id, spec) in datasets {
             match spec {
-                DatasetInventory::Filesystem => println!("  filesystem {id}"),
+                DatasetInventory::Filesystem {names, files, logical_bytes} => println!(
+                    "  filesystem {id}: names: {names}, regular files: {files}, logical bytes: {logical_bytes}"
+                ),
                 DatasetInventory::Volume {
                     capacity,
                     mapped_bytes,

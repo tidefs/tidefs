@@ -487,6 +487,46 @@ fn mounted_hard_links_reopen_as_one_inode_and_last_unlink_preserves_an_open_read
     p.create_file(FS, b"old", b"keep").unwrap();
     let floor = p.create_file(FS, b"a", b"hello").unwrap().generation.get();
     drop(p);
+    let run_status = |path: &Path, json: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.args([
+            "pool",
+            "status",
+            &"07".repeat(16),
+            "--canonical-member",
+            &"08".repeat(16),
+            "--devices",
+        ])
+        .arg(path);
+        if json {
+            cmd.arg("--json");
+        }
+        cmd.output().unwrap()
+    };
+    let status = |names: u64, files: u64, bytes: u64| {
+        let before = fs::read(&member).unwrap();
+        let run = |json| {
+            let out = run_status(&member, json);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out.stdout
+        };
+        let report: serde_json::Value = serde_json::from_slice(&run(true)).unwrap();
+        let row = &report["datasets"][0];
+        assert_eq!(
+            row["filesystem_names"], names,
+            "missing or incorrect linked-name count"
+        );
+        assert_eq!(row["filesystem_files"], files);
+        assert_eq!(row["filesystem_logical_bytes"], bytes);
+        assert!(String::from_utf8(run(false)).unwrap().contains(&format!(
+            "names: {names}, regular files: {files}, logical bytes: {bytes}"
+        )));
+        assert!(before == fs::read(&member).unwrap());
+    };
     let a = point.join("a");
     let b = point.join("b");
     let guard = mount(dir, true, floor);
@@ -505,6 +545,7 @@ fn mounted_hard_links_reopen_as_one_inode_and_last_unlink_preserves_an_open_read
     fs::File::open(&point).unwrap().sync_all().unwrap();
     let dir = unmount(guard);
 
+    status(3, 2, 9); // a and b each name the same five-byte file.
     let guard = mount(dir, true, floor + 3);
     let reader = fs::OpenOptions::new()
         .read(true)
@@ -539,6 +580,27 @@ fn mounted_hard_links_reopen_as_one_inode_and_last_unlink_preserves_an_open_read
     drop(reader);
     let dir = unmount(guard);
 
+    status(1, 1, 4); // Both aliases are gone; only old remains.
+                     // The removed file no longer counts, but the preceding root still names it.
+                     // Damage only that frame in a separate image: no partial current-only report.
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+    let mut image = fs::read(&member).unwrap();
+    let mut matches = image.chunks_exact_mut(FRAME_BYTES).filter(|frame| {
+        &frame[..8] == b"TIDEFRM\0"
+            && frame[10..12] == [1, 0]
+            && frame[48..64] == FS.0
+            && &frame[HEADER_BYTES..HEADER_BYTES + 5] == b"hell!"
+    });
+    matches.next().unwrap()[HEADER_BYTES] ^= 1;
+    assert!(matches.next().is_none());
+    let cut = dir.path().join("damaged-predecessor");
+    fs::write(&cut, &image).unwrap();
+    for json in [true, false] {
+        let out = run_status(&cut, json);
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("DigestMismatch"));
+    }
+    assert!(image == fs::read(&cut).unwrap());
     let guard = mount(dir, false, floor + 6);
     for path in [&a, &b] {
         assert_eq!(

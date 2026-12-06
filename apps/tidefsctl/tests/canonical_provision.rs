@@ -198,7 +198,7 @@ fn offline_dataset_creation_checks_admission_before_takeover() {
         status["datasets"],
         serde_json::json!([
             {"dataset_id":"dd".repeat(16), "type":"volume", "volume_capacity_bytes":8192,"volume_mapped_bytes":0,"volume_hole_bytes":8192},
-            {"dataset_id":"ff".repeat(16), "type":"filesystem"}
+            {"dataset_id":"ff".repeat(16), "type":"filesystem","filesystem_names":0,"filesystem_files":0,"filesystem_logical_bytes":0}
         ])
     );
 
