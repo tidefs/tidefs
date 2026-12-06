@@ -135,11 +135,26 @@ enum SessionPhase {
     Destroyed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Grant {
+    ReadOnly,
+    Unlink,
+    Rename,
+}
+#[derive(Clone, Copy)]
+struct Persona {
+    owner: (u32, u32),
+    grant: Grant,
+}
+
+#[path = "file_rename.rs"]
+mod file_rename;
+
 /// One locked dataset and one guest attachment's lookup counts. `open` is read-only. The
 /// guest uid/gid select an export persona, never credentials on the host.
 pub struct FileExport {
     view: AttachedNamespace,
-    owner: (u32, u32),
+    persona: Persona,
     live: Option<(MmapRegion<()>, lookup::Ledger)>,
     phase: SessionPhase,
     handles: file_handles::Handles,
@@ -163,6 +178,7 @@ impl FileExport {
         Ok(Self::from_namespace(
             AttachedNamespace::read_only(path, member, dataset, minimum)?,
             guest_owner,
+            Grant::ReadOnly,
             max_nodes,
             memory,
         ))
@@ -170,12 +186,16 @@ impl FileExport {
     pub(crate) fn from_namespace(
         view: AttachedNamespace,
         guest_owner: (u32, u32),
+        grant: Grant,
         max_nodes: usize,
         memory: FileQueueMemory,
     ) -> Self {
         Self {
             view,
-            owner: guest_owner,
+            persona: Persona {
+                owner: guest_owner,
+                grant,
+            },
             live: Some((memory.map, lookup::Ledger::new(max_nodes))),
             phase: SessionPhase::Pending,
             handles: Default::default(),
@@ -209,12 +229,12 @@ impl FileExport {
                     }
                     Ok(())
                 }
-                SessionPhase::Ready => match spans(b, head, peer, 2..=264)? {
+                SessionPhase::Ready => match spans(b, head, peer, 2..=file_rename::MAX_ARG)? {
                     Frame::WithArgument(chain) => ordinary(
                         b,
                         head,
                         &mut self.view,
-                        self.owner,
+                        self.persona,
                         credits,
                         chain,
                         &mut self.handles,
@@ -360,11 +380,12 @@ fn ordinary(
     b: &Bound,
     head: u16,
     view: &mut AttachedNamespace,
-    owner: (u32, u32),
+    persona: Persona,
     credits: &mut lookup::Ledger,
     chain: file_spans::Chain,
     handles: &mut file_handles::Handles,
 ) -> Result<()> {
+    let owner = persona.owner;
     let [hdr, input, reply] = &chain.prefix;
     let mem = b.mem.as_volatile_slice();
     let mut h = [0; 40];
@@ -396,12 +417,19 @@ fn ordinary(
         return Err(invalid("unsupported segmented reply"));
     }
     match (word(4), input.len(), chain.capacity) {
+        (12 | 45, _, 0) => {
+            let mut raw = [0; file_rename::MAX_ARG];
+            let arg = &mut raw[..input.len()];
+            mem.read_slice(arg, input.start).map_err(io::Error::other)?;
+            let errno = file_rename::apply(view, persona, request_owner, node, word(4), arg);
+            return include!("lookup-negative.inc");
+        }
         (10, 2..=256, 0) => {
             // Snapshot the full name before any mutation; do not re-read guest memory.
             let mut raw = [0; 256];
             let arg = &mut raw[..input.len()];
             mem.read_slice(arg, input.start).map_err(io::Error::other)?;
-            let errno = unlink(view, owner, request_owner, node, arg);
+            let errno = unlink(view, persona, request_owner, node, arg);
             return include!("lookup-negative.inc");
         }
         (17, 0, 80) => {
@@ -667,13 +695,17 @@ fn ordinary(
 
 fn unlink(
     view: &mut AttachedNamespace,
-    owner: (u32, u32),
+    persona: Persona,
     request_owner: (u32, u32),
     node: u64,
     arg: &[u8],
 ) -> i32 {
+    let owner = persona.owner;
     if let Some(errno) = include!("unlink-gate.inc") {
         return errno;
+    }
+    if persona.grant != Grant::Unlink {
+        return 1;
     }
     let Some(name) = arg.strip_suffix(&[0]) else {
         return 22;
@@ -714,7 +746,19 @@ mod unlink_tests {
         ));
         let owner = (1000, 100);
         let mut ro = AttachedNamespace::read_only(&path, id, fs, 0).unwrap();
-        assert_eq!(unlink(&mut ro, owner, owner, 1, b"other\0"), 30);
+        assert_eq!(
+            unlink(
+                &mut ro,
+                Persona {
+                    owner,
+                    grant: Grant::ReadOnly
+                },
+                owner,
+                1,
+                b"other\0"
+            ),
+            30
+        );
         drop(ro);
         assert!(std::fs::read(&path).unwrap() == before);
         let mut rw = AttachedNamespace::writable_exact(&path, id, fs, 0, tip.digest).unwrap();
@@ -729,7 +773,19 @@ mod unlink_tests {
             (owner, 1, b"..\0", 22),
             (owner, 1, b"missing\0", 2),
         ] {
-            assert_eq!(unlink(&mut rw, owner, creds, node, name), want);
+            assert_eq!(
+                unlink(
+                    &mut rw,
+                    Persona {
+                        owner,
+                        grant: Grant::Unlink
+                    },
+                    creds,
+                    node,
+                    name
+                ),
+                want
+            );
         }
         assert!(std::fs::read(&path).unwrap() == attached);
         let n = rw.lookup(b"other").unwrap();

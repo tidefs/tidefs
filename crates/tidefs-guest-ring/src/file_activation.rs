@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use crate::lookup_reply::WorkerLane;
+use crate::lookup_reply::{Grant, WorkerLane};
 use crate::{
     invalid, FileControlStream, FileExport, FileQueueBases, FileQueueMemory, FileRamWindow,
     FileSetupMessage as Msg, FileVringMessages, Result,
@@ -217,14 +217,36 @@ pub fn serve_authorized_unlink_peer(
     config: FileExportConfig<'_>,
     digest: [u8; 32],
 ) -> Result<Option<FileQueueBases>> {
-    serve_with_access(peer, approved_ram, window, config, Some(digest))
+    serve_with_access(
+        peer,
+        approved_ram,
+        window,
+        config,
+        Some((Grant::Unlink, digest)),
+    )
+}
+/// The supervisor grants rename, not unlink, create, or file writes.
+pub fn serve_authorized_rename_peer(
+    peer: UnixStream,
+    approved_ram: &File,
+    window: FileRamWindow,
+    config: FileExportConfig<'_>,
+    digest: [u8; 32],
+) -> Result<Option<FileQueueBases>> {
+    serve_with_access(
+        peer,
+        approved_ram,
+        window,
+        config,
+        Some((Grant::Rename, digest)),
+    )
 }
 fn serve_with_access(
     peer: UnixStream,
     approved_ram: &File,
     window: FileRamWindow,
     config: FileExportConfig<'_>,
-    digest: Option<[u8; 32]>,
+    edit: Option<(Grant, [u8; 32])>,
 ) -> Result<Option<FileQueueBases>> {
     let mut control = FileControlStream::from_authorized_peer(peer);
     let mut pending = Pending::default();
@@ -236,8 +258,8 @@ fn serve_with_access(
     }
     let socket = control.into_socket()?;
     let (memory, h, r) = pending.bind(approved_ram, window)?;
-    let view = match digest {
-        Some(d) => AttachedNamespace::writable_exact(
+    let view = match edit {
+        Some((_, d)) => AttachedNamespace::writable_exact(
             config.path,
             config.member,
             config.dataset,
@@ -249,7 +271,13 @@ fn serve_with_access(
         }
     }
     .map_err(io::Error::other)?;
-    let export = FileExport::from_namespace(view, config.guest_owner, config.max_nodes, memory);
+    let export = FileExport::from_namespace(
+        view,
+        config.guest_owner,
+        edit.map_or(Grant::ReadOnly, |(g, _)| g),
+        config.max_nodes,
+        memory,
+    );
     Ok(Some(
         export
             .with_guest_open_abi(config.guest_open_abi)

@@ -25,3 +25,9 @@ The [mounted test](../../validation/guest-virtiofs/README.md) runs the worker as
 The positional form above always opens a read-only namespace. To grant unlink permission, the trusted supervisor appends `--allow-unlink HEX_ROOT_DIGEST` (64 hex digits). This is an exclusive attachment: successful activation publishes a new ownership generation, even if the guest never unlinks a file. The worker checks the selected root and filesystem under the same exclusive lock before it changes the member. A stale digest refuses activation. Never use this mode to inspect an evidence image.
 
 Only the configured guest UID/GID pair may unlink a regular file from the canonical root. Existing file descriptors remain readable after last unlink. `fsync` on this attachment checks a held file or directory through the storage backend; a read-only sync shortcut is not sufficient. Other mutations are unsupported, and unsupported request shapes may end the session. A lost reply is not permission to replay an unlink against a subsequently recreated name.
+
+### Grant rename permission
+
+Use `--allow-rename HEX_ROOT_DIGEST` **instead of** `--allow-unlink` to authorize renames between regular-file names in the same canonical root. The same exclusive lock, exact-root check and guest UID/GID restriction apply. The two flags cannot be combined. A rename-only guest cannot call `unlink`, but **it can remove the last name of a destination file by replacing it**. Do not grant rename if existing destinations must be protected. `RENAME_NOREPLACE` protects an existing destination for that particular request; it is not an export-wide policy.
+
+Ordinary replacement, `RENAME_NOREPLACE`, and `RENAME_EXCHANGE` use the host namespace writer. The worker does not emulate replacement with an unlink followed by a move. A lost reply still has an unknown outcome; inspect the recovered namespace rather than retrying blindly. File creation and data writes remain unsupported.

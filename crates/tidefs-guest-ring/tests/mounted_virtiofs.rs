@@ -297,14 +297,27 @@ mod linux {
     #[test]
     #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
     fn mount_read_unmount() {
-        mount_probe(false);
+        mount_probe(Probe::ReadOnly);
     }
     #[test]
     #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
     fn mount_unlink_sync_recover() {
-        mount_probe(true);
+        mount_probe(Probe::Unlink);
     }
-    fn mount_probe(edit: bool) {
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn synced_guest_replace_survives_worker_loss() {
+        mount_probe(Probe::RenameCut);
+    }
+    #[derive(PartialEq, Eq, Clone, Copy)]
+    enum Probe {
+        ReadOnly,
+        Unlink,
+        RenameCut,
+    }
+    fn mount_probe(probe: Probe) {
+        let edit = probe != Probe::ReadOnly;
+        let cut = probe == Probe::RenameCut;
         const FIXTURE_BYTES: u64 = 2 * LABEL_AREA_BYTES + 1024 * 1024;
         let kernel = asset("TIDEFS_PROBE_KERNEL");
         let initrd = asset("TIDEFS_PROBE_INITRD");
@@ -394,7 +407,9 @@ mod linux {
         .arg(initrd)
         .args([
             "-append",
-            if edit {
+            if cut {
+                "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4 tidefs_probe=rename"
+            } else if edit {
                 "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4 tidefs_probe=unlink"
             } else {
                 "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4"
@@ -445,7 +460,12 @@ mod linux {
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>();
-                cmd.arg("--allow-unlink").arg(hex);
+                cmd.arg(if cut {
+                    "--allow-rename"
+                } else {
+                    "--allow-unlink"
+                })
+                .arg(hex);
             }
             let mut worker = Managed(
                 cmd.stdout(File::create(&worker_out)?)
@@ -477,14 +497,38 @@ mod linux {
                 .take()
                 .ok_or_else(|| io::Error::other("missing guest serial input"))?
                 .write_all(b"writer-busy\n")?;
+            if cut {
+                use std::os::unix::process::ExitStatusExt;
+                loop {
+                    let trace = log(&serial)?;
+                    if trace.lines().any(|l| l == "TIDEFS-MOUNT:replace-synced") {
+                        break;
+                    }
+                    if worker.0.try_wait()?.is_some()
+                        || vm.0.try_wait()?.is_some()
+                        || Instant::now() >= end
+                    {
+                        return Err(io::Error::other(format!(
+                            "replacement marker missing: {}, guest: {trace}",
+                            log(&worker_err)?
+                        )));
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                worker.0.kill()?;
+                if worker.0.wait()?.signal() != Some(9) {
+                    return Err(io::Error::other("writer did not die by SIGKILL"));
+                }
+                return Ok(None);
+            }
             let status = worker.wait_until(end)?;
             let diag = log(&worker_err)?;
             if !status.success() || !diag.is_empty() {
                 return Err(io::Error::other(format!("worker {status}: {diag}")));
             }
-            read_bases(&log(&worker_out)?)
+            read_bases(&log(&worker_out)?).map(Some)
         })();
-        if backend.is_err() {
+        if backend.is_err() || cut {
             let _ = vm.0.kill();
         }
         let status = vm.wait_until(end);
@@ -497,6 +541,28 @@ mod linux {
         let lock_trace = serial
             .lines()
             .filter_map(|s| s.strip_prefix("TIDEFS-LOCK:"));
+        if cut {
+            use tidefs_local_member::{AttachedNamespace, Error};
+            let marks = serial
+                .lines()
+                .filter_map(|s| s.strip_prefix("TIDEFS-MOUNT:"));
+            assert!(
+                matches!(backend, Ok(None))
+                    && marks.eq(["rename-mounted", "replace-synced"])
+                    && lock_trace.eq(["waiting", "continued"]),
+                "replacement cut: {backend:?}; QEMU {status:?} {diag}; guest {serial}"
+            );
+            let mut view =
+                AttachedNamespace::read_only(&member, id, dataset, stamp.generation.get() + 2)
+                    .unwrap();
+            assert!(matches!(view.lookup(b"records"), Err(Error::NameNotFound)));
+            let n = view.lookup(b"other").unwrap();
+            let expected: String = (0..63).map(|i| format!("{i:04}\0{:059}", i + 1)).collect();
+            assert_eq!(view.read(n, 0, 4096).unwrap(), expected.as_bytes());
+            assert_eq!(view.entries().unwrap().len(), 1);
+            eprintln!("mounted rename: killed worker after directory fsync; recovered only the replacement with all 4032 bytes");
+            return;
+        }
         if edit {
             let marks = serial
                 .lines()

@@ -19,8 +19,8 @@ use std::{
     time::Duration,
 };
 use tidefs_guest_ring::{
-    serve_authorized_file_peer, serve_authorized_unlink_peer, FileExportConfig, FileQueueBases,
-    FileRamWindow, GuestOpenAbi,
+    serve_authorized_file_peer, serve_authorized_rename_peer, serve_authorized_unlink_peer,
+    FileExportConfig, FileQueueBases, FileRamWindow, GuestOpenAbi,
 };
 use tidefs_local_member::{DatasetId, MemberIdentity};
 fn invalid(why: &'static str) -> io::Error {
@@ -45,7 +45,7 @@ fn number<T: std::str::FromStr>(v: &OsStr) -> io::Result<T> {
 }
 const USAGE: &str = concat!(
     "expected: MEMBER_PATH POOL_ID MEMBER_ID DATASET_ID MIN_GENERATION ",
-    "VMM_PID GUEST_UID GUEST_GID GPA LENGTH FILE_OFFSET MAX_NODES [--allow-unlink EXACT_ROOT_DIGEST]"
+    "VMM_PID GUEST_UID GUEST_GID GPA LENGTH FILE_OFFSET MAX_NODES [--allow-unlink|--allow-rename EXACT_ROOT_DIGEST]"
 );
 /// Receives one datagram from the supervisor, never from the vhost frontend.
 fn handoff(input: impl AsFd, pid: i32, window: FileRamWindow) -> io::Result<(UnixStream, File)> {
@@ -87,8 +87,13 @@ fn handoff(input: impl AsFd, pid: i32, window: FileRamWindow) -> io::Result<(Uni
 }
 pub(super) fn run() -> io::Result<FileQueueBases> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let (args, digest) = match args.as_slice() {
-        [args @ .., flag, d] if flag == "--allow-unlink" => (args, Some(hex::<32>(d)?)),
+    enum Edit {
+        Unlink([u8; 32]),
+        Rename([u8; 32]),
+    }
+    let (args, edit) = match args.as_slice() {
+        [args @ .., flag, d] if flag == "--allow-unlink" => (args, Some(Edit::Unlink(hex(d)?))),
+        [args @ .., flag, d] if flag == "--allow-rename" => (args, Some(Edit::Rename(hex(d)?))),
         a => (a, None),
     };
     let [path, pool, member, dataset, minimum, pid, uid, gid, gpa, len, offset, nodes] = args
@@ -115,8 +120,9 @@ pub(super) fn run() -> io::Result<FileQueueBases> {
     let (peer, ram) = handoff(io::stdin(), number(pid)?, window)?;
     peer.set_read_timeout(Some(Duration::from_secs(10)))?;
     peer.set_write_timeout(Some(Duration::from_secs(10)))?;
-    let bases = match digest {
-        Some(d) => serve_authorized_unlink_peer(peer, &ram, window, cfg, d),
+    let bases = match edit {
+        Some(Edit::Rename(d)) => serve_authorized_rename_peer(peer, &ram, window, cfg, d),
+        Some(Edit::Unlink(d)) => serve_authorized_unlink_peer(peer, &ram, window, cfg, d),
         None => serve_authorized_file_peer(peer, &ram, window, cfg),
     }?;
     bases.ok_or_else(|| {

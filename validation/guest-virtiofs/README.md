@@ -92,3 +92,14 @@ cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test moun
 ```
 
 This test creates a fresh member. It explicitly grants the worker permission to unlink files from the selected root, then mounts it `rw` in the guest. The guest opens `other`, unlinks it, checks `ENOENT` on a new open, reads the original six bytes from the still-open descriptor, and syncs the directory. After unmount and worker exit, a host reader verifies the deletion and all 4,032 bytes of `records`. This test covers a normally completed operation and clean shutdown. It does not exercise a crash, concurrent namespace writers, or general writable mounts.
+
+## Rename and worker loss
+
+With the same disposable guest and worker, run:
+
+```sh
+cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test mounted_virtiofs \
+  linux::synced_guest_replace_survives_worker_loss -- --exact --ignored --nocapture
+```
+
+The guest holds both files open. It observes `EPERM` on explicit unlink and `EEXIST` on `RENAME_NOREPLACE`, then replaces `other` with `records`. A new open of `other` resolves to the source inode; the original descriptor for `other` still reads `second`. After the directory `fsync` completes, the guest reports success and stays mounted. The host sends `SIGKILL` to the worker before stopping QEMU. An independent host reader then requires exactly one name (`other`) and checks all 4,032 recovered bytes. The cut is backend process loss, not a physical power cut. The unlink-only mounted test separately checks that rename returns `EPERM`.

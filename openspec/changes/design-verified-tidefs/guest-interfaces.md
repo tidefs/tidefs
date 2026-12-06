@@ -37,6 +37,12 @@ The supervisor may grant one worker permission to unlink regular files from the 
 
 The [mounted unlink test](../../../validation/guest-virtiofs/README.md#mounted-unlink) checks that another writer is excluded, removing a name leaves an open descriptor readable, and a successful directory `fsync` precedes unmount. An independent host reopen finds the name absent and the neighboring file intact. This is orderly recovery on local software, not a power-cut test.
 
+### Implemented same-root guest rename
+
+The supervisor can grant rename **instead of** unlink for the selected root. Both grants bind to the exact committed root before takeover. Rename may replace an existing destination even though explicit unlink is denied. Legacy `RENAME` and `RENAME2` use the canonical host rename transaction; no intermediate unlink is published. The [Rocq check](../../../proofs/virtiofs-rename/GuestRename.v) maps guest flags to the existing host rename modes. Neither grant permits data writes or cross-directory operations.
+
+The [mounted replacement test](../../../validation/guest-virtiofs/README.md#rename-and-worker-loss) checks both open inodes across replacement and verifies the recovered directory and contents after killing the worker following a successful directory `fsync`. This establishes one local process-loss history, not power-loss or distributed durability.
+
 ## vhost-user-blk: sectors, not files
 
 Candidate baseline: one writable attachment and a single request queue. Use 512-byte protocol sector addressing; advertise the logical block size (reference 4 KiB) and fixed segment limits. Capacity is an integer count of protocol sectors. Validate complete range and capacity arithmetic. Online growth requires negotiated vhost-user `CONFIG` and `BACKEND_REQ`, a configured backend-request channel, and a frontend that can notify the guest and reread the capacity. Publish the larger storage size durably first, then signal configuration change. Without the complete path, require detach/reprobe. Baseline refuses online shrink. Offline shrink requires no protected references to truncated space and clear operator consent. Device ID identifies this export, not the physical backing path.

@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
-#define _XOPEN_SOURCE 700
+#define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <linux/fs.h>
 
 /* Keep both descriptors open across the last unlink. */
 static int unlink_and_sync(void)
@@ -14,6 +17,10 @@ static int unlink_and_sync(void)
     if (dir < 0) { perror("open root"); return 1; }
     int fd = openat(dir, "other", O_RDONLY);
     if (fd < 0) { perror("open other"); return 1; }
+    errno = 0;
+    if (renameat(dir, "other", dir, "records") != -1 || errno != EPERM) {
+        perror("unlink-only rename"); return 1;
+    }
     if (unlinkat(dir, "other", 0)) { perror("unlink other"); return 1; }
     errno = 0;
     if (openat(dir, "other", O_RDONLY) != -1 || errno != ENOENT) {
@@ -27,9 +34,39 @@ static int unlink_and_sync(void)
     return close(fd) || close(dir);
 }
 
+/* Keep both source and replaced inode open. PID 1 remains mounted after the
+   helper reports completion, so recovery cannot depend on unmount. */
+static int replace_and_sync(void)
+{
+    int dir = open("/mnt", O_RDONLY | O_DIRECTORY);
+    if (dir < 0) { perror("open root"); return 1; }
+    int src = openat(dir, "records", O_RDONLY), dst = openat(dir, "other", O_RDONLY);
+    struct stat ss, ds, ns;
+    if (src < 0 || dst < 0 || fstat(src, &ss) || fstat(dst, &ds) || ss.st_ino == ds.st_ino) return 1;
+    /* This grant must not silently acquire UNLINK. */
+    errno = 0;
+    if (unlinkat(dir, "other", 0) != -1 || errno != EPERM) { perror("rename-only unlink"); return 1; }
+    errno = 0;
+    if (syscall(SYS_renameat2, dir, "records", dir, "other", RENAME_NOREPLACE) != -1 || errno != EEXIST) {
+        perror("RENAME_NOREPLACE"); return 1;
+    }
+    if (renameat(dir, "records", dir, "other")) { perror("replace"); return 1; }
+    errno = 0;
+    if (fstatat(dir, "records", &ns, 0) != -1 || errno != ENOENT) return 1;
+    int installed = openat(dir, "other", O_RDONLY);
+    char a[64], b[64], old[8];
+    if (installed < 0 || fstat(installed, &ns) || ns.st_ino != ss.st_ino ||
+        read(installed, a, sizeof(a)) != sizeof(a) || read(src, b, sizeof(b)) != sizeof(b) ||
+        memcmp(a, b, sizeof(a)) || memcmp(a, "0000\0", 5) ||
+        read(dst, old, sizeof(old)) != 6 || memcmp(old, "second", 6)) return 1;
+    if (fsync(dir)) { perror("fsync after replace"); return 1; }
+    return close(installed) || close(dst) || close(src) || close(dir);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
+    if (!strcmp(argv[1], "--replace-and-sync")) return replace_and_sync();
     if (!strcmp(argv[1], "--unlink-and-sync")) return unlink_and_sync();
     int fd = open(argv[1], O_RDONLY | O_DIRECTORY);
     if (fd < 0) { perror("open directory"); return 1; }
