@@ -64,5 +64,8 @@ check('ImageRange', 'apps/tidefs-block-volume-adapter-daemon/src/image_range.rs'
 check('ImageRead', 'apps/tidefs-block-volume-adapter-daemon/src/image_read.rs',
       ('valid_iff', 'complete_iff', 'refused_keeps', 'missing_is_not_zeros', 'exact_bytes',
        'bound_exact', 'no_partial', 'bound_refusal', 'bound_delivery'))
+check('ImageWrite', 'apps/tidefs-block-volume-adapter-daemon/src/image_write.rs',
+      ('admission_lowering', 'admitted_address', 'good_exact', 'wrong_unit', 'success',
+       'no_flush_without_receipt', 'new_epoch_exact'), ('ImageRange',))
 check('BackingHandle', None, ('capture_live', 'retained', 'release_only_private'))
 print('Checked descriptor shapes, backing ownership, byte ranges, and buffer-free batches, exclusive tags, blocking retirement, backing completion results, exact guest data counts, and guest error signs.')
