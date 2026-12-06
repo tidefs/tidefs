@@ -396,6 +396,7 @@ impl UblkIoUringDispatcher {
         offset: u64,
         len: u64,
     ) -> Result<u64, UblkIoUringDispatcherError> {
+        positional_data::mutation(offset, len)?;
         let tag = self.alloc_tag();
         let falloc_sqe = opcode::Fallocate::new(types::Fd(self.backing_fd.as_raw_fd()), len)
             .offset(offset)
@@ -420,6 +421,7 @@ impl UblkIoUringDispatcher {
         offset: u64,
         len: u64,
     ) -> Result<u64, UblkIoUringDispatcherError> {
+        positional_data::mutation(offset, len)?;
         let tag = self.alloc_tag();
         let falloc_sqe = opcode::Fallocate::new(types::Fd(self.backing_fd.as_raw_fd()), len)
             .offset(offset)
@@ -534,9 +536,7 @@ impl UblkIoUringDispatcher {
         len: u64,
         mode: i32,
     ) -> Result<(), UblkIoUringDispatcherError> {
-        if offset > i64::MAX as u64 || len > i64::MAX as u64 {
-            return Err(UblkIoUringDispatcherError::InvalidDescriptor);
-        }
+        positional_data::mutation(offset, len)?;
 
         // SAFETY: fallocate is a C FFI call; backing_fd is a valid open fd;
         // offset and len are valid off_t values; mode is valid per the fallocate
@@ -991,6 +991,66 @@ mod tests {
     fn keep_size_fallback_write_zeroes_past_and_across_eof() {
         check_keep_size_fallback(InflightOp::WriteZeroes, 100000, 128);
         check_keep_size_fallback(InflightOp::WriteZeroes, 7, 80000);
+    }
+
+    #[test]
+    fn mutation_span_accepts_signed_end_without_narrowing_to_data_length() {
+        let max = i64::MAX as u64;
+        let denied = Err(UblkIoUringDispatcherError::InvalidDescriptor);
+        assert_eq!(positional_data::mutation(max - 1, 1), Ok(()));
+        assert_eq!(positional_data::mutation(0, max), Ok(()));
+        assert_eq!(positional_data::mutation(max - 1, 2), denied);
+        assert_eq!(positional_data::mutation(0, 0), denied);
+        assert_eq!(positional_data::mutation(u64::MAX, u64::MAX), denied);
+    }
+
+    #[test]
+    fn mutation_span_blocking_refusals_leave_the_file_untouched() {
+        let payload = *b"unchanged";
+        let file = create_tempfile_with_data(&payload);
+        let mut d = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+        let denied = Err(UblkIoUringDispatcherError::InvalidDescriptor);
+        let max = i64::MAX as u64;
+        for (off, len) in [(0, 0), (max, 1), (max - 1, 2), (0, max + 1), (u64::MAX, 2)] {
+            assert_eq!(d.discard_at(off, len), denied);
+            assert_eq!(d.write_zeroes_at(off, len), denied);
+        }
+        assert_eq!(
+            (
+                d.discard_ops,
+                d.write_zeroes_ops,
+                d.completed_ops,
+                d.error_ops
+            ),
+            (0, 0, 0, 0)
+        );
+        let mut actual = [0; 9];
+        file.read_exact_at(&mut actual, 0).unwrap();
+        assert_eq!(actual, payload);
+        assert_eq!(file.metadata().unwrap().len(), payload.len() as u64);
+    }
+
+    #[test]
+    fn mutation_span_queued_refusals_preserve_a_pending_flush() {
+        let file = create_tempfile_with_data(b"kept");
+        let mut d = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+        let tag = d.submit_flush().unwrap();
+        let next = d.next_tag;
+        let denied = Err(UblkIoUringDispatcherError::InvalidDescriptor);
+        let max = i64::MAX as u64;
+        for (off, len) in [(max, 1), (max - 1, 2), (0, 0), (0, max + 1), (u64::MAX, 2)] {
+            assert_eq!(d.submit_discard(off, len), denied);
+            assert_eq!(d.submit_write_zeroes(off, len), denied);
+        }
+        assert_eq!(
+            (d.next_tag, d.inflight_count(), d.completed_ops, d.error_ops),
+            (next, 1, 0, 0)
+        );
+        assert_eq!(d.submit_and_wait(1).unwrap(), 1);
+        assert_eq!(
+            d.reap_completions(),
+            [UblkIoCompletionResult::Flush { tag }]
+        );
     }
 
     #[test]

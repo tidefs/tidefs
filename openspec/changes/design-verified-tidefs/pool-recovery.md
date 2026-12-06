@@ -70,6 +70,8 @@ Blocking and queued backing reads and writes [check the entire byte range](../..
 
 The dispatcher [checks write access and append mode](../../../proofs/host-device/BackingWriteMode.v) before it queues a positioned write or falls back to writing zeroes. A writable append-mode file can still serve a data-free barrier. Callers must not change the shared status flags while a write is outstanding.
 
+Direct and queued discard and write-zeroes [require a nonempty byte range](../../../proofs/host-device/PositionalData.v) whose exclusive end fits a signed 64-bit offset. Unlike a read or write buffer, the length is not limited to 32 bits. The dispatcher rejects an invalid range before issuing I/O or allocating a request tag.
+
 If discard or write-zeroes falls back to writing zeroes on a regular file, it [zeros only existing bytes](../../../proofs/host-device/KeepSize.v). A request starting at or beyond EOF leaves the file unchanged. The owner must prevent concurrent truncation during the fallback. On a block device the dispatcher uses the requested range, not the inode length.
 
 An ordinary ublk `FLUSH` carries no range or request buffer. The queue worker, direct ring dispatcher and typed runtime [check the same descriptor fields](../../../crates/tidefs-block-volume-adapter-ublk-control-runtime/src/flush_descriptor.rs) before calling the backend. The start sector must be zero or the all-ones no-sector marker; the sector count and buffer address must both be zero. This marker is not a file offset. Run `python3 proofs/host-device/check-flush-descriptor.py` to [check the admission rule](../../../proofs/host-device/FlushDescriptor.v) and compare the emitted Rust with the module Cargo builds. This proof covers admission, not physical persistence.
