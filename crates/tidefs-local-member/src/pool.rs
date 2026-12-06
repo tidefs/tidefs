@@ -237,6 +237,14 @@ pub struct PoolView<'a> {
     catalog: Catalog,
 }
 impl PoolView<'_> {
+    // Selection in a verified mixed catalog is not writable admission.
+    fn live_volume(&self, id: DatasetId, retired: &Retirements) -> Result<&Volume, Error> {
+        if let Some(record) = retired.get(&id.0) {
+            return Err(record.refusal(id));
+        }
+        mount_selection::volume(&self.catalog, id)
+    }
+
     // Recovery already checked both catalogs and the parent/child relation.
     // Compare every previous ID. New IDs and changes to live contents are OK.
     fn check_live_successor(&self, catalog: &Catalog, current: NonZeroU64) -> Result<(), Error> {
@@ -1142,10 +1150,7 @@ impl ReadOnlyVolume {
     ) -> Result<Self, Error> {
         let reader = MemberReader::open(path, identity)?;
         let (view, records) = reader.read_verified_catalog(expectation.into())?;
-        if let Some(record) = records.get(&id.0) {
-            return Err(record.refusal(id));
-        }
-        let volume = mount_selection::volume(&view.catalog, id)?.clone();
+        let volume = view.live_volume(id, &records)?.clone();
         let root = view.root;
         let catalog_bytes = reader.read_frame(&root.roots.catalog)?;
         Ok(Self {
