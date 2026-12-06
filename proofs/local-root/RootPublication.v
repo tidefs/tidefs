@@ -108,6 +108,18 @@ Definition candidate (q : pair) : option nat :=
   | Valid a, _ | _, Valid a => Some a
   | _, _ => None
   end.
+(* The held tip is g+1. The first publication write to g+2 replaces the
+   predecessor's backup at the same parity as g. If it tears, the old
+   backup cannot witness g, even if it was perfectly valid at admission. *)
+Theorem torn_backup_requires_prior_primary d g :
+  candidate (publish d (S (S g)) (AtBackup Torn) (Nat.odd (S (S g)))) = Some g
+  <-> d (Nat.odd g) Primary = Valid g.
+Proof.
+  change (candidate (publish d (S (S g)) (AtBackup Torn) (Nat.odd g)) = Some g <-> d (Nat.odd g) Primary = Valid g).
+  unfold publish, replace, candidate. change (Nat.odd (S (S g))) with (Nat.odd g).
+  destruct (Nat.odd g); cbn [Bool.eqb persist];
+    [destruct (d true Primary) | destruct (d false Primary)]; split; congruence.
+Qed.
 Definition select (d : disk) : option nat :=
   match candidate (d false), candidate (d true) with
   | Some a, Some b => match Nat.max a b with 0 => None | S n => Some (S n) end

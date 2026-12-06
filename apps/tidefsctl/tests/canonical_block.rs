@@ -442,3 +442,97 @@ fn direct_sparse_read_requires_the_published_map_but_not_unrequested_data() {
     drop(dev);
     drop(server);
 }
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn direct_block_write_requires_a_verified_source_and_safe_backup_rotation() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use tidefs_canonical_frame::HEADER_BYTES;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    for fault in [
+        "label",
+        "prior-primary",
+        "prior-backup",
+        "catalog",
+        "allocator",
+        "lifecycle",
+    ] {
+        let path = t.path().join(fault);
+        let mut pool = LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
+        let created = pool.create_volume(VOL, 128 * 1024).unwrap();
+        drop(pool);
+        let roots = tidefs_local_member::MemberReader::open(&path, ID)
+            .unwrap()
+            .recover_root(created.generation.get())
+            .unwrap()
+            .roots;
+        let (server, dev, sys) = attach(&path, created.generation.get());
+        let held = created.generation.get() + 1;
+        let before = fs::read(&path).unwrap();
+        let prior_primary = (1 + (held - 1) % 2) * 4096;
+        let at = match fault {
+            "label" => (1 + held % 2) * 4096,
+            // The next publication would overwrite this generation's backup.
+            // Do not rotate away the only surviving copy.
+            "prior-primary" => prior_primary,
+            "prior-backup" => before.len() as u64 - LABEL_AREA_BYTES + prior_primary,
+            "catalog" => roots.catalog.offset + HEADER_BYTES as u64,
+            "allocator" => roots.allocator.offset + HEADER_BYTES as u64,
+            _ => roots.lifecycle.offset + HEADER_BYTES as u64,
+        };
+        let mut damaged = before.clone();
+        damaged[at as usize] ^= 1;
+        let raw = OpenOptions::new().write(true).open(&path).unwrap();
+        raw.write_all_at(&damaged[at as usize..at as usize + 1], at)
+            .unwrap();
+        raw.sync_all().unwrap();
+        // Bypass page-cache admission: this reply belongs to the kernel request.
+        let direct = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::DIRECT.bits() as i32)
+            .open(Path::new("/dev").join(sys.file_name().unwrap()))
+            .unwrap();
+        #[repr(align(4096))]
+        struct Page([u8; 4096]);
+        let page = Page([0x51; 4096]);
+        if fault == "prior-backup" {
+            // This sector is the first target of rotation, not its witness.
+            assert_eq!(direct.write_at(&page.0, 0).unwrap(), page.0.len());
+            drop((raw, direct, dev, server));
+            let r = tidefs_local_member::MemberReader::open(&path, ID).unwrap();
+            let v = r.recover_pool(held + 1).unwrap();
+            assert_eq!(v.stamp().generation.get(), held + 1);
+            assert_eq!(v.read_volume(VOL, 0, 4096).unwrap(), page.0);
+            continue;
+        }
+        assert_eq!(
+            direct.write_at(&page.0, 0).expect_err(fault).raw_os_error(),
+            Some(libc::EIO)
+        );
+        assert!(
+            fs::read(&path).unwrap() == damaged,
+            "write changed the member despite preexisting {fault} damage"
+        );
+        raw.write_all_at(&before[at as usize..at as usize + 1], at)
+            .unwrap();
+        raw.sync_all().unwrap();
+        assert_eq!(
+            direct.write_at(&page.0, 4096).unwrap_err().raw_os_error(),
+            Some(libc::EIO)
+        );
+        drop(raw);
+        drop(direct);
+        drop(dev);
+        drop(server);
+        assert!(fs::read(&path).unwrap() == before);
+        let r = tidefs_local_member::MemberReader::open(&path, ID).unwrap();
+        let v = r.recover_pool(held).unwrap();
+        assert_eq!(v.stamp().generation.get(), held);
+        assert_eq!(v.read_volume(VOL, 0, 8192).unwrap(), [0; 8192]);
+    }
+}

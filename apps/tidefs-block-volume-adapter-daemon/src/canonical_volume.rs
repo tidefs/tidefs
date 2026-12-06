@@ -67,6 +67,16 @@ fn map(e: Error) -> BackendError {
         other => BackendError::Other(other.to_string()),
     }
 }
+// Request geometry has already been checked. Media verification and fencing
+// failures are storage errors, not out-of-range client requests.
+fn data_error(e: Error) -> BackendError {
+    match e {
+        Error::NoSpace | Error::ProfileLimit => BackendError::NoSpace,
+        Error::ReadOnly => BackendError::ReadOnly,
+        Error::Io(e) => BackendError::Io(e),
+        other => BackendError::Io(std::io::Error::other(other)),
+    }
+}
 impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
     fn fresh_only_max_io(&self) -> Option<u32> {
         Some(AttachedVolume::MAX_IO_BYTES as u32)
@@ -82,14 +92,11 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
     ) -> Result<BackendReadResult, BackendError> {
         let len = count.checked_mul(size).ok_or(BackendError::OutOfBounds)?;
         let off = self.offset(start, len, size)?;
-        // Geometry was already admitted. Verification and fencing failures are
-        // storage errors, not an out-of-range client request.
-        let bytes = self.volume.borrow_mut().read(off, len).map_err(|e| {
-            BackendError::Io(match e {
-                Error::Io(e) => e,
-                other => std::io::Error::other(other),
-            })
-        })?;
+        let bytes = self
+            .volume
+            .borrow_mut()
+            .read(off, len)
+            .map_err(data_error)?;
         Ok(BackendReadResult {
             payload: Some(bytes),
             completion_class: BlockVolumeCompletionClass::Completed,
@@ -102,7 +109,10 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
         size: usize,
     ) -> Result<BackendWriteResult, BackendError> {
         let off = self.offset(start, payload.len(), size)?;
-        self.volume.get_mut().write(off, payload).map_err(map)?;
+        self.volume
+            .get_mut()
+            .write(off, payload)
+            .map_err(data_error)?;
         Ok(BackendWriteResult {
             completion_class: BlockVolumeCompletionClass::Completed,
         })

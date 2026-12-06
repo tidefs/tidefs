@@ -439,6 +439,32 @@ impl LocalPool {
             .and_then(|(s, _)| s.generation.checked_add(1))
             .ok_or(Error::RootGenerationExhausted)
     }
+    /// Reconstruct the graph that this writer is authorized to extend. Ordinary
+    /// read-only recovery can use a surviving root copy; the writer cannot.
+    fn recover_held(&self) -> Result<PoolView<'_>, Error> {
+        let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+        let view = self.member.reader().recover_pool(stamp.generation.get())?;
+        verify_held_tip(RecoveredRoot { stamp, roots }, view.root, view.pairs)?;
+        if view.first_free != self.member.next {
+            return Err(Error::InvalidAllocation);
+        }
+        Ok(view)
+    }
+    fn volume_write_catalog(&mut self) -> Result<Catalog, Error> {
+        let result = self.recover_held().and_then(|view| {
+            // Publication overwrites the predecessor's backup first. If that
+            // write tears, a matching primary must remain at its parity. A
+            // damaged backup is fine here; a missing primary is not.
+            if let Some(prior) = NonZeroU64::new(view.stamp().generation.get() - 1) {
+                let pair = view.pairs[(prior.get() % 2) as usize];
+                if pair.primary != crate::RootCopy::Valid(prior) {
+                    return Err(Error::AmbiguousRoots);
+                }
+            }
+            Ok(view.catalog)
+        });
+        result.inspect_err(|_| self.member.fence())
+    }
     /// Recheck the acknowledged pool after this host sync, including the
     /// caller's specific dataset or open file. Never publish or repair here.
     fn sync_held(
@@ -447,14 +473,9 @@ impl LocalPool {
     ) -> Result<RootStamp, Error> {
         let result = (|| {
             self.member.sync_backing()?;
-            let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
-            let view = self.member.reader().recover_pool(stamp.generation.get())?;
-            verify_held_tip(RecoveredRoot { stamp, roots }, view.root, view.pairs)?;
-            if view.first_free != self.member.next {
-                return Err(Error::InvalidAllocation);
-            }
+            let view = self.recover_held()?;
             check(&view)?;
-            Ok(stamp)
+            Ok(view.stamp())
         })();
         result.inspect_err(|_| self.member.fence())
     }
@@ -528,14 +549,26 @@ impl LocalPool {
         data: &[u8],
     ) -> Result<RootStamp, Error> {
         let g = self.revision()?;
-        let mut catalog = self.catalog.clone();
-        let Some(Dataset::Volume(v)) = catalog.get_mut(&id.0) else {
+        let Some(Dataset::Volume(held)) = self.catalog.get(&id.0) else {
             return Err(Error::VolumeNotFound);
         };
-        let end = range(v.capacity, offset, data.len())?;
+        let capacity = held.capacity;
+        let end = range(capacity, offset, data.len())?;
         if data.is_empty() {
             return Ok(self.member.head.expect("initialized pool").0);
         }
+        // A Join can prove a newly written frame stable, not that the source
+        // root is still authoritative. Check before reserving or appending,
+        // then use the recovered map (including other datasets), not a clone
+        // of the writer cache, as the basis for the successor.
+        let mut catalog = self.volume_write_catalog()?;
+        let v = match catalog.get_mut(&id.0) {
+            Some(Dataset::Volume(v)) if v.capacity == capacity => v,
+            _ => {
+                self.member.fence();
+                return Err(Error::InvalidVolume);
+            }
+        };
         let first = offset / CHUNK;
         let last = (end - 1) / CHUNK;
         let new = (first..=last)

@@ -15,7 +15,8 @@ with tempfile.TemporaryDirectory() as work:
         source = sp.check_output(['rocq', 'compile', '-q', name], cwd=work, text=True)
     sp.run(['rocqchk', '-silent', 'EmitFlushReceipt'], cwd=work, check=True)
     claims = ('failed_never_receipts', 'success_uses_current', 'flushed_floor',
-              'raw_negative', 'raw_preserved', 'barrier_only_exact')
+              'raw_negative', 'raw_preserved', 'barrier_only_exact',
+              'RootPublication.torn_backup_requires_prior_primary')
     audit = Path(work) / 'Audit.v'
     audit.write_text('Require Import FlushReceipt.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
     checked = sp.check_output(['rocq', 'compile', '-q', audit.name], cwd=work, text=True)
