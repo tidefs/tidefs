@@ -44,19 +44,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     damaged[64] ^= 1;
     let damaged_hash = blake3::hash(&damaged);
     let receipt = prepared.persist()?;
-    assert_eq!(receipt.binding(), b);
     // Same digest, another destination. The preceding receipt cannot name it.
-    let other = session.prepare(key, data)?.persist()?;
-    assert_eq!(
-        receipt.binding().placement.frame,
-        other.binding().placement.frame
-    );
-    assert_ne!(
-        receipt.binding().placement.offset,
-        other.binding().placement.offset
-    );
-    assert_ne!(receipt.wire(), other.wire());
-    let b2 = other.binding();
+    let prepared = session.prepare(key, data)?;
+    let b2 = prepared.binding();
+    let other = prepared.persist()?;
+    let record = receipt.wire_for(&b)?;
+    let other_record = other.wire_for(&b2)?;
+    assert_eq!(b.placement.frame, b2.placement.frame);
+    assert_ne!(b.placement.offset, b2.placement.offset);
+    assert_ne!(record, other_record);
     assert_ne!(b.operation, b2.operation);
     assert_ne!(b.ticket, b2.ticket);
     assert_ne!(b.handle, b2.handle);
@@ -77,10 +73,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         le(&b.placement.frame.digest),
         b.ticket,
         b.handle,
-        le(&receipt.wire()),
+        le(&record),
         b2.ticket,
         b2.handle,
-        le(&other.wire()),
+        le(&other_record),
         le(damaged_hash.as_bytes())
     );
     println!(

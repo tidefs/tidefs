@@ -99,13 +99,14 @@ impl PreparedFrame<'_> {
     }
 }
 impl LocalReceipt {
-    pub fn binding(&self) -> WriteBinding {
-        self.0
-    }
-    /// Receipt ring: four LE u64s followed by the raw BLAKE3 digest. The
-    /// opaque handle is interpreted only within the session's immutable map.
-    pub fn wire(&self) -> [u8; 64] {
+    /// Encode a receipt for the submission identified by its retained binding.
+    /// The caller must take `submitted` from the live operation, not reconstruct
+    /// it from a completion. The wire record omits the physical destination.
+    pub fn wire_for(&self, submitted: &WriteBinding) -> Result<[u8; 64], Error> {
+        if self.0 != *submitted {
+            return Err(Error::ReceiptBindingMismatch);
+        }
         let b = self.0;
-        include!("receipt_wire.inc")
+        Ok(include!("receipt_wire.inc"))
     }
 }

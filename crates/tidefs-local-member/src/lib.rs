@@ -59,6 +59,7 @@ pub enum Error {
     NoSpace,
     WriterFenced,
     ReceiptIdExhausted,
+    ReceiptBindingMismatch,
     ReadbackMismatch,
     MemberBusy,
     UnsupportedBacking,

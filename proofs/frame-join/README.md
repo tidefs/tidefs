@@ -48,9 +48,16 @@ this member only; it is not a pool commit.
 
 The Rust member writer compiles the statement sequence emitted by
 `EmitFileProducer.v`. It retains the original image until it has checked the
-separate readback buffer. The same renderer emits `LocalReceipt::wire`'s byte
-order from `ReceiptABI.v`. `FileDelivery.wire_exact` proves that those 64 bytes
-fill the gateware fields without truncation, padding or byte reversal.
+separate readback buffer. Before encoding a receipt, the caller passes
+`LocalReceipt::wire_for` the `WriteBinding` retained at submission. The Rust
+adapter compares the entire binding, including the pool, member, offset,
+placement and allocation generations, and frame reference. A mismatch returns
+`ReceiptBindingMismatch` and no bytes, even if all 512 wire bits would match.
+This check does not establish that the caller selected a live submission.
+
+For a matching binding, the renderer emits the byte order from `ReceiptABI.v`.
+`FileDelivery.wire_exact` proves that those 64 bytes fill the gateware fields
+without truncation, padding or byte reversal.
 `produced_word_is_published` establishes the `published` premise of the matcher
 for a confirmed write, with these boundaries:
 

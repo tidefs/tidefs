@@ -29,18 +29,53 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
     let epoch = NonZeroU64::new(0x0123_4567_89ab_cdef).unwrap();
     let mut session = store.receipt_session(epoch).unwrap();
     let abandoned = session.prepare(KEY, b"dropped").unwrap().binding();
-    let a = session.prepare(KEY, b"same").unwrap().persist().unwrap();
-    let b = session.prepare(KEY, b"same").unwrap().persist().unwrap();
-    assert_eq!(a.binding().placement.offset, abandoned.placement.offset);
-    assert_ne!(a.binding().handle, abandoned.handle);
-    assert_ne!(a.binding().placement.offset, b.binding().placement.offset);
-    assert_eq!(a.binding().placement.frame, b.binding().placement.frame);
-    assert_ne!(a.wire(), b.wire());
+    let first = session.prepare(KEY, b"same").unwrap();
+    let a = first.binding();
+    let first = first.persist().unwrap();
+    let second = session.prepare(KEY, b"same").unwrap();
+    let b = second.binding();
+    let second = second.persist().unwrap();
+    assert_eq!(a.placement.offset, abandoned.placement.offset);
+    assert_ne!(a.handle, abandoned.handle);
+    assert_ne!(a.placement.offset, b.placement.offset);
+    assert_eq!(a.placement.frame, b.placement.frame);
+    let rejects = |wrong| {
+        assert!(matches!(
+            first.wire_for(&wrong),
+            Err(Error::ReceiptBindingMismatch)
+        ));
+    };
+    rejects(abandoned);
+    rejects(b);
+    // Each substitution below preserves all 512 wire bits. Only the host
+    // retains the actual location, both generations and the full reference.
+    let mut wrong = a;
+    wrong.placement.offset = b.placement.offset;
+    rejects(wrong);
+    let mut wrong = a;
+    wrong.placement.identity.member[0] ^= 1;
+    rejects(wrong);
+    let mut wrong = a;
+    wrong.placement.identity.pool[0] ^= 1;
+    rejects(wrong);
+    let mut wrong = a;
+    wrong.placement.allocation_generation = NonZeroU64::new(2).unwrap();
+    rejects(wrong);
+    let mut wrong = a;
+    wrong.placement_generation = NonZeroU64::new(2).unwrap();
+    rejects(wrong);
+    let mut wrong = a;
+    wrong.placement.frame.key.ordinal += 1;
+    rejects(wrong);
+    let mut wrong = a;
+    wrong.placement.frame.payload_len -= 1;
+    rejects(wrong);
+    let first = first.wire_for(&a).unwrap();
+    let second = second.wire_for(&b).unwrap();
+    assert_ne!(first, second);
     drop(store);
     let reader = MemberReader::open(&path, ID).unwrap();
-    for r in [a, b] {
-        let binding = r.binding();
-        let record = r.wire();
+    for (record, binding) in [(first, a), (second, b)] {
         assert_eq!(&record[..8], &epoch.get().to_le_bytes());
         assert_eq!(&record[8..16], &binding.operation.get().to_le_bytes());
         assert_eq!(&record[16..24], &binding.ticket.get().to_le_bytes());
