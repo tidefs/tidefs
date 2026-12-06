@@ -67,6 +67,30 @@ impl RootStamp {
         }
     }
 }
+/// Operator expectation for the selected member tip. The digest confirms the
+/// recovered root; it never chooses an older slot with a matching digest.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RootExpectation {
+    pub minimum_generation: u64,
+    pub expected_digest: Option<[u8; 32]>,
+}
+impl From<u64> for RootExpectation {
+    fn from(minimum_generation: u64) -> Self {
+        Self {
+            minimum_generation,
+            expected_digest: None,
+        }
+    }
+}
+impl RootExpectation {
+    pub(super) fn confirm(self, selected: RootStamp) -> Result<(), Error> {
+        if include!("expected_root.inc") {
+            Ok(())
+        } else {
+            Err(Error::RootDigestMismatch)
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RecoveredRoot {
     pub stamp: RootStamp,

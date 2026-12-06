@@ -5,7 +5,7 @@ use crate::leaf::{decode_ref, push_ref, u64_at, Tree};
 use crate::receipt::JoinedMember;
 use crate::{
     Error, FramePlacement, FreshMember, MemberIdentity, MemberReader, PoolTree, RecoveredRoot,
-    RootSet, RootStamp, BLOCK, LABEL_AREA_BYTES,
+    RootExpectation, RootSet, RootStamp, BLOCK, LABEL_AREA_BYTES,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -533,14 +533,17 @@ impl LocalPool {
     pub fn create_dataset_offline(
         path: &Path,
         member: MemberIdentity,
-        minimum: u64,
+        expectation: impl Into<RootExpectation>,
         id: DatasetId,
         new: DatasetSpec,
     ) -> Result<RootStamp, Error> {
-        let (mut writer, ()) =
-            Self::import_checked(path, member, minimum, new.creation_frames(), |catalog| {
-                new.admit(catalog, member.pool, id)
-            })?;
+        let (mut writer, ()) = Self::import_checked(
+            path,
+            member,
+            expectation,
+            new.creation_frames(),
+            |catalog| new.admit(catalog, member.pool, id),
+        )?;
         match new {
             DatasetSpec::Filesystem => writer.create_filesystem(id),
             DatasetSpec::Volume { capacity } => writer.create_volume(id, capacity),
@@ -552,14 +555,14 @@ impl LocalPool {
     fn import_checked<T>(
         path: &Path,
         id: MemberIdentity,
-        minimum: u64,
+        expectation: impl Into<RootExpectation>,
         mutation_frames: u64,
         admit: impl FnOnce(&Catalog) -> Result<T, Error>,
     ) -> Result<(Self, T), Error> {
         Self::import_using(
             path,
             id,
-            minimum,
+            expectation,
             mutation_frames,
             |view| admit(&view.catalog),
             Ok,
@@ -571,7 +574,7 @@ impl LocalPool {
     fn import_using<S, T>(
         path: &Path,
         id: MemberIdentity,
-        minimum: u64,
+        expectation: impl Into<RootExpectation>,
         mutation_frames: u64,
         admit: impl FnOnce(&PoolView<'_>) -> Result<S, Error>,
         reserve: impl FnOnce(S) -> Result<T, Error>,
@@ -580,8 +583,10 @@ impl LocalPool {
     ) -> Result<(Self, T), Error> {
         let member = MemberReader::open_locked(path, id, true)?;
         member.file.sync_all()?;
-        let scanned = member.retained_roots(minimum)?;
+        let expectation = expectation.into();
+        let scanned = member.retained_roots(expectation.minimum_generation)?;
         let view = member.verify_retained(&scanned)?;
+        expectation.confirm(view.stamp())?;
         let selected = admit(&view)?;
         let root = view.root;
         let g = root.stamp.generation;

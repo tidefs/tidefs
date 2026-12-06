@@ -31,7 +31,7 @@ pub use receipt::{
     CompletionTransfer, JoinRegistration, LocalReceipt, PreparedFrame, ReceiptSession,
     ResolvedJoin, SubmittedFrame, VerifyInput, VerifyOffer, WriteBinding,
 };
-pub use root::{PoolTree, RecoveredRoot, RootCopy, RootPair, RootSet, RootStamp};
+pub use root::{PoolTree, RecoveredRoot, RootCopy, RootExpectation, RootPair, RootSet, RootStamp};
 pub use tidefs_canonical_frame::DatasetId;
 
 use std::fmt;

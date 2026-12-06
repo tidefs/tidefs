@@ -235,6 +235,95 @@ fn offline_dataset_creation_checks_admission_before_takeover() {
 
 #[test]
 #[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn stale_inspection_cannot_select_a_retained_root_or_repair_the_member() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_local_member::{LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+    let t = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| cli(t.path(), args);
+    let flags = [
+        "--devices",
+        "member",
+        "--canonical-member",
+        MEMBER,
+        "--json",
+    ];
+    let status = || report(run(&[&["pool", "status", POOL][..], &flags].concat()));
+    report(run(&[
+        &[
+            "pool",
+            "create",
+            POOL,
+            "--file-devices",
+            "--member-bytes",
+            "4194304",
+        ][..],
+        &flags,
+    ]
+    .concat()));
+    let old = status();
+    let path = t.path().join("member");
+    // One ordinary takeover advances the tip but retains the inspected genesis.
+    let member = MemberIdentity {
+        pool: [0xaa; 16],
+        member: [0xbb; 16],
+    };
+    drop(LocalPool::import(&path, member, 1).unwrap());
+    // Lose the backup at even parity. Recovery selects generation 2;
+    // starting a takeover before checking the digest would repair this sector.
+    let f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    f.write_all_at(
+        &[0; 4096],
+        f.metadata().unwrap().len() - LABEL_AREA_BYTES + 4096,
+    )
+    .unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    let current = status();
+    assert_eq!(current["generation"], 2);
+    assert_eq!(current["root_copies_match"], false);
+    assert_ne!(current["root_digest"], old["root_digest"]);
+    let fs_target = format!("{POOL}/{}", "cc".repeat(16));
+    let vol_target = format!("{POOL}/{}", "dd".repeat(16));
+    let create_fs = [&["filesystem", "create", &fs_target][..], &flags].concat();
+    let create_vol = [
+        &["volume", "create", &vol_target, "--size", "8192"][..],
+        &flags,
+    ]
+    .concat();
+    let invoke = |args: &[&str], floor, tip: &Value| {
+        run(&[
+            args,
+            &[
+                "--minimum-generation",
+                floor,
+                "--expected-root-digest",
+                tip["root_digest"].as_str().unwrap(),
+            ],
+        ]
+        .concat())
+    };
+    let before = fs::read(&path).unwrap();
+    for (out, reason) in [
+        (invoke(&create_fs, "1", &old), "RootDigestMismatch"),
+        (invoke(&create_vol, "3", &current), "RootBelowFloor"),
+    ] {
+        assert!(!out.status.success());
+        let e: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(e["error"].as_str().unwrap().contains(reason), "{e}");
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    let created = report(invoke(&create_fs, "2", &current));
+    let next = status();
+    assert_eq!(next["root_digest"], created["root_digest"]);
+    assert_eq!(next["root_copies_match"], true);
+    let volume = report(invoke(&create_vol, "2", &next));
+    let last = status();
+    assert_eq!(last["root_digest"], volume["root_digest"]);
+    assert_eq!(last["datasets"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
 fn abandoned_append_charges_one_allocator_frame_before_dataset_takeover() {
     use std::os::unix::fs::FileExt;
     use tidefs_local_member::LABEL_AREA_BYTES;
