@@ -71,15 +71,47 @@ with `echo`, and run the matching test on the serial console. On exit, print
 `S9-QUORUM-EXIT=$?` and power off. Pass the boot executable, kernel, image
 directory and a **new** log directory to `private_link.py` in that order.
 
+## Live partition and catch-up
+
+To keep all four kernels running, use the same credentials and voter images.
+In guest 4, run `process_trio::four_guest::client::partition::rotate` instead
+of `client::takeover`. Pass `--partition` before the boot executable on the
+`private_link.py` command line. The runner changes the forwarding rules before
+it acknowledges each serial request. It drops all Ethernet frames between the
+isolated voter and its peers in both directions. The holder guest keeps its
+connection paths to all three voters.
+
+1. Isolate the leader. It can still replay a receipt it already applied, but
+   the client receives no decision for a new write. The writer keeps the
+   unresolved operation pinned. The other two voters commit the exact retry.
+   The client can read the changed block there. A read of the previous root
+   through the isolated voter fails without modifying its destination.
+2. With a reader draining and a writer waiting, isolate the second leader and
+   reconnect the first voter in the same switch transition. The only possible
+   majority now includes the first voter. The writer gets the same ticket,
+   including after local reader drain. Only the committed return lets it read
+   the changed block and commit another write. Replaying the earlier request
+   still returns the same committed index, root, status and byte count.
+3. Ask the second isolated voter for the latest write receipt. It cannot
+   supply it. Restore all links, then ask **only that voter** until it returns
+   the exact receipt. The client never inspects a log or tells Raft which
+   candidate to elect.
+
+This test passed in four fresh four-VM runs. It establishes one observable
+write decision for the identical request, not the number of copies of an
+uncommitted log entry. The packet counts verify the topology, not replication
+or commit. [`QuorumCut.v`](../../../proofs/cluster-delegation/QuorumCut.v)
+proves that the previously isolated slot is necessary for a fresh majority
+after rotation, assuming distinct authenticated replies from the current
+round. The proof does not establish that an election will finish.
+
 ## Scope
 
-The check passed in four fresh four-VM runs. Both surviving voters served
-as replacement leader in at least one run. Each guest used separate RAM-backed ext4 storage on the same physical
-host. The experiment covers loss of guest kernels, an election across a real
-private virtual link, grant return, and refusal without a majority. It does
-not cover persisted-volume restart, rejoining a failed voter, a network
-partition with a still-running old leader, independent physical power or disk
-failures, or a time bound for failover. It does not combine RDMA with quorum
-loss; the [reader transport test](two-guest-rxe.md) exercises that data path
+Both surviving voters served as replacement leader in the VM-stop runs. The
+partition runs additionally cover catch-up of still-running voters, not restart
+of a failed voter. The guests used separate RAM-backed ext4 filesystems on one
+physical machine. Neither test covers persistent-volume restart, independent
+power or disk failures, or a time bound for failover. Neither combines RDMA
+with quorum loss; the [reader transport test](two-guest-rxe.md) exercises that data path
 separately. The existing delegation models describe grant retention and return;
 they do not prove the Raft implementation or this hypervisor.

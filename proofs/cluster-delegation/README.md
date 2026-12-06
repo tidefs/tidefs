@@ -208,6 +208,12 @@ prefix and that `Returned` represents qualified evidence; process exit and
 queue cancellation are not such evidence. It does not prove a dead holder
 can be recovered or fenced.
 
+`QuorumCut.v` models the three fixed voter slots during a two-way partition.
+Two distinct responses from the current round cannot both come from an
+isolated slot. After the cut moves, a fresh majority needs the restored slot.
+Lookup of an already decided request in the applied history does not require
+a fresh round. This model does not prove Raft, persistence, or liveness.
+
 `FrameDemand.v` checks source selection against a local map and cache. The
 pair, requested ordinal and frame identity must agree, the ordinal must be in
 range, and recall prevents a new selection. An empty load cannot enable a

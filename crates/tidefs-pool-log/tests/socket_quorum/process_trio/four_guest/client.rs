@@ -27,31 +27,8 @@ fn stop_guest(id: u64) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires three voter guests and a fourth guest with external VM-stop acknowledgements"]
 async fn takeover() {
-    let (slot, mut f) = bundle();
-    assert_eq!(slot, 4);
     let dir = tempfile::tempdir().unwrap();
-    let mut roots = RootCertStore::empty();
-    roots.add(get(&mut f).into()).unwrap();
-    let peers = std::array::from_fn(|i| peer(addr(i + 1, SERVICE), 1, get(&mut f).into()));
-    let mut open = |s| {
-        let leaf: CertificateDer = get(&mut f).into();
-        let key: PrivateKeyDer = PrivatePkcs8KeyDer::from(get(&mut f)).into();
-        let h = Holder::start(
-            dir.path(),
-            s,
-            roots.clone(),
-            vec![leaf.clone()],
-            key.clone_key(),
-        )
-        .unwrap();
-        (
-            Client::new(domain(), peers.clone(), roots.clone(), vec![leaf], key).unwrap(),
-            h,
-        )
-    };
-    let (wc, w) = open(scope());
-    let (rc, r) = open(reader_scope());
-    assert_eq!(f.read(&mut [0]).unwrap(), 0);
+    let ((wc, w), (rc, r)) = holders(dir.path());
     let all = [1, 2, 3];
     let (_, TryGrant::Granted(o)) = live(&all, async |id| {
         wc.try_acquire(id, &w, Access::Write, Nz::MIN).await
@@ -166,3 +143,27 @@ async fn takeover() {
         .unwrap();
     println!("four guests: sole reachable voter {new} refused a fresh read and did not acknowledge a new write");
 }
+
+fn holders(dir: &Path) -> ((Client, Holder), (Client, Holder)) {
+    let (slot, mut f) = bundle();
+    assert_eq!(slot, 4);
+    let mut roots = RootCertStore::empty();
+    roots.add(get(&mut f).into()).unwrap();
+    let peers = std::array::from_fn(|i| peer(addr(i + 1, SERVICE), 1, get(&mut f).into()));
+    let mut open = |s| {
+        let leaf: CertificateDer = get(&mut f).into();
+        let key: PrivateKeyDer = PrivatePkcs8KeyDer::from(get(&mut f)).into();
+        let h = Holder::start(dir, s, roots.clone(), vec![leaf.clone()], key.clone_key()).unwrap();
+        (
+            Client::new(domain(), peers.clone(), roots.clone(), vec![leaf], key).unwrap(),
+            h,
+        )
+    };
+    let (wc, w) = open(scope());
+    let (rc, r) = open(reader_scope());
+    assert_eq!(f.read(&mut [0]).unwrap(), 0);
+    ((wc, w), (rc, r))
+}
+
+#[path = "partition.rs"]
+mod partition;

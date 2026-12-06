@@ -98,7 +98,10 @@ winner; no fixed failover time is claimed.
 The [four-guest quorum check](four-guest-quorum.md) exercises a different
 failure boundary: one voter per Linux guest. A stopped leader's replacement
 preserves the waiting writer ticket through read-grant drain and return. A
-second stopped voter leaves a reachable service without a majority.
+second stopped voter leaves a reachable service without a majority. The
+[live partition variant](four-guest-quorum.md#live-partition-and-catch-up)
+keeps that service reachable throughout a change of majority. An isolated
+voter can replay an applied receipt without becoming a source of fresh reads.
 
 ### Implemented voter TCP transport
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Private four-port Ethernet fixture; no host interface, NAT or packet capture.
 
-Usage: python3 private_link.py BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
+Usage: python3 private_link.py [--partition] BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
 BOOT takes kernel, initrd, inherited datagram FD, MAC. Its stdin/stdout are
 one VM's serial console. IMAGE_DIR contains guest1.gz through guest4.gz.
 """
@@ -29,7 +29,7 @@ def kill_owned(proc):
     return proc.wait(timeout=5)
 
 
-def run(boot, kernel, images, out):
+def run(boot, kernel, images, out, partition=None):
     out.mkdir(mode=0o700, exist_ok=False)
     ports, procs, logs, partial, boot_ids = {}, {}, {}, {}, {}
     listening, stopped = set(), []
@@ -69,6 +69,8 @@ def run(boot, kernel, images, out):
                         continue
                     for j, mac in macs.items():
                         if j != i and j not in stopped and (frame[0] & 1 or frame[:6] == mac):
+                            if partition and partition.drop(i, j):
+                                continue
                             ports[j].send(frame)
                             # IPv4 TCP to the fixture's Raft or holder service.
                             if frame[12:14] == b'\x08\x00' and len(frame) >= 38 and frame[23] == 6:
@@ -77,7 +79,7 @@ def run(boot, kernel, images, out):
                                 dst = int.from_bytes(frame[off+2:off+4], 'big')
                                 for svc in (19201, 19202):
                                     if svc in (src, dst):
-                                        traffic[len(stopped), i, j, svc] += 1
+                                        traffic[partition.phase if partition else len(stopped), i, j, svc] += 1
                     continue
                 chunk = os.read(key.fd, 65536)
                 if not chunk:
@@ -85,6 +87,11 @@ def run(boot, kernel, images, out):
                     if i == 4:
                         require(procs[i].wait(timeout=5) == 0 and client_done and client_passed,
                                 'client guest failed (inspect its console)')
+                        if partition:
+                            require(not stopped and len(set(boot_ids.values())) == 4,
+                                    'unexpected stop or missing distinct boots')
+                            partition.check(traffic)
+                            return
                         require(len(stopped) == 2 and len(set(boot_ids.values())) == 4,
                                 'missing VM stop or independent boot IDs')
                         # A healthy follower can reply without initiating a connection.
@@ -116,7 +123,16 @@ def run(boot, kernel, images, out):
                         continue
                     if line.startswith(b'four guests:'):
                         print(line.decode(), flush=True)
+                    if m := re.fullmatch(rb'S9-LINK (CUT|ROTATE|HEAL) ([1-3])', line):
+                        require(partition is not None and listening == {1, 2, 3} and
+                                all(p.poll() is None for p in procs.values()),
+                                'unexpected link change or dead guest')
+                        action, n = m[1].decode(), int(m[2])
+                        partition.change(action, n)
+                        procs[4].stdin.write(f'LINKED {action} {n}\n'.encode())
+                        procs[4].stdin.flush()
                     if m := re.fullmatch(rb'S9-STOP-VOTER ([1-3])', line):
+                        require(partition is None, 'unexpected VM stop in partition test')
                         n = int(m[1])
                         require(listening == {1, 2, 3} and n not in stopped and len(stopped) < 2,
                                 'unexpected or repeated VM stop request')
@@ -131,6 +147,12 @@ def run(boot, kernel, images, out):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 5:
+    args = sys.argv[1:]
+    profile = None
+    if args[:1] == ['--partition']:
+        from partition_links import Partition
+        profile = Partition()
+        args = args[1:]
+    if len(args) != 4:
         sys.exit(__doc__)
-    run(*(Path(x).resolve() for x in sys.argv[1:]))
+    run(*(Path(x).resolve() for x in args), partition=profile)
