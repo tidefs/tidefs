@@ -324,8 +324,8 @@ impl AttachedNamespace {
             return Err(Error::FileTooLarge);
         }
         let mut bytes = pool.read_handle(h)?;
-        if bytes.len() != size as usize {
-            bytes.resize(size as usize, 0);
+        let size = size as usize; // bounded by MAX_PAYLOAD above
+        if include!("resize_verified.inc") {
             pool.replace_inode(*id, n, &bytes)?;
         }
         Ok(())

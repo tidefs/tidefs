@@ -1,16 +1,8 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import NArith PeanoNat List Bool Lia Strings.String Numbers.DecimalString.
 Import ListNotations.
-(* Abstract Vec::resize(length, 0) on initialized bytes. In particular a
-   subsequent grow does not expose the suffix that shrink discarded. *)
-Definition resize (n:nat) (xs:list N) := firstn n xs ++ repeat 0%N (n - List.length xs).
-Theorem resize_length n xs : List.length (resize n xs)=n.
-Proof. unfold resize;rewrite length_app,length_firstn,repeat_length;lia. Qed.
-Theorem regrow_prefix cut grow xs : cut<=List.length xs -> cut<=grow ->
- resize grow (resize cut xs)=firstn cut xs ++ repeat 0%N (grow-cut).
-Proof. intros C G. unfold resize at 2;replace (cut-List.length xs) with 0 by lia.
- simpl. rewrite app_nil_r. unfold resize; rewrite length_firstn,Nat.min_l by lia.
- rewrite firstn_all2;[reflexivity|rewrite length_firstn;lia]. Qed.
+(* The common namespace, not SETATTR, defines the stored bytes. *)
+From TideGuest Require Export DenseResize.
 Local Open Scope N_scope.
 Definition masks := [2^3 + 2^6; 2^3 + 2^6 + 2^9].
 Definition fields v := existsb (N.eqb v) masks.

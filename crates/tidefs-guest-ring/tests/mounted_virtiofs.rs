@@ -348,6 +348,11 @@ mod linux {
     fn guest_to_host_fuse_exact_root_handoff() {
         mount_probe(Probe::HostHandoff);
     }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn refuse_retained_root_before_guest_resize() {
+        mount_probe(Probe::StaleResize);
+    }
     #[derive(PartialEq, Eq, Clone, Copy)]
     enum Probe {
         ReadOnly,
@@ -355,6 +360,7 @@ mod linux {
         RenameCut,
         WriteCut,
         ResizeCut,
+        StaleResize,
         LinkCut,
         StageCut,
         InstallCut,
@@ -364,13 +370,14 @@ mod linux {
     fn mount_probe(probe: Probe) {
         let edit = probe != Probe::ReadOnly;
         let write = probe == Probe::WriteCut;
-        let resize = probe == Probe::ResizeCut;
+        let stale = probe == Probe::StaleResize;
+        let resize = matches!(probe, Probe::ResizeCut | Probe::StaleResize);
         let (mode, completed) = match probe {
             Probe::ReadOnly => ("ro", None),
             Probe::Unlink => ("unlink", None),
             Probe::RenameCut => ("rename", Some("replace-synced")),
             Probe::WriteCut => ("write", Some("write-synced")),
-            Probe::ResizeCut => ("resize", Some("resize-synced")),
+            Probe::ResizeCut | Probe::StaleResize => ("resize", Some("resize-synced")),
             Probe::LinkCut => ("link", Some("link-synced")),
             Probe::HostHandoff => ("handoff", None),
             Probe::CreateCut => ("create", Some("create-synced")),
@@ -389,16 +396,17 @@ mod linux {
             member: [18; 16],
         };
         let dataset = DatasetId([19; 16]);
-        {
+        let previous = {
             let mut p = LocalPool::create_new(&member, id, FIXTURE_BYTES).unwrap();
             p.create_filesystem(dataset).unwrap();
-            p.create_file(dataset, b"other", b"second").unwrap();
+            let prior = p.create_file(dataset, b"other", b"second").unwrap();
             // 63 distinct 64-byte records, including embedded NULs.
             let records: String = (0..63).map(|i| format!("{i:04}\0{:059}", i + 1)).collect();
             assert_eq!(records.len(), 4032);
             p.create_file(dataset, b"records", records.as_bytes())
                 .unwrap();
-        }
+            prior
+        };
         // The writer is closed; no probe process or reader has opened the member yet.
         let size_bytes = usize::try_from(FIXTURE_BYTES).unwrap();
         let snapshot = || File::open(&member).and_then(|f| capture(f, size_bytes));
@@ -412,6 +420,13 @@ mod linux {
         let (free, stamp) = {
             let reader = tidefs_local_member::MemberReader::open(&member, id).unwrap();
             let v = reader.recover_pool(0).unwrap();
+            if stale {
+                let g = previous.generation;
+                assert_eq!(g.get() + 1, v.stamp().generation.get());
+                let pair = v.root_pairs()[(g.get() % 2) as usize];
+                let valid = tidefs_local_member::RootCopy::Valid(g);
+                assert_eq!((pair.primary, pair.backup), (valid, valid));
+            }
             (v.remaining_append_bytes() / 4096, v.stamp())
         };
         let ram: File = memfd_create(
@@ -510,7 +525,8 @@ mod linux {
             let worker_err = t.path().join("worker.stderr");
             let mut cmd = worker_command(input, &member, pid, size);
             if edit {
-                let hex = stamp
+                let selected = if stale { previous } else { stamp };
+                let hex = selected
                     .digest
                     .iter()
                     .map(|b| format!("{b:02x}"))
@@ -529,6 +545,19 @@ mod linux {
                     .stderr(File::create(&worker_err)?)
                     .spawn()?,
             );
+            if stale {
+                let status = worker.wait_until(end)?;
+                let msg = log(&worker_err)?;
+                if status.success()
+                    || !msg.contains("RootDigestMismatch")
+                    || !log(&worker_out)?.is_empty()
+                {
+                    return Err(io::Error::other(format!(
+                        "expected stale resize refusal; worker {status}: {msg}"
+                    )));
+                }
+                return Ok(None);
+            }
             // PID 1 holds the mount and cannot continue until the writer attempt
             // finishes. No timing assumption about how quickly the guest unmounts.
             loop {
@@ -607,6 +636,17 @@ mod linux {
         let unchanged = after
             .as_ref()
             .is_ok_and(|bytes| same_member(size_bytes, &before, bytes));
+        if stale {
+            assert!(matches!(backend, Ok(None)), "{backend:?}");
+            assert!(
+                !serial
+                    .lines()
+                    .any(|l| l.trim_end() == "TIDEFS-MOUNT:resize-synced"),
+                "{serial}"
+            );
+            assert!(unchanged, "refused resize changed member bytes");
+            return;
+        }
         let lock_trace = serial
             .lines()
             .filter_map(|s| s.strip_prefix("TIDEFS-LOCK:"));

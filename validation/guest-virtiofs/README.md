@@ -117,6 +117,8 @@ The guest opens `records` for reading and writing, overwrites 97 bytes at offset
 
 ## File shrink, regrowth, and worker loss
 
+`linux::refuse_retained_root_before_guest_resize` supplies a valid but superseded root to the resize worker. It requires `RootDigestMismatch`, no final queue positions, and an unchanged member. FUSE and virtiofs use the same verified file contents for resize; authorization and the live-handle checks belong to each adapter.
+
 Use the same kernel, initramfs, and worker as the file-write test:
 
 ```sh
