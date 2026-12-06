@@ -84,9 +84,9 @@ impl AttachedNamespace {
         path: &Path,
         identity: MemberIdentity,
         id: DatasetId,
-        minimum: u64,
+        expectation: impl Into<RootExpectation>,
     ) -> Result<Self, Error> {
-        let v = ReadOnlyNamespace::open_checked(path, identity, id, minimum, |catalog| {
+        let v = ReadOnlyNamespace::open_checked(path, identity, id, expectation, |catalog| {
             mount_selection::filesystem(catalog, id).map(|_| ())
         })?;
         Ok(Self(State::Read(v)))
@@ -95,30 +95,14 @@ impl AttachedNamespace {
         path: &Path,
         identity: MemberIdentity,
         id: DatasetId,
-        minimum: u64,
-    ) -> Result<Self, Error> {
-        Self::open_writer(path, identity, id, minimum, |_| Ok(()), JoinedMember::new)
-    }
-    /// Require the supervisor-selected root under exclusive custody, before takeover.
-    pub fn writable_exact(
-        path: &Path,
-        identity: MemberIdentity,
-        id: DatasetId,
-        minimum: u64,
-        digest: [u8; 32],
+        expectation: impl Into<RootExpectation>,
     ) -> Result<Self, Error> {
         Self::open_writer(
             path,
             identity,
             id,
-            minimum,
-            |stamp| {
-                if stamp.digest == digest {
-                    Ok(())
-                } else {
-                    Err(Error::RootDigestMismatch)
-                }
-            },
+            expectation,
+            |_| Ok(()),
             JoinedMember::new,
         )
     }
@@ -145,14 +129,14 @@ impl AttachedNamespace {
         path: &Path,
         identity: MemberIdentity,
         id: DatasetId,
-        minimum: u64,
+        expectation: impl Into<RootExpectation>,
         check_root: impl FnOnce(RootStamp) -> Result<(), Error>,
         join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
     ) -> Result<Self, Error> {
         let (mut pool, names) = LocalPool::import_using(
             path,
             identity,
-            minimum,
+            expectation,
             0,
             |view| {
                 check_root(view.stamp())?;
@@ -171,6 +155,24 @@ impl AttachedNamespace {
             }
         }
         Ok(Self(State::Edit { pool, id, pins }))
+    }
+    /// Authorize an edit only at the supervisor's exact root, under exclusive custody.
+    pub fn writable_exact(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        minimum: u64,
+        digest: [u8; 32],
+    ) -> Result<Self, Error> {
+        Self::writable(
+            path,
+            identity,
+            id,
+            RootExpectation {
+                minimum_generation: minimum,
+                expected_digest: Some(digest),
+            },
+        )
     }
     pub fn is_writable(&self) -> bool {
         matches!(self.0, State::Edit { .. })
