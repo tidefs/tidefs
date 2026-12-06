@@ -74,7 +74,8 @@ mod linux {
     struct Adapter {
         view: AttachedNamespace,
         atomic_trunc: bool,
-        next: u64,
+        last_issued: u64,
+        lookups: BTreeMap<u64, u64>,
         handles: BTreeMap<u64, Open>,
         uid: u32,
         gid: u32,
@@ -83,11 +84,20 @@ mod linux {
         File { ino: u64, mode: i32 },
         Directory(Vec<(Vec<u8>, NonZeroU64)>),
     }
+    // The exclusive table borrow prevents another issuance between the capacity
+    // check and installation. Preparation can inspect handles but cannot issue one.
+    fn issue_handle<T>(
+        last: &mut u64,
+        handles: &mut BTreeMap<u64, Open>,
+        prepare: impl FnOnce(&BTreeMap<u64, Open>) -> Result<(Open, T), i32>,
+    ) -> Result<(u64, T), i32> {
+        include!("canonical_mount/open_issue.inc")
+    }
     fn errno(e: Error) -> i32 {
         match e {
             Error::NameNotFound => libc::ENOENT,
             Error::InvalidName => libc::EINVAL,
-            Error::NoSpace => libc::ENOSPC,
+            Error::NoSpace | Error::ProfileLimit => libc::ENOSPC,
             Error::FileTooLarge => libc::EFBIG,
             Error::NameExists => libc::EEXIST,
             Error::ReadOnly => libc::EROFS,
@@ -107,13 +117,14 @@ mod linux {
             Ok(n)
         }
         fn register(&mut self, open: Open) -> Result<u64, i32> {
-            if self.handles.len() >= 128 {
-                return Err(libc::EMFILE);
+            issue_handle(&mut self.last_issued, &mut self.handles, |_| Ok((open, ())))
+                .map(|(fh, ())| fh)
+        }
+        fn remember(&mut self, ino: u64) {
+            if self.view.is_writable() {
+                let refs = self.lookups.entry(ino).or_default();
+                *refs = refs.saturating_add(1);
             }
-            let n = self.next.checked_add(1).ok_or(libc::EOVERFLOW)?;
-            self.next = n;
-            self.handles.insert(n, open);
-            Ok(n)
         }
         fn file(&self, ino: u64, fh: u64) -> Result<(NonZeroU64, i32), i32> {
             match self.handles.get(&fh) {
@@ -138,7 +149,10 @@ mod linux {
                 let (len, links) = self.view.info(self.inode(node)?).map_err(errno)?;
                 (false, u64::from(len), links)
             };
-            Ok(FileAttr {
+            Ok(self.file_attr(node, size, links, dir))
+        }
+        fn file_attr(&self, node: u64, size: u64, links: u32, dir: bool) -> FileAttr {
+            FileAttr {
                 ino: node,
                 size,
                 blocks: size.div_ceil(512),
@@ -159,7 +173,7 @@ mod linux {
                 rdev: 0,
                 blksize: 4096,
                 flags: 0,
-            })
+            }
         }
     }
     impl Filesystem for Adapter {
@@ -182,9 +196,77 @@ mod linux {
                 .map_err(errno)
                 .and_then(|n| self.attr(n.get()))
             {
-                Ok(a) => r.entry(&Duration::ZERO, &a, a.ino),
+                Ok(a) => {
+                    self.remember(a.ino);
+                    r.entry(&Duration::ZERO, &a, a.ino)
+                }
                 Err(e) => r.error(e),
             }
+        }
+        fn forget(&mut self, _: &Request<'_>, ino: u64, nlookup: u64) {
+            if let Some(refs) = self.lookups.get_mut(&ino) {
+                if *refs != u64::MAX {
+                    *refs = refs.saturating_sub(nlookup);
+                    if *refs == 0 {
+                        self.lookups.remove(&ino);
+                    }
+                }
+            }
+        }
+        fn create(
+            &mut self,
+            req: &Request<'_>,
+            parent: u64,
+            name: &OsStr,
+            mode: u32,
+            umask: u32,
+            flags: i32,
+            r: fuser::ReplyCreate,
+        ) {
+            if !self.view.is_writable() {
+                return r.error(libc::EROFS);
+            }
+            if parent != ROOT {
+                return r.error(libc::ENOTDIR);
+            }
+            // No mode or ownership fields exist on this profile's inode. Never
+            // create a more permissive file than the caller requested.
+            if mode & libc::S_IFMT != libc::S_IFREG
+                || (mode & 0o7777 & !(umask & 0o777)) != 0o600
+                || req.uid() != self.uid
+                || req.gid() != self.gid
+                || flags & libc::O_ACCMODE == 3
+                || flags & libc::O_APPEND != 0
+            {
+                return r.error(libc::EOPNOTSUPP);
+            }
+            let (view, lookups) = (&mut self.view, &self.lookups);
+            let (fh, node) =
+                match issue_handle(&mut self.last_issued, &mut self.handles, |handles| {
+                    let ino = view
+                        .create(name.as_bytes(), |n| include!("pin_external.inc"))
+                        .map_err(errno)?
+                        .get();
+                    Ok((
+                        Open::File {
+                            ino,
+                            mode: flags & libc::O_ACCMODE,
+                        },
+                        ino,
+                    ))
+                }) {
+                    Ok(v) => v,
+                    Err(e) => return r.error(e),
+                };
+            let a = self.file_attr(node, 0, 1, false);
+            self.remember(node);
+            r.created(
+                &Duration::ZERO,
+                &a,
+                node,
+                fh,
+                fuser::consts::FOPEN_DIRECT_IO,
+            )
         }
         fn getattr(&mut self, _: &Request<'_>, ino: u64, r: ReplyAttr) {
             match self.attr(ino) {
@@ -272,16 +354,16 @@ mod linux {
                 Ok(n) => n,
                 Err(e) => return r.error(e),
             };
-            let fh = match self.register(Open::File { ino, mode }) {
-                Ok(fh) => fh,
+            let view = &mut self.view;
+            let fh = match issue_handle(&mut self.last_issued, &mut self.handles, |_| {
+                if truncate {
+                    view.resize(n, 0).map_err(errno)?;
+                }
+                Ok((Open::File { ino, mode }, ()))
+            }) {
+                Ok((fh, ())) => fh,
                 Err(e) => return r.error(e),
             };
-            if truncate {
-                if let Err(e) = self.view.resize(n, 0) {
-                    self.handles.remove(&fh);
-                    return r.error(errno(e));
-                }
-            }
             r.opened(fh, fuser::consts::FOPEN_DIRECT_IO);
         }
         fn read(
@@ -366,7 +448,10 @@ mod linux {
                 .map_err(errno)
                 .and_then(|_| self.attr(ino))
             {
-                Ok(a) => r.entry(&Duration::ZERO, &a, a.ino),
+                Ok(a) => {
+                    self.remember(a.ino);
+                    r.entry(&Duration::ZERO, &a, a.ino)
+                }
                 Err(e) => r.error(e),
             }
         }
@@ -533,7 +618,8 @@ mod linux {
         let adapter = Adapter {
             view,
             atomic_trunc: false,
-            next: 0,
+            last_issued: 0,
+            lookups: BTreeMap::new(),
             handles: BTreeMap::new(),
             uid: rustix::process::geteuid().as_raw(),
             gid: rustix::process::getegid().as_raw(),

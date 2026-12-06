@@ -141,6 +141,24 @@ impl AttachedNamespace {
         }
         Ok(())
     }
+    pub fn create(
+        &mut self,
+        name: &[u8],
+        referenced: impl Fn(NonZeroU64) -> bool,
+    ) -> Result<NonZeroU64, Error> {
+        let State::Edit { pool, id, pins } = &mut self.0 else {
+            return Err(Error::ReadOnly);
+        };
+        pool.member.require_writer()?;
+        if pins.len() >= OpenFiles::LIMIT {
+            let live = fs(&pool.catalog, *id)?;
+            include!("pin_sweep.inc");
+        }
+        let serial = pool.handles.next_serial()?;
+        let (stamp, p) = pool.insert_file(*id, name, &[])?;
+        pins.insert(stamp.generation, pool.handles.pin(serial, p));
+        Ok(stamp.generation)
+    }
     pub fn rename(&mut self, from: &[u8], to: &[u8], noreplace: bool) -> Result<(), Error> {
         let State::Edit { pool, id, .. } = &mut self.0 else {
             return Err(Error::ReadOnly);

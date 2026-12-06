@@ -54,6 +54,7 @@ const FS: DatasetId = DatasetId([4; 16]);
 fn mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
     let point = dir.path().join("mounted");
     let member = dir.path().join("member");
+    let before_mount_dev = fs::metadata(&point).unwrap().dev();
     let child = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
         .args(["pool", "mount", &"07".repeat(16)])
         .arg(&point)
@@ -79,10 +80,10 @@ fn mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
         dir: Some(dir),
     };
     let wait = Instant::now() + Duration::from_secs(10);
-    while !point.join("old").try_exists().unwrap() {
+    while fs::metadata(&point).unwrap().dev() == before_mount_dev {
         assert!(
             guard.child.try_wait().unwrap().is_none(),
-            "mount exited before lookup"
+            "mount exited before attachment"
         );
         assert!(Instant::now() < wait, "mount readiness timeout");
         thread::sleep(Duration::from_millis(25));
@@ -191,7 +192,7 @@ fn mounted_replace_preserves_open_inodes_and_reopens_through_read_only_mount() {
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_truncating_open_changes_the_pinned_inode_only_after_handle_admission() {
-    use std::os::unix::fs::FileExt;
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member");
     let point = dir.path().join("mounted");
@@ -227,15 +228,23 @@ fn mounted_truncating_open_changes_the_pinned_inode_only_after_handle_admission(
     assert_eq!(old.read_at(&mut bytes, 0).unwrap(), 3);
     assert_eq!(&bytes[..3], b"\0\0x");
     // After these two inode updates there is no space for a third. The
-    // failed open must undo its handle reservation and preserve the bytes.
+    // failed open must not issue its handle and preserve the bytes.
     assert_eq!(trunc().unwrap_err().raw_os_error(), Some(28)); // ENOSPC
+    let missing = point.join("no-space");
+    let create = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&missing);
+    assert_eq!(create.unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+    assert!(!missing.try_exists().unwrap());
     assert_eq!(fs::read(&name).unwrap(), b"\0\0x");
     drop(writer);
     drop(old);
     let dir = unmount(guard);
     let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
     let selected = reader.recover_pool(0).unwrap();
-    // Exactly takeover + truncate + write. Neither refusal published anything.
+    // Exactly takeover + truncate + write. None of the refused operations published anything.
     assert_eq!(
         selected.stamp().generation.get(),
         initial.generation.get() + 3
@@ -502,4 +511,91 @@ fn mounted_hard_links_reopen_as_one_inode_and_last_unlink_preserves_an_open_read
     );
     drop(recovered);
     drop(dir);
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_create_on_an_empty_filesystem_and_recover_its_first_file() {
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 1600 * 4096).unwrap();
+    let floor = p.create_filesystem(FS).unwrap().generation.get();
+    drop(p);
+    let guard = mount(dir, true, floor);
+    let new = |name: &str, mode| {
+        fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .mode(mode)
+            .open(point.join(name))
+    };
+    let err = new("refused", 0o400).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    assert!(!point.join("refused").try_exists().unwrap());
+    let file = new("first", 0o600).unwrap();
+    let ino = file.metadata().unwrap().ino();
+    assert_eq!(file.metadata().unwrap().mode() & 0o7777, 0o600);
+    file.write_all_at(b"first bytes", 0).unwrap();
+    file.sync_all().unwrap();
+    assert_eq!(
+        new("first", 0o600).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+
+    // CREATE must acquire an open handle before it publishes a directory entry.
+    let held = (1..128)
+        .map(|_| fs::File::open(point.join("first")).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        new("no-handle", 0o600).unwrap_err().raw_os_error(),
+        Some(24)
+    ); // EMFILE
+    assert!(!point.join("no-handle").try_exists().unwrap());
+    drop(held);
+    drop(file);
+
+    // Cross the session pin limit with the same pathname. Retire only old
+    // identities the kernel no longer needs, not the still-open displaced one.
+    let old = new("temp", 0o600).unwrap();
+    old.write_all_at(b"pinned", 0).unwrap();
+    fs::remove_file(point.join("temp")).unwrap();
+    const REUSES: u64 = 130;
+    for _ in 0..REUSES {
+        drop(new("temp", 0o600).unwrap());
+        fs::remove_file(point.join("temp")).unwrap();
+    }
+    let mut buf = [0; 6];
+    old.read_exact_at(&mut buf, 0).unwrap();
+    assert_eq!(&buf, b"pinned");
+    drop(old);
+    fs::File::open(&point).unwrap().sync_all().unwrap();
+    let dir = unmount(guard);
+    // Takeover, first create/write, old temp create/write/unlink, then
+    // exactly two mutations for each reuse. Refusals did not publish a root.
+    let expected = floor + 6 + 2 * REUSES;
+    let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    assert_eq!(
+        reader.recover_pool(0).unwrap().stamp().generation.get(),
+        expected
+    );
+    drop(reader);
+    let guard = mount(dir, false, expected);
+    assert_eq!(
+        new("read-only", 0o600).unwrap_err().raw_os_error(),
+        Some(libc::EROFS)
+    );
+    assert_eq!(fs::metadata(point.join("first")).unwrap().ino(), ino);
+    assert_eq!(fs::read(point.join("first")).unwrap(), b"first bytes");
+    assert_eq!(
+        fs::read_dir(&point)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect::<Vec<_>>(),
+        ["first"]
+    );
+    drop(unmount(guard));
 }
