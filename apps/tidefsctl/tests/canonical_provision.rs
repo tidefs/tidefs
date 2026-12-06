@@ -342,16 +342,23 @@ fn offline_status_confirms_the_selected_tip_not_just_its_generation() {
         pool: [0xaa; 16],
         member: [0xbb; 16],
     };
-    let dataset = DatasetId([0xdd; 16]);
-    drop(LocalPool::create_new(&left, id, 2 * LABEL_AREA_BYTES + 20 * 4096).unwrap());
+    let filesystem = DatasetId([0xcc; 16]);
+    let volume = DatasetId([0xdd; 16]);
+    let mut pool = LocalPool::create_new(&left, id, 2 * LABEL_AREA_BYTES + 40 * 4096).unwrap();
+    pool.create_filesystem(filesystem).unwrap();
+    pool.create_file(filesystem, b"entry", b"abc").unwrap();
+    pool.create_volume(volume, 8192).unwrap();
+    pool.write_volume(volume, 8191, b"*").unwrap();
+    drop(pool);
     fs::copy(&left, &right).unwrap();
-    let mut pool = LocalPool::import(&left, id, 1).unwrap();
-    let retained = pool.view().unwrap().stamp();
-    pool.create_filesystem(dataset).unwrap();
-    drop(pool);
-    let mut pool = LocalPool::import(&right, id, 1).unwrap();
-    pool.create_volume(dataset, 8192).unwrap();
-    drop(pool);
+    let fork = |path, byte: u8| {
+        let mut pool = LocalPool::import(path, id, 5).unwrap();
+        let retained = pool.view().unwrap().stamp();
+        pool.write_volume(volume, 8191, &[byte]).unwrap();
+        retained
+    };
+    let retained = fork(&left, b'x');
+    assert_eq!(fork(&right, b'y'), retained);
     let status = |file, extra: &[&str]| {
         cli(
             t.path(),
@@ -375,7 +382,7 @@ fn offline_status_confirms_the_selected_tip_not_just_its_generation() {
             file,
             &[
                 "--minimum-generation",
-                "3",
+                "7",
                 "--check-append-space",
                 "--json",
             ],
@@ -383,9 +390,14 @@ fn offline_status_confirms_the_selected_tip_not_just_its_generation() {
     };
     let a = inspect("left");
     let b = inspect("right");
-    assert_eq!(a["generation"], 3);
+    assert_eq!(a["generation"], 7);
     assert_eq!(a["generation"], b["generation"]);
-    assert_ne!(a["datasets"], b["datasets"]);
+    // The graphs differ by one data byte, not by any reported inventory total.
+    assert_eq!(a["datasets"], b["datasets"]);
+    assert_eq!(a["datasets"][0]["filesystem_logical_bytes"], 3);
+    assert_eq!(a["datasets"][1]["volume_mapped_bytes"], 128);
+    assert_eq!(a["datasets"][1]["volume_hole_bytes"], 8064);
+    assert_eq!(a["append_recovery"], b["append_recovery"]);
     assert_ne!(a["root_digest"], b["root_digest"]);
     let digest = a["root_digest"].as_str().unwrap();
     let before = fs::read(&left).unwrap();
@@ -394,7 +406,7 @@ fn offline_status_confirms_the_selected_tip_not_just_its_generation() {
         "--expected-root-digest",
         digest,
         "--minimum-generation",
-        "3",
+        "7",
         "--check-append-space",
         "--json",
     ];
@@ -407,7 +419,7 @@ fn offline_status_confirms_the_selected_tip_not_just_its_generation() {
             String::from_utf8_lossy(&out.stderr)
         );
     };
-    // Same generation and member identity, but not the inspected catalog.
+    // Same generation, member identity, inventory and free space; different data.
     refuse(status("right", &exact), "RootDigestMismatch");
     // A surviving older descriptor is not a request for a historical report.
     let previous = blake3::Hash::from_bytes(retained.digest).to_hex();
@@ -422,7 +434,7 @@ fn offline_status_confirms_the_selected_tip_not_just_its_generation() {
                 "--expected-root-digest",
                 digest,
                 "--minimum-generation",
-                "4",
+                "8",
             ],
         ),
         "RootBelowFloor",
