@@ -87,6 +87,9 @@ pub struct RootPair {
     pub primary: RootCopy,
     pub backup: RootCopy,
 }
+pub(super) fn may_rotate(tip: NonZeroU64, pairs: &[RootPair; 2]) -> bool {
+    include!("may_rotate.inc")
+}
 impl Slot {
     fn observation(self) -> RootCopy {
         match self {

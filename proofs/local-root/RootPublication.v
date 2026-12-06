@@ -120,6 +120,18 @@ Proof.
   destruct (Nat.odd g); cbn [Bool.eqb persist];
     [destruct (d true Primary) | destruct (d false Primary)]; split; congruence.
 Qed.
+(* The first pool root has no predecessor. Otherwise only the predecessor's
+   primary is evidence for rotation: its backup is about to be overwritten. *)
+Definition rotate_with {X R} (cases:R -> (X->R) -> R) (first:R) (primary:X->R) := cases first primary.
+Definition may_rotate (d:disk) (prior:option nat) :=
+  rotate_with (fun yes check => match prior with None=>yes | Some g=>check g end) true
+    (fun g => match d (Nat.odd g) Primary with Valid n=>Nat.eqb n g | _=>false end).
+Theorem first_rotation d : may_rotate d None = true. Proof. reflexivity. Qed.
+Theorem rotation_exact d g : may_rotate d (Some g)=true <->
+  candidate (publish d (S (S g)) (AtBackup Torn) (Nat.odd (S (S g))))=Some g.
+Proof. rewrite torn_backup_requires_prior_primary. unfold may_rotate,rotate_with.
+  destruct (d (Nat.odd g) Primary); try (split;discriminate).
+  rewrite Nat.eqb_eq;split;congruence. Qed.
 Definition select (d : disk) : option nat :=
   match candidate (d false), candidate (d true) with
   | Some a, Some b => match Nat.max a b with 0 => None | S n => Some (S n) end

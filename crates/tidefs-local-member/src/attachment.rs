@@ -257,14 +257,7 @@ impl AttachedNamespace {
         let State::Edit { pool, id, .. } = &mut self.0 else {
             return Err(Error::ReadOnly);
         };
-        pool.member.require_writer()?;
-        let s = fs(&pool.catalog, *id)?;
-        s.lookup(from)?;
-        valid_name(to)?;
-        if noreplace && s.names.contains_key(to) {
-            return Err(Error::NameExists);
-        }
-        pool.rename_file(*id, from, to)?;
+        pool.rename_with(*id, from, to, noreplace)?;
         Ok(())
     }
     pub fn link(&mut self, n: NonZeroU64, name: &[u8]) -> Result<(), Error> {

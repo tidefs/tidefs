@@ -32,6 +32,14 @@ fn fs(c: &Catalog, id: DatasetId) -> Result<&Filesystem, Error> {
         _ => Err(Error::FilesystemNotFound),
     }
 }
+impl PoolEdit {
+    fn filesystem(&mut self, id: DatasetId) -> Result<&mut Filesystem, Error> {
+        match self.catalog.get_mut(&id.0) {
+            Some(Dataset::Filesystem(s)) => Ok(s),
+            _ => Err(Error::FilesystemNotFound),
+        }
+    }
+}
 fn valid_name(name: &[u8]) -> Result<(), Error> {
     if name.is_empty()
         || name.len() > 255
@@ -407,34 +415,30 @@ impl LocalPool {
     ) -> Result<FramePlacement, Error> {
         self.member.persist_frame(meta_key(id, tree, g), payload)
     }
-    fn finish_fs(
-        &mut self,
-        id: DatasetId,
-        mut s: Filesystem,
-        g: NonZeroU64,
-    ) -> Result<RootStamp, Error> {
+    fn finish_fs(&mut self, id: DatasetId, mut edit: PoolEdit) -> Result<RootStamp, Error> {
+        let g = edit.generation;
+        let s = edit.filesystem(id)?;
         s.manifest = self.stage_fs(id, g, Tree::FsRoot, &encode_fsroot(s.dir, s.table)?)?;
-        let mut catalog = self.catalog.clone();
-        catalog.insert(id.0, Dataset::Filesystem(s));
-        self.commit(catalog, g)
+        self.commit(edit)
     }
     pub fn create_filesystem(&mut self, id: DatasetId) -> Result<RootStamp, Error> {
-        let g = self.revision()?;
+        self.member.require_writer()?;
         if id.0 == self.member.member.identity.pool {
             return Err(Error::InvalidNamespace);
         }
-        if self.catalog.contains_key(&id.0) {
+        let mut edit = self.begin_edit()?;
+        if edit.catalog.contains_key(&id.0) {
             return Err(Error::DatasetExists);
         }
-        if self.catalog.len() >= Tree::Catalog.limit() {
+        if edit.catalog.len() >= Tree::Catalog.limit() {
             return Err(Error::ProfileLimit);
         }
         self.reserve(5)?;
+        let g = edit.generation;
         let dir = self.stage_fs(id, g, Tree::Names, &Tree::Names.encode(&[])?)?;
         let table = self.stage_fs(id, g, Tree::Inodes, &Tree::Inodes.encode(&[])?)?;
         let manifest = self.stage_fs(id, g, Tree::FsRoot, &encode_fsroot(dir, table)?)?;
-        let mut catalog = self.catalog.clone();
-        catalog.insert(
+        edit.catalog.insert(
             id.0,
             Dataset::Filesystem(Filesystem {
                 manifest,
@@ -444,7 +448,7 @@ impl LocalPool {
                 inodes: Inodes::new(),
             }),
         );
-        self.commit(catalog, g)
+        self.commit(edit)
     }
     /// Create a regular file. Names are raw bytes, not UTF-8 paths. One birth per transaction.
     pub fn create_file(
@@ -461,9 +465,10 @@ impl LocalPool {
         name: &[u8],
         bytes: &[u8],
     ) -> Result<(RootStamp, FramePlacement), Error> {
-        let g = self.revision()?;
         valid_name(name)?;
-        let mut s = fs(&self.catalog, id)?.clone();
+        let mut edit = self.begin_edit()?;
+        let g = edit.generation;
+        let s = edit.filesystem(id)?;
         if s.names.contains_key(name) {
             return Err(Error::NameExists);
         }
@@ -479,7 +484,7 @@ impl LocalPool {
         s.inodes.insert(g, p);
         s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;
         s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
-        Ok((self.finish_fs(id, s, g)?, p))
+        Ok((self.finish_fs(id, edit)?, p))
     }
     /// Replace the bytes of a linked regular file, retaining its object identity.
     pub fn set_file_contents(
@@ -488,8 +493,10 @@ impl LocalPool {
         name: &[u8],
         bytes: &[u8],
     ) -> Result<RootStamp, Error> {
-        let (n, _) = fs(&self.catalog, id)?.lookup(name)?;
-        self.replace_inode(id, n, bytes)
+        valid_name(name)?;
+        let mut edit = self.begin_edit()?;
+        let (n, _) = edit.filesystem(id)?.lookup(name)?;
+        self.replace_in_edit(edit, id, n, bytes)
     }
     fn replace_inode(
         &mut self,
@@ -497,8 +504,18 @@ impl LocalPool {
         n: NonZeroU64,
         bytes: &[u8],
     ) -> Result<RootStamp, Error> {
-        let g = self.revision()?;
-        let mut s = fs(&self.catalog, id)?.clone();
+        let edit = self.begin_edit()?;
+        self.replace_in_edit(edit, id, n, bytes)
+    }
+    fn replace_in_edit(
+        &mut self,
+        mut edit: PoolEdit,
+        id: DatasetId,
+        n: NonZeroU64,
+        bytes: &[u8],
+    ) -> Result<RootStamp, Error> {
+        let g = edit.generation;
+        let s = edit.filesystem(id)?;
         let old = *s.inodes.get(&n).ok_or(Error::DetachedWrite)?;
         if bytes.len() > MAX_PAYLOAD {
             return Err(Error::ProfileLimit);
@@ -507,7 +524,7 @@ impl LocalPool {
         let p = self.member.persist_frame(data_key(id, n, g), bytes)?;
         s.inodes.insert(n, p);
         s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
-        let stamp = self.finish_fs(id, s, g)?;
+        let stamp = self.finish_fs(id, edit)?;
         for pin in self.handles.pins.values_mut() {
             if *pin == old {
                 *pin = p;
@@ -521,16 +538,29 @@ impl LocalPool {
         from: &[u8],
         to: &[u8],
     ) -> Result<RootStamp, Error> {
-        let g = self.revision()?;
-        let mut s = fs(&self.catalog, id)?.clone();
-        let (source, _) = s.lookup(from)?;
+        self.rename_with(id, from, to, false)
+    }
+    fn rename_with(
+        &mut self,
+        id: DatasetId,
+        from: &[u8],
+        to: &[u8],
+        noreplace: bool,
+    ) -> Result<RootStamp, Error> {
+        valid_name(from)?;
         valid_name(to)?;
+        let mut edit = self.begin_edit()?;
+        let s = edit.filesystem(id)?;
+        let (source, _) = s.lookup(from)?;
+        if noreplace && s.names.contains_key(to) {
+            return Err(Error::NameExists);
+        }
         if s.names.get(to) == Some(&source) {
             return Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0);
         }
         s.names.remove(from);
         let old = s.names.insert(to.to_vec(), source);
-        self.publish_names(id, s, g, old)
+        self.publish_names(id, edit, old)
     }
     fn link_inode(
         &mut self,
@@ -538,52 +568,44 @@ impl LocalPool {
         n: NonZeroU64,
         name: &[u8],
     ) -> Result<RootStamp, Error> {
-        let g = self.revision()?;
         valid_name(name)?;
-        let mut s = fs(&self.catalog, id)?.clone();
+        let mut edit = self.begin_edit()?;
+        let s = edit.filesystem(id)?;
         // A detached inode may still have an open pin, but not a nameable link.
-        let p = *s.inodes.get(&n).ok_or(Error::NameNotFound)?;
+        if !s.inodes.contains_key(&n) {
+            return Err(Error::NameNotFound);
+        }
         if s.names.contains_key(name) {
             return Err(Error::NameExists);
         }
         if s.names.len() >= Tree::Names.limit() {
             return Err(Error::NoSpace);
         }
-        self.verify_link_target(&p)?;
         s.names.insert(name.to_vec(), n);
-        self.publish_names(id, s, g, None)
+        self.publish_names(id, edit, None)
     }
     fn unlink_file(&mut self, id: DatasetId, name: &[u8]) -> Result<RootStamp, Error> {
-        let g = self.revision()?;
         valid_name(name)?;
-        let mut s = fs(&self.catalog, id)?.clone();
+        let mut edit = self.begin_edit()?;
+        let s = edit.filesystem(id)?;
         let old = s.names.remove(name).ok_or(Error::NameNotFound)?;
-        self.verify_link_target(s.inodes.get(&old).ok_or(Error::InvalidNamespace)?)?;
-        self.publish_names(id, s, g, Some(old))
-    }
-    // Never create another name for corrupt data or acknowledge removal of
-    // its last name as though it had been verified. No root write on failure.
-    fn verify_link_target(&mut self, p: &FramePlacement) -> Result<(), Error> {
-        self.member
-            .reader()
-            .read_frame(p)
-            .map(drop)
-            .inspect_err(|_| self.member.fence())
+        self.publish_names(id, edit, Some(old))
     }
     fn publish_names(
         &mut self,
         id: DatasetId,
-        mut s: Filesystem,
-        g: NonZeroU64,
+        mut edit: PoolEdit,
         displaced: Option<NonZeroU64>,
     ) -> Result<RootStamp, Error> {
+        let g = edit.generation;
+        let s = edit.filesystem(id)?;
         let table_changed = prune_last_link(&s.names, &mut s.inodes, displaced);
         self.reserve(if table_changed { 5 } else { 4 })?;
         s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;
         if table_changed {
             s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
         }
-        self.finish_fs(id, s, g)
+        self.finish_fs(id, edit)
     }
     pub fn open_file(&mut self, id: DatasetId, name: &[u8]) -> Result<FileHandle, Error> {
         self.member.require_writer()?;
@@ -680,8 +702,9 @@ mod tests {
                 LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 30).unwrap();
             p.create_filesystem(id).unwrap();
             p.create_file(id, b"file", b"bytes").unwrap();
-            let mut s = fs(&p.catalog, id).unwrap().clone();
-            let g = p.revision().unwrap();
+            let mut edit = p.begin_edit().unwrap();
+            let g = edit.generation;
+            let s = edit.filesystem(id).unwrap();
             if dangling {
                 s.inodes.clear();
                 s.table = p
@@ -693,7 +716,7 @@ mod tests {
                     .stage_fs(id, g, Tree::Names, &encode_names(&s.names).unwrap())
                     .unwrap();
             }
-            p.finish_fs(id, s, g).unwrap();
+            p.finish_fs(id, edit).unwrap();
             drop(p);
             let reader = MemberReader::open(&path, owner).unwrap();
             assert!(reader.recover_root(g.get()).is_ok());

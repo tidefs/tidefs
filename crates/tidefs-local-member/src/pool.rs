@@ -354,6 +354,12 @@ impl MemberReader {
     }
 }
 
+// A successor is built from the recovered catalog, not the attachment's
+// lookup cache. The only other constructor is the initial empty pool.
+struct PoolEdit {
+    generation: NonZeroU64,
+    catalog: Catalog,
+}
 /// Writer for a newly created or exclusively imported local pool. Only this typed transaction path
 /// establishes the leaf/allocator invariants checked by `recover_pool`.
 pub struct LocalPool {
@@ -373,7 +379,10 @@ impl LocalPool {
             catalog: Catalog::new(),
             handles: OpenFiles::default(),
         };
-        p.commit(Catalog::new(), NonZeroU64::MIN)?;
+        p.commit(PoolEdit {
+            catalog: Catalog::new(),
+            generation: NonZeroU64::MIN,
+        })?;
         Ok(p)
     }
     /// Borrow the current verified view without acquiring a competing shared lock.
@@ -455,18 +464,19 @@ impl LocalPool {
         }
         Ok(view)
     }
-    fn volume_write_catalog(&mut self) -> Result<Catalog, Error> {
+    fn begin_edit(&mut self) -> Result<PoolEdit, Error> {
+        let generation = self.revision()?;
         let result = self.recover_held().and_then(|view| {
             // Publication overwrites the predecessor's backup first. If that
             // write tears, a matching primary must remain at its parity. A
             // damaged backup is fine here; a missing primary is not.
-            if let Some(prior) = NonZeroU64::new(view.stamp().generation.get() - 1) {
-                let pair = view.pairs[(prior.get() % 2) as usize];
-                if pair.primary != crate::RootCopy::Valid(prior) {
-                    return Err(Error::AmbiguousRoots);
-                }
+            if !crate::root::may_rotate(view.stamp().generation, &view.pairs) {
+                return Err(Error::AmbiguousRoots);
             }
-            Ok(view.catalog)
+            Ok(PoolEdit {
+                generation,
+                catalog: view.catalog,
+            })
         });
         result.inspect_err(|_| self.member.fence())
     }
@@ -492,7 +502,11 @@ impl LocalPool {
             Ok(())
         }
     }
-    fn commit(&mut self, catalog: Catalog, g: NonZeroU64) -> Result<RootStamp, Error> {
+    fn commit(&mut self, edit: PoolEdit) -> Result<RootStamp, Error> {
+        let PoolEdit {
+            catalog,
+            generation: g,
+        } = edit;
         let pool = self.member.member.identity.pool;
         let cat = encode_catalog(&catalog)?;
         self.reserve(if self.member.head.is_none() { 3 } else { 2 })?;
@@ -519,23 +533,24 @@ impl LocalPool {
         Ok(stamp)
     }
     pub fn create_volume(&mut self, id: DatasetId, capacity: u64) -> Result<RootStamp, Error> {
-        let g = self.revision()?;
+        self.member.require_writer()?;
         valid_capacity(capacity)?;
         if id.0 == self.member.member.identity.pool {
             return Err(Error::InvalidVolume);
         }
-        if self.catalog.contains_key(&id.0) {
+        let mut edit = self.begin_edit()?;
+        let g = edit.generation;
+        if edit.catalog.contains_key(&id.0) {
             return Err(Error::VolumeExists);
         }
-        if self.catalog.len() == Tree::Catalog.limit() {
+        if edit.catalog.len() == Tree::Catalog.limit() {
             return Err(Error::ProfileLimit);
         }
         self.reserve(3)?;
         let manifest = self
             .member
             .persist_frame(key(id, Kind::Metadata, 0, g), &Tree::Volume.encode(&[])?)?;
-        let mut catalog = self.catalog.clone();
-        catalog.insert(
+        edit.catalog.insert(
             id.0,
             Dataset::Volume(Volume {
                 capacity,
@@ -543,7 +558,7 @@ impl LocalPool {
                 chunks: BTreeMap::new(),
             }),
         );
-        self.commit(catalog, g)
+        self.commit(edit)
     }
     /// One bounded, all-or-none logical range update in this profile. Does not
     /// expose device-sector/FUA flags or implement a block frontend by itself.
@@ -553,7 +568,7 @@ impl LocalPool {
         offset: u64,
         data: &[u8],
     ) -> Result<RootStamp, Error> {
-        let g = self.revision()?;
+        self.member.require_writer()?;
         let Some(Dataset::Volume(held)) = self.catalog.get(&id.0) else {
             return Err(Error::VolumeNotFound);
         };
@@ -566,8 +581,9 @@ impl LocalPool {
         // root is still authoritative. Check before reserving or appending,
         // then use the recovered map (including other datasets), not a clone
         // of the writer cache, as the basis for the successor.
-        let mut catalog = self.volume_write_catalog()?;
-        let v = match catalog.get_mut(&id.0) {
+        let mut edit = self.begin_edit()?;
+        let g = edit.generation;
+        let v = match edit.catalog.get_mut(&id.0) {
             Some(Dataset::Volume(v)) if v.capacity == capacity => v,
             _ => {
                 self.member.fence();
@@ -613,7 +629,7 @@ impl LocalPool {
         v.manifest = self
             .member
             .persist_frame(key(id, Kind::Metadata, 0, g), &encode_map(&v.chunks)?)?;
-        self.commit(catalog, g)
+        self.commit(edit)
     }
 }
 

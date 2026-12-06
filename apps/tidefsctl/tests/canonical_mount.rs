@@ -1231,3 +1231,112 @@ fn descriptor_stat_and_reads_require_verified_metadata_even_after_the_last_unlin
         "descriptor (writable, unlinked, role, operation, damaged, retry): {wrong:?}"
     );
 }
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn namespace_edits_require_a_verified_pool_before_the_first_append() {
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    use tidefs_canonical_frame::FRAME_BYTES;
+    use tidefs_local_member::MemberReader;
+    let mut t = tempfile::tempdir().unwrap();
+    let point = t.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let member = t.path().join("member");
+    let template = t.path().join("template");
+    let other = DatasetId([6; 16]);
+    let marker = b"other dataset bytes carried into the successor";
+    let mut pool = LocalPool::create_new(
+        &template,
+        ID,
+        2 * LABEL_AREA_BYTES + 96 * FRAME_BYTES as u64,
+    )
+    .unwrap();
+    pool.create_volume(other, 4096).unwrap();
+    pool.write_volume(other, 0, marker).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    let created = pool
+        .create_file(FS, b"a", b"original")
+        .unwrap()
+        .generation
+        .get();
+    drop(pool);
+    let mut wrong = Vec::new();
+    for (op, fault) in [
+        ("create", "inode"),
+        ("unlink", "volume"),
+        ("rename", "prior-primary"),
+        ("link", "volume"),
+        ("write", "prior-primary"),
+        ("rename", "prior-backup"),
+    ] {
+        fs::copy(&template, &member).unwrap();
+        let guard = mount(t, true, created);
+        let a = point.join("a");
+        let b = point.join("b");
+        let fd = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&a)
+            .unwrap();
+        let before = fs::read(&member).unwrap();
+        let prior = (1 + created % 2) * FRAME_BYTES as u64;
+        let at = match fault {
+            "inode" => before
+                .windows(12)
+                .rposition(|b| b.starts_with(b"TIDELEAF") && b[10..12] == [7, 0])
+                .unwrap(),
+            "volume" => before
+                .windows(marker.len())
+                .position(|b| b == marker)
+                .unwrap(),
+            "prior-primary" => prior as usize,
+            _ => before.len() - LABEL_AREA_BYTES as usize + prior as usize,
+        };
+        let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+        let mut damaged = before.clone();
+        damaged[at] ^= 1;
+        raw.write_all_at(&damaged[at..=at], at as u64).unwrap();
+        raw.sync_all().unwrap();
+        let edit = || match op {
+            "create" => fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&b)
+                .map(drop),
+            "unlink" => fs::remove_file(&a),
+            "rename" => fs::rename(&a, &b),
+            "link" => fs::hard_link(&a, &b),
+            _ => fd.write_at(b"x", 1).map(|n| assert_eq!(n, 1)),
+        };
+        let observed = edit().map_err(|e| e.raw_os_error().unwrap());
+        if fault == "prior-backup" {
+            assert_eq!(observed, Ok(()));
+            drop((raw, fd));
+            t = unmount(guard);
+            let reader = MemberReader::open(&member, ID).unwrap();
+            let view = reader.recover_pool(created + 2).unwrap();
+            assert_eq!(view.stamp().generation.get(), created + 2);
+            assert_eq!(view.read_named_file(FS, b"b").unwrap(), b"original");
+            assert_eq!(view.read_volume(other, 0, marker.len()).unwrap(), marker);
+        } else {
+            let untouched = fs::read(&member).unwrap() == damaged;
+            raw.write_all_at(&before[at..=at], at as u64).unwrap();
+            raw.sync_all().unwrap();
+            let retry = edit().map_err(|e| e.raw_os_error().unwrap());
+            drop((raw, fd));
+            t = unmount(guard);
+            if observed != Err(libc::EIO)
+                || !untouched
+                || retry != Err(libc::EIO)
+                || fs::read(&member).unwrap() != before
+            {
+                wrong.push((op, fault, observed, untouched, retry));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "namespace edit (op, fault, reply, unchanged, retry): {wrong:?}"
+    );
+}
