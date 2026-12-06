@@ -71,7 +71,7 @@ impl Layout {
 mod lookup_reply;
 #[cfg(feature = "canonical-lookup")]
 pub use lookup_reply::{
-    FileQueueBases, FileQueueMemory, FileTurn, GuestOpenAbi, ReadOnlyFileExport,
+    FileExport, FileQueueBases, FileQueueMemory, FileTurn, GuestOpenAbi, ReadOnlyFileExport,
 };
 #[cfg(all(target_os = "linux", feature = "canonical-lookup"))]
 pub use lookup_reply::{FileQueueEvents, FileRamWindow, FileVringMessages};
@@ -82,7 +82,9 @@ pub use file_control::{FileControlStream, FileSetupMessage};
 #[cfg(all(target_os = "linux", feature = "canonical-lookup"))]
 mod file_activation;
 #[cfg(all(target_os = "linux", feature = "canonical-lookup"))]
-pub use file_activation::{serve_authorized_file_peer, FileExportConfig};
+pub use file_activation::{
+    serve_authorized_file_peer, serve_authorized_unlink_peer, FileExportConfig,
+};
 mod forget;
 pub use forget::ForgetBinding;
 mod lookup;

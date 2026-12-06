@@ -135,9 +135,9 @@ enum SessionPhase {
     Destroyed,
 }
 
-/// One immutable, locked dataset and one guest attachment's lookup counts. The
+/// One locked dataset and one guest attachment's lookup counts. `open` is read-only. The
 /// guest uid/gid select an export persona, never credentials on the host.
-pub struct ReadOnlyFileExport {
+pub struct FileExport {
     view: AttachedNamespace,
     owner: (u32, u32),
     live: Option<(MmapRegion<()>, lookup::Ledger)>,
@@ -147,7 +147,10 @@ pub struct ReadOnlyFileExport {
     requests: FileRing,
     hiprio: FileRing,
 }
-impl ReadOnlyFileExport {
+/// Compatibility name for the read-only constructor. Mutable exports can only
+/// be activated through the separate supervisor-authorized entry point.
+pub type ReadOnlyFileExport = FileExport;
+impl FileExport {
     pub fn open(
         path: &Path,
         member: MemberIdentity,
@@ -157,8 +160,21 @@ impl ReadOnlyFileExport {
         max_nodes: usize,
         memory: FileQueueMemory,
     ) -> std::result::Result<Self, Error> {
-        Ok(Self {
-            view: AttachedNamespace::read_only(path, member, dataset, minimum)?,
+        Ok(Self::from_namespace(
+            AttachedNamespace::read_only(path, member, dataset, minimum)?,
+            guest_owner,
+            max_nodes,
+            memory,
+        ))
+    }
+    pub(crate) fn from_namespace(
+        view: AttachedNamespace,
+        guest_owner: (u32, u32),
+        max_nodes: usize,
+        memory: FileQueueMemory,
+    ) -> Self {
+        Self {
+            view,
             owner: guest_owner,
             live: Some((memory.map, lookup::Ledger::new(max_nodes))),
             phase: SessionPhase::Pending,
@@ -166,7 +182,7 @@ impl ReadOnlyFileExport {
             guest_base: memory.guest_base,
             requests: memory.requests,
             hiprio: memory.hiprio,
-        })
+        }
     }
     #[cfg(any(test, target_os = "linux"))]
     pub(crate) fn with_guest_open_abi(mut self, abi: GuestOpenAbi) -> Self {
@@ -380,6 +396,14 @@ fn ordinary(
         return Err(invalid("unsupported segmented reply"));
     }
     match (word(4), input.len(), chain.capacity) {
+        (10, 2..=256, 0) => {
+            // Snapshot the full name before any mutation; do not re-read guest memory.
+            let mut raw = [0; 256];
+            let arg = &mut raw[..input.len()];
+            mem.read_slice(arg, input.start).map_err(io::Error::other)?;
+            let errno = unlink(view, owner, request_owner, node, arg);
+            return include!("lookup-negative.inc");
+        }
         (17, 0, 80) => {
             let error: Option<i32> = include!("statfs-gate.inc");
             if let Some(errno) = error {
@@ -513,9 +537,8 @@ fn ordinary(
             }
         }
         (20 | 30, 16, 0) => {
-            // FSYNC and FSYNCDIR use different handle kinds. A read-only attachment
-            // cannot have dirty data or metadata. Never use this completion
-            // for a writable attachment or as a storage durability barrier.
+            // Both paths check the handle kind. Only the immutable path may
+            // acknowledge sync without consulting the storage backend.
             let mut raw = [0; 16];
             mem.read_slice(&mut raw, input.start)
                 .map_err(io::Error::other)?;
@@ -524,7 +547,21 @@ fn ordinary(
             let padding = u32::from_le_bytes(raw[12..].try_into().unwrap());
             let held = include!("sync-held.inc");
             let read_only = !view.is_writable();
-            let errno = include!("fsync-status.inc");
+            let errno = if read_only {
+                include!("fsync-status.inc")
+            } else if let Some(errno) = include!("edit-sync-gate.inc") {
+                errno
+            } else {
+                let file = if word(4) == 30 {
+                    None
+                } else {
+                    std::num::NonZeroU64::new(node)
+                };
+                match view.barrier(file) {
+                    Ok(_) => 0,
+                    Err(_) => 5,
+                }
+            };
             return include!("lookup-negative.inc");
         }
         (25, 24, 0) => {
@@ -625,5 +662,77 @@ fn ordinary(
         Err(errno) => {
             include!("lookup-negative.inc")
         }
+    }
+}
+
+fn unlink(
+    view: &mut AttachedNamespace,
+    owner: (u32, u32),
+    request_owner: (u32, u32),
+    node: u64,
+    arg: &[u8],
+) -> i32 {
+    if let Some(errno) = include!("unlink-gate.inc") {
+        return errno;
+    }
+    let Some(name) = arg.strip_suffix(&[0]) else {
+        return 22;
+    };
+    match view.unlink(name) {
+        Ok(()) => 0,
+        Err(Error::NameNotFound) => 2,
+        Err(Error::InvalidName) => 22,
+        Err(Error::NoSpace) => 28,
+        Err(_) => 5,
+    }
+}
+
+#[cfg(test)]
+mod unlink_tests {
+    use super::*;
+    use tidefs_local_member::{LocalPool, LABEL_AREA_BYTES};
+    #[test]
+    fn refuse_before_mutation_and_require_exact_takeover() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let fs = DatasetId([3; 16]);
+        let mut p = LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 128 * 4096).unwrap();
+        p.create_filesystem(fs).unwrap();
+        p.create_file(fs, b"other", b"keep").unwrap();
+        let tip = p.view().unwrap().stamp();
+        drop(p);
+        let before = std::fs::read(&path).unwrap();
+        let mut wrong = tip.digest;
+        wrong[0] ^= 1;
+        assert!(matches!(
+            AttachedNamespace::writable_exact(&path, id, fs, 0, wrong),
+            Err(Error::RootDigestMismatch)
+        ));
+        let owner = (1000, 100);
+        let mut ro = AttachedNamespace::read_only(&path, id, fs, 0).unwrap();
+        assert_eq!(unlink(&mut ro, owner, owner, 1, b"other\0"), 30);
+        drop(ro);
+        assert!(std::fs::read(&path).unwrap() == before);
+        let mut rw = AttachedNamespace::writable_exact(&path, id, fs, 0, tip.digest).unwrap();
+        let attached = std::fs::read(&path).unwrap();
+        for (creds, node, name, want) in [
+            ((0, 100), 1, b"other\0".as_slice(), 13),
+            ((1000, 0), 1, b"other\0", 13),
+            (owner, 2, b"other\0", 20),
+            (owner, 1, b"other", 22),
+            (owner, 1, b"other\0x\0", 22),
+            (owner, 1, b"../other\0", 22),
+            (owner, 1, b"..\0", 22),
+            (owner, 1, b"missing\0", 2),
+        ] {
+            assert_eq!(unlink(&mut rw, owner, creds, node, name), want);
+        }
+        assert!(std::fs::read(&path).unwrap() == attached);
+        let n = rw.lookup(b"other").unwrap();
+        assert_eq!(rw.read(n, 0, 4).unwrap(), b"keep");
     }
 }

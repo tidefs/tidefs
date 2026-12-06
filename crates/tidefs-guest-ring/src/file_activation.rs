@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use crate::lookup_reply::WorkerLane;
 use crate::{
-    invalid, FileControlStream, FileQueueBases, FileQueueMemory, FileRamWindow,
-    FileSetupMessage as Msg, FileVringMessages, ReadOnlyFileExport, Result,
+    invalid, FileControlStream, FileExport, FileQueueBases, FileQueueMemory, FileRamWindow,
+    FileSetupMessage as Msg, FileVringMessages, Result,
 };
 use rustix::fs::{fcntl_getfl, OFlags};
 use std::{
@@ -14,7 +14,7 @@ use std::{
     },
     path::Path,
 };
-use tidefs_local_member::{DatasetId, MemberIdentity};
+use tidefs_local_member::{AttachedNamespace, DatasetId, MemberIdentity};
 
 /// Trusted local export selection. No field comes from a control message.
 pub struct FileExportConfig<'a> {
@@ -206,6 +206,26 @@ pub fn serve_authorized_file_peer(
     window: FileRamWindow,
     config: FileExportConfig<'_>,
 ) -> Result<Option<FileQueueBases>> {
+    serve_with_access(peer, approved_ram, window, config, None)
+}
+/// Explicit supervisor authorization for unlink in the selected canonical root.
+/// The peer cannot request this mode; the read-only entry point never sets it.
+pub fn serve_authorized_unlink_peer(
+    peer: UnixStream,
+    approved_ram: &File,
+    window: FileRamWindow,
+    config: FileExportConfig<'_>,
+    digest: [u8; 32],
+) -> Result<Option<FileQueueBases>> {
+    serve_with_access(peer, approved_ram, window, config, Some(digest))
+}
+fn serve_with_access(
+    peer: UnixStream,
+    approved_ram: &File,
+    window: FileRamWindow,
+    config: FileExportConfig<'_>,
+    digest: Option<[u8; 32]>,
+) -> Result<Option<FileQueueBases>> {
     let mut control = FileControlStream::from_authorized_peer(peer);
     let mut pending = Pending::default();
     while !pending.ready() {
@@ -216,16 +236,20 @@ pub fn serve_authorized_file_peer(
     }
     let socket = control.into_socket()?;
     let (memory, h, r) = pending.bind(approved_ram, window)?;
-    let export = ReadOnlyFileExport::open(
-        config.path,
-        config.member,
-        config.dataset,
-        config.minimum,
-        config.guest_owner,
-        config.max_nodes,
-        memory,
-    )
+    let view = match digest {
+        Some(d) => AttachedNamespace::writable_exact(
+            config.path,
+            config.member,
+            config.dataset,
+            config.minimum,
+            d,
+        ),
+        None => {
+            AttachedNamespace::read_only(config.path, config.member, config.dataset, config.minimum)
+        }
+    }
     .map_err(io::Error::other)?;
+    let export = FileExport::from_namespace(view, config.guest_owner, config.max_nodes, memory);
     Ok(Some(
         export
             .with_guest_open_abi(config.guest_open_abi)

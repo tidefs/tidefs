@@ -297,6 +297,14 @@ mod linux {
     #[test]
     #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
     fn mount_read_unmount() {
+        mount_probe(false);
+    }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn mount_unlink_sync_recover() {
+        mount_probe(true);
+    }
+    fn mount_probe(edit: bool) {
         const FIXTURE_BYTES: u64 = 2 * LABEL_AREA_BYTES + 1024 * 1024;
         let kernel = asset("TIDEFS_PROBE_KERNEL");
         let initrd = asset("TIDEFS_PROBE_INITRD");
@@ -327,9 +335,10 @@ mod linux {
             "unexpected initial fixture length"
         );
         // Independently recover the fixture, without using the STATFS encoder.
-        let free = {
+        let (free, stamp) = {
             let reader = tidefs_local_member::MemberReader::open(&member, id).unwrap();
-            reader.recover_pool(0).unwrap().remaining_append_bytes() / 4096
+            let v = reader.recover_pool(0).unwrap();
+            (v.remaining_append_bytes() / 4096, v.stamp())
         };
         let ram: File = memfd_create(
             "tidefs-mount-probe",
@@ -385,12 +394,20 @@ mod linux {
         .arg(initrd)
         .args([
             "-append",
-            "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4",
+            if edit {
+                "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4 tidefs_probe=unlink"
+            } else {
+                "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4"
+            },
             "-no-reboot",
             "-chardev",
             &format!("socket,id=fs,path={sockpath}"),
             "-device",
-            "vhost-user-fs-pci,chardev=fs,tag=tidefs-ro,queue-size=16",
+            if edit {
+                "vhost-user-fs-pci,chardev=fs,tag=tidefs-edit,queue-size=16"
+            } else {
+                "vhost-user-fs-pci,chardev=fs,tag=tidefs-ro,queue-size=16"
+            },
         ])
         .stdin(Stdio::piped())
         .stdout(File::create(&serial).unwrap())
@@ -421,9 +438,17 @@ mod linux {
             drop(peer);
             let worker_out = t.path().join("worker.stdout");
             let worker_err = t.path().join("worker.stderr");
+            let mut cmd = worker_command(input, &member, pid, size);
+            if edit {
+                let hex = stamp
+                    .digest
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>();
+                cmd.arg("--allow-unlink").arg(hex);
+            }
             let mut worker = Managed(
-                worker_command(input, &member, pid, size)
-                    .stdout(File::create(&worker_out)?)
+                cmd.stdout(File::create(&worker_out)?)
                     .stderr(File::create(&worker_err)?)
                     .spawn()?,
             );
@@ -472,6 +497,22 @@ mod linux {
         let lock_trace = serial
             .lines()
             .filter_map(|s| s.strip_prefix("TIDEFS-LOCK:"));
+        if edit {
+            let marks = serial
+                .lines()
+                .filter_map(|s| s.strip_prefix("TIDEFS-MOUNT:"));
+            assert!(backend.is_ok() && status.as_ref().is_ok_and(ExitStatus::success) && diag.is_empty() && marks.eq(["unlink-mounted","unlink-synced","unmounted","guest-ok"]) && lock_trace.eq(["waiting","continued"]),"unlink probe: backend={backend:?}, QEMU={status:?}, stderr={diag}, serial={serial}");
+            use tidefs_local_member::{AttachedNamespace, Error};
+            let mut view =
+                AttachedNamespace::read_only(&member, id, dataset, stamp.generation.get() + 2)
+                    .unwrap();
+            assert!(matches!(view.lookup(b"other"), Err(Error::NameNotFound)));
+            let n = view.lookup(b"records").unwrap();
+            let expected: String = (0..63).map(|i| format!("{i:04}\0{:059}", i + 1)).collect();
+            assert_eq!(view.read(n, 0, 4096).unwrap(), expected.as_bytes());
+            eprintln!("mounted unlink: name absent, detached fd read, directory fsync, exact neighbor after recovery");
+            return;
+        }
         let prior = lock_trace.eq(["waiting", "continued"])
             && space_matches(&serial, free)
             && accepted(

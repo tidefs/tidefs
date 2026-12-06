@@ -99,7 +99,7 @@ enum StopAction {
     Answer,
 }
 
-impl ReadOnlyFileExport {
+impl FileExport {
     /// Drive both queues until stop is readable or service fails. This consumes
     /// the export: return (including error) drops the mapping, lookup credits
     /// and worker fds before the caller can acknowledge detach. A call failure

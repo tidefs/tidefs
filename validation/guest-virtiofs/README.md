@@ -1,4 +1,4 @@
-# Mounted read-only virtiofs regression
+# Mounted virtiofs regressions
 
 Run this opt-in test to check a mounted TideFS read through an ARM64 Linux guest. The test creates a disposable TideFS member in a private directory, serves it through a separate [`tidefs-virtiofs-worker` process](../../proofs/virtiofs-worker-handoff/README.md), and starts QEMU with no network or disk. The guest mounts `tidefs-ro` read-only and checks that opening `/mnt/absent` fails with `ENOENT`. On the same mount, it reads the six bytes in `/mnt/other`, then uses BusyBox `cat` to copy `/mnt/records` to the initramfs. It compares all 4,032 bytes against an independently generated binary file. A guest helper then seeks to an embedded NUL, reads it back, finds the hole at EOF, and checks for `ENXIO` when either seek starts at or beyond EOF. On `/mnt/other`, it reads one byte, calls `fsync` and `fdatasync` on the same descriptor, and checks that the next read returns the remaining five bytes. Before unmounting, the guest calls `listxattr` on `/mnt` and `/mnt/other`. It expects a size of zero and no change to the supplied name buffer. It then checks that `getxattr` returns `ENODATA` for `user.absent` on both paths, without writing a value.
 
@@ -81,3 +81,14 @@ observes, not whether Linux sends a `FUSE_ACCESS` request to the worker.
 The [Rocq model](../../proofs/virtiofs-mount-probe/MountProbe.v) checks the pass rule. The [conformance checker](../../proofs/virtiofs-lookup-reply/check.py) compares the expected trace and pass decision with the Rust test, and the `open` result predicate with the C helper that runs in the guest. The model assumes a trusted probe initramfs; it does not prove the guest, QEMU, or filesystem implementation.
 
 The positive run used QEMU 7.2.22 and Linux 6.1.0-50-arm64. The missing-name check rejected both a successful open of `/mnt/other` and `ENOTDIR` for `/mnt/other/child`. In a separate negative control, changing only the final expected byte of `/mnt/records` made the second `cmp` fail at byte 4,032. The harness rejected the run even though QEMU exited zero. This covers two read patterns on a read-only mount, not arbitrary file sizes, guests without `FUSE_MAX_PAGES`, or writable mounts.
+
+## Mounted unlink
+
+With the same kernel, worker, and freshly built initramfs as the read-only test, run:
+
+```sh
+cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test mounted_virtiofs \
+  linux::mount_unlink_sync_recover -- --exact --ignored --nocapture
+```
+
+This test creates a fresh member. It explicitly grants the worker permission to unlink files from the selected root, then mounts it `rw` in the guest. The guest opens `other`, unlinks it, checks `ENOENT` on a new open, reads the original six bytes from the still-open descriptor, and syncs the directory. After unmount and worker exit, a host reader verifies the deletion and all 4,032 bytes of `records`. This test covers a normally completed operation and clean shutdown. It does not exercise a crash, concurrent namespace writers, or general writable mounts.

@@ -31,6 +31,12 @@ Candidate baseline: one writable attachment per dataset; no simultaneous host wr
 
 The Linux `tidefs-virtiofs-worker` takes one authorized QEMU connection and fixed guest RAM. It serves an `AttachedNamespace` opened read-only at the requested generation floor; there is no passthrough host directory or guest-specific on-disk namespace. The [mounted probe](../../../validation/guest-virtiofs/README.md) read two files, including 4,032 bytes with embedded NULs, checked `ENOENT` and read-only refusals, and verified the entire member image unchanged. An exclusive writer was refused while mounted and admitted after shutdown. The worker handoff is a trusted caller interface, not a general-purpose export manager. This result does not cover writable guest mounts, migration, DAX, or hardware durability.
 
+### Implemented guest unlink profile
+
+The supervisor may grant one worker permission to unlink regular files from the root of one canonical filesystem. It must supply the exact committed root digest. The worker checks that digest and the dataset type under the exclusive member lock before takeover; guest credentials and mount flags cannot upgrade a read-only export. The root is writable in this profile, but regular files are not. File creation, rename and data writes are not part of this grant.
+
+The [mounted unlink test](../../../validation/guest-virtiofs/README.md#mounted-unlink) checks that another writer is excluded, removing a name leaves an open descriptor readable, and a successful directory `fsync` precedes unmount. An independent host reopen finds the name absent and the neighboring file intact. This is orderly recovery on local software, not a power-cut test.
+
 ## vhost-user-blk: sectors, not files
 
 Candidate baseline: one writable attachment and a single request queue. Use 512-byte protocol sector addressing; advertise the logical block size (reference 4 KiB) and fixed segment limits. Capacity is an integer count of protocol sectors. Validate complete range and capacity arithmetic. Online growth requires negotiated vhost-user `CONFIG` and `BACKEND_REQ`, a configured backend-request channel, and a frontend that can notify the guest and reread the capacity. Publish the larger storage size durably first, then signal configuration change. Without the complete path, require detach/reprobe. Baseline refuses online shrink. Offline shrink requires no protected references to truncated space and clear operator consent. Device ID identifies this export, not the physical backing path.

@@ -9,6 +9,19 @@ exec </dev/null >/dev/ttyAMA0 2>&1
 /bin/busybox mount -t proc proc /proc
 /bin/busybox mount -t sysfs sys /sys
 . /load-virtio
+if [ "${tidefs_probe:-ro}" = unlink ]; then
+    /bin/busybox mount -t virtiofs -o rw tidefs-edit /mnt
+    /bin/busybox awk '$1 == "tidefs-edit" && $2 == "/mnt" && $3 == "virtiofs" && $4 ~ /(^|,)rw(,|$)/ {found=1} END {exit !found}' /proc/mounts
+    echo TIDEFS-MOUNT:unlink-mounted
+    echo TIDEFS-LOCK:waiting
+    IFS= read -r reply </dev/ttyAMA0
+    [ "$reply" = writer-busy ]; echo TIDEFS-LOCK:continued
+    /bin/check-dirsync --unlink-and-sync
+    echo TIDEFS-MOUNT:unlink-synced
+    /bin/busybox umount /mnt
+    echo TIDEFS-MOUNT:unmounted
+    exit 0
+fi
 /bin/busybox mount -t virtiofs -o ro tidefs-ro /mnt
 /bin/busybox awk '$1 == "tidefs-ro" && $2 == "/mnt" && $3 == "virtiofs" && $4 ~ /(^|,)ro(,|$)/ {found=1} END {exit !found}' /proc/mounts
 echo TIDEFS-MOUNT:ro-mounted

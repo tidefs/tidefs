@@ -10,7 +10,7 @@ use rustix::{
 };
 use std::{
     env,
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     fs::File,
     io::{self, IoSliceMut},
     mem::MaybeUninit,
@@ -19,18 +19,19 @@ use std::{
     time::Duration,
 };
 use tidefs_guest_ring::{
-    serve_authorized_file_peer, FileExportConfig, FileQueueBases, FileRamWindow, GuestOpenAbi,
+    serve_authorized_file_peer, serve_authorized_unlink_peer, FileExportConfig, FileQueueBases,
+    FileRamWindow, GuestOpenAbi,
 };
 use tidefs_local_member::{DatasetId, MemberIdentity};
 fn invalid(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, why)
 }
-fn id(v: &OsStr) -> io::Result<[u8; 16]> {
+fn hex<const N: usize>(v: &OsStr) -> io::Result<[u8; N]> {
     let bytes = v.as_encoded_bytes();
-    if bytes.len() != 32 || !bytes.iter().all(u8::is_ascii_hexdigit) {
-        return Err(invalid("expected a 32-digit hex ID"));
+    if bytes.len() != N * 2 || !bytes.iter().all(u8::is_ascii_hexdigit) {
+        return Err(invalid("invalid hex ID or digest"));
     }
-    let mut out = [0; 16];
+    let mut out = [0; N];
     for (i, byte) in out.iter_mut().enumerate() {
         *byte =
             u8::from_str_radix(std::str::from_utf8(&bytes[i * 2..i * 2 + 2]).unwrap(), 16).unwrap();
@@ -44,7 +45,7 @@ fn number<T: std::str::FromStr>(v: &OsStr) -> io::Result<T> {
 }
 const USAGE: &str = concat!(
     "expected: MEMBER_PATH POOL_ID MEMBER_ID DATASET_ID MIN_GENERATION ",
-    "VMM_PID GUEST_UID GUEST_GID GPA LENGTH FILE_OFFSET MAX_NODES"
+    "VMM_PID GUEST_UID GUEST_GID GPA LENGTH FILE_OFFSET MAX_NODES [--allow-unlink EXACT_ROOT_DIGEST]"
 );
 /// Receives one datagram from the supervisor, never from the vhost frontend.
 fn handoff(input: impl AsFd, pid: i32, window: FileRamWindow) -> io::Result<(UnixStream, File)> {
@@ -86,29 +87,39 @@ fn handoff(input: impl AsFd, pid: i32, window: FileRamWindow) -> io::Result<(Uni
 }
 pub(super) fn run() -> io::Result<FileQueueBases> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let [path, pool, member, dataset, minimum, pid, uid, gid, gpa, len, offset, nodes]: [OsString;
-        12] = args.try_into().map_err(|_| invalid(USAGE))?;
+    let (args, digest) = match args.as_slice() {
+        [args @ .., flag, d] if flag == "--allow-unlink" => (args, Some(hex::<32>(d)?)),
+        a => (a, None),
+    };
+    let [path, pool, member, dataset, minimum, pid, uid, gid, gpa, len, offset, nodes] = args
+    else {
+        return Err(invalid(USAGE));
+    };
     let cfg = FileExportConfig {
-        path: Path::new(&path),
+        path: Path::new(path),
         member: MemberIdentity {
-            pool: id(&pool)?,
-            member: id(&member)?,
+            pool: hex(pool)?,
+            member: hex(member)?,
         },
-        dataset: DatasetId(id(&dataset)?),
-        minimum: number(&minimum)?,
-        guest_owner: (number(&uid)?, number(&gid)?),
+        dataset: DatasetId(hex(dataset)?),
+        minimum: number(minimum)?,
+        guest_owner: (number(uid)?, number(gid)?),
         guest_open_abi: GuestOpenAbi::LinuxArm64,
-        max_nodes: number(&nodes)?,
+        max_nodes: number(nodes)?,
     };
     let window = FileRamWindow {
-        guest_base: number(&gpa)?,
-        len: number(&len)?,
-        file_offset: number(&offset)?,
+        guest_base: number(gpa)?,
+        len: number(len)?,
+        file_offset: number(offset)?,
     };
-    let (peer, ram) = handoff(io::stdin(), number(&pid)?, window)?;
+    let (peer, ram) = handoff(io::stdin(), number(pid)?, window)?;
     peer.set_read_timeout(Some(Duration::from_secs(10)))?;
     peer.set_write_timeout(Some(Duration::from_secs(10)))?;
-    serve_authorized_file_peer(peer, &ram, window, cfg)?.ok_or_else(|| {
+    let bases = match digest {
+        Some(d) => serve_authorized_unlink_peer(peer, &ram, window, cfg, d),
+        None => serve_authorized_file_peer(peer, &ram, window, cfg),
+    }?;
+    bases.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "peer disconnected before activation",

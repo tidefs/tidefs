@@ -19,3 +19,9 @@ After handoff, the worker gives vhost-user negotiation one ten-second deadline. 
 The [Rocq model](Handoff.v) proves that a rejected guard cannot delegate, that a handoff delegates at most once, and that delegation preserves the supplied selection and descriptors. The [checker](../virtiofs-lookup-reply/check.py) compares the model's six emitted checks with the code the worker compiles. The kernel supplies socket credentials, descriptor identity and seals; the proofs do not establish those facts or verify the supervisor. The backend still compares the VMM's advertised RAM object and window with the authorized ones before mapping it.
 
 The [mounted test](../../validation/guest-virtiofs/README.md) runs the worker as a separate process. Its Linux rejection test runs without QEMU and checks that rejected handoffs consume no bytes from the VMM stream.
+
+### Grant unlink permission
+
+The positional form above always opens a read-only namespace. To grant unlink permission, the trusted supervisor appends `--allow-unlink HEX_ROOT_DIGEST` (64 hex digits). This is an exclusive attachment: successful activation publishes a new ownership generation, even if the guest never unlinks a file. The worker checks the selected root and filesystem under the same exclusive lock before it changes the member. A stale digest refuses activation. Never use this mode to inspect an evidence image.
+
+Only the configured guest UID/GID pair may unlink a regular file from the canonical root. Existing file descriptors remain readable after last unlink. `fsync` on this attachment checks a held file or directory through the storage backend; a read-only sync shortcut is not sufficient. Other mutations are unsupported, and unsupported request shapes may end the session. A lost reply is not permission to replay an unlink against a subsequently recreated name.

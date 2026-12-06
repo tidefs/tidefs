@@ -97,9 +97,40 @@ impl AttachedNamespace {
         id: DatasetId,
         minimum: u64,
     ) -> Result<Self, Error> {
-        let (mut pool, names) = LocalPool::import_checked(path, identity, minimum, 0, |catalog| {
-            Ok(mount_selection::filesystem(catalog, id)?.names.clone())
-        })?;
+        Self::open_writer(path, identity, id, minimum, None)
+    }
+    /// Require the supervisor-selected root under exclusive custody, before takeover.
+    pub fn writable_exact(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        minimum: u64,
+        digest: [u8; 32],
+    ) -> Result<Self, Error> {
+        Self::open_writer(path, identity, id, minimum, Some(digest))
+    }
+    fn open_writer(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        minimum: u64,
+        digest: Option<[u8; 32]>,
+    ) -> Result<Self, Error> {
+        let (mut pool, names) = LocalPool::import_using(
+            path,
+            identity,
+            minimum,
+            0,
+            |view| {
+                if digest.is_some_and(|d| d != view.stamp().digest) {
+                    return Err(Error::RootDigestMismatch);
+                }
+                Ok(mount_selection::filesystem(&view.catalog, id)?
+                    .names
+                    .clone())
+            },
+            crate::receipt::JoinedMember::publish_root,
+        )?;
         let mut pins = BTreeMap::new();
         for (name, n) in names {
             if let std::collections::btree_map::Entry::Vacant(e) = pins.entry(n) {

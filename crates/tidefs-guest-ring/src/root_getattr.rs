@@ -15,7 +15,7 @@ pub(super) fn observe(
     } else {
         Ok(file_attr::out(
             node,
-            tidefs_types_vfs_core::PosixAttrs::canonical_root(owner, false),
+            tidefs_types_vfs_core::PosixAttrs::canonical_root(owner, view.is_writable()),
         ))
     }
 }

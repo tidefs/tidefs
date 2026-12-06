@@ -7,9 +7,30 @@
 #include <string.h>
 #include <unistd.h>
 
+/* Keep both descriptors open across the last unlink. */
+static int unlink_and_sync(void)
+{
+    int dir = open("/mnt", O_RDONLY | O_DIRECTORY);
+    if (dir < 0) { perror("open root"); return 1; }
+    int fd = openat(dir, "other", O_RDONLY);
+    if (fd < 0) { perror("open other"); return 1; }
+    if (unlinkat(dir, "other", 0)) { perror("unlink other"); return 1; }
+    errno = 0;
+    if (openat(dir, "other", O_RDONLY) != -1 || errno != ENOENT) {
+        fputs("unlinked name still present or wrong errno\n", stderr); return 1;
+    }
+    char bytes[8];
+    if (read(fd, bytes, sizeof(bytes)) != 6 || memcmp(bytes, "second", 6)) {
+        fputs("wrong data on detached descriptor\n", stderr); return 1;
+    }
+    if (fsync(dir)) { perror("sync changed root"); return 1; }
+    return close(fd) || close(dir);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
+    if (!strcmp(argv[1], "--unlink-and-sync")) return unlink_and_sync();
     int fd = open(argv[1], O_RDONLY | O_DIRECTORY);
     if (fd < 0) { perror("open directory"); return 1; }
     if (fsync(fd) || fdatasync(fd)) { perror("sync directory"); return 1; }
