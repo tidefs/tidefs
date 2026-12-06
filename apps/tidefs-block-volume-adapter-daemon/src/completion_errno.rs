@@ -17,3 +17,12 @@ pub const fn signed(n: i32) -> i32 {
         _ => -5,
     }
 }
+/// For dispatch results whose public API accepts either errno convention.
+#[must_use]
+pub const fn either(n: i32) -> i32 {
+    if n < 0 {
+        signed(n)
+    } else {
+        raw(Some(n))
+    }
+}

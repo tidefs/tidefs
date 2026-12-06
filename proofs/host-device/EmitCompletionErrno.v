@@ -11,5 +11,7 @@ Definition source := ["// SPDX-License-Identifier: GPL-2.0-only WITH Linux-sysca
  "/// Convert a positive OS errno to a negative completion or use -EIO.";
  "#[must_use] pub const fn raw(errno:Option<i32>)->i32 {match errno {Some(n @ "++dec minimum++"..="++dec maximum++")=> -n, _=> "++default_result++",}}";
  "/// Preserve an already-negative failure; malformed results become -EIO.";
- "#[must_use] pub const fn signed(n:i32)->i32 {match n {-"++dec maximum++"..=-"++dec minimum++"=>n, _=>"++default_result++",}}"].
+ "#[must_use] pub const fn signed(n:i32)->i32 {match n {-"++dec maximum++"..=-"++dec minimum++"=>n, _=>"++default_result++",}}";
+ "/// For dispatch results whose public API accepts either errno convention.";
+ "#[must_use] pub const fn either(n:i32)->i32 {if n<0 {signed(n)}else{raw(Some(n))}}"].
 Goal True. Proof. let rec emit xs := lazymatch xs with nil=>idtac|?x::?tl=>idtac x;emit tl end in let xs := (eval vm_compute in source) in emit xs. exact I. Qed.

@@ -50,7 +50,8 @@ check('BackingBatch', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring
 check('BlockingRetirement', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/retirement.rs',
       ('finish_receipt', 'discard_exact', 'return_requires_retirement', 'returning_trace'))
 check('CompletionErrno', 'apps/tidefs-block-volume-adapter-daemon/src/completion_errno.rs',
-      ('raw_negative', 'raw_preserved', 'signed_bounds', 'signed_preserved'))
+      ('raw_negative', 'raw_preserved', 'signed_bounds', 'signed_preserved', 'either_bounds',
+       'either_raw', 'either_signed', 'raw_invalid', 'signed_invalid', 'either_invalid'))
 check('BackingResult', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/result.rs',
       ('bytes_exact', 'zero_only', 'failed_bounds', 'receipt_identity'), ('CompletionErrno',))
 check('BackendReceipt', 'crates/tidefs-block-volume-adapter-ublk-control-runtime/src/backend_receipt.rs',
