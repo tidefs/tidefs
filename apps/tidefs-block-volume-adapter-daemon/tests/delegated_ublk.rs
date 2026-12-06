@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#![cfg(all(target_os = "linux", feature = "delegated-volume"))]
+//! Destructive only to our fresh 32 KiB device. Never discover an arbitrary
+//! disk by name: require an isolated guest, no initial ublk exports, and the
+//! expected service PID both before and after opening the block device.
+use std::{
+    fs::{self, OpenOptions},
+    io,
+    num::NonZeroU64 as Nz,
+    os::{
+        fd::AsFd,
+        unix::fs::{FileExt, FileTypeExt},
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    sync::{atomic::AtomicBool, mpsc, Arc},
+    thread,
+    time::{Duration, Instant},
+};
+use tidefs_block_volume_adapter_daemon::delegated_device::run_delegated_device;
+use tidefs_block_volume_adapter_ublk_control_runtime::{
+    issue_get_dev_info2, TIDEFS_UBLK_FIXED_FEATURES,
+};
+use tidefs_delegation_rpc::{Access, GrantOffer, Holder};
+use tidefs_pool_log::write_rpc::{Client, QueueResult, RecallPoll, TryGrant};
+use tokio::time::{sleep, timeout};
+#[path = "delegated_ublk/cluster.rs"]
+mod cluster;
+const CONTROL: &str = "/dev/ublk-control";
+const ISOLATED: &str = "TIDEFS_TEST_ISOLATED_UBLK";
+const WAIT: Duration = Duration::from_secs(15);
+fn possible() -> Vec<(u32, PathBuf)> {
+    fs::read_dir("/sys/class/block")
+        .unwrap()
+        .filter_map(|e| {
+            let e = e.unwrap();
+            let n = e
+                .file_name()
+                .to_str()?
+                .strip_prefix("ublkb")?
+                .parse()
+                .ok()?;
+            Some((n, e.path()))
+        })
+        .collect()
+}
+fn owns(n: u32, pid: u32) -> bool {
+    let ctl = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(CONTROL)
+        .unwrap();
+    issue_get_dev_info2(ctl.as_fd(), n).is_ok_and(|i| {
+        i.dev_id == n
+            && i.ublksrv_pid == pid as i32
+            && i.nr_hw_queues == 1
+            && i.queue_depth == 1
+            && i.max_io_buf_bytes == 4096
+            && i.flags & TIDEFS_UBLK_FIXED_FEATURES.bits() == TIDEFS_UBLK_FIXED_FEATURES.bits()
+    })
+}
+fn attr(sys: &Path, key: &str) -> u64 {
+    fs::read_to_string(sys.join(key))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+fn flushes(sys: &Path) -> u64 {
+    fs::read_to_string(sys.join("stat"))
+        .unwrap()
+        .split_whitespace()
+        .nth(15)
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+fn pattern() -> [u8; 4096] {
+    std::array::from_fn(|i| ((i * 19 + i / 127 + 3) % 251) as u8)
+}
+#[test]
+#[ignore = "private consumer process: requires explicit disposable Linux guest"]
+fn raw_consumer() {
+    assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
+    let proc_status = fs::read_to_string("/proc/self/status").unwrap();
+    let pid = proc_status
+        .lines()
+        .find_map(|s| s.strip_prefix("PPid:"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let write = match std::env::var("CONSUMER_MODE").unwrap().as_str() {
+        "write" => true,
+        "retain" => false,
+        _ => panic!("invalid consumer mode"),
+    };
+    let deadline = Instant::now() + WAIT;
+    let (n, sys, dev) = loop {
+        assert!(
+            Instant::now() < deadline,
+            "owned ublk device never appeared"
+        );
+        let found = possible().into_iter().find_map(|(n, sys)| {
+            if !owns(n, pid) {
+                return None;
+            }
+            let dev = OpenOptions::new()
+                .read(true)
+                .write(write)
+                .open(format!("/dev/ublkb{n}"))
+                .ok()?;
+            assert!(dev.metadata().unwrap().file_type().is_block_device() && owns(n, pid));
+            Some((n, sys, dev))
+        });
+        if let Some(v) = found {
+            break v;
+        }
+        thread::sleep(Duration::from_millis(15))
+    };
+    assert_eq!(attr(&sys, "size"), 64);
+    assert_eq!(attr(&sys, "queue/logical_block_size"), 4096);
+    assert_eq!(attr(&sys, "queue/max_hw_sectors_kb"), 4);
+    let off = 7 * 4096;
+    let mut dst = [0x55; 4096];
+    let bytes = pattern();
+    if write {
+        let before = flushes(&sys);
+        dev.write_all_at(&bytes, off).unwrap();
+        dev.sync_all().unwrap();
+        let after = flushes(&sys);
+        assert!(after > before, "no completed kernel flush");
+        println!("owned ublkb{n}: 4096-byte write at {off}, kernel flushes {before}->{after}")
+    }
+    dev.read_exact_at(&mut dst, off).unwrap();
+    assert_eq!(dst, bytes);
+    let cached = dst;
+    dev.read_exact_at(&mut dst, off - 4096).unwrap();
+    assert_eq!(dst, [0; 4096]);
+    if !write {
+        drop(dev)
+    }
+    fs::write("observed.tmp", n.to_string()).unwrap();
+    fs::rename("observed.tmp", "observed").unwrap();
+    let wait = |name| {
+        while !Path::new(name).exists() {
+            assert!(
+                Instant::now() < deadline,
+                "consumer timed out waiting for {name}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    if !write {
+        // Sample only after DEL, without reopening the old device. This is a
+        // retained application copy, not a Linux page-cache coherency claim.
+        wait("sample");
+        fs::write("cached.tmp", cached).unwrap();
+        fs::rename("cached.tmp", "cached").unwrap();
+    }
+    wait("exit");
+}
+struct Consumer(Child);
+impl Consumer {
+    fn start(dir: &Path, mode: &str) -> Self {
+        Self(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "raw_consumer", "--nocapture"])
+                .current_dir(dir)
+                .env("CONSUMER_MODE", mode)
+                .spawn()
+                .unwrap(),
+        )
+    }
+    async fn observed(&mut self, dir: &Path) -> u32 {
+        timeout(WAIT, async {
+            loop {
+                if let Ok(s) = fs::read_to_string(dir.join("observed")) {
+                    if let Ok(n) = s.parse() {
+                        return n;
+                    }
+                }
+                if let Some(s) = self.0.try_wait().unwrap() {
+                    panic!("consumer exited early: {s}")
+                }
+                sleep(Duration::from_millis(10)).await
+            }
+        })
+        .await
+        .unwrap()
+    }
+}
+impl Drop for Consumer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+async fn exact<T>(mut call: impl AsyncFnMut(u64) -> io::Result<T>) -> (u64, T) {
+    timeout(WAIT, async {
+        loop {
+            for id in 1..=3 {
+                if let Ok(r) = call(id).await {
+                    return (id, r);
+                }
+            }
+            sleep(Duration::from_millis(20)).await
+        }
+    })
+    .await
+    .unwrap()
+}
+fn attach(
+    client: Arc<Client>,
+    holder: Arc<Holder>,
+    o: GrantOffer,
+    id: u64,
+    stop: Arc<AtomicBool>,
+    confirm: impl FnOnce() -> io::Result<()> + Send + 'static,
+) -> thread::JoinHandle<io::Result<()>> {
+    thread::spawn(move || run_delegated_device(&client, &holder, o, id, stop, confirm))
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires explicit disposable Linux guest with ublk, io_uring and no existing exports"]
+async fn flush_and_recall_through_two_fresh_devices() {
+    assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
+    assert!(possible().is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    let group = cluster::Group::start(tmp.path()).await;
+    let [(wc, h), (nc, n)] = &group.owners;
+    let (id, TryGrant::Granted(o)) =
+        exact(async |id| wc.try_acquire(id, h, Access::Write, Nz::MIN).await).await
+    else {
+        panic!("first writer refused")
+    };
+    let (entered, wait) = mpsc::channel();
+    let (confirm, until) = mpsc::channel();
+    let srv = attach(
+        wc.clone(),
+        h.clone(),
+        o,
+        id,
+        Arc::new(AtomicBool::new(false)),
+        move || {
+            entered.send(()).map_err(io::Error::other)?;
+            until.recv_timeout(WAIT).map_err(io::Error::other)
+        },
+    );
+    let dir = tmp.path().join("consumer");
+    fs::create_dir(&dir).unwrap();
+    let mut old = Consumer::start(&dir, "write");
+    let minor = old.observed(&dir).await;
+    let (_, QueueResult::Waiting(ticket)) =
+        exact(async |id| nc.queue_writer(id, n, Nz::MIN).await).await
+    else {
+        panic!("writer bypassed live device")
+    };
+    fs::write(dir.join("exit"), b"release descriptor").unwrap();
+    assert!(old.0.wait().unwrap().success());
+    wait.recv_timeout(WAIT).unwrap();
+    assert!(
+        !Path::new(&format!("/sys/class/block/ublkb{minor}")).exists()
+            && !Path::new(&format!("/dev/ublkb{minor}")).exists()
+    );
+    let (_, p) = exact(async |id| wc.poll_recall(id, h, o.serial).await).await;
+    assert!(matches!(p, RecallPoll::Draining));
+    assert_eq!(
+        exact(async |id| nc.queue_writer(id, n, Nz::MIN).await)
+            .await
+            .1,
+        QueueResult::Waiting(ticket)
+    );
+    println!(
+        "device gone and consumer joined: writer ticket {ticket} still waits for explicit release"
+    );
+    confirm.send(()).unwrap();
+    srv.join().unwrap().unwrap();
+    let (_, RecallPoll::Ready(p)) = exact(async |id| wc.poll_recall(id, h, o.serial).await).await
+    else {
+        panic!("lifetime pin not released")
+    };
+    let (_, released) = exact(async |id| wc.finish_return(id, &p).await).await;
+    let (id, QueueResult::Granted(g)) =
+        exact(async |id| nc.queue_writer(id, n, Nz::MIN).await).await
+    else {
+        panic!("successor still blocked")
+    };
+    assert!(g.view.applied_index > released);
+    let (deleted, teardown) = mpsc::channel();
+    let (refuse, decision) = mpsc::channel();
+    let srv = attach(
+        nc.clone(),
+        n.clone(),
+        g,
+        id,
+        Arc::new(AtomicBool::new(false)),
+        move || {
+            deleted.send(()).map_err(io::Error::other)?;
+            decision.recv_timeout(WAIT).map_err(io::Error::other)?;
+            Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "consumer still holds an application copy",
+            ))
+        },
+    );
+    let fresh = tmp.path().join("successor");
+    fs::create_dir(&fresh).unwrap();
+    let mut new = Consumer::start(&fresh, "retain");
+    let minor = new.observed(&fresh).await;
+    let seq = Nz::new(2).unwrap();
+    let (_, QueueResult::Waiting(t)) = exact(async |id| wc.queue_writer(id, h, seq).await).await
+    else {
+        panic!("writer bypassed successor")
+    };
+    teardown.recv_timeout(WAIT).unwrap();
+    assert!(possible().is_empty() && !Path::new(&format!("/dev/ublkb{minor}")).exists());
+    fs::write(fresh.join("sample"), b"device deleted").unwrap();
+    let cached = timeout(WAIT, async {
+        loop {
+            if let Ok(bytes) = fs::read(fresh.join("cached")) {
+                break bytes;
+            }
+            assert!(new.0.try_wait().unwrap().is_none());
+            sleep(Duration::from_millis(10)).await
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(cached, pattern());
+    assert!(new.0.try_wait().unwrap().is_none());
+    refuse.send(()).unwrap();
+    assert_eq!(
+        srv.join().unwrap().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    // The failed attestation must strand the grant; a later exit does not
+    // retroactively turn that failure into a quiescence proof.
+    fs::write(fresh.join("exit"), b"end process").unwrap();
+    assert!(new.0.wait().unwrap().success());
+    assert!(matches!(
+        exact(async |id| nc.poll_recall(id, n, g.serial).await)
+            .await
+            .1,
+        RecallPoll::Draining
+    ));
+    assert_eq!(
+        exact(async |id| wc.queue_writer(id, h, seq).await).await.1,
+        QueueResult::Waiting(t)
+    );
+    println!("successor verified 4096 bytes and adjacent hole; after DEL consumer still supplied cached bytes; refused confirmation stranded ticket {t} (previous committed release {released})");
+    for v in group.voters {
+        v.stop().await.unwrap()
+    }
+}

@@ -177,3 +177,10 @@ matching successful write receipt is not a teardown; no ordinary queue event
 discharges the attachment's `Holder` pin. The clean-close event assumes both
 kernel drain and external-consumer quiescence. It does not prove either from
 a file descriptor, a callback, or a Raft receipt.
+
+The `DeviceDrain` close observer distinguishes the kernel's clean report from
+the external consumer's confirmation. Only the latter, after the former,
+can detach a drained queue. A refused confirmation consumes the observer and
+all later observations leave it stranded. The `delegated_ublk` guest test
+exercises both paths using process exit or a retained application copy; it
+does not model every Linux buffer or provide an external fencing mechanism.

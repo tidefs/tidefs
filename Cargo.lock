@@ -2356,6 +2356,8 @@ dependencies = [
  "blake3",
  "io-uring",
  "libc",
+ "rcgen",
+ "rustls",
  "tempfile",
  "tidefs-block-volume-adapter-core",
  "tidefs-block-volume-adapter-ublk-control-runtime",

@@ -575,6 +575,30 @@ The `process_trio::block_queue` test runs the queue over authenticated sockets
 on one host. It checks lost-reply recovery, refusal to flush with an unknown
 write, and that recall cannot release even a fully committed queue until the
 lifetime pin drains. A failed consumer confirmation still blocks return. The
-Linux daemon builds against this same queue for ARM64; this check does not run
-ublk, prove that a particular consumer is gone, or qualify guest FUA, kernel
-buffer invalidation, hardware persistence or power-loss recovery.
+socket test does not run a kernel block device.
+
+The `delegated_ublk` integration test crosses that boundary. Run it as root
+**only inside a disposable Linux guest with no existing ublk exports**, with
+io_uring, `/dev/ublk-control`, sysfs and devtmpfs available:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 cargo test --locked -p tidefs-block-volume-adapter-daemon \
+  --features delegated-volume --test delegated_ublk -- \
+  --ignored --exact flush_and_recall_through_two_fresh_devices --nocapture
+```
+
+On ARM64 Linux, a child wrote the last 4 KiB block of the 32 KiB device and
+called `sync_all`; the kernel's completed flush count advanced from zero to
+one. Closing the descriptor, joining the child and deleting the device did
+not admit the waiting writer. Only consumer confirmation followed by a
+committed return let it acquire a fresh grant. A second child read back the
+block and the adjacent hole through the successor's new device. That child
+closed its descriptor but stayed alive and supplied its cached bytes after
+device deletion. Refusing confirmation kept the next writer waiting, even
+after the second child exited.
+
+The two consumers are real processes; the three voters share a process and
+use TLS over guest loopback. This tests a raw block consumer, not a mounted
+filesystem, VM cache invalidation, independent voter machines, FUA, physical
+media persistence or power-loss recovery. `DeviceDrain.v` models the kernel
+and consumer observations separately; it assumes the observations are true.

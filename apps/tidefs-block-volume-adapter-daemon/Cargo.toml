@@ -39,6 +39,9 @@ name = "tidefs-block-volume-adapter-daemon"
 path = "src/main.rs"
 
 [dev-dependencies]
+rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 blake3 = { version = "1", default-features = false }
 tidefs-block-volume-adapter-core = { workspace = true }
 tidefs-dataset-lifecycle = { workspace = true }

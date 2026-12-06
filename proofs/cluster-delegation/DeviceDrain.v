@@ -35,3 +35,28 @@ Theorem device_pin_survives_without_clean_close h q e g pin : pinned h g pin -> 
 Proof. intros P N. unfold advance_gate. destruct (detached (step q e) && negb (detached q)) eqn:E.
  - apply andb_true_iff in E as [D B]. apply negb_true_iff in B. apply (detach_requires_clean_close q e B) in D. tauto.
  - destruct e; auto. apply (pin_survives h g pin (Holder.Recall g)); simpl; auto. Qed.
+
+(* Refine CleanClose at the boundary exercised by the Linux carrier. The
+   kernel's clean report and the consumer callback are distinct observations.
+   Failure consumes the callback, not the attachment's lifetime pin. *)
+Inductive close_phase := Serving | AwaitingConsumers | Stranded | Quiesced.
+Inductive close_observation := KernelClean | KernelFailed | ConsumersGone | ConsumersRefuse.
+Definition observe phase obs := match phase, obs with
+ | Serving, KernelClean => AwaitingConsumers
+ | Serving, KernelFailed | AwaitingConsumers, ConsumersRefuse => Stranded
+ | AwaitingConsumers, ConsumersGone => Quiesced
+ | _, _ => phase end.
+Definition emit_close q phase obs := match phase, obs with
+ | AwaitingConsumers, ConsumersGone => step q CleanClose | _, _ => q end.
+Theorem device_removed_alone_never_detaches q : emit_close q Serving KernelClean=q.
+Proof. reflexivity. Qed.
+Theorem consumer_detach_needs_both q phase obs : detached q=false ->
+ detached (emit_close q phase obs)=true ->
+ phase=AwaitingConsumers /\ obs=ConsumersGone /\ pending q=0.
+Proof. intros D. destruct phase,obs; cbn [emit_close]; try congruence.
+ intro E. apply (detach_requires_clean_close q CleanClose D) in E. tauto. Qed.
+Theorem refused_observer_stays_stranded es :
+ fold_left observe es (observe AwaitingConsumers ConsumersRefuse)=Stranded.
+Proof. simpl. induction es as [|e es IH]; [reflexivity|]. simpl. destruct e; exact IH. Qed.
+Theorem stranded_observer_never_emits q obs : emit_close q Stranded obs=q.
+Proof. destruct obs; reflexivity. Qed.
