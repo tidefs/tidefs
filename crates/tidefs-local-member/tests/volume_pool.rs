@@ -310,3 +310,54 @@ fn identical_range_carries_verified_frames_but_still_publishes_metadata() {
     assert_eq!(view.stamp(), ack);
     assert_eq!(view.read_volume(VOL, 0, FRAME_BYTES).unwrap(), image);
 }
+
+#[test]
+fn offline_growth_checks_the_mapped_tail_budget_before_writer_takeover() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    // Leave three slots. Growing with a partially filled last data frame
+    // needs four; growing a hole would need only two catalog/allocator slots.
+    let mut pool = LocalPool::create_new(&path, ID, size(13)).unwrap();
+    pool.create_volume(VOL, BLOCK).unwrap();
+    let stamp = pool.write_volume(VOL, BLOCK - 1, b"!").unwrap();
+    assert_eq!(pool.view().unwrap().remaining_append_bytes(), 3 * BLOCK);
+    drop(pool);
+    let before = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        LocalPool::resize_volume_offline(&path, ID, stamp.generation.get(), VOL, 2 * BLOCK),
+        Err(Error::NoSpace)
+    ));
+    assert!(std::fs::read(&path).unwrap() == before);
+}
+
+#[test]
+fn shrink_protects_zero_mappings_until_discard_releases_them() {
+    use tidefs_local_member::AttachedVolume;
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut p = LocalPool::create_new(&path, ID, size(40)).unwrap();
+    p.create_volume(VOL, 2 * BLOCK).unwrap();
+    p.write_volume(VOL, 2 * BLOCK - 1, b"x").unwrap();
+    drop(p);
+    let mut owner = AttachedVolume::open(&path, ID, VOL, 0).unwrap();
+    let mapped = owner.write_zeroes(BLOCK, BLOCK as usize).unwrap();
+    drop(owner);
+    let image = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        LocalPool::resize_volume_offline(&path, ID, mapped.generation.get(), VOL, BLOCK),
+        Err(Error::VolumeTailAllocated)
+    ));
+    assert!(image == std::fs::read(&path).unwrap());
+    let mut owner = AttachedVolume::open(&path, ID, VOL, mapped.generation.get()).unwrap();
+    let empty = owner.discard(BLOCK, BLOCK as usize).unwrap();
+    drop(owner);
+    let shrunk =
+        LocalPool::resize_volume_offline(&path, ID, empty.generation.get(), VOL, BLOCK).unwrap();
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let view = reader.recover_pool(shrunk.generation.get()).unwrap();
+    assert_eq!(view.volume_capacity(VOL), Some(BLOCK));
+    assert_eq!(
+        view.read_volume(VOL, 0, BLOCK as usize).unwrap(),
+        vec![0; BLOCK as usize]
+    );
+}

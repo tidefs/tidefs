@@ -18,11 +18,11 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
     work = Path(tmp)
     for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'LastLink', 'EmitLastLink', 'PinSweep', 'HandleSerial',
                  'OpenIssue', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'VolumeRange', 'EmitVolumeRange', 'LiveDirectory', 'EmitLiveDirectory', 'LiveLookup', 'EmitLiveLookup',
-                 'PinBinding', 'EmitPinBinding', 'FileWindow', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero'):
+                 'PinBinding', 'EmitPinBinding', 'FileWindow', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero', 'VolumeResize'):
         src = unit + '.v'
         shutil.copyfile(here / src, work / src)
         subprocess.run(['rocq', 'c', '-q', '-output-directory', '.', src], cwd=work, check=True)
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'EmitVolumeRange', 'EmitLiveDirectory', 'EmitLiveLookup', 'EmitPinBinding', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero'], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'EmitVolumeRange', 'EmitLiveDirectory', 'EmitLiveLookup', 'EmitPinBinding', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero', 'VolumeResize'], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines',
@@ -38,8 +38,10 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                 'SparseWrite.hole_exact', 'SparseWrite.stored_exact', 'SparseWrite.reads_exactly', 'SparseWrite.partial_zero_stored',
                 'CarryWrite.overlay_exact', 'CarryWrite.absent_source_never_carried', 'CarryWrite.cost_exact', 'CarryWrite.budget_exact',
                 'TrimWrite.trim_exact', 'TrimWrite.stable_trim', 'TrimWrite.write_publishes', 'TrimWrite.trim_receipt', 'TrimWrite.wire_exact',
-                'MappedZero.ordinary_exact', 'MappedZero.zero_mapping', 'MappedZero.zero_present_exact', 'MappedZero.zero_hole_exact']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding FileWindow DenseSeek DenseResize SparseWrite CarryWrite TrimWrite MappedZero.\n' + ''.join(
+                'MappedZero.ordinary_exact', 'MappedZero.zero_mapping', 'MappedZero.zero_present_exact', 'MappedZero.zero_hole_exact',
+                'VolumeResize.last_sufficient', 'VolumeResize.noop_no_mutation', 'VolumeResize.protected_no_mutation',
+                'VolumeResize.changed_budget', 'VolumeResize.growth_preserves']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding FileWindow DenseSeek DenseResize SparseWrite CarryWrite TrimWrite MappedZero VolumeResize.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
@@ -61,6 +63,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                                ('chunk-change', destination / 'chunk_change.inc'),
                                ('trim-publish', destination / 'trim_publish.inc'),
                                ('zero-mapping', destination / 'zero_mapping.inc'),
+                               ('volume-resize', destination / 'volume_resize.inc'),
                                ('pin-sweep', destination / 'pin_sweep.inc'),
                                ('handle-serial', destination / 'handle_serial.inc'),
                                ('pin-external', adapter / 'pin_external.inc'),
