@@ -181,14 +181,17 @@ async fn lost_return_reply_does_not_block_the_next_grants_watch() {
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let t = Trio::start_mode(dir.path(), 1, &ca, &c, true);
-    let h = Holder::start(
-        dir.path(),
-        scope(),
-        roots.clone(),
-        vec![c[6].cert.clone()],
-        c[6].key.clone_key(),
-    )
-    .unwrap();
+    let open = |scope, i: usize| {
+        Holder::start(
+            dir.path(),
+            scope,
+            roots.clone(),
+            vec![c[i].cert.clone()],
+            c[i].key.clone_key(),
+        )
+        .unwrap()
+    };
+    let h = open(scope(), 6);
     let client = t.client(&roots, &c[6]);
     let (id, TryGrant::Granted(first)) =
         retry(async |id| client.try_acquire(id, &h, Access::Read, Nz::MIN).await).await
@@ -295,20 +298,32 @@ async fn lost_return_reply_does_not_block_the_next_grants_watch() {
         "dropping old receipt cleared the current registration"
     );
     assert!(matches!(
-        client.poll_recall(id, &h, next.serial).await.unwrap(),
-        tidefs_pool_log::write_rpc::RecallPoll::NoRecall
+        observe_slot(|| client.poll_recall(id, &h, next.serial)).await,
+        RecallPoll::NoRecall
     ));
-    assert!(client
-        .prepare_return(id, &h, next.serial)
-        .await
-        .unwrap()
-        .is_some());
+    // Queue on the data listener instead of self-closing the new grant on
+    // the one-worker recall listener. Only its watcher will drain and return it.
+    let w = open(second_scope(), 8);
+    let writer = t.client(&roots, &c[8]);
+    let queue = async || {
+        retry(async |i| writer.queue_writer(i, &w, Nz::MIN).await)
+            .await
+            .1
+    };
+    let QueueResult::Waiting(ticket) = queue().await else {
+        panic!("writer bypassed the new reader")
+    };
     let second = timeout(Duration::from_secs(8), current.run())
         .await
         .unwrap();
     assert_eq!(second.recall.grant, next.serial);
-    assert!(second.index > next.view.applied_index);
+    assert!(ticket > next.view.applied_index && second.recall.correlation >= ticket);
+    assert!(second.index > second.recall.correlation);
     assert_eq!(current.run().await, second);
+    let QueueResult::Granted(o) = queue().await else {
+        panic!("writer still waiting after new grant returned")
+    };
+    assert!(o.view.applied_index > second.index);
 }
 
 #[cfg(target_os = "linux")]

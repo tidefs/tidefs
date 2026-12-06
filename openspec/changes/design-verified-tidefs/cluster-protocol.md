@@ -637,7 +637,9 @@ worker must poll again before it can return. The fixture distinguishes polls
 from returns by the negotiated TLS protocol, not the connection count. It
 checks the returned grant and holder certificate, then withholds the reply
 while the quorum commits that return. The successor registers its observer
-before the old worker recovers its receipt.
+before the old worker recovers its receipt. A writer then queues on the data
+listener. The successor's worker observes the recall and returns the grant;
+only then does the same writer request acquire it.
 These tests do not establish progress under server overload, multi-host timing,
 general holder recovery or hardware fencing.
 
