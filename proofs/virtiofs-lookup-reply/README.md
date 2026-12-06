@@ -97,11 +97,11 @@ as C11. That comparison checks layout, not driver behavior. Legacy descriptor
 shapes and a full mounted filesystem are outside this profile.
 
 After INIT, the configured guest UID/GID can use `GETATTR` on root inode 1
-without a file handle. The export checks the attached namespace and reports an
+without a file handle. The export verifies the held catalog entry and filesystem manifest, then reports an
 owner-only, read-only directory (`0500`, two links, zero attribute cache TTL).
 The request neither grants nor consumes a lookup reference. A credential
 mismatch gets `EACCES`; nonzero request flags get `EOPNOTSUPP`. Neither error
-writes the attribute body.
+writes the attribute body. If either identity record cannot be verified, the admitted request gets `EIO` and leaves the attribute body untouched.
 
 The [root attribute model](../virtiofs-root-getattr/RootAttr.v) checks the
 admission conditions and credit neutrality. Root and regular-file replies now use

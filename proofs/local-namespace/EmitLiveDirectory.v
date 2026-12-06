@@ -9,3 +9,10 @@ Definition render := capture_with
 }") "filesystem_leaves(reader, id, self.manifest)" (fun edge table=>"(read_names(reader, " ++ edge ++ ")?, " ++ table ++ ")").
 Set Printing Width 2000.
 Redirect "live-directory" Eval vm_compute in render.
+
+Definition render_root := resolve_with
+ (fun binding next=>"{
+    let manifest = "++binding++"?;
+    "++next "manifest"++"
+}") "filesystem_manifest(reader, root.roots.catalog, id)" (fun m=>"filesystem_leaves(reader, id, "++m++")").
+Redirect "held-filesystem" Eval vm_compute in render_root.

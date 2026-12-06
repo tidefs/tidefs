@@ -27,6 +27,34 @@ fn writer_pin<'p>(
     }
     Ok(h)
 }
+// The held root authenticates a catalog frame, not an arbitrary dataset ID.
+fn filesystem_manifest(
+    reader: &MemberReader,
+    catalog: FramePlacement,
+    id: DatasetId,
+) -> Result<FramePlacement, Error> {
+    let bytes = reader.read_frame(&catalog)?;
+    let row = Tree::Catalog
+        .rows(&bytes)?
+        .find(|r| r[8..24] == id.0)
+        .ok_or(Error::FilesystemNotFound)?;
+    if u64_at(row, 0) != 1 || u64_at(row, 24) != 0 {
+        return Err(Error::InvalidNamespace);
+    }
+    decode_ref(
+        &row[32..],
+        reader.identity,
+        catalog.frame.key.version,
+        |v| meta_key(id, Tree::FsRoot, v),
+    )
+}
+fn held_filesystem(
+    reader: &MemberReader,
+    root: RecoveredRoot,
+    id: DatasetId,
+) -> Result<(FramePlacement, FramePlacement), Error> {
+    include!("held_filesystem.inc")
+}
 // Follow the selected allocator and catalog -> filesystem -> inode-table edges.
 // A capacity query does not certify names, lifecycle state, or file contents.
 fn held_space(
@@ -40,22 +68,7 @@ fn held_space(
     if next != cursor {
         return Err(Error::InvalidAllocation);
     }
-    let catalog = root.roots.catalog;
-    let bytes = reader.read_frame(&catalog)?;
-    let row = Tree::Catalog
-        .rows(&bytes)?
-        .find(|r| r[8..24] == id.0)
-        .ok_or(Error::FilesystemNotFound)?;
-    if u64_at(row, 0) != 1 || u64_at(row, 24) != 0 {
-        return Err(Error::InvalidNamespace);
-    }
-    let manifest = decode_ref(
-        &row[32..],
-        reader.identity,
-        catalog.frame.key.version,
-        |v| meta_key(id, Tree::FsRoot, v),
-    )?;
-    let (_, table) = filesystem_leaves(reader, id, manifest)?;
+    let (_, table) = held_filesystem(reader, root, id)?;
     let count = Tree::Inodes.rows(&reader.read_frame(&table)?)?.len();
     Ok(crate::mount_space::report(
         LABEL_AREA_BYTES / BLOCK,
@@ -113,15 +126,18 @@ impl AttachedNamespace {
             }
         }
     }
-    /// Pool-wide frames, not a byte quota or a reservation for a future write.
-    /// Check the held allocator and the dataset's inode table, not file data.
-    pub fn space(&mut self) -> Result<crate::MountSpace, Error> {
+    // Use this attachment's held root, never a new election. A failed storage
+    // observation fences only a writer, not a read-only attachment.
+    fn observe_root<R>(
+        &mut self,
+        read: impl FnOnce(&MemberReader, RecoveredRoot, DatasetId, u64, bool) -> Result<R, Error>,
+    ) -> Result<R, Error> {
         match &mut self.0 {
-            State::Read(v) => held_space(&v.reader, v.root, v.dataset, v.first_free, false),
+            State::Read(v) => read(&v.reader, v.root, v.dataset, v.first_free, false),
             State::Edit { pool, id, .. } => {
                 pool.member.require_writer()?;
                 let (stamp, roots) = pool.member.head.ok_or(Error::NoPublishedRoot)?;
-                held_space(
+                read(
                     pool.member.reader(),
                     RecoveredRoot { stamp, roots },
                     *id,
@@ -131,6 +147,14 @@ impl AttachedNamespace {
                 .inspect_err(|_| pool.member.fence())
             }
         }
+    }
+    /// Check the catalog binding and filesystem manifest, but not their children.
+    pub fn check_root(&mut self) -> Result<(), Error> {
+        self.observe_root(|reader, root, id, _, _| held_filesystem(reader, root, id).map(drop))
+    }
+    /// Pool-wide frames, not a byte quota or a reservation for a future write.
+    pub fn space(&mut self) -> Result<crate::MountSpace, Error> {
+        self.observe_root(held_space)
     }
     // Only storage verification failures reach the writer fence. Invalid input
     // is rejected before the read; an authenticated absence returns Ok(None).

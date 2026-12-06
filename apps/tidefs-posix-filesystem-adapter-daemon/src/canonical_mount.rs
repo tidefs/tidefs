@@ -182,7 +182,7 @@ mod linux {
             let owner = (self.uid, self.gid);
             let writable = self.view.is_writable();
             let a = if node == ROOT {
-                self.view.check_directory().map_err(errno)?;
+                self.view.check_root().map_err(errno)?;
                 PosixAttrs::canonical_root(owner, writable)
             } else {
                 let (size, links) = self

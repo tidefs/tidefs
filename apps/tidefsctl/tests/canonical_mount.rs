@@ -705,7 +705,7 @@ fn mounted_statfs_tracks_pool_frames_and_live_inodes() {
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
-fn statfs_checks_the_held_allocator_and_inode_count_but_not_file_contents() {
+fn root_stat_and_statfs_verify_only_the_records_they_report() {
     use rustix::fs::statvfs;
     use std::os::unix::fs::FileExt;
     use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
@@ -726,65 +726,76 @@ fn statfs_checks_the_held_allocator_and_inode_count_but_not_file_contents() {
     drop(p);
     let mut wrong = Vec::new();
     for rw in [false, true] {
-        for (role, needed) in [
-            (1, true),
-            (2, true),
-            (5, true),
-            (7, true),
-            (6, false),
-            (3, false),
-            (0, false),
-        ] {
-            fs::copy(&template, &member).unwrap();
-            let guard = mount(t, rw, g.generation.get());
-            let counters = || {
-                statvfs(&point)
-                    .map(|s| (s.f_blocks, s.f_bfree, s.f_bavail, s.f_files, s.f_ffree))
-                    .map_err(|e| e.raw_os_error())
-            };
-            let good = counters().unwrap();
-            assert_eq!(good.0, 80);
-            assert_eq!(good.3 - good.4, 2);
-            assert_eq!(good.2, if rw { good.1 } else { 0 });
-            let before = fs::read(&member).unwrap();
-            let at = before
-                .chunks_exact(FRAME_BYTES)
-                .enumerate()
-                .filter(|(_, b)| {
-                    let bytes = &b[HEADER_BYTES..];
-                    b.starts_with(b"TIDEFRM\0")
-                        && if role == 0 {
-                            bytes.starts_with(payload)
-                        } else {
-                            bytes.starts_with(b"TIDELEAF")
-                                && bytes[10..12] == (role as u16).to_le_bytes()
-                        }
-                })
-                .map(|(i, _)| i * FRAME_BYTES + HEADER_BYTES)
-                .next_back()
-                .unwrap();
-            let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
-            let set = |flip| {
-                raw.write_all_at(&[before[at] ^ flip], at as u64).unwrap();
-                raw.sync_all().unwrap();
-            };
-            set(1);
-            let got = counters();
-            set(0);
-            let retry = counters();
-            let expected = if needed { Err(5) } else { Ok(good) };
-            let after = if needed && rw { Err(5) } else { Ok(good) };
-            if got != expected || retry != after {
-                wrong.push((rw, role, got, retry));
+        for root_stat in [false, true] {
+            // Catalog + filesystem manifest identify this directory. Only statfs
+            // also needs the allocator cursor and the inode table's row count.
+            for role in [1u16, 2, 5, 7, 6, 3, 0] {
+                let needed = match role {
+                    1 | 5 => true,
+                    2 | 7 => !root_stat,
+                    _ => false,
+                };
+                fs::copy(&template, &member).unwrap();
+                let guard = mount(t, rw, g.generation.get());
+                let observe = || {
+                    if root_stat {
+                        fs::metadata(&point)
+                            .map(|m| (m.ino(), m.nlink(), u64::from(m.mode()), m.len(), m.blocks()))
+                            .map_err(|e| e.raw_os_error().unwrap())
+                    } else {
+                        statvfs(&point)
+                            .map(|s| (s.f_blocks, s.f_bfree, s.f_bavail, s.f_files, s.f_ffree))
+                            .map_err(|e| e.raw_os_error())
+                    }
+                };
+                let good = observe().unwrap();
+                if root_stat {
+                    assert_eq!(good, (1, 2, if rw { 0o40700 } else { 0o40500 }, 0, 0));
+                } else {
+                    assert_eq!(good.0, 80);
+                    assert_eq!(good.3 - good.4, 2);
+                    assert_eq!(good.2, if rw { good.1 } else { 0 });
+                }
+                let before = fs::read(&member).unwrap();
+                let at = before
+                    .chunks_exact(FRAME_BYTES)
+                    .enumerate()
+                    .filter(|(_, b)| {
+                        let bytes = &b[HEADER_BYTES..];
+                        b.starts_with(b"TIDEFRM\0")
+                            && if role == 0 {
+                                bytes.starts_with(payload)
+                            } else {
+                                bytes.starts_with(b"TIDELEAF")
+                                    && bytes[10..12] == role.to_le_bytes()
+                            }
+                    })
+                    .map(|(i, _)| i * FRAME_BYTES + HEADER_BYTES)
+                    .next_back()
+                    .unwrap();
+                let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+                let set = |flip| {
+                    raw.write_all_at(&[before[at] ^ flip], at as u64).unwrap();
+                    raw.sync_all().unwrap();
+                };
+                set(1);
+                let got = observe();
+                set(0);
+                let retry = observe();
+                let expected = if needed { Err(5) } else { Ok(good) };
+                let after = if needed && rw { Err(5) } else { Ok(good) };
+                if got != expected || retry != after {
+                    wrong.push((rw, root_stat, role, got, retry));
+                }
+                assert!(fs::read(&member).unwrap() == before);
+                drop(raw);
+                t = unmount(guard);
             }
-            assert!(fs::read(&member).unwrap() == before);
-            drop(raw);
-            t = unmount(guard);
         }
     }
     assert!(
         wrong.is_empty(),
-        "unexpected statfs result (writable, role, damaged, restored): {wrong:?}"
+        "unexpected root observation (writable, root_stat, role, damaged, restored): {wrong:?}"
     );
 }
 

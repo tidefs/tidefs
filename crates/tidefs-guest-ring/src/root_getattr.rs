@@ -3,14 +3,14 @@ use super::*;
 
 // No ledger parameter: attributes are an observation, not an entry grant.
 pub(super) fn observe(
-    view: &AttachedNamespace,
+    view: &mut AttachedNamespace,
     owner: (u32, u32),
     request_owner: (u32, u32),
     node: u64,
     flags: u32,
 ) -> std::result::Result<[u8; 104], i32> {
     let refused: Option<i32> = include!("attr-gate.inc");
-    if let Some(errno) = refused.or_else(|| view.check_directory().err().map(|_| 5)) {
+    if let Some(errno) = refused.or_else(|| view.check_root().err().map(|_| 5)) {
         Err(errno)
     } else {
         Ok(file_attr::out(

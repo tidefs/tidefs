@@ -34,6 +34,54 @@ pub(super) fn post(g: &MmapRegion<()>, base: u16, node: u64, flags: u32, who: (u
     v.store(base.wrapping_add(1).to_le(), AV + 2, Ordering::Release)
         .unwrap();
 }
+fn check(f: &mut Frontend, base: u16, id: u64, flags: u32, who: (u32, u32), errno: i32) {
+    post(&f.guest, base, id, flags, who);
+    let mut expected = read::<4096>(&f.guest, 0);
+    let len = if errno == 0 { 120u32 } else { 16 };
+    expected[OUT..OUT + 4].copy_from_slice(&len.to_le_bytes());
+    expected[OUT + 4..OUT + 8].copy_from_slice(&(-errno).to_le_bytes());
+    expected[OUT + 8..OUT + 16].copy_from_slice(&UNIQUE.to_le_bytes());
+    if errno == 0 {
+        let a = &mut expected[ENTRY..ENTRY + 104];
+        a.fill(0);
+        a[16..24].copy_from_slice(&1u64.to_le_bytes());
+        for (off, val) in [
+            (76, 0o40500),
+            (80, 2),
+            (84, OWNER.0),
+            (88, OWNER.1),
+            (96, 4096),
+        ] {
+            a[off..off + 4].copy_from_slice(&val.to_le_bytes());
+        }
+    }
+    expected[US + 2..US + 4].copy_from_slice(&(base + 1).to_le_bytes());
+    let u = US + 4 + 8 * usize::from(base % 4);
+    expected[u..u + 4].fill(0);
+    expected[u + 4..u + 8].copy_from_slice(&len.to_le_bytes());
+    let turn = f.export.service_turn().unwrap();
+    assert_eq!((turn.hiprio, turn.requests.unwrap()), (0, base + 1));
+    assert_eq!(read::<4096>(&f.guest, 0), expected);
+}
+#[test]
+fn root_stat_checks_identity_before_publishing_the_attribute_body() {
+    use std::{fs, os::unix::fs::FileExt};
+    let (t, _) = fixture();
+    let path = t.path().join("member");
+    let image = fs::read(&path).unwrap();
+    for (role, needed) in [(1, true), (5, true), (2, false), (6, false), (7, false)] {
+        let mut f = open(&t);
+        let at = last_leaf_payload(&image, role);
+        let raw = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        raw.write_all_at(&[image[at] ^ 1], at as u64).unwrap();
+        check(&mut f, 0, 1, 0, (OWNER.0 ^ 1, OWNER.1), 13);
+        check(&mut f, 1, 1, 1, OWNER, 95);
+        check(&mut f, 2, 1, 0, OWNER, if needed { 5 } else { 0 });
+        raw.write_all_at(&image[at..=at], at as u64).unwrap();
+        check(&mut f, 3, 1, 0, OWNER, 0);
+    }
+    assert!(fs::read(path).unwrap() == image);
+}
 #[test]
 fn root_stat_matches_read_only_export_and_neither_spends_nor_grants_a_credit() {
     let (t, node) = fixture();
@@ -49,33 +97,7 @@ fn root_stat_matches_read_only_export_and_neither_spends_nor_grants_a_credit() {
     .enumerate()
     {
         let base = base as u16;
-        post(&f.guest, base, id, flags, who);
-        let mut expected = read::<4096>(&f.guest, 0);
-        let len = if errno == 0 { 120u32 } else { 16 };
-        expected[OUT..OUT + 4].copy_from_slice(&len.to_le_bytes());
-        expected[OUT + 4..OUT + 8].copy_from_slice(&(-errno).to_le_bytes());
-        expected[OUT + 8..OUT + 16].copy_from_slice(&UNIQUE.to_le_bytes());
-        if errno == 0 {
-            let a = &mut expected[ENTRY..ENTRY + 104];
-            a.fill(0);
-            a[16..24].copy_from_slice(&1u64.to_le_bytes());
-            for (off, val) in [
-                (76, 0o40500),
-                (80, 2),
-                (84, OWNER.0),
-                (88, OWNER.1),
-                (96, 4096),
-            ] {
-                a[off..off + 4].copy_from_slice(&val.to_le_bytes());
-            }
-        }
-        expected[US + 2..US + 4].copy_from_slice(&(base + 1).to_le_bytes());
-        let u = US + 4 + 8 * usize::from(base % 4);
-        expected[u..u + 4].fill(0);
-        expected[u + 4..u + 8].copy_from_slice(&len.to_le_bytes());
-        let turn = f.export.service_turn().unwrap();
-        assert_eq!((turn.hiprio, turn.requests.unwrap()), (0, base + 1));
-        assert_eq!(read::<4096>(&f.guest, 0), expected);
+        check(&mut f, base, id, flags, who, errno);
     }
     // The limit is one distinct node. A spurious root grant would fill it.
     lookup(&mut f, 5, b"\xff", OWNER.0, 1, 0, node);
