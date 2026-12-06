@@ -15,7 +15,8 @@ async fn report_from(path: &Path, ch: &mut Child) -> String {
                 return s;
             }
             if let Some(status) = ch.try_wait().unwrap() {
-                panic!("holder exited before {path:?}: {status}")
+                let log = fs::read_to_string(path.with_file_name("reader.log")).unwrap_or_default();
+                panic!("holder exited before {path:?}: {status}\n{log}")
             }
             sleep(Duration::from_millis(10)).await
         }
@@ -138,7 +139,7 @@ async fn reader_worker_drains_pinned_read_and_delivers_return_after_leader_death
             .env("TIDEFS_TEST_AUTO_READER", "1")
             .current_dir(&d)
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(fs::File::create(d.join("reader.log")).unwrap())
             .spawn()
             .unwrap(),
     ));
