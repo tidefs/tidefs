@@ -55,10 +55,24 @@ fn mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
     mount_dataset(dir, edit, floor, FS)
 }
 fn mount_dataset(dir: tempfile::TempDir, edit: bool, floor: u64, dataset: DatasetId) -> MountGuard {
+    let point = dir.path().join("mounted");
+    let before_mount_dev = fs::metadata(&point).unwrap().dev();
+    let mut guard = start_mount(dir, edit, floor, dataset);
+    let wait = Instant::now() + Duration::from_secs(10);
+    while fs::metadata(&point).unwrap().dev() == before_mount_dev {
+        assert!(
+            guard.child.try_wait().unwrap().is_none(),
+            "mount exited before attachment"
+        );
+        assert!(Instant::now() < wait, "mount readiness timeout");
+        thread::sleep(Duration::from_millis(25));
+    }
+    guard
+}
+fn start_mount(dir: tempfile::TempDir, edit: bool, floor: u64, dataset: DatasetId) -> MountGuard {
     let dataset = format!("{:032x}", u128::from_be_bytes(dataset.0));
     let point = dir.path().join("mounted");
     let member = dir.path().join("member");
-    let before_mount_dev = fs::metadata(&point).unwrap().dev();
     let child = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
         .args(["pool", "mount", &"07".repeat(16)])
         .arg(&point)
@@ -79,20 +93,10 @@ fn mount_dataset(dir: tempfile::TempDir, edit: bool, floor: u64, dataset: Datase
         .arg(&member)
         .spawn()
         .unwrap();
-    let mut guard = MountGuard {
+    MountGuard {
         child,
         dir: Some(dir),
-    };
-    let wait = Instant::now() + Duration::from_secs(10);
-    while fs::metadata(&point).unwrap().dev() == before_mount_dev {
-        assert!(
-            guard.child.try_wait().unwrap().is_none(),
-            "mount exited before attachment"
-        );
-        assert!(Instant::now() < wait, "mount readiness timeout");
-        thread::sleep(Duration::from_millis(25));
     }
-    guard
 }
 fn unmount(mut guard: MountGuard) -> tempfile::TempDir {
     let point = guard.dir.as_ref().unwrap().path().join("mounted");
@@ -1568,4 +1572,100 @@ fn mount_selects_requested_filesystem_before_descriptor_repair() {
         .read_exact_at(&mut repaired, backup)
         .unwrap();
     assert_eq!(repaired, original);
+}
+
+fn expect_refused_mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> tempfile::TempDir {
+    let point = dir.path().join("mounted");
+    let dev = fs::metadata(&point).unwrap().dev();
+    let mut rejected = start_mount(dir, edit, floor, FS);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert_eq!(
+            fs::metadata(&point).unwrap().dev(),
+            dev,
+            "mounted a damaged retained graph"
+        );
+        if let Some(exit) = rejected.child.try_wait().unwrap() {
+            assert!(!exit.success());
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "damaged retained graph did not refuse mount"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    // The failed helper exited without mounting, so no unmount is needed.
+    rejected.dir.take().unwrap()
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn neither_mount_exposes_a_published_successor_with_corrupt_file_data() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::FrameError;
+    use tidefs_local_member::{Error, MemberReader};
+    const IMAGE: &[u8] = include_bytes!(
+        "../../../crates/tidefs-local-member/tests/fixtures/refused-filesystem-takeover.img.zst"
+    );
+    let bytes = zstd::bulk::decompress(IMAGE, 2 * LABEL_AREA_BYTES as usize + 48 * 4096).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    fs::write(&member, &bytes).unwrap();
+    let reader = MemberReader::open(&member, ID).unwrap();
+    let published = reader.recover_root(4).unwrap().stamp;
+    assert_eq!(published.generation.get(), 4);
+    assert!(matches!(
+        reader.recover_pool(4),
+        Err(Error::Frame(FrameError::DigestMismatch))
+    ));
+    drop(reader);
+    let mut dir = dir;
+    for edit in [false, true] {
+        dir = expect_refused_mount(dir, edit, 4);
+        assert!(
+            fs::read(&member).unwrap() == bytes,
+            "refusal changed the captured image"
+        );
+    }
+    // Change only the byte flipped by the capture hook. The two labels and
+    // both retained graphs are otherwise identical; no new root is needed.
+    let marker = b"!inal-check-file-payload";
+    let mut hits = bytes
+        .windows(marker.len())
+        .enumerate()
+        .filter(|(_, b)| *b == marker);
+    let off = hits.next().unwrap().0;
+    assert!(hits.next().is_none());
+    let file = fs::OpenOptions::new().write(true).open(&member).unwrap();
+    file.write_all_at(b"f", off as u64).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    let reader = MemberReader::open(&member, ID).unwrap();
+    assert_eq!(reader.recover_pool(4).unwrap().stamp(), published);
+    drop(reader);
+    let reader = mount(dir, false, 4);
+    assert_eq!(
+        fs::read(point.join("retained")).unwrap(),
+        b"final-check-file-payload"
+    );
+    let dir = unmount(reader);
+    let writer = mount(dir, true, 4);
+    assert_eq!(
+        fs::read(point.join("retained")).unwrap(),
+        b"final-check-file-payload"
+    );
+    let _dir = unmount(writer);
+    assert_eq!(
+        MemberReader::open(&member, ID)
+            .unwrap()
+            .recover_pool(5)
+            .unwrap()
+            .stamp()
+            .generation
+            .get(),
+        5
+    );
 }

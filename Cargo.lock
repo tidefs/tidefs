@@ -4006,6 +4006,7 @@ dependencies = [
  "tidefs-types-pool-label-core",
  "tidefs-validation",
  "tidefs-vfs-engine",
+ "zstd",
 ]
 
 [[package]]

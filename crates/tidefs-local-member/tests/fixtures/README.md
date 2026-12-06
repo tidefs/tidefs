@@ -7,3 +7,7 @@
 3. A third attachment read the promised data and zeros in an untouched range. No guest reboot or physical power cut occurred. No controller durability assumption was tested.
 
 `cargo test --locked -p tidefs-local-member --test volume_pool captured_ublk` decompresses a private copy, verifies the retained digest and payload, refuses a floor of 6 on the cut, and performs a writable reimport. A new live run need not have the same digest or generation: Linux may split an application write into a different number of block requests. The live test uses the observed tip, not the capture's constants.
+
+## Filesystem takeover: published root, damaged payload
+
+`refused-filesystem-takeover.img.zst` is the complete member from `visible_takeover_is_not_authority_to_open_a_corrupt_filesystem`. The test changed the first byte of `final-check-file-payload` after writing both generation 4 descriptors but before returning the writer. Frame verification then refused ownership. This is a staged regular-file fault, not a process-kill or drive power-loss trace. To capture it again, set `TIDEFS_TEST_REFUSED_TAKEOVER_IMAGE` to a new file path when running that unit test. The Linux mount test decompresses the image, tries both modes and compares all bytes after each refusal. Restoring only the altered payload byte is its positive control.

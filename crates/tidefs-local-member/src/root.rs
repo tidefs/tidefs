@@ -63,7 +63,7 @@ pub struct RecoveredRoot {
     pub roots: RootSet,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 struct Record {
     root: RecoveredRoot,
     parent: [u8; 32],
@@ -100,8 +100,31 @@ impl Slot {
     }
 }
 pub(super) struct RetainedRoots {
+    tip: Record,
+    // An agreeing pair contains two independently decoded, identical records.
+    mirrors: [Option<Record>; 2],
     pub roots: Vec<RecoveredRoot>,
     pub pairs: [RootPair; 2],
+}
+impl RetainedRoots {
+    pub(super) fn check_takeover(&self, before: &Self, next: RecoveredRoot) -> Result<(), Error> {
+        let prior = before.tip;
+        let g = prior.root.stamp.generation;
+        if g.checked_add(1) != Some(next.stamp.generation) {
+            return Err(Error::InvalidRoot);
+        }
+        let successor = Record {
+            root: next,
+            parent: prior.root.stamp.digest,
+        };
+        let old_pair = self.mirrors[(g.get() % 2) as usize];
+        let new_pair = self.mirrors[(next.stamp.generation.get() % 2) as usize];
+        if include!("takeover_pairs.inc") {
+            Ok(())
+        } else {
+            Err(Error::AmbiguousRoots)
+        }
+    }
 }
 fn configuration(id: MemberIdentity) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
@@ -369,6 +392,7 @@ impl MemberReader {
 
     pub(super) fn retained_roots(&self, minimum: u64) -> Result<RetainedRoots, Error> {
         let mut records = Vec::with_capacity(4);
+        let mut mirrors = [None; 2];
         let mut pairs = [RootPair {
             primary: RootCopy::Blank,
             backup: RootCopy::Blank,
@@ -393,9 +417,10 @@ impl MemberReader {
                     let ga = a.root.stamp.generation;
                     let gb = b.root.stamp.generation;
                     if ga == gb {
-                        if a.root.stamp != b.root.stamp {
+                        if a != b {
                             return Err(Error::AmbiguousRoots);
                         }
+                        mirrors[index] = Some(a);
                         records.push(a);
                     } else if ga.checked_add(2) == Some(gb) {
                         records.extend([a, b]);
@@ -427,6 +452,8 @@ impl MemberReader {
             }
         }
         Ok(RetainedRoots {
+            tip: *tip,
+            mirrors,
             roots: records.into_iter().map(|r| r.root).collect(),
             pairs,
         })

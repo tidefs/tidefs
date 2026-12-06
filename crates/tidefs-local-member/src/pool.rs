@@ -511,6 +511,24 @@ impl LocalPool {
         mutation_frames: u64,
         admit: impl FnOnce(&Catalog) -> Result<T, Error>,
     ) -> Result<(Self, T), Error> {
+        Self::import_using(
+            path,
+            id,
+            minimum,
+            mutation_frames,
+            admit,
+            JoinedMember::publish_root,
+        )
+    }
+
+    fn import_using<T>(
+        path: &Path,
+        id: MemberIdentity,
+        minimum: u64,
+        mutation_frames: u64,
+        admit: impl FnOnce(&Catalog) -> Result<T, Error>,
+        publish: impl FnOnce(&mut JoinedMember, RootSet) -> Result<RootStamp, Error>,
+    ) -> Result<(Self, T), Error> {
         let member = MemberReader::open_locked(path, id, true)?;
         member.file.sync_all()?;
         let scanned = member.retained_roots(minimum)?;
@@ -525,7 +543,7 @@ impl LocalPool {
         if !takeover_fits(space.post_takeover_append_bytes, mutation_frames) {
             return Err(Error::NoSpace);
         }
-        let catalog = view.catalog;
+        drop(view);
         member.prepare_takeover(&scanned)?;
         let mut writer = JoinedMember::new(FreshMember {
             member,
@@ -542,7 +560,16 @@ impl LocalPool {
         }
         // The takeover generation also consumes the abandoned writer's next
         // logical revision. Never return an owner before both slots acknowledge it.
-        writer.publish_root(roots)?;
+        let stamp = publish(&mut writer, roots)?;
+        // Descriptor readback attests sectors, not the children they reference.
+        // Final verification is read-only. Never roll back a visible successor.
+        let after = writer.reader().retained_roots(generation.get())?;
+        after.check_takeover(&scanned, RecoveredRoot { stamp, roots })?;
+        let final_view = writer.reader().verify_retained(&after)?;
+        if final_view.first_free != writer.next {
+            return Err(Error::InvalidAllocation);
+        }
+        let catalog = final_view.catalog;
         Ok((
             Self {
                 member: writer,
@@ -791,6 +818,123 @@ mod tests {
     use super::*;
     use crate::VIRGIN;
     use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
+    #[test]
+    fn visible_takeover_is_not_authority_to_open_a_corrupt_filesystem() {
+        use std::{fs, os::unix::fs::FileExt};
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let dataset = DatasetId([4; 16]);
+        let mut pool = LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 48 * BLOCK).unwrap();
+        pool.create_filesystem(dataset).unwrap();
+        let marker = b"final-check-file-payload";
+        let prior = pool.create_file(dataset, b"retained", marker).unwrap();
+        drop(pool);
+        let before = fs::read(&path).unwrap();
+        let mut hits = before
+            .windows(marker.len())
+            .enumerate()
+            .filter(|(_, b)| *b == marker);
+        let (byte, _) = hits.next().unwrap();
+        assert!(hits.next().is_none());
+        let mut successor = None;
+        let result = LocalPool::import_using(
+            &path,
+            id,
+            prior.generation.get(),
+            0,
+            |_| Ok(()),
+            |w, r| {
+                let stamp = w.publish_root(r)?;
+                successor = Some(stamp);
+                // File-backed fault after both descriptor receipts, before returning the writer.
+                w.reader().file.write_all_at(b"!", byte as u64)?;
+                w.reader().file.sync_all()?;
+                Ok(stamp)
+            },
+        );
+        assert!(
+            matches!(
+                result,
+                Err(Error::Frame(
+                    tidefs_canonical_frame::FrameError::DigestMismatch
+                ))
+            ),
+            "a visible descriptor was mistaken for a usable writer"
+        );
+        let stamp = successor.unwrap();
+        let reader = MemberReader::open(&path, id).unwrap();
+        assert_eq!(
+            reader.recover_root(stamp.generation.get()).unwrap().stamp,
+            stamp
+        );
+        assert!(matches!(
+            reader.recover_pool(stamp.generation.get()),
+            Err(Error::Frame(
+                tidefs_canonical_frame::FrameError::DigestMismatch
+            ))
+        ));
+        if let Some(dst) = std::env::var_os("TIDEFS_TEST_REFUSED_TAKEOVER_IMAGE") {
+            let mut out = fs::File::create_new(dst).unwrap();
+            std::io::copy(&mut fs::File::open(&path).unwrap(), &mut out).unwrap();
+            out.sync_all().unwrap();
+        }
+    }
+    #[test]
+    fn loss_of_either_descriptor_after_publication_refuses_ownership_not_read_recovery() {
+        use std::{fs, os::unix::fs::FileExt};
+        let t = tempfile::tempdir().unwrap();
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let original = t.path().join("healthy");
+        let size = 2 * LABEL_AREA_BYTES + 20 * BLOCK;
+        let mut pool = LocalPool::create_new(&original, id, size).unwrap();
+        let prior = pool.create_volume(DatasetId([4; 16]), 8192).unwrap();
+        drop(pool);
+        for (role, g) in [
+            ("prior", prior.generation.get()),
+            ("successor", prior.generation.get() + 1),
+        ] {
+            for base in [0, size - LABEL_AREA_BYTES] {
+                let p = t.path().join(format!("{role}-{base}"));
+                fs::copy(&original, &p).unwrap();
+                let off = base + (1 + g % 2) * BLOCK;
+                let result = LocalPool::import_using(
+                    &p,
+                    id,
+                    prior.generation.get(),
+                    0,
+                    |_| Ok(()),
+                    |w, r| {
+                        let written = w.publish_root(r)?;
+                        w.reader().file.write_all_at(&[0; FRAME_BYTES], off)?;
+                        w.reader().file.sync_all()?;
+                        Ok(written)
+                    },
+                );
+                assert!(
+                    matches!(result, Err(Error::AmbiguousRoots)),
+                    "{role}, base {base}"
+                );
+                let reader = MemberReader::open(&p, id).unwrap();
+                let view = reader.recover_pool(prior.generation.get() + 1).unwrap();
+                assert_eq!(view.stamp().generation.get(), prior.generation.get() + 1);
+                assert_eq!(view.volume_capacity(DatasetId([4; 16])), Some(8192));
+                let mut missing = [1; FRAME_BYTES];
+                reader.file.read_exact_at(&mut missing, off).unwrap();
+                assert_eq!(
+                    missing, [0; FRAME_BYTES],
+                    "refusal repaired {role}, base {base}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn confirmed_frame_with_wrong_receipt_cannot_publish_through_attached_volume() {
         let t = tempfile::tempdir().unwrap();

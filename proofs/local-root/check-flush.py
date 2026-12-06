@@ -10,20 +10,20 @@ import tempfile
 here = Path(__file__).resolve().parent
 artifact = here.parents[1] / 'apps/tidefs-block-volume-adapter-daemon/src/flush_receipt.rs'
 with tempfile.TemporaryDirectory() as work:
-    for unit in ('TakeoverBudget', 'RootPublication', 'EmitRotation', 'FlushReceipt', 'EmitFlushReceipt'):
+    for unit in ('TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'EmitRotation', 'FlushReceipt', 'EmitFlushReceipt'):
         name = unit + '.v'
         shutil.copyfile(here / name, Path(work) / name)
         source = sp.check_output(['rocq', 'compile', '-q', name], cwd=work, text=True)
-    sp.run(['rocqchk', '-silent', 'EmitFlushReceipt', 'EmitRotation', 'TakeoverBudget'], cwd=work, check=True)
+    sp.run(['rocqchk', '-silent', 'EmitFlushReceipt', 'EmitRotation', 'TakeoverBudget', 'TakeoverReceipt'], cwd=work, check=True)
     claims = ('failed_never_receipts', 'success_uses_current', 'flushed_floor',
               'raw_negative', 'raw_preserved', 'barrier_only_exact',
               'RootPublication.torn_backup_requires_prior_primary',
               'RootPublication.first_rotation', 'RootPublication.rotation_exact',
               'RootPublication.predecessor_repair_then_rotate', 'TakeoverBudget.generation_exact',
               'TakeoverBudget.clock_program_exact', 'TakeoverBudget.room_exact', 'TakeoverBudget.budget_program_exact',
-              'TakeoverBudget.fits_program_exact')
+              'TakeoverBudget.fits_program_exact', 'TakeoverReceipt.pairs_exact')
     audit = Path(work) / 'Audit.v'
-    audit.write_text('Require Import FlushReceipt TakeoverBudget.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
+    audit.write_text('Require Import FlushReceipt TakeoverBudget TakeoverReceipt.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
     checked = sp.check_output(['rocq', 'compile', '-q', audit.name], cwd=work, text=True)
     if checked.splitlines() != ['Closed under the global context'] * len(claims):
         raise SystemExit(checked)
@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as work:
     if result != artifact.read_bytes():
         raise SystemExit('ublk receipt code differs from the checked rules')
     for name, unit in [('may-rotate','EmitRotation'), ('takeover-generation','TakeoverBudget'),
-                       ('takeover-budget','TakeoverBudget'), ('takeover-fits','TakeoverBudget')]:
+                       ('takeover-pairs','TakeoverReceipt'), ('takeover-budget','TakeoverBudget'), ('takeover-fits','TakeoverBudget')]:
         output = Path(work, name + '.out').read_text()
         rendered = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', output)
         code = here.parents[1] / 'crates/tidefs-local-member/src' / (name.replace('-', '_') + '.inc')
