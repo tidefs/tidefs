@@ -7,6 +7,10 @@ use super::{
 use std::{fs::File, io, num::NonZeroU64};
 use tidefs_canonical_frame::{FrameKey, Kind, FRAME_BYTES};
 
+#[path = "software_join.rs"]
+mod software;
+pub(super) use software::JoinedMember;
+
 // Host-side publication credits, not DMA or board slots. Keep a credit until
 // the driver observes a terminal event, even after handing the bytes to it.
 const RECEIPT_SLOTS: usize = 16;
@@ -224,16 +228,18 @@ impl ReceiptSession {
     /// taken and polled and neither the session nor the writer was fenced. On failure
     /// the caller retains the session, including its unresolved bindings.
     pub fn try_finish(self) -> Result<FreshMember, Box<Self>> {
-        if self.quarantined
-            || !self.slots.is_empty()
-            || self.receipts.head().is_some()
-            || !self.completions.is_empty()
-            || self.writer.require_writer().is_err()
-        {
+        if self.quarantined || !self.drained() || self.writer.require_writer().is_err() {
             Err(Box::new(self))
         } else {
             Ok(self.writer)
         }
+    }
+
+    fn drained(&self) -> bool {
+        self.slots.is_empty()
+            && self.commands.head().is_none()
+            && self.receipts.head().is_none()
+            && self.completions.is_empty()
     }
 
     pub fn prepare(&mut self, key: FrameKey, payload: &[u8]) -> Result<PreparedFrame<'_>, Error> {
@@ -384,9 +390,13 @@ impl ReceiptSession {
         }
         // A request to abort suppresses publication, not observation. An error
         // that won the race with the abort still belongs to the admitted Join.
-        entry.state = ReceiptState::Admitted;
-        self.commands.advance();
+        self.admit(index);
         Ok(())
+    }
+
+    fn admit(&mut self, index: usize) {
+        self.slots[index].state = ReceiptState::Admitted;
+        self.commands.advance();
     }
 
     /// Publish once to the receipt FIFO. On full, the original confirmation
@@ -538,9 +548,14 @@ impl ReceiptSession {
             self.require_head(slot, &command::encode(&slot.submitted, slot.page))?;
             self.commands.advance();
         }
-        self.completions.publish(slot.submitted, status, digest);
-        self.slots.swap_remove(i);
+        self.retire(i, status, digest);
         Ok(())
+    }
+
+    fn retire(&mut self, i: usize, status: JoinStatus, digest: [u8; 32]) {
+        self.completions
+            .publish(self.slots[i].submitted, status, digest);
+        self.slots.swap_remove(i);
     }
 }
 impl<'a> PreparedFrame<'a> {

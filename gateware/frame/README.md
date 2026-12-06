@@ -61,6 +61,18 @@ the slot; it does not cancel DMA or decide an unknown storage outcome. The
 session authority must drain old I/O, authenticate commands and prevent tag
 reuse. This one-slot engine does not implement that authority or a PCIe ring.
 
+**Software Join in the local pool.** The [synchronous software participant](../../crates/tidefs-local-member/src/software_join.rs)
+serves the regular-file pool's volume and namespace writes, including their
+metadata frames. It uses the same command, receipt and completion records as
+the verifier replay, without synthesizing clock or port observations. It hashes
+the registered canonical frame against the original reference and compares
+the queued receipt with the captured command IDs, storage handle and computed
+digest. Only a matching polled completion returns a placement to the transaction.
+If the file write succeeded but the receipt does not match, the writer is
+fenced. Reopen still selects the published root, not the abandoned frame.
+This path is software only; it does not dispatch to a physical FPGA. Raw
+`FreshMember` writes remain available below the pool transaction boundary.
+
 The [regular-file adapter](../../crates/tidefs-local-member/src/receipt.rs)
 provides a read-only view of the prepared bytes and an immutable binding to the
 member, pool, frame offset, fixed placement generation, allocation generation

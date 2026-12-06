@@ -89,9 +89,7 @@ impl AttachedNamespace {
             State::Read(v) => v.read_at(n, offset, size),
             State::Edit { pool, pins, .. } => {
                 let h = pins.get(&n).ok_or(Error::NameNotFound)?;
-                let bytes = pool
-                    .read_handle(h)
-                    .inspect_err(|_| pool.member.fenced = true)?;
+                let bytes = pool.read_handle(h).inspect_err(|_| pool.member.fence())?;
                 let start = offset.min(bytes.len() as u64) as usize;
                 let end = start.saturating_add(size as usize).min(bytes.len());
                 Ok(bytes[start..end].to_vec())
@@ -116,9 +114,7 @@ impl AttachedNamespace {
             .filter(|v| *v <= MAX_PAYLOAD as u64)
             .ok_or(Error::FileTooLarge)? as usize;
         pool.reserve(5)?;
-        let mut bytes = pool
-            .read_handle(h)
-            .inspect_err(|_| pool.member.fenced = true)?;
+        let mut bytes = pool.read_handle(h).inspect_err(|_| pool.member.fence())?;
         bytes.resize(end.max(bytes.len()), 0);
         bytes[offset as usize..end].copy_from_slice(data);
         pool.replace_inode(*id, n, &bytes)?;

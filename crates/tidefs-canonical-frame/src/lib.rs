@@ -91,6 +91,15 @@ pub fn encode_into(
 /// all 4096 bytes against the expected reference. Never discover identity or
 /// determine a slice boundary from unauthenticated media fields.
 pub fn verify<'a>(expected: &FrameRef, frame: &'a [u8]) -> Result<&'a [u8], FrameError> {
+    verify_with_digest(expected, frame).map(|(payload, _)| payload)
+}
+
+/// The same checks as `verify`, also returning the digest computed over the
+/// supplied bytes. A participant can use it in a completion without rehashing.
+pub fn verify_with_digest<'a>(
+    expected: &FrameRef,
+    frame: &'a [u8],
+) -> Result<(&'a [u8], [u8; 32]), FrameError> {
     if frame.len() != FRAME_BYTES {
         return Err(FrameError::WrongFrameSize);
     }
@@ -104,8 +113,9 @@ pub fn verify<'a>(expected: &FrameRef, frame: &'a [u8]) -> Result<&'a [u8], Fram
     if padding.iter().any(|b| *b != 0) {
         return Err(FrameError::NonzeroPadding);
     }
-    if blake3::hash(frame).as_bytes() != &expected.digest {
+    let actual = *blake3::hash(frame).as_bytes();
+    if actual != expected.digest {
         return Err(FrameError::DigestMismatch);
     }
-    Ok(payload)
+    Ok((payload, actual))
 }

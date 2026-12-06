@@ -2,6 +2,7 @@
 //! Single-member, append-only allocation. No reclamation,
 //! snapshots or intent replay. Reject trees outside the supported leaf profile.
 use crate::leaf::{decode_ref, push_ref, u64_at, Tree};
+use crate::receipt::JoinedMember;
 use crate::{
     Error, FramePlacement, FreshMember, MemberIdentity, MemberReader, PoolTree, RecoveredRoot,
     RootSet, RootStamp, BLOCK, LABEL_AREA_BYTES,
@@ -340,7 +341,7 @@ impl MemberReader {
 /// Writer for a newly created or exclusively imported local pool. Only this typed transaction path
 /// establishes the leaf/allocator invariants checked by `recover_pool`.
 pub struct LocalPool {
-    member: FreshMember,
+    member: JoinedMember,
     catalog: Catalog,
     handles: OpenFiles,
 }
@@ -352,7 +353,7 @@ impl LocalPool {
             return Err(Error::NoSpace);
         }
         let mut p = Self {
-            member: FreshMember::create_new(path, id, size)?,
+            member: JoinedMember::new(FreshMember::create_new(path, id, size)?)?,
             catalog: Catalog::new(),
             handles: OpenFiles::default(),
         };
@@ -396,13 +397,13 @@ impl LocalPool {
             return Err(Error::NoSpace);
         }
         member.stabilize_selected(root)?;
-        let mut writer = FreshMember {
+        let mut writer = JoinedMember::new(FreshMember {
             member,
             next,
             head: Some((root.stamp, root.roots)),
             fenced: false,
             owner_pid: std::process::id(),
-        };
+        })?;
         let mut roots = root.roots;
         if next != first_free {
             let free = encode_allocator(next + BLOCK, end)?;
@@ -523,7 +524,7 @@ impl LocalPool {
                     .member
                     .member
                     .read_frame(p)
-                    .inspect_err(|_| self.member.fenced = true)?,
+                    .inspect_err(|_| self.member.fence())?,
                 None => vec![0; chunk_len(v.capacity, ord)?],
             };
             let within = (pos % CHUNK) as usize;
@@ -586,7 +587,7 @@ impl AttachedVolume {
             return Err(Error::VolumeNotFound);
         };
         read_range(self.owner.member.reader(), v, offset, len)
-            .inspect_err(|_| self.owner.member.fenced = true)
+            .inspect_err(|_| self.owner.member.fence())
     }
     pub fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<RootStamp, Error> {
         self.owner.write_volume(self.id, offset, bytes)
@@ -602,6 +603,70 @@ mod tests {
     use super::*;
     use crate::VIRGIN;
     use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
+    #[test]
+    fn confirmed_frame_with_wrong_receipt_cannot_publish_through_attached_volume() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let vol = DatasetId([3; 16]);
+        let size = 2 * LABEL_AREA_BYTES + 32 * BLOCK;
+        let mut pool = LocalPool::create_new(&path, id, size).unwrap();
+        pool.create_volume(vol, BLOCK).unwrap();
+        pool.write_volume(vol, 0, b"old").unwrap();
+        drop(pool);
+        let mut attached = AttachedVolume::open(&path, id, vol, 0).unwrap();
+        let prior = attached.flush().unwrap();
+        let offset = attached.owner.member.next;
+        // The adapter executes the real file write, sync and readback. Change
+        // only the delivered handle between the receipt FIFO and its consumer.
+        attached.owner.member.corrupt_next_delivery = true;
+        assert!(matches!(
+            attached.write(0, b"new"),
+            Err(Error::InvalidReceiptTransfer)
+        ));
+        assert!(matches!(attached.flush(), Err(Error::WriterFenced)));
+        assert!(matches!(
+            attached.write(0, b"retry"),
+            Err(Error::WriterFenced)
+        ));
+        drop(attached);
+        let reader = MemberReader::open(&path, id).unwrap();
+        let view = reader.recover_pool(prior.generation.get()).unwrap();
+        assert_eq!(view.stamp(), prior);
+        assert_eq!(view.read_volume(vol, 0, 3).unwrap(), b"old");
+        let mut data = vec![0; MAX_PAYLOAD];
+        data[..3].copy_from_slice(b"new");
+        let frame = encode_into(
+            key(vol, Kind::Data, 0, prior.generation.checked_add(1).unwrap()),
+            &data,
+            &mut [0; FRAME_BYTES],
+        )
+        .unwrap();
+        let abandoned = FramePlacement {
+            identity: id,
+            offset,
+            allocation_generation: VIRGIN,
+            frame,
+        };
+        assert_eq!(reader.read_frame(&abandoned).unwrap(), data);
+        drop(reader);
+        let mut reopened = AttachedVolume::open(&path, id, vol, prior.generation.get()).unwrap();
+        assert_eq!(reopened.read(0, 3).unwrap(), b"old");
+        reopened.write(0, b"safe").unwrap();
+        assert_eq!(reopened.read(0, 4).unwrap(), b"safe");
+        drop(reopened);
+        assert_eq!(
+            MemberReader::open(&path, id)
+                .unwrap()
+                .read_frame(&abandoned)
+                .unwrap(),
+            data
+        );
+    }
+
     #[test]
     fn checksum_valid_allocator_cannot_free_a_transitive_data_frame() {
         let id = MemberIdentity {
