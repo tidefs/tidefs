@@ -322,10 +322,11 @@ cargo test --locked -p tidefs-rdma-stage --features verbs --lib \
 
 On the development Mac the native shim compiled against the installed SDK and
 linked `librdma`. The provider enumerated zero HCAs; the explicit check failed
-at open with `ENODEV`, before registration or transfer. Linux/SoftRoCE and RNIC
-operation, error flush, device reset, cross-host authentication and fencing
-remain unqualified. The shim uses no one-sided operations and registers only its own host staging memory,
-not caller, guest or FPGA pages.
+at open with `ENODEV`, before registration or transfer. The same test passed
+on Linux RXE in the guest described below: the receive published the expected
+bytes under a live read grant and refused publication under recall. The shim
+uses no one-sided operations and registers only its own staging memory, not
+caller, guest or FPGA pages.
 
 ### Authenticated, single-frame peer queues
 
@@ -384,10 +385,31 @@ cargo test --locked -p tidefs-rdma-stage --features verbs --lib \
   peer::tests::native_authenticated_queues_deliver_one_frame -- --ignored --exact
 ```
 
-This gate was **run and failed at device open** on the development Mac: the
-provider enumerated zero HCAs. No native peer transfer, RoCE interoperability,
-independent endpoint crash, or DMA fencing has been qualified. There is no
-automatic RDMA transport selection in the TCP inline-volume read path.
+Both opt-in gates ran on an isolated ARM64 Linux `7.3.7+deb14-arm64` guest
+with `libibverbs1` and `ibverbs-providers` `44.0-2`. The only provider was
+`rxe0`, over a guest-local `dummy0` interface. To repeat, use a disposable
+guest with those drivers, the verbs development headers and a writable local
+filesystem. Bring up loopback and an addressed dummy interface, load
+`ib_uverbs` and `rdma_rxe`, and run `rdma link add rxe0 type rxe netdev dummy0`.
+Check that `rdma link` reports the port active and that the test process can
+open `/dev/infiniband/uverbs0`. Run each exact test above and require **one
+passed**, not just a successful command with zero matching tests.
+
+The first run rejected the RXE receive as `UnexpectedCompletion`. RXE sets
+the GRH flag on successful user receives, including RC receives. For its RC
+queues the shim now accepts either zero flags or GRH alone; it neither skips
+bytes in the frame nor accepts immediate data or remote key invalidation.
+An authenticated transfer on fresh queues delivered the checked payload. On a
+second transfer the source reaped its send before the sink polled. Recalling
+the sink then blocked its return until it reaped the receive, and the staged
+bytes never changed the application buffer. Both tests passed on three fresh
+guest boots.
+
+These are real userspace verbs calls and Linux software completions, with
+both endpoints in one process. They do not qualify physical RNIC DMA, two
+hosts, interoperability between RNICs, device reset, error flush, or fencing
+after a process dies. There is no automatic RDMA transport selection in the
+TCP inline-volume read path.
 
 ## Sources, evidence and integration order
 

@@ -111,7 +111,13 @@ int tds_poll(struct stage *s, uint64_t *id, uint32_t *qp, uint32_t *op, uint32_t
     *id = wc.wr_id; *qp = wc.qp_num; *op = 0; *len = 0;
     if (wc.status != IBV_WC_SUCCESS) return 1;
     if (wc.opcode == IBV_WC_SEND) *op = 1;
-    if (wc.opcode == IBV_WC_RECV && wc.wc_flags == 0) { *op = 2; *len = wc.byte_len; }
+    // All our QPs are RC. RXE reports GRH even for plain RC SEND/RECV;
+    // unlike a UD receive, no header prefix is present in our SGE. Do not
+    // accept immediate data, key invalidation, or any other flag. Rust still
+    // checks the full frame length, WR ID and QP before reading the buffer.
+    if (wc.opcode == IBV_WC_RECV && (wc.wc_flags == 0 || wc.wc_flags == IBV_WC_GRH)) {
+        *op = 2; *len = wc.byte_len;
+    }
     return 1;
 }
 void tds_copy(struct stage *s, uint8_t *dst) { memcpy(dst, s->bytes, sizeof(s->bytes)); }

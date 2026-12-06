@@ -166,39 +166,57 @@ fn exercise(native: bool) {
                 .expect("active native Ethernet provider required (no fallback)")
                 .route()
                 .gid;
-            let l = TcpListener::bind("127.0.0.1:0").unwrap();
-            let sock = TcpStream::connect(l.local_addr().unwrap()).unwrap();
-            let (accepted, _) = l.accept().unwrap();
-            let expected = map.chunk(0).unwrap().unwrap().read_verified().unwrap();
-            std::thread::scope(|t| {
-                let worker = t.spawn(|| {
-                    let ep = Endpoint::open(&a, &pair, Role::Source, [gid, gid], &map, 0).unwrap();
-                    let mut tx = ep.send(&aid, accepted, &f.bytes).unwrap();
+            for recalled in [false, true] {
+                let l = TcpListener::bind("127.0.0.1:0").unwrap();
+                let sock = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+                let (accepted, _) = l.accept().unwrap();
+                let expected = map.chunk(0).unwrap().unwrap().read_verified().unwrap();
+                std::thread::scope(|t| {
+                    let worker = t.spawn(|| {
+                        let ep =
+                            Endpoint::open(&a, &pair, Role::Source, [gid, gid], &map, 0).unwrap();
+                        let mut tx = ep.send(&aid, accepted, &f.bytes).unwrap();
+                        let end = Instant::now() + Duration::from_secs(3);
+                        loop {
+                            match tx.poll(&mut []).unwrap() {
+                                Progress::Sent => break,
+                                Progress::Pending if Instant::now() < end => {
+                                    std::thread::yield_now()
+                                }
+                                r => panic!("source did not complete: {r:?}"),
+                            }
+                        }
+                    });
+                    let ep = Endpoint::open(&b, &pair, Role::Sink, [gid, gid], &map, 0).unwrap();
+                    let mut rx = ep
+                        .receive(&bid, sock, "localhost".try_into().unwrap())
+                        .unwrap();
+                    // Let the sender reap its success first, but delay the sink's
+                    // CQ poll. A remote send completion cannot retire this pin.
+                    worker.join().unwrap();
+                    if recalled {
+                        assert!(b.recall(&recall).unwrap().is_none());
+                    }
+                    let mut out = vec![0xaa; expected.len()];
                     let end = Instant::now() + Duration::from_secs(3);
                     loop {
-                        match tx.poll(&mut []).unwrap() {
-                            Progress::Sent => break,
-                            Progress::Pending if Instant::now() < end => std::thread::yield_now(),
-                            r => panic!("source did not complete: {r:?}"),
+                        match rx.poll(&mut out) {
+                            Ok(Progress::Published) if !recalled => break,
+                            Err(Error::Read(CacheReadError::Gate(_))) if recalled => break,
+                            Ok(Progress::Pending) if Instant::now() < end => {
+                                std::thread::yield_now()
+                            }
+                            r => panic!("sink did not complete: {r:?}"),
                         }
                     }
-                });
-                let ep = Endpoint::open(&b, &pair, Role::Sink, [gid, gid], &map, 0).unwrap();
-                let mut rx = ep
-                    .receive(&bid, sock, "localhost".try_into().unwrap())
-                    .unwrap();
-                let mut out = vec![0xaa; expected.len()];
-                let end = Instant::now() + Duration::from_secs(3);
-                loop {
-                    match rx.poll(&mut out).unwrap() {
-                        Progress::Published => break,
-                        Progress::Pending if Instant::now() < end => std::thread::yield_now(),
-                        r => panic!("sink did not complete: {r:?}"),
+                    if recalled {
+                        assert!(out.iter().all(|&x| x == 0xaa));
+                        assert!(b.recall(&recall).unwrap().is_some());
+                    } else {
+                        assert_eq!(out, expected);
                     }
-                }
-                assert_eq!(out, expected);
-                worker.join().unwrap();
-            });
+                });
+            }
             return;
         }
         #[cfg(not(feature = "verbs"))]
