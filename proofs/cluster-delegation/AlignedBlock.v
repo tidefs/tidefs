@@ -58,3 +58,16 @@ Proof. intros K; cbv zeta. split.
    + rewrite one_block_preserves_neighbour by lia. now apply one_block_exact.
    + now apply one_block_exact.
  - intros p P. rewrite !one_block_preserves_neighbour by lia. reflexivity. Qed.
+
+(* Zeroing the left block is an ordinary committed overwrite. In particular
+   it cannot discard the part of its right neighbour in the same frame. *)
+Theorem zero_after_neighbour k old neighbour :
+ let before := publish_block (k+1) old neighbour in
+ let after := publish_block k before (fun _ => 0) in
+ (forall i, 0<=i<4096 -> after (4096*k+i)=0 /\
+                         after (4096*(k+1)+i)=neighbour i) /\
+ (forall p, p<4096*k \/ 4096*(k+2)<=p -> after p=old p).
+Proof. cbv zeta. split.
+ - intros i I. split; [now apply one_block_exact|].
+   rewrite one_block_preserves_neighbour by lia. now apply one_block_exact.
+ - intros p P. rewrite !one_block_preserves_neighbour by lia. reflexivity. Qed.

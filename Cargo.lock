@@ -2357,6 +2357,7 @@ dependencies = [
  "io-uring",
  "libc",
  "rcgen",
+ "rustix",
  "rustls",
  "tempfile",
  "tidefs-block-volume-adapter-core",

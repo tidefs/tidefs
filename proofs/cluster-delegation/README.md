@@ -238,10 +238,10 @@ every nonempty admitted byte range needs at most two. The abstract block
 update changes exactly the requested bytes and preserves its neighbours.
 `adjacent_commits_preserve_both` composes two such updates: if the second
 starts from the first committed image, both new blocks and every byte outside
-them have the expected values. This assumes ordered application; it does not
-prove election or flush durability. The
-proof does not establish that the Rust encoder or the disk implements this
-update. The cross-frame replay and readback test exercises that boundary.
+them have the expected values. `zero_after_neighbour` checks the reverse
+order: zeroing the left block preserves every byte of the right block.
+These results assume ordered application. They do not prove election, flush
+durability, or that the Rust encoder or the disk implements the update. The cross-frame replay and readback test exercises that boundary.
 
 `DeviceDrain.v` models the exclusive block attachment from admission through
 clean teardown. An ambiguous write retains its operand and blocks flush. A

@@ -112,6 +112,13 @@ fn open_owned_direct_except(pid: u32, write: bool, exclude: Option<u32>) -> (u32
         thread::sleep(Duration::from_millis(10));
     };
     assert_eq!(attr(&sys, "ro"), u64::from(!write));
+    if !write {
+        assert_eq!(
+            attr(&sys, "queue/write_zeroes_max_bytes"),
+            0,
+            "read-only device advertises write zeroes"
+        );
+    }
     assert_eq!(attr(&sys, "size"), 64);
     assert_eq!(attr(&sys, "queue/logical_block_size"), 4096);
     (n, dev)
@@ -226,6 +233,31 @@ fn raw_consumer() {
             assert_eq!(read.0, expected);
         }
         println!("owned ublkb{n}: 4096-byte write at {off}, kernel flushes {before}->{after}; write back, FUA=0, misaligned direct I/O refused; block and hole unchanged");
+        // Make zeroing observable: the target must not still be a hole. Its
+        // right neighbour shares a canonical frame with it.
+        let target = off - 4096;
+        let seed = Aligned([0x69; 4096]);
+        assert_eq!(direct.write_at(&seed.0, target).unwrap(), 4096);
+        assert_eq!(direct.read_at(&mut read.0, target).unwrap(), 4096);
+        assert_eq!(read.0, seed.0);
+        assert_eq!(attr(&sys, "queue/write_zeroes_max_bytes"), 4096);
+        assert_eq!(attr(&sys, "queue/discard_max_bytes"), 0);
+        rustix::fs::fallocate(
+            &direct,
+            rustix::fs::FallocateFlags::ZERO_RANGE | rustix::fs::FallocateFlags::KEEP_SIZE,
+            target,
+            4096,
+        )
+        .unwrap();
+        direct.sync_all().unwrap();
+        for (start, expected) in [(target, [0; 4096]), (off, bytes)] {
+            assert_eq!(direct.read_at(&mut read.0, start).unwrap(), 4096);
+            assert_eq!(
+                read.0, expected,
+                "zero range damaged or missed the block at {start}"
+            );
+        }
+        println!("owned ublkb{n}: zeroed the previously nonzero block at {target}; neighbour at {off} intact");
     }
     dev.read_exact_at(&mut dst, off).unwrap();
     assert_eq!(dst, bytes);
@@ -469,7 +501,7 @@ async fn flush_and_recall_through_two_fresh_devices() {
         exact(async |id| wc.queue_writer(id, h, seq).await).await.1,
         QueueResult::Waiting(t)
     );
-    println!("successor verified 4096 bytes and adjacent hole; after DEL consumer still supplied cached bytes; refused confirmation stranded ticket {t} (previous committed release {released})");
+    println!("successor verified 4096 bytes and the adjacent zeroed block; after DEL consumer still supplied cached bytes; refused confirmation stranded ticket {t} (previous committed release {released})");
     for v in group.voters {
         v.stop().await.unwrap()
     }

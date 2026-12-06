@@ -871,10 +871,18 @@ last block. Reads and writes returned `EINVAL` in both cases. Direct
 readback still showed the hole and the original block. This checks the
 advertised interface, not persistence through hardware power loss.
 
+The child then filled the adjacent block with nonzero bytes, verified them,
+zeroed it with `fallocate(ZERO_RANGE | KEEP_SIZE)` and flushed. Direct
+readback showed zeros only in the target block; the last block kept its
+pattern even though the two share a canonical frame. The writer advertises
+4 KiB for write zeroes and no discard. The read-only queue advertises
+neither. Zeroing commits an ordinary all-zero block under the writer grant;
+it does not promise deallocation or physical erasure.
+
 Closing the descriptor, joining the child and deleting the device did
 not admit the waiting writer. Only consumer confirmation followed by a
 committed return let it acquire a fresh grant. A second child read back the
-block and the adjacent hole through the successor's new device. That child
+pattern and the zeroed block through the successor's new device. That child
 closed its descriptor but stayed alive and supplied its cached bytes after
 device deletion. Refusing confirmation kept the next writer waiting, even
 after the second child exited.
@@ -886,6 +894,10 @@ separate control client then observes a committed recall on the same holder.
 With no further consumer I/O the device disappears; the waiting writer still
 needs consumer confirmation and a committed return. This does not test recall
 delivery when **no** client can reach the authority.
+
+Set `TIDEFS_UBLK_COMPLETION_ARTIFACT` to a fresh writable path for that
+single-device test to distinguish native zeroing from a fallback data write:
+the trace should show `write_zeroes` with `completion_cqe` and result `0`.
 
 To test a lost write reply on the same disposable guest, repeat the command
 above with `cluster::lost_ack::committed`, then `cluster::lost_ack::unseen`.
