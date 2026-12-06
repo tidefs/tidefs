@@ -1101,12 +1101,18 @@ fn lookup_distinguishes_absence_from_unreadable_directory_and_inode_tables() {
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
-fn fstat_requires_readable_inode_metadata_even_after_the_last_unlink() {
+fn descriptor_stat_and_reads_require_verified_metadata_even_after_the_last_unlink() {
     use std::{
         io::Write,
         os::unix::fs::{FileExt, OpenOptionsExt},
     };
     use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+    #[derive(Debug, Clone, Copy)]
+    enum Op {
+        Stat,
+        Read,
+        Eof,
+    }
     let mut t = tempfile::tempdir().unwrap();
     let point = t.path().join("mounted");
     fs::create_dir(&point).unwrap();
@@ -1124,7 +1130,16 @@ fn fstat_requires_readable_inode_metadata_even_after_the_last_unlink() {
     drop(pool);
     let mut wrong = Vec::new();
     for (rw, detached) in [(false, false), (true, false), (true, true)] {
-        for role in [5u16, 6, 7, 0] {
+        for (role, op) in [
+            (5u16, Op::Stat),
+            (6, Op::Stat),
+            (7, Op::Stat),
+            (0, Op::Stat),
+            (7, Op::Read),
+            (7, Op::Eof),
+            (0, Op::Read),
+            (0, Op::Eof),
+        ] {
             fs::copy(&template, &member).unwrap();
             let guard = mount(t, rw, birth);
             let path = point.join("a");
@@ -1140,13 +1155,36 @@ fn fstat_requires_readable_inode_metadata_even_after_the_last_unlink() {
                 new.write_all(b"another inode").unwrap();
                 assert_ne!(new.metadata().unwrap().ino(), birth);
             }
-            let observe = || {
-                fd.metadata()
-                    .map(|m| (m.ino(), m.len(), m.nlink()))
-                    .map_err(|e| e.raw_os_error().unwrap())
+            let observe = || -> Result<(), i32> {
+                match op {
+                    Op::Stat => {
+                        let m = fd.metadata().map_err(|e| e.raw_os_error().unwrap())?;
+                        assert_eq!(
+                            (m.ino(), m.len(), m.nlink()),
+                            (birth, marker.len() as u64, u64::from(!detached))
+                        );
+                    }
+                    Op::Read | Op::Eof => {
+                        let mut buf = [0xd3; 4];
+                        let eof = matches!(op, Op::Eof);
+                        let offset = if eof { marker.len() as u64 } else { 1 };
+                        match fd.read_at(&mut buf, offset) {
+                            Ok(n) => {
+                                assert_eq!(n, if eof { 0 } else { 4 });
+                                if !eof {
+                                    assert_eq!(&buf, &marker[1..5]);
+                                }
+                            }
+                            Err(e) => {
+                                assert_eq!(buf, [0xd3; 4]);
+                                return Err(e.raw_os_error().unwrap());
+                            }
+                        }
+                    }
+                };
+                Ok(())
             };
-            let good = (birth, marker.len() as u64, u64::from(!detached));
-            assert_eq!(observe(), Ok(good));
+            assert_eq!(observe(), Ok(()));
             let before = fs::read(&member).unwrap();
             let at = before
                 .chunks_exact(FRAME_BYTES)
@@ -1173,15 +1211,15 @@ fn fstat_requires_readable_inode_metadata_even_after_the_last_unlink() {
             let observed = observe();
             set(0);
             let retry = observe();
-            if observed != if role == 0 { Ok(good) } else { Err(libc::EIO) }
-                || retry
-                    != if rw && role != 0 {
-                        Err(libc::EIO)
-                    } else {
-                        Ok(good)
-                    }
-            {
-                wrong.push((rw, detached, role, observed, retry));
+            let needs_damaged = role != 0 || matches!(op, Op::Read);
+            let expected = if needs_damaged {
+                Err(libc::EIO)
+            } else {
+                Ok(())
+            };
+            let after_repair = if rw { expected } else { Ok(()) };
+            if observed != expected || retry != after_repair {
+                wrong.push((rw, detached, role, op, observed, retry));
             }
             drop((raw, fd));
             t = unmount(guard);
@@ -1190,6 +1228,6 @@ fn fstat_requires_readable_inode_metadata_even_after_the_last_unlink() {
     }
     assert!(
         wrong.is_empty(),
-        "fstat (writable, unlinked, role, damaged, retry): {wrong:?}"
+        "descriptor (writable, unlinked, role, operation, damaged, retry): {wrong:?}"
     );
 }

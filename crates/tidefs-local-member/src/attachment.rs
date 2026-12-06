@@ -176,18 +176,7 @@ impl AttachedNamespace {
             State::Read(v) => v.file_info(n),
             State::Edit { pool, id, pins } => {
                 let h = writer_pin(pool, pins, *id, n)?;
-                let result = (|| {
-                    let pin = pool.handles.placement(h)?;
-                    let (stamp, _) = pool.member.head.ok_or(Error::NoPublishedRoot)?;
-                    fs(&pool.catalog, *id)?.pin_info(
-                        pool.member.reader(),
-                        *id,
-                        n,
-                        pin,
-                        Some((stamp.generation, pool.member.next)),
-                    )
-                })();
-                result.inspect_err(|_| pool.member.fence())
+                pool.with_pin(h, |pin, _| Ok(pin.info()))
             }
         }
     }
@@ -196,10 +185,7 @@ impl AttachedNamespace {
             State::Read(v) => v.read_at(n, offset, size),
             State::Edit { pool, id, pins } => {
                 let h = writer_pin(pool, pins, *id, n)?;
-                let bytes = pool.read_handle(h)?;
-                let start = offset.min(bytes.len() as u64) as usize;
-                let end = start.saturating_add(size as usize).min(bytes.len());
-                Ok(bytes[start..end].to_vec())
+                pool.with_pin(h, |pin, reader| pin.read_at(reader, offset, size))
             }
         }
     }

@@ -182,8 +182,17 @@ fn damaged_test_member_returns_eio_without_publishing_file_data() {
         .collect();
     assert_eq!(offsets.len(), 1);
     let file = fs::OpenOptions::new().write(true).open(path).unwrap();
-    assert_eq!(file.write_at(b"!", offsets[0] as u64).unwrap(), 1);
-    check(&mut f, q, Err(5));
+    let past = Query::new(node, 1, u64::MAX, 10);
+    let zero = Query::new(node, 1, 0, 0);
+    for (at, metadata) in [(offsets[0], false), (last_leaf_payload(&image, 7), true)] {
+        file.write_all_at(&[image[at] ^ 1], at as u64).unwrap();
+        check(&mut f, q, Err(5));
+        let empty: std::result::Result<&[u8], i32> = if metadata { Err(5) } else { Ok(&[]) };
+        check(&mut f, past, empty);
+        check(&mut f, zero, empty);
+        file.write_all_at(&image[at..=at], at as u64).unwrap();
+        check(&mut f, q, Ok(&marker[..10]));
+    }
 }
 
 #[test]

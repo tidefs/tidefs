@@ -45,14 +45,8 @@ impl Read {
             return Err(errno);
         }
         let id = NonZeroU64::new(node).ok_or(9)?;
-        let (file_bytes, _) = view.info(id).map_err(|_| 5)?;
-        let expected = include!("read-window.inc");
-        // This read-only attachment pins both metadata and bytes. Do not copy
-        // a partial storage result into guest memory and call it a short EOF.
-        let bytes = view.read(id, offset, size).map_err(|_| 5)?;
-        if bytes.len() as u64 != expected {
-            return Err(5);
-        }
-        Ok(bytes)
+        // Storage returns the verified range or an error, never a partial
+        // frame. The wire reply independently enforces descriptor capacity.
+        view.read(id, offset, size).map_err(|_| 5)
     }
 }

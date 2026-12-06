@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory() as work:
                  here.parent / 'virtiofs-pinned-memory/Memory.v', here.parent / 'virtiofs-service-turn/Service.v',
                  here.parent / 'virtiofs-kick-worker/Wake.v', here.parent / 'virtiofs-init-admission/Init.v',
                  here.parent / 'virtiofs-root-getattr/RootAttr.v', here.parent / 'virtiofs-file-getattr/FileAttr.v',
-                 here.parent / 'virtiofs-open-release/Handles.v', here.parent / 'virtiofs-handle-read/Read.v',
+                 here.parent / 'virtiofs-open-release/Handles.v', here.parent / 'local-namespace/FileWindow.v', here.parent / 'virtiofs-handle-read/Read.v',
                  here.parent / 'virtiofs-scattered-read/ScatterRead.v', here.parent / 'virtiofs-vhost-memory/Binding.v',
                  here.parent / 'virtiofs-control-frames/Frames.v', here.parent / 'virtiofs-control-activation/Activation.v',
                  here.parent / 'virtiofs-queue-stop/Stop.v', here.parent / 'virtiofs-preboot-call/Preboot.v',
@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as work:
                           ('init-kind','init-minor','init-pages', 'init-accept', 'init-propose', 'init-decline',
                            'attr-gate','attr-positive','dir-cost','dir-flags','dir-open','statfs-gate','statfs-body','statfs-tail','getxattr-key','getxattr-absent','listxattr-gate','listxattr-answer','file-stat-gate','handle-stat-gate','file-stat-attr',
                            'file-stat-entry','file-stat-out','open-gate','open-next','open-positive',
-                           'seek-gate','seek-position','read-window','read-gate','read-data','read-empty','scatter-admit','scatter-take','vhost-offset','vhost-table-bytes','vhost-unlogged',
+                           'seek-gate','seek-position','read-gate','read-data','read-empty','scatter-admit','scatter-take','vhost-offset','vhost-table-bytes','vhost-unlogged',
                            'control-deadline','control-site','control-shape','control-header','control-ready','activation-queue','activation-ready','stop-visits','stop-action','terminal-release','terminal-call','preboot-park','preboot-install','preboot-reject','preboot-error-install','queue-error-notify','live-call-own','live-call-peer','guest-open-flags','flush-status','fsync-status','sync-held','destroy-header','destroy-tail')],
                           *[(key, 'bin/virtiofs-worker/' + key + '.inc') for key in
                             ('worker-channel', 'worker-packet', 'worker-rights', 'worker-peer', 'worker-identity', 'worker-ram')],

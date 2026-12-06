@@ -206,6 +206,21 @@ fn detached_pin(
 fn live_links(names: &Names, inode: NonZeroU64) -> u32 {
     names.values().filter(|v| **v == inode).count() as u32
 }
+// A namespace operation can obtain this value only after checking the inode
+// table against the held pin (including the verified-detached case).
+struct ObservedPin {
+    placement: FramePlacement,
+    links: u32,
+}
+impl ObservedPin {
+    fn info(&self) -> (u32, u32) {
+        (self.placement.frame.payload_len, self.links)
+    }
+    fn read_at(&self, reader: &MemberReader, offset: u64, size: u32) -> Result<Vec<u8>, Error> {
+        let file_bytes = self.placement.frame.payload_len;
+        include!("pin_read.inc")
+    }
+}
 /// Metadata needed for a positive lookup, all from one pinned manifest.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NamedFile {
@@ -226,18 +241,21 @@ impl Filesystem {
     fn entries(&self, reader: &MemberReader, id: DatasetId) -> Result<DirectoryEntries, Error> {
         Ok(self.directory(reader, id)?.0.into_iter().collect())
     }
-    fn pin_info(
+    fn observe_pin(
         &self,
         reader: &MemberReader,
         id: DatasetId,
         inode: NonZeroU64,
         pin: FramePlacement,
         writer: Option<(NonZeroU64, u64)>,
-    ) -> Result<(u32, u32), Error> {
+    ) -> Result<ObservedPin, Error> {
         let (names, table) = self.directory(reader, id)?;
         let inodes = read_inodes(reader, id, table, &names)?;
         bind_pin(reader, id, inode, pin, inodes.get(&inode), writer)?;
-        Ok((pin.frame.payload_len, live_links(&names, inode)))
+        Ok(ObservedPin {
+            placement: pin,
+            links: live_links(&names, inode),
+        })
     }
     fn probe(
         &self,
@@ -362,19 +380,15 @@ impl ReadOnlyNamespace {
     fn pinned(&self, n: NonZeroU64) -> Result<&FramePlacement, Error> {
         self.fs.inodes.get(&n).ok_or(Error::NameNotFound)
     }
+    fn observe_pin(&self, n: NonZeroU64) -> Result<ObservedPin, Error> {
+        self.fs
+            .observe_pin(&self.reader, self.dataset, n, *self.pinned(n)?, None)
+    }
     pub fn file_info(&self, n: NonZeroU64) -> Result<(u32, u32), Error> {
-        let p = *self.pinned(n)?;
-        self.fs.pin_info(&self.reader, self.dataset, n, p, None)
+        Ok(self.observe_pin(n)?.info())
     }
     pub fn read_at(&self, n: NonZeroU64, offset: u64, size: u32) -> Result<Vec<u8>, Error> {
-        let p = self.pinned(n)?;
-        if offset >= u64::from(p.frame.payload_len) || size == 0 {
-            return Ok(vec![]);
-        }
-        let bytes = self.reader.read_frame(p)?;
-        let start = offset as usize;
-        let end = (start.saturating_add(size as usize)).min(bytes.len());
-        Ok(bytes[start..end].to_vec())
+        self.observe_pin(n)?.read_at(&self.reader, offset, size)
     }
 }
 impl PoolView<'_> {
@@ -577,15 +591,33 @@ impl LocalPool {
         let serial = self.handles.next_serial()?;
         Ok(self.handles.pin(serial, id, inode, p))
     }
-    pub fn read_handle(&mut self, h: &FileHandle) -> Result<Vec<u8>, Error> {
+    fn with_pin<T>(
+        &mut self,
+        h: &FileHandle,
+        use_pin: impl FnOnce(ObservedPin, &MemberReader) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         self.member.require_writer()?;
-        // A bad caller handle is not a media failure. Only fence after the
-        // checked handle has selected a real placement and its read fails.
+        // Bad caller tokens do not fence the writer. Errors verifying the
+        // namespace or fetching bytes from the selected placement do.
         let p = self.handles.placement(h)?;
-        self.member
-            .reader()
-            .read_frame(&p)
-            .inspect_err(|_| self.member.fence())
+        let result = (|| {
+            let (stamp, _) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+            let reader = self.member.reader();
+            let observed = fs(&self.catalog, h.dataset)?.observe_pin(
+                reader,
+                h.dataset,
+                h.inode,
+                p,
+                Some((stamp.generation, self.member.next)),
+            )?;
+            use_pin(observed, reader)
+        })();
+        result.inspect_err(|_| self.member.fence())
+    }
+    pub fn read_handle(&mut self, h: &FileHandle) -> Result<Vec<u8>, Error> {
+        // Callers replacing or truncating a file need the entire prior frame
+        // authenticated, even for an empty file. This is not a range read.
+        self.with_pin(h, |p, r| r.read_frame(&p.placement))
     }
     pub fn close_file(&mut self, h: FileHandle) -> Result<(), Error> {
         self.member.require_writer()?;

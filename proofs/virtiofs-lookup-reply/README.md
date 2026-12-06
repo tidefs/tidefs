@@ -197,14 +197,17 @@ flags must normalize to zero under the configured guest ABI. A nonempty READ can
 descriptors. Each must be nonempty; together they must hold exactly the
 requested size, at most 128 KiB. A zero-size request uses only the reply header.
 
-At EOF the worker returns an empty success. A read that crosses EOF returns
-only the remaining bytes; the unused guest buffer stays unchanged. A storage
-error or unexpected storage length gives `EIO`, not a successful short read.
-The [read model](../virtiofs-handle-read/Read.v) checks the handle gate, the
-length of a slice at any offset and the order of guest writes. The checker
-compares the gate, length calculation and publication steps with Rust. It does
-not prove the underlying storage read. The tests read canonical file bytes
-and inject a checksum failure into a disposable member.
+The worker asks the local member to read an exact range from the open file. The
+member verifies the pinned inode before it can return bytes or EOF. A verified
+empty range needs no payload read. A nonempty range requires the authenticated
+frame; failure gives `EIO` without publishing any bytes. At EOF or on a read
+that crosses EOF, the unused guest buffer stays unchanged.
+
+The [storage model](../local-namespace/FileWindow.v) supplies the range
+calculation to both host and guest reads. The [wire model](../virtiofs-handle-read/Read.v)
+uses its bound and checks the handle gate and publication order. These checks
+do not prove the underlying storage or guest-memory I/O. Shared-ring tests
+inject faults into both the inode table and the payload.
 
 The worker validates and saves the entire descriptor chain before reading the
 file or writing the reply, even if the request crosses EOF. An invalid final
