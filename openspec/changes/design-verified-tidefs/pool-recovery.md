@@ -80,6 +80,8 @@ A failed ublk request returns a [negative Linux error](../../../proofs/host-devi
 
 The dispatcher [checks write access and append mode](../../../proofs/host-device/BackingWriteMode.v) before it queues a positioned write or falls back to writing zeroes. A writable append-mode file can still serve a data-free barrier. Callers must not change the shared status flags while a write is outstanding.
 
+A file-image data write [checks the caller’s block size](../../../proofs/host-device/ImageWrite.v) before changing bytes. A mismatch returns `EINVAL` without writing or flushing. Before acknowledging a write or flushing it for FUA, the adapter checks that the image recorded the requested range and byte count in a new dirty epoch. An inconsistent receipt returns `EIO`; this error does not roll back a write that already reached the file.
+
 Both file-image adapters [check the read result](../../../proofs/host-device/ImageRead.v) before returning bytes. The plan must name the requested read and block range, and the payload must have the full requested length. A sparse block inside the image can return zeroes. A refusal, missing payload, or short read leaves the destination unchanged.
 
 The file-image adapters check the [range mutation receipt](../../../proofs/host-device/ImageRange.v) before reporting success for discard or write-zeroes. The returned plan must match the request, and the call must append one matching discard intent and one dirty epoch for the full range. Records from an earlier request do not count. A disabled discard returns `EOPNOTSUPP`; an invalid range returns `EINVAL`; missing or inconsistent evidence returns `EIO`. This check does not establish that the range is durable.

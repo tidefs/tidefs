@@ -2043,6 +2043,79 @@ mod tests {
     }
 
     #[test]
+    fn image_write_wrong_unit_cannot_mutate_another_offset_or_flush() {
+        let (dir, mut image) = test_image();
+        let mut geometry = test_geometry();
+        geometry.block_size_bytes = 8192;
+        geometry.block_count /= 2;
+        let mut worker = DataQueueWorker::new(0, geometry);
+        let mut bytes = vec![0; 4 * 4096];
+        for (n, b) in bytes.chunks_mut(4096).enumerate() {
+            b.fill(0x31 + n as u8);
+        }
+        image.write_blocks(0, &bytes).unwrap();
+        let dirty = image.dirty_epochs.len();
+        let desc = io_desc(UBLK_IO_OP_WRITE, UBLK_IO_F_FUA, 16, 16, DEMO_BUFFER_ADDR);
+        let reply = worker
+            .process_one_with_buffers(&mut image, 0, &desc, None, Some(&[0x76; 8192]))
+            .map(|r| r.io_cmd.result)
+            .unwrap_or_else(|e| e.linux_errno());
+        let actual = image
+            .read_blocks(tidefs_block_volume_adapter_core::BlockRangeRecord::new(
+                0, 4,
+            ))
+            .unwrap()
+            .1
+            .unwrap();
+        assert_eq!(
+            (
+                reply,
+                actual == bytes,
+                image.dirty_epochs.len() - dirty,
+                image.flush_barriers.len()
+            ),
+            (-libc::EINVAL, true, 0, 0)
+        );
+        // Reattach with matching block units. This time the two written blocks
+        // must be the ones named by the sector descriptor, including after reopen.
+        let geometry = image.geometry;
+        let mut worker = DataQueueWorker::new(0, geometry);
+        assert_eq!(
+            worker
+                .process_one_with_buffers(&mut image, 0, &desc, None, Some(&[0x76; 8192]))
+                .unwrap()
+                .io_cmd
+                .result,
+            8192
+        );
+        let fresh = &image.dirty_epochs[dirty..];
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(
+            fresh[0].range,
+            tidefs_block_volume_adapter_core::BlockRangeRecord::new(2, 2)
+        );
+        assert!(fresh[0].sealed_for_flush);
+        assert_eq!(image.flush_barriers.len(), 1);
+        assert!(image.flush_barriers[0]
+            .covered_epoch_ids
+            .contains(&fresh[0].epoch_id));
+        drop(image);
+        let image =
+            BlockVolumeFileImage::reopen_existing(dir.path().join("test.img"), geometry).unwrap();
+        bytes[8192..].fill(0x76);
+        assert_eq!(
+            image
+                .read_blocks(tidefs_block_volume_adapter_core::BlockRangeRecord::new(
+                    0, 4
+                ))
+                .unwrap()
+                .1
+                .unwrap(),
+            bytes
+        );
+    }
+
+    #[test]
     fn image_read_worker_preserves_refusal_and_allows_next_read() {
         let (_dir, mut image) = test_image();
         let end = image.geometry.block_count;

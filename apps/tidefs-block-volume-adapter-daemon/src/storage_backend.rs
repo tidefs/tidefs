@@ -232,6 +232,42 @@ pub trait BlockVolumeStorageBackend {
 
 // ── BlockVolumeFileImage backend ────────────────────────────────────────
 
+#[path = "image_write.rs"]
+mod image_write;
+
+fn write_image(
+    image: &mut BlockVolumeFileImage,
+    start: usize,
+    data: &[u8],
+    unit: usize,
+) -> std::io::Result<BackendWriteResult> {
+    let size = image.geometry.block_size_bytes;
+    if !image_write::admit(size, unit, data.len()) {
+        return Ok(BackendWriteResult {
+            completion_class: BlockVolumeCompletionClass::RefusedMisalignedRange,
+        });
+    }
+    let range = BlockRangeRecord::new(start, data.len() / size);
+    let previous = image.dirty_epochs.len();
+    let plan = image.write_blocks(start, data).map_err(|e| match e {
+        BlockVolumeFileImageError::Io(e) => e,
+        _ => std::io::Error::from_raw_os_error(libc::EIO),
+    })?;
+    if plan.completion_class == BlockVolumeCompletionClass::Completed
+        && !image_write::good(
+            range,
+            data.len(),
+            &plan,
+            image.dirty_epochs.get(previous..).unwrap_or(&[]),
+        )
+    {
+        return Err(std::io::Error::from_raw_os_error(libc::EIO));
+    }
+    Ok(BackendWriteResult {
+        completion_class: plan.completion_class,
+    })
+}
+
 #[path = "image_read.rs"]
 mod image_read;
 
@@ -302,15 +338,9 @@ impl BlockVolumeStorageBackend for BlockVolumeFileImage {
         &mut self,
         start_block: usize,
         payload: &[u8],
-        _block_size_bytes: usize,
+        block_size_bytes: usize,
     ) -> Result<BackendWriteResult, BackendError> {
-        match self.write_blocks(start_block, payload) {
-            Ok(plan) => Ok(BackendWriteResult {
-                completion_class: plan.completion_class,
-            }),
-            Err(BlockVolumeFileImageError::Io(e)) => Err(BackendError::Io(e)),
-            Err(_) => Err(BackendError::OutOfBounds),
-        }
+        write_image(self, start_block, payload, block_size_bytes).map_err(BackendError::Io)
     }
 
     fn flush(&mut self) -> Result<(), BackendError> {
@@ -1003,23 +1033,16 @@ impl UblkIoBackend for UblkIoFileImageBackend {
         if data.is_empty() {
             return Ok(0);
         }
-        let start_block = (byte_offset / self.block_size()) as usize;
-        match self.image.write_blocks(start_block, data) {
-            Ok(plan) => {
-                if plan.completion_class == BlockVolumeCompletionClass::Completed {
-                    Ok(data.len())
-                } else {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "write refused",
-                    ))
-                }
+        let unit = self.image.geometry.block_size_bytes;
+        let start = usize::try_from(byte_offset / self.block_size())
+            .map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
+        match write_image(&mut self.image, start, data, unit)?.completion_class {
+            BlockVolumeCompletionClass::Completed => Ok(data.len()),
+            BlockVolumeCompletionClass::RefusedOutOfBounds
+            | BlockVolumeCompletionClass::RefusedMisalignedRange => {
+                Err(std::io::Error::from_raw_os_error(libc::EINVAL))
             }
-            Err(BlockVolumeFileImageError::Io(e)) => Err(e),
-            Err(_) => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "write out of bounds",
-            )),
+            _ => Err(std::io::Error::from_raw_os_error(libc::EIO)),
         }
     }
 
@@ -1080,6 +1103,63 @@ mod ublk_io_backend_tests {
             },
         };
         UblkIoDescriptor::from_desc(0, 0, &raw)
+    }
+
+    #[test]
+    fn image_write_only_accepts_current_epoch_and_exact_operation() {
+        let (_dir, mut backend) = test_backend();
+        let range = BlockRangeRecord::new(1, 1);
+        let old = backend.image.write_blocks(1, &[0x41; 4096]).unwrap();
+        let plan = backend.image.write_blocks(1, &[0x42; 4096]).unwrap();
+        let epochs = &backend.image.dirty_epochs[1..];
+        assert!(image_write::good(range, 4096, &plan, epochs));
+        assert!(!image_write::good(range, 4096, &old, epochs));
+        let mut other = plan.clone();
+        other.request_class = BlockVolumeRequestClass::Read;
+        let mut phantom = plan.clone();
+        phantom.flush_barrier_ref = plan.dirty_epoch_ref;
+        for bad in [other, phantom] {
+            assert!(!image_write::good(range, 4096, &bad, epochs));
+        }
+        assert!(!image_write::good(
+            BlockRangeRecord::new(2, 1),
+            4096,
+            &plan,
+            epochs
+        ));
+        assert!(!image_write::good(range, 4095, &plan, epochs));
+        assert!(!image_write::good(range, 4096, &plan, &[]));
+        assert!(!image_write::good(
+            range,
+            4096,
+            &plan,
+            &backend.image.dirty_epochs
+        ));
+    }
+    #[test]
+    fn image_write_cross_end_preserves_errno_bytes_and_no_fua() {
+        let (_dir, mut b) = test_backend();
+        let end = b.image.geometry.block_count;
+        b.image.write_blocks(end - 1, &[0x6a; 4096]).unwrap();
+        let epochs = b.image.dirty_epochs.len();
+        let mut desc = make_io_desc(UBLK_IO_OP_WRITE, (end as u64 - 1) * 8, 16);
+        desc.fua = true;
+        assert_eq!(
+            dispatch_io(&mut b, &desc, None, Some(&[0x5c; 8192]))
+                .unwrap_err()
+                .to_linux_errno(),
+            libc::EINVAL
+        );
+        assert_eq!(b.image.dirty_epochs.len(), epochs);
+        assert!(b.image.flush_barriers.is_empty());
+        assert_eq!(
+            b.image
+                .read_blocks(BlockRangeRecord::new(end - 1, 1))
+                .unwrap()
+                .1
+                .unwrap(),
+            vec![0x6a; 4096]
+        );
     }
 
     #[test]
