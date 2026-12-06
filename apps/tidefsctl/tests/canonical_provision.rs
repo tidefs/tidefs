@@ -1283,3 +1283,57 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
         &pristine,
     );
 }
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn retirement_bearing_members_refuse_inspection_and_id_reuse_without_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    let flags = ["--devices", "member", "--canonical-member", MEMBER];
+    for (kind, id, compressed) in [
+        (
+            "volume",
+            "dd".repeat(16),
+            &include_bytes!(
+                "../../../crates/tidefs-local-member/tests/fixtures/retired-volume.img.zst"
+            )[..],
+        ),
+        (
+            "filesystem",
+            "cc".repeat(16),
+            &include_bytes!(
+                "../../../crates/tidefs-local-member/tests/fixtures/retired-filesystem.img.zst"
+            )[..],
+        ),
+    ] {
+        let image = zstd::bulk::decompress(compressed, 2228224).unwrap();
+        fs::write(&path, &image).unwrap();
+        let why = format!("{kind} {id} has a retirement record at generation 5");
+        let status = cli(
+            dir.path(),
+            &[&["pool", "status", POOL][..], &flags, &["--json"]].concat(),
+        );
+        assert!(!status.status.success() && status.stdout.is_empty());
+        let error = String::from_utf8_lossy(&status.stderr);
+        assert!(
+            error.contains(&why) && error.contains("retirement-aware reader"),
+            "{error}"
+        );
+        assert!(fs::read(&path).unwrap() == image);
+        let target = format!("{POOL}/{id}");
+        let mut create = vec![kind, "create", &target];
+        if kind == "volume" {
+            create.extend(["--size", "8192"])
+        }
+        create.extend(flags);
+        create.push("--json");
+        let reuse = cli(dir.path(), &create);
+        assert!(!reuse.status.success());
+        let error: Value = serde_json::from_slice(&reuse.stdout).unwrap();
+        assert!(error["error"].as_str().unwrap().contains(&why), "{error}");
+        assert!(
+            fs::read(&path).unwrap() == image,
+            "refused creation changed the member"
+        );
+    }
+}
