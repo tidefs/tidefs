@@ -2,6 +2,8 @@
 //! Authenticated one-call streams. No client-supplied WAL bytes or claimed
 //! credential fingerprint reach the state machine. A missing reply is unknown.
 mod acquire;
+mod ingress;
+pub use ingress::SplitLimits;
 mod recall_worker;
 pub use recall_worker::{RecallWorker, ReleaseReceipt};
 mod release;
@@ -54,6 +56,7 @@ fn index(id: u64) -> io::Result<usize> {
 pub struct Client {
     domain: Domain,
     peers: [Peer; 3],
+    recall_peers: Option<[Peer; 3]>,
     tls: TlsConnector,
     read_tls: TlsConnector,
     writer_read_tls: TlsConnector,
@@ -87,6 +90,7 @@ impl Client {
         Ok(Self {
             domain,
             peers,
+            recall_peers: None,
             leaf: chain.first().ok_or_else(denied)?.clone(),
             close_tls: tls::client(CLOSE_ALPN, roots.clone(), chain.clone(), key.clone_key())?,
             return_tls: tls::client(
@@ -108,6 +112,29 @@ impl Client {
             calls: Semaphore::new(12),
             recall_calls: Semaphore::new(2),
         })
+    }
+    /// Optional second address per slot. The name, leaf and incarnation cannot
+    /// be changed by this routing option. Never fall back to the data listener.
+    pub fn with_recall_addresses(mut self, addrs: [std::net::SocketAddr; 3]) -> io::Result<Self> {
+        if addrs.iter().enumerate().any(|(i, a)| {
+            a.port() == 0
+                || a.ip().is_unspecified()
+                || addrs[..i].contains(a)
+                || self.peers.iter().any(|p| p.addr == *a)
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "recall routes must be three distinct addresses outside the data roster",
+            ));
+        }
+        self.recall_peers = Some(std::array::from_fn(|i| Peer {
+            addr: addrs[i],
+            ..self.peers[i].clone()
+        }));
+        Ok(self)
+    }
+    fn recall_peer(&self, id: u64) -> io::Result<&Peer> {
+        Ok(&self.recall_peers.as_ref().unwrap_or(&self.peers)[index(id)?])
     }
     fn credit(&self) -> io::Result<tokio::sync::SemaphorePermit<'_>> {
         self.calls
@@ -211,28 +238,9 @@ impl Server {
             )?,
         })
     }
-    pub async fn serve(self, l: TcpListener, v: Voter) -> io::Result<()> {
-        if !v.matches(self.id, &self.domain) {
-            return Err(denied());
-        }
-        let server = Arc::new(self);
-        let mut workers = JoinSet::new();
-        loop {
-            let (tcp, _) = l.accept().await?;
-            while workers.try_join_next().is_some() {}
-            if workers.len() >= 24 {
-                drop(tcp);
-                continue;
-            }
-            let (s, v) = (server.clone(), v.clone());
-            workers.spawn(async move {
-                let _ = timeout(LIMIT, s.receive(tcp, &v)).await;
-            });
-        }
-    }
-    async fn receive(&self, tcp: TcpStream, v: &Voter) -> io::Result<()> {
+    async fn receive(&self, tcp: TcpStream, tls: &TlsAcceptor, v: &Voter) -> io::Result<()> {
         tcp.set_nodelay(true)?;
-        let mut s = self.tls.accept(tcp).await?;
+        let mut s = tls.accept(tcp).await?;
         let conn = s.get_ref().1;
         let protocol = conn.alpn_protocol().ok_or_else(denied)?;
         let leaf = conn

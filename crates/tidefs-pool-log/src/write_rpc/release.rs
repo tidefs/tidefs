@@ -191,7 +191,7 @@ impl Client {
         } else {
             (POLL, POLLED)
         };
-        let p = &self.peers[index(id)?];
+        let p = self.recall_peer(id)?;
         let (scope, leaf) = h.principal();
         if (scope.pool, scope.dataset, leaf) != (self.domain.pool, self.domain.dataset, &self.leaf)
         {
@@ -258,7 +258,7 @@ impl Client {
     /// Keep the permit across IO failure. An OK is the original quorum-committed
     /// release index, not a local send/flush or an absence check.
     pub async fn finish_return(&self, id: u64, permit: &ReturnPermit) -> io::Result<Nz> {
-        let p = &self.peers[index(id)?];
+        let p = self.recall_peer(id)?;
         let (r, leaf) = permit.binding();
         if (r.scope.pool, r.scope.dataset, leaf)
             != (self.domain.pool, self.domain.dataset, &self.leaf)
