@@ -6,10 +6,9 @@ use rustix::fs::{flock, FlockOperation};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::io;
 use std::{fs::File, os::unix::fs::FileExt};
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub(super) fn lock(_: &File, _: bool) -> Result<(), Error> {
-    Err(Error::UnsupportedBacking)
-}
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "regular_claim.rs"]
+mod regular_claim;
 
 // A successful flock alone does not establish that the filesystem is local.
 // This is an admission restriction, not a certificate for any controller.
@@ -41,17 +40,17 @@ pub(super) fn local_backing(file: &File) -> Result<(), Error> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) fn lock(file: &File, writer: bool) -> Result<(), Error> {
-    let op = if writer {
-        FlockOperation::NonBlockingLockExclusive
-    } else {
-        FlockOperation::NonBlockingLockShared
-    };
-    match flock(file, op).map_err(io::Error::from) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(Error::MemberBusy),
-        Err(e) => Err(Error::Io(e)),
+/// Return the claimed open description, never reopen its path for validation or writes.
+pub(super) fn claim_file(file: File, writer: bool) -> Result<File, Error> {
+    local_backing(&file)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        regular_claim::take(file, writer)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = writer;
+        Err(Error::UnsupportedBacking)
     }
 }
 

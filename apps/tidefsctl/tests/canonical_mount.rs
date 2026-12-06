@@ -78,10 +78,18 @@ fn canonical_mount_command(point: &Path, floor: u64) -> Command {
         ]);
     command
 }
-fn start_mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
+fn start_mount(
+    dir: tempfile::TempDir,
+    edit: bool,
+    floor: u64,
+    stderr: std::process::Stdio,
+) -> MountGuard {
     let point = dir.path().join("mounted");
     let member = dir.path().join("member");
-    let child = mount_command(&point, &member, edit, floor).spawn().unwrap();
+    let child = mount_command(&point, &member, edit, floor)
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
     MountGuard {
         child,
         dir: Some(dir),
@@ -90,7 +98,7 @@ fn start_mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
 fn mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
     let point = dir.path().join("mounted");
     let before_mount_dev = fs::metadata(&point).unwrap().dev();
-    let mut guard = start_mount(dir, edit, floor);
+    let mut guard = start_mount(dir, edit, floor, std::process::Stdio::inherit());
     let wait = Instant::now() + Duration::from_secs(10);
     while fs::metadata(&point).unwrap().dev() == before_mount_dev {
         assert!(
@@ -562,7 +570,7 @@ fn mounted_recovery_never_splices_a_new_file_into_an_old_root() {
         ))
     ));
     drop(reader);
-    expect_refused_mount(dir, false, prior.generation.get());
+    expect_refused_mount(dir, false, prior.generation.get(), "DigestMismatch");
 }
 
 #[test]
@@ -692,16 +700,21 @@ fn mount_checks_the_directory_before_opening_the_member_as_named() {
     assert!(fs::read(&member).unwrap() == before);
 }
 
-fn expect_refused_mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> tempfile::TempDir {
+fn expect_refused_mount(
+    dir: tempfile::TempDir,
+    edit: bool,
+    floor: u64,
+    expected: &str,
+) -> tempfile::TempDir {
     let point = dir.path().join("mounted");
     let dev = fs::metadata(&point).unwrap().dev();
-    let mut rejected = start_mount(dir, edit, floor);
+    let mut rejected = start_mount(dir, edit, floor, std::process::Stdio::piped());
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         assert_eq!(
             fs::metadata(&point).unwrap().dev(),
             dev,
-            "mounted a damaged retained graph"
+            "a refused mount became visible"
         );
         if let Some(exit) = rejected.child.try_wait().unwrap() {
             assert!(!exit.success());
@@ -709,12 +722,61 @@ fn expect_refused_mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> tempf
         }
         assert!(
             Instant::now() < deadline,
-            "damaged retained graph did not refuse mount"
+            "competing or invalid mount did not refuse promptly"
         );
         thread::sleep(Duration::from_millis(25));
     }
     // The failed helper exited without mounting, so no unmount is needed.
+    let mut cause = String::new();
+    std::io::Read::read_to_string(&mut rejected.child.stderr.take().unwrap(), &mut cause).unwrap();
+    assert!(cause.contains(expected), "expected {expected}: {cause}");
     rejected.dir.take().unwrap()
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn member_alias_excludes_a_writer_until_the_last_mounted_reader_exits() {
+    let media = tempfile::tempdir().unwrap();
+    let member = media.path().join("source");
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    let floor = pool
+        .create_file(FS, b"note", b"alive")
+        .unwrap()
+        .generation
+        .get();
+    drop(pool);
+    // Every process opens a different hard link to the same file.
+    let alias = || {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir(d.path().join("mounted")).unwrap();
+        fs::hard_link(&member, d.path().join("member")).unwrap();
+        d
+    };
+    let busy = |write| {
+        expect_refused_mount(alias(), write, floor, "MemberBusy");
+    };
+    let before = fs::read(&member).unwrap();
+    let first = mount(alias(), false, floor);
+    let d = alias();
+    let note = d.path().join("mounted/note");
+    let last = mount(d, false, floor);
+    busy(true);
+    drop(unmount(first));
+    busy(true);
+    assert_eq!(fs::read(note).unwrap(), b"alive");
+    drop(unmount(last));
+    assert!(fs::read(&member).unwrap() == before);
+
+    let writer = mount(alias(), true, floor);
+    let taken = fs::read(&member).unwrap();
+    assert!(taken != before, "writer did not publish a takeover");
+    busy(false);
+    busy(true);
+    assert!(fs::read(&member).unwrap() == taken);
+    drop(unmount(writer));
+    let observer = mount(alias(), false, floor);
+    drop(unmount(observer));
 }
 
 #[test]
@@ -755,7 +817,7 @@ fn mount_checks_a_predecessor_only_frame_before_writable_takeover() {
         ))
     ));
     drop(r);
-    let _dir = expect_refused_mount(dir, true, tip.generation.get());
+    let _dir = expect_refused_mount(dir, true, tip.generation.get(), "DigestMismatch");
     assert_eq!(
         fs::read(&member).unwrap(),
         image,
@@ -807,8 +869,8 @@ fn mount_refuses_a_bad_last_chunk_in_a_different_dataset() {
         ))
     ));
     drop(r);
-    let dir = expect_refused_mount(dir, false, tip.generation.get());
-    let _dir = expect_refused_mount(dir, true, tip.generation.get());
+    let dir = expect_refused_mount(dir, false, tip.generation.get(), "DigestMismatch");
+    let _dir = expect_refused_mount(dir, true, tip.generation.get(), "DigestMismatch");
     assert_eq!(
         fs::read(&member).unwrap(),
         image,

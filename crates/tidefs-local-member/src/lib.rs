@@ -201,8 +201,7 @@ impl MemberReader {
         if !meta.is_file() {
             return Err(Error::NotRegularFile);
         }
-        import::local_backing(&file)?;
-        import::lock(&file, writer)?;
+        let file = import::claim_file(file, writer)?;
         // Re-read size under the lock: creation may have overlapped the first stat.
         let layout = Layout::new(file.metadata()?.len())?;
         check_labels(&file, expected, layout)?;
@@ -254,8 +253,7 @@ impl FreshMember {
             .write(true)
             .mode(0o600)
             .open(path)?;
-        import::local_backing(&file)?;
-        import::lock(&file, true)?;
+        let file = import::claim_file(file, true)?;
         file.set_len(size)?;
         let label = identity_label(id, layout);
         file.write_all_at(&label, layout.backup())?;
