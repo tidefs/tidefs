@@ -182,7 +182,7 @@ pub enum PoolCommand {
         /// Mount one canonical member. Pool and --filesystem are raw 32-hex IDs.
         #[arg(long, requires_all=["devices","filesystem"], conflicts_with_all=["rebuild_only","relatime","encryption_envelope","encryption_passphrase","encryption_salt"])]
         canonical_member: Option<String>,
-        /// Exclusively edit and rename existing bounded files (no create or truncate).
+        /// Exclusively edit a canonical filesystem on one regular-file member.
         #[arg(long, requires = "canonical_member", conflicts_with = "read_only")]
         canonical_edit: bool,
         /// Refuse a recovered canonical root below this independently known generation.
@@ -549,7 +549,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             if let Some(member_id) = canonical_member {
                 let result = (|| -> Result<(), String> {
                     #[cfg(feature = "cluster")]
-                    if cluster
+                    let remote = cluster
                         || cluster_client
                         || cluster_authority_addr.is_some()
                         || !cluster_vfs_rpc_addr.is_empty()
@@ -557,32 +557,36 @@ pub fn handle_pool(cmd: PoolCommand) {
                         || cluster_vfs_rpc_bind.is_some()
                         || cluster_node_credential.is_some()
                         || cluster_trusted_authority_identity.is_some()
-                        || !cluster_trusted_vfs_rpc_peer_identity.is_empty()
-                    {
-                        return Err("canonical mount cannot attach a cluster".into());
-                    }
-                    if read_only == canonical_edit
-                        || rebuild_only
+                        || !cluster_trusted_vfs_rpc_peer_identity.is_empty();
+                    #[cfg(not(feature = "cluster"))]
+                    let remote = false;
+                    let extra = rebuild_only
                         || relatime
                         || runtime != Default::default()
                         || encryption_envelope.is_some()
                         || encryption_passphrase.is_some()
-                        || encryption_salt.is_some()
-                    {
-                        return Err("choose --read-only or --canonical-edit; other runtime and encryption options are not admitted".into());
-                    }
-                    let Some([path]) = devices.as_deref() else {
-                        return Err("canonical mount requires exactly one --devices path".into());
+                        || encryption_salt.is_some();
+                    let mode = tidefs_posix_filesystem_adapter_daemon::CanonicalMountMode::admit(
+                        devices.as_deref().unwrap_or_default(),
+                        read_only,
+                        canonical_edit,
+                        remote,
+                        extra,
+                    )?;
+                    let id = |text, field| {
+                        canonical_id(text)
+                            .map_err(|_| format!("{field} must be 32 hexadecimal digits"))
                     };
                     let config = tidefs_posix_filesystem_adapter_daemon::CanonicalMount::new(
-                        path.clone(),
-                        mountpoint.clone(),
-                        &pool_name,
-                        &member_id,
-                        &filesystem,
+                        mountpoint,
+                        tidefs_local_member::MemberIdentity {
+                            pool: id(&pool_name, "pool ID")?,
+                            member: id(&member_id, "member ID")?,
+                        },
+                        tidefs_local_member::DatasetId(id(&filesystem, "filesystem ID")?),
                         minimum_generation.unwrap_or(0),
-                        canonical_edit,
-                    )?;
+                        mode,
+                    );
                     tidefs_posix_filesystem_adapter_daemon::run_mount(config)
                 })();
                 if let Err(e) = result {

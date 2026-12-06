@@ -101,7 +101,7 @@ pub const DAEMON_CACHE_AUTHORITY_MODEL_VERSION: &str = "v0.420";
 
 mod canonical_mount;
 pub mod mount_options;
-pub use canonical_mount::CanonicalMount;
+pub use canonical_mount::{CanonicalMount, CanonicalMountMode};
 pub mod read_cache;
 pub mod readdir_dispatch;
 #[cfg(feature = "workload-telemetry")]

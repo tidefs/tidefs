@@ -5,46 +5,36 @@ use std::path::PathBuf;
 use tidefs_canonical_frame::DatasetId;
 use tidefs_local_member::MemberIdentity;
 
+#[path = "mount_authority.rs"]
+mod mount_authority;
+pub use mount_authority::CanonicalMountMode;
+const REMOTE: &str = "canonical mount cannot attach a cluster";
+const OPTIONS: &str =
+    "choose --read-only or --canonical-edit; other runtime and encryption options are not admitted";
+const PATHS: &str = "canonical mount requires exactly one --devices path";
+
 pub struct CanonicalMount {
-    member: PathBuf,
     mountpoint: PathBuf,
     identity: MemberIdentity,
     dataset: DatasetId,
     minimum: u64,
-    edit: bool,
+    mode: CanonicalMountMode,
 }
 impl CanonicalMount {
     pub fn new(
-        member: PathBuf,
         mountpoint: PathBuf,
-        pool: &str,
-        member_id: &str,
-        dataset: &str,
+        identity: MemberIdentity,
+        dataset: DatasetId,
         minimum: u64,
-        edit: bool,
-    ) -> Result<Self, String> {
-        fn id(s: &str, what: &str) -> Result<[u8; 16], String> {
-            let err = || format!("{what} must be 32 hexadecimal digits");
-            if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(err());
-            }
-            let mut b = [0; 16];
-            for (i, out) in b.iter_mut().enumerate() {
-                *out = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|_| err())?;
-            }
-            Ok(b)
-        }
-        Ok(Self {
-            member,
+        mode: CanonicalMountMode,
+    ) -> Self {
+        Self {
             mountpoint,
-            identity: MemberIdentity {
-                pool: id(pool, "pool ID")?,
-                member: id(member_id, "member ID")?,
-            },
-            dataset: DatasetId(id(dataset, "filesystem ID")?),
+            identity,
+            dataset,
             minimum,
-            edit,
-        })
+            mode,
+        }
     }
 }
 #[cfg(not(target_os = "linux"))]
@@ -978,12 +968,9 @@ mod linux {
         // A quiescent empty mountpoint cannot cover the backing file. Only
         // the attachment opens the named member and checks its final component.
         mountpoint::check(fs::read_dir(&mp).and_then(|mut dir| dir.next().transpose()))?;
-        let op = if c.edit {
-            AttachedNamespace::writable
-        } else {
-            AttachedNamespace::read_only
-        };
-        let view = op(&c.member, c.identity, c.dataset, c.minimum)
+        let (view, fuse_mode) = c
+            .mode
+            .attach(&c)
             .map_err(|e| format!("canonical mount admission: {e}"))?;
         let edit = view.is_writable();
         let generation = view
@@ -1006,11 +993,7 @@ mod linux {
             adapter,
             &mp,
             &[
-                if edit {
-                    MountOption::RW
-                } else {
-                    MountOption::RO
-                },
+                fuse_mode,
                 MountOption::NoDev,
                 MountOption::NoSuid,
                 MountOption::NoExec,

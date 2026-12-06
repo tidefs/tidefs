@@ -35,6 +35,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     line_modules['EmitFlushReceipt'] = root / 'apps/tidefs-block-volume-adapter-daemon/src/flush_receipt.rs'
     line_modules['EmitDirectoryObservation'] = member / 'directory_observation.rs'
     line_modules['EmitPinObservation'] = member / 'pin_observation.rs'
+    line_modules['EmitMount'] = adapter / 'mount_authority.rs'
     line_modules['EmitMountStartup'] = adapter / 'mount_startup.rs'
     line_modules['EmitWait'] = root / 'crates/tidefs-fuser/src/session/wait_policy.rs'
     line_modules['EmitInit'] = root / 'crates/tidefs-fuser/src/request/init_policy.rs'
@@ -71,7 +72,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                  'FileRevision', 'EmitFileRevision', 'SparseRow', 'EmitSparseRow', 'SparseRead', 'EmitSparseRead',
                  'SparseSeek', 'EmitSparseSeek', 'FileLength', 'EmitFileLength', 'EditLayout', 'EmitEditLayout',
                  'EditBytes', 'EmitEditBytes', 'EditReuse', 'EmitEditReuse', 'EditPreflight', 'EditRows', 'EmitEditPreflight',
-                 'EditReserve', 'EmitEditReserve', 'RootPublication', 'WriterSchedule', 'MountStartup', 'EmitMountStartup', 'InitReply', 'EmitInit', 'SessionWait', 'EmitWait', 'EditPublication', 'EmitEditPublication',
+                 'EditReserve', 'EmitEditReserve', 'RootPublication', 'WriterSchedule', 'MountAdmission', 'EmitMount', 'MountStartup', 'EmitMountStartup', 'InitReply', 'EmitInit', 'SessionWait', 'EmitWait', 'EditPublication', 'EmitEditPublication',
                  'FrameJoin', 'FileProducer', 'EditFence', 'EmitEditFence', 'Resize', 'Row', 'Recovery', 'Leaf', 'Catalog',
                  'EmitRow', 'EmitLeaf', 'EmitCatalog', 'FileMapWire', 'EmitFileMapWire', 'FileMapCanonical', 'EmitFileMapScan',
                  'Frame', 'EmitFrame', 'RecoveredRead', 'EmitRecoveredRead', 'StagedMap', 'EmitStagedMap', 'EditReadback', 'EmitEditReadback', 'CrashFileView', 'EmitCrashFileView', 'NamespacePath', 'EmitNamespacePath',
@@ -99,7 +100,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
             source = here.parent / 'inode-table'
         elif unit == 'Manifest':
             source = here.parent / 'filesystem-manifest'
-        elif unit in ('SessionWait', 'EmitWait', 'MountStartup', 'EmitMountStartup', 'InitReply', 'EmitInit', 'EditExtent', 'EmitExtent', 'FileEnd', 'EmitFileEnd', 'Mountpoint', 'EmitMountpoint', 'AttrTarget', 'EmitAttrTarget', 'AttrAdmission', 'EmitAttrAdmission'):
+        elif unit in ('MountAdmission', 'EmitMount', 'SessionWait', 'EmitWait', 'MountStartup', 'EmitMountStartup', 'InitReply', 'EmitInit', 'EditExtent', 'EmitExtent', 'FileEnd', 'EmitFileEnd', 'Mountpoint', 'EmitMountpoint', 'AttrTarget', 'EmitAttrTarget', 'AttrAdmission', 'EmitAttrAdmission'):
             source = here.parent / 'mount-admission'
         elif unit == 'Resize':
             source = here.parent / 'local-resize'
@@ -236,7 +237,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     theorems += ['MountStartup.' + t for t in ('success_exact', 'takeover_receipt', 'lifecycle_exact', 'startup_refused', 'stopped_writes_never_undo_takeover')]
     theorems += ['InitReply.' + t for t in ('announcement_exact', 'first_receipt', 'mount_success_after_reply')]
     theorems += ['SessionWait.' + t for t in ('settled', 'first_notice', 'true_timeout', 'exited_waiters', 'receipt_preserved', 'notify_exact', 'install_refines_store', 'announce_origin')]
-    (work / 'Audit.v').write_text('Require Import SessionWait InitReply MountStartup Mountpoint AttrTarget AttrAdmission FileEnd OpenIssue DirectoryStream HeldRoot CreateCapacity CreateAdmission CheckedRowVisit VisitProgram LinkAdmission UnlinkAdmission Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority PredecessorCut ImportExtent ImportScan TakeoverBudget TakeoverReview TakeoverGraph TakeoverReceipt CleanTakeover VolumeReceipt VolumeIoReply FlushReceipt VolumeFlush LiveVolumeRead VolumeAdmission VolumeNeighbors VolumeWhole VolumePeers VolumeRootHealth NamespaceBarrier AttachmentPin AttachmentBarrier LiveFileMap FileEditAdmission FileEditReceipt FileEditBytes FileEditAllocation FileEditScope FileEditPreview FileBirth HardLink Unlink Exchange MoveReceipt RenameKeep RenameDispatch RenameGeneration EditExtent UnchangedEdit HeldFileEdit AttachmentObserve PinObservation DetachedPin RenameRefusal DirectoryObservation ReadOnlyDirectory ReadOnlyInode PinEditAdmission.\n' + ''.join(
+    theorems += ['MountAdmission.' + t for t in ('choice_exact', 'rejected_no_open', 'open_exact', 'named_exact', 'mounted_exact')]
+    (work / 'Audit.v').write_text('Require Import MountAdmission SessionWait InitReply MountStartup Mountpoint AttrTarget AttrAdmission FileEnd OpenIssue DirectoryStream HeldRoot CreateCapacity CreateAdmission CheckedRowVisit VisitProgram LinkAdmission UnlinkAdmission Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority PredecessorCut ImportExtent ImportScan TakeoverBudget TakeoverReview TakeoverGraph TakeoverReceipt CleanTakeover VolumeReceipt VolumeIoReply FlushReceipt VolumeFlush LiveVolumeRead VolumeAdmission VolumeNeighbors VolumeWhole VolumePeers VolumeRootHealth NamespaceBarrier AttachmentPin AttachmentBarrier LiveFileMap FileEditAdmission FileEditReceipt FileEditBytes FileEditAllocation FileEditScope FileEditPreview FileBirth HardLink Unlink Exchange MoveReceipt RenameKeep RenameDispatch RenameGeneration EditExtent UnchangedEdit HeldFileEdit AttachmentObserve PinObservation DetachedPin RenameRefusal DirectoryObservation ReadOnlyDirectory ReadOnlyInode PinEditAdmission.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):

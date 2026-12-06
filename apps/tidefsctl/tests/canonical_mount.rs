@@ -52,6 +52,18 @@ const ID: MemberIdentity = MemberIdentity {
 };
 const FS: DatasetId = DatasetId([4; 16]);
 fn mount_command(point: &Path, member: &Path, edit: bool, floor: u64) -> Command {
+    let mut command = canonical_mount_command(point, floor);
+    command
+        .arg(if edit {
+            "--canonical-edit"
+        } else {
+            "--read-only"
+        })
+        .arg("--devices")
+        .arg(member);
+    command
+}
+fn canonical_mount_command(point: &Path, floor: u64) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
     command
         .args(["pool", "mount", &"07".repeat(16)])
@@ -63,14 +75,7 @@ fn mount_command(point: &Path, member: &Path, edit: bool, floor: u64) -> Command
             &"04".repeat(16),
             "--minimum-generation",
             &floor.to_string(),
-            if edit {
-                "--canonical-edit"
-            } else {
-                "--read-only"
-            },
-            "--devices",
-        ])
-        .arg(member);
+        ]);
     command
 }
 fn start_mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
@@ -96,6 +101,29 @@ fn mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
         thread::sleep(Duration::from_millis(25));
     }
     guard
+}
+// Use the kernel's mount flags, not the daemon's own permission checks.
+fn kernel_mount_mode(point: &Path) -> &'static str {
+    let dev = fs::metadata(point).unwrap().dev();
+    let id = format!("{}:{}", rustix::fs::major(dev), rustix::fs::minor(dev));
+    let info = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    let mut modes = info.lines().filter_map(|line| {
+        let (fields, fs) = line.split_once(" - ")?;
+        let mut f = fields.split_ascii_whitespace();
+        if f.nth(2)? != id || fs.split_ascii_whitespace().nth(1)? != "tidefs" {
+            return None;
+        }
+        f.nth(2)?.split(',').find_map(|opt| match opt {
+            "ro" => Some("ro"),
+            "rw" => Some("rw"),
+            _ => None,
+        })
+    });
+    let mode = modes
+        .next()
+        .expect("missing kernel mount mode for this TideFS filesystem");
+    assert!(modes.next().is_none());
+    mode
 }
 fn unmount(mut guard: MountGuard) -> tempfile::TempDir {
     let point = guard.dir.as_ref().unwrap().path().join("mounted");
@@ -126,6 +154,7 @@ fn mounted_replace_survives_killed_writer_and_fresh_writable_takeover() {
     let initial = p.create_file(FS, b"tmp", b"B0").unwrap();
     drop(p);
     let mut guard = mount(dir, true, initial.generation.get());
+    assert_eq!(kernel_mount_mode(&point), "rw");
     let a = fs::File::open(point.join("old")).unwrap();
     let b = fs::OpenOptions::new()
         .read(true)
@@ -534,6 +563,79 @@ fn mounted_recovery_never_splices_a_new_file_into_an_old_root() {
     ));
     drop(reader);
     expect_refused_mount(dir, false, prior.generation.get());
+}
+
+#[test]
+#[ignore = "requires Linux inotify and TMPDIR on an admitted local filesystem"]
+fn mount_option_refusals_do_not_open_the_member() {
+    use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
+    let t = tempfile::tempdir().unwrap();
+    let member = t.path().join("member");
+    let point = t.path().join("mount");
+    fs::create_dir(&point).unwrap();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    drop(pool);
+    let initial = fs::read(&member).unwrap();
+    let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+    let wd = inotify::add_watch(&fd, &member, WatchFlags::OPEN).unwrap();
+    let mut buf = [std::mem::MaybeUninit::uninit(); 512];
+    let mut events = inotify::Reader::new(&fd, &mut buf);
+    let run = |options: &[&str], paths: usize| {
+        let mut cmd = canonical_mount_command(&point, u64::MAX);
+        cmd.args(options);
+        if paths != 0 {
+            cmd.arg("--devices");
+            for _ in 0..paths {
+                cmd.arg(&member);
+            }
+        }
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    for (flags, count) in [
+        (&[][..], 1),
+        (&["--canonical-edit", "--read-only"], 1),
+        (&["--canonical-edit", "--enable-repair-writeback"], 1),
+        (&["--read-only", "--writeback-cache"], 1),
+        (&["--canonical-edit"], 0),
+        (&["--canonical-edit"], 2),
+    ] {
+        let reason = run(flags, count);
+        assert!(!reason.is_empty());
+        assert!(
+            matches!(events.next(), Err(rustix::io::Errno::AGAIN)),
+            "{flags:?}, paths={count}: opened member on rejection: {reason}"
+        );
+    }
+    #[cfg(feature = "cluster")]
+    {
+        let reason = run(
+            &[
+                "--canonical-edit",
+                "--cluster-authority-addr",
+                "127.0.0.1:1",
+            ],
+            1,
+        );
+        assert!(
+            reason.contains("canonical mount cannot attach a cluster"),
+            "{reason}"
+        );
+        assert!(matches!(events.next(), Err(rustix::io::Errno::AGAIN)));
+    }
+    // Same CLI, path and watch. Both admitted modes reach recovery; the
+    // external floor then prevents exposure or descriptor repair.
+    for flag in ["--read-only", "--canonical-edit"] {
+        let reason = run(&[flag], 1);
+        assert!(reason.contains("RootBelowFloor"), "{reason}");
+        let e = events.next().unwrap();
+        assert_eq!(e.wd(), wd);
+        assert!(e.events().contains(ReadFlags::OPEN));
+        while events.next().is_ok() {}
+    }
+    assert!(fs::read(&member).unwrap() == initial);
 }
 
 #[test]
@@ -2244,6 +2346,7 @@ fn read_only_mount_checks_names_and_open_inodes_at_its_original_root() {
     drop(next);
     let successor = fs::read(&next_image).unwrap();
     let guard = mount(dir, false, stamp.generation.get());
+    assert_eq!(kernel_mount_mode(&point), "ro");
     let open = fs::File::open(point.join("present")).unwrap();
     let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
     let at = newest_inode_table_payload(&before);

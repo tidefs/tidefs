@@ -1,7 +1,7 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Bool.Bool Lia.
 Require Import WriterSchedule.
-Inductive mode := View | Edit.
+Require Export MountAdmission.
 
 (* Boundary: a successful namespace attachment. An interrupted or refused
    writer import is NOT necessarily a no-op; its cuts are in WriterSchedule.
