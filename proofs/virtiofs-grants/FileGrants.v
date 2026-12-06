@@ -2,8 +2,8 @@
 From Stdlib Require Import List NArith Bool Strings.String.
 Import ListNotations.
 Local Open Scope N_scope.
-Inductive op := WriteOp | ResizeOp | RenameOp | LinkOp | UnlinkOp.
-Definition bit o : N := match o with WriteOp=>1 | ResizeOp=>2 | RenameOp=>4 | LinkOp=>8 | UnlinkOp=>16 end.
+Inductive op := WriteOp | ResizeOp | RenameOp | LinkOp | UnlinkOp | CreateOp.
+Definition bit o : N := match o with WriteOp=>1 | ResizeOp=>2 | RenameOp=>4 | LinkOp=>8 | UnlinkOp=>16 | CreateOp=>32 end.
 Fixpoint grants (xs:list op) := match xs with []=>0 | x::rest=>N.lor (bit x) (grants rest) end.
 Inductive guard := Nonempty | Subset | Both (a b:guard).
 Fixpoint eval (g requested:N) e := match e with Nonempty=>negb (requested =? 0)

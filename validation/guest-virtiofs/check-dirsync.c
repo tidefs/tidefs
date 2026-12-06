@@ -158,9 +158,31 @@ static int save_and_wait(int before_rename)
     puts("TIDEFS-MOUNT:install-synced"); fflush(stdout); for (;;) pause();
 }
 
+static int create_and_wait(void)
+{
+    int dir = open("/mnt", O_RDONLY | O_DIRECTORY);
+    if (dir < 0) { perror("open create parent"); return 1; }
+    int fd = openat(dir,"fresh", O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0) { perror("exclusive create fresh"); return 1; }
+    struct stat created, named;
+    if (fstat(fd,&created) || created.st_size != 0 || created.st_nlink != 1 ||
+        (created.st_mode & 07777) != 0600) return 1;
+    unsigned char data[811], readback[812];
+    for (size_t i=0;i<sizeof(data);i++) data[i]=(unsigned char)(i*13+1);
+    if (pwrite(fd,data,sizeof(data),0)!=sizeof(data)) { perror("write through CREATE handle"); return 1; }
+    errno=0;
+    if (openat(dir,"fresh",O_CREAT|O_EXCL|O_RDWR,0600)!=-1 || errno!=EEXIST) { perror("duplicate create"); return 1; }
+    int second=openat(dir,"fresh",O_RDONLY);
+    if (second<0 || fstat(second,&named) || named.st_ino!=created.st_ino ||
+        pread(second,readback,sizeof(readback),0)!=sizeof(data) || memcmp(data,readback,sizeof(data))) return 1;
+    if (fsync(fd) || fsync(dir)) { perror("sync created file and name"); return 1; }
+    puts("TIDEFS-MOUNT:create-synced"); fflush(stdout); for (;;) pause();
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
+    if (!strcmp(argv[1], "--create-and-wait")) return create_and_wait();
     if (!strcmp(argv[1], "--stage-and-wait")) return save_and_wait(1);
     if (!strcmp(argv[1], "--install-and-wait")) return save_and_wait(0);
     if (!strcmp(argv[1], "--link-and-wait")) return link_and_wait();

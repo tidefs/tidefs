@@ -56,6 +56,23 @@ impl Ledger {
         Ok(())
     }
 
+    /// The canonical writer allocates fresh generation-based inode IDs. Refuse
+    /// a full lookup table before creating the name; do not charge on failure.
+    #[cfg(feature = "canonical-lookup")]
+    pub(super) fn with_new_lookup<T>(
+        &mut self,
+        create: impl FnOnce(&Self) -> std::result::Result<(std::num::NonZeroU64, T), i32>,
+    ) -> std::result::Result<(u64, T), i32> {
+        if self.rows.len() >= self.limit {
+            return Err(12);
+        }
+        let (id, body) = create(self)?;
+        let Entry::Vacant(slot) = self.rows.entry(id.get()) else {
+            return Err(5);
+        };
+        slot.insert(1);
+        Ok((id.get(), body))
+    }
     /// LINK needs an existing lookup and capacity for its entry reply. Reserve
     /// on the already allocated row before letting storage change anything.
     /// A failed operation does not consume credit. The mutable borrow excludes

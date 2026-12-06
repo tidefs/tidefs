@@ -149,3 +149,14 @@ done
 ```
 
 Each guest starts with two distinct files and the `resize,write,rename` grant. It truncates the staging file to zero, writes 1,301 bytes in two writes, and calls `fsync` on that file. In the first run the worker is killed here: both names must recover, with the old destination and the complete new staging contents. In the second run the guest renames the staging file over the destination and syncs the directory. A new open must see the replacement, while an already-open descriptor still reads the old bytes with a link count of zero. After worker loss only the installed name and new bytes may recover. Both runs also check that the guest cannot directly link or unlink. These tests do not cut host power or interrupt the rename in flight.
+
+## Exclusive create and worker loss
+
+With the same disposable kernel, initramfs, and worker:
+
+```sh
+cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test mounted_virtiofs \
+  linux::exclusive_guest_create_survives_worker_loss -- --exact --ignored --nocapture
+```
+
+The guest creates `fresh` with `O_CREAT|O_EXCL|O_RDWR` on a `create,write` export. It checks the empty file's mode and link count, writes 811 bytes using the returned descriptor, and verifies that repeating the exclusive open fails with `EEXIST`. A separate open sees the same inode and all 811 bytes. After the guest syncs the file and parent directory, the host kills the worker without close or unmount. An independent host reader verifies the new name and contents and both original files.

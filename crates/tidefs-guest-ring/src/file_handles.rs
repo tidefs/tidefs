@@ -72,13 +72,33 @@ impl Handles {
         self.register(|| capture().map(Kind::RootDir))
     }
     fn register(&mut self, prepare: impl FnOnce() -> Result<Kind, i32>) -> Result<u64, i32> {
-        let slots = self.rows.len();
-        let limit = 128;
-        let last = self.last;
-        let h = include!("open-next.inc").ok_or(24)?;
+        let h = self.next_handle()?;
         self.rows.insert(h, prepare()?);
         self.last = h;
         Ok(h)
+    }
+    fn next_handle(&self) -> Result<u64, i32> {
+        let slots = self.rows.len();
+        let limit = 128;
+        let last = self.last;
+        include!("open-next.inc").ok_or(24)
+    }
+    /// Both handle capacity and serial availability must precede the mutation.
+    pub(super) fn create_open<T>(
+        &mut self,
+        mode: u32,
+        create: impl FnOnce(&Self) -> Result<(u64, T), i32>,
+    ) -> Result<(u64, T), i32> {
+        let h = self.next_handle()?;
+        let (node, body) = create(self)?;
+        self.rows.insert(h, Kind::Regular(node, mode));
+        self.last = h;
+        Ok((h, body))
+    }
+    pub(super) fn references(&self, node: u64) -> bool {
+        self.rows
+            .values()
+            .any(|k| matches!(k,Kind::Regular(n,_) if *n==node))
     }
     pub(super) fn holds(&self, node: u64, fh: u64) -> bool {
         self.mode(node, fh).is_some()

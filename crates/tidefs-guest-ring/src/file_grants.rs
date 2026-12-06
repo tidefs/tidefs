@@ -9,6 +9,7 @@ impl FileGrants {
     pub const RESIZE: Self = Self(2);
     pub const RENAME: Self = Self(4);
     pub const LINK: Self = Self(8);
+    pub const CREATE: Self = Self(32);
     pub const UNLINK: Self = Self(16);
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -20,7 +21,10 @@ impl FileGrants {
         self.permits(Self::WRITE) || self.permits(Self::RESIZE)
     }
     pub(super) fn writable_root(self) -> bool {
-        self.permits(Self::RENAME) || self.permits(Self::LINK) || self.permits(Self::UNLINK)
+        self.permits(Self::RENAME)
+            || self.permits(Self::LINK)
+            || self.permits(Self::UNLINK)
+            || self.permits(Self::CREATE)
     }
     /// A nonempty, comma-separated list. Reject unknown names and duplicates;
     /// never default to wider authority on malformed supervisor input.
@@ -32,6 +36,7 @@ impl FileGrants {
                 "resize" => Self::RESIZE,
                 "rename" => Self::RENAME,
                 "link" => Self::LINK,
+                "create" => Self::CREATE,
                 "unlink" => Self::UNLINK,
                 _ => return None,
             };
@@ -55,8 +60,9 @@ mod tests {
             ("rename", G::RENAME),
             ("link", G::LINK),
             ("unlink", G::UNLINK),
+            ("create", G::CREATE),
         ];
-        for mask in 1..32 {
+        for mask in 1..64 {
             let mut list = Vec::new();
             for (i, (name, _)) in ops.iter().enumerate() {
                 if mask & (1 << i) != 0 {
@@ -75,7 +81,10 @@ mod tests {
             );
             assert_eq!(
                 g.writable_root(),
-                list.contains(&"rename") || list.contains(&"link") || list.contains(&"unlink")
+                list.contains(&"rename")
+                    || list.contains(&"link")
+                    || list.contains(&"unlink")
+                    || list.contains(&"create")
             );
         }
         for text in [
@@ -87,7 +96,7 @@ mod tests {
             "write, write",
             "write,write",
             "WRITE",
-            "write,create",
+            "write,mkdir",
             "unlink\0",
         ] {
             assert_eq!(G::parse(text), None);

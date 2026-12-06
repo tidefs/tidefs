@@ -45,7 +45,7 @@ fn number<T: std::str::FromStr>(v: &OsStr) -> io::Result<T> {
 }
 const USAGE: &str = concat!(
     "expected: MEMBER_PATH POOL_ID MEMBER_ID DATASET_ID MIN_GENERATION ",
-    "VMM_PID GUEST_UID GUEST_GID GPA LENGTH FILE_OFFSET MAX_NODES [--allow-unlink|--allow-rename|--allow-write|--allow-resize|--allow-link EXACT_ROOT_DIGEST | --allow-ops OP[,OP...] EXACT_ROOT_DIGEST]"
+    "VMM_PID GUEST_UID GUEST_GID GPA LENGTH FILE_OFFSET MAX_NODES [--allow-unlink|--allow-rename|--allow-write|--allow-resize|--allow-link|--allow-create EXACT_ROOT_DIGEST | --allow-ops OP[,OP...] EXACT_ROOT_DIGEST]"
 );
 /// Receives one datagram from the supervisor, never from the vhost frontend.
 fn handoff(input: impl AsFd, pid: i32, window: FileRamWindow) -> io::Result<(UnixStream, File)> {
@@ -97,6 +97,7 @@ pub(super) fn run() -> io::Result<FileQueueBases> {
         }
         [args @ .., flag, d] if args.len() == 12 => {
             let g = match flag.to_str() {
+                Some("--allow-create") => FileGrants::CREATE,
                 Some("--allow-write") => FileGrants::WRITE,
                 Some("--allow-resize") => FileGrants::RESIZE,
                 Some("--allow-rename") => FileGrants::RENAME,

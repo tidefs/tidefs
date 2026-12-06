@@ -52,6 +52,12 @@ The worker checks lookup-reference capacity before changing storage. A successfu
 
 ### Combine operations on one export
 
-Pass `--allow-ops resize,write,rename HEX_ROOT_DIGEST` to authorize all three operations in one attachment. The list can contain `resize`, `write`, `rename`, `link`, and `unlink`. Unknown names, repeated names and empty entries are errors. Omitting the grant still selects a read-only export. The `--allow-NAME` forms continue to grant one operation each.
+Pass `--allow-ops resize,write,rename HEX_ROOT_DIGEST` to authorize all three operations in one attachment. The list can contain `create`, `resize`, `write`, `rename`, `link`, and `unlink`. Unknown names, repeated names and empty entries are errors. Omitting the grant still selects a read-only export. The `--allow-NAME` forms continue to grant one operation each.
 
 Grants apply to the exported root, not to particular paths or an enforced sequence of calls. In particular, `rename` includes replacement: omitting `unlink` does not prevent a rename from displacing its destination. The supervisor must choose the operations and trusted root digest; the guest cannot add either. To replace a file using an existing staging file, sync the staging file after writing it, rename it over the destination, then sync the parent directory. This profile does not create the staging file.
+
+### Create an exclusive regular file
+
+Use `--allow-ops create,write HEX_ROOT_DIGEST` to let the guest open a new file in the exported root with `O_CREAT|O_EXCL|O_RDWR` and mode `0600`. The returned descriptor can write the file immediately. `--allow-create` alone permits a read-only create with mode `0400`; it does not grant writes. The effective mode after umask must match the export's owner-only mode. Nonexclusive creation, creation with append or truncate, and creation outside the root are not supported.
+
+The worker checks capacity for both the open handle and the lookup reference before asking storage to create the file. A successful response supplies both. An occupied name is never replaced. If the response is lost after storage commits, inspect the name before retrying; failure to receive a descriptor does not prove that the name is absent.

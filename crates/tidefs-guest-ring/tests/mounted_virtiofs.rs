@@ -334,6 +334,11 @@ mod linux {
     fn synced_install_preserves_old_open_reader() {
         mount_probe(Probe::InstallCut);
     }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn exclusive_guest_create_survives_worker_loss() {
+        mount_probe(Probe::CreateCut);
+    }
     #[derive(PartialEq, Eq, Clone, Copy)]
     enum Probe {
         ReadOnly,
@@ -344,6 +349,7 @@ mod linux {
         LinkCut,
         StageCut,
         InstallCut,
+        CreateCut,
     }
     fn mount_probe(probe: Probe) {
         let edit = probe != Probe::ReadOnly;
@@ -356,6 +362,7 @@ mod linux {
             Probe::WriteCut => ("write", Some("write-synced")),
             Probe::ResizeCut => ("resize", Some("resize-synced")),
             Probe::LinkCut => ("link", Some("link-synced")),
+            Probe::CreateCut => ("create", Some("create-synced")),
             Probe::StageCut => ("stage", Some("stage-synced")),
             Probe::InstallCut => ("install", Some("install-synced")),
         };
@@ -497,7 +504,9 @@ mod linux {
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>();
-                if save {
+                if probe == Probe::CreateCut {
+                    cmd.args(["--allow-ops", "create,write"]);
+                } else if save {
                     cmd.args(["--allow-ops", "resize,write,rename"]);
                 } else {
                     cmd.arg(format!("--allow-{mode}"));
@@ -593,6 +602,23 @@ mod linux {
             let mut view =
                 AttachedNamespace::read_only(&member, id, dataset, stamp.generation.get() + 2)
                     .unwrap();
+            if probe == Probe::CreateCut {
+                let fresh = view.lookup_entry(b"fresh").unwrap();
+                assert_eq!((fresh.size, fresh.links), (811, 1));
+                let expected = (0..811).map(|i| (i * 13 + 1) as u8).collect::<Vec<_>>();
+                assert_eq!(view.read(fresh.inode, 0, 4096).unwrap(), expected);
+                let records = view.lookup_entry(b"records").unwrap();
+                assert_ne!(fresh.inode, records.inode);
+                let bytes = (0..63)
+                    .map(|i| format!("{i:04}\0{:059}", i + 1))
+                    .collect::<String>();
+                assert_eq!(view.read(records.inode, 0, 4096).unwrap(), bytes.as_bytes());
+                let other = view.lookup_entry(b"other").unwrap();
+                assert_eq!(view.read(other.inode, 0, 4096).unwrap(), b"second");
+                assert_eq!(view.entries().unwrap().len(), 3);
+                eprintln!("mounted create: recovered exclusive new file and both neighbors after file and directory fsync");
+                return;
+            }
             if save {
                 let expected = (0..1301).map(|i| (i * 19 + 5) as u8).collect::<Vec<_>>();
                 let dst = view.lookup_entry(b"other").unwrap();

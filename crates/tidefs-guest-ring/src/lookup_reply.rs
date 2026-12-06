@@ -145,6 +145,8 @@ struct Persona {
     grant: Grant,
 }
 
+#[path = "file_create.rs"]
+mod file_create;
 #[path = "file_link.rs"]
 mod file_link;
 #[path = "file_rename.rs"]
@@ -422,6 +424,27 @@ fn ordinary(
         return Err(invalid("unsupported segmented reply"));
     }
     match (word(4), input.len(), chain.capacity) {
+        (35, 1..=272, 144) => {
+            let mut raw = [0; 272];
+            let arg = &mut raw[..input.len()];
+            mem.read_slice(arg, input.start).map_err(io::Error::other)?;
+            return match file_create::apply(
+                view,
+                handles,
+                credits,
+                persona,
+                request_owner,
+                node,
+                arg,
+            ) {
+                Ok(bytes) => {
+                    let written = 160;
+                    let errno = 0;
+                    include!("read-data.inc")
+                }
+                Err(errno) => include!("lookup-negative.inc"),
+            };
+        }
         (13, 1..=264, 128) => {
             let mut raw = [0; 264];
             let arg = &mut raw[..input.len()];
