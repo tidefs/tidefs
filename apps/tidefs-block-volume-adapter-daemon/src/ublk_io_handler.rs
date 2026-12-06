@@ -234,7 +234,7 @@ impl UblkIoHandler {
         raw_flags: u32,
         write_buf: Option<&[u8]>,
     ) -> UblkIoHandlerResult {
-        use crate::storage_backend::flush_receipt::{route, Route};
+        use crate::flush_receipt::{route, Route};
         match route(
             desc.count_or_zones == 0,
             raw_flags & UBLK_IO_F_FUA != 0,
@@ -334,7 +334,7 @@ impl UblkIoHandler {
                 self.error_ops += 1;
                 self.barrier_audit.record(kind, BarrierResult::Failed);
                 Err(UblkIoHandlerResult::Refused {
-                    errno: crate::storage_backend::flush_receipt::raw_errno(&error),
+                    errno: crate::flush_receipt::raw_errno(&error),
                 })
             }
         }

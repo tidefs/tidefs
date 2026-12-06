@@ -581,15 +581,14 @@ pub fn reap_ublk_completions(
 mod dispatch_tests {
     use super::*;
     use std::io::Write;
-    use std::os::fd::AsRawFd;
+    use std::os::fd::AsFd;
     use tempfile::tempfile;
 
-    fn create_tempfile_with_data(data: &[u8]) -> (std::fs::File, std::os::fd::RawFd) {
+    fn create_tempfile_with_data(data: &[u8]) -> std::fs::File {
         let mut f = tempfile().expect("tempfile");
         f.write_all(data).expect("write data");
         f.flush().expect("flush");
-        let fd = f.as_raw_fd();
-        (f, fd)
+        f
     }
 
     #[test]
@@ -634,8 +633,8 @@ mod dispatch_tests {
         use crate::ublk_io_uring::UblkIoUringDispatcher;
 
         let data = vec![0u8; 8192];
-        let (_f, fd) = create_tempfile_with_data(&data);
-        let mut dispatcher = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+        let file = create_tempfile_with_data(&data);
+        let mut dispatcher = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
 
         let payload: Vec<u8> = (0..512u16).map(|i| i as u8).collect();
         dispatcher.write_at(0, &payload).expect("write_at");

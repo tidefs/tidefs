@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as work:
         source = sp.check_output(['rocq', 'compile', '-q', name], cwd=work, text=True)
     sp.run(['rocqchk', '-silent', 'EmitFlushReceipt', 'EmitRotation', 'TakeoverBudget', 'TakeoverReceipt', 'EmitPairEvidence'], cwd=work, check=True)
     claims = ('failed_never_receipts', 'success_uses_current', 'flushed_floor',
-              'raw_negative', 'raw_preserved', 'barrier_only_exact',
+              'raw_negative', 'raw_preserved', 'barrier_only_exact', 'barrier_result_exact',
               'RootPublication.torn_backup_requires_prior_primary',
               'RootPublication.first_rotation', 'RootPublication.rotation_exact',
               'RootPublication.predecessor_repair_then_rotate', 'TakeoverBudget.generation_exact',

@@ -4603,6 +4603,12 @@ pub struct BlockVolumeFileImage {
     next_receipt_counter: u64,
 }
 
+impl std::os::fd::AsFd for BlockVolumeFileImage {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.file.as_fd()
+    }
+}
+
 impl BlockVolumeFileImage {
     /// Return the raw file descriptor of the backing file for io_uring
     /// or other low-level I/O dispatch.

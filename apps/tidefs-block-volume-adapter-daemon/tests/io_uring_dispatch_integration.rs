@@ -7,8 +7,7 @@
 //! Gate: BLOCK_VOLUME_UBLK_IO_URING_DISPATCH_GATE_OW_301M
 
 use std::io::Write;
-use std::os::fd::AsRawFd;
-use std::os::fd::RawFd;
+use std::os::fd::AsFd;
 use tempfile::tempfile;
 
 use tidefs_block_volume_adapter_core::{BlockVolumeGeometryRecord, BlockVolumeId};
@@ -26,12 +25,11 @@ fn geometry(block_count: usize) -> BlockVolumeGeometryRecord {
     BlockVolumeGeometryRecord::new(BlockVolumeId::new(9001), BLOCK_SIZE, block_count, 1)
 }
 
-fn create_tempfile_fd(size_bytes: usize) -> (std::fs::File, RawFd) {
+fn create_backing_file(size_bytes: usize) -> std::fs::File {
     let mut f = tempfile().expect("tempfile");
     f.set_len(size_bytes as u64).expect("ftruncate");
     f.flush().expect("flush");
-    let fd = f.as_raw_fd();
-    (f, fd)
+    f
 }
 
 fn read_desc(block: usize) -> UblkSrvIoDesc {
@@ -48,8 +46,8 @@ fn read_desc(block: usize) -> UblkSrvIoDesc {
 
 #[test]
 fn dispatcher_new_with_tempfile_fd_succeeds() {
-    let (_f, fd) = create_tempfile_fd(BLOCK_SIZE * 16);
-    let dispatcher = UblkIoUringDispatcher::new(fd);
+    let file = create_backing_file(BLOCK_SIZE * 16);
+    let dispatcher = UblkIoUringDispatcher::new(file.as_fd());
     assert!(
         dispatcher.is_ok(),
         "dispatcher new should succeed with valid fd"
@@ -58,8 +56,8 @@ fn dispatcher_new_with_tempfile_fd_succeeds() {
 
 #[test]
 fn dispatcher_starts_with_zero_counters() {
-    let (_f, fd) = create_tempfile_fd(BLOCK_SIZE * 16);
-    let d = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+    let file = create_backing_file(BLOCK_SIZE * 16);
+    let d = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
     assert_eq!(d.bytes_read, 0);
     assert_eq!(d.bytes_written, 0);
     assert_eq!(d.completed_ops, 0);
@@ -73,8 +71,8 @@ fn dispatcher_starts_with_zero_counters() {
 
 #[test]
 fn write_then_read_single_block_roundtrip() {
-    let (_f, fd) = create_tempfile_fd(BLOCK_SIZE * 16);
-    let mut d = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+    let file = create_backing_file(BLOCK_SIZE * 16);
+    let mut d = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
 
     let payload: Vec<u8> = (0..BLOCK_SIZE).map(|i| (i % 251) as u8).collect();
     let mut read_buf = vec![0u8; BLOCK_SIZE];
@@ -98,9 +96,296 @@ fn write_then_read_single_block_roundtrip() {
 // ── 3. dispatch_ublk_io_descriptor read path ─────────────────────────
 
 #[test]
+fn backing_outlives_the_callers_file() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_ublk_abi::{UBLK_IO_F_FUA, UBLK_IO_OP_WRITE};
+    let (mut ring, witness) = {
+        let file = create_backing_file(BLOCK_SIZE);
+        (
+            UblkIoUringDispatcher::new(file.as_fd()).unwrap(),
+            file.try_clone().unwrap(),
+        )
+    };
+    ring.write_at(0, b"kept").unwrap();
+    let barrier = io_desc(UBLK_IO_OP_WRITE, UBLK_IO_F_FUA, 0, 0, 0);
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut ring, barrier, geometry(1), None),
+        Ok(0)
+    );
+    let mut bytes = [0; 4];
+    witness.read_exact_at(&mut bytes, 0).unwrap();
+    assert_eq!(&bytes, b"kept");
+    assert_eq!((ring.bytes_written, ring.flush_ops), (4, 1));
+}
+
+#[test]
+fn direct_empty_fua_flushes_once_without_data_io() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_ublk_abi::{UBLK_IO_F_FUA, UBLK_IO_OP_WRITE};
+    let file = create_backing_file(BLOCK_SIZE);
+    file.write_all_at(b"kept", 0).unwrap();
+    let mut ring = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+    let empty = |start, flags| io_desc(UBLK_IO_OP_WRITE, flags, start, 0, 0);
+    for (desc, err) in [
+        (empty(0, 0), UblkIoDispatchError::ZeroLengthDataOperation),
+        (
+            empty(1, UBLK_IO_F_FUA),
+            UblkIoDispatchError::ZeroLengthDataOperation,
+        ),
+        (
+            empty(0, UBLK_IO_F_FUA | (1 << 31)),
+            UblkIoDispatchError::UnsupportedFlags,
+        ),
+    ] {
+        assert_eq!(
+            dispatch_ublk_io_descriptor(&mut ring, desc, geometry(1), None),
+            Err(err)
+        );
+    }
+    assert_eq!((ring.completed_ops, ring.queue_processed()), (0, false));
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut ring, empty(0, UBLK_IO_F_FUA), geometry(1), None),
+        Ok(0)
+    );
+    assert_eq!(
+        (
+            ring.completed_ops,
+            ring.flush_ops,
+            ring.write_ops,
+            ring.bytes_written
+        ),
+        (1, 1, 0, 0)
+    );
+    let mut actual = [0; 4];
+    file.read_exact_at(&mut actual, 0).unwrap();
+    assert_eq!(&actual, b"kept");
+}
+
+#[test]
+fn direct_empty_fua_preserves_access_and_flush_errors() {
+    use std::os::unix::net::UnixStream;
+    use tidefs_ublk_abi::{UBLK_IO_F_FUA, UBLK_IO_OP_WRITE};
+    let desc = io_desc(UBLK_IO_OP_WRITE, UBLK_IO_F_FUA, 0, 0, 0);
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    let ro = std::fs::File::open(tmp.path()).unwrap();
+    let mut reader = UblkIoUringDispatcher::new(ro.as_fd()).unwrap();
+    use tidefs_block_volume_adapter_daemon::ublk_io_uring::UblkIoUringDispatcherError::BackingStoreError;
+    let expected = UblkIoDispatchError::IoUring(BackingStoreError(-libc::EBADF));
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut reader, desc, geometry(1), None),
+        Err(expected)
+    );
+    assert!(!reader.queue_processed());
+    // Append mode cannot redirect a write that carries no data.
+    let append = std::fs::OpenOptions::new()
+        .append(true)
+        .open(tmp.path())
+        .unwrap();
+    let mut append_ring = UblkIoUringDispatcher::new(append.as_fd()).unwrap();
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut append_ring, desc, geometry(1), None),
+        Ok(0)
+    );
+    assert_eq!(
+        (
+            append_ring.flush_ops,
+            append_ring.write_ops,
+            append.metadata().unwrap().len()
+        ),
+        (1, 0, 0)
+    );
+    let (a, _b) = UnixStream::pair().unwrap();
+    let mut failed = UblkIoUringDispatcher::new(a.as_fd()).unwrap();
+    let flush_error = failed.flush().unwrap_err();
+    let mut scratch = [0xa7; 4];
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut failed, desc, geometry(1), Some(&mut scratch)),
+        Err(UblkIoDispatchError::IoUring(flush_error))
+    );
+    assert_eq!(
+        (
+            failed.error_ops,
+            failed.write_ops,
+            failed.flush_ops,
+            scratch
+        ),
+        (2, 0, 0, [0xa7; 4])
+    );
+}
+
+#[test]
+fn queue_empty_fua_checks_write_access_before_issuing_flush() {
+    use tidefs_block_volume_adapter_daemon::{DataQueueWorker, DataQueueWorkerError};
+    use tidefs_ublk_abi::{UBLK_IO_F_FUA, UBLK_IO_OP_WRITE};
+    let temp = tempfile::NamedTempFile::new().unwrap();
+    let ro = std::fs::File::open(temp.path()).unwrap();
+    let mut ring = UblkIoUringDispatcher::new(ro.as_fd()).unwrap();
+    let mut worker = DataQueueWorker::new(0, geometry(1));
+    let desc = io_desc(UBLK_IO_OP_WRITE, UBLK_IO_F_FUA, 0, 0, 0);
+    assert_eq!(
+        worker
+            .process_one_io_uring(&mut ring, 0, &desc, None, None)
+            .unwrap_err(),
+        DataQueueWorkerError::BackingStoreError(-libc::EBADF)
+    );
+    assert!(!ring.queue_processed());
+    assert_eq!(
+        (worker.write_ops, worker.error_ops, worker.completed_ops),
+        (0, 1, 0)
+    );
+    let mut rw_ring = UblkIoUringDispatcher::new(temp.as_file().as_fd()).unwrap();
+    let entry = worker
+        .process_one_io_uring(&mut rw_ring, 1, &desc, None, None)
+        .unwrap();
+    assert_eq!((entry.io_cmd.result, entry.byte_count), (0, 0));
+    assert_eq!(
+        (rw_ring.write_ops, rw_ring.flush_ops, rw_ring.bytes_written),
+        (0, 1, 0)
+    );
+}
+
+#[test]
+fn descriptor_projection_refuses_partial_sectors_before_io() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_ublk_abi::{
+        UBLK_IO_F_FUA, UBLK_IO_OP_DISCARD, UBLK_IO_OP_WRITE, UBLK_IO_OP_WRITE_ZEROES,
+    };
+    let file = create_backing_file(4096);
+    file.write_all_at(&[0x42; 4096], 0).unwrap();
+    let mut d = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+    let geo = BlockVolumeGeometryRecord::new(BlockVolumeId::new(1), 768, 4, 1);
+    let mut buf = [0x5e; 768];
+    for (op, flags) in [
+        (UBLK_IO_OP_WRITE, UBLK_IO_F_FUA),
+        (UBLK_IO_OP_READ, 0),
+        (UBLK_IO_OP_DISCARD, 0),
+        (UBLK_IO_OP_WRITE_ZEROES, 0),
+    ] {
+        let data = op == UBLK_IO_OP_READ || op == UBLK_IO_OP_WRITE;
+        let r = dispatch_ublk_io_descriptor(
+            &mut d,
+            io_desc(op, flags, 1, 1, if data { 0x2000_0000 } else { 0 }),
+            geo,
+            if data { Some(&mut buf) } else { None },
+        );
+        assert_eq!(
+            (r, d.completed_ops),
+            (Err(UblkIoDispatchError::SectorRangeNotBlockAligned), 0)
+        );
+    }
+    let mut actual = [0; 4096];
+    file.read_exact_at(&mut actual, 0).unwrap();
+    assert!(actual.iter().all(|&b| b == 0x42));
+    assert!(buf.iter().all(|&b| b == 0x5e));
+}
+
+#[test]
+fn descriptor_projection_three_sectors_name_the_final_block() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_ublk_abi::{UBLK_IO_F_FUA, UBLK_IO_OP_WRITE};
+    let file = create_backing_file(4608);
+    file.write_all_at(&[0xab; 4608], 0).unwrap();
+    let mut d = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+    let geo = BlockVolumeGeometryRecord::new(BlockVolumeId::new(1), 1536, 3, 1);
+    let mut payload = [0x7d; 1536];
+    let write = |sector| io_desc(UBLK_IO_OP_WRITE, UBLK_IO_F_FUA, sector, 3, 0x2000_0000);
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut d, write(6), geo, Some(&mut payload)),
+        Ok(1536)
+    );
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut d, write(9), geo, Some(&mut payload)),
+        Err(UblkIoDispatchError::OutOfRange)
+    );
+    assert_eq!((d.bytes_written, d.flush_ops), (1536, 1));
+    let mut actual = [0; 4608];
+    file.read_exact_at(&mut actual, 0).unwrap();
+    assert!(actual[..3072].iter().all(|&b| b == 0xab));
+    assert_eq!(&actual[3072..], &payload);
+    assert_eq!(file.metadata().unwrap().len(), 4608);
+}
+
+#[test]
+fn descriptor_window_uses_only_the_requested_block() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_ublk_abi::{UBLK_IO_F_FUA, UBLK_IO_OP_WRITE};
+    let file = create_backing_file(BLOCK_SIZE * 3);
+    file.write_all_at(&vec![0x4c; 3 * BLOCK_SIZE], 0).unwrap();
+    let mut d = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+    let geo = geometry(3);
+    let mut read = vec![0xaa; 2 * BLOCK_SIZE];
+    let r = dispatch_ublk_io_descriptor(&mut d, read_desc(1), geo, Some(&mut read));
+    let write = io_desc(
+        UBLK_IO_OP_WRITE,
+        UBLK_IO_F_FUA,
+        SECTORS_PER_BLOCK as u64,
+        SECTORS_PER_BLOCK,
+        0x2000_0000,
+    );
+    let mut payload = vec![0x5e; 2 * BLOCK_SIZE];
+    payload[BLOCK_SIZE..].fill(0x33);
+    let w = dispatch_ublk_io_descriptor(&mut d, write, geo, Some(&mut payload));
+    assert_eq!((r, w), (Ok(BLOCK_SIZE), Ok(BLOCK_SIZE)));
+    assert!(read[..BLOCK_SIZE].iter().all(|&b| b == 0x4c));
+    assert!(read[BLOCK_SIZE..].iter().all(|&b| b == 0xaa));
+    let mut disk = vec![0; 3 * BLOCK_SIZE];
+    file.read_exact_at(&mut disk, 0).unwrap();
+    assert!(disk[..BLOCK_SIZE]
+        .iter()
+        .chain(&disk[2 * BLOCK_SIZE..])
+        .all(|&b| b == 0x4c));
+    assert!(disk[BLOCK_SIZE..2 * BLOCK_SIZE].iter().all(|&b| b == 0x5e));
+    assert_eq!(
+        (d.bytes_read, d.bytes_written, d.flush_ops),
+        (BLOCK_SIZE as u64, BLOCK_SIZE as u64, 1)
+    );
+}
+
+#[test]
+fn descriptor_window_refuses_short_buffers_before_io() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_ublk_abi::{UBLK_IO_F_FUA, UBLK_IO_OP_WRITE};
+    let file = create_backing_file(BLOCK_SIZE);
+    let mut d = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+    let write = io_desc(
+        UBLK_IO_OP_WRITE,
+        UBLK_IO_F_FUA,
+        0,
+        SECTORS_PER_BLOCK,
+        0x2000_0000,
+    );
+    let mut dst = [0x88];
+    let mut src = [0x42];
+    let denied = Err(UblkIoDispatchError::BufferTooSmall {
+        expected: BLOCK_SIZE,
+        available: 1,
+    });
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut d, read_desc(0), geometry(1), Some(&mut dst)),
+        denied
+    );
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut d, write, geometry(1), Some(&mut src)),
+        denied
+    );
+    let mut actual = [0xff];
+    file.read_exact_at(&mut actual, 0).unwrap();
+    assert_eq!(
+        (
+            dst,
+            actual,
+            d.completed_ops,
+            d.flush_ops,
+            d.queue_processed()
+        ),
+        ([0x88], [0], 0, 0, false)
+    );
+}
+
+#[test]
 fn dispatch_descriptor_read_returns_correct_data() {
-    let (_f, fd) = create_tempfile_fd(BLOCK_SIZE * 16);
-    let mut d = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+    let file = create_backing_file(BLOCK_SIZE * 16);
+    let mut d = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
     let geo = geometry(16);
 
     let wpayload: Vec<u8> = (0..BLOCK_SIZE).map(|i| (i % 256) as u8).collect();
@@ -124,8 +409,8 @@ fn dispatch_descriptor_read_returns_correct_data() {
 
 #[test]
 fn batch_submit_write_flush_reap_counters() {
-    let (_f, fd) = create_tempfile_fd(BLOCK_SIZE * 16);
-    let mut d = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+    let file = create_backing_file(BLOCK_SIZE * 16);
+    let mut d = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
 
     let wpayload: Vec<u8> = (0..BLOCK_SIZE).map(|i| (i % 253) as u8).collect();
 
@@ -155,8 +440,8 @@ fn batch_submit_write_flush_reap_counters() {
 
 #[test]
 fn reap_ublk_completions_returns_correct_ublk_cmds() {
-    let (_f, fd) = create_tempfile_fd(BLOCK_SIZE * 16);
-    let mut d = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+    let file = create_backing_file(BLOCK_SIZE * 16);
+    let mut d = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
 
     let wpayload: Vec<u8> = (b'A'..=b'Z').cycle().take(BLOCK_SIZE).collect();
 
@@ -195,8 +480,8 @@ fn reap_ublk_completions_returns_correct_ublk_cmds() {
 
 #[test]
 fn flush_only_reap_returns_ok() {
-    let (_f, fd) = create_tempfile_fd(BLOCK_SIZE * 16);
-    let mut d = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+    let file = create_backing_file(BLOCK_SIZE * 16);
+    let mut d = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
 
     d.submit_flush().expect("submit_flush");
     d.submit_and_wait(1).expect("submit_and_wait");
@@ -213,8 +498,8 @@ fn flush_only_reap_returns_ok() {
 
 #[test]
 fn multi_block_writes_then_reads_verify_counters() {
-    let (_f, fd) = create_tempfile_fd(BLOCK_SIZE * 16);
-    let mut d = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+    let file = create_backing_file(BLOCK_SIZE * 16);
+    let mut d = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
 
     let payload_a: Vec<u8> = vec![0xAA; BLOCK_SIZE];
     let payload_b: Vec<u8> = vec![0xBB; BLOCK_SIZE];
@@ -251,8 +536,8 @@ fn multi_block_writes_then_reads_verify_counters() {
 
 #[test]
 fn discard_and_write_zeroes_ops_update_counters() {
-    let (_f, fd) = create_tempfile_fd(BLOCK_SIZE * 16);
-    let mut d = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+    let file = create_backing_file(BLOCK_SIZE * 16);
+    let mut d = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
 
     let payload: Vec<u8> = vec![0xCC; BLOCK_SIZE * 4];
     d.write_at(0, &payload).expect("write");
@@ -280,8 +565,8 @@ fn discard_and_write_zeroes_ops_update_counters() {
 
 #[test]
 fn dispatch_descriptor_rejects_out_of_range() {
-    let (_f, fd) = create_tempfile_fd(BLOCK_SIZE * 4);
-    let mut d = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+    let file = create_backing_file(BLOCK_SIZE * 4);
+    let mut d = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
     let geo = geometry(4);
     let mut buf = vec![0u8; BLOCK_SIZE];
 
@@ -295,8 +580,8 @@ fn dispatch_descriptor_rejects_out_of_range() {
 
 #[test]
 fn dispatch_descriptor_rejects_unaligned() {
-    let (_f, fd) = create_tempfile_fd(BLOCK_SIZE * 4);
-    let mut d = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+    let file = create_backing_file(BLOCK_SIZE * 4);
+    let mut d = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
     let geo = geometry(4);
     let mut buf = vec![0u8; BLOCK_SIZE];
 
@@ -310,9 +595,43 @@ fn dispatch_descriptor_rejects_unaligned() {
 }
 
 #[test]
+fn ordinary_flush_shape_direct_counts_only_valid_descriptors() {
+    let file = create_backing_file(BLOCK_SIZE);
+    let mut ring = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+    let mut results = Vec::new();
+    for (start, count, addr) in [
+        (0, 0, 0),
+        (u64::MAX, 0, 0),
+        (0, 0, 4096),
+        (u64::MAX, 0, 4096),
+        (1, 0, 0),
+        (u64::MAX, 1, 4096),
+    ] {
+        let d = io_desc(UBLK_IO_OP_FLUSH, 0, start, count, addr);
+        let result = dispatch_ublk_io_descriptor(&mut ring, d, geometry(1), None);
+        results.push((result, ring.flush_ops));
+    }
+    assert_eq!(
+        results,
+        [
+            (Ok(0), 1),
+            (Ok(0), 2),
+            (Err(UblkIoDispatchError::UnexpectedBufferAddress), 2),
+            (Err(UblkIoDispatchError::UnexpectedBufferAddress), 2),
+            (Err(UblkIoDispatchError::RangeOnFlush), 2),
+            (Err(UblkIoDispatchError::RangeOnFlush), 2)
+        ]
+    );
+    assert_eq!(
+        (ring.read_ops, ring.write_ops, ring.completed_ops),
+        (0, 0, 2)
+    );
+}
+
+#[test]
 fn dispatch_descriptor_rejects_flush_with_range() {
-    let (_f, fd) = create_tempfile_fd(BLOCK_SIZE * 4);
-    let mut d = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+    let file = create_backing_file(BLOCK_SIZE * 4);
+    let mut d = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
     let geo = geometry(4);
 
     let desc = io_desc(UBLK_IO_OP_FLUSH, 0, 8, 0, 0);

@@ -327,6 +327,8 @@ pub enum UblkIoHandlerError {
     ZeroLengthDataOperation,
     /// Data operations (read/write) require a buffer address.
     MissingBufferAddress,
+    /// An ordinary flush cannot name a data buffer.
+    UnexpectedBufferAddress,
     /// Non-data ops (flush) must not carry range information.
     RangeOnFlush,
     /// Backend I/O error.
@@ -342,6 +344,7 @@ impl UblkIoHandlerError {
             Self::FuaOnlyValidForWrite
             | Self::ZeroLengthDataOperation
             | Self::MissingBufferAddress
+            | Self::UnexpectedBufferAddress
             | Self::RangeOnFlush => libc::EINVAL,
             Self::BackendIoError(errno) => errno,
         }
@@ -441,10 +444,11 @@ fn dispatch_flush(
     backend: &mut dyn UblkIoBackend,
     desc: &UblkIoDescriptor,
 ) -> Result<UblkIoDispatchResult, UblkIoHandlerError> {
-    if desc.start_sector != 0 || desc.sector_count != 0 {
-        return Err(UblkIoHandlerError::RangeOnFlush);
-    }
-
+    use crate::flush_descriptor::{validate, Error};
+    validate(desc.start_sector, desc.sector_count, desc.buffer_addr).map_err(|why| match why {
+        Error::Range => UblkIoHandlerError::RangeOnFlush,
+        Error::BufferAddress => UblkIoHandlerError::UnexpectedBufferAddress,
+    })?;
     match backend.flush() {
         Ok(()) => Ok(UblkIoDispatchResult::Completed { byte_count: 0 }),
         Err(e) => Err(UblkIoHandlerError::BackendIoError(
@@ -1130,6 +1134,36 @@ mod tests {
             UblkIoDispatchResult::Completed { byte_count: 0 }
         ));
         assert_eq!(backend.flush_count, 1);
+    }
+
+    #[test]
+    fn ordinary_flush_shape_runtime_counts_only_valid_descriptors() {
+        let mut backend = TestBackend::new(4096);
+        let mut results = Vec::new();
+        for (start, count, addr) in [
+            (0, 0, 0),
+            (u64::MAX, 0, 0),
+            (0, 0, 4096),
+            (u64::MAX, 0, 4096),
+            (1, 0, 0),
+            (u64::MAX, 1, 4096),
+        ] {
+            let d = make_desc(1, 7, UBLK_IO_OP_FLUSH, 0, start, count, addr);
+            let r = dispatch_io(&mut backend, &d, None, None);
+            results.push((r.map_err(|e| e.to_linux_errno()), backend.flush_count));
+        }
+        let good = UblkIoDispatchResult::Completed { byte_count: 0 };
+        assert_eq!(
+            results,
+            [
+                (Ok(good), 1),
+                (Ok(good), 2),
+                (Err(libc::EINVAL), 2),
+                (Err(libc::EINVAL), 2),
+                (Err(libc::EINVAL), 2),
+                (Err(libc::EINVAL), 2)
+            ]
+        );
     }
 
     #[test]

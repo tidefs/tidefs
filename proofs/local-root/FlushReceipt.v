@@ -55,3 +55,14 @@ Theorem barrier_only_exact empty fua z :
  (route_write empty fua z=BarrierOnly <-> empty=true /\ fua=true /\ z=true) /\
  (route_write empty fua z=InvalidAddress <-> empty=true /\ fua=true /\ z=false).
 Proof. destruct empty,fua,z;cbn;intuition discriminate. Qed.
+
+(* A barrier-only write does not transfer bytes. Access must permit writing
+   before a flush is submitted. The submitted result is returned unchanged. *)
+Definition barrier_result {E:Type} (writable empty fua zero:bool) (flushed:unit+E) :=
+ match route_write empty fua zero with
+ | BarrierOnly => if writable then Some flushed else None
+ | _ => None end.
+Theorem barrier_result_exact {E} w e f z (flushed result:unit+E) :
+ barrier_result w e f z flushed=Some result <->
+ w=true /\ e=true /\ f=true /\ z=true /\ result=flushed.
+Proof. destruct w,e,f,z;cbn;intuition congruence. Qed.

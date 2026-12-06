@@ -139,9 +139,6 @@ impl From<std::io::Error> for BackendError {
     }
 }
 
-#[path = "flush_receipt.rs"]
-pub(crate) mod flush_receipt;
-
 #[path = "canonical_volume.rs"]
 mod canonical_volume;
 pub use canonical_volume::CanonicalVolumeBackend;
@@ -219,9 +216,8 @@ pub trait BlockVolumeStorageBackend {
         ))
     }
 
-    /// Return the raw file descriptor for io_uring, if applicable.
-    #[allow(dead_code)]
-    fn as_raw_fd(&self) -> Option<std::os::fd::RawFd> {
+    /// Lend the backing file only if direct ring I/O is supported.
+    fn direct_backing_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         None
     }
 
@@ -312,8 +308,8 @@ impl BlockVolumeStorageBackend for BlockVolumeFileImage {
         self.geometry.into()
     }
 
-    fn as_raw_fd(&self) -> Option<std::os::fd::RawFd> {
-        Some(BlockVolumeFileImage::as_raw_fd(self))
+    fn direct_backing_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        Some(std::os::fd::AsFd::as_fd(self))
     }
 
     fn resize_to(&mut self, new_block_count: usize) -> Result<(), BackendError> {
@@ -1024,7 +1020,7 @@ mod ublk_io_backend_tests {
     use super::*;
     use tidefs_block_volume_adapter_core::{BlockVolumeGeometryRecord, BlockVolumeId};
     use tidefs_block_volume_adapter_ublk_control_runtime::ublk_io::{
-        dispatch_io, UblkIoDescriptor,
+        dispatch_io, UblkIoDescriptor, UblkIoOp,
     };
     use tidefs_ublk_abi::{
         UBLK_IO_OP_DISCARD, UBLK_IO_OP_FLUSH, UBLK_IO_OP_READ, UBLK_IO_OP_WRITE,
@@ -1046,7 +1042,11 @@ mod ublk_io_backend_tests {
             op_flags: op as u32,
             count_or_zones: sector_count,
             start_sector,
-            addr: 0x1000_0000,
+            addr: if UblkIoOp::from_opcode(op).expects_buffer() {
+                0x1000_0000
+            } else {
+                0
+            },
         };
         UblkIoDescriptor::from_desc(0, 0, &raw)
     }

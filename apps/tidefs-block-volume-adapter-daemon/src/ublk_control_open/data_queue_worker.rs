@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use tidefs_block_volume_adapter_core::{
-    BlockRangeRecord, BlockVolumeCompletionClass, BlockVolumeFileImage, BlockVolumeRequestClass,
+    BlockVolumeCompletionClass, BlockVolumeFileImage, BlockVolumeRequestClass,
 };
 
 use crate::storage_backend::{BackendError, BlockDeviceGeometry, BlockVolumeStorageBackend};
@@ -13,7 +13,6 @@ use tidefs_ublk_abi::{
 };
 
 use crate::ublk_io_uring::UblkIoUringDispatcher;
-use crate::LINUX_SECTOR_SIZE_BYTES;
 use crate::{BarrierAuditLog, BarrierResult, BarrierType};
 
 pub const BLOCK_VOLUME_UBLK_DATA_QUEUE_WORKER_GATE_OW_301Z: &str =
@@ -37,6 +36,19 @@ pub enum DataQueueWorkerError {
     BackingStoreError(i32),
     /// Write/flush/discard/write-zeroes refused on a read-only volume.
     ReadOnlyVolume,
+}
+
+impl From<crate::block_projection::Error> for DataQueueWorkerError {
+    fn from(err: crate::block_projection::Error) -> Self {
+        use crate::block_projection::Error as Projection;
+        match err {
+            Projection::BlockSizeBelowLinuxSector => Self::BlockSizeBelowLinuxSector,
+            Projection::SectorRangeNotBlockAligned => Self::SectorRangeNotBlockAligned,
+            Projection::ZeroLengthDataOperation => Self::ZeroLengthDataOperation,
+            Projection::RangeOverflow => Self::RangeOverflow,
+            Projection::OutOfRange => Self::OutOfRange,
+        }
+    }
 }
 
 impl DataQueueWorkerError {
@@ -244,8 +256,9 @@ impl DataQueueWorker {
             }
             Err(err) => return Err(err),
         };
-        let offset = (range.start_block * self.geometry.block_size_bytes) as u64;
-        let byte_count = range.block_count * self.geometry.block_size_bytes;
+        let offset = range.offset;
+        let byte_count =
+            usize::try_from(range.len).map_err(|_| DataQueueWorkerError::RangeOverflow)?;
 
         let buffer = read_buffer.ok_or(DataQueueWorkerError::MissingBufferAddress)?;
         if buffer.len() < byte_count {
@@ -293,10 +306,14 @@ impl DataQueueWorker {
     ) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
         // Accept all kernel raw flags; FUA handled below for write durability.
         if desc.count_or_zones == 0 {
-            if desc.start_sector != 0 || raw_flags & UBLK_IO_F_FUA == 0 {
+            use crate::flush_receipt::{route, Route};
+            if !matches!(
+                route(true, raw_flags & UBLK_IO_F_FUA != 0, desc.start_sector == 0),
+                Route::Barrier
+            ) {
                 return Err(DataQueueWorkerError::ZeroLengthDataOperation);
             }
-            return match dispatcher.flush() {
+            return match dispatcher.flush_write_barrier() {
                 Ok(()) => {
                     self.barrier_audit
                         .record(BarrierType::FuaWrite, BarrierResult::Completed);
@@ -334,8 +351,9 @@ impl DataQueueWorker {
             }
             Err(err) => return Err(err),
         };
-        let offset = (range.start_block * self.geometry.block_size_bytes) as u64;
-        let byte_count = range.block_count * self.geometry.block_size_bytes;
+        let offset = range.offset;
+        let byte_count =
+            usize::try_from(range.len).map_err(|_| DataQueueWorkerError::RangeOverflow)?;
 
         let payload = write_payload.ok_or(DataQueueWorkerError::MissingBufferAddress)?;
         if payload.len() < byte_count {
@@ -441,8 +459,8 @@ impl DataQueueWorker {
             }
             Err(err) => return Err(err),
         };
-        let offset = (range.start_block * self.geometry.block_size_bytes) as u64;
-        let byte_count = (range.block_count * self.geometry.block_size_bytes) as u64;
+        let offset = range.offset;
+        let byte_count = range.len;
 
         match dispatcher.discard_at(offset, byte_count) {
             Ok(()) => {
@@ -489,8 +507,8 @@ impl DataQueueWorker {
             }
             Err(err) => return Err(err),
         };
-        let offset = (range.start_block * self.geometry.block_size_bytes) as u64;
-        let byte_count = (range.block_count * self.geometry.block_size_bytes) as u64;
+        let offset = range.offset;
+        let byte_count = range.len;
 
         match dispatcher.write_zeroes_at(offset, byte_count) {
             Ok(()) => {
@@ -538,7 +556,8 @@ impl DataQueueWorker {
             }
             Err(err) => return Err(err),
         };
-        let (byte_offset, requested_bytes) = self.sector_byte_range(desc);
+        let byte_count =
+            usize::try_from(range.len).map_err(|_| DataQueueWorkerError::RangeOverflow)?;
         match backend.read_blocks(
             range.start_block,
             range.block_count,
@@ -556,15 +575,16 @@ impl DataQueueWorker {
                     });
                 }
                 if let Some(payload) = result.payload {
-                    // Trim to the originally requested byte range
-                    let trimmed = &payload[byte_offset..byte_offset + requested_bytes];
-                    let byte_count = trimmed.len();
+                    let Some(bytes) = payload.get(..byte_count) else {
+                        self.error_ops += 1;
+                        return Err(DataQueueWorkerError::BackingStoreError(-libc::EIO));
+                    };
                     if let Some(buffer) = read_buffer {
                         if buffer.len() < byte_count {
                             self.error_ops += 1;
                             return Err(DataQueueWorkerError::PayloadBufferTooShort);
                         }
-                        buffer[..byte_count].copy_from_slice(trimmed);
+                        buffer[..byte_count].copy_from_slice(bytes);
                     }
                     self.bytes_read += byte_count as u64;
                     self.read_ops += 1;
@@ -615,7 +635,7 @@ impl DataQueueWorker {
         write_payload: Option<&[u8]>,
     ) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
         // Accept all kernel raw flags; FUA handled below for write durability.
-        use crate::storage_backend::flush_receipt::{route, Route};
+        use crate::flush_receipt::{route, Route};
         match route(
             desc.count_or_zones == 0,
             raw_flags & UBLK_IO_F_FUA != 0,
@@ -655,7 +675,8 @@ impl DataQueueWorker {
             }
             Err(err) => return Err(err),
         };
-        let byte_count = range.block_count * self.geometry.block_size_bytes;
+        let byte_count =
+            usize::try_from(range.len).map_err(|_| DataQueueWorkerError::RangeOverflow)?;
         let payload = match write_payload {
             Some(payload) => {
                 if payload.len() < byte_count {
@@ -755,7 +776,7 @@ impl DataQueueWorker {
         backend: &mut dyn BlockVolumeStorageBackend,
         kind: BarrierType,
     ) -> Result<(), DataQueueWorkerError> {
-        use crate::storage_backend::flush_receipt::{flush_with_root, raw_errno};
+        use crate::flush_receipt::{flush_with_root, raw_errno};
         match flush_with_root(backend) {
             Ok(root) => {
                 self.barrier_audit
@@ -892,52 +913,33 @@ impl DataQueueWorker {
     fn project_range(
         &self,
         desc: &UblkSrvIoDesc,
-    ) -> Result<BlockRangeRecord, DataQueueWorkerError> {
-        let sectors_per_block = self.geometry.block_size_bytes / LINUX_SECTOR_SIZE_BYTES;
-        if sectors_per_block == 0 {
-            return Err(DataQueueWorkerError::BlockSizeBelowLinuxSector);
-        }
-        let start_sector =
-            usize::try_from(desc.start_sector).map_err(|_| DataQueueWorkerError::RangeOverflow)?;
-        let sector_count = usize::try_from(desc.count_or_zones)
-            .map_err(|_| DataQueueWorkerError::RangeOverflow)?;
-        if sector_count == 0 {
-            return Err(DataQueueWorkerError::ZeroLengthDataOperation);
-        }
-        if start_sector % sectors_per_block != 0 || sector_count % sectors_per_block != 0 {
-            return Err(DataQueueWorkerError::SectorRangeNotBlockAligned);
-        }
-        let start_block = start_sector / sectors_per_block;
-        let end_sector = start_sector + sector_count;
-        let end_block = end_sector / sectors_per_block;
-        let block_count = end_block
-            .checked_sub(start_block)
-            .ok_or(DataQueueWorkerError::RangeOverflow)?;
-        if end_block > self.geometry.block_count {
-            return Err(DataQueueWorkerError::OutOfRange);
-        }
-        Ok(BlockRangeRecord::new(start_block, block_count))
+    ) -> Result<crate::block_projection::Span, DataQueueWorkerError> {
+        crate::block_projection::project(
+            self.geometry.block_size_bytes,
+            self.geometry.block_count,
+            desc.start_sector,
+            desc.count_or_zones,
+        )
+        .map_err(Into::into)
     }
 
-    /// Returns the exact byte range requested by the IO descriptor:
-    /// (byte_offset_in_first_block, total_requested_bytes)
-    fn sector_byte_range(&self, desc: &UblkSrvIoDesc) -> (usize, usize) {
-        let sectors_per_block = self.geometry.block_size_bytes / LINUX_SECTOR_SIZE_BYTES;
-        let start_sector = desc.start_sector as usize;
-        let sector_count = desc.count_or_zones as usize;
-        let byte_offset = (start_sector % sectors_per_block) * LINUX_SECTOR_SIZE_BYTES;
-        let requested_bytes = sector_count * LINUX_SECTOR_SIZE_BYTES;
-        (byte_offset, requested_bytes)
+    /// Bytes to stage for a kernel read/write, before allocating or doing user copy.
+    pub(super) fn transfer_buffer_len(
+        &self,
+        desc: &UblkSrvIoDesc,
+        limit: u32,
+    ) -> Result<usize, DataQueueWorkerError> {
+        // A zero-length write needs no user copy. Dispatch validates its barrier flags.
+        if desc.op() == UBLK_IO_OP_WRITE && desc.count_or_zones == 0 {
+            return Ok(0);
+        }
+        let len = self.project_range(desc)?.len;
+        if len > u64::from(limit) {
+            return Err(DataQueueWorkerError::PayloadBufferTooShort);
+        }
+        usize::try_from(len).map_err(|_| DataQueueWorkerError::RangeOverflow)
     }
 
-    /// Compute the read buffer size needed for the IO descriptor,
-    /// rounding up to cover the full expanded block range.
-    pub(crate) fn read_buffer_size(&self, desc: &UblkSrvIoDesc) -> usize {
-        let sectors_per_block = self.geometry.block_size_bytes / LINUX_SECTOR_SIZE_BYTES;
-        let sector_count = desc.count_or_zones as usize;
-        let block_count = sector_count.div_ceil(sectors_per_block);
-        block_count * self.geometry.block_size_bytes
-    }
     fn refusal_io_cmd(
         &self,
         tag: u16,
@@ -1048,17 +1050,11 @@ impl DataQueueWorker {
 }
 
 fn validate_flush_descriptor(desc: &UblkSrvIoDesc) -> Result<(), DataQueueWorkerError> {
-    // Linux creates synthetic flush requests with blk_rq_init(), which leaves
-    // the otherwise irrelevant sector at (sector_t)-1. No other range is valid.
-    if !matches!(desc.start_sector, 0 | u64::MAX) || desc.count_or_zones != 0 {
-        return Err(DataQueueWorkerError::RangeOnFlush);
-    }
-    // TideFS uses UBLK_F_USER_COPY and submits FETCH/COMMIT commands with no
-    // mapped request buffer. A flush carries no payload and must retain addr=0.
-    if desc.addr != 0 {
-        return Err(DataQueueWorkerError::UnexpectedBufferAddress);
-    }
-    Ok(())
+    use tidefs_block_volume_adapter_ublk_control_runtime::flush_descriptor::{validate, Error};
+    validate(desc.start_sector, desc.count_or_zones, desc.addr).map_err(|why| match why {
+        Error::Range => DataQueueWorkerError::RangeOnFlush,
+        Error::BufferAddress => DataQueueWorkerError::UnexpectedBufferAddress,
+    })
 }
 
 fn data_queue_worker_smoke_payload(len: usize) -> Vec<u8> {
@@ -1071,7 +1067,7 @@ fn data_queue_worker_smoke_payload(len: usize) -> Vec<u8> {
 mod tests {
     use super::*;
     use std::io;
-    use std::os::fd::AsRawFd;
+    use std::os::fd::AsFd;
     use tidefs_block_volume_adapter_core::{
         BlockVolumeCompletionClass, BlockVolumeGeometryRecord, BlockVolumeId,
     };
@@ -1265,6 +1261,86 @@ mod tests {
                 DataQueueWorkerError::UnsupportedZonedOperation
             );
         }
+    }
+
+    #[test]
+    fn worker_projects_sectors_to_exact_blocks_without_rounding() {
+        // Independent byte enumeration: match a request against every nonempty
+        // contiguous block interval, rather than repeating division or modulo.
+        for size in [512, 1024, 1536, 4096] {
+            let mut g: BlockDeviceGeometry = test_geometry().into();
+            g.block_size_bytes = size;
+            g.block_count = 5;
+            let w = DataQueueWorker::new(0, g);
+            for start in 0u64..=42 {
+                for count in 0u32..=42 {
+                    let expected =
+                        (0..5)
+                            .flat_map(|a| (1..=5 - a).map(move |n| (a, n)))
+                            .find(|&(a, n)| {
+                                a * size == start as usize * 512 && n * size == count as usize * 512
+                            });
+                    let desc = io_desc(UBLK_IO_OP_READ, 0, start, count, 0);
+                    let observed = w
+                        .project_range(&desc)
+                        .ok()
+                        .map(|r| (r.start_block, r.block_count, r.offset, r.len));
+                    assert_eq!(
+                        observed,
+                        expected.map(|(a, n)| (a, n, start * 512, u64::from(count) * 512)),
+                        "{size}B blocks: sector {start}+{count}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn geometry_overflow_never_reaches_backend_or_changes_destination() {
+        let mut g: BlockDeviceGeometry = test_geometry().into();
+        g.block_count = usize::MAX;
+        let mut w = DataQueueWorker::new(0, g);
+        let mut b = RawErrBackend::new(libc::EREMOTEIO);
+        let mut data = [0x88; 4096];
+        let d = io_desc(UBLK_IO_OP_READ, 0, (1u64 << 54) - 8, 8, 0);
+        assert_eq!(
+            w.process_one_with_buffers(&mut b, 0, &d, Some(&mut data), None)
+                .unwrap_err(),
+            DataQueueWorkerError::RangeOverflow
+        );
+        assert_eq!(data, [0x88; 4096]);
+        assert_eq!(w.completed_ops, 0);
+        for (size, err) in [
+            (0, DataQueueWorkerError::BlockSizeBelowLinuxSector),
+            (511, DataQueueWorkerError::BlockSizeBelowLinuxSector),
+            (513, DataQueueWorkerError::SectorRangeNotBlockAligned),
+        ] {
+            g.block_size_bytes = size;
+            let w = DataQueueWorker::new(0, g);
+            assert_eq!(
+                w.project_range(&io_desc(UBLK_IO_OP_READ, 0, 0, 8, 0))
+                    .unwrap_err(),
+                err
+            );
+        }
+    }
+
+    #[test]
+    fn user_copy_size_is_exact_and_bounded_before_allocation() {
+        let w = DataQueueWorker::new(0, test_geometry());
+        let read = io_desc(UBLK_IO_OP_READ, 0, 0, 8, 0);
+        assert_eq!(w.transfer_buffer_len(&read, 4096), Ok(4096));
+        assert_eq!(
+            w.transfer_buffer_len(&read, 4095),
+            Err(DataQueueWorkerError::PayloadBufferTooShort)
+        );
+        let partial = io_desc(UBLK_IO_OP_WRITE, 0, 0, 7, 0);
+        assert_eq!(
+            w.transfer_buffer_len(&partial, 4096),
+            Err(DataQueueWorkerError::SectorRangeNotBlockAligned)
+        );
+        let empty = io_desc(UBLK_IO_OP_WRITE, UBLK_IO_F_FUA, 0, 0, 0);
+        assert_eq!(w.transfer_buffer_len(&empty, 0), Ok(0));
     }
 
     #[test]
@@ -1486,7 +1562,7 @@ mod tests {
             .expect("open io_uring image");
         file.set_len(4096).expect("size io_uring image");
         let mut dispatcher =
-            UblkIoUringDispatcher::new(file.as_raw_fd()).expect("create io_uring dispatcher");
+            UblkIoUringDispatcher::new(file.as_fd()).expect("create io_uring dispatcher");
         let mut worker = DataQueueWorker::new(0, geometry);
 
         let result = worker

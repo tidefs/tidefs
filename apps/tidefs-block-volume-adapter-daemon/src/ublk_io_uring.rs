@@ -8,7 +8,7 @@
 #![allow(unsafe_code)]
 
 use std::collections::HashMap;
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 
 use io_uring::{cqueue, opcode, squeue, types, IoUring};
 
@@ -52,7 +52,7 @@ impl UblkIoCompletionResult {
 /// io_uring SQEs (`IORING_OP_READ`, `IORING_OP_WRITE`, `IORING_OP_FSYNC`).
 pub struct UblkIoUringDispatcher {
     ring: IoUring<squeue::Entry, cqueue::Entry>,
-    backing_fd: RawFd,
+    backing_fd: OwnedFd,
     next_tag: u64,
     inflight: HashMap<u64, InflightOp>,
     /// Accumulated bytes read since construction.
@@ -128,7 +128,11 @@ impl UblkIoUringDispatcherError {
 }
 
 impl UblkIoUringDispatcher {
-    pub fn new(backing_fd: RawFd) -> Result<Self, UblkIoUringDispatcherError> {
+    /// Retain the same open file description even after the caller drops its handle.
+    pub fn new(backing: BorrowedFd<'_>) -> Result<Self, UblkIoUringDispatcherError> {
+        let backing_fd = backing.try_clone_to_owned().map_err(|error| {
+            UblkIoUringDispatcherError::BackingStoreError(crate::flush_receipt::raw_errno(&error))
+        })?;
         let ring = IoUring::<squeue::Entry, cqueue::Entry>::builder()
             .build(UBLK_IO_URING_DISPATCH_RING_ENTRIES)
             .map_err(|err| {
@@ -170,10 +174,14 @@ impl UblkIoUringDispatcher {
     ) -> Result<usize, UblkIoUringDispatcherError> {
         let len = dst.len().min(u32::MAX as usize) as u32;
         let tag = self.alloc_tag();
-        let read_sqe = opcode::Read::new(types::Fd(self.backing_fd), dst.as_mut_ptr(), len)
-            .offset(offset)
-            .build()
-            .user_data(tag);
+        let read_sqe = opcode::Read::new(
+            types::Fd(self.backing_fd.as_raw_fd()),
+            dst.as_mut_ptr(),
+            len,
+        )
+        .offset(offset)
+        .build()
+        .user_data(tag);
 
         // SAFETY: The read_sqe is properly initialized with valid fd, offset,
         // length, and user_data; the backing buffer is pinned for the I/O
@@ -200,11 +208,14 @@ impl UblkIoUringDispatcher {
     ) -> Result<usize, UblkIoUringDispatcherError> {
         let len = src.len().min(u32::MAX as usize) as u32;
         let tag = self.alloc_tag();
-        let write_sqe =
-            opcode::Write::new(types::Fd(self.backing_fd), src.as_ptr() as *mut u8, len)
-                .offset(offset)
-                .build()
-                .user_data(tag);
+        let write_sqe = opcode::Write::new(
+            types::Fd(self.backing_fd.as_raw_fd()),
+            src.as_ptr() as *mut u8,
+            len,
+        )
+        .offset(offset)
+        .build()
+        .user_data(tag);
 
         // SAFETY: The write_sqe is properly initialized with valid fd, offset,
         // length, and user_data; the backing buffer is pinned for the I/O
@@ -224,9 +235,25 @@ impl UblkIoUringDispatcher {
         self.reap_one(tag)
     }
 
+    /// A data-free FUA write still requires write access. Append mode is fine:
+    /// the fsync does not issue a positioned write or change the file length.
+    pub(crate) fn flush_write_barrier(&mut self) -> Result<(), UblkIoUringDispatcherError> {
+        // SAFETY: F_GETFL takes only the backing fd and returns its current flags.
+        let flags = unsafe { libc::fcntl(self.backing_fd.as_raw_fd(), libc::F_GETFL) };
+        if flags < 0 {
+            return Err(UblkIoUringDispatcherError::BackingStoreError(
+                crate::flush_receipt::raw_errno(&std::io::Error::last_os_error()),
+            ));
+        }
+        if !matches!(flags & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR) {
+            return Err(UblkIoUringDispatcherError::BackingStoreError(-libc::EBADF));
+        }
+        self.flush()
+    }
+
     pub fn flush(&mut self) -> Result<(), UblkIoUringDispatcherError> {
         let tag = self.alloc_tag();
-        let fsync_sqe = opcode::Fsync::new(types::Fd(self.backing_fd))
+        let fsync_sqe = opcode::Fsync::new(types::Fd(self.backing_fd.as_raw_fd()))
             .build()
             .user_data(tag);
 
@@ -279,10 +306,14 @@ impl UblkIoUringDispatcher {
     ) -> Result<u64, UblkIoUringDispatcherError> {
         let len = dst.len().min(u32::MAX as usize) as u32;
         let tag = self.alloc_tag();
-        let read_sqe = opcode::Read::new(types::Fd(self.backing_fd), dst.as_mut_ptr(), len)
-            .offset(offset)
-            .build()
-            .user_data(tag);
+        let read_sqe = opcode::Read::new(
+            types::Fd(self.backing_fd.as_raw_fd()),
+            dst.as_mut_ptr(),
+            len,
+        )
+        .offset(offset)
+        .build()
+        .user_data(tag);
 
         // SAFETY: The read_sqe is properly initialized with valid fd, offset,
         // length, and user_data; the backing buffer is pinned for the I/O
@@ -304,11 +335,14 @@ impl UblkIoUringDispatcher {
     ) -> Result<u64, UblkIoUringDispatcherError> {
         let len = src.len().min(u32::MAX as usize) as u32;
         let tag = self.alloc_tag();
-        let write_sqe =
-            opcode::Write::new(types::Fd(self.backing_fd), src.as_ptr() as *mut u8, len)
-                .offset(offset)
-                .build()
-                .user_data(tag);
+        let write_sqe = opcode::Write::new(
+            types::Fd(self.backing_fd.as_raw_fd()),
+            src.as_ptr() as *mut u8,
+            len,
+        )
+        .offset(offset)
+        .build()
+        .user_data(tag);
 
         // SAFETY: The write_sqe is properly initialized with valid fd, offset,
         // length, and user_data; the backing buffer is pinned for the I/O
@@ -325,7 +359,7 @@ impl UblkIoUringDispatcher {
 
     pub fn submit_flush(&mut self) -> Result<u64, UblkIoUringDispatcherError> {
         let tag = self.alloc_tag();
-        let fsync_sqe = opcode::Fsync::new(types::Fd(self.backing_fd))
+        let fsync_sqe = opcode::Fsync::new(types::Fd(self.backing_fd.as_raw_fd()))
             .build()
             .user_data(tag);
 
@@ -347,7 +381,7 @@ impl UblkIoUringDispatcher {
         len: u64,
     ) -> Result<u64, UblkIoUringDispatcherError> {
         let tag = self.alloc_tag();
-        let falloc_sqe = opcode::Fallocate::new(types::Fd(self.backing_fd), len)
+        let falloc_sqe = opcode::Fallocate::new(types::Fd(self.backing_fd.as_raw_fd()), len)
             .offset(offset)
             .mode(libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE)
             .build()
@@ -371,7 +405,7 @@ impl UblkIoUringDispatcher {
         len: u64,
     ) -> Result<u64, UblkIoUringDispatcherError> {
         let tag = self.alloc_tag();
-        let falloc_sqe = opcode::Fallocate::new(types::Fd(self.backing_fd), len)
+        let falloc_sqe = opcode::Fallocate::new(types::Fd(self.backing_fd.as_raw_fd()), len)
             .offset(offset)
             .mode(libc::FALLOC_FL_ZERO_RANGE | libc::FALLOC_FL_KEEP_SIZE)
             .build()
@@ -493,7 +527,7 @@ impl UblkIoUringDispatcher {
         // mode flags.
         let rc = unsafe {
             libc::fallocate(
-                self.backing_fd,
+                self.backing_fd.as_raw_fd(),
                 mode,
                 offset as libc::off_t,
                 len as libc::off_t,
@@ -542,7 +576,7 @@ impl UblkIoUringDispatcher {
             // is a Vec with at least chunk bytes; write_offset is a valid off_t.
             let rc = unsafe {
                 libc::pwrite(
-                    self.backing_fd,
+                    self.backing_fd.as_raw_fd(),
                     zeroes.as_ptr().cast(),
                     chunk,
                     write_offset as libc::off_t,
@@ -631,21 +665,20 @@ impl UblkIoUringDispatcher {
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::os::fd::AsRawFd;
+    use std::os::fd::AsFd;
     use tempfile::tempfile;
 
-    fn create_tempfile_with_data(data: &[u8]) -> (std::fs::File, RawFd) {
+    fn create_tempfile_with_data(data: &[u8]) -> std::fs::File {
         let mut f = tempfile().expect("tempfile");
         f.write_all(data).expect("write data");
         f.flush().expect("flush");
-        let fd = f.as_raw_fd();
-        (f, fd)
+        f
     }
 
     #[test]
     fn dispatcher_new_succeeds_with_valid_fd() {
-        let (_f, fd) = create_tempfile_with_data(&[0u8; 4096]);
-        let dispatcher = UblkIoUringDispatcher::new(fd);
+        let file = create_tempfile_with_data(&[0u8; 4096]);
+        let dispatcher = UblkIoUringDispatcher::new(file.as_fd());
         assert!(
             dispatcher.is_ok(),
             "dispatcher should be created with valid fd"
@@ -657,22 +690,20 @@ mod tests {
     }
 
     #[test]
-    fn dispatcher_new_accepts_or_rejects_invalid_fd_by_kernel() {
-        // io_uring setup may or may not validate the fd, depending on
-        // kernel version. We accept both outcomes as valid.
-        let result = UblkIoUringDispatcher::new(-1);
-        // If it succeeded, the ring is functional but ops will fail.
-        // If it errored, that's also correct kernel behavior.
-        if let Ok(_dispatcher) = result {
-            // Ring created despite invalid fd; later ops will fail.
-        }
+    fn dropping_the_dispatcher_does_not_close_the_callers_file() {
+        use std::os::unix::fs::FileExt;
+        let file = create_tempfile_with_data(b"kept");
+        drop(UblkIoUringDispatcher::new(file.as_fd()).unwrap());
+        let mut bytes = [0; 4];
+        file.read_exact_at(&mut bytes, 0).unwrap();
+        assert_eq!(&bytes, b"kept");
     }
 
     #[test]
     fn read_at_returns_correct_data() {
         let data: Vec<u8> = (0..4096u16).map(|i| (i % 256) as u8).collect();
-        let (_f, fd) = create_tempfile_with_data(&data);
-        let mut dispatcher = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+        let file = create_tempfile_with_data(&data);
+        let mut dispatcher = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
 
         let mut buf = vec![0u8; 512];
         let bytes = dispatcher.read_at(1024, &mut buf).expect("read_at");
@@ -687,8 +718,8 @@ mod tests {
     #[test]
     fn write_at_then_read_at_roundtrip() {
         let data = vec![0u8; 8192];
-        let (_f, fd) = create_tempfile_with_data(&data);
-        let mut dispatcher = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+        let file = create_tempfile_with_data(&data);
+        let mut dispatcher = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
 
         let payload: Vec<u8> = (0..1024u16).map(|i| (i % 256) as u8).collect();
         let written = dispatcher.write_at(2048, &payload).expect("write_at");
@@ -712,8 +743,8 @@ mod tests {
     #[test]
     fn flush_completes_successfully() {
         let data = vec![0u8; 4096];
-        let (_f, fd) = create_tempfile_with_data(&data);
-        let mut dispatcher = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+        let file = create_tempfile_with_data(&data);
+        let mut dispatcher = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
 
         dispatcher.flush().expect("flush");
         assert_eq!(dispatcher.flush_ops, 1);
@@ -723,8 +754,8 @@ mod tests {
     #[test]
     fn batch_submit_and_reap_read_write_flush() {
         let data = vec![0u8; 16384];
-        let (_f, fd) = create_tempfile_with_data(&data);
-        let mut dispatcher = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+        let file = create_tempfile_with_data(&data);
+        let mut dispatcher = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
 
         let write_payload: Vec<u8> = (0..1024u16).map(|i| i as u8).collect();
         let mut read_buf = vec![0u8; 1024];
@@ -745,8 +776,8 @@ mod tests {
     #[test]
     fn discard_and_write_zeroes_complete_without_error() {
         let data = vec![0x5au8; 16384];
-        let (_f, fd) = create_tempfile_with_data(&data);
-        let mut dispatcher = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+        let file = create_tempfile_with_data(&data);
+        let mut dispatcher = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
 
         dispatcher.discard_at(0, 4096).expect("discard_at");
         assert_eq!(dispatcher.discard_ops, 1);
@@ -766,8 +797,8 @@ mod tests {
     #[test]
     fn submission_queue_full_after_capacity() {
         let data = vec![0u8; 4096];
-        let (_f, fd) = create_tempfile_with_data(&data);
-        let mut dispatcher = UblkIoUringDispatcher::new(fd).expect("dispatcher");
+        let file = create_tempfile_with_data(&data);
+        let mut dispatcher = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
 
         // Push SQEs without submitting to fill the SQ.
         let mut full_err = false;
