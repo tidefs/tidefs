@@ -103,6 +103,9 @@ pub enum PoolCommand {
         /// Reject a selected root older than this independently known generation.
         #[arg(long, requires = "canonical_member")]
         minimum_generation: Option<u64>,
+        /// Scan the canonical free suffix for abandoned writes and calculate takeover space.
+        #[arg(long, requires = "canonical_member")]
+        check_append_space: bool,
         /// Output as JSON
         #[arg(long = "json")]
         json: bool,
@@ -481,6 +484,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             devices,
             canonical_member,
             minimum_generation,
+            check_append_space,
             json,
         } => {
             if let Some(member) = canonical_member {
@@ -489,6 +493,7 @@ pub fn handle_pool(cmd: PoolCommand) {
                     &member,
                     devices.as_deref().unwrap_or(&[]),
                     minimum_generation.unwrap_or(0),
+                    check_append_space,
                     json,
                 ) {
                     eprintln!("tidefsctl pool status: {e}");
@@ -2459,9 +2464,10 @@ fn canonical_status(
     member: &str,
     devices: &[PathBuf],
     minimum: u64,
+    check_append_space: bool,
     json: bool,
 ) -> Result<(), String> {
-    use tidefs_local_member::{MemberIdentity, MemberReader, RootCopy};
+    use tidefs_local_member::{DatasetSpec, MemberIdentity, MemberReader, RootCopy};
     let [path] = devices else {
         return Err("canonical status requires exactly one member path".into());
     };
@@ -2471,6 +2477,10 @@ fn canonical_status(
     };
     let reader = MemberReader::open(path, id).map_err(|e| e.to_string())?;
     let view = reader.recover_pool(minimum).map_err(|e| e.to_string())?;
+    let recovery = check_append_space
+        .then(|| view.inspect_append_recovery())
+        .transpose()
+        .map_err(|e| e.to_string())?;
     fn slot(copy: RootCopy) -> serde_json::Value {
         match copy {
             RootCopy::Blank => serde_json::json!({"state":"blank"}),
@@ -2489,19 +2499,54 @@ fn canonical_status(
     let digest = blake3::Hash::from_bytes(stamp.digest).to_hex();
     let pairs = view.root_pairs();
     let redundant = pairs.iter().all(|p| p.primary == p.backup);
+    let datasets = view
+        .datasets()
+        .map(|(id, spec)| (format!("{:032x}", u128::from_be_bytes(id.0)), spec));
     if json {
+        let rows: Vec<_> = datasets.map(|(id, spec)| match spec {
+            DatasetSpec::Filesystem => serde_json::json!({"dataset_id":id,"type":"filesystem"}),
+            DatasetSpec::Volume { capacity } => serde_json::json!({"dataset_id":id,"type":"volume","volume_capacity_bytes":capacity}),
+        }).collect();
         let slots: Vec<_> = pairs.into_iter().enumerate().map(|(parity,p)| {
             serde_json::json!({"parity":parity, "primary":slot(p.primary), "backup":slot(p.backup)})
         }).collect();
-        let report = serde_json::json!({
+        let mut report = serde_json::json!({
             "format":"canonical-member-v1",
             "pool_id":pool.to_ascii_lowercase(), "member_id":member.to_ascii_lowercase(),
             "generation":stamp.generation.get(), "root_digest":digest.as_str(),
-            "root_copies_match":redundant, "root_slots":slots
+            "root_copies_match":redundant, "root_slots":slots,
+            "member_bytes":view.member_bytes(), "committed_append_bytes":view.remaining_append_bytes(), "datasets":rows
         });
+        if let Some(space) = recovery {
+            report["append_recovery"] = serde_json::json!({
+                "abandoned_prefix_bytes":space.abandoned_prefix_bytes,
+                "post_takeover_append_bytes":space.post_takeover_append_bytes,
+            });
+        }
         println!("{report}");
     } else {
         println!("Canonical member {member} of pool {pool} (offline, read-only)\nVerified generation: {}\nRoot digest: {}",stamp.generation,digest);
+        println!(
+            "Member size: {} bytes\nCommitted append space: {} bytes (before writable recovery)",
+            view.member_bytes(),
+            view.remaining_append_bytes()
+        );
+        if let Some(space) = recovery {
+            println!("Abandoned prefix: {} bytes", space.abandoned_prefix_bytes);
+            match space.post_takeover_append_bytes {
+                Some(n) => println!("Append space after takeover: {n} bytes (space check only)"),
+                None => println!("No room for the takeover allocator"),
+            }
+        }
+        println!("Datasets: {}", datasets.len());
+        for (id, spec) in datasets {
+            match spec {
+                DatasetSpec::Filesystem => println!("  filesystem {id}"),
+                DatasetSpec::Volume { capacity } => {
+                    println!("  volume {id}: {capacity} logical bytes")
+                }
+            }
+        }
         for (i, p) in pairs.iter().enumerate() {
             println!(
                 "Parity {i}: primary {}, backup {}",

@@ -83,6 +83,12 @@ fn create_publishes_a_reopenable_genesis_and_never_reformats_a_member() {
         "--json",
     ]));
     assert_eq!(status["root_copies_match"], true);
+    assert_eq!(status["datasets"], serde_json::json!([]));
+    assert_eq!(status["member_bytes"], 4194304);
+    assert_eq!(
+        status["committed_append_bytes"],
+        4194304 - 2 * 1048576 - 3 * 4096
+    );
     for (field, expected) in [
         ("pool_id", POOL),
         ("member_id", MEMBER),
@@ -115,7 +121,7 @@ fn offline_dataset_creation_checks_admission_before_takeover() {
         MEMBER,
         "--json",
     ];
-    let fs_target = format!("{POOL}/{}", "cc".repeat(16));
+    let fs_target = format!("{POOL}/{}", "ff".repeat(16));
     let vol_target = format!("{POOL}/{}", "dd".repeat(16));
     let size = (2 * LABEL_AREA_BYTES + 11 * 4096).to_string(); // just fits all three publications
     let created = report(run(&[
@@ -152,7 +158,7 @@ fn offline_dataset_creation_checks_admission_before_takeover() {
     let ns = ReadOnlyNamespace::open(
         &path,
         identity,
-        DatasetId([0xcc; 16]),
+        DatasetId([0xff; 16]),
         fs["generation"].as_u64().unwrap(),
     )
     .unwrap();
@@ -184,8 +190,47 @@ fn offline_dataset_creation_checks_admission_before_takeover() {
         &[&["filesystem", "create", &unused][..], &flags].concat(),
         "NoSpace",
     );
-    assert_eq!(fs::read(path).unwrap(), contents);
-    assert_eq!(report_status()["root_digest"], volume["root_digest"]);
+    assert_eq!(fs::read(&path).unwrap(), contents);
+    let status = report_status();
+    assert_eq!(status["root_digest"], volume["root_digest"]);
+    assert_eq!(status["committed_append_bytes"], 0);
+    assert_eq!(
+        status["datasets"],
+        serde_json::json!([
+            {"dataset_id":"dd".repeat(16), "type":"volume", "volume_capacity_bytes":8192},
+            {"dataset_id":"ff".repeat(16), "type":"filesystem"}
+        ])
+    );
+
+    let plain = run(&[&["pool", "status", POOL][..], &flags[..flags.len() - 1]].concat());
+    assert!(plain.status.success());
+    let text = String::from_utf8(plain.stdout).unwrap();
+    assert!(text.contains("Datasets: 2"));
+    assert!(text.contains(&format!("volume {}: 8192 logical bytes", "dd".repeat(16))));
+    assert!(text.contains(&format!("filesystem {}", "ff".repeat(16))));
+
+    // Corrupt only the volume's own metadata frame. Both root descriptors and
+    // the catalog still verify; status must not print even the intact filesystem.
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+    let offsets: Vec<_> = contents
+        .chunks_exact(FRAME_BYTES)
+        .enumerate()
+        .filter(|(_, frame)| &frame[..8] == b"TIDEFRM\0" && frame[48..64] == [0xdd; 16])
+        .map(|(index, _)| (index * FRAME_BYTES + HEADER_BYTES) as u64)
+        .collect();
+    let [offset] = offsets[..] else {
+        panic!("expected one empty volume frame")
+    };
+    let raw = fs::OpenOptions::new().write(true).open(path).unwrap();
+    raw.write_all_at(&[contents[offset as usize] ^ 1], offset)
+        .unwrap();
+    raw.sync_all().unwrap();
+    for opts in [&flags[..], &flags[..flags.len() - 1]] {
+        let output = run(&[&["pool", "status", POOL][..], opts].concat());
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("DigestMismatch"));
+    }
 }
 
 #[test]
@@ -250,6 +295,83 @@ fn abandoned_append_charges_one_allocator_frame_before_dataset_takeover() {
                 report(run(&["pool", "status", POOL, "--minimum-generation", "3"]))["root_digest"],
                 new["root_digest"]
             );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn inspect_torn_append_space_without_taking_ownership() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_local_member::{Error, LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+
+    const B: u64 = 4096;
+    let id = MemberIdentity {
+        pool: [0xaa; 16],
+        member: [0xbb; 16],
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let size = 2 * LABEL_AREA_BYTES + 16 * B;
+    let end = size - LABEL_AREA_BYTES;
+    // Number of blank frames after the torn frame, or None for a clean image.
+    for (name, tail) in [
+        ("clean", None),
+        ("usable", Some(4)),
+        ("exact", Some(1)),
+        ("short", Some(0)),
+    ] {
+        let path = dir.path().join(name);
+        let owner = LocalPool::create_new(&path, id, size).unwrap();
+        let committed = owner.view().unwrap().remaining_append_bytes();
+        drop(owner);
+        if let Some(tail) = tail {
+            let f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            // A partial frame after an unallocated gap, not valid user data.
+            f.write_all_at(b"x", end - (1 + tail) * B + 19).unwrap();
+            f.sync_all().unwrap();
+        }
+        let before = fs::read(&path).unwrap();
+        let args = [
+            "pool",
+            "status",
+            POOL,
+            "--devices",
+            name,
+            "--canonical-member",
+            MEMBER,
+        ];
+        let normal = report(cli(dir.path(), &[&args[..], &["--json"]].concat()));
+        assert_eq!(normal["committed_append_bytes"], committed);
+        assert!(normal.get("append_recovery").is_none());
+        let checked = report(cli(
+            dir.path(),
+            &[&args[..], &["--check-append-space", "--json"]].concat(),
+        ));
+        let expected = match tail {
+            None => Some(committed),
+            Some(n) => n.checked_sub(1).map(|frames| frames * B),
+        };
+        assert_eq!(
+            checked["append_recovery"],
+            serde_json::json!({
+                "abandoned_prefix_bytes": tail.map_or(0, |frames| committed - frames * B),
+                "post_takeover_append_bytes": expected,
+            })
+        );
+        let plain = cli(dir.path(), &[&args[..], &["--check-append-space"]].concat());
+        assert!(plain.status.success());
+        let msg = expected.map_or_else(
+            || "No room for the takeover allocator".to_owned(),
+            |n| format!("Append space after takeover: {n} bytes"),
+        );
+        assert!(String::from_utf8_lossy(&plain.stdout).contains(&msg));
+        assert_eq!(before, fs::read(&path).unwrap());
+        match (expected, LocalPool::import(&path, id, 1)) {
+            (Some(expected), Ok(owner)) => {
+                assert_eq!(owner.view().unwrap().remaining_append_bytes(), expected)
+            }
+            (None, Err(Error::NoSpace)) => assert_eq!(before, fs::read(&path).unwrap()),
+            _ => panic!("{name}: writable import disagreed with the space check"),
         }
     }
 }

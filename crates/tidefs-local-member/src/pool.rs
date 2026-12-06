@@ -25,14 +25,14 @@ use namespace::{Filesystem, OpenFiles};
 const CHUNK: u64 = MAX_PAYLOAD as u64;
 const MAX_IO: usize = 128 * 1024;
 type Catalog = BTreeMap<[u8; 16], Dataset>;
-/// Initial contents of a new dataset. A sparse volume reserves no data frames.
+/// Dataset type and logical geometry. Volume capacity is not allocated space.
 #[derive(Clone, Copy)]
-pub enum NewDataset {
+pub enum DatasetSpec {
     Filesystem,
     Volume { capacity: u64 },
 }
-impl NewDataset {
-    fn frames(self) -> u64 {
+impl DatasetSpec {
+    fn creation_frames(self) -> u64 {
         // Dataset leaves plus the catalog and allocator for the new root.
         match self {
             Self::Filesystem => 5,
@@ -160,6 +160,16 @@ fn free_start(reader: &MemberReader, root: RecoveredRoot) -> Result<u64, Error> 
     }
 }
 
+/// Space accounting for the current byte image, not authorization to take ownership.
+#[derive(Clone, Copy, Debug)]
+pub struct AppendRecovery {
+    /// Includes gaps before the last nonzero byte in the committed free suffix.
+    pub abandoned_prefix_bytes: u64,
+    /// None if the changed allocator cannot itself fit. Some(0) is a full
+    /// member whose takeover does not need another free frame afterwards.
+    pub post_takeover_append_bytes: Option<u64>,
+}
+
 /// The verified live view is tied to the reader that supplied it. Do not mix
 /// a recovered map with a file opened for another member or generation.
 pub struct PoolView<'a> {
@@ -177,9 +187,36 @@ impl PoolView<'_> {
     pub fn stamp(&self) -> RootStamp {
         self.root.stamp
     }
+    /// Full member length, including both label areas.
+    pub fn member_bytes(&self) -> u64 {
+        self.reader.layout.size
+    }
+    /// Dataset inventory at this verified root, in ascending raw ID order.
+    pub fn datasets(&self) -> impl ExactSizeIterator<Item = (DatasetId, DatasetSpec)> + '_ {
+        self.catalog.iter().map(|(id, d)| {
+            let spec = match d {
+                Dataset::Filesystem(_) => DatasetSpec::Filesystem,
+                Dataset::Volume(v) => DatasetSpec::Volume {
+                    capacity: v.capacity,
+                },
+            };
+            (DatasetId(*id), spec)
+        })
+    }
     /// Committed suffix size, not writable admission or post-crash reuse authority.
     pub fn remaining_append_bytes(&self) -> u64 {
         self.reader.layout.backup() - self.first_free
+    }
+    /// Scan the committed free suffix without publishing a takeover or changing the member.
+    pub fn inspect_append_recovery(&self) -> Result<AppendRecovery, Error> {
+        self.append_frontier().map(|(_, budget)| budget)
+    }
+    fn append_frontier(&self) -> Result<(u64, AppendRecovery), Error> {
+        let first = self.first_free;
+        let end = self.reader.layout.backup();
+        let next = crate::import::after_abandoned(&self.reader.file, first, end)?;
+        let budget = takeover_budget(first, next, end).ok_or(Error::InvalidAllocation)?;
+        Ok((next, budget))
     }
     pub fn volume_capacity(&self, id: DatasetId) -> Option<u64> {
         match self.catalog.get(&id.0)? {
@@ -409,7 +446,10 @@ pub struct LocalPool {
 fn takeover_generation(g: NonZeroU64, frames: u64) -> Option<NonZeroU64> {
     include!("takeover_generation.inc")
 }
-fn takeover_fits(first: u64, next: u64, end: u64, frames: u64) -> bool {
+fn takeover_budget(first: u64, next: u64, end: u64) -> Option<AppendRecovery> {
+    include!("takeover_budget.inc")
+}
+fn takeover_fits(post: Option<u64>, frames: u64) -> bool {
     include!("takeover_fits.inc")
 }
 impl LocalPool {
@@ -448,14 +488,15 @@ impl LocalPool {
         member: MemberIdentity,
         minimum: u64,
         id: DatasetId,
-        new: NewDataset,
+        new: DatasetSpec,
     ) -> Result<RootStamp, Error> {
-        let mut writer = Self::import_checked(path, member, minimum, new.frames(), |catalog| {
-            new.admit(catalog, member.pool, id)
-        })?;
+        let mut writer =
+            Self::import_checked(path, member, minimum, new.creation_frames(), |catalog| {
+                new.admit(catalog, member.pool, id)
+            })?;
         match new {
-            NewDataset::Filesystem => writer.create_filesystem(id),
-            NewDataset::Volume { capacity } => writer.create_volume(id, capacity),
+            DatasetSpec::Filesystem => writer.create_filesystem(id),
+            DatasetSpec::Volume { capacity } => writer.create_volume(id, capacity),
         }
     }
 
@@ -469,21 +510,18 @@ impl LocalPool {
         let member = MemberReader::open_locked(path, id, true)?;
         member.file.sync_all()?;
         let scanned = member.retained_roots(minimum)?;
-        let PoolView {
-            root,
-            first_free,
-            catalog,
-            ..
-        } = member.verify_retained(&scanned)?;
-        admit(&catalog)?;
+        let view = member.verify_retained(&scanned)?;
+        admit(&view.catalog)?;
+        let root = view.root;
         let g = root.stamp.generation;
         let generation =
             takeover_generation(g, mutation_frames).ok_or(Error::RootGenerationExhausted)?;
         let end = member.layout.backup();
-        let next = crate::import::after_abandoned(&member.file, first_free, end)?;
-        if !takeover_fits(first_free, next, end, mutation_frames) {
+        let (next, space) = view.append_frontier()?;
+        if !takeover_fits(space.post_takeover_append_bytes, mutation_frames) {
             return Err(Error::NoSpace);
         }
+        let catalog = view.catalog;
         member.prepare_takeover(&scanned)?;
         let mut writer = JoinedMember::new(FreshMember {
             member,
@@ -493,7 +531,7 @@ impl LocalPool {
             owner_pid: std::process::id(),
         })?;
         let mut roots = root.roots;
-        if next != first_free {
+        if space.abandoned_prefix_bytes != 0 {
             let free = encode_allocator(next + BLOCK, end)?;
             roots.allocator =
                 writer.persist_frame(PoolTree::Allocator.key(id.pool, generation), &free)?;
@@ -597,9 +635,9 @@ impl LocalPool {
     pub fn create_volume(&mut self, id: DatasetId, capacity: u64) -> Result<RootStamp, Error> {
         let mut edit = self.begin_edit()?;
         let g = edit.generation;
-        let new = NewDataset::Volume { capacity };
+        let new = DatasetSpec::Volume { capacity };
         new.admit(&edit.catalog, self.member.member.identity.pool, id)?;
-        self.reserve(new.frames())?;
+        self.reserve(new.creation_frames())?;
         let manifest = self
             .member
             .persist_frame(key(id, Kind::Metadata, 0, g), &Tree::Volume.encode(&[])?)?;

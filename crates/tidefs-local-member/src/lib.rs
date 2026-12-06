@@ -20,9 +20,11 @@ mod receipt_queue;
 pub use receipt_queue::{ReceiptOffer, ReceiptPositions};
 mod root;
 pub use pool::{
-    AttachedNamespace, AttachedVolume, DirectoryEntries, FileHandle, FileRegion, LocalPool,
-    NamedFile, NewDataset, PoolView, ReadOnlyNamespace, RenameMode,
+    AppendRecovery, AttachedNamespace, AttachedVolume, DatasetSpec, DirectoryEntries, FileHandle,
+    FileRegion, LocalPool, NamedFile, PoolView, ReadOnlyNamespace, RenameMode,
 };
+// Keep the provisioning API spelling; observations and creation share one type.
+pub use pool::DatasetSpec as NewDataset;
 pub use receipt::{
     LocalReceipt, PreparedFrame, ReceiptSession, ResolvedJoin, SubmittedFrame, VerifyInput,
     VerifyOffer, WriteBinding,

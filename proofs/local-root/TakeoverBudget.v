@@ -43,18 +43,25 @@ Proof. intro W;unfold room;destruct (budget width first next stop) as [[a post]|
     exfalso;assert (budget width first next stop=None) by (apply budget_invalid;lia);congruence).
    rewrite (budget_ok _ _ _ _ G) in B;inversion B;subst. rewrite fits_exact by assumption;tauto.
  - apply budget_invalid in B;intuition (lia || discriminate). Qed.
-(* The same expression is interpreted on natural numbers and printed for Rust.
-   Use checked subtraction and divide available bytes rather than multiplying
-   an unchecked caller-provided frame count by the frame size. *)
-Definition space_program {V B O:Type}
- (both:B->B->B) (le eq:V->V->B) (choose:B->V->V->V) (subtract:V->V->O)
- (then_sub:O->V->O) (has_frames:O->V->B) (first next stop width zero frames:V) :=
- both (le first next) (has_frames (then_sub (subtract stop next) (choose (eq first next) zero width)) frames).
-Lemma space_program_exact w first next stop frames :
- space_program andb Nat.leb Nat.eqb (fun b t f=>if b then t else f) sub
- (fun o n=>match o with Some v=>sub v n|None=>None end)
- (fun o n=>fits n (available w o)) first next stop w 0 frames = room w first next stop frames.
-Proof. unfold space_program, room,budget,overhead,sub;destruct(first<=?next),(next<=?stop);reflexivity. Qed.
+(* Interpret one sequence both for the optional report and for writer admission.
+   Failure to subtract the allocator cost is a valid report (no takeover room),
+   not a zero-byte budget and not an invalid cursor. *)
+Definition budget_program {V O B R:Type}
+ (bind_prefix bind_free:O->(V->R)->R) (subtract:V->V->O) (eq:V->V->B) (choose:B->V->V->V)
+ (report:V->O->R) (first next stop width zero:V) :=
+ bind_prefix (subtract next first) (fun prefix=>bind_free (subtract stop next) (fun free=>
+ report prefix (subtract free (choose (eq first next) zero width)))).
+Lemma budget_program_exact w first next stop : budget_program
+ (fun o k=>match o with Some v=>k v | None=>None end)
+ (fun o k=>match o with Some v=>k v | None=>None end) sub Nat.eqb
+ (fun b t f=>if b then t else f) (fun prefix post=>Some(prefix,post))
+ first next stop w 0=budget w first next stop.
+Proof. unfold budget_program,budget,overhead,sub;destruct(first<=?next),(next<=?stop);reflexivity. Qed.
+Definition fits_program {O B V:Type} (test:O->(V->B)->B) (le:V->V->B) (div:V->V->V) post w frames :=
+ test post (fun bytes=>le frames (div bytes w)).
+Lemma fits_program_exact w post frames : fits_program (fun o k=>match o with Some v=>k v|None=>false end)
+ Nat.leb Nat.div post w frames=fits frames (available w post).
+Proof. destruct post;reflexivity. Qed.
 From Stdlib Require Import Strings.String.
 Local Open Scope string_scope.
 Definition clock_program {V O:Type} (bind:O->O->O) (add:V->V->O) g required one := bind (add g required) (add g one).
@@ -63,10 +70,16 @@ Lemma clock_program_exact max g frames : clock_program (fun o r=>match o with So
 Proof. apply clock_exact. Qed.
 Definition clock_code := clock_program (fun a b=>"{ "++a++"?; "++b++" }")
  (fun x n=>x++".checked_add("++n++")") "g" "if frames == 0 { 1 } else { 2 }" "1".
-Definition room_code := space_program (fun a b=>a++" && "++b) (fun a b=>a++" <= "++b)
- (fun a b=>a++" == "++b) (fun b t f=>"if "++b++" { "++t++" } else { "++f++" }")
- (fun x y=>x++".checked_sub("++y++")") (fun o n=>o++".and_then(|bytes| bytes.checked_sub("++n++"))")
- (fun o n=>o++".is_some_and(|bytes| "++n++" <= bytes / BLOCK)") "first" "next" "end" "BLOCK" "0" "frames".
+Definition bind_checked (name value:string) (cont:string->string) :=
+ "let "++name++" = "++value++"?; "++cont name.
+Definition budget_code := "{ "++budget_program (bind_checked "prefix") (bind_checked "free")
+ (fun x y=>x++".checked_sub("++y++")") (fun x y=>x++" == "++y)
+ (fun b t f=>"if "++b++" { "++t++" } else { "++f++" }")
+ (fun prefix post=>"Some(AppendRecovery { abandoned_prefix_bytes: "++prefix++", post_takeover_append_bytes: "++post++" })")
+ "first" "next" "end" "BLOCK" "0"++" }".
+Definition room_code := fits_program (fun o k=>o++".is_some_and(|bytes| "++k "bytes"++")")
+ (fun a b=>a++" <= "++b) (fun bytes w=>bytes++" / "++w) "post" "BLOCK" "frames".
 Set Printing Width 1000.
 Redirect "takeover-generation" Eval vm_compute in clock_code.
 Redirect "takeover-fits" Eval vm_compute in room_code.
+Redirect "takeover-budget" Eval vm_compute in budget_code.
