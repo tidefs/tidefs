@@ -838,6 +838,13 @@ this with two fresh Linux devices, a retained application copy and a queued
 writer, all in one guest. This differs from two holders with independent
 grants sharing immutable cache bytes.
 
+`cluster::shared_reader::sibling_close_refuses_fully_fetched_read` pauses a
+4 KiB direct read after the first frame slice has been captured and the last
+frame has been fetched and verified. Its sibling closes the shared grant before
+the read resumes. Linux returns `EIO` and leaves the caller's buffer unchanged.
+No writer is queued; the authority still reports no recall. The test fetches
+frames from a voter over TLS in one guest, not over RDMA.
+
 See the [two-guest ublk check](two-guest-rxe.md#read-through-a-linux-block-device).
 
 ### Delegated writer at the Linux block queue
