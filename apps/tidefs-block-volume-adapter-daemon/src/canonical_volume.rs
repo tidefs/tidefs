@@ -2,7 +2,7 @@
 use super::*;
 use std::{cell::RefCell, path::Path};
 use tidefs_canonical_frame::DatasetId;
-use tidefs_local_member::{AttachedVolume, Error, MemberIdentity, ReadOnlyVolume};
+use tidefs_local_member::{AttachedVolume, Error, MemberIdentity, ReadOnlyVolume, RootExpectation};
 const BLOCK: usize = 4096;
 enum Volume {
     Reader(Box<ReadOnlyVolume>),
@@ -20,16 +20,15 @@ impl CanonicalVolumeBackend {
         pool: [u8; 16],
         member: [u8; 16],
         id: [u8; 16],
-        minimum: u64,
-        expected_digest: Option<[u8; 32]>,
+        expectation: RootExpectation,
     ) -> Result<Self, BackendError> {
-        let (v, count) = AttachedVolume::open_admitted(
+        let (v, count) = AttachedVolume::open_reserved(
             path,
             MemberIdentity { pool, member },
             DatasetId(id),
-            minimum,
-            expected_digest,
+            expectation,
             block_count,
+            Ok,
         )
         .map_err(map)?;
         Ok(Self::new(Volume::Writer(Box::new(RefCell::new(v))), count))
@@ -39,17 +38,19 @@ impl CanonicalVolumeBackend {
         pool: [u8; 16],
         member: [u8; 16],
         id: [u8; 16],
-        minimum: u64,
-        expected_digest: Option<[u8; 32]>,
+        expectation: RootExpectation,
     ) -> Result<Self, BackendError> {
         let v = ReadOnlyVolume::open(
             path,
             MemberIdentity { pool, member },
             DatasetId(id),
-            minimum,
+            expectation.minimum_generation,
         )
         .map_err(map)?;
-        if expected_digest.is_some_and(|pin| pin != v.stamp().digest) {
+        if expectation
+            .expected_digest
+            .is_some_and(|pin| pin != v.stamp().digest)
+        {
             return Err(map(Error::RootDigestMismatch));
         }
         let count = block_count(v.capacity()).map_err(map)?;

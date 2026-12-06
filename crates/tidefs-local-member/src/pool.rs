@@ -914,9 +914,9 @@ impl AttachedVolume {
         path: &Path,
         identity: MemberIdentity,
         id: DatasetId,
-        minimum: u64,
+        expectation: impl Into<RootExpectation>,
     ) -> Result<Self, Error> {
-        Self::open_admitted(path, identity, id, minimum, None, |_| Ok(())).map(|(disk, ())| disk)
+        Self::open_reserved(path, identity, id, expectation, |_| Ok(()), Ok).map(|(disk, ())| disk)
     }
     /// Attach an existing volume to a fresh synchronous file port. Dataset
     /// admission and taking ownership use the same lock as subsequent writes.
@@ -949,7 +949,17 @@ impl AttachedVolume {
         digest: Option<[u8; 32]>,
         admit: impl FnOnce(u64) -> Result<T, Error>,
     ) -> Result<(Self, T), Error> {
-        Self::open_reserved(path, identity, id, minimum, digest, admit, Ok)
+        Self::open_reserved(
+            path,
+            identity,
+            id,
+            RootExpectation {
+                minimum_generation: minimum,
+                expected_digest: digest,
+            },
+            admit,
+            Ok,
+        )
     }
     /// Reserve a caller-owned resource under the same lock, after all admission
     /// checks but before repair or takeover. On later failure the resource drops.
@@ -957,8 +967,7 @@ impl AttachedVolume {
         path: &Path,
         identity: MemberIdentity,
         id: DatasetId,
-        minimum: u64,
-        digest: Option<[u8; 32]>,
+        expectation: impl Into<RootExpectation>,
         admit: impl FnOnce(u64) -> Result<S, Error>,
         reserve: impl FnOnce(S) -> Result<T, Error>,
     ) -> Result<(Self, T), Error> {
@@ -966,14 +975,8 @@ impl AttachedVolume {
             path,
             identity,
             id,
-            minimum,
-            |stamp| {
-                if digest.is_some_and(|expected| expected != stamp.digest) {
-                    Err(Error::RootDigestMismatch)
-                } else {
-                    Ok(())
-                }
-            },
+            expectation,
+            |_| Ok(()),
             admit,
             reserve,
             JoinedMember::new,
@@ -1017,7 +1020,7 @@ impl AttachedVolume {
         path: &Path,
         identity: MemberIdentity,
         id: DatasetId,
-        minimum: u64,
+        expectation: impl Into<RootExpectation>,
         check_root: impl FnOnce(RootStamp) -> Result<(), Error>,
         admit: impl FnOnce(u64) -> Result<S, Error>,
         reserve: impl FnOnce(S) -> Result<T, Error>,
@@ -1026,7 +1029,7 @@ impl AttachedVolume {
         let (owner, (capacity, geometry)) = LocalPool::import_using(
             path,
             identity,
-            minimum,
+            expectation,
             0,
             |view| {
                 check_root(view.stamp())?;
