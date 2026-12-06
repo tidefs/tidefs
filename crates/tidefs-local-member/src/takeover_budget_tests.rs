@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use super::{takeover_budget::plan, Error, NonZeroU64, BLOCK};
+use super::{takeover_budget::plan, Error, NonZeroU64, SourceRoot, BLOCK};
 
 #[test]
 fn generation_denial_precedes_scan_and_plain_takeover_can_use_the_last_generation() {
@@ -77,7 +77,7 @@ fn authentic_but_wrong_allocator_cannot_publish_takeover() {
     let result = LocalPool::import_checked_using(
         &path,
         id,
-        stamp.generation.get(),
+        SourceRoot::floor(stamp.generation.get()),
         0,
         |_| Ok(()),
         MemberReader::stabilize_selected,
@@ -157,7 +157,7 @@ fn allocator_append_damaging_retained_data_cannot_grant_a_writer() {
         let result = LocalPool::import_checked_using(
             &path,
             id,
-            stamp.generation.get(),
+            SourceRoot::floor(stamp.generation.get()),
             0,
             |_| Ok(()),
             MemberReader::stabilize_selected,

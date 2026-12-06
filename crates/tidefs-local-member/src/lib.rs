@@ -100,6 +100,7 @@ pub enum Error {
     ProfileLimit,
     AmbiguousRoots,
     RootBelowFloor,
+    RootDigestMismatch,
     RootGenerationExhausted,
     RootReadback { offset: u64 },
 }

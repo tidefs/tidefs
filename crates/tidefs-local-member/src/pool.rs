@@ -32,6 +32,10 @@ mod namespace;
 pub use namespace::{AttachedNamespace, FileHandle, ReadOnlyNamespace};
 use namespace::{Filesystem, OpenFiles};
 
+#[path = "source_root.rs"]
+mod source_root;
+use source_root::SourceRoot;
+
 #[path = "takeover_budget.rs"]
 mod takeover_budget;
 #[cfg(test)]
@@ -391,7 +395,7 @@ impl LocalPool {
     /// Open an existing regular-file pool on one host. The owner must control
     /// the inode and directory and exclude noncooperating I/O and network mounts.
     pub fn import(path: &Path, id: MemberIdentity, minimum: u64) -> Result<Self, Error> {
-        Self::import_checked(path, id, minimum, 0, |_| Ok(()))
+        Self::import_checked(path, id, SourceRoot::floor(minimum), 0, |_| Ok(()))
     }
 
     /// Validate creation under the same exclusive lock as takeover and publication.
@@ -403,10 +407,13 @@ impl LocalPool {
         id: DatasetId,
         new: DatasetSpec,
     ) -> Result<RootStamp, Error> {
-        let mut writer =
-            Self::import_checked(path, member, minimum, new.creation_frames(), |catalog| {
-                new.admit(catalog, member.pool, id)
-            })?;
+        let mut writer = Self::import_checked(
+            path,
+            member,
+            SourceRoot::floor(minimum),
+            new.creation_frames(),
+            |catalog| new.admit(catalog, member.pool, id),
+        )?;
         // import_checked admitted this exact post-takeover catalog. Nothing else
         // uses the writer before staging; a further full walk adds no evidence.
         let g = writer.revision()?;
@@ -424,20 +431,28 @@ impl LocalPool {
             crate::root::RepairPermit,
         ) -> Result<crate::root::RepairActivity, Error>,
     ) -> Result<Self, Error> {
-        Self::import_checked_using(path, id, minimum, 0, |_| Ok(()), stabilize, stage_takeover)
+        Self::import_checked_using(
+            path,
+            id,
+            SourceRoot::floor(minimum),
+            0,
+            |_| Ok(()),
+            stabilize,
+            stage_takeover,
+        )
     }
 
     fn import_checked(
         path: &Path,
         id: MemberIdentity,
-        minimum: u64,
+        source: SourceRoot,
         mutation_frames: u64,
         admit: impl Fn(&Catalog) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         Self::import_checked_using(
             path,
             id,
-            minimum,
+            source,
             mutation_frames,
             admit,
             MemberReader::stabilize_selected,
@@ -448,7 +463,7 @@ impl LocalPool {
     fn import_checked_using(
         path: &Path,
         id: MemberIdentity,
-        minimum: u64,
+        source: SourceRoot,
         mutation_frames: u64,
         admit: impl Fn(&Catalog) -> Result<(), Error>,
         stabilize: impl FnOnce(
@@ -460,7 +475,7 @@ impl LocalPool {
         Self::import_using(
             path,
             id,
-            minimum,
+            source,
             mutation_frames,
             admit,
             (stabilize, stage, FreshMember::publish_root),
@@ -476,7 +491,7 @@ impl LocalPool {
         Self::import_using(
             path,
             id,
-            minimum,
+            SourceRoot::floor(minimum),
             0,
             |_| Ok(()),
             (MemberReader::stabilize_selected, stage_takeover, publish),
@@ -485,7 +500,7 @@ impl LocalPool {
     fn import_using(
         path: &Path,
         id: MemberIdentity,
-        minimum: u64,
+        source: SourceRoot,
         mutation_frames: u64,
         admit: impl Fn(&Catalog) -> Result<(), Error>,
         (stabilize, stage, publish): (
@@ -507,7 +522,7 @@ impl LocalPool {
                 ..
             },
             permit,
-        ) = member.recover_for_import(minimum)?;
+        ) = source.recover(&member)?;
         admit(&catalog)?;
         drop(catalog);
         let (wanted, previous) = (permit.selected, permit.previous);
@@ -718,8 +733,34 @@ impl AttachedVolume {
         id: DatasetId,
         minimum: u64,
     ) -> Result<Self, Error> {
+        Self::open_from(path, identity, id, SourceRoot::floor(minimum))
+    }
+    /// Require the recovered source digest before taking over a volume.
+    pub fn open_exact(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        minimum: u64,
+        digest: [u8; 32],
+    ) -> Result<Self, Error> {
+        Self::open_from(
+            path,
+            identity,
+            id,
+            SourceRoot {
+                minimum,
+                digest: Some(digest),
+            },
+        )
+    }
+    fn open_from(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        source: SourceRoot,
+    ) -> Result<Self, Error> {
         let owner =
-            LocalPool::import_checked(path, identity, minimum, 0, |cat| match cat.get(&id.0) {
+            LocalPool::import_checked(path, identity, source, 0, |cat| match cat.get(&id.0) {
                 Some(Dataset::Volume(_)) => Ok(()),
                 _ => Err(Error::VolumeNotFound),
             })?;

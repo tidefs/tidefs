@@ -342,3 +342,65 @@ fn dataset_creation_cannot_republish_an_unreadable_sibling() {
     ));
     assert!(before == fs::read(path).unwrap());
 }
+
+#[test]
+fn exact_source_refusal_precedes_repair_and_append_for_both_writers() {
+    use tidefs_local_member::{AttachedNamespace, AttachedVolume};
+    let tmp = tempfile::tempdir().unwrap();
+    for filesystem in [false, true] {
+        let path = tmp.path().join(if filesystem { "fs" } else { "vol" });
+        let sz = size(40);
+        let mut p = LocalPool::create_new(&path, ID, sz).unwrap();
+        let stale = if filesystem {
+            p.create_filesystem(V)
+        } else {
+            p.create_volume(V, B)
+        }
+        .unwrap();
+        let latest = if filesystem {
+            p.create_file(V, b"name", b"bytes")
+        } else {
+            p.write_volume(V, 0, b"bytes")
+        }
+        .unwrap();
+        let g = latest.generation.get();
+        let tail = sz - LABEL_AREA_BYTES - p.view().unwrap().remaining_append_bytes();
+        drop(p);
+        let f = raw(&path);
+        let pos = (1 + g % 2) * B;
+        let backup = sector(&f, sz - LABEL_AREA_BYTES + pos);
+        assert_eq!(sector(&f, pos), backup);
+        f.write_all_at(b"!", pos).unwrap(); // missing tip primary; import must repair it
+        f.write_all_at(b"abandoned", tail).unwrap(); // and append an allocator
+        f.sync_all().unwrap();
+        let before = fs::read(&path).unwrap();
+        let attach = |floor, digest| {
+            if filesystem {
+                let mut a = AttachedNamespace::writable_exact(&path, ID, V, floor, digest)?;
+                let n = a.lookup(b"name")?;
+                assert_eq!(a.read(n, 0, 5)?, b"bytes");
+                a.stamp()
+            } else {
+                let mut a = AttachedVolume::open_exact(&path, ID, V, floor, digest)?;
+                assert_eq!(a.read(0, 5)?, b"bytes");
+                a.flush()
+            }
+        };
+        assert!(matches!(
+            attach(g + 1, stale.digest),
+            Err(Error::RootBelowFloor)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(matches!(
+            attach(g, stale.digest),
+            Err(Error::RootDigestMismatch)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        // A lower floor does not request the older generation. Exact refers to
+        // the digest selected by this scan, not to the subsequent takeover root.
+        let successor = attach(g - 1, latest.digest).unwrap();
+        assert_eq!(successor.generation.get(), g + 1);
+        assert_eq!(sector(&f, pos), backup);
+        assert_ne!(sector(&f, tail + B), [0; FRAME_BYTES]);
+    }
+}

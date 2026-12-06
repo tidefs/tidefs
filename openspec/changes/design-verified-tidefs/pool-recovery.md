@@ -70,6 +70,10 @@ The verified catalog lists each filesystem and volume by its 32-digit ID. `volum
 
 `root_slots` lists the primary and backup descriptors for even and odd generations. `valid` carries a generation; `damaged` means the checksum failed and the generation field is not evidence; `blank` means all zeros. `root_copies_match` compares descriptor copies, not disks or replicas. For the captured cut it is false: the even primary still holds generation 4, its backup is damaged, and both odd copies hold generation 5. Status verifies generation 5 without rewriting any bytes; it refuses a floor of 6. A later writable import can publish generation 6 normally.
 
+Writable library callers can pin the source root using `AttachedNamespace::writable_exact` or `AttachedVolume::open_exact`. Under the exclusive member lock, recovery first enforces the generation floor and validates the retained graph. A digest mismatch then returns `RootDigestMismatch` before label repair, allocator staging, or publication. The digest identifies the selected **source**, not the new takeover generation; ordinary opens still use only a floor.
+
+The [source-root proof](../../../proofs/local-root/SourceRoot.v) models the decision to release the recovery permit. It assumes the scan associates the observed digest with that permit. The generated Rust check consumes them from the same recovery call. The `exact_source_refusal_precedes_repair_and_append_for_both_writers` test checks the actual member bytes after refusal; neither the model nor this test establishes physical-device durability.
+
 ### Bounded filesystem: one directory, distinct names and inodes
 
 The [storage-library namespace](../../../crates/tidefs-local-member/src/namespace.rs) admits regular files in one directory per filesystem dataset. A rename changes name bindings, not file identity. The catalog descriptor points to a filesystem root; the root names the directory and inode table independently. A recovered link with no inode, an inode with no link in the persistent table, or a corrupt file frame prevents import. Old open handles are volatile pins, not extra persistent directory entries.

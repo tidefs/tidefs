@@ -48,7 +48,33 @@ impl AttachedNamespace {
         id: DatasetId,
         minimum: u64,
     ) -> Result<Self, Error> {
-        let mut pool = LocalPool::import_checked(path, identity, minimum, 0, |catalog| {
+        Self::open_writer(path, identity, id, SourceRoot::floor(minimum))
+    }
+    /// Compare the recovered source digest under the same lock used for takeover.
+    pub fn writable_exact(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        minimum: u64,
+        digest: [u8; 32],
+    ) -> Result<Self, Error> {
+        Self::open_writer(
+            path,
+            identity,
+            id,
+            SourceRoot {
+                minimum,
+                digest: Some(digest),
+            },
+        )
+    }
+    fn open_writer(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        source: SourceRoot,
+    ) -> Result<Self, Error> {
+        let mut pool = LocalPool::import_checked(path, identity, source, 0, |catalog| {
             let s = fs(catalog, id)?;
             if s.inodes.contains_key(&NonZeroU64::MIN) {
                 return Err(Error::InvalidNamespace);
