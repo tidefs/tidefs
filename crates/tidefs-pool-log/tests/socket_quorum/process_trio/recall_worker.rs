@@ -106,7 +106,7 @@ async fn reader_worker_drains_pinned_read_and_delivers_return_after_leader_death
     let w = Holder::start(
         dir.path(),
         scope(),
-        roots,
+        roots.clone(),
         vec![c[6].cert.clone()],
         c[6].key.clone_key(),
     )
@@ -143,6 +143,19 @@ async fn reader_worker_drains_pinned_read_and_delivers_return_after_leader_death
     assert_eq!(r[0], grant.get());
     assert!(r[1] >= ticket.get() && r[2] > r[1]);
     assert!(ch.wait().unwrap().success());
+    // The automatic worker checkpointed the exact round before sending it.
+    let saved = tidefs_delegation_rpc::ReturnPermit::recover(
+        &d,
+        reader_scope(),
+        grant,
+        roots.clone(),
+        vec![c[7].cert.clone()],
+        c[7].key.clone_key(),
+    )
+    .unwrap();
+    assert_eq!(saved.binding().0.correlation.get(), r[1]);
+    let reader = trio.client(&roots, &c[7]);
+    assert_eq!(reader.finish_return(new, &saved).await.unwrap().get(), r[2]);
     let QueueResult::Granted(o) = wc.queue_writer(new, &w, Nz::MIN).await.unwrap() else {
         panic!("autonomous reader return did not unblock writer")
     };

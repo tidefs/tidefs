@@ -904,3 +904,6 @@ mod reader_queue;
 
 #[path = "process_trio/four_guest.rs"]
 mod four_guest;
+
+#[path = "process_trio/return_replay.rs"]
+mod return_replay;

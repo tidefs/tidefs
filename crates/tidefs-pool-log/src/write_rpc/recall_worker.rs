@@ -19,6 +19,8 @@ pub struct RecallWorker<'a> {
     client: &'a Client,
     watch: GrantWatch<'a>,
     permit: Option<ReturnPermit>,
+    checkpointed: bool,
+    saving: Option<tokio::task::JoinHandle<io::Result<()>>>,
     receipt: Option<ReleaseReceipt>,
     slot: u64,
     not_before: Instant,
@@ -46,6 +48,8 @@ impl Client {
                 .watch(offer)
                 .map_err(|e| io::Error::other(format!("recall observer: {e:?}")))?,
             permit: None,
+            checkpointed: false,
+            saving: None,
             receipt: None,
             slot: first,
             not_before: Instant::now(),
@@ -67,6 +71,21 @@ impl RecallWorker<'_> {
             self.not_before = Instant::now() + INTERVAL;
             let had_permit = self.permit.is_some();
             if let Some(p) = &self.permit {
+                if !self.checkpointed {
+                    // Keep the blocking job across cancellation of run().
+                    let save = self.saving.get_or_insert_with(|| {
+                        let p = p.clone();
+                        tokio::task::spawn_blocking(move || p.checkpoint())
+                    });
+                    let saved = matches!(save.await, Ok(Ok(())));
+                    self.saving = None;
+                    if !saved {
+                        self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
+                        self.not_before = Instant::now() + self.backoff;
+                        continue;
+                    }
+                    self.checkpointed = true;
+                }
                 if let Ok(index) = self.client.finish_return(id, p).await {
                     let done = ReleaseReceipt {
                         recall: p.binding().0.clone(),
@@ -93,6 +112,7 @@ impl RecallWorker<'_> {
                             && r.config >= old.config
                     }) {
                         self.permit = Some(p);
+                        self.checkpointed = false;
                         self.slot = id
                     }
                     self.backoff = INTERVAL;

@@ -24,25 +24,7 @@ impl IncomingReturn {
         if s.read(&mut [0]).await? != 0 {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let nz = |i: usize| {
-            NonZeroU64::new(u64::from_le_bytes(b[i..i + 8].try_into().unwrap()))
-                .ok_or(io::ErrorKind::InvalidData)
-        };
-        let r = Recall {
-            scope: Scope {
-                pool: b[20..36].try_into().unwrap(),
-                dataset: b[84..100].try_into().unwrap(),
-                holder: b[36..52].try_into().unwrap(),
-                incarnation: nz(52)?,
-            },
-            grant: nz(100)?,
-            term: nz(68)?,
-            config: nz(76)?,
-            correlation: nz(60)?,
-        };
-        if b != r.return_record() {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
+        let r = Recall::from_record(&b)?;
         Ok(Self(PendingRecall {
             recall: r,
             holder_leaf: leaf,

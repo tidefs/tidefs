@@ -158,6 +158,11 @@ index, term or configuration. A report names an exact committed return from
 `ReleaseReceipt.v`, and later inputs cannot change it. The model assumes the
 holder's drain check and the pinned voter's authenticated receipt. It does not
 establish that a voter will reply or a worker will get CPU time.
+`recovered_return_requires_drain` traces a recovered checkpoint to an earlier
+drained permit; `burned_gate_only_replays` rules out acquiring or changing a
+permit after death. These claims assume the private slot exposes a complete
+authenticated installed value, not that any particular storage device survives
+a power cut.
 
 `SplitIngress.v` checks the two worker counts used for split server admission.
 Accepting or reaping ordinary workers leaves the recall count unchanged over

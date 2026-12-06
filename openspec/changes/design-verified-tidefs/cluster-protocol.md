@@ -500,14 +500,14 @@ worker keeps that permit across ambiguous sends and missing-row replies, and
 replaces it only with a later recall index for the same grant and nondecreasing
 term and configuration. It finishes only with the matching release receipt.
 
-Cancelling the `run()` future pauses progress. Keep the worker object to resume
-with the same permit or retrieve its receipt; discarding the object can lose
-this volatile evidence. Neither cancellation nor object destruction reopens
-the gate, releases the reservation or completes application/device work. There
-is no same-incarnation process restart or persistently supervised daemon here.
-A lost pin or unreachable holder can still block a writer indefinitely. The
-client's two reserved slots do not by themselves reserve server workers. Use
-the split-listener configuration below for separate server admission.
+Cancelling `run()` pauses the worker. Before its first send of each drained
+round, the worker checkpoints the permit on a blocking filesystem thread. It
+keeps the same checkpoint job if the future is cancelled and later resumed.
+A save error leaves the writer waiting; the worker does not send an unsaved
+return. The checkpoint contains no release receipt. Keep the worker to resume
+normal polling or retrieve its receipt. There is no persistently supervised
+daemon or restart of the holder's admission gate. An unreachable holder with
+an outstanding pin can still block a writer indefinitely.
 
 The loopback crash test runs the reader in a separate process with its own
 credential, alongside three voter processes and a writer in the test parent.
@@ -518,8 +518,41 @@ receipt, the writer activates, commits and reads back its bytes. A separate
 scripted TLS test fills ordinary client admission, pauses a return before its
 ACK, sends a mismatched ACK, and accepts only the matching one on retry.
 These tests do not establish progress under server overload, multi-host timing,
-holder crash recovery or hardware fencing.
+general holder recovery or hardware fencing.
 
+
+### Replay a checkpointed return after holder death
+
+A replacement process may finish **one exact return**, not resume the old
+holder. `ReturnPermit::recover` takes the original private directory, expected
+scope and grant, and the same enrolled certificate and private key. Use the
+recovered permit with `Client::finish_return`. An OK is the quorum's original
+release index, not an acknowledgment of the checkpoint. Manual senders that
+need this recovery path must call `ReturnPermit::checkpoint` before sending.
+
+The local slot contains the canonical 108-byte return and a 32-byte HMAC.
+Its key is derived from the holder's original private-key encoding with HKDF,
+a distinct local context and the exact enrolled leaf. The writer syncs a
+temporary file, renames it over the slot, then syncs the directory. Recovery
+checks the burned-incarnation marker, file size, tag, canonical encoding,
+scope and grant. It cannot change the recall round or start a new holder.
+The private directory must not be copied, rolled back or shared with another
+active copy of the identity. Authentication does not protect against a holder
+that controls the key and lies about its own drain.
+
+The [process crash tests](../../../crates/tidefs-pool-log/tests/socket_quorum/process_trio/return_replay.rs)
+exercise three cases with three voter processes and loopback TLS:
+
+| State at holder death | Observed outcome |
+| --- | --- |
+| The reader still has a pinned use. | There is no saved return. The writer still waits after leader replacement. |
+| The reader saved a drained permit; the leader changed before delivery and the recall round is stale. | The replacement cannot use the saved round to release the grant. The ticket still waits. |
+| The reader saved a drained permit and the round is still current. | A replacement sends the return without reading the ACK. The writer acquires and commits a write. After the sender and leader die, two fresh delivery processes both obtain the same original release index. |
+
+A superseded uncommitted round and an evicted historical receipt cannot be
+reconstructed from local evidence. These tests kill processes, not the kernel
+or the holder's storage device. They do not qualify power-loss persistence,
+RDMA drain, or fencing of a dead holder.
 
 ### Separate server admission for recalls
 

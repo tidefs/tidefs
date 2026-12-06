@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::{tls_client, Recall, Until, ALPN};
+mod outbox;
+use outbox::Outbox;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::fs::{File, OpenOptions};
@@ -69,6 +71,7 @@ pub struct Holder {
     pub(crate) leaf: CertificateDer<'static>,
     scope: Scope,
     gate: Mutex<Gate>,
+    outbox: Arc<Outbox>,
     tls: Arc<ClientConfig>,
 }
 impl Holder {
@@ -86,24 +89,20 @@ impl Holder {
             .first()
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
             .clone();
+        let dir = state_dir.canonicalize()?;
+        let outbox = Arc::new(Outbox::new(dir.clone(), &leaf, &key));
         let tls = tls_client(roots, chain, key, ALPN)?;
-        let parent = File::open(state_dir)?;
-        let name = format!(
-            "delegation-{:032x}-{:032x}-{:032x}-{:016x}.once",
-            u128::from_be_bytes(scope.pool),
-            u128::from_be_bytes(scope.dataset),
-            u128::from_be_bytes(scope.holder),
-            scope.incarnation
-        );
+        let parent = File::open(&dir)?;
         let marker = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(state_dir.join(name))?;
+            .open(dir.join(outbox::name(scope, "once")))?;
         marker.sync_all()?;
         parent.sync_all()?;
         Ok(Self {
             scope,
             gate: Mutex::default(),
+            outbox,
             leaf,
             tls,
         })
@@ -216,6 +215,7 @@ impl Holder {
         }
         Ok(Some(ReturnPermit {
             record: r.clone(),
+            outbox: Some(self.outbox.clone()),
             leaf: self.leaf.clone(),
             tls: self.tls.clone(),
         }))
@@ -319,7 +319,9 @@ impl Use<'_> {
 
 /// Constructible only after closing the gate and draining the grant. May be
 /// replayed on a fresh connection after an unknown delivery outcome.
+#[derive(Clone)]
 pub struct ReturnPermit {
+    outbox: Option<Arc<Outbox>>,
     leaf: CertificateDer<'static>,
     record: Recall,
     tls: Arc<ClientConfig>,

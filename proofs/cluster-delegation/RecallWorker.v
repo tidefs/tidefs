@@ -32,3 +32,26 @@ Proof. simpl. destruct (_ && _) eqn:E; [|discriminate]. apply andb_true_iff in E
  pose proof (ack_requires_exact_release _ _ _ _ H) as [_ B]. simpl in B; subst; auto. Qed.
 Theorem worker_receipt_final cap hist p i es : fold_left (step cap hist) es (Reported p i)=Reported p i.
 Proof. induction es; simpl; auto. Qed.
+
+(* One burned scope/grant, newest event first. Disk represents a complete
+   authenticated slot in a trusted directory. A crash may lose a pending save:
+   only Installed changes disk; reading the slot never recreates a live gate. *)
+Inductive local_event := Drained (p:permit) | Installed | Died.
+Record local_state := Local { running:bool; ready:option permit; disk:option permit }.
+Definition local_step s e := match e with
+ | Died => Local false None (disk s)
+ | Drained p => if running s then Local true (Some p) (disk s) else s
+ | Installed => match ready s with Some p=>Local (running s) (ready s) (Some p) | None=>s end end.
+Fixpoint local_run es := match es with nil=>Local true None None | e::tail=>local_step (local_run tail) e end.
+Lemma local_provenance es p : let s:=local_run es in
+ (ready s=Some p \/ disk s=Some p) -> In (Drained p) es.
+Proof. induction es as [|e es IH]; simpl; [intuition discriminate|].
+ destruct (local_run es) as [live r d]. destruct e; simpl in *.
+ - destruct live; simpl; intuition congruence.
+ - destruct r; simpl; intuition.
+ - intuition discriminate. Qed.
+Theorem recovered_return_requires_drain es p : disk (local_step (local_run es) Died)=Some p -> In (Drained p) es.
+Proof. simpl. intro H. apply local_provenance. now right. Qed.
+Theorem burned_gate_only_replays es p suffix : disk (local_run es)=Some p ->
+ fold_left local_step suffix (local_step (local_run es) Died)=Local false None (Some p).
+Proof. simpl. intros ->. induction suffix as [|e suffix IH]; simpl; auto. destruct e; exact IH. Qed.

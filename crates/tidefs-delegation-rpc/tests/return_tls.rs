@@ -292,3 +292,110 @@ fn returned_waits_for_matching_holder_work_and_cannot_reopen_after_restart() {
     drop(h);
     assert_eq!(start().err().unwrap().kind(), io::ErrorKind::AlreadyExists);
 }
+
+#[test]
+fn checkpoint_binds_record_holder_key_and_burned_incarnation() {
+    use std::fs;
+    use tidefs_delegation_rpc::{Holder, ReturnPermit};
+    let k = KeyPair::generate().unwrap();
+    let mut cp = CertificateParams::default();
+    cp.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = cp.self_signed(&k).unwrap();
+    let me = leaf(&ca, &k, ExtendedKeyUsagePurpose::ClientAuth);
+    let other = leaf(&ca, &k, ExtendedKeyUsagePurpose::ClientAuth);
+    let mut roots = RootCertStore::empty();
+    roots.add(ca.der().clone()).unwrap();
+    let nz = |n| NonZeroU64::new(n).unwrap();
+    let scope = Scope {
+        pool: [1; 16],
+        dataset: [2; 16],
+        holder: [3; 16],
+        incarnation: nz(1),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let h = Holder::start(
+        dir.path(),
+        scope,
+        roots.clone(),
+        vec![me.cert.clone()],
+        me.key.clone_key(),
+    )
+    .unwrap();
+    let r = Recall {
+        scope,
+        grant: nz(2),
+        correlation: nz(3),
+        term: nz(1),
+        config: nz(1),
+    };
+    let later = Recall {
+        correlation: nz(4),
+        term: nz(2),
+        ..r.clone()
+    };
+    let recover = |scope, grant, who: &Leaf| {
+        ReturnPermit::recover(
+            dir.path(),
+            scope,
+            grant,
+            roots.clone(),
+            vec![who.cert.clone()],
+            who.key.clone_key(),
+        )
+    };
+    assert!(recover(scope, r.grant, &me).is_err());
+    let old = h.recall(&r).unwrap().unwrap();
+    old.checkpoint().unwrap();
+    assert_eq!(recover(scope, r.grant, &me).unwrap().binding().0, &r);
+    let p = h.recall(&later).unwrap().unwrap();
+    p.checkpoint().unwrap();
+    p.checkpoint().unwrap();
+    assert!(old.checkpoint().is_err());
+    let replay = recover(scope, r.grant, &me).unwrap();
+    assert_eq!(replay.binding().0, &later);
+    assert!(replay.checkpoint().is_err());
+    assert!(recover(scope, nz(5), &me).is_err());
+    assert!(recover(scope, r.grant, &other).is_err());
+    let entries = || fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path());
+    let slot = entries()
+        .find(|p| p.extension().unwrap() == "returned")
+        .unwrap();
+    let once = entries()
+        .find(|p| p.extension().unwrap() == "once")
+        .unwrap();
+    let raw = fs::read(&slot).unwrap();
+    assert_eq!(raw.len(), 140);
+    for i in [0, 20, 36, 52, 60, 68, 76, 84, 100, 108, 139] {
+        let mut b = raw.clone();
+        b[i] ^= 1;
+        fs::write(&slot, b).unwrap();
+        assert!(recover(scope, r.grant, &me).is_err(), "offset {i}");
+    }
+    let mut extra = raw.clone();
+    extra.push(0);
+    for bad in [&raw[..139], extra.as_slice()] {
+        fs::write(&slot, bad).unwrap();
+        assert!(recover(scope, r.grant, &me).is_err());
+    }
+    fs::write(&slot, &raw).unwrap();
+    let second = Scope {
+        incarnation: nz(2),
+        ..scope
+    };
+    let _other = Holder::start(
+        dir.path(),
+        second,
+        roots.clone(),
+        vec![me.cert.clone()],
+        me.key.clone_key(),
+    )
+    .unwrap();
+    let other_slot = entries()
+        .find(|p| p.extension().unwrap() == "once" && p != &once)
+        .unwrap()
+        .with_extension("returned");
+    fs::copy(slot, other_slot).unwrap();
+    assert!(recover(second, r.grant, &me).is_err());
+    fs::remove_file(once).unwrap();
+    assert!(recover(scope, r.grant, &me).is_err());
+}
