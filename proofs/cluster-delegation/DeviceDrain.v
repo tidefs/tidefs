@@ -102,16 +102,17 @@ Proof. unfold history_event. destruct (WriteHistory.recover who op hash hist) as
  clear -F. induction hist as [|x xs IH]; simpl in F; [discriminate|].
  destruct (_ && _) eqn:T in F; [inversion F; now left|right; auto]. Qed.
 
-(* The reply to the mutating request is lost; the original voter's separate
-   lookup is still reachable after closure. A successful lookup changes the
-   write decision only. In particular it cannot reopen or detach the queue. *)
-Theorem recalled_origin_hit_settles_without_detach who op k hist r prior :
+(* Cancellation and failed probes supply no decision. Recover the exact
+   applied receipt from any replica without a Submit event. Recovery preserves
+   the attachment and the original gate state, whether open or recalled. *)
+Theorem resumed_replica_hit_settles_without_detach who op k hist r prior stopped misses :
  WriteHistory.recover who op k hist=Some r ->
  CommittedWrite.code (WriteHistory.decided r)=CommittedWrite.Written ->
  k<>0 -> prior<CommittedWrite.slot (WriteHistory.decided r) ->
- step (Queue k prior true false) (history_event who op k hist)=
- Queue 0 (CommittedWrite.slot (WriteHistory.decided r)) true false.
-Proof. intros H W K A. pose proof (WriteHistory.historical_reply_exact _ _ _ _ _ H) as [_ [_ D]].
+ fold_left step (repeat Ambiguous misses ++ [history_event who op k hist])
+   (Queue k prior stopped false) = Queue 0 (CommittedWrite.slot (WriteHistory.decided r)) stopped false.
+Proof. intros H W K A. induction misses as [|n IH]; [|exact IH].
+ cbn [repeat app fold_left]. pose proof (WriteHistory.historical_reply_exact _ _ _ _ _ H) as [_ [_ D]].
  unfold history_event; rewrite H,W,<-D. cbn [step detached pending applied closed].
  apply Nat.eqb_neq in K. apply Nat.ltb_lt in A. now rewrite K,Nat.eqb_refl,A. Qed.
 Theorem recalled_origin_miss_blocks_clean_close who op k hist prior :

@@ -228,9 +228,10 @@ matching successful write receipt is not a teardown; no ordinary queue event
 discharges the attachment's `Holder` pin. `replica_miss_preserves_queue` and
 `replica_hit_requires_applied_decision` connect this successful drain path to
 `WriteHistory.v`: a miss leaves the pending operand unchanged, and a successful
-hit identifies a written decision in that replica's applied history. After
-recall, `recalled_origin_hit_settles_without_detach` settles the pending write
-but leaves the queue closed and attached. `recalled_origin_miss_blocks_clean_close`
+hit identifies a written decision in that replica's applied history.
+`resumed_replica_hit_settles_without_detach` covers a lost reply and any number
+of inconclusive probes followed by an exact hit. With no new submission it
+settles the write, keeps the attachment, and preserves the open or closed gate. `recalled_origin_miss_blocks_clean_close`
 keeps the operand pending even if a clean-close event is attempted. These
 claims assume authenticated identity and digest binding; they do not prove
 replica catch-up. The clean-close event assumes both

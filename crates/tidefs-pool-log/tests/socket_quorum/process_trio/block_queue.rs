@@ -84,12 +84,21 @@ async fn unknown_write_blocks_flush_and_settled_receipt_does_not_detach() {
     assert_eq!(dst, [0xe9; BLOCK]);
     assert!(second.index > first.index);
     assert_eq!(q.flush().unwrap(), second.index);
+    // Explicit recovery of a write that never reached any voter: the two
+    // survivors report no receipt. The open gate allows the saved write.
+    assert!(q.write(dead, 3, &[0xab; BLOCK]).await.is_err());
+    let last = q.retry(id).await.unwrap();
+    assert_eq!(
+        (last.status, last.count),
+        (WriteStatus::Written, BLOCK as u32)
+    );
+    assert!(last.index > second.index);
     let QueueResult::Waiting(ticket) = next.queue_writer(id, &peer, Nz::MIN).await.unwrap() else {
         panic!("writer bypassed device")
     };
     assert!(q.recalled(id).await.unwrap());
     assert!(q.flush().is_err());
-    assert_eq!(q.drained_receipt().unwrap(), second.index);
+    assert_eq!(q.drained_receipt().unwrap(), last.index);
     assert!(matches!(
         wc.poll_recall(id, &h, o.serial).await.unwrap(),
         RecallPoll::Draining
@@ -116,6 +125,8 @@ async fn unknown_write_blocks_flush_and_settled_receipt_does_not_detach() {
     assert_eq!(dst, b);
     q2.read(id, 2, &mut dst).await.unwrap();
     assert_eq!(dst, [0xe9; BLOCK]);
+    q2.read(id, 3, &mut dst).await.unwrap();
+    assert_eq!(dst, [0xab; BLOCK]);
     // The caller lost its device-teardown evidence. Even without pending writes
     // a dropped queue must not be reconstructed or returned in this incarnation.
     assert!(q2

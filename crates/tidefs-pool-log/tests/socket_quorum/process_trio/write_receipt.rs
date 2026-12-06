@@ -11,11 +11,17 @@ async fn bounded(s: &mut (impl tokio::io::AsyncRead + Unpin), max: usize) -> Vec
     assert!(b.len() <= max);
     b
 }
-async fn lost(forward: bool) {
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    BeforeDelivery,
+    AfterCommit,
+    CancelAfterCommit,
+}
+async fn lost(cut: Cut) {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let d = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let trio = Trio::start_mode(d.path(), 1, &ca, &c, true);
+    let mut trio = Trio::start_mode(d.path(), 1, &ca, &c, true);
     let wc = trio.client(&roots, &c[6]);
     let next = trio.client(&roots, &c[8]);
     let holder = |s, i: usize| {
@@ -37,8 +43,8 @@ async fn lost(forward: bool) {
     // independent processes and do not expose their machine or store to the test.
     let fake = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut routes = trio.service.clone();
-    // All data routes are fixture-only, not just the first slot. After the
-    // failed write there is no data listener to accidentally retry through.
+    // All data routes go to the fixture. A new connection cannot reach a voter
+    // unless the test explicitly forwards it.
     let mut listeners = Vec::new();
     for (i, p) in routes.iter_mut().enumerate() {
         if i == slot {
@@ -68,7 +74,7 @@ async fn lost(forward: bool) {
         let b = bounded(&mut s, 84 + 88 + BLOCK).await;
         assert_eq!(b.len(), 84 + 88 + BLOCK);
         let mut idx = None;
-        if forward {
+        if cut != Cut::BeforeDelivery {
             let mut peer = test_stream(&trio.service[slot], (&roots, &c[6]), ALPN)
                 .await
                 .unwrap();
@@ -79,12 +85,54 @@ async fn lost(forward: bool) {
             assert_eq!(*reply.last().unwrap(), 1);
             idx = Some(inc(u64::from_le_bytes(reply[132..140].try_into().unwrap())));
         }
-        s.shutdown().await.unwrap();
-        idx
+        (idx, s)
     };
     let payload = [0xa5; BLOCK];
-    let (idx, error) = tokio::join!(proxy, q.write(id, 3, &payload));
-    assert!(error.is_err() && q.pending() && q.flush().is_err());
+    let idx = if cut == Cut::CancelAfterCommit {
+        // The proxy holds the genuine decision off the wire. Cancel the routed
+        // write while it is still waiting for that reply, not before staging.
+        let (idx, held) = tokio::select! {
+            held = proxy => held,
+            r = q.write_routed(id, 3, &payload) => panic!("routed write ended before cancellation: {r:?}"),
+        };
+        drop(held);
+        trio.workers[slot].kill();
+        idx
+    } else {
+        let abort = async {
+            let (idx, mut s) = proxy.await;
+            s.shutdown().await.unwrap();
+            idx
+        };
+        let (idx, error) = tokio::join!(abort, q.write(id, 3, &payload));
+        assert!(error.is_err());
+        idx
+    };
+    assert!(q.pending() && q.flush().is_err());
+    let resumed = if cut == Cut::CancelAfterCommit {
+        // The replacement leader has applied the committed prefix. The holder
+        // is still open; a mutating replay is neither required nor allowed by
+        // this fixture. Start recovery at the dead original voter.
+        let (live, state) = retry(async |i| wc.poll_recall(i, &w, o.serial).await).await;
+        assert_ne!(live, id);
+        assert!(matches!(state, RecallPoll::NoRecall));
+        let r = tokio::select! {
+            r = q.retry(id) => r.unwrap(),
+            _ = fake.accept() => panic!("resuming the canceled write opened the original data route"),
+        };
+        for l in &listeners {
+            assert!(
+                timeout(Duration::from_millis(10), l.accept())
+                    .await
+                    .is_err(),
+                "resumption opened another data route"
+            );
+        }
+        assert_eq!(q.flush().unwrap(), r.index);
+        Some(r)
+    } else {
+        None
+    };
     let (active, QueueResult::Waiting(t)) =
         retry(async |i| next.queue_writer(i, &w2, Nz::MIN).await).await
     else {
@@ -101,7 +149,10 @@ async fn lost(forward: bool) {
     drop(fake);
     drop(listeners);
     if let Some(idx) = idx {
-        let (_, written) = retry(async |i| q.retry(i).await).await;
+        let written = match resumed {
+            Some(r) => r,
+            None => retry(async |i| q.retry(i).await).await.1,
+        };
         assert_eq!(
             (written.index, written.count, written.status),
             (idx, BLOCK as u32, WriteStatus::Written)
@@ -166,11 +217,16 @@ async fn lost(forward: bool) {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lost_committed_ack_drains_without_resubmitting_write() {
-    lost(true).await
+    lost(Cut::AfterCommit).await
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recalled_unseen_write_stays_unknown_on_every_voter() {
-    lost(false).await
+    lost(Cut::BeforeDelivery).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn canceled_routed_write_recovers_after_committing_voter_stops() {
+    lost(Cut::CancelAfterCommit).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -782,7 +782,12 @@ receipt. If the pass finds none, the queue can send **the same saved operand**
 to the next data route, but only if the local writer gate is still open. It
 tries at most three data routes, with at most three receipt lookups after
 each interrupted call. A malformed reply or failed identity check ends the
-pass. The adapter stops the device if the write cannot be settled. A receipt
+pass. Canceling the call leaves the operand in the same live queue. Explicit
+`BlockQueue::retry(id)` checks the receipt roster first, starting at `id`. A hit
+requires no data connection. If no receipt is found, it rechecks the local
+writer gate before attempting the saved operand at `id`. This does not recover
+a queue lost with its process. The adapter stops the device if the write cannot
+be settled. A receipt
 does not release the attachment or authorize a new write. The single queue
 has no write-back cache: flush reports the preceding committed write index,
 not a txg root pointer or a new storage barrier.
@@ -805,6 +810,13 @@ on one host. It checks lost-reply recovery, refusal to flush with an unknown
 write, and that recall cannot release even a fully committed queue until the
 lifetime pin drains. A failed consumer confirmation still blocks return. The
 socket test does not run a kernel block device.
+
+`canceled_routed_write_recovers_after_committing_voter_stops` withholds the
+committed reply, drops the pending write future, and stops the voter that
+committed it. The still-open queue asks the dead voter first, recovers the
+same index from a survivor, and opens no second data connection. The waiting
+writer gets the block only after the attachment drains and its return commits.
+The voters in this test are separate processes in one Linux guest.
 
 The `delegated_ublk` integration test crosses that boundary. Run it as root
 **only inside a disposable Linux guest with no existing ublk exports**, with
