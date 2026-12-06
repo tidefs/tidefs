@@ -7,6 +7,8 @@ use tidefs_local_member::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failure {
+    DroppedCreditCommit,
+    LostCreditRead,
     LostProducerRead,
     DamagedBeat,
 }
@@ -63,6 +65,15 @@ impl FileJoinPort for PoolPort {
         }
     }
     fn write_word(&mut self, owner: NonZeroU64, address: u16, data: u32) -> io::Result<()> {
+        if self.failure == Failure::DroppedCreditCommit && address == 0x0dc {
+            let mut probe = self.loss.lock().unwrap();
+            if probe.armed && probe.matched {
+                // The transport accepts the posted word but never clocks it
+                // into the slot. The preceding low write really took place.
+                probe.injected = true;
+                return Ok(());
+            }
+        }
         if !self.rtl.register_word(owner.get(), address, 15, data)? {
             return Err(io::Error::other("register write refused"));
         }
@@ -80,10 +91,12 @@ impl FileJoinPort for PoolPort {
     fn read_word(&mut self, owner: NonZeroU64, address: u16) -> io::Result<u32> {
         let word = self.rtl.read_word(owner, address)?;
         let mut fault = self.loss.lock().unwrap();
-        if self.failure == Failure::LostProducerRead
-            && fault.armed
+        if fault.armed
             && fault.matched
-            && address == 0x0d0
+            && matches!(
+                (self.failure, address),
+                (Failure::LostProducerRead, 0x0d0) | (Failure::LostCreditRead, 0x0d8)
+            )
         {
             fault.injected = true;
             return Err(io::ErrorKind::TimedOut.into());
@@ -213,7 +226,12 @@ pub(super) fn recovery(
     id: MemberIdentity,
 ) -> Result<(), Box<dyn std::error::Error>> {
     unwind_after_credit(&sim, id)?;
-    for failure in [Failure::LostProducerRead, Failure::DamagedBeat] {
+    for failure in [
+        Failure::DroppedCreditCommit,
+        Failure::LostCreditRead,
+        Failure::LostProducerRead,
+        Failure::DamagedBeat,
+    ] {
         try_recovery(sim.clone(), id, failure)?;
     }
     namespace::rename_recovery(&sim, id)?;
@@ -239,9 +257,13 @@ fn try_recovery(
     fault.lock().unwrap().armed = true;
     let result = pool.write_volume(vol, 0, b"orphan");
     match failure {
-        Failure::LostProducerRead => {
+        Failure::LostProducerRead | Failure::LostCreditRead => {
             assert!(matches!(result,Err(Error::Io(e)) if e.kind()==io::ErrorKind::TimedOut))
         }
+        Failure::DroppedCreditCommit => assert!(
+            matches!(result, Err(Error::InvalidJoinTransfer)),
+            "unconfirmed allocator credit allowed overwrite: {result:?}"
+        ),
         Failure::DamagedBeat => assert!(matches!(
             result,
             Err(Error::JoinFailed(JoinStatus::IntegrityMismatch))
@@ -340,9 +362,10 @@ fn takeover(
     let (port, rejected) = PoolPort::new(sim, failure, true)?;
     let denied = LocalPool::import_with_file_port(path, id, prior.generation.get(), port);
     match failure {
-        Failure::LostProducerRead => {
+        Failure::LostProducerRead | Failure::LostCreditRead => {
             assert!(matches!(denied,Err(Error::Io(e)) if e.kind()==io::ErrorKind::TimedOut))
         }
+        Failure::DroppedCreditCommit => assert!(matches!(denied, Err(Error::InvalidJoinTransfer))),
         Failure::DamagedBeat => assert!(matches!(
             denied,
             Err(Error::JoinFailed(JoinStatus::IntegrityMismatch))

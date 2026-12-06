@@ -113,9 +113,14 @@ module watermark_test;
     tick; command_valid=0;
     if (command_consumer!==64 || read_offer!==0) $fatal(1,"full completion ring spent a command");
     read_word(12'h0d0,1,64); word_write(12'h0d8,65,1); word_write(12'h0dc,0,0);
-    word_write(12'h0d8,64,1); command_valid=1; #1;
+    read_word(12'h0d8,1,0); // refused over-ack left credit unchanged
+    word_write(12'h0d8,64,1); read_word(12'h0d8,1,0); // not the shadow
+    command_valid=1; #1;
     if ({accepted,rejected}!==2'b00) $fatal(1,"low consumer word returned completion credit");
     command_valid=0; word_write(12'h0dc,0,1);
+    read_word(12'h0dc,1,0); read_word(12'h0d8,1,64);
+    session=session-1'b1; read_word(12'h0d8,0,0); session=session+1'b1;
+    reg_write=1; read_word(12'h0dc,0,0); reg_write=0;
     // Position zero aliases the same physical entry but is not position 64.
     publish(63,0); publish(129,0); refuse_position(65,65); // one past the committed window
     publish(128,1); refuse_position(0,65);
@@ -152,6 +157,7 @@ module watermark_test;
     completion_ready=1; read_word(12'h0d0,1,32'hffff_fffe); completion_ready=0;
     read_word(12'h0d4,1,32'hffff_ffff); read_word(12'h0d0,1,32'hffff_ffff);
     word_write(12'h0d8,32'hffff_ffff,1); word_write(12'h0dc,32'hffff_ffff,1);
+    read_word(12'h0dc,1,32'hffff_ffff); read_word(12'h0d8,1,32'hffff_ffff);
     publish(64'h8000_0000_0000_0001,1);
     command_position=command_consumer; registered[191:128]=2; command_valid=1; #1;
     if ({accepted,rejected}!==2'b00) $fatal(1,"completion exhaustion admitted command");

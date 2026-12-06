@@ -10,6 +10,7 @@ pub(super) enum Position {
     Consumer,
     ReceiptConsumer,
     CompletionProducer,
+    CompletionConsumer,
     Admission,
 }
 pub(super) fn read_position(
@@ -20,6 +21,7 @@ pub(super) fn read_position(
         Position::Consumer => 0x058,
         Position::ReceiptConsumer => 0x098,
         Position::CompletionProducer => 0x0d0,
+        Position::CompletionConsumer => 0x0d8,
         Position::Admission => 0x10c,
     };
     let high = low + 4;

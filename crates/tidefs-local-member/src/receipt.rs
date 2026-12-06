@@ -286,8 +286,9 @@ impl ReceiptSession {
         Ok((self.id, self.completions.positions().0))
     }
 
-    /// Return polled credit to the device with low/high writes. A refused
-    /// commit leaves the record polled: retry this pair, not the delivery.
+    /// Issue the two writes that return polled credit. A refused commit leaves
+    /// the record polled; never repeat the delivery. Write submission alone
+    /// is not confirmation: check `confirm_completion_credit` before proceeding.
     pub fn acknowledge_completions(
         &self,
         mut word: impl FnMut(NonZeroU64, u16, u32) -> io::Result<()>,
@@ -299,6 +300,26 @@ impl ReceiptSession {
         let count = self.completions.positions().1;
         word(self.id, 0x0d8, count as u32)?;
         word(self.id, 0x0dc, (count >> 32) as u32)?;
+        Ok(())
+    }
+
+    /// Reconcile the slot's committed consumer with the absolute position the
+    /// host polled, with no intervening polls. This does not grant credit or
+    /// replay an uncertain write. A pool fences its writer on any error.
+    pub fn confirm_completion_credit(
+        &self,
+        mut word: impl FnMut(NonZeroU64, u16) -> io::Result<u32>,
+    ) -> Result<(), Error> {
+        self.live()?;
+        if self.drain == Drain::Released {
+            return Err(Error::ReceiptSessionDraining);
+        }
+        let committed = command::read_position(command::Position::CompletionConsumer, |addr| {
+            word(self.id, addr)
+        })?;
+        if committed != self.completions.positions().1 {
+            return Err(Error::InvalidJoinTransfer);
+        }
         Ok(())
     }
 

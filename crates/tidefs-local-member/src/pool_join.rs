@@ -96,5 +96,6 @@ pub(crate) fn finish(
     if done.digest() != &b.placement.frame.digest {
         return Err(Error::InvalidJoinCompletion);
     }
-    s.acknowledge_completions(|id, a, data| port.write_word(id, a, data))
+    s.acknowledge_completions(|id, a, data| port.write_word(id, a, data))?;
+    s.confirm_completion_credit(|id, a| port.read_word(id, a))
 }

@@ -486,9 +486,14 @@ the transfer. A record becoming pollable says nothing about a pool root.
 
 Polling frees a file entry. To return its device credit, the host commits the
 one-past polled position at `0x0d8/0x0dc` (low/high). The consumer cannot go
-backward or pass the producer. A partial write does not return credit. Clean
-release waits for the committed consumer to catch up; polling alone cannot
-release the device. These synchronous checks do not establish DMA ordering.
+backward or pass the producer. Reads of the same words return the committed
+consumer, never the staged low word. Before returning a placement, the pool
+reads high/low/high and checks the absolute position against its polled count.
+If the high write was dropped or the readback is lost, the pool fences its writer
+without publishing the candidate root. Both cases are exercised on volume
+overwrite and writable takeover. Clean release waits for the committed consumer
+to catch up; polling alone cannot release the device. These synchronous checks
+do not establish DMA ordering.
 
 The v1 file transport uses little-endian status codes 2 (verified-stable-local),
 3 (invalid size, length or refused command), 4 (header, padding or digest

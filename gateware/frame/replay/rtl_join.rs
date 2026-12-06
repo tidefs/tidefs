@@ -371,7 +371,8 @@ impl Rtl {
             } else {
                 Err(io::Error::other("completion consumer commit refused"))
             }
-        })
+        })?;
+        session.confirm_completion_credit(|id, addr| self.read_word(id, addr))
     }
     fn reconcile(
         &mut self,
