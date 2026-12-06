@@ -55,12 +55,11 @@ impl AttachedNamespace {
             }
             Ok(())
         })?;
-        let names = fs(&pool.catalog, id)?.names.clone();
+        // Import returned the catalog from the verified takeover root. Seed
+        // one pin per linked inode, including files with more than one name.
         let mut pins = BTreeMap::new();
-        for (name, n) in names {
-            if let std::collections::btree_map::Entry::Vacant(e) = pins.entry(n) {
-                e.insert(pool.open_file(id, &name)?);
-            }
+        for (&n, file) in &fs(&pool.catalog, id)?.inodes {
+            pins.insert(n, pool.handles.open(id, n, file.clone())?);
         }
         Ok(Self(State::Edit { pool, id, pins }))
     }

@@ -97,6 +97,25 @@ pub(super) fn with_held_names<T>(
     })();
     result.inspect_err(|_| pool.member.fenced = true)
 }
+pub(super) fn with_named_file<T>(
+    pool: &mut LocalPool,
+    id: DatasetId,
+    name: &[u8],
+    use_file: impl FnOnce(&MemberReader, NonZeroU64, &FileData) -> Result<T, Error>,
+) -> Result<Option<T>, Error> {
+    with_held_names(
+        pool,
+        id,
+        |names| names.get(name).copied(),
+        |reader, cached, names, target| {
+            let Some(&n) = names.get(name) else {
+                return Ok(None);
+            };
+            let file = bound_file(cached.inodes.get(&n), target)?.ok_or(Error::InvalidNamespace)?;
+            use_file(reader, n, file).map(Some)
+        },
+    )
+}
 pub(super) fn read(pool: &mut LocalPool, id: DatasetId) -> Result<Names, Error> {
     with_held_names(pool, id, |_| None, |_, _, names, _| Ok(names))
 }

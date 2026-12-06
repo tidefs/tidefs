@@ -6,20 +6,10 @@ pub(super) fn admit(
     id: DatasetId,
     name: &[u8],
 ) -> Result<Option<NonZeroU64>, Error> {
-    directory_observation::with_held_names(
-        pool,
-        id,
-        |names| names.get(name).copied(),
-        |reader, cached, names, target| {
-            let Some(&n) = names.get(name) else {
-                return Ok(None);
-            };
-            let file = directory_observation::bound_file(cached.inodes.get(&n), target)?
-                .ok_or(Error::InvalidNamespace)?;
-            file_edit_receipt::whole(reader, id, n, file)?;
-            Ok(Some(n))
-        },
-    )
+    directory_observation::with_named_file(pool, id, name, |reader, n, file| {
+        file_edit_receipt::whole(reader, id, n, file)?;
+        Ok(n)
+    })
 }
 pub(super) struct Removal<'a> {
     pub(super) id: DatasetId,

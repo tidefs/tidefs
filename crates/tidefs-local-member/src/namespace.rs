@@ -185,6 +185,15 @@ impl OpenFiles {
             .map(PlannedSerial)
             .ok_or(Error::ProfileLimit)
     }
+    fn open(
+        &mut self,
+        dataset: DatasetId,
+        inode: NonZeroU64,
+        file: FileData,
+    ) -> Result<FileHandle, Error> {
+        let serial = self.next_serial(self.pins.len())?;
+        Ok(self.pin(serial, dataset, inode, file))
+    }
     fn pin(
         &mut self,
         PlannedSerial(serial): PlannedSerial,
@@ -644,9 +653,13 @@ impl LocalPool {
     }
     pub fn open_file(&mut self, id: DatasetId, name: &[u8]) -> Result<FileHandle, Error> {
         self.member.require_writer()?;
-        let (n, p) = fs(&self.catalog, id)?.lookup(name)?;
-        let serial = self.handles.next_serial(self.handles.pins.len())?;
-        Ok(self.handles.pin(serial, id, n, p.clone()))
+        fs(&self.catalog, id)?;
+        valid_name(name)?;
+        let (n, file) = directory_observation::with_named_file(self, id, name, |_, n, file| {
+            Ok((n, file.clone()))
+        })?
+        .ok_or(Error::NameNotFound)?;
+        self.handles.open(id, n, file)
     }
     pub fn read_handle(&mut self, h: &FileHandle) -> Result<Vec<u8>, Error> {
         self.member.require_writer()?;
@@ -678,6 +691,57 @@ impl LocalPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn open_requires_a_verified_binding_before_issuing_a_serial() {
+        use std::os::unix::fs::FileExt;
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for (i, request) in [b"present".as_slice(), b"missing"].into_iter().enumerate() {
+            let path = t.path().join(i.to_string());
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 48).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(id, b"present", b"bytes").unwrap();
+            assert!(matches!(
+                p.open_file(id, b"missing"),
+                Err(Error::NameNotFound)
+            ));
+            let h = p.open_file(id, b"present").unwrap();
+            assert_eq!(h.serial, 1);
+            p.close_file(h).unwrap();
+            let at = fs(&p.catalog, id).unwrap().table.offset
+                + tidefs_canonical_frame::HEADER_BYTES as u64;
+            let raw = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            let mut byte = [0];
+            raw.read_exact_at(&mut byte, at).unwrap();
+            raw.write_all_at(&[byte[0] ^ 1], at).unwrap();
+            let result = p.open_file(id, request);
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::Frame(
+                        tidefs_canonical_frame::FrameError::DigestMismatch
+                    ))
+                ),
+                "{result:?}"
+            );
+            assert_eq!(p.handles.last, 1);
+            assert!(p.handles.pins.is_empty());
+            raw.write_all_at(&byte, at).unwrap();
+            assert!(matches!(
+                p.open_file(id, b"present"),
+                Err(Error::WriterFenced)
+            ));
+        }
+    }
     #[test]
     fn rename_refusals_do_not_certify_stale_names_or_the_wrong_occupied_inode() {
         let t = tempfile::tempdir().unwrap();
