@@ -480,26 +480,45 @@ async fn voluntary_return_drains_across_takeover_and_replays_committed_receipt()
     let r = holder(reader_scope(), 7);
     let wc = trio.client(&roots, &c[6]);
     let rc = trio.client(&roots, &c[7]);
-    let (old, o) = trio.writer(&wc, &w).await;
-    let id = old as u64 + 1;
+    use reader_process::retry;
+    let (_, o) = trio.writer(&wc, &w).await;
     let data = b"after voluntary return";
     let mut write = domain()
         .prepare_write(&w, o.serial, Nz::MIN, o.view.root_digest, 73, data)
         .unwrap();
-    let submitted = wc.write(id, write.request()).await.unwrap();
+    // Admission does not reserve the leader. A failed transport reply is
+    // unknown; only retry the same operand, grant, or numbered attempt.
+    let (_, submitted) = retry(async |id| wc.write(id, write.request()).await).await;
     assert_eq!(submitted.outcome().status, WriteStatus::Written);
     // The write was committed, but its holder has not resolved the receipt yet.
-    assert!(wc.prepare_return(id, &w, o.serial).await.unwrap().is_none());
+    assert!(retry(async |id| wc.prepare_return(id, &w, o.serial).await)
+        .await
+        .1
+        .is_none());
     assert!(w.begin(o.serial, Access::Read).is_err());
     assert_eq!(
-        rc.try_acquire(id, &r, Access::Read, Nz::MIN).await.unwrap(),
+        retry(async |id| rc.try_acquire(id, &r, Access::Read, Nz::MIN).await)
+            .await
+            .1,
         TryGrant::Busy
     );
     let written = write.resolve(&submitted).unwrap();
-    let stale = wc.prepare_return(id, &w, o.serial).await.unwrap().unwrap();
-    let repeat = wc.prepare_return(id, &w, o.serial).await.unwrap().unwrap();
+    // Stop the voter which actually answered both close requests, not a
+    // candidate remembered from acquisition. No receipt is synthesized.
+    let (id, (stale, repeat)) = retry(async |id| {
+        let a = wc
+            .prepare_return(id, &w, o.serial)
+            .await?
+            .expect("drained writer");
+        let b = wc
+            .prepare_return(id, &w, o.serial)
+            .await?
+            .expect("drained writer");
+        Ok((a, b))
+    })
+    .await;
     assert_eq!(stale.binding(), repeat.binding());
-    trio.workers[old].kill();
+    trio.workers[id as usize - 1].kill();
     let (new, permit) = timeout(Duration::from_secs(15), async {
         loop {
             for (i, worker) in trio.workers.iter().enumerate() {
