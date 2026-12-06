@@ -14,6 +14,8 @@ use std::{
 };
 use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 
+#[path = "mount_selection.rs"]
+mod mount_selection;
 #[path = "namespace.rs"]
 mod namespace;
 pub use namespace::{
@@ -479,7 +481,7 @@ impl LocalPool {
     /// Open an existing regular-file pool on one host. The owner must control
     /// the inode and directory and exclude noncooperating I/O and network mounts.
     pub fn import(path: &Path, id: MemberIdentity, minimum: u64) -> Result<Self, Error> {
-        Self::import_checked(path, id, minimum, 0, |_| Ok(()))
+        Self::import_checked(path, id, minimum, 0, |_| Ok(())).map(|(pool, ())| pool)
     }
     /// Validate creation under the same exclusive lock as takeover and publication.
     /// Admission errors must not publish even an ownership-only root.
@@ -490,7 +492,7 @@ impl LocalPool {
         id: DatasetId,
         new: DatasetSpec,
     ) -> Result<RootStamp, Error> {
-        let mut writer =
+        let (mut writer, ()) =
             Self::import_checked(path, member, minimum, new.creation_frames(), |catalog| {
                 new.admit(catalog, member.pool, id)
             })?;
@@ -500,18 +502,20 @@ impl LocalPool {
         }
     }
 
-    fn import_checked(
+    // Carry the value admitted under the exclusive lock through publication.
+    // No second catalog lookup (and no new admission failure) after takeover.
+    fn import_checked<T>(
         path: &Path,
         id: MemberIdentity,
         minimum: u64,
         mutation_frames: u64,
-        admit: impl FnOnce(&Catalog) -> Result<(), Error>,
-    ) -> Result<Self, Error> {
+        admit: impl FnOnce(&Catalog) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
         let member = MemberReader::open_locked(path, id, true)?;
         member.file.sync_all()?;
         let scanned = member.retained_roots(minimum)?;
         let view = member.verify_retained(&scanned)?;
-        admit(&view.catalog)?;
+        let selected = admit(&view.catalog)?;
         let root = view.root;
         let g = root.stamp.generation;
         let generation =
@@ -539,11 +543,14 @@ impl LocalPool {
         // The takeover generation also consumes the abandoned writer's next
         // logical revision. Never return an owner before both slots acknowledge it.
         writer.publish_root(roots)?;
-        Ok(Self {
-            member: writer,
-            catalog,
-            handles: OpenFiles::default(),
-        })
+        Ok((
+            Self {
+                member: writer,
+                catalog,
+                handles: OpenFiles::default(),
+            },
+            selected,
+        ))
     }
 
     fn revision(&self) -> Result<NonZeroU64, Error> {
@@ -738,15 +745,9 @@ impl AttachedVolume {
         id: DatasetId,
         minimum: u64,
     ) -> Result<Self, Error> {
-        let owner =
-            LocalPool::import_checked(path, identity, minimum, 0, |cat| match cat.get(&id.0) {
-                Some(Dataset::Volume(_)) => Ok(()),
-                _ => Err(Error::VolumeNotFound),
-            })?;
-        let Some(Dataset::Volume(v)) = owner.catalog.get(&id.0) else {
-            return Err(Error::VolumeNotFound);
-        };
-        let capacity = v.capacity;
+        let (owner, capacity) = LocalPool::import_checked(path, identity, minimum, 0, |catalog| {
+            mount_selection::volume_capacity(catalog, id)
+        })?;
         Ok(Self {
             owner,
             id,

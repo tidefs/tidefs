@@ -31,7 +31,7 @@ impl Drop for Server {
         let _ = self.0.wait();
     }
 }
-fn start_export(member: &Path, floor: u64, limit: Option<u64>) -> Server {
+fn export_command(member: &Path, id: DatasetId, floor: u64, limit: Option<u64>) -> Command {
     let cli = env!("CARGO_BIN_EXE_tidefsctl");
     let mut cmd = if let Some(limit) = limit {
         let mut cmd = Command::new("prlimit");
@@ -42,23 +42,23 @@ fn start_export(member: &Path, floor: u64, limit: Option<u64>) -> Server {
     } else {
         Command::new(cli)
     };
-    Server(
-        cmd.args([
-            "block",
-            "attach",
-            &format!("{}/{}", "07".repeat(16), "04".repeat(16)),
-            "--canonical-member",
-            &"08".repeat(16),
-            "--minimum-generation",
-            &floor.to_string(),
-            "--queue-depth",
-            "8",
-            "--devices",
-        ])
-        .arg(member)
-        .spawn()
-        .unwrap(),
-    )
+    cmd.args([
+        "block",
+        "attach",
+        &format!("{}/{:032x}", "07".repeat(16), u128::from_be_bytes(id.0)),
+        "--canonical-member",
+        &"08".repeat(16),
+        "--minimum-generation",
+        &floor.to_string(),
+        "--queue-depth",
+        "8",
+        "--devices",
+    ])
+    .arg(member);
+    cmd
+}
+fn start_export(member: &Path, floor: u64, limit: Option<u64>) -> Server {
+    Server(export_command(member, VOL, floor, limit).spawn().unwrap())
 }
 fn attach(member: &Path, floor: u64) -> (Server, File, PathBuf) {
     let mut server = start_export(member, floor, None);
@@ -585,4 +585,95 @@ fn direct_block_write_requires_a_verified_source_and_safe_backup_rotation() {
         assert_eq!(v.stamp().generation.get(), held);
         assert_eq!(v.read_volume(VOL, 0, 8192).unwrap(), [0; 8192]);
     }
+}
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn export_selects_volume_before_root_repair_and_uses_its_geometry() {
+    use std::{io::Read, process::Stdio};
+    use tidefs_canonical_frame::FRAME_BYTES;
+    use tidefs_local_member::MemberReader;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let size = 2 * LABEL_AREA_BYTES + 80 * FRAME_BYTES as u64;
+    let other = DatasetId([2; 16]);
+    let fsid = DatasetId([3; 16]);
+    let mut p = LocalPool::create_new(&path, ID, size).unwrap();
+    p.create_volume(other, 8192).unwrap();
+    p.write_volume(other, 0, &[0x21; 4096]).unwrap();
+    p.create_filesystem(fsid).unwrap();
+    p.create_volume(VOL, 16384).unwrap();
+    let tip = p.write_volume(VOL, 0, &[0x43; 4096]).unwrap();
+    drop(p);
+    let floor = tip.generation.get();
+    let slot = (1 + floor % 2) * FRAME_BYTES as u64;
+    let backup = size - LABEL_AREA_BYTES + slot;
+    let raw = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut primary = [0; FRAME_BYTES];
+    raw.read_exact_at(&mut primary, slot).unwrap();
+    assert_ne!(primary, [0; FRAME_BYTES]);
+    raw.write_all_at(&[0; FRAME_BYTES], backup).unwrap();
+    raw.sync_all().unwrap();
+    let image = fs::read(&path).unwrap();
+    for (id, why) in [
+        (DatasetId([5; 16]), "VolumeNotFound"),
+        (fsid, "dataset is a filesystem"),
+    ] {
+        let mut server = Server(
+            export_command(&path, id, floor, None)
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = server.0.try_wait().unwrap() {
+                assert!(!status.success());
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "invalid dataset started a block export"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let mut err = String::new();
+        server
+            .0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut err)
+            .unwrap();
+        assert!(err.contains(why), "expected {why}: {err}");
+        assert!(
+            fs::read(&path).unwrap() == image,
+            "refused export changed member"
+        );
+    }
+    let (server, dev, sys) = attach(&path, floor);
+    let mut repaired = [0; FRAME_BYTES];
+    raw.read_exact_at(&mut repaired, backup).unwrap();
+    assert_eq!(repaired, primary);
+    assert_eq!(fs::read_to_string(sys.join("size")).unwrap().trim(), "32");
+    let mut found = [0; 4096];
+    dev.read_exact_at(&mut found, 0).unwrap();
+    assert_eq!(found, [0x43; 4096]);
+    dev.write_all_at(&[0x65; 4096], 8192).unwrap();
+    dev.sync_all().unwrap();
+    drop(dev);
+    drop(server);
+    let member = MemberReader::open(&path, ID).unwrap();
+    let view = member.recover_pool(floor + 2).unwrap();
+    assert_eq!(view.stamp().generation.get(), floor + 2);
+    assert_eq!(view.read_volume(VOL, 8192, 4096).unwrap(), [0x65; 4096]);
+    assert_eq!(view.read_volume(other, 0, 4096).unwrap(), [0x21; 4096]);
 }

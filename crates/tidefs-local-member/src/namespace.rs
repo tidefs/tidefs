@@ -5,8 +5,6 @@ use super::*;
 use std::sync::{Arc, Weak};
 #[path = "attachment.rs"]
 mod attachment;
-#[path = "mount_selection.rs"]
-mod mount_selection;
 pub use attachment::AttachedNamespace;
 /// Region sought in a regular file. Zero bytes in a dense frame are data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,6 +60,9 @@ pub(super) struct Filesystem {
     inodes: Inodes,
 }
 impl Filesystem {
+    pub(super) fn has_mount_root_collision(&self) -> bool {
+        self.inodes.contains_key(&NonZeroU64::MIN)
+    }
     fn lookup(&self, name: &[u8]) -> Result<(NonZeroU64, FramePlacement), Error> {
         valid_name(name)?;
         let n = *self.names.get(name).ok_or(Error::NameNotFound)?;

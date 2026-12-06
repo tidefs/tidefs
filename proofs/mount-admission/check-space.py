@@ -49,7 +49,8 @@ with tempfile.TemporaryDirectory() as work:
         (w / name).write_bytes((root / 'proofs/mount-admission' / name).read_bytes())
         output = sp.check_output(['rocq', 'compile', '-q', name], cwd=w, text=True)
     sp.run(['rocqchk', '-silent', 'EmitDataset'], cwd=w, check=True)
-    claims = ('selected_exact', 'refusal_no_effect', 'takeover_exact', 'reasons_exact')
+    claims = ('selected_exact', 'refusal_no_effect', 'takeover_exact', 'reasons_exact',
+              'filesystem_row_exact', 'export_exact', 'export_refuses')
     (w / 'SelectionAudit.v').write_text('Require Import DatasetSelection.\n' + ''.join(
         'Print Assumptions ' + claim + '.\n' for claim in claims))
     closed = sp.check_output(['rocq', 'compile', '-q', 'SelectionAudit.v'], cwd=w, text=True)

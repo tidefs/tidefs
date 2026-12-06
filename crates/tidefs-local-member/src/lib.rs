@@ -102,6 +102,7 @@ pub enum Error {
     DatasetExists,
     FilesystemNotFound,
     ExpectedFilesystem,
+    ExpectedVolume,
     StaleHandle,
     ReadOnly,
     FileTooLarge,
@@ -132,6 +133,7 @@ impl fmt::Display for Error {
             Self::ExpectedFilesystem => {
                 f.write_str("requested dataset is a volume, not a filesystem")
             }
+            Self::ExpectedVolume => f.write_str("requested dataset is a filesystem, not a volume"),
             other => write!(f, "member storage: {other:?}"),
         }
     }

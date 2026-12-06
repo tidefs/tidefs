@@ -87,7 +87,7 @@ impl AttachedNamespace {
         minimum: u64,
     ) -> Result<Self, Error> {
         let v = ReadOnlyNamespace::open_checked(path, identity, id, minimum, |catalog| {
-            mount_selection::select(catalog, id).map(|_| ())
+            mount_selection::filesystem(catalog, id).map(|_| ())
         })?;
         Ok(Self(State::Read(v)))
     }
@@ -97,10 +97,9 @@ impl AttachedNamespace {
         id: DatasetId,
         minimum: u64,
     ) -> Result<Self, Error> {
-        let mut pool = LocalPool::import_checked(path, identity, minimum, 0, |catalog| {
-            mount_selection::select(catalog, id).map(|_| ())
+        let (mut pool, names) = LocalPool::import_checked(path, identity, minimum, 0, |catalog| {
+            Ok(mount_selection::filesystem(catalog, id)?.names.clone())
         })?;
-        let names = fs(&pool.catalog, id)?.names.clone();
         let mut pins = BTreeMap::new();
         for (name, n) in names {
             if let std::collections::btree_map::Entry::Vacant(e) = pins.entry(n) {
