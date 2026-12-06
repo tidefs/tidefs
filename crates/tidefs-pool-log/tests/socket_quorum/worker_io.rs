@@ -130,6 +130,14 @@ async fn cancelled_ack_resumes_exact_return_with_ordinary_admission_full() {
     drop(run);
     drop(first);
     assert!(h.begin(offer.serial, Access::Read).is_err());
+    // Script a subsequent local offer while the old sender's ACK is unknown.
+    // Cancelling run() must not release its registration or its saved permit.
+    let next = GrantOffer {
+        serial: Nz::new(2).unwrap(),
+        ..offer
+    };
+    h.offer(next).unwrap();
+    assert!(client.recall_worker(&h, next, 1).is_err());
     calls.abort_all();
     while calls.join_next().await.is_some() {}
     drop(held);
@@ -157,6 +165,7 @@ async fn cancelled_ack_resumes_exact_return_with_ordinary_admission_full() {
                 let (s, b) =
                     accept(&l[i], scripted_service(roots.clone(), &c[i], CLOSE_ALPN)).await;
                 assert_eq!(&b[8..10], &0x030bu16.to_le_bytes());
+                assert!(client.recall_worker(&h, next, 1).is_err()); // mismatched ACK
                 drop(s)
             }
         }

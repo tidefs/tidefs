@@ -172,3 +172,65 @@ async fn reader_worker_drains_pinned_read_and_delivers_return_after_leader_death
         .unwrap();
     assert_eq!(&dst, b"done");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retained_receipt_does_not_own_the_next_grants_watch() {
+    let _exclusive = ELECTION_EXPERIMENT.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (roots, c, ca) = credentials();
+    let t = Trio::start(dir.path(), 1, &ca, &c);
+    let h = Holder::start(
+        dir.path(),
+        scope(),
+        roots.clone(),
+        vec![c[6].cert.clone()],
+        c[6].key.clone_key(),
+    )
+    .unwrap();
+    let client = t.client(&roots, &c[6]);
+    let (id, TryGrant::Granted(first)) =
+        retry(async |id| client.try_acquire(id, &h, Access::Read, Nz::MIN).await).await
+    else {
+        panic!("no initial grant")
+    };
+    let mut old = client.recall_worker(&h, first, id).unwrap();
+    assert!(client
+        .prepare_return(id, &h, first.serial)
+        .await
+        .unwrap()
+        .is_some());
+    let receipt = timeout(Duration::from_secs(8), old.run()).await.unwrap();
+    assert_eq!(receipt.recall.grant, first.serial);
+    let TryGrant::Granted(next) = client
+        .try_acquire(id, &h, Access::Read, inc(2))
+        .await
+        .unwrap()
+    else {
+        panic!("reader did not reacquire")
+    };
+    assert!(next.serial > first.serial && next.view.applied_index > receipt.index);
+    let mut current = client
+        .recall_worker(&h, next, id)
+        .expect("completed worker kept the next grant's observer slot");
+    assert_eq!(old.run().await, receipt);
+    drop(old);
+    assert!(
+        client.recall_worker(&h, next, id).is_err(),
+        "dropping old receipt cleared the current registration"
+    );
+    assert!(matches!(
+        client.poll_recall(id, &h, next.serial).await.unwrap(),
+        tidefs_pool_log::write_rpc::RecallPoll::NoRecall
+    ));
+    assert!(client
+        .prepare_return(id, &h, next.serial)
+        .await
+        .unwrap()
+        .is_some());
+    let second = timeout(Duration::from_secs(8), current.run())
+        .await
+        .unwrap();
+    assert_eq!(second.recall.grant, next.serial);
+    assert!(second.index > next.view.applied_index);
+    assert_eq!(current.run().await, second);
+}
