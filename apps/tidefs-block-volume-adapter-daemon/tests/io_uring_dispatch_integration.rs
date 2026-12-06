@@ -98,6 +98,83 @@ fn write_then_read_single_block_roundtrip() {
 // ── 3. dispatch_ublk_io_descriptor read path ─────────────────────────
 
 #[test]
+fn descriptor_window_uses_only_the_requested_block() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_ublk_abi::{UBLK_IO_F_FUA, UBLK_IO_OP_WRITE};
+    let (file, fd) = create_tempfile_fd(BLOCK_SIZE * 3);
+    file.write_all_at(&vec![0x4c; 3 * BLOCK_SIZE], 0).unwrap();
+    let mut d = UblkIoUringDispatcher::new(fd).unwrap();
+    let geo = geometry(3);
+    let mut read = vec![0xaa; 2 * BLOCK_SIZE];
+    let r = dispatch_ublk_io_descriptor(&mut d, read_desc(1), geo, Some(&mut read));
+    let write = io_desc(
+        UBLK_IO_OP_WRITE,
+        UBLK_IO_F_FUA,
+        SECTORS_PER_BLOCK as u64,
+        SECTORS_PER_BLOCK,
+        0x2000_0000,
+    );
+    let mut payload = vec![0x5e; 2 * BLOCK_SIZE];
+    payload[BLOCK_SIZE..].fill(0x33);
+    let w = dispatch_ublk_io_descriptor(&mut d, write, geo, Some(&mut payload));
+    assert_eq!((r, w), (Ok(BLOCK_SIZE), Ok(BLOCK_SIZE)));
+    assert!(read[..BLOCK_SIZE].iter().all(|&b| b == 0x4c));
+    assert!(read[BLOCK_SIZE..].iter().all(|&b| b == 0xaa));
+    let mut disk = vec![0; 3 * BLOCK_SIZE];
+    file.read_exact_at(&mut disk, 0).unwrap();
+    assert!(disk[..BLOCK_SIZE]
+        .iter()
+        .chain(&disk[2 * BLOCK_SIZE..])
+        .all(|&b| b == 0x4c));
+    assert!(disk[BLOCK_SIZE..2 * BLOCK_SIZE].iter().all(|&b| b == 0x5e));
+    assert_eq!(
+        (d.bytes_read, d.bytes_written, d.flush_ops),
+        (BLOCK_SIZE as u64, BLOCK_SIZE as u64, 1)
+    );
+}
+
+#[test]
+fn descriptor_window_refuses_short_buffers_before_io() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_ublk_abi::{UBLK_IO_F_FUA, UBLK_IO_OP_WRITE};
+    let (file, fd) = create_tempfile_fd(BLOCK_SIZE);
+    let mut d = UblkIoUringDispatcher::new(fd).unwrap();
+    let write = io_desc(
+        UBLK_IO_OP_WRITE,
+        UBLK_IO_F_FUA,
+        0,
+        SECTORS_PER_BLOCK,
+        0x2000_0000,
+    );
+    let mut dst = [0x88];
+    let mut src = [0x42];
+    let denied = Err(UblkIoDispatchError::BufferTooSmall {
+        expected: BLOCK_SIZE,
+        available: 1,
+    });
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut d, read_desc(0), geometry(1), Some(&mut dst)),
+        denied
+    );
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut d, write, geometry(1), Some(&mut src)),
+        denied
+    );
+    let mut actual = [0xff];
+    file.read_exact_at(&mut actual, 0).unwrap();
+    assert_eq!(
+        (
+            dst,
+            actual,
+            d.completed_ops,
+            d.flush_ops,
+            d.queue_processed()
+        ),
+        ([0x88], [0], 0, 0, false)
+    );
+}
+
+#[test]
 fn dispatch_descriptor_read_returns_correct_data() {
     let (_f, fd) = create_tempfile_fd(BLOCK_SIZE * 16);
     let mut d = UblkIoUringDispatcher::new(fd).expect("dispatcher");

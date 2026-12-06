@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+mod descriptor_window;
+
 use tidefs_block_volume_adapter_core::{
     BlockRangeRecord, BlockVolumeDurabilityClass, BlockVolumeGeometryRecord,
     BlockVolumeRequestClass,
@@ -196,10 +198,8 @@ impl UblkIoDescriptorError {
 /// and returns the byte count (for reads and writes) or unit for
 /// non-data operations.
 ///
-/// # Safety
-///
-/// The caller must ensure `dst` or `src` buffer lifetimes outlive
-/// the I/O operation.
+/// Data operations borrow only the descriptor-sized prefix. If the slice is
+/// too small, dispatch returns before issuing I/O or flushing a FUA write.
 pub fn dispatch_ublk_io_descriptor(
     dispatcher: &mut crate::ublk_io_uring::UblkIoUringDispatcher,
     descriptor: UblkSrvIoDesc,
@@ -232,7 +232,7 @@ pub fn dispatch_ublk_io_descriptor(
     match class.request_class {
         BlockVolumeRequestClass::Read => {
             let (range, range_bytes) = range.ok_or(UblkIoDispatchError::MissingRange)?;
-            let dst = src_or_dst.ok_or(UblkIoDispatchError::MissingBuffer)?;
+            let dst = descriptor_window::borrow(src_or_dst, range_bytes)?;
             let byte_offset = (range.start_block as u64)
                 .checked_mul(geometry.block_size_bytes as u64)
                 .ok_or(UblkIoDispatchError::RangeByteOverflow)?;
@@ -249,7 +249,7 @@ pub fn dispatch_ublk_io_descriptor(
         }
         BlockVolumeRequestClass::Write => {
             let (range, range_bytes) = range.ok_or(UblkIoDispatchError::MissingRange)?;
-            let src = src_or_dst.ok_or(UblkIoDispatchError::MissingBuffer)?;
+            let src = descriptor_window::borrow(src_or_dst, range_bytes)?;
             let byte_offset = (range.start_block as u64)
                 .checked_mul(geometry.block_size_bytes as u64)
                 .ok_or(UblkIoDispatchError::RangeByteOverflow)?;
@@ -324,6 +324,7 @@ pub enum UblkIoDispatchError {
     UnexpectedBufferAddress,
     MissingRange,
     MissingBuffer,
+    BufferTooSmall { expected: usize, available: usize },
     ShortRead { expected: usize, got: usize },
     ShortWrite { expected: usize, got: usize },
     IoUring(crate::ublk_io_uring::UblkIoUringDispatcherError),
@@ -347,6 +348,7 @@ impl UblkIoDispatchError {
             Self::UnexpectedBufferAddress => "unexpected_buffer_address",
             Self::MissingRange => "missing_range",
             Self::MissingBuffer => "missing_buffer",
+            Self::BufferTooSmall { .. } => "buffer_too_small",
             Self::ShortRead { .. } => "short_read",
             Self::ShortWrite { .. } => "short_write",
             Self::IoUring(_) => "io_uring_error",
