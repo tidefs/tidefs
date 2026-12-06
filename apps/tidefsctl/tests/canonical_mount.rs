@@ -1730,7 +1730,8 @@ fn mounted_concurrent_appends_preserve_record_boundaries_and_reported_prefixes()
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_directory_preserves_raw_max_length_name_across_rename_and_reopen() {
-    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    use rustix::fs::{seek, RawDir, SeekFrom};
+    use std::{ffi::OsStr, mem::MaybeUninit, os::unix::ffi::OsStrExt};
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member");
     let point = dir.path().join("mounted");
@@ -1743,7 +1744,47 @@ fn mounted_directory_preserves_raw_max_length_name_across_rename_and_reopen() {
     let guard = mount(dir, true, tip.generation.get());
     let raw = OsStr::from_bytes(b"a\xff");
     let max = OsStr::from_bytes(&[0xff; 255]);
+    let stream = fs::File::open(&point).unwrap();
+    let inode = fs::metadata(point.join(raw)).unwrap().ino();
+    // Force a new getdents call for the next row; do not rely on libc buffering.
+    let mut tiny = [MaybeUninit::uninit(); 32];
+    let dot_cookie = {
+        let mut page = RawDir::new(&stream, &mut tiny);
+        let dot = page.next().unwrap().unwrap();
+        assert_eq!(dot.file_name().to_bytes(), b".");
+        dot.next_entry_cookie()
+    };
     fs::rename(point.join(raw), point.join(max)).unwrap();
+    let mut buf = [MaybeUninit::uninit(); 512];
+    seek(&stream, SeekFrom::Start(dot_cookie)).unwrap();
+    let mut page = RawDir::new(&stream, &mut buf);
+    let mut suffix = Vec::new();
+    while let Some(row) = page.next() {
+        let row = row.unwrap();
+        suffix.push((
+            row.file_name().to_bytes().to_vec(),
+            row.ino(),
+            row.next_entry_cookie(),
+        ));
+    }
+    assert_eq!(
+        suffix
+            .iter()
+            .map(|(name, _, _)| name.as_slice())
+            .collect::<Vec<_>>(),
+        [&b".."[..], raw.as_bytes(), b"old"]
+    );
+    assert_eq!(suffix[1].1, inode);
+    assert!(suffix[0].2 > dot_cookie && suffix.windows(2).all(|p| p[0].2 < p[1].2));
+    seek(&stream, SeekFrom::Start(1u64 << 40)).unwrap();
+    assert!(RawDir::new(&stream, &mut buf).next().is_none());
+    drop(stream);
+    let mut current = fs::read_dir(&point)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect::<Vec<_>>();
+    current.sort();
+    assert_eq!(current, [OsStr::new("old"), max]);
     fs::File::open(&point).unwrap().sync_all().unwrap();
     let dir = unmount(guard);
     let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();

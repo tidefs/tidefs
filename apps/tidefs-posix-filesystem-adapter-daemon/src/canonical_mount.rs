@@ -615,8 +615,11 @@ mod linux {
             if let Err(e) = self.view.check_directory() {
                 return r.error(errno(e));
             }
-            let Ok(start) = usize::try_from(offset) else {
-                return r.error(libc::EINVAL);
+            let start = match usize::try_from(offset) {
+                Ok(i) => i,
+                Err(_) if offset < 0 => return r.error(libc::EINVAL),
+                // On narrower hosts this nonnegative offset is beyond every row.
+                Err(_) => return r.ok(),
             };
             let dots = [
                 (ROOT, FileType::Directory, b".".as_slice()),
@@ -627,8 +630,10 @@ mod linux {
                     .iter()
                     .map(|(name, n)| (n.get(), FileType::RegularFile, name.as_slice())),
             );
-            for (i, (ino, ty, name)) in rows.enumerate().skip(start) {
-                if r.add(ino, i as i64 + 1, ty, OsStr::from_bytes(name)) {
+            // OPENDIR captured these names. Cookies include both dots and stay
+            // relative to the original stream, even after a later rename.
+            for (cookie, (ino, ty, name)) in include!("directory_suffix.inc") {
+                if r.add(ino, cookie, ty, OsStr::from_bytes(name)) {
                     break;
                 }
             }

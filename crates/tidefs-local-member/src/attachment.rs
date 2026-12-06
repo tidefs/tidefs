@@ -67,15 +67,6 @@ impl AttachedNamespace {
     pub fn is_writable(&self) -> bool {
         matches!(self.0, State::Edit { .. })
     }
-    fn fs(&self) -> Result<&Filesystem, Error> {
-        match &self.0 {
-            State::Read(v) => Ok(&v.fs),
-            State::Edit { pool, id, .. } => {
-                pool.member.require_writer()?;
-                fs(&pool.catalog, *id)
-            }
-        }
-    }
     pub fn lookup(&mut self, name: &[u8]) -> Result<NonZeroU64, Error> {
         match &mut self.0 {
             State::Read(v) => v.lookup(name),
@@ -267,9 +258,16 @@ impl AttachedNamespace {
         pool.unlink_file(*id, name)?;
         Ok(())
     }
-    /// Metadata admission is not a durability barrier (getattr/readdir).
+    /// Admit fixed root attributes or a page from an already-open directory.
+    /// This does not read current names. Opening a new stream uses `entries`.
     pub fn check_directory(&self) -> Result<(), Error> {
-        self.fs().map(|_| ())
+        match &self.0 {
+            State::Read(_) => Ok(()),
+            State::Edit { pool, id, .. } => {
+                pool.member.require_writer()?;
+                fs(&pool.catalog, *id).map(|_| ())
+            }
+        }
     }
     pub fn barrier(&mut self, node: Option<NonZeroU64>) -> Result<RootStamp, Error> {
         match &mut self.0 {
