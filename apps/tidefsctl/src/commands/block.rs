@@ -252,8 +252,10 @@ pub fn handle_block(cmd: BlockCommand) {
                         member: id(&canonical_member)?,
                     },
                     tidefs_local_member::DatasetId(id(v)?),
-                    minimum_generation,
-                    expected_root_digest.map(|d| *d.as_bytes()),
+                    tidefs_local_member::RootExpectation {
+                        minimum_generation,
+                        expected_digest: expected_root_digest.map(|d| *d.as_bytes()),
+                    },
                 )
                 .map_err(|e| e.to_string())
             };

@@ -18,7 +18,7 @@ use std::{
 };
 use tidefs_guest_ring::with_mapping;
 use tidefs_guest_volume::{ReadOnlyExport, StableExport};
-use tidefs_local_member::{DatasetId, MemberIdentity};
+use tidefs_local_member::{DatasetId, MemberIdentity, RootExpectation};
 type Result<T> = io::Result<T>;
 fn bad(s: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s)
@@ -52,18 +52,11 @@ pub fn serve_readonly(
     member: &Path,
     id: MemberIdentity,
     dataset: DatasetId,
-    floor: u64,
-    expected_digest: Option<[u8; 32]>,
+    expectation: impl Into<RootExpectation>,
 ) -> Result<()> {
     private_dir(socket)?;
-    let disk = ReadOnlyExport::open(member, id, dataset, floor, false).map_err(io::Error::other)?;
-    // Compare the stamp of the export we will serve. It already holds the
-    // shared member lock; do not check a separate reader and reopen by path.
-    if expected_digest.is_some_and(|digest| digest != disk.stamp().digest) {
-        return Err(io::Error::other(
-            tidefs_local_member::Error::RootDigestMismatch,
-        ));
-    }
+    let disk =
+        ReadOnlyExport::open(member, id, dataset, expectation, false).map_err(io::Error::other)?;
     let listener = UnixListener::bind(socket)?;
     let _cleanup = Cleanup(socket);
     accept(listener, Disk::Pinned(disk))

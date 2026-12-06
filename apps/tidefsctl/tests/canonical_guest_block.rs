@@ -13,17 +13,17 @@ use std::{
     time::{Duration, Instant},
 };
 use tidefs_local_member::{
-    AttachedVolume, DatasetId, Error, MemberIdentity, MemberReader, RootCopy,
+    AttachedVolume, DatasetId, Error, LocalPool, MemberIdentity, MemberReader, RootCopy,
 };
 #[path = "support/ublk.rs"]
 mod ublk;
 use ublk::Server;
-fn serve(member: &Path, socket: &Path, floor: u64) -> Command {
+fn serve(member: &Path, socket: &Path, floor: u64, volume: DatasetId) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
     c.args([
         "block",
         "guest-read-only",
-        &format!("{}/{}", "07".repeat(16), "04".repeat(16)),
+        &format!("{}/{:032x}", "07".repeat(16), u128::from_be_bytes(volume.0)),
         "--canonical-member",
         &"08".repeat(16),
         "--minimum-generation",
@@ -35,8 +35,23 @@ fn serve(member: &Path, socket: &Path, floor: u64) -> Command {
     .arg(socket);
     c
 }
-fn expect_no_socket(mut command: Command, socket: &Path, reason: &str) {
-    // Admission failures must exit without ever exposing an endpoint to the VMM.
+fn watch_names(socket: &Path) -> rustix::fd::OwnedFd {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(
+        &watch,
+        socket.parent().unwrap(),
+        WatchFlags::CREATE | WatchFlags::MOVED_TO,
+    )
+    .unwrap();
+    watch
+}
+fn expect_no_socket(
+    mut command: Command,
+    socket: &Path,
+    reason: &str,
+    watch: &rustix::fd::OwnedFd,
+) {
     let mut refused = Server(command.stderr(Stdio::piped()).spawn().unwrap());
     let wait = Instant::now() + Duration::from_secs(5);
     loop {
@@ -51,6 +66,14 @@ fn expect_no_socket(mut command: Command, socket: &Path, reason: &str) {
     let msg = std::io::read_to_string(refused.0.stderr.take().unwrap()).unwrap();
     assert!(msg.contains(reason), "{msg}");
     assert!(!socket.exists());
+    // Polling alone misses a bind immediately followed by unlink. Both callers
+    // use a private directory with no concurrent creators.
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 512];
+    let mut names = rustix::fs::inotify::Reader::new(watch, &mut buffer);
+    assert!(
+        matches!(names.next(), Err(rustix::io::Errno::WOULDBLOCK)),
+        "refused export published a name"
+    );
 }
 #[test]
 #[ignore = "requires fresh ublk capture, QEMU, and the ARM64 virtio-blk driver probe in isolated Linux"]
@@ -76,18 +99,67 @@ fn fresh_ublk_cut_reopens_on_the_guest_driver() {
     drop(reader);
     let dir = tempfile::tempdir().unwrap();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let status = |path: &Path| {
+        let out = ublk::offline_status(path, floor);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let inspected = status(&member);
+    let digest = inspected["root_digest"].as_str().unwrap();
+    assert_eq!(inspected["generation"], floor);
+    // Advance a separate copy: the inspected root is now a real retained
+    // predecessor that still satisfies the floor. Keep the crash image intact.
+    let advanced = dir.path().join("advanced");
+    fs::copy(&member, &advanced).unwrap();
+    drop(LocalPool::import(&advanced, id, floor).unwrap());
+    let newer = status(&advanced);
+    assert_eq!(newer["generation"], floor + 1);
+    assert_ne!(newer["root_digest"], digest);
+    let advanced_before = fs::read(&advanced).unwrap();
     let socket = dir.path().join("vmm.sock");
+    let watch = watch_names(&socket);
     expect_no_socket(
-        serve(&member, &socket, floor + 1),
+        serve(&member, &socket, floor + 1, volume),
         &socket,
         "RootBelowFloor",
+        &watch,
     );
-    let mut backend = Server(serve(&member, &socket, floor).spawn().unwrap());
+    let mut stale = serve(&advanced, &socket, floor, volume);
+    stale.args(["--expected-root-digest", digest]);
+    expect_no_socket(stale, &socket, "RootDigestMismatch", &watch);
+    // A pin confirms the root before interpreting a dataset ID in its catalog.
+    let absent = DatasetId([0xfe; 16]);
+    for (pin, reason) in [
+        (digest, "RootDigestMismatch"),
+        (newer["root_digest"].as_str().unwrap(), "VolumeNotFound"),
+    ] {
+        let mut missing = serve(&advanced, &socket, floor, absent);
+        missing.args(["--expected-root-digest", pin]);
+        expect_no_socket(missing, &socket, reason, &watch);
+    }
+    assert!(fs::read(&advanced).unwrap() == advanced_before);
+    let mut backend = Server(
+        serve(&member, &socket, floor, volume)
+            .arg("--expected-root-digest")
+            .arg(digest)
+            .spawn()
+            .unwrap(),
+    );
     let end = Instant::now() + Duration::from_secs(10);
     while !socket.exists() {
         assert!(backend.0.try_wait().unwrap().is_none() && Instant::now() < end);
         thread::sleep(Duration::from_millis(10));
     }
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 512];
+    let mut names = rustix::fs::inotify::Reader::new(&watch, &mut buffer);
+    assert_eq!(
+        names.next().unwrap().file_name().unwrap().to_bytes(),
+        b"vmm.sock"
+    );
     assert!(matches!(
         AttachedVolume::open(&member, id, volume, floor),
         Err(Error::MemberBusy)
@@ -379,12 +451,13 @@ fn completed_guest_write_survives_backend_kill_without_guest_flush() {
     );
     let fresh = dir.path().join("recovered.sock");
     let read_at = |digest: &str| {
-        let mut c = serve(&member, &fresh, floor);
+        let mut c = serve(&member, &fresh, floor, volume);
         c.args(["--expected-root-digest", digest]);
         c
     };
     // The pre-write root passes the same floor but no longer names this tip.
-    expect_no_socket(read_at(hex.as_str()), &fresh, "RootDigestMismatch");
+    let watch = watch_names(&fresh);
+    expect_no_socket(read_at(hex.as_str()), &fresh, "RootDigestMismatch", &watch);
     assert!(
         fs::read(&member).unwrap() == stable,
         "refused read-only pin changed the member"
