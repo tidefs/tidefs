@@ -2043,6 +2043,70 @@ mod tests {
     }
 
     #[test]
+    fn image_range_refused_discard_does_not_complete_or_change_bytes() {
+        let (dir, mut image) = test_image();
+        image.geometry.discard_granularity_blocks = 2;
+        let mut expected = vec![0x5c; 4 * 4096];
+        image.write_blocks(0, &expected).unwrap();
+        let mut worker = DataQueueWorker::new(0, image.geometry);
+        let desc = io_desc(UBLK_IO_OP_DISCARD, 0, 8, 8, 0);
+        let result = worker
+            .process_one(&mut image, 0, &desc)
+            .map(|r| r.io_cmd.result)
+            .unwrap_or_else(|e| e.linux_errno());
+        let bytes = image
+            .read_blocks(tidefs_block_volume_adapter_core::BlockRangeRecord::new(
+                1, 1,
+            ))
+            .unwrap()
+            .1
+            .unwrap();
+        assert_eq!(bytes, vec![0x5c; 4096]);
+        assert_eq!(
+            (
+                result,
+                worker.completed_ops,
+                image.flush_barriers.len(),
+                image.discard_intents.len()
+            ),
+            (-libc::EINVAL, 0, 0, 0)
+        );
+        // Retry on the same queue with one aligned discard unit. After close,
+        // the following blocks must retain the bytes written before the refusal.
+        let retry = io_desc(UBLK_IO_OP_DISCARD, 0, 0, 16, 0);
+        assert_eq!(
+            worker
+                .process_one(&mut image, 0, &retry)
+                .unwrap()
+                .io_cmd
+                .result,
+            0
+        );
+        assert_eq!(worker.completed_ops, 1);
+        assert_eq!(image.discard_intents.len(), 1);
+        assert_eq!(
+            image.discard_intents[0].range,
+            tidefs_block_volume_adapter_core::BlockRangeRecord::new(0, 2)
+        );
+        image.flush().unwrap();
+        let geometry = image.geometry;
+        drop(image);
+        let reopened =
+            BlockVolumeFileImage::reopen_existing(dir.path().join("test.img"), geometry).unwrap();
+        expected[..2 * 4096].fill(0);
+        assert_eq!(
+            reopened
+                .read_blocks(tidefs_block_volume_adapter_core::BlockRangeRecord::new(
+                    0, 4
+                ))
+                .unwrap()
+                .1
+                .unwrap(),
+            expected
+        );
+    }
+
+    #[test]
     fn raw_backend_errors_never_complete_data_or_ranges_as_success() {
         let payload = [0x56; 4096];
         for (raw, expected) in [

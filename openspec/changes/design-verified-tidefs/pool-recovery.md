@@ -80,6 +80,8 @@ A failed ublk request returns a [negative Linux error](../../../proofs/host-devi
 
 The dispatcher [checks write access and append mode](../../../proofs/host-device/BackingWriteMode.v) before it queues a positioned write or falls back to writing zeroes. A writable append-mode file can still serve a data-free barrier. Callers must not change the shared status flags while a write is outstanding.
 
+The file-image adapters check the [range mutation receipt](../../../proofs/host-device/ImageRange.v) before reporting success for discard or write-zeroes. The returned plan must match the request, and the call must append one matching discard intent and one dirty epoch for the full range. Records from an earlier request do not count. A disabled discard returns `EOPNOTSUPP`; an invalid range returns `EINVAL`; missing or inconsistent evidence returns `EIO`. This check does not establish that the range is durable.
+
 Direct and queued discard and write-zeroes [require a nonempty byte range](../../../proofs/host-device/PositionalData.v) whose exclusive end fits a signed 64-bit offset. Unlike a read or write buffer, the length is not limited to 32 bits. The dispatcher rejects an invalid range before issuing I/O or allocating a request tag.
 
 If discard or write-zeroes falls back to writing zeroes on a regular file, it [zeros only existing bytes](../../../proofs/host-device/KeepSize.v). A request starting at or beyond EOF leaves the file unchanged. The owner must prevent concurrent truncation during the fallback. On a block device the dispatcher uses the requested range, not the inode length.
