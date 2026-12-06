@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Guest A: all three voters, writer and source. Guest B: remote read holder.
+use super::{
+    super::{
+        peer_cache::{acquire, poll, write_then_return},
+        reader_process::retry,
+    },
+    *,
+};
+use std::net::{Ipv6Addr, TcpStream};
+use tidefs_canonical_frame::MAX_PAYLOAD;
+use tidefs_delegation_rpc::{
+    authority::pairing::Lookup, CacheReadError, InlineLookup, VolumeCache,
+};
+use tidefs_pool_log::write_rpc::{QueueResult, RecallPoll};
+use tidefs_rdma_stage::{
+    peer::{Endpoint, Identity, Role},
+    Error, Progress,
+};
+const ADDR: &str = "192.0.2.1:19101";
+fn routes() -> [SocketAddr; 3] {
+    std::array::from_fn(|i| ([192, 0, 2, 1], 19001 + i as u16).into())
+}
+fn gates() -> [[u8; 16]; 2] {
+    let gs = ["TIDEFS_TEST_LOCAL_RC_GID", "TIDEFS_TEST_REMOTE_RC_GID"].map(|n| {
+        std::env::var(n)
+            .unwrap()
+            .parse::<Ipv6Addr>()
+            .unwrap()
+            .octets()
+    });
+    assert_ne!(gs[0], gs[1]);
+    gs
+}
+fn bundle() -> (fs::File, CertificateDer<'static>, RootCertStore) {
+    let mut f = fs::File::open(std::env::var_os("TIDEFS_TEST_GUEST_BUNDLE").unwrap()).unwrap();
+    let ca: CertificateDer = get(&mut f).into();
+    let mut roots = RootCertStore::empty();
+    roots.add(ca.clone()).unwrap();
+    (f, ca, roots)
+}
+fn key(f: &mut fs::File) -> Cred {
+    Cred {
+        cert: get(f).into(),
+        key: PrivatePkcs8KeyDer::from(get(f)).into(),
+    }
+}
+fn ended(f: &mut fs::File) {
+    assert_eq!(f.read(&mut [0]).unwrap(), 0)
+}
+fn holder(dir: &Path, scope: Scope, roots: &RootCertStore, c: &Cred) -> Holder {
+    Holder::start(
+        dir,
+        scope,
+        roots.clone(),
+        vec![c.cert.clone()],
+        c.key.clone_key(),
+    )
+    .unwrap()
+}
+fn identity(roots: &RootCertStore, c: &Cred) -> Identity {
+    Identity::new(roots.clone(), vec![c.cert.clone()], c.key.clone_key()).unwrap()
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "two isolated guests: source, writer and three voters"]
+async fn source() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, ca, roots) = bundle();
+    let creds: [Cred; 8] = std::array::from_fn(|_| key(&mut f));
+    let sink_leaf: CertificateDer = get(&mut f).into();
+    let block = get(&mut f);
+    assert_eq!(block.len(), 4096);
+    ended(&mut f);
+    let w = &creds[6];
+    let me = &creds[7];
+    let idn = identity(&roots, me);
+    let trio = Trio::launch(
+        dir.path(),
+        1,
+        &ca,
+        &creds[..6],
+        [&w.cert, &sink_leaf, &me.cert],
+        false,
+        routes(),
+    );
+    let wh = holder(dir.path(), scope(), &roots, w);
+    let wc = trio.client(&roots, w);
+    let (_, wo) = trio.writer(&wc, &wh).await;
+    let root = write_then_return(&wc, &wh, wo, 0, &block).await;
+    let h = holder(dir.path(), second_scope(), &roots, me);
+    let c = trio.client(&roots, me);
+    let (id, o) = acquire(&c, &h, Nz::MIN).await;
+    assert_eq!(o.view.root_digest, root);
+    let cache = VolumeCache::default();
+    let mut fetched = [0; 4096];
+    c.prepare_read(id, &cache, &h, o.serial, 0, 4096)
+        .await
+        .unwrap()
+        .publish(&mut fetched)
+        .unwrap();
+    assert_eq!(fetched[..], block);
+    let l = TcpListener::bind(ADDR).await.unwrap();
+    for ordinal in [0, 1] {
+        let (sock, from) = timeout(Duration::from_secs(30), l.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(from.ip(), std::net::IpAddr::from([192, 0, 2, 2]));
+        let sock = sock.into_std().unwrap();
+        sock.set_nonblocking(false).unwrap();
+        let (_, pair) = retry(async |id| {
+            c.read_pair(
+                id,
+                Lookup {
+                    own: o,
+                    other: reader_scope(),
+                    side: Role::Source,
+                },
+            )
+            .await
+        })
+        .await;
+        assert_eq!(pair.sink().1, sink_leaf);
+        let ep = Endpoint::open_inline(&h, &pair, Role::Source, gates(), &cache, ordinal).unwrap();
+        let mut tx = ep.send_cached(&idn, sock).unwrap();
+        assert_eq!(poll(&mut tx, &mut []).unwrap(), Progress::Sent);
+    }
+    let (_, QueueResult::Waiting(t)) =
+        retry(async |id| wc.queue_writer(id, &wh, inc(2)).await).await
+    else {
+        panic!("missing ticket")
+    };
+    let (_, RecallPoll::Ready(p)) = retry(async |id| c.poll_recall(id, &h, o.serial).await).await
+    else {
+        panic!("source did not drain")
+    };
+    retry(async |id| c.finish_return(id, &p).await).await;
+    let o = timeout(Duration::from_secs(20), async {
+        loop {
+            match retry(async |id| wc.queue_writer(id, &wh, inc(2)).await)
+                .await
+                .1
+            {
+                QueueResult::Granted(o) => break o,
+                QueueResult::Waiting(ticket) if ticket == t => {
+                    sleep(Duration::from_millis(20)).await
+                }
+                x => panic!("unexpected {x:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_ne!(
+        write_then_return(&wc, &wh, o, 0, b"after remote recall").await,
+        root
+    );
+    println!("two kernels: source observed both sends and a committed write after remote return");
+}
+async fn dial() -> TcpStream {
+    timeout(Duration::from_secs(25), async {
+        loop {
+            if let Ok(s) = tokio::net::TcpStream::connect(ADDR).await {
+                let std = s.into_std().unwrap();
+                std.set_nonblocking(false).unwrap();
+                break std;
+            }
+            sleep(Duration::from_millis(40)).await
+        }
+    })
+    .await
+    .unwrap()
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "two isolated guests: remote read holder with no voter or source private key"]
+async fn sink() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, _, roots) = bundle();
+    let me = key(&mut f);
+    let routes = routes();
+    let peers = std::array::from_fn(|i| peer(routes[i], 1, get(&mut f).into()));
+    let expected: [u8; 32] = get(&mut f).try_into().unwrap();
+    ended(&mut f);
+    let idn = identity(&roots, &me);
+    let h = holder(dir.path(), reader_scope(), &roots, &me);
+    let c = Client::new(domain(), peers, roots, vec![me.cert], me.key).unwrap();
+    let first = dial().await;
+    let (id, o) = acquire(&c, &h, Nz::MIN).await;
+    let cache = VolumeCache::default();
+    c.prepare_read(id, &cache, &h, o.serial, 0, 0)
+        .await
+        .unwrap()
+        .publish(&mut [])
+        .unwrap();
+    let (_, pair) = retry(async |id| {
+        c.read_pair(
+            id,
+            Lookup {
+                own: o,
+                other: second_scope(),
+                side: Role::Sink,
+            },
+        )
+        .await
+    })
+    .await;
+    let mut first = Some(first);
+    for ordinal in [0, 1] {
+        assert!(matches!(
+            cache
+                .inline(&h, o.serial, ordinal * MAX_PAYLOAD as u64, 1)
+                .unwrap(),
+            InlineLookup::Miss(_)
+        ));
+        let ep = Endpoint::open_inline(&h, &pair, Role::Sink, gates(), &cache, ordinal).unwrap();
+        let sock = match first.take() {
+            Some(s) => s,
+            None => dial().await,
+        };
+        let mut rx = ep
+            .receive(&idn, sock, "localhost".try_into().unwrap())
+            .unwrap();
+        let mut dst = [0x55; MAX_PAYLOAD];
+        if ordinal == 0 {
+            assert_eq!(poll(&mut rx, &mut dst).unwrap(), Progress::Published);
+            assert_eq!(blake3::hash(&dst).as_bytes(), &expected);
+            let InlineLookup::Hit(hit) = cache.inline(&h, o.serial, 0, MAX_PAYLOAD).unwrap() else {
+                panic!("no RXE cache hit")
+            };
+            let mut bytes = [0; MAX_PAYLOAD];
+            hit.publish(&mut bytes).unwrap();
+            assert_eq!(bytes, dst);
+        } else {
+            timeout(Duration::from_secs(20), async {
+                loop {
+                    match retry(async |id| c.poll_recall(id, &h, o.serial).await)
+                        .await
+                        .1
+                    {
+                        RecallPoll::NoRecall => sleep(Duration::from_millis(20)).await,
+                        RecallPoll::Draining => break,
+                        _ => panic!("unpolled receive allowed return"),
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert!(matches!(
+                poll(&mut rx, &mut dst),
+                Err(Error::Read(CacheReadError::Gate(_)))
+            ));
+            assert_eq!(dst, [0x55; MAX_PAYLOAD]);
+        }
+    }
+    let (_, RecallPoll::Ready(p)) = retry(async |id| c.poll_recall(id, &h, o.serial).await).await
+    else {
+        panic!("sink did not drain")
+    };
+    let (_, slot) = retry(async |id| c.finish_return(id, &p).await).await;
+    println!("two kernels: sink verified cold RXE fill, local cache hit, rejected delayed publication, committed return {slot}");
+}

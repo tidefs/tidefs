@@ -98,6 +98,25 @@ impl Trio {
         creds: &[Cred; 11],
         split: bool,
     ) -> Self {
+        Self::launch(
+            dir,
+            epoch,
+            ca,
+            &creds[..6],
+            std::array::from_fn(|i| &creds[6 + i].cert),
+            split,
+            ["127.0.0.1:0".parse().unwrap(); 3],
+        )
+    }
+    fn launch(
+        dir: &Path,
+        epoch: u64,
+        ca: &CertificateDer<'static>,
+        creds: &[Cred],
+        holders: [&CertificateDer<'static>; 3],
+        split: bool,
+        data: [SocketAddr; 3],
+    ) -> Self {
         let mut workers: [Worker; 3] = std::array::from_fn(|i| {
             let path = dir.join(format!("slot-{}", i + 1));
             if epoch == 1 {
@@ -108,6 +127,7 @@ impl Trio {
                     .args(["--ignored", "--exact", "process_trio::voter_process"])
                     .env(ID, (i + 1).to_string())
                     .env(EPOCH, epoch.to_string())
+                    .env("TIDEFS_TEST_TRIO_DATA", data[i].to_string())
                     .env("TIDEFS_TEST_SPLIT_INGRESS", if split { "1" } else { "0" })
                     .current_dir(path)
                     .stdin(Stdio::piped())
@@ -153,9 +173,9 @@ impl Trio {
             put(stdin, creds[i].key.secret_der());
             put(stdin, &creds[3 + i].cert);
             put(stdin, creds[3 + i].key.secret_der());
-            put(stdin, &creds[6].cert);
-            put(stdin, &creds[7].cert);
-            put(stdin, &creds[8].cert);
+            for leaf in holders {
+                put(stdin, leaf)
+            }
             stdin.flush().unwrap()
         }
         Self {
@@ -219,7 +239,11 @@ fn voter_process() {
 }
 async fn run_voter(id: usize, epoch: u64) {
     let net_sock = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let data_sock = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr: SocketAddr = std::env::var("TIDEFS_TEST_TRIO_DATA")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let data_sock = TcpListener::bind(addr).await.unwrap();
     let recall_sock = match std::env::var("TIDEFS_TEST_SPLIT_INGRESS").as_deref() {
         Ok("1") => Some(TcpListener::bind("127.0.0.1:0").await.unwrap()),
         Ok("0") => None,
@@ -848,3 +872,7 @@ mod reader_process;
 #[cfg(all(target_os = "linux", feature = "native-peer-tests"))]
 #[path = "process_trio/peer_cache.rs"]
 mod peer_cache;
+
+#[cfg(feature = "native-peer-tests")]
+#[path = "process_trio/two_guest.rs"]
+mod two_guest;

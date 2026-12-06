@@ -453,6 +453,13 @@ guest**, with one software RXE device. It does not measure bandwidth, qualify
 an RNIC or a second machine, or connect this path to an ordinary mounted read.
 The caller still selects the peer, socket and fabric addresses.
 
+### RXE across two Linux kernels
+
+The [two-guest check](two-guest-rxe.md) places the receiver on a second guest
+with its own storage, userspace keys and RXE device. It exercises a remote
+cache fill and a writer waiting for that receiver's return. The three voters
+remain on the source guest; this is not a three-host consensus test.
+
 ### Receiver death during recall
 
 The writer must wait for the **receiver's committed return**, not the sender's

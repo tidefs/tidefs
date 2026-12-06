@@ -18,7 +18,7 @@ fn gids() -> [[u8; 16]; 2] {
         .unwrap();
     [gid.octets(); 2]
 }
-fn poll(f: &mut PeerFlight<'_>, dst: &mut [u8]) -> Result<Progress, Error> {
+pub(super) fn poll(f: &mut PeerFlight<'_>, dst: &mut [u8]) -> Result<Progress, Error> {
     let end = Instant::now() + Duration::from_secs(5);
     loop {
         match f.poll(dst) {
@@ -30,7 +30,7 @@ fn poll(f: &mut PeerFlight<'_>, dst: &mut [u8]) -> Result<Progress, Error> {
         }
     }
 }
-async fn acquire(client: &Client, h: &Holder, seq: Nz) -> (u64, GrantOffer) {
+pub(super) async fn acquire(client: &Client, h: &Holder, seq: Nz) -> (u64, GrantOffer) {
     let (id, TryGrant::Granted(o)) =
         retry(async |id| client.try_acquire(id, h, Access::Read, seq).await).await
     else {
@@ -247,7 +247,7 @@ async fn discovered_peer_fills_cache_and_recalled_receive_cannot_warm_it() {
     println!("changed root refused stale map; metadata refresh selected the original RXE payload without fetching it again");
 }
 
-async fn write_then_return(
+pub(super) async fn write_then_return(
     client: &Client,
     h: &Holder,
     o: GrantOffer,
