@@ -123,6 +123,17 @@ async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
     let (answer, pair) = client.locate_read_pair_outcome(new, q).await.unwrap();
     assert_eq!(answer, new);
     assert!(pair.is_none());
+    // The sink grant is still open. Keep one verified empty-volume map, but
+    // do not let an isolated voter certify that same map for a cold cache.
+    use tidefs_delegation_rpc::{CacheReadError, InlineLookup, VolumeCache};
+    let warm = VolumeCache::default();
+    assert_eq!(
+        client
+            .prepare_reader_map(id, &warm, &sink, o.serial)
+            .await
+            .unwrap(),
+        new
+    );
     // Same request and same negative local table, but no surviving majority.
     let last_follower = 6 - id - new;
     trio.workers[last_follower as usize - 1].kill();
@@ -134,4 +145,32 @@ async fn independent_readers_get_same_pair_but_recall_blocks_rediscovery() {
         client.locate_read_pair_outcome(new, q).await.is_err(),
         "transport failure became a negative decision"
     );
+    let cold = VolumeCache::default();
+    assert!(client
+        .prepare_reader_map(new, &cold, &sink, o.serial)
+        .await
+        .is_err());
+    let InlineLookup::Miss(fill) = cold.inline(&sink, o.serial, 0, 1).unwrap() else {
+        panic!("unknown map treated as a hole")
+    };
+    assert!(matches!(
+        fill.missing_frames(),
+        Err(CacheReadError::WrongView)
+    ));
+    drop(fill);
+    // Reusing the already verified map needs the local read grant, but not
+    // a network round. Even a reaped slot is a valid hint on that path.
+    assert_eq!(
+        client
+            .prepare_reader_map(id, &warm, &sink, o.serial)
+            .await
+            .unwrap(),
+        id
+    );
+    let InlineLookup::Hit(hole) = warm.inline(&sink, o.serial, 0, 1).unwrap() else {
+        panic!("lost verified empty map")
+    };
+    let mut dst = [0x55];
+    hole.publish(&mut dst).unwrap();
+    assert_eq!(dst, [0]);
 }

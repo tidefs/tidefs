@@ -725,8 +725,14 @@ the same recall observer and consumer-quiescence requirement as the writer.
 The optional `delegated-peer-reader` feature supplies `run_peer_read_device`,
 a blocking library entry point for the same queue. The owner provides the
 sink grant and identity, source scope, address, TLS name and local/remote
-GIDs. The adapter starts with a zero-length read to verify the map without
-fetching payload. For each missing frame it obtains a new quorum-checked
+GIDs. Before creating the device, `prepare_reader_map` checks the complete
+map under the local grant using a zero-length read. If a cold lookup loses
+its connection or times out, it can try each of the other configured voters
+once. Each new stream has its own pin, round and deadline. It does not merge
+partial replies or fetch payload. A failed local gate or invalid map ends the
+pass. A matching cached map needs no voter round; the returned slot in that
+case is only a hint, not evidence that the voter was reachable. The adapter
+uses the hint for its recall observer and first peer lookup. For each missing frame it obtains a new quorum-checked
 read pair **before** dialing the source. It remembers the last voter slot,
 not the last pair. Local cache hits and holes need no peer lookup; the sink
 still checks its own grant before publishing. A pair lookup is not a lease:

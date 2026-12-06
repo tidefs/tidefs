@@ -49,9 +49,7 @@ pub fn run_peer_read_device(
         .try_into()
         .map_err(|_| io::ErrorKind::InvalidInput)?;
     let rt = runtime()?;
-    rt.block_on(client.prepare_read(first, cache, holder, offer.serial, 0, 0))?
-        .publish(&mut [])
-        .map_err(|e| io::Error::other(format!("reader map: {e:?}")))?;
+    let first = rt.block_on(client.prepare_reader_map(first, cache, holder, offer.serial))?;
     let preferred = Cell::new(first);
     let pending = RefCell::new(None);
     let lookup = Lookup {
@@ -61,7 +59,7 @@ pub fn run_peer_read_device(
     };
     const WAIT: Duration = Duration::from_secs(3);
     run_delegated_read_device(
-        spec,
+        ReaderDevice { first, ..spec },
         stop,
         |r| {
             if pending.borrow().is_some() {

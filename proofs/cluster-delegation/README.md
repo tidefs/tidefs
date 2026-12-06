@@ -116,6 +116,9 @@ This assumes authentic credentials and exact digest identities; it does not
 establish TLS or collision resistance.
 
 `SparseFill.v` checks frame selection against a complete, validated sparse map.
+For the zero-length map lookup, `map_only_requires_no_payload_and_open_grant`
+requires an empty payload and an open, matching publication gate. It assumes
+a verified map and does not model the election or transport.
 Accepting a range requires exactly the references for its allocated chunks, in
 order. An empty accepted list cannot hide an allocation in that range. Even a
 fully verified reply cannot override the holder's recall floor. The proof

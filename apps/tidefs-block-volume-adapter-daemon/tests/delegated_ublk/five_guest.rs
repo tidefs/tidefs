@@ -38,11 +38,19 @@ fn direct() {
     fs::write("retained.tmp", blake3::hash(&saved.0).as_bytes()).unwrap();
     fs::rename("retained.tmp", "retained").unwrap();
     await_file(Path::new("exit"));
-    println!("five guests: owned read-only ublkb{n}, verified 4096 bytes across a voter stop, repeat and hole; consumer retained the block after deletion");
+    println!("five guests: owned read-only ublkb{n}, verified 4096 bytes, repeat and hole in voter-stop test; consumer retained the block after deletion");
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "five isolated guests: real ublk reader with separate Raft voters"]
 async fn sink() {
+    run(false).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "five isolated guests: granting voter stopped before the first map request"]
+async fn attach_after_stop() {
+    run(true).await
+}
+async fn run(early: bool) {
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
     let tmp = tempfile::tempdir().unwrap();
@@ -109,7 +117,14 @@ async fn sink() {
     else {
         panic!("no read grant")
     };
-    ctl.write_u8(b'M').await.unwrap();
+    if early {
+        ctl.write_u8(b'B').await.unwrap();
+        ctl.write_u8(id as u8).await.unwrap();
+        expect(&mut ctl, b'S').await;
+        assert!(possible().is_empty());
+    } else {
+        ctl.write_u8(b'M').await.unwrap();
+    }
     let gids = ["TIDEFS_TEST_LOCAL_RC_GID", "TIDEFS_TEST_REMOTE_RC_GID"].map(|n| {
         std::env::var(n)
             .unwrap()
@@ -164,7 +179,17 @@ async fn sink() {
             .unwrap(),
     );
     let path = |n: &str| tmp.path().join(n);
-    await_file(&path("opened"));
+    let end = Instant::now() + BUDGET;
+    while !path("opened").exists() {
+        if srv.is_finished() {
+            panic!(
+                "reader attachment ended before device open: {:?}",
+                srv.join().unwrap()
+            );
+        }
+        assert!(Instant::now() < end, "consumer did not open the device");
+        sleep(Duration::from_millis(10)).await;
+    }
     ctl.write_u8(b'A').await.unwrap();
     expect(&mut ctl, b'G').await;
     fs::write(path("read"), []).unwrap();

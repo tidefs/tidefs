@@ -88,6 +88,23 @@ pub(super) async fn serve(
     .await
 }
 impl Client {
+    /// Publish the complete verified map for this local read grant without
+    /// requesting any payload. A transport interruption may start a fresh
+    /// map-only round at another configured voter. The returned slot is only
+    /// a routing hint: a matching local map needs no network round at all.
+    pub async fn prepare_reader_map(
+        &self,
+        first: u64,
+        cache: &VolumeCache,
+        h: &Holder,
+        grant: Nz,
+    ) -> io::Result<u64> {
+        let (slot, map) = self
+            .probe_read_roster(first, |slot| self.prepare_read(slot, cache, h, grant, 0, 0))
+            .await?;
+        map.publish(&mut []).map_err(cache_err)?;
+        Ok(slot)
+    }
     /// Fill one immutable frame named by the holder's already verified map.
     /// The one-byte logical range touches exactly that frame; the voter supplies
     /// its entire canonical encoding. No arbitrary offset or naked digest source.

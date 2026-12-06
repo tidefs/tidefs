@@ -30,3 +30,12 @@ Definition deliver h g selected staged lo hi rows fs :=
 Theorem verified_frames_cannot_override_recall h stopped_at g selected staged es lo hi rows fs :
  g<=stopped_at -> deliver (run es (recall h stopped_at)) g selected staged lo hi rows fs=false.
 Proof. intro G. unfold deliver. rewrite (recalled_fill_cannot_publish h stopped_at g selected staged es G),andb_false_r. reflexivity. Qed.
+
+(* An empty range checks the complete map but cannot import payload from a
+   voter. Publishing even that map still consumes the original holder gate. *)
+Theorem map_only_requires_no_payload_and_open_grant h g selected staged rows fs :
+ deliver h g selected staged 0 0 rows fs=true <-> fs=[] /\ publishable h g selected staged=true.
+Proof. unfold deliver. rewrite andb_true_iff,witnessed_exact.
+ assert (filter (touches 0 0) rows=[]).
+ { induction rows as [|r rs IH]; simpl; auto. }
+ rewrite H. simpl. tauto. Qed.

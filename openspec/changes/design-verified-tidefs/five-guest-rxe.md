@@ -116,6 +116,21 @@ The sink starts its own consumer. Use the same private RXE addresses, GIDs,
 serial consoles, and voter commands as the queue test; no consumer callback
 supplies data or fakes the voter stop.
 
+## Stop the granting voter before device creation
+
+Use the same direct-read setup, but run `remote_reader::five_guest::attach_after_stop`
+in guest 5 and pass `--rxe-attach` to `private_link.py`. The sink acquires its
+read grant and waits. The host stops and reaps the granting voter before the
+sink starts the adapter with an empty cache and that same voter as its hint.
+No device exists at the stop, and the switch rejects pre-stop RDMA traffic.
+
+With only a single map lookup, attachment timed out before the consumer could
+open a device. With roster fallback, the sink obtains the complete map from a
+survivor, attaches the device, and verifies the 4 KiB direct read, repeat and
+hole. Both frame transfers occur after the stop. This is a bounded pass, not
+a promise that an election finishes in time. If no voter can answer a cold
+lookup, the adapter returns an error before creating the device.
+
 ## Stop the leader with a receive outstanding
 
 Use the same five-guest roster and credentials. Replace the guest 4 and 5 test

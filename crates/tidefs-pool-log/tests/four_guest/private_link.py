@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Private guest Ethernet fixture; no host interface, NAT or packet capture.
 
-Usage: python3 private_link.py [--partition | --restart | --rxe | --rxe-flight | --rxe-loss | --holder-saved | --holder-pinned] BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
+Usage: python3 private_link.py [--partition | --restart | --rxe | --rxe-attach | --rxe-flight | --rxe-loss | --holder-saved | --holder-pinned] BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
 BOOT takes kernel, initrd, inherited datagram FD, MAC. Its stdin/stdout are
 one VM's serial console. IMAGE_DIR contains guest1.gz through guest4.gz (also guest5.gz for RXE or holder restart). Holder restart needs guest5-reopen.gz.
 """
@@ -250,9 +250,9 @@ if __name__ == '__main__':
         from restart_disks import Restart
         restart = Restart()
         args = args[1:]
-    elif args[:1] in (['--rxe'], ['--rxe-flight'], ['--rxe-loss']):
+    elif args[:1] in (['--rxe'], ['--rxe-attach'], ['--rxe-flight'], ['--rxe-loss']):
         from rxe_link import RxeLink
-        rxe = RxeLink(flight=args[0] == '--rxe-flight', loss=args[0] == '--rxe-loss')
+        rxe = RxeLink(flight=args[0] == '--rxe-flight', loss=args[0] == '--rxe-loss', attach=args[0] == '--rxe-attach')
         args = args[1:]
     elif args[:1] in (['--holder-saved'], ['--holder-pinned']):
         from holder_restart import HolderRestart

@@ -235,12 +235,22 @@ impl Client {
         preferred: u64,
         q: pairing::Lookup,
     ) -> io::Result<(u64, Option<ReadPair>)> {
+        self.probe_read_roster(preferred, |slot| self.read_pair_outcome(slot, q))
+            .await
+    }
+    // Only immutable control lookups use this pass. Each candidate gets a
+    // new pinned stream and round. Never pass a verbs post or mutation here.
+    async fn probe_read_roster<T, F: std::future::Future<Output = io::Result<T>>>(
+        &self,
+        preferred: u64,
+        mut probe: impl FnMut(u64) -> F,
+    ) -> io::Result<(u64, T)> {
         use io::ErrorKind::*;
         let first = index(preferred)?;
         for step in 0..self.peers.len() {
             let slot = ((first + step) % self.peers.len()) as u64 + 1;
-            match self.read_pair_outcome(slot, q).await {
-                Ok(pair) => return Ok((slot, pair)),
+            match probe(slot).await {
+                Ok(answer) => return Ok((slot, answer)),
                 Err(e)
                     if step + 1 < self.peers.len()
                         && matches!(

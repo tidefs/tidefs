@@ -24,7 +24,15 @@ async fn source() {
         .unwrap();
     assert_eq!(from.ip(), addr(5, 0).ip());
     signal(&mut ctl, b'I').await;
-    expect(&mut ctl, b'M').await;
+    let grantor = match timeout(Duration::from_secs(30), ctl.read_u8())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        b'M' => None,
+        b'B' => Some(ctl.read_u8().await.unwrap() as u64),
+        _ => panic!("unknown block fixture cut"),
+    };
     let (first, pair) = src
         .c
         .locate_read_pair(
@@ -39,6 +47,12 @@ async fn source() {
         .unwrap();
     let sink_leaf = pair.sink().1.clone();
     drop(pair);
+    let mut dead = grantor;
+    if let Some(old) = dead {
+        assert_eq!(first, old);
+        stop_guest(old);
+        signal(&mut ctl, b'S').await;
+    }
     let service = tidefs_pool_log::write_rpc::FrameSource {
         client: &src.c,
         holder: &src.h,
@@ -56,7 +70,6 @@ async fn source() {
     }
     signal(&mut ctl, b'G').await;
     let mut slot = first;
-    let mut dead = None;
     for ordinal in [5, 6] {
         let (s, from) = timeout(Duration::from_secs(30), data.accept())
             .await
