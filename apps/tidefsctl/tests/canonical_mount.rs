@@ -328,14 +328,23 @@ fn mounted_resize_keeps_the_inode_and_does_not_restore_discarded_bytes() {
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
-    // Both paths must detect corruption independently. In particular, a
-    // truncating open cannot rely on an earlier read having fenced the writer.
-    for truncate_first in [false, true] {
-        corrupt_then_refuse(truncate_first);
+    // Each operation must detect corruption without an earlier failed read.
+    for op in [
+        FirstAccess::Read,
+        FirstAccess::Truncate,
+        FirstAccess::Unlink,
+    ] {
+        corrupt_then_refuse(op);
     }
 }
 
-fn corrupt_then_refuse(truncate_first: bool) {
+enum FirstAccess {
+    Read,
+    Truncate,
+    Unlink,
+}
+
+fn corrupt_then_refuse(op: FirstAccess) {
     use std::os::unix::fs::FileExt;
     use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
     const DATA: &[u8] = b"private-test-corruption-marker";
@@ -381,14 +390,14 @@ fn corrupt_then_refuse(truncate_first: bool) {
     drop(raw);
     // The requested byte itself is unchanged: accepting it from a cache or
     // validating only that range would conceal the damaged frame.
-    let first_error = if truncate_first {
-        fs::OpenOptions::new()
+    let first_error = match op {
+        FirstAccess::Read => f.read_at(&mut b, 0).unwrap_err(),
+        FirstAccess::Truncate => fs::OpenOptions::new()
             .write(true)
             .truncate(true)
             .open(point.join("old"))
-            .unwrap_err()
-    } else {
-        f.read_at(&mut b, 0).unwrap_err()
+            .unwrap_err(),
+        FirstAccess::Unlink => fs::remove_file(point.join("old")).unwrap_err(),
     };
     for err in [
         first_error,
@@ -409,5 +418,88 @@ fn corrupt_then_refuse(truncate_first: bool) {
         Err(tidefs_local_member::Error::Frame(_))
     ));
     drop(m);
+    drop(dir);
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_hard_links_reopen_as_one_inode_and_last_unlink_preserves_an_open_reader() {
+    use std::os::unix::fs::FileExt;
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 38 * 4096).unwrap();
+    p.create_filesystem(FS).unwrap();
+    p.create_file(FS, b"old", b"keep").unwrap();
+    let floor = p.create_file(FS, b"a", b"hello").unwrap().generation.get();
+    drop(p);
+    let a = point.join("a");
+    let b = point.join("b");
+    let guard = mount(dir, true, floor);
+    let ino = fs::metadata(&a).unwrap().ino();
+    fs::hard_link(&a, &b).unwrap();
+    assert_eq!(
+        fs::hard_link(&a, &b).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    fs::rename(&a, &b).unwrap(); // Same inode: neither name is removed.
+    let writer = fs::OpenOptions::new().write(true).open(&b).unwrap();
+    writer.write_all_at(b"!", 4).unwrap();
+    writer.sync_data().unwrap();
+    drop(writer);
+    assert_eq!(fs::read(&a).unwrap(), b"hell!");
+    fs::File::open(&point).unwrap().sync_all().unwrap();
+    let dir = unmount(guard);
+
+    let guard = mount(dir, true, floor + 3);
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&b)
+        .unwrap();
+    for path in [&a, &b] {
+        let attr = fs::metadata(path).unwrap();
+        assert_eq!((attr.ino(), attr.nlink()), (ino, 2));
+    }
+    fs::remove_file(&b).unwrap();
+    assert_eq!(reader.metadata().unwrap().nlink(), 1);
+    assert_eq!(fs::read(&a).unwrap(), b"hell!");
+    fs::remove_file(&a).unwrap();
+    assert_eq!(reader.metadata().unwrap().nlink(), 0);
+    let mut bytes = [0; 5];
+    reader.read_exact_at(&mut bytes, 0).unwrap();
+    assert_eq!(&bytes, b"hell!");
+    assert_eq!(
+        reader.write_at(b"x", 0).unwrap_err().raw_os_error(),
+        Some(libc::EOPNOTSUPP)
+    );
+    // The append frontier is exhausted. Removing another last name needs
+    // metadata even though it removes a file; keep its name and bytes intact.
+    assert_eq!(
+        fs::remove_file(point.join("old"))
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::ENOSPC)
+    );
+    fs::File::open(&point).unwrap().sync_all().unwrap();
+    drop(reader);
+    let dir = unmount(guard);
+
+    let guard = mount(dir, false, floor + 6);
+    for path in [&a, &b] {
+        assert_eq!(
+            fs::metadata(path).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+    assert_eq!(fs::read(point.join("old")).unwrap(), b"keep");
+    let dir = unmount(guard);
+    let recovered = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    assert_eq!(
+        recovered.recover_pool(0).unwrap().stamp().generation.get(),
+        floor + 6
+    );
+    drop(recovered);
     drop(dir);
 }

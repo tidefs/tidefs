@@ -347,6 +347,41 @@ mod linux {
                 Err(e) => r.error(errno(e)),
             }
         }
+        fn link(&mut self, _: &Request<'_>, ino: u64, parent: u64, name: &OsStr, r: ReplyEntry) {
+            if !self.view.is_writable() {
+                return r.error(libc::EROFS);
+            }
+            if parent != ROOT {
+                return r.error(libc::ENOTDIR);
+            }
+            if ino == ROOT {
+                return r.error(libc::EPERM);
+            }
+            let Some(node) = NonZeroU64::new(ino) else {
+                return r.error(libc::ENOENT);
+            };
+            match self
+                .view
+                .link(node, name.as_bytes())
+                .map_err(errno)
+                .and_then(|_| self.attr(ino))
+            {
+                Ok(a) => r.entry(&Duration::ZERO, &a, a.ino),
+                Err(e) => r.error(e),
+            }
+        }
+        fn unlink(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, r: ReplyEmpty) {
+            if !self.view.is_writable() {
+                return r.error(libc::EROFS);
+            }
+            if parent != ROOT {
+                return r.error(libc::ENOTDIR);
+            }
+            match self.view.unlink(name.as_bytes()) {
+                Ok(()) => r.ok(),
+                Err(e) => r.error(errno(e)),
+            }
+        }
         fn rename(
             &mut self,
             _: &Request<'_>,

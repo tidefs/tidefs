@@ -8,6 +8,9 @@ mod attachment;
 pub use attachment::AttachedNamespace;
 type Names = BTreeMap<Vec<u8>, NonZeroU64>;
 type Inodes = BTreeMap<NonZeroU64, FramePlacement>;
+fn prune_last_link(names: &Names, inodes: &mut Inodes, candidate: Option<NonZeroU64>) -> bool {
+    include!("last_link.inc")
+}
 #[derive(Clone)]
 pub(super) struct Filesystem {
     pub(super) manifest: FramePlacement,
@@ -367,11 +370,57 @@ impl LocalPool {
         }
         s.names.remove(from);
         let old = s.names.insert(to.to_vec(), source);
-        let remove = old.filter(|old| !s.names.values().any(|n| n == old));
-        self.reserve(if remove.is_some() { 5 } else { 4 })?;
+        self.publish_names(id, s, g, old)
+    }
+    fn link_inode(
+        &mut self,
+        id: DatasetId,
+        n: NonZeroU64,
+        name: &[u8],
+    ) -> Result<RootStamp, Error> {
+        let g = self.revision()?;
+        valid_name(name)?;
+        let mut s = fs(&self.catalog, id)?.clone();
+        // A detached inode may still have an open pin, but not a nameable link.
+        let p = *s.inodes.get(&n).ok_or(Error::NameNotFound)?;
+        if s.names.contains_key(name) {
+            return Err(Error::NameExists);
+        }
+        if s.names.len() >= Tree::Names.limit() {
+            return Err(Error::NoSpace);
+        }
+        self.verify_link_target(&p)?;
+        s.names.insert(name.to_vec(), n);
+        self.publish_names(id, s, g, None)
+    }
+    fn unlink_file(&mut self, id: DatasetId, name: &[u8]) -> Result<RootStamp, Error> {
+        let g = self.revision()?;
+        valid_name(name)?;
+        let mut s = fs(&self.catalog, id)?.clone();
+        let old = s.names.remove(name).ok_or(Error::NameNotFound)?;
+        self.verify_link_target(s.inodes.get(&old).ok_or(Error::InvalidNamespace)?)?;
+        self.publish_names(id, s, g, Some(old))
+    }
+    // Never create another name for corrupt data or acknowledge removal of
+    // its last name as though it had been verified. No root write on failure.
+    fn verify_link_target(&mut self, p: &FramePlacement) -> Result<(), Error> {
+        self.member
+            .reader()
+            .read_frame(p)
+            .map(drop)
+            .inspect_err(|_| self.member.fence())
+    }
+    fn publish_names(
+        &mut self,
+        id: DatasetId,
+        mut s: Filesystem,
+        g: NonZeroU64,
+        displaced: Option<NonZeroU64>,
+    ) -> Result<RootStamp, Error> {
+        let table_changed = prune_last_link(&s.names, &mut s.inodes, displaced);
+        self.reserve(if table_changed { 5 } else { 4 })?;
         s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;
-        if let Some(n) = remove {
-            s.inodes.remove(&n);
+        if table_changed {
             s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
         }
         self.finish_fs(id, s, g)
