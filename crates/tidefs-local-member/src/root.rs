@@ -160,7 +160,25 @@ pub(super) struct RetainedRoots {
     pub roots: Vec<RecoveredRoot>,
     pub pairs: [RootPair; 2],
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WitnessGoal {
+    TakeoverTip,
+    PredecessorPrimary,
+    RepairMissing,
+}
 impl RetainedRoots {
+    // Equal generations alone are not a mirror: `mirrors` records equality
+    // of the complete decoded descriptor, including its parent and root set.
+    pub(super) fn check_repair(&self, before: &Self) -> Result<(), Error> {
+        let redundant = self.pairs.iter().zip(&self.mirrors).all(|(pair, mirror)| {
+            mirror.is_some() || (pair.primary == RootCopy::Blank && pair.backup == RootCopy::Blank)
+        });
+        if self.roots == before.roots && redundant {
+            Ok(())
+        } else {
+            Err(Error::ReadbackMismatch)
+        }
+    }
     pub(super) fn check_takeover(&self, before: &Self, next: RecoveredRoot) -> Result<(), Error> {
         let prior = before.tip;
         let g = prior.root.stamp.generation;
@@ -371,17 +389,35 @@ impl MemberReader {
     pub(super) fn prepare_takeover(&self, scan: &RetainedRoots) -> Result<(), Error> {
         let mut roots = scan.roots.iter().rev();
         let tip = roots.next().ok_or(Error::NoPublishedRoot)?;
-        self.ensure_witnesses(*tip, scan, false)?;
+        self.ensure_witnesses(*tip, scan, WitnessGoal::TakeoverTip)?;
         if let Some(prior) = roots.next() {
-            self.ensure_witnesses(*prior, scan, true)?;
+            self.ensure_witnesses(*prior, scan, WitnessGoal::PredecessorPrimary)?;
         }
         Ok(())
+    }
+    pub(super) fn repair_missing(&self, scan: &RetainedRoots) -> Result<usize, Error> {
+        // Preflight every parity before writing either one. Two valid unequal
+        // records may describe interrupted publication; neither is damage.
+        if scan.pairs.iter().any(|pair| {
+            matches!((pair.primary,pair.backup),
+            (RootCopy::Valid(a),RootCopy::Valid(b)) if a!=b)
+        }) {
+            return Err(Error::RootRotationInProgress);
+        }
+        let mut count = 0;
+        for &root in scan.roots.iter().rev() {
+            if scan.mirrors[(root.stamp.generation.get() % 2) as usize].is_none() {
+                self.ensure_witnesses(root, scan, WitnessGoal::RepairMissing)?;
+                count += 1;
+            }
+        }
+        Ok(count)
     }
     fn ensure_witnesses(
         &self,
         root: RecoveredRoot,
         scan: &RetainedRoots,
-        primary_only: bool,
+        goal: WitnessGoal,
     ) -> Result<(), Error> {
         let g = root.stamp.generation.get();
         let parity = g % 2;
@@ -403,7 +439,7 @@ impl MemberReader {
                 // beside the newer backup. Only the exact previously verified
                 // record may be overwritten, and only while repairing the tip.
                 if !exact[i]
-                    && (primary_only
+                    && (goal != WitnessGoal::TakeoverTip
                         || i != 0
                         || r.root.stamp.generation.get().checked_add(2) != Some(g)
                         || !scan.roots.contains(&r.root))
@@ -414,7 +450,7 @@ impl MemberReader {
         }
         let (dst, src) = match exact {
             [true, true] => return Ok(()),
-            [true, false] if primary_only => return Ok(()),
+            [true, false] if goal == WitnessGoal::PredecessorPrimary => return Ok(()),
             [false, true] => (0, 1),
             [true, false] => (1, 0),
             [false, false] => return Err(Error::AmbiguousRoots),

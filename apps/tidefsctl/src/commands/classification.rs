@@ -343,8 +343,8 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     CommandSurface {
         path: "pool repair",
         class: CommandClass::PublicOperator,
-        routing: RoutingSemantics::LiveOwner,
-        summary: "repair one receipt-authorized corrupt replica through the local mounted owner",
+        routing: RoutingSemantics::LiveOwnerOrOfflineInput,
+        summary: "repair a replica through its owner or verified root copies on an offline canonical member",
     },
     CommandSurface {
         path: "snapshot create",

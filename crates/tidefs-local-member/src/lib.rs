@@ -141,6 +141,7 @@ pub enum Error {
     RootBelowFloor,
     RootDigestMismatch,
     RootStampMismatch,
+    RootRotationInProgress,
     RootGenerationExhausted,
     RootReadback {
         offset: u64,

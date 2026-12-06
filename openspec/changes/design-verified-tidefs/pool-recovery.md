@@ -94,6 +94,12 @@ A second block-device test flushed successfully, damaged a distinct volume refer
 
 Run only in a disposable guest with no existing ublk exports, `prlimit` from util-linux, `TMPDIR` on an admitted local filesystem and `/dev/ublk-control`: `TIDEFS_TEST_ISOLATED_UBLK=1 cargo test --locked -p tidefsctl --features block-volume --test canonical_block -- --ignored`. Set `TIDEFS_TEST_CUT_IMAGE` to a new file path to retain the interrupted healthy-control image before recovery. The [captured member and history](../../../crates/tidefs-local-member/tests/fixtures/README.md) are also replayed by the ordinary storage tests without root or ublk.
 
+### Repair missing copies of canonical root descriptors
+
+Use `tidefsctl pool repair POOL_ID --canonical-member MEMBER_ID --devices FILE --expected-root-digest DIGEST [--json]` on an offline member. Take the digest from `pool status`. Repair holds an exclusive lock, verifies the retained graphs and the selected digest, and copies a surviving descriptor only to its missing or checksum-damaged mate. It refuses to overwrite a valid descriptor from an interrupted publication. A successful report includes the number of copies restored and the unchanged generation and digest, after a fresh verification under the same lock.
+
+This does not reconstruct data or a missing root, repair identity labels, import the pool, or publish a generation. If I/O fails during repair, an earlier copy may already have been restored; inspect the file and retry with the verified digest. A successful repeat reports zero repaired copies.
+
 ### Discover canonical file identities
 
 `tidefsctl pool scan --canonical --devices FILE... [--json]` reports the pool and member IDs on each named file, in argument order. It reads both identity sectors under a shared lock and requires both to match the canonical encoding for the actual file size. An unreadable, busy or mismatched member makes the command fail without printing a partial inventory. Each file is observed separately; this is not a simultaneous view of a pool. `--json` requires UTF-8 paths.
