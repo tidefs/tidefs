@@ -30,3 +30,32 @@ End Stream.
 
 Lemma cookie_bounds {A} i (xs:list A) c v : In (c,v) (number i xs) -> i<c<=i+length xs.
 Proof. revert i;induction xs as [|x tl IH];cbn;[tauto|]. intros i [E|InTl];[inversion E;lia|specialize (IH _ InTl);lia]. Qed.
+
+Inductive stop := BadBuffer | Send.
+Definition blocked (emitted:bool) := if emitted then Send else BadBuffer.
+Section Rows.
+Context {A:Type} (cost:A->nat).
+Fixpoint page (rows:list A) budget := match rows with []=>[] | x::xs=>
+  if cost x <=? budget then x::page xs (budget-cost x) else [] end.
+Lemma page_prefix rows b : page rows b ++ skipn (length (page rows b)) rows=rows.
+Proof. revert b. induction rows as [|x xs IH]; intros b; simpl; [reflexivity|].
+  destruct (cost x <=? b); simpl; congruence || now rewrite IH. Qed.
+(* Only the reply builder knows the padded wire cost. A rejected row does not
+   advance the cursor. An empty successful page is reserved for an empty suffix. *)
+Fixpoint fill emitted rows budget : option (list A) := match rows with
+| [] => Some []
+| x::xs => if cost x <=? budget then option_map (cons x) (fill true xs (budget-cost x))
+           else match blocked emitted with BadBuffer=>None | Send=>Some [] end
+end.
+Lemma after_first rows b : fill true rows b=Some (page rows b).
+Proof. revert b;induction rows as [|x xs IH];intro b;cbn;auto. destruct (cost x <=? b);cbn;auto;now rewrite IH. Qed.
+Theorem refused_first x xs b : fill false (x::xs) b=None <-> b<cost x.
+Proof. cbn;destruct (Nat.leb_spec (cost x) b);[rewrite after_first|];cbn;split;intros;try discriminate;auto;lia. Qed.
+Theorem empty_only_at_end rows b : fill false rows b=Some [] <-> rows=[].
+Proof. destruct rows as [|x xs];cbn;[tauto|]. destruct (cost x <=? b);[rewrite after_first|];cbn;split;discriminate. Qed.
+Lemma filled_page rows b got : fill false rows b=Some got -> got=page rows b.
+Proof. destruct rows as [|x xs];cbn;[congruence|]. destruct (cost x <=? b);[rewrite after_first|];cbn;congruence. Qed.
+End Rows.
+Theorem page_resumes {A} cost (xs:list A) k b got : fill cost false (remaining xs k) b=Some got ->
+ got ++ remaining xs (k+length got)=remaining xs k.
+Proof. intros H;apply filled_page in H;subst got;unfold remaining,suffix_with;rewrite <-skip_twice;apply page_prefix. Qed.

@@ -8,3 +8,9 @@ Definition suffix := DirectoryStream.suffix_with
  (fun k rows=>rows++".skip("++k++")") "rows" "start".
 Set Printing Width 2000.
 Redirect "directory-suffix" Eval vm_compute in suffix.
+
+(* The reply builder rejected the current row without appending it. *)
+Definition stop_reply emitted := match DirectoryStream.blocked emitted with
+| DirectoryStream.Send=>"r.ok()" | DirectoryStream.BadBuffer=>"r.error(libc::EINVAL)" end.
+Definition full_reply := "if emitted { " ++ stop_reply true ++ " } else { " ++ stop_reply false ++ " }".
+Redirect "directory-full" Eval vm_compute in full_reply.

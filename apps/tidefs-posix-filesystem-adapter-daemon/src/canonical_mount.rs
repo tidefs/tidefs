@@ -87,6 +87,61 @@ mod linux {
         File { ino: u64, mode: i32 },
         Directory(Vec<(Vec<u8>, NonZeroU64)>),
     }
+    fn directory_page(names: &[(Vec<u8>, NonZeroU64)], offset: i64, mut r: ReplyDirectory) {
+        let start = match usize::try_from(offset) {
+            Ok(i) => i,
+            Err(_) if offset < 0 => return r.error(libc::EINVAL),
+            // On narrower hosts this nonnegative offset is beyond every row.
+            Err(_) => return r.ok(),
+        };
+        let dots = [
+            (ROOT, FileType::Directory, b".".as_slice()),
+            (ROOT, FileType::Directory, b"..".as_slice()),
+        ];
+        let rows = dots.into_iter().chain(
+            names
+                .iter()
+                .map(|(name, n)| (n.get(), FileType::RegularFile, name.as_slice())),
+        );
+        // OPENDIR captured these names. Cookies include both dots and stay
+        // relative to the original stream, even after a later rename.
+        let mut emitted = false;
+        for (cookie, (ino, ty, name)) in include!("directory_suffix.inc") {
+            if r.add(ino, cookie, ty, OsStr::from_bytes(name)) {
+                // The reply builder did not append this entry. An empty success means EOF.
+                return include!("directory_full.inc");
+            }
+            emitted = true;
+        }
+        r.ok()
+    }
+
+    #[test]
+    fn undersized_fuse_directory_reply_is_not_eof() {
+        // Unlike the application's getdents64 buffer, this is the exact
+        // capacity passed to the FUSE reply builder. One dot record is 32B.
+        let capture = fuser::CapturingSender::new();
+        let page = |off, size| {
+            directory_page(&[], off, ReplyDirectory::new(1, capture.clone(), size));
+            let buf = capture.take_data();
+            let errno = i32::from_ne_bytes(buf[4..8].try_into().unwrap());
+            (errno, buf[16..].to_vec())
+        };
+        assert_eq!(page(0, 31), (-libc::EINVAL, vec![]));
+        assert_eq!(page(1, 31), (-libc::EINVAL, vec![]));
+        for (off, name) in [(0_i64, b".".as_slice()), (1, b"..".as_slice())] {
+            let (errno, payload) = page(off, 32);
+            assert_eq!(errno, 0);
+            assert_eq!(payload.len(), 32);
+            assert_eq!(
+                i64::from_ne_bytes(payload[8..16].try_into().unwrap()),
+                off + 1
+            );
+            assert_eq!(&payload[24..24 + name.len()], name);
+        }
+        assert_eq!(page(2, 0), (0, vec![]));
+    }
+
     // The exclusive table borrow prevents another issuance between the capacity
     // check and installation. Preparation can inspect handles but cannot issue one.
     fn issue_handle<T>(
@@ -659,14 +714,7 @@ mod linux {
                 Err(e) => r.error(e),
             }
         }
-        fn readdir(
-            &mut self,
-            _: &Request<'_>,
-            ino: u64,
-            fh: u64,
-            offset: i64,
-            mut r: ReplyDirectory,
-        ) {
+        fn readdir(&mut self, _: &Request<'_>, ino: u64, fh: u64, offset: i64, r: ReplyDirectory) {
             let Some(Open::Directory(names)) = self.handles.get(&fh) else {
                 return r.error(libc::EBADF);
             };
@@ -676,29 +724,7 @@ mod linux {
             if let Err(e) = self.view.check_directory() {
                 return r.error(errno(e));
             }
-            let start = match usize::try_from(offset) {
-                Ok(i) => i,
-                Err(_) if offset < 0 => return r.error(libc::EINVAL),
-                // On narrower hosts this nonnegative offset is beyond every row.
-                Err(_) => return r.ok(),
-            };
-            let dots = [
-                (ROOT, FileType::Directory, b".".as_slice()),
-                (ROOT, FileType::Directory, b"..".as_slice()),
-            ];
-            let rows = dots.into_iter().chain(
-                names
-                    .iter()
-                    .map(|(name, n)| (n.get(), FileType::RegularFile, name.as_slice())),
-            );
-            // OPENDIR captured these names. Cookies include both dots and stay
-            // relative to the original stream, even after a later rename.
-            for (cookie, (ino, ty, name)) in include!("directory_suffix.inc") {
-                if r.add(ino, cookie, ty, OsStr::from_bytes(name)) {
-                    break;
-                }
-            }
-            r.ok()
+            directory_page(names, offset, r)
         }
         fn releasedir(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: i32, r: ReplyEmpty) {
             if ino != ROOT || !matches!(self.handles.get(&fh), Some(Open::Directory(_))) {
