@@ -228,6 +228,21 @@ pub struct PoolView<'a> {
     catalog: Catalog,
 }
 impl PoolView<'_> {
+    // Recovery already checked both catalogs and the parent/child relation.
+    // Compare every previous ID. New IDs and changes to live contents are OK.
+    fn check_live_successor(&self, catalog: &Catalog, current: NonZeroU64) -> Result<(), Error> {
+        for (id, prior) in &self.catalog {
+            let next = catalog.get(id);
+            if !include!("live_catalog.inc") {
+                return Err(Error::LiveDatasetDiscontinuity {
+                    dataset: DatasetId(*id),
+                    previous: self.stamp().generation,
+                    current,
+                });
+            }
+        }
+        Ok(())
+    }
     /// Even and odd root pairs, observed while verifying this view, without repair.
     pub fn root_pairs(&self) -> [crate::RootPair; 2] {
         self.pairs
@@ -491,7 +506,7 @@ impl MemberReader {
         let mut retained = Retained::default();
         let mut frontier = LABEL_AREA_BYTES;
         let mut previous = BTreeSet::new();
-        let mut view = None;
+        let mut view: Option<PoolView<'_>> = None;
         for &root in &scanned.roots {
             let start = free_start(self, root)?;
             if start < frontier {
@@ -506,6 +521,9 @@ impl MemberReader {
                 retained: &mut retained,
             };
             let catalog = walk.catalog(root)?;
+            if let Some(prior) = &view {
+                prior.check_live_successor(&catalog, root.stamp.generation)?;
+            }
             previous = walk.seen;
             frontier = start;
             view = Some(PoolView {
@@ -1302,6 +1320,50 @@ impl AttachedVolume {
 mod tests {
     use super::*;
 
+    #[test]
+    fn retained_live_ids_accept_growth_but_not_omission_or_kind_change() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let volume = DatasetId([2; 16]);
+        let fs = DatasetId([1; 16]);
+        let mut owner =
+            LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 48 * BLOCK).unwrap();
+        owner.create_volume(volume, BLOCK).unwrap();
+        owner.create_filesystem(fs).unwrap();
+        drop(owner);
+        let reader = MemberReader::open(&path, id).unwrap();
+        let old = reader.recover_pool(0).unwrap();
+        let g = old.stamp().generation;
+        let child = g.checked_add(1).unwrap();
+        // Use decoded observations only. Do not construct a damaged on-disk root.
+        for target in [fs, volume] {
+            let other = if target == fs { volume } else { fs };
+            let mut observed = old.catalog.clone();
+            observed.remove(&target.0);
+            for replace in [false, true] {
+                if replace {
+                    observed.insert(target.0, old.catalog[&other.0].clone());
+                }
+                let err = old
+                    .check_live_successor(&observed, child)
+                    .expect_err("lost or rebound live ID");
+                assert!(
+                    matches!(err,Error::LiveDatasetDiscontinuity{dataset,previous,current} if dataset==target && previous==g && current==child)
+                );
+            }
+        }
+        let mut grown = old.catalog.clone();
+        let Some(Dataset::Volume(v)) = grown.get_mut(&volume.0) else {
+            unreachable!()
+        };
+        v.capacity += BLOCK;
+        grown.insert([3; 16], old.catalog[&fs.0].clone());
+        old.check_live_successor(&grown, child).unwrap();
+    }
     #[test]
     fn malformed_catalog_rows_are_not_retirement_evidence() {
         let id = DatasetId([4; 16]);

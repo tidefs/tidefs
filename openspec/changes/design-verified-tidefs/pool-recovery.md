@@ -102,6 +102,8 @@ Use `tidefsctl pool repair POOL_ID --canonical-member MEMBER_ID --devices FILE -
 
 This does not reconstruct data or a missing root, repair identity labels, import the pool, or publish a generation. If I/O fails during repair, an earlier copy may already have been restored; inspect the file and retry with the verified digest. A successful repeat reports zero repaired copies.
 
+When adjacent retained roots both have supported catalogs, every live dataset ID in the older catalog must remain present with the same type in the newer one. A volume can change capacity, a filesystem can change contents, and new IDs can appear. A missing or rebound live ID stops recovery before status returns an inventory or repair or takeover may write. The oldest retained catalog has no observed predecessor; this check makes no claim about earlier history.
+
 The ordinary catalog reader refuses a recognized filesystem or volume retirement record, naming the recorded ID and generation. This is not a verified retirement history or a partial dataset inventory. Use a retirement-aware reader for that member. Malformed records do not receive this diagnostic, and neither case authorizes repair, takeover or ID reuse.
 
 ### Discover canonical file identities

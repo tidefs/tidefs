@@ -111,6 +111,11 @@ pub enum Error {
     NoPublishedRoot,
     InvalidRoot,
     InvalidLeaf,
+    LiveDatasetDiscontinuity {
+        dataset: DatasetId,
+        previous: NonZeroU64,
+        current: NonZeroU64,
+    },
     UnsupportedRetirementRecord {
         dataset: DatasetId,
         kind: &'static str,
@@ -167,6 +172,8 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) => write!(f, "member I/O: {e}"),
+            Self::LiveDatasetDiscontinuity {dataset, previous, current} => write!(f,
+                "live dataset {:032x} disappeared or changed type between retained generations {previous} and {current}", u128::from_be_bytes(dataset.0)),
             Self::UnsupportedRetirementRecord { dataset, kind, generation } => write!(f,
                 "{kind} {:032x} has a retirement record at generation {generation}; use a retirement-aware reader to verify the catalog history", u128::from_be_bytes(dataset.0)),
             Self::ExpectedFilesystem => {
