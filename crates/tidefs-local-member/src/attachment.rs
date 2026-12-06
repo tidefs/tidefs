@@ -307,7 +307,7 @@ mod barrier_tests {
                 unreachable!()
             };
             s.inodes.insert(n, old.clone());
-            pool.handles.pins.insert(pins[&n].serial, old);
+            pool.handles.pins.get_mut(&pins[&n].serial).unwrap().file = old;
             let answer = match op {
                 "truncate" => ns.truncate(n, 3),
                 "read" => ns.read(n, 0, 9).map(drop),
@@ -324,6 +324,72 @@ mod barrier_tests {
             let view = rd.recover_pool(stamp.generation.get()).unwrap();
             assert_eq!(view.stamp(), stamp);
             assert_eq!(view.read_named_file(id, b"file").unwrap(), b"old-longer");
+        }
+    }
+
+    #[test]
+    fn a_detached_handle_cannot_return_an_earlier_version_of_the_same_inode() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for replace in [false, true] {
+            for sync in [false, true] {
+                let path = t.path().join(format!("member-{replace}-{sync}"));
+                let mut p =
+                    LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 80).unwrap();
+                p.create_filesystem(id).unwrap();
+                p.create_file(id, b"victim", b"earlier").unwrap();
+                p.create_file(id, b"source", b"replacement").unwrap();
+                drop(p);
+                let mut ns = AttachedNamespace::writable(&path, owner, id, 0).unwrap();
+                let n = ns.lookup(b"victim").unwrap();
+                let old = match &ns.0 {
+                    State::Edit { pool, pins, .. } => {
+                        pool.handles.placement(&pins[&n]).unwrap().clone()
+                    }
+                    _ => unreachable!(),
+                };
+                ns.write(n, 0, b"current").unwrap();
+                ns.link(n, b"alias").unwrap();
+                ns.unlink(b"alias").unwrap();
+                ns.barrier(Some(n)).unwrap();
+                if replace {
+                    ns.rename(b"source", b"victim", crate::RenameMode::Replace)
+                        .unwrap()
+                } else {
+                    ns.unlink(b"victim").unwrap()
+                };
+                ns.create(b"advance", |_| true).unwrap();
+                assert_eq!(ns.read(n, 0, 9).unwrap(), b"current");
+                let stamp = ns.barrier(Some(n)).unwrap();
+                let before = std::fs::read(&path).unwrap();
+                // Corrupt only the cached placement: same dataset/inode, genuine older
+                // bytes, and the inode is genuinely absent at this head.
+                let State::Edit { pool, pins, .. } = &mut ns.0 else {
+                    unreachable!()
+                };
+                pool.handles.pins.get_mut(&pins[&n].serial).unwrap().file = old;
+                let r = if sync {
+                    ns.barrier(Some(n)).map(drop)
+                } else {
+                    ns.read(n, 0, 9).map(drop)
+                };
+                assert!(
+                    matches!(r, Err(Error::InvalidNamespace)),
+                    "detached stale placement answered replace={replace}, sync={sync}: {r:?}"
+                );
+                assert!(matches!(ns.barrier(None), Err(Error::WriterFenced)));
+                drop(ns);
+                assert!(std::fs::read(&path).unwrap() == before);
+                let m = MemberReader::open(&path, owner).unwrap();
+                assert_eq!(
+                    m.recover_pool(stamp.generation.get()).unwrap().stamp(),
+                    stamp
+                );
+            }
         }
     }
 

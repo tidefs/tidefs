@@ -16,7 +16,7 @@ pub(super) fn held_view(writer: &FreshMember) -> Result<PoolView<'_>, Error> {
 pub(super) fn sync(
     writer: &mut FreshMember,
     id: DatasetId,
-    pin: Option<(NonZeroU64, &FileData)>,
+    pin: Option<(NonZeroU64, &OpenPin)>,
     barrier: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
 ) -> Result<RootStamp, Error> {
     writer.require_writer()?;
@@ -26,8 +26,11 @@ pub(super) fn sync(
         let reader = view.reader;
         let stamp = view.stamp();
         let dataset = fs(&view.catalog, id)?;
-        if let Some((inode, cached)) = pin {
-            if let Some(linked) = dataset.inodes.get(&inode) {
+        if let Some((inode, pin)) = pin {
+            let row = dataset.inodes.get(&inode);
+            pin.check(row.is_some(), stamp)?;
+            let cached = &pin.file;
+            if let Some(linked) = row {
                 if linked != cached {
                     return Err(Error::InvalidNamespace);
                 }

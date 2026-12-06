@@ -53,6 +53,7 @@ impl Removal<'_> {
         &self,
         writer: &mut FreshMember,
         roots: RootSet,
+        cut: &mut Option<FramePlacement>,
         labels: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<RootStamp, Error> {
         name_publication::checked(
@@ -67,7 +68,10 @@ impl Removal<'_> {
                 }
                 match self.check(view.reader, prior, view.root.roots)? {
                     Some(alias) if s.lookup(&alias)? == (self.inode, self.file) => Ok(()),
-                    None if !s.inodes.contains_key(&self.inode) => Ok(()),
+                    None if !s.inodes.contains_key(&self.inode) => {
+                        *cut = Some(self.file.root);
+                        Ok(())
+                    }
                     _ => Err(Error::InvalidNamespace),
                 }
             },

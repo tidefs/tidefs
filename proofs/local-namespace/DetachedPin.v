@@ -20,6 +20,9 @@ Proof. intros H E;apply MoveReceipt.matching in H as (_&T&V&_);specialize (V vic
 End Receipt.
 (* A seal is session-local: store the entire verified placement, not a byte
    digest or inode number. Generation only orders events in this writer. *)
+(* The data-dependent predicates below also supply the Rust expressions. *)
+Definition may_install {A} (both:A->A->A) (unsealed same:A) := both unsealed same.
+Definition may_use {A} (both:A->A->A) (old_enough same:A) := both old_enough same.
 Section Session.
 Context {Root:Type} (eqr:forall r s:Root,{r=s}+{r<>s}).
 Definition seal := (nat*Root)%type.
@@ -43,3 +46,12 @@ Proof. intro H;induction H;[discriminate|];intros [g r] E;apply cut_only in E as
 Theorem detached_reply log head p s : history log s -> gate false head p s=true -> exists g,In(g,p) log /\ g<=head.
 Proof. intros H A;apply absent_needs_seal in A as (g&S&B);exists g;split;auto;eapply provenance;eauto. Qed.
 End Session.
+
+Section Rendered.
+Context {Root:Type} (eqr:forall r s:Root,{r=s}+{r<>s}).
+Lemma installed_when prior p g r :
+ (if may_install andb (match prior with None=>true|Some _=>false end) (if eqr p r then true else false) then Some(g,r) else prior) = install eqr (Some(g,r)) prior p.
+Proof. unfold install,may_install;destruct prior, (eqr p r);reflexivity. Qed.
+Lemma permitted_when g head p r : may_use andb (Nat.leb g head) (if eqr p r then true else false) = gate eqr false head p (Some(g,r)).
+Proof. unfold gate,may_use;destruct (eqr p r),(Nat.leb g head);reflexivity. Qed.
+End Rendered.

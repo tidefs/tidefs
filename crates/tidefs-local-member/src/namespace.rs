@@ -145,11 +145,22 @@ pub struct FileHandle {
     session: Weak<()>,
     serial: u64,
 }
+// A seal is issued only from the confirmed last-link callback. Store it in
+// the serial's entry so close and sweep retire both pieces together.
+struct OpenPin {
+    file: FileData,
+    seal: Option<(RootStamp, FramePlacement)>,
+}
+impl OpenPin {
+    fn check(&self, linked: bool, head: RootStamp) -> Result<(), Error> {
+        include!("detached_gate.inc")
+    }
+}
 #[derive(Default)]
 pub(super) struct OpenFiles {
     session: Arc<()>,
     last: u64,
-    pins: BTreeMap<u64, FileData>,
+    pins: BTreeMap<u64, OpenPin>,
 }
 // A plan is consumed at most once; a failed create may drop it without
 // charging a serial. Plan and installation run under exclusive pool access.
@@ -169,7 +180,13 @@ impl OpenFiles {
         p: FileData,
     ) -> FileHandle {
         self.last = serial;
-        self.pins.insert(serial, p);
+        self.pins.insert(
+            serial,
+            OpenPin {
+                file: p,
+                seal: None,
+            },
+        );
         FileHandle {
             dataset,
             inode,
@@ -188,8 +205,14 @@ impl OpenFiles {
     fn same_session(&self, h: &FileHandle) -> bool {
         Weak::ptr_eq(&h.session, &Arc::downgrade(&self.session))
     }
-    fn placement(&self, h: &FileHandle) -> Result<&FileData, Error> {
+    fn entry(&self, h: &FileHandle) -> Result<&OpenPin, Error> {
         include!("handle_inspect.inc").ok_or(Error::StaleHandle)
+    }
+    fn placement(&self, h: &FileHandle) -> Result<&FileData, Error> {
+        Ok(&self.entry(h)?.file)
+    }
+    fn seal_removed(&mut self, stamp: RootStamp, cut: Option<FramePlacement>) {
+        include!("detached_install.inc")
     }
     fn unpin(&mut self, h: &FileHandle) -> Result<(), Error> {
         include!("handle_close.inc")
@@ -456,7 +479,12 @@ impl LocalPool {
             source,
             victim,
         };
-        self.publish_names(id, s, g, displaced, |w, r| request.publish(w, r, labels))
+        let mut cut = None;
+        let stamp = self.publish_names(id, s, g, displaced, |w, r| {
+            request.publish(w, r, &mut cut, labels)
+        })?;
+        self.handles.seal_removed(stamp, cut);
+        Ok(stamp)
     }
     fn finish_exchange(
         &mut self,
@@ -552,9 +580,12 @@ impl LocalPool {
             name,
             file: &file,
         };
-        self.publish_names(id, s, g, Some(n), |writer, roots| {
-            removal.publish(writer, roots, labels)
-        })
+        let mut cut = None;
+        let stamp = self.publish_names(id, s, g, Some(n), |w, r| {
+            removal.publish(w, r, &mut cut, labels)
+        })?;
+        self.handles.seal_removed(stamp, cut);
+        Ok(stamp)
     }
     fn publish_names(
         &mut self,
@@ -583,11 +614,11 @@ impl LocalPool {
         let serial = self.handles.next_serial()?;
         Ok(self.handles.pin(serial, id, n, p.clone()))
     }
-    pub fn read_handle(&self, h: &FileHandle) -> Result<Vec<u8>, Error> {
+    pub fn read_handle(&mut self, h: &FileHandle) -> Result<Vec<u8>, Error> {
         self.member.require_writer()?;
-        self.handles
-            .placement(h)?
-            .read(self.member.reader(), h.dataset, h.inode, 0, u32::MAX)
+        pin_observation::observe(self, h.dataset, h.inode, h, |reader, file, _| {
+            file.read(reader, h.dataset, h.inode, 0, u32::MAX)
+        })
     }
     pub fn close_file(&mut self, h: FileHandle) -> Result<(), Error> {
         self.member.require_writer()?;
@@ -595,7 +626,7 @@ impl LocalPool {
     }
     pub fn sync_file(&mut self, h: &FileHandle) -> Result<RootStamp, Error> {
         self.member.require_writer()?;
-        let p = self.handles.placement(h)?;
+        let p = self.handles.entry(h)?;
         namespace_barrier::sync(
             &mut self.member,
             h.dataset,

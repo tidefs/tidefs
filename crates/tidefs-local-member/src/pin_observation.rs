@@ -8,7 +8,8 @@ pub(super) fn observe<T>(
     h: &FileHandle,
     query: impl FnOnce(&MemberReader, &FileData, u32) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let file = pool.handles.placement(h)?;
+    let pin = pool.handles.entry(h)?;
+    let file = &pin.file;
     let result = (|| {
         let (stamp, roots) = pool.member.head.ok_or(Error::NoPublishedRoot)?;
         let reader = pool.member.reader();
@@ -20,7 +21,9 @@ pub(super) fn observe<T>(
             &reader.read_frame(&part.directory)?,
             part.directory.frame.key.version,
         )?;
-        if !file_edit_receipt::binding(reader, id, n, &part, &linked, file)? {
+        let is_linked = file_edit_receipt::binding(reader, id, n, &part, &linked, file)?;
+        pin.check(is_linked, stamp)?;
+        if !is_linked {
             // Only a valid, complete table can establish that this file has no names.
             let mut raw = Vec::new();
             push_ref(&mut raw, &file.root);

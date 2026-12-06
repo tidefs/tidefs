@@ -70,6 +70,7 @@ impl Move<'_> {
         &self,
         writer: &mut FreshMember,
         roots: RootSet,
+        cut: &mut Option<FramePlacement>,
         labels: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<RootStamp, Error> {
         name_publication::checked(
@@ -86,13 +87,17 @@ impl Move<'_> {
                 {
                     return Err(Error::InvalidNamespace);
                 }
+                self.check(view.reader, prior, view.root.roots)?;
                 if let Some((k, victim)) = &self.victim {
                     let expected = s.names.values().any(|v| v == k).then_some(victim);
                     if s.inodes.get(k) != expected {
                         return Err(Error::InvalidNamespace);
                     }
+                    if expected.is_none() {
+                        *cut = Some(victim.root);
+                    }
                 }
-                self.check(view.reader, prior, view.root.roots)
+                Ok(())
             },
         )
     }
