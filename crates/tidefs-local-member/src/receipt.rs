@@ -676,6 +676,26 @@ impl ReceiptSession {
         Ok(())
     }
 
+    /// Suppress new receipts and send the addressed low/high/trigger sequence
+    /// for an admitted binding. A failed write leaves abort requested: retry
+    /// from the low word. Even a successful trigger is not a completion.
+    pub fn write_abort(
+        &mut self,
+        binding: &WriteBinding,
+        mut word: impl FnMut(NonZeroU64, u16, u32) -> io::Result<()>,
+    ) -> Result<(), Error> {
+        let slot = self.entry(binding)?;
+        if slot.state == ReceiptState::AwaitingAdmission {
+            return Err(Error::ReceiptNotAdmitted);
+        }
+        slot.abort_requested = true;
+        let op = binding.operation.get();
+        word(binding.session, 0x100, op as u32)?;
+        word(binding.session, 0x104, (op >> 32) as u32)?;
+        word(binding.session, 0x108, 1)?;
+        Ok(())
+    }
+
     /// Consume the result of a Join only on a transfer from its held offer to
     /// idle. `sampled` is the response to `before`, not the next tick's inputs.
     /// A timeout, a reset to idle, or a terminal result held under backpressure

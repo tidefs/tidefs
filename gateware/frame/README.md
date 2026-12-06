@@ -138,6 +138,21 @@ a command completed. Those transitions still require the corresponding
 admission or completion transfer. The register checks assume ordered reads
 and a fresh ID for each session; they do not establish PCIe ordering.
 
+**Abort an admitted Join.** `ReceiptSession::write_abort` suppresses new
+storage receipts for that binding and sends three ordered, full 32-bit writes
+for the addressed session: operation low at `0x100`, operation high at `0x104`,
+then `1` at `0x108`. A single control writer must serialize each sequence.
+A partial word, missing low/high pair, zero operation, or invalid trigger value
+cannot cancel a command. After a refused write, retry from the low word in
+the same live session. Reset and release discard staged aborts.
+
+A trigger is consumed once. It affects only a matching, already pending Join;
+a stale operation or a command with a held result gets no new completion.
+Abort remains available while admission is closed for drain. If a valid
+trigger and matching receipt arrive together, abort wins. Neither a register
+acknowledgement nor the auxiliary input's abort bit retires a file write: the
+host waits for the completion record. Outstanding reads still have to return.
+
 Reset leaves the slot disarmed. A trusted controller installs a nonzero
 `control_session` on a separate idle edge (`arm` and `armed_now`, no command or
 reset). A descriptor cannot install a session. An armed slot refuses another

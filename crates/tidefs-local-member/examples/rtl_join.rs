@@ -108,6 +108,7 @@ impl Rtl {
         // A caller cannot assert START by writing the auxiliary input bus.
         let mut expected = *input;
         expected[..32].fill(0);
+        expected[215] &= !32; // raw ABORT never passes through
         expected[32] &= 8; // only reset passes through
         expected[33] &= 0xf8;
         assert_eq!(edge.sampled, expected);
@@ -180,17 +181,54 @@ impl Rtl {
         assert!(matches!(edge.disposition, 0 | 4));
         Ok(edge.disposition == 4)
     }
-    fn producer_word(
+    fn register_word(
         &mut self,
         session: u64,
         address: u16,
         strobe: u8,
         data: u32,
     ) -> io::Result<bool> {
-        let edge = self
-            .edge(format!("W {session:016x} {address:03x} {strobe:x} {data:08x}").into_bytes())?;
-        assert!(matches!(edge.disposition, 0 | 32));
+        let edge = self.write_word(session, address, strobe, data, &[0; 216])?;
         Ok(edge.disposition == 32)
+    }
+    fn write_word(
+        &mut self,
+        id: u64,
+        addr: u16,
+        strobe: u8,
+        data: u32,
+        aux: &VerifyInput,
+    ) -> io::Result<Edge> {
+        let mut line = format!("W {id:016x} {addr:03x} {strobe:x} {data:08x} ").into_bytes();
+        hex(&mut line, aux)?;
+        let edge = self.edge(line)?;
+        assert!(matches!(edge.disposition, 0 | 32));
+        Ok(edge)
+    }
+    fn abort(
+        &mut self,
+        session: &mut ReceiptSession,
+        b: &WriteBinding,
+        aux: &VerifyInput,
+    ) -> Result<Edge, Error> {
+        let mut transfer = None;
+        session.write_abort(b, |owner, addr, data| {
+            let edge = self.write_word(
+                owner.get(),
+                addr,
+                15,
+                data,
+                if addr == 0x108 { aux } else { &[0; 216] },
+            )?;
+            if edge.disposition != 32 {
+                return Err(io::Error::other("abort register write refused"));
+            }
+            if addr == 0x108 {
+                transfer = Some(edge);
+            }
+            Ok(())
+        })?;
+        transfer.ok_or(Error::InvalidJoinTransfer)
     }
     fn consumer_word(&mut self, owner: NonZeroU64, address: u16) -> io::Result<u32> {
         let edge = self.edge(format!("G {:016x} {address:03x}", owner.get()).into_bytes())?;
@@ -209,9 +247,9 @@ impl Rtl {
     fn publish(&mut self, (owner, position): (NonZeroU64, u64)) -> io::Result<()> {
         let session = owner.get();
         let old = self.published;
-        assert!(self.producer_word(session, 0x50, 15, position as u32)?);
+        assert!(self.register_word(session, 0x50, 15, position as u32)?);
         assert_eq!(self.published, old);
-        assert!(self.producer_word(session, 0x54, 15, (position >> 32) as u32)?);
+        assert!(self.register_word(session, 0x54, 15, (position >> 32) as u32)?);
         assert_eq!(self.published, position);
         Ok(())
     }
@@ -431,18 +469,24 @@ fn abort_outstanding_read(
     assert!(rtl.arm(b.session.get())?);
     // A genuine stored head is not visible until BOTH words are written.
     let id = b.session.get();
-    assert!(!rtl.producer_word(id, 0x54, 15, 0)?); // no prior low
+    assert!(!rtl.register_word(id, 0x54, 15, 0)?); // no prior low
     let (owner, producer) = session.command_publication()?;
     assert_eq!((owner, producer), (b.session, 1));
-    assert!(rtl.producer_word(id, 0x50, 15, producer as u32)?);
+    assert!(rtl.register_word(id, 0x50, 15, producer as u32)?);
     rtl.expect_stale(&cmd, &registration)?;
-    assert!(!rtl.producer_word(id ^ 1, 0x54, 15, 0)?); // not this session's write
+    assert!(!rtl.register_word(id ^ 1, 0x54, 15, 0)?); // not this session's write
     rtl.expect_stale(&cmd, &registration)?;
-    assert!(rtl.producer_word(id, 0x54, 15, 0)?);
+    assert!(rtl.register_word(id, 0x54, 15, 0)?);
     assert_eq!(rtl.published, producer);
     assert!(!rtl.close_admission(id)?, "closed with a published head");
     let start = rtl.descriptor(&cmd, &registration, true, &[0; 216])?;
     assert_eq!(start.disposition, 1);
+    assert!(matches!(
+        session.write_abort(&b, |_, _, _| panic!(
+            "unadmitted file binding wrote an abort"
+        )),
+        Err(Error::ReceiptNotAdmitted)
+    ));
     // The device has consumed the command. Merely reading that fact does not
     // consume the file head or authorize a staging read: observe_start must.
     assert_eq!(rtl.consumer(session)?, 1);
@@ -452,6 +496,20 @@ fn abort_outstanding_read(
         Err(Error::ReceiptNotAdmitted)
     ));
     session.observe_start(&cmd, ctl(&start.before), &start.sampled, ctl(&rtl.offer))?;
+    // Forge the correct tag and ABORT at the auxiliary input. Neither the
+    // verifier nor the staging reader may obey it, even before read issue.
+    let mut bypass = start.sampled;
+    bypass[215] |= 32;
+    bypass[32] = 0;
+    let read = rtl.request;
+    let raw = rtl.memory(false, None, &bypass)?;
+    assert_eq!(
+        raw.sampled[215] & 32,
+        0,
+        "raw auxiliary abort reached verifier"
+    );
+    assert!(rtl.completion.is_none());
+    assert_eq!(rtl.request, read, "raw abort cancelled staging read");
     let issued = rtl
         .memory(true, None, &[0; 216])?
         .read
@@ -459,15 +517,42 @@ fn abort_outstanding_read(
     let bytes = session.read_staging_beat(issued.tag, issued.address)?;
     assert_eq!(rtl.request, None);
     assert!(!rtl.arm(42)?);
-    session.request_abort(&b)?;
-    let mut abort = start.sampled;
-    abort[215] |= 32;
-    abort[32] = 0;
-    let edge = rtl.memory(false, None, &abort)?;
+    // Lose the register sequence at the high word; the host must suppress
+    // new receipts without retiring the operation. Retry all three words.
+    let err = session.write_abort(&b, |owner, addr, data| {
+        let mask = if addr == 0x104 { 3 } else { 15 };
+        if !rtl.register_word(owner.get(), addr, mask, data)? {
+            return Err(io::Error::other("short abort register write"));
+        }
+        Ok(())
+    });
+    assert!(matches!(err, Err(Error::Io(_))));
+    assert!(!rtl.register_word(id, 0x108, 15, 1)?);
+    assert!(matches!(
+        session.post_receipt(&b, &local),
+        Err(Error::ReceiptUnavailable)
+    ));
+    // A foreign session cannot trigger an armed pair; the addressed retry
+    // below replaces it. A full command for a different operation is a no-op.
+    assert!(rtl.register_word(id, 0x100, 15, b.operation.get() as u32)?);
+    assert!(rtl.register_word(id, 0x104, 15, 0)?);
+    assert!(!rtl.register_word(id ^ 1, 0x108, 15, 1)?);
+    assert!(rtl.register_word(id, 0x100, 15, b.operation.get() as u32)?);
+    assert!(rtl.register_word(id, 0x104, 15, 1)?);
+    assert!(rtl.register_word(id, 0x108, 15, 1)?);
+    assert!(rtl.completion.is_none());
+    assert!(session.poll_completion()?.is_none());
+    let edge = rtl.abort(session, &b, &[0; 216])?;
+    assert_ne!(edge.sampled[215] & 32, 0);
     assert_eq!(edge.sampled[32] & 2, 0);
     assert_eq!(ctl(&rtl.offer), 1);
     assert_eq!(rtl.offer[32] & 7, 7);
     assert_eq!(rtl.offer[..32], [0; 32]);
+    let held = rtl.completion.expect("missing abort record");
+    assert!(!rtl.register_word(id, 0x108, 15, 1)?); // consumed pair
+    let duplicate = rtl.abort(session, &b, &[0; 216])?;
+    assert_eq!(duplicate.sampled[215] & 32, 0);
+    assert_eq!(rtl.completion, Some(held));
     let record = rtl.receive(session, &b)?;
     let done = session.poll_completion()?.unwrap();
     assert_eq!(done.record(), &record);
@@ -956,12 +1041,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     session.observe_receipt(&b, rx.position, &before, &pins)?;
                     assert_eq!(ctl(&rtl.offer), 9);
                 } else {
-                    session.request_abort(&b)?;
-                    let mut abort = start;
-                    abort[32] = 0;
-                    abort[215] |= 32;
-                    rx.drive(&mut abort);
-                    rtl.tick(&abort)?;
+                    // Receipt competes on the actual trigger edge after close.
+                    let edge = rtl.abort(&mut session, &b, &pins)?;
+                    assert_ne!(edge.sampled[215] & 32, 0);
+                    assert!(matches!(
+                        session.observe_receipt(&b, rx.position, &edge.before, &edge.sampled),
+                        Err(Error::InvalidReceiptTransfer)
+                    ));
                     assert_eq!(ctl(&rtl.offer), 1);
                     assert_eq!(rtl.offer[32] & 7, 7);
                     assert_eq!(rtl.offer[..32], b.placement.frame.digest);

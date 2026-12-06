@@ -36,10 +36,10 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   input wire arm, close_req, release_req, input wire [63:0] control_session,
   output wire armed_now, closed_now, released_now,
   input wire [63:0] command_position, output reg [63:0] command_consumer,
-  input wire producer_write, consumer_read, input wire [11:0] command_reg_address,
+  input wire reg_write, consumer_read, input wire [11:0] command_reg_address,
   output wire consumer_read_ok, output wire [31:0] consumer_read_data,
-  input wire [31:0] producer_data, input wire [3:0] producer_strobe,
-  output wire producer_write_ok, output wire [63:0] published_position,
+  input wire [31:0] reg_data, input wire [3:0] reg_strobe,
+  output wire reg_write_ok, output wire [63:0] published_position,
   input wire [1023:0] proposed, registered, input wire [127:0] dataset,
   input wire [31:0] payload_len, input wire [1725:0] sideband,
   input wire read_ready, response_valid, input wire [127:0] response_tag,
@@ -49,7 +49,14 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   output wire accepted, rejected, output wire [1725:0] sample, output wire [454:0] offer);
   wire [1725:0] stream;
   wire reads_drained;
-  tidefs_stage_reader reader(.beat_ready(offer[388]), .held(offer[387]), .*);
+  wire abort_pulse;
+  wire [63:0] abort_operation;
+  wire [127:0] abort_tag={abort_operation,control_session};
+  // Mask raw ABORT. The same decoded pulse and tag reach the read gate and
+  // the verifier; receipt-valid/record pins remain independent on that edge.
+  wire [1725:0] controlled={abort_pulse,sideband[1724:1083],
+    abort_pulse ? abort_tag : sideband[1082:955],sideband[954:0]};
+  tidefs_stage_reader reader(.sideband(controlled),.beat_ready(offer[388]), .held(offer[387]), .*);
   wire completion_take;
   tidefs_join_completion completion(.reset_slot(sideband[259]), .*);
   // Raw auxiliary TAKE cannot bypass the completion consumer.
@@ -72,15 +79,24 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   // Reads return a single pre-edge word; they never consume a descriptor.
   wire control_access=enabled && addressed && !arm && !close_req && !release_req;
   wire read_low=command_reg_address==12'h058, read_high=command_reg_address==12'h05c;
-  assign consumer_read_ok=control_access && lifecycle!=DISARMED && consumer_read && !producer_write &&
+  assign consumer_read_ok=control_access && lifecycle!=DISARMED && consumer_read && !reg_write &&
                           (read_low || read_high);
   assign consumer_read_data=!consumer_read_ok ? 32'd0 :
                             read_low ? command_consumer[31:0] : command_consumer[63:32];
-  // Publication is separate from the descriptor response. Dispatch uses the
-  // committed value from before the edge, never the incoming write data.
+  wire producer_ok, abort_ok, abort_trigger;
+  tidefs_abort_registers abort_regs(.clk(clk), .clear(!enabled || armed_now || lifecycle==DISARMED || released_now),
+    .write_enabled(control_access && lifecycle!=DISARMED && reg_write && !consumer_read),
+    .address(command_reg_address), .strobe(reg_strobe), .data(reg_data),
+    .write_ok(abort_ok), .trigger(abort_trigger), .operation(abort_operation));
+  // Only an already pending Join owns the current watermark. A stale trigger
+  // is consumed as a no-op, never saved for a future command.
+  assign abort_pulse=abort_trigger && !offer[389] && !offer[387] && abort_operation==watermark;
+  assign reg_write_ok=producer_ok || abort_ok;
+  // Dispatch uses the committed producer from before the edge.
   tidefs_command_producer doorbell(.clear(!enabled || armed_now),
     .open_session(lifecycle==OPEN && !closed_now), .addressed(control_access && !consumer_read),
-    .producer_address(command_reg_address), .*);
+    .producer_address(command_reg_address), .producer_strobe(reg_strobe), .producer_data(reg_data),
+    .producer_write(reg_write), .producer_write_ok(producer_ok), .*);
   wire at_head=command_position==command_consumer && command_consumer<published_position;
   wire [63:0] owner_op=registered[191:128];
   wire owner_fresh=at_head && lifecycle==OPEN && !closed_now && registered[127:64]==session_id && owner_op>watermark;

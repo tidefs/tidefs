@@ -13,8 +13,8 @@ module watermark_test;
   wire accepted, rejected, armed_now, closed_now, released_now;
   wire [63:0] command_consumer;
   reg [63:0] command_position=0; wire [63:0] published_position;
-  reg producer_write=0; reg [11:0] command_reg_address; reg [31:0] producer_data;
-  reg [3:0] producer_strobe=15; wire producer_write_ok;
+  reg reg_write=0; reg [11:0] command_reg_address; reg [31:0] reg_data;
+  reg [3:0] reg_strobe=15; wire reg_write_ok;
   reg consumer_read=0; wire consumer_read_ok; wire [31:0] consumer_read_data;
   reg [63:0] session=64'h8000000000000001;
   tidefs_join_slot dut(.proposed(registered),.control_session(session),.registration_valid(1'b1),
@@ -23,9 +23,9 @@ module watermark_test;
     .response_bytes(6'd0),.response_data(256'd0),.*);
   task tick; begin #1; clk=1; #1; clk=0; #1; end endtask
   task word_write(input [11:0] address, input [31:0] data, input ok); begin
-    command_reg_address=address; producer_data=data; producer_write=1; #1;
-    if (producer_write_ok!==ok) $fatal(1,"producer write %h:%h expected %d",address,data,ok);
-    tick; producer_write=0;
+    command_reg_address=address; reg_data=data; reg_write=1; #1;
+    if (reg_write_ok!==ok) $fatal(1,"producer write %h:%h expected %d",address,data,ok);
+    tick; reg_write=0;
   end endtask
   task publish(input [63:0] limit, input ok); reg [63:0] old; begin
     old=published_position; word_write(12'h050,limit[31:0],1);
@@ -42,7 +42,8 @@ module watermark_test;
     if (fresh) begin
       if (read_offer !== {1'b1,op,session,64'h0000010000000000}) $fatal(1,"wrong read owner");
       // Addressed abort is an ordinary retirement; no read was issued.
-      sideband[1082:955]={op,session}; sideband[1725]=1; tick; sideband=0;
+      word_write(12'h100,op[31:0],1); word_write(12'h104,op[63:32],1);
+      word_write(12'h108,1,1);
       if (completion_offer !== {1'b1,256'd0,32'd0,32'd5,64'd1,op,session}) $fatal(1,"wrong abort");
       completion_ready=1; tick; completion_ready=0;
     end
@@ -72,12 +73,18 @@ module watermark_test;
     tick; sideband=0; command_valid=1; #1; if (armed_now!==0) $fatal(1,"arm raced command");
     tick; command_valid=0; #1; if (armed_now!==1) $fatal(1,"separate arm required");
     tick; arm=0;
+    word_write(12'h104,0,0); // high without low
+    word_write(12'h100,0,1); word_write(12'h104,0,0); // operation zero
+    word_write(12'h100,1,1); word_write(12'h104,0,1); word_write(12'h108,2,0);
+    word_write(12'h108,1,0); // bad trigger value consumed the pair
+    // Leave an abort armed across close/release to test session replacement.
+    word_write(12'h100,1,1); word_write(12'h104,0,1);
     // A staged low word is not a published head. Close at an empty ring wins
     // against a racing high write, even if a genuine descriptor is present.
-    word_write(12'h050,1,1); command_reg_address=12'h054; producer_data=0; producer_write=1;
+    word_write(12'h050,1,1); command_reg_address=12'h054; reg_data=0; reg_write=1;
     registered[191:128]=1; command_valid=1; close_req=1; #1;
-    if ({closed_now,accepted,rejected,producer_write_ok}!==4'b1010) $fatal(1,"close lost to fresh command");
-    tick; close_req=0; producer_write=0; #1;
+    if ({closed_now,accepted,rejected,reg_write_ok}!==4'b1010) $fatal(1,"close lost to fresh command");
+    tick; close_req=0; reg_write=0; #1;
     if ({accepted,rejected,read_offer[192],completion_offer[512]}!==4'b0100)
       $fatal(1,"closed slot started or completed new work");
     command_valid=0; release_req=1; #1; if (released_now!==1) $fatal(1,"idle drain not released");
@@ -86,13 +93,14 @@ module watermark_test;
     if (armed_now!==1) $fatal(1,"fresh session did not arm after release");
     tick; arm=0;
     word_write(12'h054,0,0); // previous session's low word is gone
+    word_write(12'h108,1,0); // previous session's abort is not armed here
     refuse_position(0,1); publish(65,0); refuse_position(0,1);
     // Even if commit and a valid descriptor share an edge, that descriptor
     // cannot consume the newly published position until the following edge.
     word_write(12'h050,1,1); command_valid=1; command_reg_address=12'h054;
-    producer_write=1; producer_data=0; #1;
-    if ({producer_write_ok,accepted,rejected}!==3'b101) $fatal(1,"torn commit admitted command");
-    tick; producer_write=0; command_valid=0;
+    reg_write=1; reg_data=0; #1;
+    if ({reg_write_ok,accepted,rejected}!==3'b101) $fatal(1,"torn commit admitted command");
+    tick; reg_write=0; command_valid=0;
     if (command_consumer!==0 || published_position!==1) $fatal(1,"commit moved consumer");
     for (n=1;n<=64;n=n+1) submit(n,1);
     if (command_consumer!==64) $fatal(1,"wrong consumer after one ring lap");
@@ -112,7 +120,7 @@ module watermark_test;
     dut.doorbell.published_position=64'h7fff_ffff_ffff_ffff;
     publish(64'h8000_0000_0000_0000,1);
     read_word(12'h059,0,0); read_word(12'h098,0,0);
-    producer_write=1; read_word(12'h058,0,0); producer_write=0;
+    reg_write=1; read_word(12'h058,0,0); reg_write=0;
     read_word(12'h05c,1,32'h7fff_ffff);
     command_position=64'h7fff_ffff_ffff_ffff; registered[191:128]=1; command_valid=1; #1;
     if (accepted!==1) $fatal(1,"carry setup did not admit");
