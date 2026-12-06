@@ -10,6 +10,7 @@ use std::num::NonZeroU64 as Nz;
 mod attempt;
 mod log_record;
 use attempt::LastAttempt;
+pub use attempt::QueuePlan;
 
 const MAX_HOLDERS: usize = 128;
 const RELEASE_RECEIPTS: usize = 128;
@@ -45,6 +46,7 @@ pub struct EnrolledHolder {
 #[derive(Clone)]
 enum Action {
     Try(EnrolledHolder, Access, Nz),
+    Queue(EnrolledHolder, Nz),
     Read(EnrolledHolder),
     Wait(EnrolledHolder),
     Cancel(Nz),
@@ -101,8 +103,10 @@ struct Row {
     client: EnrolledHolder,
     closing: Option<LogPosition>,
 }
-/// Either a committed recall the holder may drain, or an undecided proposal.
+/// A scoped poll or voluntary close can observe an open row, return its current
+/// recall, or propose a recall that must commit before it can be delivered.
 pub enum SelfClose {
+    NoRecall,
     Pending(PendingRecall),
     Propose(ReservationCommand),
 }
@@ -273,14 +277,25 @@ impl Reservations {
             holder_leaf: row.client.leaf.clone(),
         })
     }
+    pub fn self_close(&self, scope: Scope, grant: Nz, leaf: &[u8]) -> Option<SelfClose> {
+        self.close_plan(scope, grant, leaf, true)
+    }
     /// A holder may ask to close only its own exact row. None means unknown,
     /// not a successful return. A repeated request reuses the pending round
     /// unless a newer committed term/configuration invalidated it.
-    pub fn self_close(&self, scope: Scope, grant: Nz, leaf: &[u8]) -> Option<SelfClose> {
+    pub fn close_plan(
+        &self,
+        scope: Scope,
+        grant: Nz,
+        leaf: &[u8],
+        voluntary: bool,
+    ) -> Option<SelfClose> {
         let row = self.rows.iter().find(|r| {
             r.offer.scope == scope && r.offer.serial == grant && r.client.leaf.as_ref() == leaf
         })?;
-        Some(if let Some(p) = self.pending(scope, grant) {
+        Some(if !voluntary && row.closing.is_none() {
+            SelfClose::NoRecall
+        } else if let Some(p) = self.pending(scope, grant) {
             SelfClose::Pending(p)
         } else {
             SelfClose::Propose(self.recall(row.offer).ok()?)
@@ -358,6 +373,9 @@ impl Reservations {
         if let Action::Try(c, mode, seq) = &cmd.action {
             return Ok(self.apply_attempt(c, *mode, *seq, view));
         }
+        if let Action::Queue(c, seq) = &cmd.action {
+            return Ok(self.apply_queue(c, *seq, view, pos));
+        }
         // Releases are idempotent on their entire outstanding round, including
         // leaf, term and config. Do not lose one because a different reader
         // returned while this one was in flight. All other commands are CAS.
@@ -365,7 +383,7 @@ impl Reservations {
             return Ok(Decision::Stale);
         }
         let result = match &cmd.action {
-            Action::Try(..) => unreachable!("handled above"),
+            Action::Try(..) | Action::Queue(..) => unreachable!("handled above"),
             Action::Read(c) | Action::Wait(c) => {
                 // The old incarnation of a cache domain still blocks its new
                 // one; do not let an active leaf represent two different scopes.
@@ -391,7 +409,9 @@ impl Reservations {
                 Some((ticket, c)) if ticket == id => {
                     let c = c.clone();
                     self.waiting = None;
-                    self.issue(c, Access::Write, view)
+                    let d = self.issue(c, Access::Write, view);
+                    self.resolve_ticket(*id, d);
+                    d
                 }
                 _ => Decision::Stale,
             },
@@ -402,6 +422,7 @@ impl Reservations {
                     .is_some_and(|(ticket, _)| ticket == id) =>
             {
                 self.waiting = None;
+                self.resolve_ticket(*id, Decision::Cancelled);
                 Decision::Cancelled
             }
             Action::Cancel(_) => Decision::Stale,

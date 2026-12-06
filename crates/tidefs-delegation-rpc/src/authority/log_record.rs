@@ -14,6 +14,7 @@ impl ReservationCommand {
         let kind = match &self.action {
             Action::Try(_, Access::Read, _) => 7,
             Action::Try(_, Access::Write, _) => 8,
+            Action::Queue(..) => 9,
             Action::Read(_) => 1,
             Action::Wait(_) => 2,
             Action::Cancel(_) => 3,
@@ -31,7 +32,7 @@ impl ReservationCommand {
             b.extend(s.incarnation.get().to_le_bytes());
         };
         match &self.action {
-            Action::Try(c, _, seq) => {
+            Action::Try(c, _, seq) | Action::Queue(c, seq) => {
                 owner(&mut b, c.scope);
                 b.extend(seq.get().to_le_bytes());
                 b.extend(c.leaf.as_ref());
@@ -99,6 +100,17 @@ impl ReservationCommand {
                 } else {
                     Action::Wait(c)
                 }
+            }
+            9 if base == 0 => {
+                let scope = owner(&mut b)?;
+                let seq = nz(&mut b)?;
+                Action::Queue(
+                    EnrolledHolder {
+                        scope,
+                        leaf: leaf(&mut b)?,
+                    },
+                    seq,
+                )
             }
             7 | 8 if base == 0 => {
                 let scope = owner(&mut b)?;

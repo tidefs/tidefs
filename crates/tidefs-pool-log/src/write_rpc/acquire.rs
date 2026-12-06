@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Non-queuing acquisition. The TLS leaf selects a provisioned scope and
-//! maximum access. Acquiring never recalls or cancels someone else's grant.
+//! Enrollment-bound acquisition. The explicit queued-write operation can
+//! recall conflicting rows but cannot release them. Try-acquire never queues.
 use super::{
     wire::{bad, body, header, n, nz, send, server_id, HEADER},
     *,
 };
 use tidefs_delegation_rpc::{
-    authority::{Decision, EnrolledHolder},
+    authority::{Decision, EnrolledHolder, QueuePlan},
     Access, BoundView, GrantOffer, Holder,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
@@ -25,10 +25,35 @@ pub enum TryGrant {
     Busy,
     Stale,
 }
-fn mode(m: Access) -> u8 {
-    match m {
-        Access::Read => 1,
-        Access::Write => 2,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueueResult {
+    Granted(GrantOffer),
+    Waiting(Nz),
+    Busy,
+    Stale,
+    Cancelled,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Try(Access),
+    Queue,
+    Cancel,
+}
+impl Op {
+    fn byte(self) -> u8 {
+        match self {
+            Self::Try(Access::Read) => 1,
+            Self::Try(Access::Write) => 2,
+            Self::Queue => 3,
+            Self::Cancel => 4,
+        }
+    }
+    fn mode(self) -> Access {
+        if self == Self::Try(Access::Read) {
+            Access::Read
+        } else {
+            Access::Write
+        }
     }
 }
 fn digest(h: &[u8; HEADER], b: &[u8]) -> [u8; 32] {
@@ -91,32 +116,53 @@ impl Server {
             return Err(bad());
         }
         let seq = nz(&b, 32)?;
-        let m = match b[40] {
-            1 => Access::Read,
-            2 if e.maximum == Access::Write => Access::Write,
+        let op = match b[40] {
+            1 => Op::Try(Access::Read),
+            2 if e.maximum == Access::Write => Op::Try(Access::Write),
+            3 if e.maximum == Access::Write => Op::Queue,
+            4 if e.maximum == Access::Write => Op::Cancel,
             _ => return Err(denied()),
         };
         let hash = digest(&h, &b);
         v.barrier().await?;
-        let d = if let Some(decided) = v.inspect(|t| t.prior_attempt(c, m, seq)) {
-            decided
-        } else {
-            // Apply checks the sequence and live rows again, including a writer
-            // queued between this lookup and the new entry.
-            let cmd = v
-                .inspect(|t| t.try_acquire(c.clone(), m, seq))
-                .map_err(|_| denied())?;
-            v.propose(&cmd).await?.1
+        let plan = |t: &tidefs_delegation_rpc::authority::Reservations| -> io::Result<QueuePlan> {
+            Ok(match op {
+                Op::Try(m) => match t.prior_attempt(c, m, seq) {
+                    Some(d) => QueuePlan::Reply(d),
+                    None => {
+                        QueuePlan::Propose(t.try_acquire(c.clone(), m, seq).map_err(|_| denied())?)
+                    }
+                },
+                Op::Queue => t.queue_writer(c, seq).map_err(|_| denied())?,
+                Op::Cancel => t.cancel_queued(c, seq),
+            })
+        };
+        let d = match v.inspect(plan)? {
+            QueuePlan::Reply(d) => d,
+            QueuePlan::Propose(cmd) => match v.propose(&cmd).await?.1 {
+                // Activation and cancellation use the applied-slot CAS. An unrelated
+                // committed entry can race the proposal without deciding the attempt.
+                Decision::Stale => match v.inspect(plan)? {
+                    QueuePlan::Reply(d) => d,
+                    QueuePlan::Propose(_) => return Err(io::ErrorKind::WouldBlock.into()),
+                },
+                d => d,
+            },
         };
         let mut reply = [0; RESULT];
         reply[..32].copy_from_slice(&hash);
         reply[32] = match d {
-            Decision::Offered(o) if o.scope == scope && o.mode == m => {
+            Decision::Offered(o) if o.scope == scope && o.mode == op.mode() && op != Op::Cancel => {
                 reply[33..41].copy_from_slice(&o.serial.get().to_le_bytes());
                 reply[41..49].copy_from_slice(&o.view.applied_index.get().to_le_bytes());
                 reply[49..].copy_from_slice(&o.view.root_digest);
                 1
             }
+            Decision::Waiting(t) if op == Op::Queue => {
+                reply[33..41].copy_from_slice(&t.get().to_le_bytes());
+                4
+            }
+            Decision::Cancelled if op == Op::Cancel => 5,
             Decision::Busy => 2,
             Decision::Stale => 3,
             _ => return Err(bad()),
@@ -146,6 +192,23 @@ impl Client {
         m: Access,
         seq: Nz,
     ) -> io::Result<TryGrant> {
+        match self.acquire_call(id, h, Op::Try(m), seq).await? {
+            QueueResult::Granted(o) => Ok(TryGrant::Granted(o)),
+            QueueResult::Busy => Ok(TryGrant::Busy),
+            QueueResult::Stale => Ok(TryGrant::Stale),
+            _ => Err(bad()),
+        }
+    }
+    /// A Waiting reply reserves priority, not IO authority. Continue by retrying
+    /// exactly the same attempt, including after election or a lost response.
+    pub async fn queue_writer(&self, id: u64, h: &Holder, seq: Nz) -> io::Result<QueueResult> {
+        self.acquire_call(id, h, Op::Queue, seq).await
+    }
+    /// Cancel only the named, still-waiting ticket. Does not undo any recall.
+    pub async fn cancel_writer(&self, id: u64, h: &Holder, ticket: Nz) -> io::Result<QueueResult> {
+        self.acquire_call(id, h, Op::Cancel, ticket).await
+    }
+    async fn acquire_call(&self, id: u64, h: &Holder, op: Op, seq: Nz) -> io::Result<QueueResult> {
         let p = &self.peers[index(id)?];
         let (scope, leaf) = h.principal();
         if (scope.pool, scope.dataset, leaf) != (self.domain.pool, self.domain.dataset, &self.leaf)
@@ -159,7 +222,7 @@ impl Client {
             for num in [id, p.incarnation.get(), seq.get()] {
                 b.extend(num.to_le_bytes())
             }
-            b.push(mode(m));
+            b.push(op.byte());
             let head = header(
                 scope.pool,
                 scope.holder,
@@ -189,10 +252,10 @@ impl Client {
                 return Err(bad());
             }
             match b[32] {
-                1 => {
+                1 if op != Op::Cancel => {
                     let o = GrantOffer {
                         scope,
-                        mode: m,
+                        mode: op.mode(),
                         serial: nz(&b, 33)?,
                         view: BoundView {
                             applied_index: nz(&b, 41)?,
@@ -200,12 +263,18 @@ impl Client {
                         },
                     };
                     h.offer(o).map_err(|_| denied())?;
-                    Ok(TryGrant::Granted(o))
+                    Ok(QueueResult::Granted(o))
+                }
+                4 if op == Op::Queue && b[41..].iter().all(|&x| x == 0) => {
+                    Ok(QueueResult::Waiting(nz(&b, 33)?))
+                }
+                5 if op == Op::Cancel && b[33..].iter().all(|&x| x == 0) => {
+                    Ok(QueueResult::Cancelled)
                 }
                 2 | 3 if b[33..].iter().all(|&x| x == 0) => Ok(if b[32] == 2 {
-                    TryGrant::Busy
+                    QueueResult::Busy
                 } else {
-                    TryGrant::Stale
+                    QueueResult::Stale
                 }),
                 _ => Err(bad()),
             }

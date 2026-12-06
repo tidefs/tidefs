@@ -2,11 +2,22 @@
 use super::*;
 // One permanent high-water record per scoped principal, with no eviction or
 // wrap. Refuse additional principals instead of forgetting an old request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Intent {
+    Try(Access),
+    Queue,
+}
+/// A queue ticket stays part of the decision after activation or cancellation.
 pub(super) struct LastAttempt {
     client: EnrolledHolder,
-    mode: Access,
+    intent: Intent,
     seq: Nz,
-    offer: Option<GrantOffer>,
+    ticket: Option<Nz>,
+    result: Decision,
+}
+pub enum QueuePlan {
+    Reply(Decision),
+    Propose(ReservationCommand),
 }
 impl Reservations {
     /// A remote principal cannot submit its own WAL record. The ingress binds
@@ -30,6 +41,9 @@ impl Reservations {
     /// Some means no append needed (after a barrier). Never return historical
     /// authority for a row that was released or entered recall.
     pub fn prior_attempt(&self, c: &EnrolledHolder, mode: Access, seq: Nz) -> Option<Decision> {
+        self.prior(c, Intent::Try(mode), seq)
+    }
+    fn prior(&self, c: &EnrolledHolder, intent: Intent, seq: Nz) -> Option<Decision> {
         let Some(last) = self.attempts.iter().find(|a| a.client.scope == c.scope) else {
             return if seq != Nz::MIN {
                 Some(Decision::Stale)
@@ -39,22 +53,125 @@ impl Reservations {
                 None
             };
         };
-        if last.client.leaf != c.leaf {
+        if last.client != *c {
             return Some(Decision::Stale);
         }
-        if last.seq.get().checked_add(1) == Some(seq.get()) {
+        if last.seq.get().checked_add(1) == Some(seq.get())
+            && !matches!(last.result, Decision::Waiting(_))
+        {
             return None;
         }
-        if last.seq != seq || last.mode != mode {
+        if last.seq != seq || last.intent != intent {
             return Some(Decision::Stale);
         }
-        Some(match last.offer {
-            None => Decision::Busy,
-            Some(o) if self.open_leaf(o.scope, o.serial, mode) == Some(&c.leaf) => {
-                Decision::Offered(o)
+        Some(match last.result {
+            Decision::Offered(o) if self.open_leaf(o.scope, o.serial, o.mode) != Some(&c.leaf) => {
+                Decision::Stale
             }
-            Some(_) => Decision::Stale,
+            Decision::Cancelled => Decision::Stale,
+            d => d,
         })
+    }
+    fn remember(&mut self, c: &EnrolledHolder, intent: Intent, seq: Nz, result: Decision) {
+        let last = LastAttempt {
+            client: c.clone(),
+            intent,
+            seq,
+            ticket: match result {
+                Decision::Waiting(t) => Some(t),
+                _ => None,
+            },
+            result,
+        };
+        if let Some(entry) = self.attempts.iter_mut().find(|r| r.client.scope == c.scope) {
+            *entry = last
+        } else {
+            self.attempts.push(last)
+        }
+    }
+    pub(super) fn resolve_ticket(&mut self, ticket: Nz, result: Decision) {
+        if let Some(a) = self
+            .attempts
+            .iter_mut()
+            .find(|a| a.result == Decision::Waiting(ticket))
+        {
+            a.result = result
+        }
+    }
+    /// A retry of the original request may activate only its own queue entry.
+    /// Outstanding blockers, including recalling rows, need no fresh log entry.
+    pub fn queue_writer(&self, c: &EnrolledHolder, seq: Nz) -> Result<QueuePlan, ApplyError> {
+        if !self.valid(c) {
+            return Err(ApplyError::InvalidEnrollment);
+        }
+        Ok(match self.prior(c, Intent::Queue, seq) {
+            Some(Decision::Waiting(t))
+                if self.rows.is_empty()
+                    && self
+                        .waiting
+                        .as_ref()
+                        .is_some_and(|(id, who)| *id == t && who == c) =>
+            {
+                QueuePlan::Propose(self.activate_writer(t))
+            }
+            Some(d) => QueuePlan::Reply(d),
+            None => QueuePlan::Propose(ReservationCommand {
+                pool: self.pool,
+                dataset: self.dataset,
+                base: 0,
+                action: Action::Queue(c.clone(), seq),
+            }),
+        })
+    }
+    pub fn cancel_queued(&self, c: &EnrolledHolder, ticket: Nz) -> QueuePlan {
+        match self
+            .attempts
+            .iter()
+            .find(|a| a.ticket == Some(ticket) && a.client == *c)
+            .map(|a| a.result)
+        {
+            Some(Decision::Waiting(t)) if t == ticket => {
+                QueuePlan::Propose(self.cancel_writer(ticket))
+            }
+            Some(Decision::Cancelled) => QueuePlan::Reply(Decision::Cancelled),
+            _ => QueuePlan::Reply(Decision::Stale),
+        }
+    }
+    pub(super) fn apply_queue(
+        &mut self,
+        c: &EnrolledHolder,
+        seq: Nz,
+        view: BoundView,
+        pos: LogPosition,
+    ) -> Decision {
+        if let Some(d) = self.prior(c, Intent::Queue, seq) {
+            return d;
+        }
+        let d = if self.waiting.is_some()
+            || self
+                .rows
+                .iter()
+                .any(|r| r.client.scope.holder == c.scope.holder || r.client.leaf == c.leaf)
+        {
+            Decision::Busy
+        } else if self.rows.is_empty() {
+            self.issue(c.clone(), Access::Write, view)
+        } else {
+            self.waiting = Some((pos.index, c.clone()));
+            // Preserve a current recall so a queued request cannot invalidate
+            // a previously dispatched return; stale rounds are refreshed.
+            for row in &mut self.rows {
+                if row
+                    .closing
+                    .is_none_or(|p| (p.term, p.config) != (pos.term, pos.config))
+                {
+                    row.closing = Some(pos)
+                }
+            }
+            Decision::Waiting(pos.index)
+        };
+        self.remember(c, Intent::Queue, seq, d);
+        d
     }
     pub(super) fn apply_attempt(
         &mut self,
@@ -79,20 +196,7 @@ impl Reservations {
         } else {
             self.issue(c.clone(), mode, view)
         };
-        let last = LastAttempt {
-            client: c.clone(),
-            mode,
-            seq,
-            offer: match d {
-                Decision::Offered(o) => Some(o),
-                _ => None,
-            },
-        };
-        if let Some(entry) = self.attempts.iter_mut().find(|r| r.client.scope == c.scope) {
-            *entry = last
-        } else {
-            self.attempts.push(last)
-        }
+        self.remember(c, Intent::Try(mode), seq, d);
         d
     }
 }

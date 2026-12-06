@@ -13,6 +13,13 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_rustls::server::TlsStream;
 const ASK: u16 = 0x0309;
 const ROUND: u16 = 0x030a;
+const POLL: u16 = 0x030b;
+const POLLED: u16 = 0x030c;
+pub enum RecallPoll {
+    NoRecall,
+    Draining,
+    Ready(ReturnPermit),
+}
 const ACK: u16 = 0x0104;
 const ASK_BYTES: usize = 40;
 const ROUND_BYTES: usize = 56;
@@ -40,12 +47,22 @@ impl Server {
             incarnation: nz(&h, 52)?,
         };
         let round = nz(&h, 60)?;
+        let voluntary = match u16::from_le_bytes(h[8..10].try_into().unwrap()) {
+            ASK => true,
+            POLL => false,
+            _ => return Err(bad()),
+        };
+        let (call, reply_kind) = if voluntary {
+            (ASK, ROUND)
+        } else {
+            (POLL, POLLED)
+        };
         if h != header(
             scope.pool,
             scope.holder,
             scope.incarnation,
             round,
-            ASK,
+            call,
             ASK_BYTES,
         ) {
             return Err(bad());
@@ -57,21 +74,25 @@ impl Server {
         let grant = nz(&b, 32)?;
         v.barrier().await?;
         let plan = v
-            .inspect(|t| t.self_close(scope, grant, leaf))
+            .inspect(|t| t.close_plan(scope, grant, leaf, voluntary))
             .ok_or_else(denied)?;
         let pending = match plan {
-            SelfClose::Pending(p) => p,
+            SelfClose::NoRecall => None,
+            SelfClose::Pending(p) => Some(p),
             SelfClose::Propose(cmd) => {
                 if v.propose(&cmd).await?.1 != Decision::Recalling {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
-                v.inspect(|t| t.pending(scope, grant)).ok_or_else(denied)?
+                Some(v.inspect(|t| t.pending(scope, grant)).ok_or_else(denied)?)
             }
         };
-        let r = pending.recall;
+        let fields = pending.map_or([0; 3], |p| {
+            let r = p.recall;
+            [r.term.get(), r.config.get(), r.correlation.get()]
+        });
         let mut reply = call_digest(&h, &b).to_vec();
-        for num in [r.term, r.config, r.correlation] {
-            reply.extend(num.get().to_le_bytes())
+        for num in fields {
+            reply.extend(num.to_le_bytes())
         }
         send(
             s,
@@ -80,7 +101,7 @@ impl Server {
                 server_id(self.id),
                 self.inc,
                 round,
-                ROUND,
+                reply_kind,
                 ROUND_BYTES,
             ),
             &reply,
@@ -147,6 +168,29 @@ impl Client {
         h: &Holder,
         grant: Nz,
     ) -> io::Result<Option<ReturnPermit>> {
+        match self.recall_call(id, h, grant, true).await? {
+            RecallPoll::Ready(p) => Ok(Some(p)),
+            RecallPoll::Draining => Ok(None),
+            RecallPoll::NoRecall => Err(bad()),
+        }
+    }
+    /// Pull only an existing authority recall. NoRecall is an observation;
+    /// this path never calls offer or grants access, even after a delayed reply.
+    pub async fn poll_recall(&self, id: u64, h: &Holder, grant: Nz) -> io::Result<RecallPoll> {
+        self.recall_call(id, h, grant, false).await
+    }
+    async fn recall_call(
+        &self,
+        id: u64,
+        h: &Holder,
+        grant: Nz,
+        voluntary: bool,
+    ) -> io::Result<RecallPoll> {
+        let (call, reply_kind) = if voluntary {
+            (ASK, ROUND)
+        } else {
+            (POLL, POLLED)
+        };
         let p = &self.peers[index(id)?];
         let (scope, leaf) = h.principal();
         if (scope.pool, scope.dataset, leaf) != (self.domain.pool, self.domain.dataset, &self.leaf)
@@ -165,7 +209,7 @@ impl Client {
                 scope.holder,
                 scope.incarnation,
                 round,
-                ASK,
+                call,
                 ASK_BYTES,
             );
             let want = call_digest(&h1, &b);
@@ -178,14 +222,20 @@ impl Client {
                     server_id(id),
                     p.incarnation,
                     round,
-                    ROUND,
+                    reply_kind,
                     ROUND_BYTES,
                 )
             {
                 return Err(bad());
             }
             let b = body(&mut s, ROUND_BYTES).await?;
-            if b[..32] != want || nz(&b, 40)? != Nz::MIN {
+            if b[..32] != want {
+                return Err(bad());
+            }
+            if !voluntary && b[32..].iter().all(|&x| x == 0) {
+                return Ok(RecallPoll::NoRecall);
+            }
+            if nz(&b, 40)? != Nz::MIN {
                 return Err(bad());
             }
             h.recall(&Recall {
@@ -194,6 +244,10 @@ impl Client {
                 term: nz(&b, 32)?,
                 config: Nz::MIN,
                 correlation: nz(&b, 48)?,
+            })
+            .map(|permit| match permit {
+                Some(p) => RecallPoll::Ready(p),
+                None => RecallPoll::Draining,
             })
             .map_err(|_| denied())
         })
