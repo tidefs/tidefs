@@ -2438,8 +2438,8 @@ fn create_canonical_member(
         pool: canonical_id(pool)?,
         member: canonical_id(member)?,
     };
-    let mut owner = LocalPool::create_new(path, id, size).map_err(|e| e.to_string())?;
-    let stamp = owner.view().map_err(|e| e.to_string())?.stamp();
+    let (_owner, stamp) =
+        LocalPool::create_new_with_stamp(path, id, size).map_err(|e| e.to_string())?;
     if json {
         println!(
             "{}",

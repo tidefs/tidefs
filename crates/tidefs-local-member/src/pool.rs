@@ -15,6 +15,8 @@ use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 
 #[path = "dataset_admission.rs"]
 mod dataset_admission;
+#[path = "genesis_receipt.rs"]
+mod genesis_receipt;
 #[path = "held_view.rs"]
 mod held_view;
 #[path = "published_view.rs"]
@@ -45,6 +47,8 @@ fn stage_takeover(
     allocator_frontier::stage(writer, generation, FreshMember::persist_frame)
 }
 
+// The empty catalog, lifecycle and allocator each occupy one immutable frame.
+const GENESIS_END: u64 = LABEL_AREA_BYTES + 3 * BLOCK;
 const CHUNK: u64 = MAX_PAYLOAD as u64;
 const MAX_IO: usize = 128 * 1024;
 type Catalog = BTreeMap<[u8; 16], Dataset>;
@@ -343,9 +347,25 @@ pub struct LocalPool {
 }
 impl LocalPool {
     pub fn create_new(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
+        Self::create_new_with_stamp(path, id, size).map(|(pool, _)| pool)
+    }
+    /// Format a new member and return its locked owner and verified genesis stamp.
+    pub fn create_new_with_stamp(
+        path: &Path,
+        id: MemberIdentity,
+        size: u64,
+    ) -> Result<(Self, RootStamp), Error> {
+        Self::create_new_using(path, id, size, FreshMember::publish_root)
+    }
+    fn create_new_using(
+        path: &Path,
+        id: MemberIdentity,
+        size: u64,
+        labels: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
+    ) -> Result<(Self, RootStamp), Error> {
         // Check before creating anything; three root leaves are mandatory.
         super::Layout::new(size)?;
-        if size < 2 * LABEL_AREA_BYTES + 3 * BLOCK {
+        if size < GENESIS_END + LABEL_AREA_BYTES {
             return Err(Error::NoSpace);
         }
         let mut p = Self {
@@ -353,8 +373,14 @@ impl LocalPool {
             catalog: Catalog::new(),
             handles: OpenFiles::default(),
         };
-        p.commit(Catalog::new(), NonZeroU64::MIN)?;
-        Ok(p)
+        let stamp = p.commit_using(
+            Catalog::new(),
+            NonZeroU64::MIN,
+            None,
+            FreshMember::persist_frame,
+            |w, r, _| genesis_receipt::publish(w, r, labels),
+        )?;
+        Ok((p, stamp))
     }
     /// Verify this owner's published head and append cursor, without repair or sync.
     pub fn view(&mut self) -> Result<PoolView<'_>, Error> {
@@ -541,6 +567,7 @@ impl LocalPool {
             Err(Error::NoSpace)
         }
     }
+    #[cfg(test)]
     fn commit(&mut self, catalog: Catalog, g: NonZeroU64) -> Result<RootStamp, Error> {
         self.commit_using(catalog, g, None, FreshMember::persist_frame, |w, r, _| {
             w.publish_root(r)
@@ -738,6 +765,73 @@ mod tests {
     use super::*;
     use crate::VIRGIN;
     use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
+    #[test]
+    fn pool_create_does_not_grant_an_owner_from_label_acknowledgements_alone() {
+        use std::{fs, os::unix::fs::FileExt};
+        use tidefs_canonical_frame::{FrameError, HEADER_BYTES};
+        let t = tempfile::tempdir().unwrap();
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let size = 2 * LABEL_AREA_BYTES + 3 * BLOCK;
+        for fault in [
+            "catalog",
+            "allocator",
+            "lifecycle",
+            "single copy",
+            "wrong receipt",
+        ] {
+            let path = t.path().join(fault);
+            let mut visible = None;
+            let mut image = Vec::new();
+            let result = LocalPool::create_new_using(&path, id, size, |w, roots| {
+                let mut stamp = w.publish_root(roots)?;
+                visible = Some(stamp);
+                match fault {
+                    "single copy" => w
+                        .reader()
+                        .file
+                        .write_all_at(&[0; FRAME_BYTES], size - LABEL_AREA_BYTES + 2 * BLOCK)?,
+                    "wrong receipt" => stamp.digest[0] ^= 1,
+                    _ => {
+                        let p = match fault {
+                            "catalog" => roots.catalog,
+                            "allocator" => roots.allocator,
+                            _ => roots.lifecycle,
+                        };
+                        w.reader()
+                            .file
+                            .write_all_at(b"!", p.offset + HEADER_BYTES as u64)?;
+                    }
+                }
+                w.reader().file.sync_all()?;
+                image = fs::read(&path)?;
+                Ok(stamp)
+            })
+            .map(|(_, stamp)| stamp);
+            let refused = match fault {
+                "single copy" => matches!(result, Err(Error::AmbiguousRoots)),
+                "wrong receipt" => matches!(result, Err(Error::ReadbackMismatch)),
+                _ => matches!(result, Err(Error::Frame(FrameError::DigestMismatch))),
+            };
+            assert!(refused, "{fault}: {result:?}");
+            let r = MemberReader::open(&path, id).unwrap();
+            // Descriptor selection alone does not read the damaged children.
+            let records = r.retained_roots(0).unwrap();
+            assert_eq!(records.records.len(), 1);
+            assert_eq!(records.records[0].root.stamp, visible.unwrap());
+            if fault == "single copy" || fault == "wrong receipt" {
+                assert_eq!(r.recover_pool(0).unwrap().stamp(), visible.unwrap());
+            } else {
+                assert!(matches!(
+                    r.recover_pool(0),
+                    Err(Error::Frame(FrameError::DigestMismatch))
+                ));
+            }
+            assert!(image == fs::read(&path).unwrap());
+        }
+    }
     #[test]
     fn dataset_receipt_refuses_damage_after_the_labels_acknowledge() {
         use std::{fs, os::unix::fs::FileExt};
