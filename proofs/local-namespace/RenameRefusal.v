@@ -9,6 +9,14 @@ Definition same (x y:reason) : {x=y}+{x<>y}. Proof. decide equality;apply N.eq_d
 Definition classify mode (s t:option N) := match s with None=>Some NoSource|Some i=>
  match RenameRust.eval N.eq_dec RenameRust.compiled mode i t,t with Rename.Missing,None=>Some(NoTarget i)
  |Rename.Exists,Some j=>Some(Occupied i j)|_,_=>None end end.
+(* Residual target with one instruction per compiled action; the renderer
+   below uses these same instructions rather than a second errno table. *)
+Inductive instruction := NeedVacant | NeedOccupied | NotRefused.
+Definition lower a := match a with Rename.Missing=>NeedVacant|Rename.Exists=>NeedOccupied|_=>NotRefused end.
+Definition run op (i:N) (t:option N) := match op,t with NeedVacant,None=>Some(NoTarget i)
+ |NeedOccupied,Some j=>Some(Occupied i j)|_,_=>None end.
+Theorem lowered_exact mode i t : run (lower (RenameRust.eval N.eq_dec RenameRust.compiled mode i t)) i t=classify mode (Some i) t.
+Proof. unfold classify;destruct (RenameRust.eval _ _ _ _ _),t;reflexivity. Qed.
 Definition justified mode (s t:option N) why := match why with NoSource=>s=None
  |NoTarget i=>s=Some i /\ mode=Rename.Exchange /\ t=None
  |Occupied i j=>s=Some i /\ mode=Rename.NoReplace /\ t=Some j end.

@@ -31,6 +31,8 @@ mod namespace_barrier;
 mod pin_observation;
 #[path = "rename_keep.rs"]
 mod rename_keep;
+#[path = "rename_refusal.rs"]
+mod rename_refusal;
 #[path = "unlink.rs"]
 mod unlink;
 // The pure selector comes from the Rocq rename model; see proofs/local-namespace.
@@ -449,10 +451,26 @@ impl LocalPool {
     ) -> Result<RootStamp, Error> {
         self.member.require_writer()?;
         let before = fs(&self.catalog, id)?;
-        let (source, cached) = before.lookup(from)?;
-        let mut s = before.clone();
+        use rename_refusal::Reason;
+        let mut deny = |why| rename_refusal::check(&mut self.member, id, [from, to], mode, why);
+        let (source, cached) = match before.lookup(from) {
+            Err(Error::NameNotFound) => return deny(Reason::NoSource),
+            other => other?,
+        };
         valid_name(to)?;
-        let effect = stage_rename(&mut s.names, from, to, source, mode)?;
+        let mut s = before.clone();
+        let effect = match stage_rename(&mut s.names, from, to, source, mode) {
+            Err(Error::NameExists) => {
+                let target = before
+                    .names
+                    .get(to)
+                    .copied()
+                    .ok_or(Error::InvalidNamespace)?;
+                return deny(Reason::Occupied(source, target));
+            }
+            Err(Error::NameNotFound) => return deny(Reason::NoTarget(source)),
+            other => other?,
+        };
         include!("rename_generation.inc")
     }
     fn finish_move(
@@ -644,6 +662,128 @@ impl LocalPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rename_refusals_do_not_certify_stale_names_or_the_wrong_occupied_inode() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let base = t.path().join("base");
+        let mut p = LocalPool::create_new(&base, owner, 2 * LABEL_AREA_BYTES + BLOCK * 64).unwrap();
+        p.create_filesystem(id).unwrap();
+        p.create_file(id, b"a", b"A").unwrap();
+        let b = p.create_file(id, b"b", b"B").unwrap().generation;
+        let stamp = p.create_file(id, b"c", b"C").unwrap();
+        drop(p);
+        for fault in [
+            "source missing",
+            "target missing",
+            "target occupied",
+            "occupied by another inode",
+            "wrong source inode",
+        ] {
+            let path = t.path().join(fault);
+            std::fs::copy(&base, &path).unwrap();
+            let mut p = LocalPool::import(&path, owner, stamp.generation.get()).unwrap();
+            // A writable import publishes its own takeover. Measure only the refusals.
+            let held = p.sync_directory(id).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let cursor = p.member.next;
+            assert!(matches!(
+                p.rename_with(id, b"absent", b"b", crate::RenameMode::Replace),
+                Err(Error::NameNotFound)
+            ));
+            assert!(matches!(
+                p.rename_with(id, b"a", b"absent", crate::RenameMode::Exchange),
+                Err(Error::NameNotFound)
+            ));
+            assert!(matches!(
+                p.rename_with(id, b"a", b"b", crate::RenameMode::NoReplace),
+                Err(Error::NameExists)
+            ));
+            assert_eq!(p.sync_directory(id).unwrap(), held);
+            let Dataset::Filesystem(s) = p.catalog.get_mut(&id.0).unwrap() else {
+                unreachable!()
+            };
+            let (to, mode) = match fault {
+                "source missing" => {
+                    s.names.remove(b"a".as_slice());
+                    (b"b".as_slice(), crate::RenameMode::Replace)
+                }
+                "target missing" => {
+                    s.names.remove(b"b".as_slice());
+                    (b"b".as_slice(), crate::RenameMode::Exchange)
+                }
+                "target occupied" => {
+                    s.names.insert(b"absent".to_vec(), b);
+                    (b"absent".as_slice(), crate::RenameMode::NoReplace)
+                }
+                "occupied by another inode" => {
+                    s.names.insert(b"b".to_vec(), stamp.generation);
+                    (b"b".as_slice(), crate::RenameMode::NoReplace)
+                }
+                _ => {
+                    s.names.insert(b"a".to_vec(), b);
+                    (b"absent".as_slice(), crate::RenameMode::Exchange)
+                }
+            };
+            let r = p.rename_with(id, b"a", to, mode);
+            assert!(
+                matches!(r, Err(Error::InvalidNamespace)),
+                "unverified rename refusal for {fault}: {r:?}"
+            );
+            assert!(matches!(p.sync_directory(id), Err(Error::WriterFenced)));
+            assert_eq!(p.member.next, cursor);
+            drop(p);
+            assert!(std::fs::read(&path).unwrap() == before);
+            let m = MemberReader::open(&path, owner).unwrap();
+            assert_eq!(m.recover_pool(held.generation.get()).unwrap().stamp(), held);
+        }
+    }
+
+    #[test]
+    fn occupied_rename_target_does_not_hide_an_unreadable_directory() {
+        use std::os::unix::fs::FileExt;
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let mut p = LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 48).unwrap();
+        p.create_filesystem(id).unwrap();
+        p.create_file(id, b"a", b"A").unwrap();
+        let tip = p.create_file(id, b"b", b"B").unwrap();
+        let offset =
+            fs(&p.catalog, id).unwrap().dir.offset + tidefs_canonical_frame::HEADER_BYTES as u64;
+        let raw = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let mut original = [0];
+        raw.read_exact_at(&mut original, offset).unwrap();
+        raw.write_all_at(&[original[0] ^ 1], offset).unwrap();
+        raw.sync_all().unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let r = p.rename_with(id, b"a", b"b", crate::RenameMode::NoReplace);
+        assert!(
+            matches!(r, Err(Error::Frame(_))),
+            "expected a directory frame error, got {r:?}"
+        );
+        assert!(matches!(p.sync_directory(id), Err(Error::WriterFenced)));
+        drop(p);
+        assert!(std::fs::read(&path).unwrap() == before);
+        raw.write_all_at(&original, offset).unwrap();
+        raw.sync_all().unwrap();
+        drop(raw);
+        let m = MemberReader::open(&path, owner).unwrap();
+        assert_eq!(m.recover_pool(tip.generation.get()).unwrap().stamp(), tip);
+    }
+
     #[test]
     fn uncertain_host_sync_cannot_return_a_cached_namespace_stamp() {
         let t = tempfile::tempdir().unwrap();
