@@ -117,6 +117,7 @@ pub mod device;
 
 pub mod boundary;
 pub mod queue;
+pub mod backend_receipt;
 pub mod flush_descriptor;
 pub mod queue_lifecycle;
 pub mod ublk_io;

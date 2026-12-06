@@ -4,6 +4,7 @@ use tidefs_block_volume_adapter_core::{
 };
 
 use crate::storage_backend::{BackendError, BlockDeviceGeometry, BlockVolumeStorageBackend};
+use tidefs_block_volume_adapter_ublk_control_runtime::backend_receipt;
 use tidefs_ublk_abi::{
     UblkSrvIoCmd, UblkSrvIoDesc, UBLK_IO_F_FAILFAST_DEV, UBLK_IO_F_FAILFAST_DRIVER,
     UBLK_IO_F_FAILFAST_TRANSPORT, UBLK_IO_F_FUA, UBLK_IO_F_META, UBLK_IO_F_NEED_REG_BUF,
@@ -257,8 +258,9 @@ impl DataQueueWorker {
             Err(err) => return Err(err),
         };
         let offset = range.offset;
-        let byte_count =
-            usize::try_from(range.len).map_err(|_| DataQueueWorkerError::RangeOverflow)?;
+        let requested =
+            backend_receipt::length(range.len).ok_or(DataQueueWorkerError::RangeOverflow)?;
+        let byte_count = requested as usize;
 
         let buffer = read_buffer.ok_or(DataQueueWorkerError::MissingBufferAddress)?;
         if buffer.len() < byte_count {
@@ -268,10 +270,10 @@ impl DataQueueWorker {
 
         match dispatcher.read_at(offset, &mut buffer[..byte_count]) {
             Ok(n) => {
-                if n < byte_count {
+                let result = backend_receipt::count(range.len, n).ok_or_else(|| {
                     self.error_ops += 1;
-                    return Err(DataQueueWorkerError::BackingStoreError(-libc::EIO));
-                }
+                    DataQueueWorkerError::BackingStoreError(-libc::EIO)
+                })?;
                 self.bytes_read += n as u64;
                 self.read_ops += 1;
                 self.completed_ops += 1;
@@ -282,7 +284,7 @@ impl DataQueueWorker {
                     io_cmd: UblkSrvIoCmd {
                         q_id: self.queue_id,
                         tag,
-                        result: i32::try_from(n).unwrap_or(i32::MAX),
+                        result,
                         addr_or_zone_append_lba: 0,
                     },
                     byte_count: n,
@@ -352,8 +354,9 @@ impl DataQueueWorker {
             Err(err) => return Err(err),
         };
         let offset = range.offset;
-        let byte_count =
-            usize::try_from(range.len).map_err(|_| DataQueueWorkerError::RangeOverflow)?;
+        let requested =
+            backend_receipt::length(range.len).ok_or(DataQueueWorkerError::RangeOverflow)?;
+        let byte_count = requested as usize;
 
         let payload = write_payload.ok_or(DataQueueWorkerError::MissingBufferAddress)?;
         if payload.len() < byte_count {
@@ -363,6 +366,10 @@ impl DataQueueWorker {
 
         match dispatcher.write_at(offset, &payload[..byte_count]) {
             Ok(n) => {
+                let result = backend_receipt::count(range.len, n).ok_or_else(|| {
+                    self.error_ops += 1;
+                    DataQueueWorkerError::BackingStoreError(-libc::EIO)
+                })?;
                 if raw_flags & UBLK_IO_F_FUA != 0 {
                     if let Err(e) = dispatcher.flush() {
                         self.error_ops += 1;
@@ -383,7 +390,7 @@ impl DataQueueWorker {
                     io_cmd: UblkSrvIoCmd {
                         q_id: self.queue_id,
                         tag,
-                        result: i32::try_from(n).unwrap_or(i32::MAX),
+                        result,
                         addr_or_zone_append_lba: 0,
                     },
                     byte_count: n,
@@ -556,8 +563,9 @@ impl DataQueueWorker {
             }
             Err(err) => return Err(err),
         };
-        let byte_count =
-            usize::try_from(range.len).map_err(|_| DataQueueWorkerError::RangeOverflow)?;
+        let requested =
+            backend_receipt::length(range.len).ok_or(DataQueueWorkerError::RangeOverflow)?;
+        let byte_count = requested as usize;
         match backend.read_blocks(
             range.start_block,
             range.block_count,
@@ -575,16 +583,17 @@ impl DataQueueWorker {
                     });
                 }
                 if let Some(payload) = result.payload {
-                    let Some(bytes) = payload.get(..byte_count) else {
-                        self.error_ops += 1;
-                        return Err(DataQueueWorkerError::BackingStoreError(-libc::EIO));
-                    };
+                    let result =
+                        backend_receipt::count(range.len, payload.len()).ok_or_else(|| {
+                            self.error_ops += 1;
+                            DataQueueWorkerError::BackingStoreError(-libc::EIO)
+                        })?;
                     if let Some(buffer) = read_buffer {
                         if buffer.len() < byte_count {
                             self.error_ops += 1;
                             return Err(DataQueueWorkerError::PayloadBufferTooShort);
                         }
-                        buffer[..byte_count].copy_from_slice(bytes);
+                        buffer[..byte_count].copy_from_slice(&payload);
                     }
                     self.bytes_read += byte_count as u64;
                     self.read_ops += 1;
@@ -596,7 +605,7 @@ impl DataQueueWorker {
                         io_cmd: UblkSrvIoCmd {
                             q_id: self.queue_id,
                             tag,
-                            result: i32::try_from(byte_count).unwrap_or(i32::MAX),
+                            result,
                             addr_or_zone_append_lba: 0,
                         },
                         byte_count,
@@ -675,8 +684,9 @@ impl DataQueueWorker {
             }
             Err(err) => return Err(err),
         };
-        let byte_count =
-            usize::try_from(range.len).map_err(|_| DataQueueWorkerError::RangeOverflow)?;
+        let requested =
+            backend_receipt::length(range.len).ok_or(DataQueueWorkerError::RangeOverflow)?;
+        let byte_count = requested as usize;
         let payload = match write_payload {
             Some(payload) => {
                 if payload.len() < byte_count {
@@ -715,7 +725,7 @@ impl DataQueueWorker {
                     io_cmd: UblkSrvIoCmd {
                         q_id: self.queue_id,
                         tag,
-                        result: i32::try_from(byte_count).unwrap_or(i32::MAX),
+                        result: requested,
                         addr_or_zone_append_lba: 0,
                     },
                     byte_count,
@@ -939,7 +949,9 @@ impl DataQueueWorker {
         if len > u64::from(limit) {
             return Err(DataQueueWorkerError::PayloadBufferTooShort);
         }
-        usize::try_from(len).map_err(|_| DataQueueWorkerError::RangeOverflow)
+        backend_receipt::length(len)
+            .map(|n| n as usize)
+            .ok_or(DataQueueWorkerError::RangeOverflow)
     }
 
     fn refusal_io_cmd(
