@@ -508,23 +508,7 @@ impl LocalPool {
         id: DatasetId,
         pin: Option<(NonZeroU64, FramePlacement)>,
     ) -> Result<RootStamp, Error> {
-        let result = (|| {
-            self.member.sync_backing()?;
-            let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
-            let view = self.member.reader().recover_pool(stamp.generation.get())?;
-            if view.root != (RecoveredRoot { stamp, roots }) {
-                return Err(Error::AmbiguousRoots);
-            }
-            // Recovery may use one surviving label. A writable acknowledgment
-            // is stronger: both copies of our published tip must still match.
-            let pair = view.pairs[(stamp.generation.get() % 2) as usize];
-            let tip = crate::RootCopy::Valid(stamp.generation);
-            if pair.primary != tip || pair.backup != tip {
-                return Err(Error::AmbiguousRoots);
-            }
-            if view.first_free != self.member.next {
-                return Err(Error::InvalidAllocation);
-            }
+        self.sync_held(|view| {
             let dataset = fs(&view.catalog, id)?;
             if let Some((inode, p)) = pin {
                 // The walk has already checked linked file contents. A detached
@@ -536,7 +520,7 @@ impl LocalPool {
                         let v =
                             NonZeroU64::new(p.frame.key.version).ok_or(Error::InvalidNamespace)?;
                         if v < inode
-                            || v > stamp.generation
+                            || v > view.stamp().generation
                             || p.frame.key != data_key(id, inode, v)
                             || p.offset >= view.first_free
                         {
@@ -546,9 +530,8 @@ impl LocalPool {
                     }
                 }
             }
-            Ok(stamp)
-        })();
-        result.inspect_err(|_| self.member.fence())
+            Ok(())
+        })
     }
 }
 

@@ -306,3 +306,57 @@ fn offline_status(member: &Path, floor: u64) -> std::process::Output {
         .output()
         .unwrap()
 }
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn flush_cannot_report_the_previous_receipt_after_retained_data_changes() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let other = DatasetId([11; 16]);
+    let mut p = LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 64 * 4096).unwrap();
+    p.create_volume(VOL, 128 * 1024).unwrap();
+    p.create_volume(other, 8192).unwrap();
+    let marker = b"unrelated-but-retained-flush-data";
+    let stamp = p.write_volume(other, 0, marker).unwrap();
+    drop(p);
+    let (server, dev, sys) = attach(&path, stamp.generation.get());
+    let n = flushes(&sys);
+    dev.sync_all().unwrap();
+    assert!(flushes(&sys) > n);
+    let before = fs::read(&path).unwrap();
+    let mut hits = before
+        .windows(marker.len())
+        .enumerate()
+        .filter(|(_, b)| *b == marker);
+    let pos = hits.next().unwrap().0 as u64;
+    assert!(hits.next().is_none());
+    let raw = OpenOptions::new().write(true).open(&path).unwrap();
+    raw.write_all_at(b"!", pos).unwrap();
+    raw.sync_all().unwrap();
+    // No data read, write or failed request has notified the owner. Its last
+    // flush succeeded, but cannot supply the receipt for this clean fsync.
+    let e = dev
+        .sync_all()
+        .expect_err("client flush reported the cached root after corruption");
+    assert_eq!(e.raw_os_error(), Some(libc::EIO));
+    assert_eq!(fs::read(&path).unwrap()[pos as usize], b'!'); // No repair.
+    raw.write_all_at(&marker[..1], pos).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(dev.sync_all().unwrap_err().raw_os_error(), Some(libc::EIO));
+    drop(raw);
+    drop(dev);
+    drop(server);
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        before,
+        "flush must not publish or repair any data"
+    );
+    let (server, dev, _) = attach(&path, stamp.generation.get() + 1);
+    dev.sync_all().unwrap();
+    drop(dev);
+    drop(server);
+}

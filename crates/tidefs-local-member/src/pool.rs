@@ -427,6 +427,34 @@ impl LocalPool {
             .and_then(|(s, _)| s.generation.checked_add(1))
             .ok_or(Error::RootGenerationExhausted)
     }
+    /// Recheck the acknowledged pool after this host sync, including the
+    /// caller's specific dataset or open file. Never publish or repair here.
+    fn sync_held(
+        &mut self,
+        check: impl FnOnce(&PoolView<'_>) -> Result<(), Error>,
+    ) -> Result<RootStamp, Error> {
+        let result = (|| {
+            self.member.sync_backing()?;
+            let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+            let view = self.member.reader().recover_pool(stamp.generation.get())?;
+            if view.root != (RecoveredRoot { stamp, roots }) {
+                return Err(Error::AmbiguousRoots);
+            }
+            // Recovery may use one surviving label. A writable acknowledgment
+            // is stronger: both copies of our published tip must still match.
+            let pair = view.pairs[(stamp.generation.get() % 2) as usize];
+            let tip = crate::RootCopy::Valid(stamp.generation);
+            if pair.primary != tip || pair.backup != tip {
+                return Err(Error::AmbiguousRoots);
+            }
+            if view.first_free != self.member.next {
+                return Err(Error::InvalidAllocation);
+            }
+            check(&view)?;
+            Ok(stamp)
+        })();
+        result.inspect_err(|_| self.member.fence())
+    }
     fn reserve(&self, frames: u64) -> Result<(), Error> {
         self.member.require_writer()?;
         if frames > (self.member.member.layout.backup() - self.member.next) / BLOCK {
@@ -592,9 +620,12 @@ impl AttachedVolume {
     pub fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<RootStamp, Error> {
         self.owner.write_volume(self.id, offset, bytes)
     }
-    pub fn flush(&self) -> Result<RootStamp, Error> {
-        self.owner.member.require_writer()?;
-        Ok(self.owner.member.head.ok_or(Error::NoPublishedRoot)?.0)
+    pub fn flush(&mut self) -> Result<RootStamp, Error> {
+        let (id, capacity) = (self.id, self.capacity);
+        self.owner.sync_held(|view| match view.volume_capacity(id) {
+            Some(found) if found == capacity => Ok(()),
+            _ => Err(Error::InvalidVolume),
+        })
     }
 }
 

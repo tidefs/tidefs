@@ -101,6 +101,7 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
         })
     }
     fn flush(&mut self) -> Result<(), BackendError> {
+        self.last = None;
         let stamp = self.volume.get_mut().flush().map_err(map)?;
         self.last = Some(stamp.generation.get());
         Ok(())
