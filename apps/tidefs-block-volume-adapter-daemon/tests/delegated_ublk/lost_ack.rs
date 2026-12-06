@@ -2,10 +2,7 @@
 //! Lose a real kernel write’s reply. Isolate the device’s data and receipt
 //! routes independently; the ordinary owners remain connected.
 use super::*;
-use std::{
-    net::SocketAddr,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+
 use tidefs_pool_log::write_rpc::ALPN;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -33,22 +30,6 @@ fn direct_writer() {
     };
 }
 
-// Refuse rather than blackhole other routes. Count later data connections:
-// an observed recall must not select the mutating protocol at another slot.
-async fn refused(counter: Arc<AtomicUsize>) -> SocketAddr {
-    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let a = l.local_addr().unwrap();
-    count_connections(l, counter);
-    a
-}
-fn count_connections(l: TcpListener, counter: Arc<AtomicUsize>) {
-    tokio::spawn(async move {
-        while let Ok((s, _)) = l.accept().await {
-            counter.fetch_add(1, Ordering::Relaxed);
-            drop(s)
-        }
-    });
-}
 async fn bounded(s: &mut (impl tokio::io::AsyncRead + Unpin), max: usize) -> Vec<u8> {
     let mut b = vec![];
     s.take(max as u64 + 1).read_to_end(&mut b).await.unwrap();
@@ -156,16 +137,7 @@ async fn lost(cut: Cut) {
         });
     }
     let me = &g.creds[6];
-    let c = Client::new(
-        g.domain.clone(),
-        routes,
-        g.roots.clone(),
-        vec![me.cert.clone()],
-        me.key.clone_key(),
-    )
-    .unwrap()
-    .with_recall_addresses(recall)
-    .unwrap();
+    let c = g.writer_client(routes, recall);
     let stop = Arc::new(AtomicBool::new(false));
     let (deleted, wait) = mpsc::channel();
     let (confirmed, permit) = mpsc::channel();

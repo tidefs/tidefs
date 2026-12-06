@@ -7,6 +7,10 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
     RootCertStore,
 };
+use std::{
+    net::SocketAddr,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use tidefs_delegation_rpc::{authority::EnrolledHolder, Scope};
 use tidefs_pool_log::{
     transport::{Peer, VoterNet},
@@ -150,6 +154,128 @@ impl Group {
             creds,
         }
     }
+}
+
+// Keep the address occupied and count attempts. Accept and drop before TLS;
+// no valid data or recall response can come from this listener.
+async fn refused(counter: Arc<AtomicUsize>) -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let a = l.local_addr().unwrap();
+    count_connections(l, counter);
+    a
+}
+fn count_connections(l: TcpListener, counter: Arc<AtomicUsize>) {
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            counter.fetch_add(1, Ordering::Relaxed);
+            drop(s)
+        }
+    });
+}
+impl Group {
+    fn writer_client(&self, data: [Peer; 3], recall: [SocketAddr; 3]) -> Client {
+        let me = &self.creds[6];
+        Client::new(
+            self.domain.clone(),
+            data,
+            self.roots.clone(),
+            vec![me.cert.clone()],
+            me.key.clone_key(),
+        )
+        .unwrap()
+        .with_recall_addresses(recall)
+        .unwrap()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "isolated Linux ublk with separate holder and device recall routes"]
+async fn idle_device_observes_local_recall() {
+    assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
+    assert!(possible().is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    let g = Group::start(tmp.path()).await;
+    let [(wc, h), (nc, n)] = &g.owners;
+    let (id, TryGrant::Granted(o)) =
+        exact(async |id| wc.try_acquire(id, h, Access::Write, Nz::MIN).await).await
+    else {
+        panic!("no writer")
+    };
+    let attempts: [Arc<AtomicUsize>; 3] = std::array::from_fn(|_| Arc::default());
+    let mut routes = g.recall;
+    for (a, c) in routes.iter_mut().zip(&attempts) {
+        *a = refused(c.clone()).await;
+    }
+    let client = Arc::new(g.writer_client(g.data.clone(), routes));
+    let (deleted, wait) = mpsc::channel();
+    let (confirm, until) = mpsc::channel();
+    let srv = attach(
+        client,
+        h.clone(),
+        o,
+        id,
+        Arc::new(AtomicBool::new(false)),
+        move || {
+            deleted.send(()).map_err(io::Error::other)?;
+            until.recv_timeout(WAIT).map_err(io::Error::other)
+        },
+    );
+    let mut child = Consumer::start(tmp.path(), "write");
+    let minor = child.observed(tmp.path()).await;
+    fs::write(tmp.path().join("exit"), []).unwrap();
+    assert!(child.0.wait().unwrap().success());
+    timeout(WAIT, async {
+        while attempts.iter().any(|a| a.load(Ordering::Relaxed) == 0) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        owns(minor, std::process::id()),
+        "route failures alone stopped the device"
+    );
+    let (_, QueueResult::Waiting(ticket)) =
+        exact(async |id| nc.queue_writer(id, n, Nz::MIN).await).await
+    else {
+        panic!("writer bypassed device")
+    };
+    assert!(matches!(
+        exact(async |id| wc.poll_recall(id, h, o.serial).await)
+            .await
+            .1,
+        RecallPoll::Draining
+    ));
+    wait.recv_timeout(WAIT)
+        .expect("idle device ignored the holder's closed gate");
+    assert!(possible().is_empty());
+    assert!(matches!(
+        exact(async |id| wc.poll_recall(id, h, o.serial).await)
+            .await
+            .1,
+        RecallPoll::Draining
+    ));
+    assert_eq!(
+        exact(async |id| nc.queue_writer(id, n, Nz::MIN).await)
+            .await
+            .1,
+        QueueResult::Waiting(ticket)
+    );
+    confirm.send(()).unwrap();
+    srv.join().unwrap().unwrap();
+    let (_, RecallPoll::Ready(p)) = exact(async |id| wc.poll_recall(id, h, o.serial).await).await
+    else {
+        panic!("not drained")
+    };
+    let (_, released) = exact(async |id| wc.finish_return(id, &p).await).await;
+    let (_, QueueResult::Granted(next)) =
+        exact(async |id| nc.queue_writer(id, n, Nz::MIN).await).await
+    else {
+        panic!("waiting writer not admitted")
+    };
+    assert!(next.view.applied_index > released);
+    assert_ne!(o.view.root_digest, next.view.root_digest);
+    println!("idle ublk: all three observer routes refused; local recall removed the device, ticket {ticket} followed committed return {released}");
 }
 
 #[path = "lost_ack.rs"]
