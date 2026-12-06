@@ -152,6 +152,15 @@ intact. Combined with `WriterWait.v`, any one row lacking a matching committed
 return still prevents activation. This proves an exclusion property, not that
 a holder will poll, respond or drain within any deadline.
 
+For one admissible queue sequence, `withdrawn_queue_never_issues_again`
+checks both withdrawal before submission and withdrawal while waiting. Later
+submissions cannot turn a confirmed cancellation into a grant. If issuance
+wins the race, `withdrawal_after_issue_identifies_same_grant` preserves the
+serial. These statements assume ordered commits for an authenticated attempt.
+The socket tests additionally delay an actual grant reply through a committed
+return, and reopen three voter stores after discarding both a waiting reply
+and a withdrawal acknowledgement.
+
 `RecallWorker.v` models an observer for one grant. Pauses and inconclusive
 polls preserve its state. A newer drained permit cannot regress the recall
 index, term or configuration. A report names an exact committed return from

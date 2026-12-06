@@ -32,12 +32,15 @@ pub enum QueueResult {
     Busy,
     Stale,
     Cancelled,
+    /// Historical serial only, never installed in the holder gate.
+    Issued(Nz),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
     Try(Access),
     Queue,
     Cancel,
+    Withdraw,
 }
 impl Op {
     fn byte(self) -> u8 {
@@ -46,6 +49,7 @@ impl Op {
             Self::Try(Access::Write) => 2,
             Self::Queue => 3,
             Self::Cancel => 4,
+            Self::Withdraw => 5,
         }
     }
     fn mode(self) -> Access {
@@ -121,6 +125,7 @@ impl Server {
             2 if e.maximum == Access::Write => Op::Try(Access::Write),
             3 if e.maximum == Access::Write => Op::Queue,
             4 if e.maximum == Access::Write => Op::Cancel,
+            5 if e.maximum == Access::Write => Op::Withdraw,
             _ => return Err(denied()),
         };
         let hash = digest(&h, &b);
@@ -135,6 +140,7 @@ impl Server {
                 },
                 Op::Queue => t.queue_writer(c, seq).map_err(|_| denied())?,
                 Op::Cancel => t.cancel_queued(c, seq),
+                Op::Withdraw => t.withdraw_queue(c, seq).map_err(|_| denied())?,
             })
         };
         let d = match v.inspect(plan)? {
@@ -152,7 +158,11 @@ impl Server {
         let mut reply = [0; RESULT];
         reply[..32].copy_from_slice(&hash);
         reply[32] = match d {
-            Decision::Offered(o) if o.scope == scope && o.mode == op.mode() && op != Op::Cancel => {
+            Decision::Offered(o)
+                if o.scope == scope
+                    && o.mode == op.mode()
+                    && !matches!(op, Op::Cancel | Op::Withdraw) =>
+            {
                 reply[33..41].copy_from_slice(&o.serial.get().to_le_bytes());
                 reply[41..49].copy_from_slice(&o.view.applied_index.get().to_le_bytes());
                 reply[49..].copy_from_slice(&o.view.root_digest);
@@ -162,7 +172,11 @@ impl Server {
                 reply[33..41].copy_from_slice(&t.get().to_le_bytes());
                 4
             }
-            Decision::Cancelled if op == Op::Cancel => 5,
+            Decision::Cancelled if matches!(op, Op::Cancel | Op::Withdraw) => 5,
+            Decision::Issued(g) if op == Op::Withdraw => {
+                reply[33..41].copy_from_slice(&g.get().to_le_bytes());
+                6
+            }
             Decision::Busy => 2,
             Decision::Stale => 3,
             _ => return Err(bad()),
@@ -208,6 +222,13 @@ impl Client {
     pub async fn cancel_writer(&self, id: u64, h: &Holder, ticket: Nz) -> io::Result<QueueResult> {
         self.acquire_call(id, h, Op::Cancel, ticket).await
     }
+    /// Withdraw the original queue sequence (not a ticket). An authenticated
+    /// Cancelled response prevents a delayed copy from acquiring. Issued(g)
+    /// identifies a decision already made and conveys no IO authority. Retry
+    /// this same withdrawal after an ambiguous reply, not the queue request.
+    pub async fn withdraw_writer(&self, id: u64, h: &Holder, seq: Nz) -> io::Result<QueueResult> {
+        self.acquire_call(id, h, Op::Withdraw, seq).await
+    }
     async fn acquire_call(&self, id: u64, h: &Holder, op: Op, seq: Nz) -> io::Result<QueueResult> {
         let p = &self.peers[index(id)?];
         let (scope, leaf) = h.principal();
@@ -252,7 +273,7 @@ impl Client {
                 return Err(bad());
             }
             match b[32] {
-                1 if op != Op::Cancel => {
+                1 if !matches!(op, Op::Cancel | Op::Withdraw) => {
                     let o = GrantOffer {
                         scope,
                         mode: op.mode(),
@@ -268,7 +289,10 @@ impl Client {
                 4 if op == Op::Queue && b[41..].iter().all(|&x| x == 0) => {
                     Ok(QueueResult::Waiting(nz(&b, 33)?))
                 }
-                5 if op == Op::Cancel && b[33..].iter().all(|&x| x == 0) => {
+                6 if op == Op::Withdraw && b[41..].iter().all(|&x| x == 0) => {
+                    Ok(QueueResult::Issued(nz(&b, 33)?))
+                }
+                5 if matches!(op, Op::Cancel | Op::Withdraw) && b[33..].iter().all(|&x| x == 0) => {
                     Ok(QueueResult::Cancelled)
                 }
                 2 | 3 if b[33..].iter().all(|&x| x == 0) => Ok(if b[32] == 2 {

@@ -15,6 +15,7 @@ impl ReservationCommand {
             Action::Try(_, Access::Read, _) => 7,
             Action::Try(_, Access::Write, _) => 8,
             Action::Queue(..) => 9,
+            Action::Withdraw(..) => 10,
             Action::Read(_) => 1,
             Action::Wait(_) => 2,
             Action::Cancel(_) => 3,
@@ -32,7 +33,7 @@ impl ReservationCommand {
             b.extend(s.incarnation.get().to_le_bytes());
         };
         match &self.action {
-            Action::Try(c, _, seq) | Action::Queue(c, seq) => {
+            Action::Try(c, _, seq) | Action::Queue(c, seq) | Action::Withdraw(c, seq) => {
                 owner(&mut b, c.scope);
                 b.extend(seq.get().to_le_bytes());
                 b.extend(c.leaf.as_ref());
@@ -101,16 +102,18 @@ impl ReservationCommand {
                     Action::Wait(c)
                 }
             }
-            9 if base == 0 => {
+            9 | 10 if base == 0 => {
                 let scope = owner(&mut b)?;
                 let seq = nz(&mut b)?;
-                Action::Queue(
-                    EnrolledHolder {
-                        scope,
-                        leaf: leaf(&mut b)?,
-                    },
-                    seq,
-                )
+                let c = EnrolledHolder {
+                    scope,
+                    leaf: leaf(&mut b)?,
+                };
+                if kind == 9 {
+                    Action::Queue(c, seq)
+                } else {
+                    Action::Withdraw(c, seq)
+                }
             }
             7 | 8 if base == 0 => {
                 let scope = owner(&mut b)?;

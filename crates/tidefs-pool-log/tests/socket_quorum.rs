@@ -482,7 +482,14 @@ async fn lose_write_reply(
     b.extend(bytes);
     abandon(peer, cred, b"tidefs-write/1", &b).await;
 }
-async fn lose_acquire_reply(peer: &Peer, id: u64, cred: (&RootCertStore, &Cred), scope: Scope) {
+async fn lose_acquire_reply(
+    peer: &Peer,
+    id: u64,
+    cred: (&RootCertStore, &Cred),
+    scope: Scope,
+    seq: Nz,
+    op: u8,
+) {
     let mut b = b"TDRP\x01\0\0\0\x05\x03\0\0".to_vec();
     b.extend(84u32.to_le_bytes());
     b.extend(41u32.to_le_bytes());
@@ -492,10 +499,10 @@ async fn lose_acquire_reply(peer: &Peer, id: u64, cred: (&RootCertStore, &Cred),
         b.extend(n.to_le_bytes())
     }
     b.extend(scope.dataset);
-    for n in [id, peer.incarnation.get(), 1] {
+    for n in [id, peer.incarnation.get(), seq.get()] {
         b.extend(n.to_le_bytes())
     }
-    b.push(2);
+    b.push(op);
     abandon(peer, cred, b"tidefs-acquire/1", &b).await;
 }
 async fn abandon(peer: &Peer, cred: (&RootCertStore, &Cred), alpn: &[u8], b: &[u8]) {
@@ -700,6 +707,8 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
         first,
         (&roots, &c[3]),
         client(3).scope,
+        Nz::MIN,
+        2,
     )
     .await;
     let first_offer = timeout(Duration::from_secs(5), async {

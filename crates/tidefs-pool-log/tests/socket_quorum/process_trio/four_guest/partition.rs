@@ -121,8 +121,30 @@ async fn rotate() {
         rc.prepare_read(id, &cache, &r, ro.serial, 4096, 4096).await
     })
     .await;
-    let (cut, QueueResult::Waiting(ticket)) =
-        live(&a, async |id| wc.queue_writer(id, &w, inc(2)).await).await
+    // A minority refusal says nothing about another copy of this attempt.
+    // The majority retires it before any queue/recall. The still-open reader
+    // must not receive a recall for the cancelled, never-admitted attempt.
+    assert!(wc.withdraw_writer(old, &w, inc(2)).await.is_err());
+    assert_eq!(
+        live(&a, async |id| wc.withdraw_writer(id, &w, inc(2)).await)
+            .await
+            .1,
+        QueueResult::Cancelled
+    );
+    assert_eq!(
+        live(&a, async |id| wc.queue_writer(id, &w, inc(2)).await)
+            .await
+            .1,
+        QueueResult::Stale
+    );
+    assert!(matches!(
+        live(&a, async |id| rc.poll_recall(id, &r, ro.serial).await)
+            .await
+            .1,
+        RecallPoll::NoRecall
+    ));
+    let (cut, QueueResult::Waiting(abandoned)) =
+        live(&a, async |id| wc.queue_writer(id, &w, inc(3)).await).await
     else {
         panic!("reader bypassed")
     };
@@ -133,8 +155,31 @@ async fn rotate() {
     switch("ROTATE", cut);
     let b = others(cut);
     assert!(b.contains(&old));
-    let (leader, again) = live(&b, async |id| wc.queue_writer(id, &w, inc(2)).await).await;
-    assert_eq!(again, QueueResult::Waiting(ticket));
+    assert!(wc.withdraw_writer(cut, &w, inc(3)).await.is_err());
+    assert_eq!(
+        live(&b, async |id| wc.withdraw_writer(id, &w, inc(3)).await)
+            .await
+            .1,
+        QueueResult::Cancelled
+    );
+    assert_eq!(
+        live(&b, async |id| wc.queue_writer(id, &w, inc(3)).await)
+            .await
+            .1,
+        QueueResult::Stale
+    );
+    let (leader, QueueResult::Waiting(ticket)) =
+        live(&b, async |id| wc.queue_writer(id, &w, inc(4)).await).await
+    else {
+        panic!("withdraw freed reader")
+    };
+    assert!(ticket > abandoned);
+    assert_eq!(
+        live(&b, async |id| wc.withdraw_writer(id, &w, inc(3)).await)
+            .await
+            .1,
+        QueueResult::Stale
+    );
     dst.fill(0x55);
     assert!(matches!(
         staged.publish(&mut dst),
@@ -147,15 +192,21 @@ async fn rotate() {
         panic!("reader still pinned")
     };
     assert_eq!(
-        wc.queue_writer(leader, &w, inc(2)).await.unwrap(),
+        wc.queue_writer(leader, &w, inc(4)).await.unwrap(),
         QueueResult::Waiting(ticket)
     );
     let (_, returned) = live(&b, async |id| rc.finish_return(id, &p).await).await;
     let (id, QueueResult::Granted(g)) =
-        live(&b, async |id| wc.queue_writer(id, &w, inc(2)).await).await
+        live(&b, async |id| wc.queue_writer(id, &w, inc(4)).await).await
     else {
         panic!("no writer after return")
     };
+    assert_eq!(
+        live(&b, async |id| wc.withdraw_writer(id, &w, inc(4)).await)
+            .await
+            .1,
+        QueueResult::Issued(g.serial)
+    );
     assert_eq!(g.view.root_digest, committed.root);
     wc.read_writer(id, &w, g.serial, committed.root, 4096, &mut dst)
         .await
@@ -192,5 +243,5 @@ async fn rotate() {
     })
     .await;
     assert_eq!(replay.outcome(), final_write);
-    println!("four guests: live isolated leader {old} refused a stale read; majority leader {new} decided the retry at {}; rotated cut at {cut} preserved ticket {ticket} until return {returned}; majority including {old} committed at {}; healed voter {cut} returned that exact receipt",committed.index,final_write.index);
+    println!("four guests: live isolated leader {old} refused a stale read; majority leader {new} decided the retry at {}; rotated cut at {cut} withdrew {abandoned} by attempt and kept replacement ticket {ticket} until return {returned}; majority including {old} committed at {}; healed voter {cut} returned that exact receipt",committed.index,final_write.index);
 }

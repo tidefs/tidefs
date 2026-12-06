@@ -29,3 +29,27 @@ Theorem queued_writer_still_needs_each_release b w t h g es : holds b h g ->
  holds after h g /\ activate after w = after.
 Proof. intros (r & I & W & G) H. apply writer_waits_for_each_committed_return; auto.
  exists (closed r); split; [now apply in_map|split;assumption]. Qed.
+
+(* One authenticated queue sequence, projected out of the committed ledger.
+   Fresh means admissible next sequence, not arbitrary absent history. Other
+   sequences cannot reset this projection: once superseded it stays Past.
+   Issued is historical serial information, not an offer. *)
+Inductive queue_phase := Fresh | Pending (t:nat) | Issued (g:nat) | Abandoned | Past.
+Inductive queue_event := Submit (blocked:bool) (slot:nat) | Withdraw | Supersede.
+Definition queue_step p e := match p,e with
+ | Fresh,Submit true t => Pending t | Fresh,Submit false g => Issued g
+ | Pending _,Submit false g => Issued g
+ | Fresh,Withdraw | Pending _,Withdraw => Abandoned
+ | Issued _,Supersede | Abandoned,Supersede => Past
+ | _,_ => p end.
+Definition retired_attempt p := p=Abandoned \/ p=Past.
+Theorem withdrawn_queue_never_issues_again p es : queue_step p Withdraw=Abandoned ->
+ retired_attempt (fold_left queue_step es (queue_step p Withdraw)).
+Proof. intro H. rewrite H. assert (forall x,retired_attempt x ->
+ retired_attempt (fold_left queue_step es x)) as R.
+ { induction es as [|e es IH]; simpl; auto. intros x [->| ->]; apply IH;
+   destruct e; unfold retired_attempt; simpl; auto. }
+ apply R. now left. Qed.
+Theorem withdrawal_after_issue_identifies_same_grant p g :
+ queue_step p Withdraw = Issued g <-> p=Issued g.
+Proof. destruct p; simpl; intuition congruence. Qed.

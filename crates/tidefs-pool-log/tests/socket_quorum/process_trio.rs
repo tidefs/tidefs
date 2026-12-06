@@ -929,3 +929,6 @@ mod return_replay;
 
 #[path = "process_trio/write_receipt.rs"]
 mod write_receipt;
+
+#[path = "process_trio/withdraw.rs"]
+mod withdraw;

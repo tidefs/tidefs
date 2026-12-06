@@ -3,7 +3,7 @@ use super::*;
 // One permanent high-water record per scoped principal, with no eviction or
 // wrap. Refuse additional principals instead of forgetting an old request.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Intent {
+pub(super) enum Intent {
     Try(Access),
     Queue,
 }
@@ -43,7 +43,7 @@ impl Reservations {
     pub fn prior_attempt(&self, c: &EnrolledHolder, mode: Access, seq: Nz) -> Option<Decision> {
         self.prior(c, Intent::Try(mode), seq)
     }
-    fn prior(&self, c: &EnrolledHolder, intent: Intent, seq: Nz) -> Option<Decision> {
+    pub(super) fn prior(&self, c: &EnrolledHolder, intent: Intent, seq: Nz) -> Option<Decision> {
         let Some(last) = self.attempts.iter().find(|a| a.client.scope == c.scope) else {
             return if seq != Nz::MIN {
                 Some(Decision::Stale)
@@ -72,7 +72,13 @@ impl Reservations {
             d => d,
         })
     }
-    fn remember(&mut self, c: &EnrolledHolder, intent: Intent, seq: Nz, result: Decision) {
+    pub(super) fn remember(
+        &mut self,
+        c: &EnrolledHolder,
+        intent: Intent,
+        seq: Nz,
+        result: Decision,
+    ) {
         let last = LastAttempt {
             client: c.clone(),
             intent,
@@ -88,6 +94,12 @@ impl Reservations {
         } else {
             self.attempts.push(last)
         }
+    }
+    pub(super) fn exact_queue(&self, c: &EnrolledHolder, seq: Nz) -> Option<Decision> {
+        self.attempts
+            .iter()
+            .find(|a| a.client == *c && a.seq == seq && a.intent == Intent::Queue)
+            .map(|a| a.result)
     }
     pub(super) fn resolve_ticket(&mut self, ticket: Nz, result: Decision) {
         if let Some(a) = self

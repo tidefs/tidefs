@@ -10,6 +10,7 @@ use std::num::NonZeroU64 as Nz;
 mod attempt;
 mod log_record;
 pub mod pairing;
+mod withdraw;
 use attempt::LastAttempt;
 pub use attempt::QueuePlan;
 
@@ -48,6 +49,7 @@ pub struct EnrolledHolder {
 enum Action {
     Try(EnrolledHolder, Access, Nz),
     Queue(EnrolledHolder, Nz),
+    Withdraw(EnrolledHolder, Nz),
     Read(EnrolledHolder),
     Wait(EnrolledHolder),
     Cancel(Nz),
@@ -90,6 +92,8 @@ pub enum Decision {
     Released,
     Busy,
     Stale,
+    /// A queued attempt issued this serial. This is not a grant offer.
+    Issued(Nz),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApplyError {
@@ -377,6 +381,9 @@ impl Reservations {
         if let Action::Queue(c, seq) = &cmd.action {
             return Ok(self.apply_queue(c, *seq, view, pos));
         }
+        if let Action::Withdraw(c, seq) = &cmd.action {
+            return Ok(self.apply_withdraw(c, *seq));
+        }
         // Releases are idempotent on their entire outstanding round, including
         // leaf, term and config. Do not lose one because a different reader
         // returned while this one was in flight. All other commands are CAS.
@@ -384,7 +391,9 @@ impl Reservations {
             return Ok(Decision::Stale);
         }
         let result = match &cmd.action {
-            Action::Try(..) | Action::Queue(..) => unreachable!("handled above"),
+            Action::Try(..) | Action::Queue(..) | Action::Withdraw(..) => {
+                unreachable!("handled above")
+            }
             Action::Read(c) | Action::Wait(c) => {
                 // The old incarnation of a cache domain still blocks its new
                 // one; do not let an active leaf represent two different scopes.

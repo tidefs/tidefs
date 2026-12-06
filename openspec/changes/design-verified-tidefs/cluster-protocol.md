@@ -507,6 +507,25 @@ ticket may cancel via RPC, and cancellation never reopens a recalled grant.
 A lost cancel reply can be recovered until a later admitted attempt replaces
 the principal's record.
 
+If the writer no longer wants a grant and never received its ticket, call
+`withdraw_writer` with the **original queue attempt number**. Do not retry
+`queue_writer` to discover the ticket: that call can activate the writer once
+the last reader returns. Withdrawal uses operation 5 on `tidefs-acquire/1`;
+all voters must understand `TDLG` v1 kind 10 before accepting it. It requires
+the same enrolled principal and write permission as the queue request.
+
+- `Cancelled` (status 5): the quorum retired the attempt before it queued, or
+  removed its waiting ticket. A delayed copy cannot acquire. No reader recall
+  or reservation is undone.
+- `Issued(serial)` (status 6): the quorum already granted this attempt. The
+  response contains only the historical serial, not an offer; the client
+  does not install it. If the grant is outstanding, use `prepare_return` and
+  `finish_return` for that serial. A competing writer still needs its committed
+  release. Withdrawal alone does not close an installed or in-flight grant.
+- `Stale` or `Busy`: neither confirms withdrawal. A later admitted attempt
+  replaces the previous record; the ledger is not an unlimited history. On a
+  transport error, retry the same withdrawal against the trusted roster.
+
 `poll_recall` on `tidefs-self-close/1` uses types `0x030b` / `0x030c` with the
 same fixed body sizes as voluntary close. An authenticated poll of the holder's
 own open row returns three zero round fields (`NoRecall`); it does not request
@@ -620,7 +639,7 @@ slot and incarnation do not change. There is no fallback to the data address.
 
 | Listener | Accepted operations | Concurrent workers per voter |
 | --- | --- | --- |
-| Data | Read, reader pair discovery, writer read, write, try-acquire, queue and cancel | 1–24; default 24 |
+| Data | Read, reader pair discovery, writer read, write, try-acquire, queue, cancel by ticket and withdraw by attempt | 1–24; default 24 |
 | Recall | Poll recall, voluntary close, authenticated return and read-only write receipt | 1–4; default 4 |
 
 Each accept loop has its own limit before TLS negotiation. The listeners do

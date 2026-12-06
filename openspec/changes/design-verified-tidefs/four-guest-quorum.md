@@ -87,12 +87,16 @@ connection paths to all three voters.
    isolated voter still misses. The writer resolves its pin only from a matching
    receipt on the majority side. The client can read the changed block there. A read of the previous root
    through the isolated voter fails without modifying its destination.
-2. With a reader draining and a writer waiting, isolate the second leader and
-   reconnect the first voter in the same switch transition. The only possible
-   majority now includes the first voter. The writer gets the same ticket,
-   including after local reader drain. Only the committed return lets it read
-   the changed block and commit another write. Replaying the earlier request
-   still returns the same committed index, root, status and byte count.
+2. With a reader open, withdraw a writer attempt before submitting it. The
+   isolated voter cannot confirm withdrawal; the majority retires the attempt
+   without recalling the reader. Queue the next attempt, then isolate the
+   second leader and reconnect the first voter. Across that cut, withdraw the
+   waiting attempt by sequence. Its replacement still waits for the reader:
+   neither cancellation nor local drain releases the reservation. After the
+   committed return, the writer activates. Withdrawing that issued attempt
+   returns its serial, not a cancellation. The writer reads the changed block
+   and commits another write. Replaying the earlier write still returns the
+   same committed index, root, status and byte count.
 3. Ask the second isolated voter for the latest write receipt. It returns
    an authenticated miss. Restore all links, then query **only that voter**
    until it returns the exact receipt. Neither query sends write data. The client never inspects a log or tells Raft which
