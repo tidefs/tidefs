@@ -225,6 +225,50 @@ fn completion_is_not_permission_to_publish_after_recall() {
     assert!(lane.recv(&f.holder, grant, &map, 0).is_err());
 }
 #[test]
+fn expired_send_wait_resumes_only_the_original_work() {
+    use std::time::{Duration, Instant};
+    for wrong_id in [false, true] {
+        let f = Fixture::new();
+        let view = f.reader.recover_pool(0).unwrap();
+        let map = view.volume_projection(DATA).unwrap();
+        let (mut lane, state) = script(f.bytes);
+        lane.send(&f.holder, f.recall.grant, &map, 0, &f.bytes)
+            .unwrap();
+        let mut flight = peer::PeerFlight::scripted(lane);
+        assert_eq!(
+            flight
+                .wait_send_until(Instant::now() + Duration::from_millis(2))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert!(f.holder.recall(&f.recall).unwrap().is_none());
+        let send_wc = |id| Completion {
+            kind: CompletionKind::Success(Op::Send),
+            len: 0,
+            ..recv(id)
+        };
+        state.borrow_mut().event = Some(send_wc(if wrong_id { 2 } else { 1 }));
+        let wait = flight.wait_send_until(Instant::now() + Duration::from_secs(1));
+        if wrong_id {
+            assert!(wait.is_err());
+            // A later matching report cannot rescue a quarantined queue.
+            state.borrow_mut().event = Some(send_wc(1));
+            assert!(flight
+                .wait_send_until(Instant::now() + Duration::from_secs(1))
+                .is_err());
+        } else {
+            wait.unwrap();
+        }
+        assert_eq!(f.holder.recall(&f.recall).unwrap().is_some(), !wrong_id);
+        drop(flight);
+        let state = state.borrow();
+        assert_eq!(state.posts, [1]);
+        assert_eq!(state.quarantined, wrong_id);
+        assert_eq!(state.copies, 0);
+    }
+}
+#[test]
 fn ambiguous_work_leaves_both_mr_and_grant_quarantined() {
     for fault in [
         "stale-id",

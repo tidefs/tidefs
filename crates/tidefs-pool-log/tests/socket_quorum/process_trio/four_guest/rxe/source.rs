@@ -66,6 +66,16 @@ async fn serve() {
             let mut posted = service
                 .start_send(&tokio::runtime::Handle::current(), preferred, req)
                 .unwrap();
+            if phase == 0 {
+                assert_eq!(
+                    posted
+                        .flight
+                        .wait_send_until(std::time::Instant::now())
+                        .unwrap_err()
+                        .kind(),
+                    std::io::ErrorKind::TimedOut
+                );
+            }
             posted
                 .flight
                 .wait_send_until(std::time::Instant::now() + Duration::from_secs(3))

@@ -71,6 +71,17 @@ Proof. intros P H. apply no_matching_completion_no_return; auto. intro I.
 Lemma empty_waits_preserve_trace posted g id p n os :
  trace posted g id p (repeat Again n ++ os) = trace posted g id p os.
 Proof. induction n; simpl; auto. destruct p; simpl; apply IHn. Qed.
+(* The owner retains one posted SEND across waits. Neither empty CQ polls
+   nor a recall is a completion. After the first matching WC even a duplicate
+   cannot retire a second use. This says nothing about the remote receive. *)
+Theorem recalled_send_resumes_once posted g id before after :
+ trace posted g id Pending
+  (repeat Again before ++ CloseGrant :: repeat Again after ++ [Successful posted; Successful posted])
+ = [Recall g; EndUse g id].
+Proof. rewrite empty_waits_preserve_trace. cbn [trace effects update].
+ rewrite empty_waits_preserve_trace. cbn [trace effects update].
+ assert (same posted posted=true) as S by (apply same_exact; reflexivity).
+ now rewrite S. Qed.
 Theorem resumed_flush_ends_exactly_one_use posted g id before after :
  receive posted=true ->
  trace posted g id Pending

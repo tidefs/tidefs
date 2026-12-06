@@ -146,7 +146,9 @@ instead of `--rxe` to `private_link.py`.
    still sees a pending receive. It cannot return the grant. The switch checks
    that it has forwarded no RDMA data before this point. The source has not
    yet observed **its own** recall, so its local gate admits one send.
-3. The sender gets its completion and returns its grant. The writer still
+3. The sender lets its wait budget expire without polling. Its recall reports
+   `Draining`. A second wait on the same SEND observes the local completion and
+   permits the source to return its grant. The writer still
    waits. The sink matches the receive completion and verifies the frame, but
    the closed grant prevents the cache insert and the copy. The output buffer
    stays unchanged. The writer still waits after the sink obtains its local

@@ -83,7 +83,23 @@ async fn source() {
         }
         "SEND-ALLOWED" => {
             let mut sent = send.post().unwrap();
-            assert_eq!(poll(&mut sent, &mut []).unwrap(), Progress::Sent);
+            // Even if RXE has queued a WC, a wait that did not observe it
+            // is not a drain. Recall must see the original send pin.
+            assert_eq!(
+                sent.wait_send_until(std::time::Instant::now())
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::TimedOut
+            );
+            assert!(matches!(
+                live(&ids, async |i| src.c.poll_recall(i, &src.h, o.serial).await)
+                    .await
+                    .1,
+                RecallPoll::Draining
+            ));
+            sent.wait_send_until(std::time::Instant::now() + Duration::from_secs(3))
+                .unwrap();
+            println!("five guests: expired SEND wait retained the source pin through recall; resumed the same local CQ");
             b'S'
         }
         _ => panic!("unknown source schedule"),
