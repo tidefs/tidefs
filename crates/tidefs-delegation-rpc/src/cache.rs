@@ -9,7 +9,10 @@ use tidefs_canonical_frame::{FrameRef, MAX_PAYLOAD};
 use tidefs_local_member::{AttachedVolume, Error, VolumeProjection};
 
 mod inline;
-pub use inline::{InlineFill, InlineLookup, InlineRange, INLINE_BYTES, INLINE_CHUNKS};
+pub use inline::{
+    inline_io_range, InlineFill, InlineLookup, InlineRange, INLINE_BLOCK_BYTES, INLINE_BYTES,
+    INLINE_CHUNKS,
+};
 const CACHE_FRAMES: usize = 32;
 #[derive(Debug)]
 pub enum CacheReadError {

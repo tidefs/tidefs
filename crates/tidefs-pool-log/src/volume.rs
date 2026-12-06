@@ -8,18 +8,21 @@ use tidefs_canonical_frame::{
 };
 use tidefs_delegation_rpc::{
     authority::{Reservations, WriteOutcome, WriteStatus},
-    Access, Holder, Scope, Use,
+    inline_io_range as range, Access, Holder, Scope, Use, INLINE_BLOCK_BYTES,
 };
 pub const VOLUME_BYTES: u64 = tidefs_delegation_rpc::INLINE_BYTES;
 const MAGIC: &[u8; 8] = b"TWRT\x01\0\0\0";
 fn invalid() -> io::Error {
     io::ErrorKind::InvalidInput.into()
 }
-fn range(at: u64, n: usize) -> bool {
-    n <= MAX_PAYLOAD
-        && at
-            .checked_add(n as u64)
-            .is_some_and(|end| end <= VOLUME_BYTES)
+// Keep the interpretation of existing v1 records unchanged on replay.
+const BLOCK_MAGIC: &[u8; 8] = b"TWRT\x02\0\0\0";
+fn tag(len: usize) -> &'static [u8; 8] {
+    if len == INLINE_BLOCK_BYTES {
+        BLOCK_MAGIC
+    } else {
+        MAGIC
+    }
 }
 #[derive(Clone, Ord, PartialOrd, Eq, PartialEq)]
 struct Key {
@@ -37,13 +40,13 @@ pub(super) struct Entry<'a> {
 }
 impl<'a> Entry<'a> {
     pub(super) fn decode(d: &Domain, b: &'a [u8]) -> Option<Self> {
-        if b.len() < 152 || &b[..8] != MAGIC || b[8..24] != d.pool || b[24..40] != d.dataset {
+        if b.len() < 152 || b[8..24] != d.pool || b[24..40] != d.dataset {
             return None;
         }
         let num = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
         let at = num(144);
         let data = &b[152..];
-        if data.is_empty() || !range(at, data.len()) {
+        if &b[..8] != tag(data.len()) || data.is_empty() || !range(at, data.len()) {
             return None;
         }
         Some(Self {
@@ -93,7 +96,7 @@ impl WriteRequest {
         if data.is_empty() || !range(at, data.len()) {
             return Err(invalid());
         }
-        let mut b = MAGIC.to_vec();
+        let mut b = tag(data.len()).to_vec();
         b.extend(s.pool);
         b.extend(s.dataset);
         b.extend(s.holder);
@@ -330,5 +333,43 @@ impl Volume {
         }
         self.results.insert(e.key, (digest, out));
         Ok(Decision::Write(out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn committed_write_version_selects_one_shape_only() {
+        let d = Domain::empty_volume([3; 16], [4; 16]);
+        let s = Scope {
+            pool: d.pool,
+            dataset: d.dataset,
+            holder: [5; 16],
+            incarnation: Nz::MIN,
+        };
+        for n in [MAX_PAYLOAD, INLINE_BLOCK_BYTES] {
+            let mut raw =
+                WriteRequest::from_peer(s, b"holder", Nz::MIN, Nz::MIN, d.root, 0, &vec![0x47; n])
+                    .unwrap()
+                    .payload;
+            assert!(Entry::decode(&d, &raw).is_some());
+            assert_eq!(raw[4], if n == MAX_PAYLOAD { 1 } else { 2 });
+            raw[4] = 3 - raw[4];
+            assert!(Entry::decode(&d, &raw).is_none());
+        }
+        let mut b = WriteRequest::from_peer(
+            s,
+            b"holder",
+            Nz::MIN,
+            Nz::MIN,
+            d.root,
+            0,
+            &[0x47; INLINE_BLOCK_BYTES],
+        )
+        .unwrap()
+        .payload;
+        b[144] = 1;
+        assert!(Entry::decode(&d, &b).is_none());
     }
 }

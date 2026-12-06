@@ -5,17 +5,11 @@ use super::{
     wire::{bad, body, header, n, nz, send, server_id, HEADER},
     *,
 };
-use tidefs_delegation_rpc::{Access, Holder, Scope, Use};
+use tidefs_delegation_rpc::{inline_io_range as valid, Access, Holder, Scope, Use};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 const CALL: u16 = 0x0307;
 const REPLY: u16 = 0x0308;
 const REQUEST: usize = 84;
-fn valid(at: u64, len: usize) -> bool {
-    len <= tidefs_canonical_frame::MAX_PAYLOAD
-        && at
-            .checked_add(len as u64)
-            .is_some_and(|end| end <= crate::VOLUME_BYTES)
-}
 fn digest(h: &[u8; HEADER], b: &[u8]) -> [u8; 32] {
     let mut d = blake3::Hasher::new();
     d.update(b"TIDEFS:WRITER-READ:v1\0");

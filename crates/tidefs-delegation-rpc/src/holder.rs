@@ -258,7 +258,10 @@ impl Use<'_> {
         src: &[u8],
         dst: &mut [u8],
     ) -> Result<(), GateError> {
-        if src.len() != dst.len() || src.len() > tidefs_canonical_frame::MAX_PAYLOAD {
+        if src.len() != dst.len()
+            || (src.len() > tidefs_canonical_frame::MAX_PAYLOAD
+                && src.len() != crate::INLINE_BLOCK_BYTES)
+        {
             return Err(GateError::InvalidRange);
         }
         let g = self.holder.lock()?;

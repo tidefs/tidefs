@@ -6,6 +6,18 @@ use crate::{BoundView, Scope};
 use tidefs_canonical_frame::{verify, volume_root, DatasetId, Kind, ObjectId, FRAME_BYTES};
 pub const INLINE_BYTES: u64 = 32 * 1024;
 pub const INLINE_CHUNKS: usize = (INLINE_BYTES as usize).div_ceil(MAX_PAYLOAD);
+/// Logical sector size of the canonical block carrier, independent of the
+/// canonical frame's 4,032 usable bytes.
+pub const INLINE_BLOCK_BYTES: usize = 4096;
+/// Small byte ranges remain legal. The only larger shape is one whole aligned
+/// sector. In the 32 KiB volume either shape touches at most two frames.
+pub fn inline_io_range(at: u64, len: usize) -> bool {
+    (len <= MAX_PAYLOAD
+        || (len == INLINE_BLOCK_BYTES && at.is_multiple_of(INLINE_BLOCK_BYTES as u64)))
+        && at
+            .checked_add(len as u64)
+            .is_some_and(|end| end <= INLINE_BYTES)
+}
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct InlineRange {
     pub scope: Scope,
@@ -16,11 +28,7 @@ pub struct InlineRange {
 }
 impl InlineRange {
     pub fn valid(&self) -> bool {
-        self.len as usize <= MAX_PAYLOAD
-            && self
-                .offset
-                .checked_add(self.len as u64)
-                .is_some_and(|end| end <= INLINE_BYTES)
+        inline_io_range(self.offset, self.len as usize)
     }
     pub fn covers(&self, ordinal: u64) -> bool {
         self.valid()
