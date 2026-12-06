@@ -173,7 +173,6 @@ struct VolumeReview<'a> {
     id: DatasetId,
     offset: u64,
     input: &'a [u8],
-    updates: &'a [(u64, Vec<u8>)],
 }
 fn volume_piece(
     reader: &MemberReader,
@@ -184,16 +183,6 @@ fn volume_piece(
     ord: u64,
 ) -> Result<Vec<u8>, Error> {
     include!("volume_range_piece.inc")
-}
-impl VolumeReview<'_> {
-    fn verify(
-        &self,
-        writer: &FreshMember,
-        candidate: FramePlacement,
-        catalog: &Catalog,
-    ) -> Result<(), Error> {
-        include!("volume_publication_review.inc")
-    }
 }
 #[path = "allocator_frontier.rs"]
 mod allocator_frontier;
@@ -711,7 +700,6 @@ impl LocalPool {
                 id,
                 offset,
                 input: data,
-                updates: &updates,
             }),
             persist_allocator,
             |w, r, _| publish(w, r),
@@ -1033,6 +1021,94 @@ mod tests {
     }
 
     #[test]
+    fn before_labels_check_the_request_not_just_consistent_staging_bytes() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        // Both candidate frames and the map are valid. The write crosses a
+        // frame boundary from allocated data into a hole. Only one byte is bad.
+        for fault in ["prefix", "request", "suffix", "intact"] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 80 * BLOCK).unwrap();
+            p.create_volume(id, BLOCK * 3).unwrap();
+            let tip = p.write_volume(id, CHUNK - 8, b"original").unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let g = p.revision().unwrap();
+            let at = CHUNK - 4;
+            let data = b"verified";
+            let end = at + data.len() as u64;
+            let mut catalog = p.catalog.clone();
+            let Some(Dataset::Volume(v)) = catalog.get_mut(&id.0) else {
+                panic!()
+            };
+            for ord in 0..=1 {
+                let mut bytes = volume_piece(p.member.reader(), v, at, end, data, ord).unwrap();
+                match (fault, ord) {
+                    ("prefix", 0) => bytes[(at - 1) as usize] ^= 1,
+                    ("request", 1) => bytes[0] ^= 1,
+                    ("suffix", 1) => bytes[(end - CHUNK) as usize] ^= 1,
+                    _ => (),
+                };
+                let f = p
+                    .member
+                    .persist_frame(key(id, Kind::Data, ord, g), &bytes)
+                    .unwrap();
+                v.chunks.insert(ord, f);
+            }
+            v.manifest = p
+                .member
+                .persist_frame(
+                    key(id, Kind::Metadata, 0, g),
+                    &encode_map(&p.member, id, g.get(), v.capacity, &v.chunks).unwrap(),
+                )
+                .unwrap();
+            let mut called = false;
+            let r = p.commit_using(
+                catalog,
+                g,
+                Some(VolumeReview {
+                    id,
+                    offset: at,
+                    input: data,
+                }),
+                FreshMember::persist_frame,
+                |w, r, _| {
+                    called = true;
+                    w.publish_root(r)
+                },
+            );
+            drop(p);
+            let disk = std::fs::read(&path).unwrap();
+            let l = LABEL_AREA_BYTES as usize;
+            let moved = (
+                before[..l] != disk[..l],
+                before[before.len() - l..] != disk[disk.len() - l..],
+            );
+            let reader = MemberReader::open(&path, owner).unwrap();
+            let view = reader.recover_pool(0).unwrap();
+            if fault == "intact" {
+                assert!(called && r.is_ok());
+                assert_eq!(moved, (true, true));
+                assert_eq!(view.read_volume(id, at, data.len()).unwrap(), data);
+            } else {
+                assert!(matches!(r, Err(Error::ReadbackMismatch)));
+                assert_eq!(
+                    (called, moved, view.stamp()),
+                    (false, (false, false), tip),
+                    "{fault}"
+                );
+                assert_eq!(
+                    view.read_volume(id, CHUNK - 8, 16).unwrap(),
+                    b"original\0\0\0\0\0\0\0\0"
+                );
+            }
+        }
+    }
+    #[test]
     fn a_valid_map_changing_an_unrequested_ordinal_cannot_publish() {
         let t = tempfile::tempdir().unwrap();
         let owner = MemberIdentity {
@@ -1089,7 +1165,6 @@ mod tests {
                 )
                 .unwrap();
             let staged = std::fs::read(&path).unwrap();
-            let updates = [(3, wanted.clone())];
             let result = p.commit_using(
                 catalog,
                 g,
@@ -1097,7 +1172,6 @@ mod tests {
                     id,
                     offset: at,
                     input: &wanted,
-                    updates: &updates,
                 }),
                 FreshMember::persist_frame,
                 |w, r, _| w.publish_root(r),

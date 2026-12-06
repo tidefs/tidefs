@@ -36,6 +36,23 @@ pub(super) fn confirm(
     let scan = writer.reader().retained_roots(stamp.generation.get())?;
     let tip = scan.held_after(before, stamp, roots)?;
     volume_root_health::retained(writer, before, tip)?;
+    check_write(
+        writer,
+        before.roots.catalog,
+        tip.roots.catalog,
+        old,
+        catalog,
+        review,
+    )
+}
+pub(super) fn check_write(
+    writer: &FreshMember,
+    prior_map: FramePlacement,
+    candidate_map: FramePlacement,
+    old: &Catalog,
+    catalog: &Catalog,
+    review: &VolumeReview<'_>,
+) -> Result<(), Error> {
     let id = review.id;
     let Some(Dataset::Volume(source)) = old.get(&id.0) else {
         return Err(Error::VolumeNotFound);
@@ -46,8 +63,8 @@ pub(super) fn confirm(
     if source.capacity != target.capacity || review.input.is_empty() {
         return Err(Error::InvalidVolume);
     }
-    let new_rows = verified_catalog_at(writer, tip.roots.catalog, id, target)?;
-    let old_rows = verified_catalog_at(writer, before.roots.catalog, id, source)?;
+    let new_rows = verified_catalog_at(writer, candidate_map, id, target)?;
+    let old_rows = verified_catalog_at(writer, prior_map, id, source)?;
     volume_peers::check(id, &old_rows, &new_rows)?;
     let offset = review.offset;
     let end = range(source.capacity, offset, review.input.len())?;

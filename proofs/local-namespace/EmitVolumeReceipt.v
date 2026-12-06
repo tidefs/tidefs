@@ -14,8 +14,10 @@ Definition source := ["// SPDX-License-Identifier: GPL-2.0-only WITH Linux-sysca
  "let (prior_stamp,prior_roots)=prior.ok_or(Error::NoPublishedRoot)?;if prior_stamp.generation.checked_add(1)!=Some(stamp.generation){return Err(Error::InvalidRoot);}";
  "let before=RecoveredRoot{stamp:prior_stamp,roots:prior_roots};let scan=writer.reader().retained_roots(stamp.generation.get())?;let tip=scan.held_after(before,stamp,roots)?;";
  "volume_root_health::retained(writer,before,tip)?;";
+ "check_write(writer,before.roots.catalog,tip.roots.catalog,old,catalog,review)}";
+ "pub(super) fn check_write(writer:&FreshMember,prior_map:FramePlacement,candidate_map:FramePlacement,old:&Catalog,catalog:&Catalog,review:&VolumeReview<'_>)->Result<(),Error>{";
  "let id=review.id;let Some(Dataset::Volume(source))=old.get(&id.0) else{return Err(Error::VolumeNotFound);};let Some(Dataset::Volume(target))=catalog.get(&id.0) else{return Err(Error::VolumeNotFound);};";
- "if source.capacity!=target.capacity || review.input.is_empty(){return Err(Error::InvalidVolume);}let new_rows=verified_catalog_at(writer,tip.roots.catalog,id,target)?;let old_rows=verified_catalog_at(writer,before.roots.catalog,id,source)?;volume_peers::check(id,&old_rows,&new_rows)?;";
+ "if source.capacity!=target.capacity || review.input.is_empty(){return Err(Error::InvalidVolume);}let new_rows=verified_catalog_at(writer,candidate_map,id,target)?;let old_rows=verified_catalog_at(writer,prior_map,id,source)?;volume_peers::check(id,&old_rows,&new_rows)?;";
  "let offset=review.offset;let end=range(source.capacity,offset,review.input.len())?;let (first,last)="++EmitVolumeRange.ends++";";
  "for ord in first..=last{let want=volume_piece(writer.reader(),source,offset,end,review.input,ord)?;let p=target.chunks.get(&ord).ok_or(Error::InvalidVolume)?;if writer.reader().read_frame(p)?!=want{return Err(Error::ReadbackMismatch);}}Ok(())}"].
 Goal True. Proof. let rec emit xs := lazymatch xs with nil => idtac | ?x :: ?tl => idtac x;emit tl end in let xs := (eval vm_compute in source) in emit xs. exact I. Qed.
