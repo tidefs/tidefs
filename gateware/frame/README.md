@@ -124,20 +124,24 @@ checks that the first completed parent is saved and the second starts the root.
 rounds to the 256-bit digest in `CV`. `CapturedDigest.captured_frame_digest`
 starts at valid command capture and proves that `CV` holds the fixed-frame
 BLAKE3 digest of the 4096 accepted bytes for the completed traces described
-above. If stable-local is already offered at root completion,
-`FrameTransfer.captured_frame_transfer` follows that digest and the slot's tag
-and ticket through any finite wait by the consumer and onto the accepted port
-word. A take with reset clear leaves the slot idle on the next tick. The proof
-does not cover a receipt first delivered after root completion or validate a
-physical device.
+above. If the hash finishes first, the slot keeps the digest and command while
+waiting for a receipt; a premature take cannot consume a pending result.
+`FrameTransfer.captured_frame_transfer` follows the frame digest, tag and ticket
+onto the word the consumer takes, whether the matching receipt preceded or
+followed root completion. It assumes a stable offer and an uninterrupted wait,
+not eventual delivery. A take with reset clear leaves the slot idle on the next
+tick. These results do not validate a physical device.
 
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
-and with a receipt for identical bytes written to a second extent. It checks both arrival orders, changed fields, a damaged frame, abort and
-reset/reuse. The early receipt arrives with the first data word; block halves
-then arrive on consecutive ticks. After a wait, the consumer checks the
-entire offered word before asserting take. On a mismatch it withholds take
-and reset, so a reset cannot masquerade as retirement. The late-receipt
-case still inserts input stalls.
+and with a receipt for identical bytes written to a second extent. The early
+receipt arrives with the first data word; block halves then arrive on
+consecutive ticks. The late-receipt case inserts input stalls. After hashing,
+a foreign receipt arrives with take, start and data asserted. From that same
+pending slot, the matching receipt then allows a stable transfer. In both
+orders the consumer checks the entire offered word on take and verifies that
+the next command starts with no receipt. On a mismatch it withholds take and
+reset, so a reset cannot masquerade as retirement. The replay also checks
+changed receipt fields, a damaged frame, abort and reset/reuse.
 `VerifyReplay.v` tests the combined rule at that port, including command
 changes after start and cancellation before the last root round.
 `VerifyCircuit.v` checks the compiler's one-step correspondence theorem for

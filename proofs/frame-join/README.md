@@ -377,20 +377,29 @@ arbitrary input stalls or establish liveness.
 ## What the consumer takes
 
 `FrameTransfer.captured_frame_transfer` follows the same execution out to the
-`VerifyIO` port when the slot already offers stable-local at root completion.
-The consumer can withhold `take` for any finite number of ticks with reset
-clear; the proof leaves the rest of each reply unconstrained. On the tick the
-consumer takes the result, the offered word is valid and stable. Its low 259
-bits contain the digest of the 128 accepted words and status zero. Its tag and
-ticket come from the held command. The next offer is idle and the receipt
-latch is clear.
+`VerifyIO` port. A matching receipt may arrive before, during or after the last
+root round. If the hash finishes first, the caller can still assert `take` but
+there is no result to take. `HeldDigest.pending_digest` proves that during any
+finite wait without a committed reset, retirement or addressed abort, the
+compiled slot keeps its digest and command and accepts no further frame words.
+The receipt latch is *not* required to stay unchanged during this wait.
 
-The theorem also locates the matching 512-bit receipt on an earlier input
-tick after capture, with no reset, retirement or capture between that latch
-edge and the stable offer. It does not treat the matching bit pattern as a
-physical storage fence. A receipt arriving only *after* root completion is
-exercised in `JoinReplay.v`, but is not covered by this transfer theorem.
-A tick with reset and take both asserted is a reset, not a transfer.
+`LateReceipt.late_edge_iff` starts with a completed hash, no valid result and a
+clear receipt latch. In the absence of reset or an addressed abort, the latch
+rises exactly when the rule commits, Join mode is set, receipt-valid is set,
+and all 512 reply bits match the captured record. A matching reply on a
+nonfiring tick does not count.
+
+Once the slot offers stable-local, the consumer may delay take for any finite
+number of ticks with reset clear. The word taken is valid and stable, carries
+the digest of the 128 accepted words and status zero, and echoes the tag and
+ticket of the command at root completion. The next offer is idle and the
+receipt latch is clear. Reset with take asserted is not a transfer.
+
+The transfer proof locates a matching receipt after capture with no reset,
+retirement or capture between its latch edge and the stable offer. It does not
+establish that a receipt must arrive, that a stable result must eventually be
+offered, or that a physical device honored a fence.
 
 **Open refinement obligations.** Relate the actual slot registers, accepted beats,
 command/binding map and outstanding storage effects to the abstract slot and
