@@ -109,6 +109,95 @@ fn disks() -> Vec<PathBuf> {
         .map(|e| e.path())
         .collect()
 }
+struct LiveDisk {
+    disk: fs::File,
+    sys: PathBuf,
+    node: PathBuf,
+    server: Server,
+    log: PathBuf,
+}
+impl LiveDisk {
+    // The test VM has no other allocators; record existing nodes before spawning.
+    fn spawn(cmd: &mut Command, log: &Path) -> Self {
+        let before = disks();
+        let mut server = Server(cmd.stderr(fs::File::create(log).unwrap()).spawn().unwrap());
+        let until = Instant::now() + Duration::from_secs(8);
+        let (sys, node, disk) = loop {
+            if let Some(d) = disks().into_iter().find(|d| !before.contains(d)) {
+                let node = Path::new("/dev").join(d.file_name().unwrap());
+                if let Ok(disk) = fs::File::open(&node) {
+                    break (d, node, disk);
+                }
+            }
+            assert!(
+                server.0.try_wait().unwrap().is_none() && Instant::now() < until,
+                "device never started: {}",
+                fs::read_to_string(log).unwrap()
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        Self {
+            disk,
+            sys,
+            node,
+            server,
+            log: log.to_owned(),
+        }
+    }
+    fn stop(mut self, signal: &str) {
+        drop(self.disk);
+        assert!(Command::new("kill")
+            .args([signal, &self.server.0.id().to_string()])
+            .status()
+            .unwrap()
+            .success());
+        let until = Instant::now() + Duration::from_secs(8);
+        while self.server.0.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < until,
+                "shutdown did not finish: {}",
+                fs::read_to_string(&self.log).unwrap()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            self.server.0.wait().unwrap().success(),
+            "{}",
+            fs::read_to_string(&self.log).unwrap()
+        );
+    }
+    fn identity_and_size(&self) -> (String, u64) {
+        let seq = fs::read_to_string(self.sys.join("diskseq")).unwrap();
+        let size = fs::read_to_string(self.sys.join("size"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        (seq, size)
+    }
+    fn signal(&self, sig: &str) {
+        assert!(Command::new("kill")
+            .args([sig, &self.server.0.id().to_string()])
+            .status()
+            .unwrap()
+            .success());
+    }
+    fn wait_refusal(&mut self, n: usize) {
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            let log = fs::read_to_string(&self.log).unwrap();
+            if log.matches("SIGHUP: live resize not supported").count() >= n {
+                break;
+            }
+            assert!(
+                self.server.0.try_wait().unwrap().is_none() && Instant::now() < until,
+                "hangup not refused: {log}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires isolated Linux ublk with no competing allocations"]
 fn image_mode_live_disk_matches_open_mode() {
@@ -160,27 +249,9 @@ fn check_live_image_modes(basename: &str, requested_queues: Option<usize>) {
         if readonly {
             cmd.arg("--read-only");
         }
-        let mut server = Server(
-            cmd.stdout(fs::File::create(tmp.path().join("report")).unwrap())
-                .stderr(fs::File::create(&log).unwrap())
-                .spawn()
-                .unwrap(),
-        );
-        let until = Instant::now() + Duration::from_secs(8);
-        let (sys, node, disk) = loop {
-            if let Some(d) = disks().into_iter().next() {
-                let node = Path::new("/dev").join(d.file_name().unwrap());
-                if let Ok(disk) = fs::File::open(&node) {
-                    break (d, node, disk);
-                }
-            }
-            assert!(
-                server.0.try_wait().unwrap().is_none() && Instant::now() < until,
-                "device never started: {}",
-                fs::read_to_string(&log).unwrap()
-            );
-            thread::sleep(Duration::from_millis(10));
-        };
+        cmd.stdout(fs::File::create(tmp.path().join("report")).unwrap());
+        let live = LiveDisk::spawn(&mut cmd, &log);
+        let (sys, node, disk) = (&live.sys, &live.node, &live.disk);
         assert_eq!(
             fs::read_to_string(sys.join("ro")).unwrap().trim(),
             if readonly { "1" } else { "0" },
@@ -217,33 +288,14 @@ fn check_live_image_modes(basename: &str, requested_queues: Option<usize>) {
         let marker = [0x88; 4096];
         let write_probe = fs::OpenOptions::new()
             .write(true)
-            .open(&node)
+            .open(node)
             .and_then(|f| f.write_all_at(&marker, 0).and_then(|()| f.sync_all()));
         if readonly {
             assert!(write_probe.is_err(), "readonly disk accepted writes");
         } else {
             write_probe.unwrap();
         }
-        drop(disk);
-        assert!(Command::new("kill")
-            .args(["-TERM", &server.0.id().to_string()])
-            .status()
-            .unwrap()
-            .success());
-        let until = Instant::now() + Duration::from_secs(8);
-        while server.0.try_wait().unwrap().is_none() {
-            assert!(
-                Instant::now() < until,
-                "shutdown did not finish: {}",
-                fs::read_to_string(&log).unwrap()
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            server.0.wait().unwrap().success(),
-            "{}",
-            fs::read_to_string(&log).unwrap()
-        );
+        live.stop("-TERM");
         if !readonly {
             let report = fs::read_to_string(tmp.path().join("report")).unwrap();
             assert!(
@@ -672,4 +724,90 @@ fn queue_shape_mismatched_queue_grant_refuses_before_setup_and_cleans_up() {
     }
     assert!(disks().is_empty());
     assert_eq!(fs::read(disk).unwrap(), bytes);
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and the canonical tidefsctl binary"]
+fn hangup_keeps_both_live_disks_and_their_capacities() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    assert!(disks().is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    use tidefs_canonical_frame::DatasetId;
+    use tidefs_local_member::{LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+    let image = tmp.path().join("image");
+    let member = tmp.path().join("member");
+    let image_bytes = vec![0x51; 32768];
+    let peer_bytes = vec![0x97; 65536];
+    fs::write(&image, &image_bytes).unwrap();
+    let id = MemberIdentity {
+        pool: [7; 16],
+        member: [8; 16],
+    };
+    let volume = DatasetId([4; 16]);
+    let mut pool = LocalPool::create_new(&member, id, 2 * LABEL_AREA_BYTES + 128 * 4096).unwrap();
+    pool.create_volume(volume, 65536).unwrap();
+    let floor = pool.write_volume(volume, 0, &peer_bytes).unwrap();
+    drop(pool);
+    let mut serve = Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"));
+    serve
+        .arg("ublk-serve")
+        .arg("--backing-file")
+        .arg(&image)
+        .args([
+            "--block-count",
+            "8",
+            "--block-size",
+            "4096",
+            "--nr-hw-queues",
+            "1",
+        ])
+        .args(["--drain-deadline", "3"])
+        .stdout(Stdio::null());
+    let mut image_disk = LiveDisk::spawn(&mut serve, &tmp.path().join("image.log"));
+    let mut cmd = Command::new(
+        std::env::var_os("TIDEFS_TEST_TIDEFSCTL").unwrap_or_else(|| "tidefsctl".into()),
+    );
+    cmd.args([
+        "block",
+        "attach",
+        &format!("{}/{}", "07".repeat(16), "04".repeat(16)),
+        "--canonical-member",
+        &"08".repeat(16),
+        "--minimum-generation",
+        &floor.generation.get().to_string(),
+        "--queue-depth",
+        "8",
+        "--drain-deadline-secs",
+        "3",
+        "--devices",
+    ])
+    .arg(&member)
+    .stdout(Stdio::null());
+    let peer = LiveDisk::spawn(&mut cmd, &tmp.path().join("attach.log"));
+    let image_id = image_disk.identity_and_size();
+    let peer_id = peer.identity_and_size();
+    assert_ne!(image_id.0, peer_id.0);
+    assert_eq!((image_id.1, peer_id.1), (64, 128));
+    for n in 1..=2 {
+        if n == 2 {
+            image_disk.signal("-USR1");
+        }
+        image_disk.signal("-HUP");
+        image_disk.wait_refusal(n);
+        assert_eq!(image_disk.identity_and_size(), image_id);
+        assert_eq!(peer.identity_and_size(), peer_id);
+        for (disk, expected) in [(&image_disk.disk, &image_bytes), (&peer.disk, &peer_bytes)] {
+            let mut got = vec![0; expected.len()];
+            disk.read_exact_at(&mut got, 0).unwrap();
+            assert_eq!(&got, expected);
+        }
+        assert_eq!(fs::read(&image).unwrap(), image_bytes);
+    }
+    image_disk.stop("-INT");
+    assert_eq!(peer.identity_and_size(), peer_id);
+    peer.stop("-TERM");
+    assert!(disks().is_empty());
 }

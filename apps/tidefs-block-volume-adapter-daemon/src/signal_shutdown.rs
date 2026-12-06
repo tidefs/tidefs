@@ -6,22 +6,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+#[path = "serve_signal.rs"]
+mod rule;
+
 /// Safe wrapper around the POSIX sigwait shutdown pattern used by live ublk
 /// entrypoints.
 pub struct SignalShutdownThread {
-    handle: Option<JoinHandle<()>>,
+    handle: JoinHandle<()>,
+    finishing: Arc<AtomicBool>,
 }
 
 impl SignalShutdownThread {
-    pub fn finish(mut self) {
-        if let Some(handle) = self.handle.take() {
-            // SAFETY: the live JoinHandle owns this pthread_t until join, and
-            // SIGUSR1 is blocked by and reserved for its sigwait loop.  Using
-            // pthread_kill is intentional: raise(3) targets the calling thread
-            // on Linux and cannot wake this distinct waiter.
-            let _ = unsafe { libc::pthread_kill(handle.as_pthread_t(), libc::SIGUSR1) };
-            let _ = handle.join();
-        }
+    pub fn finish(self) {
+        self.finishing.store(true, Ordering::Release);
+        // SAFETY: this live join handle owns the waiter's pthread identity.
+        // A process- or caller-directed wake is not a substitute for this.
+        let _ = unsafe { libc::pthread_kill(self.handle.as_pthread_t(), libc::SIGUSR1) };
+        let _ = self.handle.join();
     }
 }
 
@@ -36,53 +37,72 @@ pub fn install_signal_shutdown_thread(
     log_prefix: &'static str,
     shutdown: Arc<AtomicBool>,
 ) -> Result<SignalShutdownThread, String> {
-    // SAFETY: sigset_t is a plain C signal-set object; POSIX requires callers
-    // to initialize it with sigemptyset before passing it to pthread_sigmask.
-    let mut sigset: libc::sigset_t = unsafe { std::mem::zeroed() };
-    // SAFETY: sigemptyset/sigaddset initialize only the stack sigset above,
-    // and pthread_sigmask reads that initialized mask in the calling thread.
-    unsafe {
-        libc::sigemptyset(&mut sigset);
-        libc::sigaddset(&mut sigset, libc::SIGINT);
-        libc::sigaddset(&mut sigset, libc::SIGTERM);
-        libc::sigaddset(&mut sigset, libc::SIGUSR1);
-        let rc = libc::pthread_sigmask(libc::SIG_BLOCK, &sigset, std::ptr::null_mut());
+    install(log_prefix, shutdown, false)
+}
+
+/// Handle HUP as a refusal only for the regular/device backing CLI. The
+/// other live commands keep their existing HUP disposition.
+///
+/// # Errors
+/// Returns an error if shutdown signals cannot be blocked or the waiter cannot start.
+pub fn install_serve_signals(shutdown: Arc<AtomicBool>) -> Result<SignalShutdownThread, String> {
+    install("tidefs ublk-serve", shutdown, true)
+}
+
+fn install(
+    log_prefix: &'static str,
+    shutdown: Arc<AtomicBool>,
+    refuse_hangup: bool,
+) -> Result<SignalShutdownThread, String> {
+    // SAFETY: both sets are plain C objects; sigemptyset initializes the
+    // mask and pthread_sigmask writes the caller's prior mask into previous.
+    let (mask, previous) = unsafe {
+        let mut mask: libc::sigset_t = std::mem::zeroed();
+        let mut previous: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut mask);
+        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGUSR1] {
+            libc::sigaddset(&mut mask, sig);
+        }
+        if refuse_hangup {
+            libc::sigaddset(&mut mask, libc::SIGHUP);
+        }
+        let rc = libc::pthread_sigmask(libc::SIG_BLOCK, &mask, &mut previous);
         if rc != 0 {
             return Err(format!("failed to block shutdown signals: {rc}"));
         }
-    }
-
-    let handle = std::thread::spawn(move || {
-        // SAFETY: sigset_t is zeroed only to allocate the C object; the
-        // following sigemptyset/sigaddset calls establish the valid mask.
-        let mut sigset: libc::sigset_t = unsafe { std::mem::zeroed() };
-        // SAFETY: the thread owns this stack sigset while building the mask
-        // consumed by sigwait below.
-        unsafe {
-            libc::sigemptyset(&mut sigset);
-            libc::sigaddset(&mut sigset, libc::SIGINT);
-            libc::sigaddset(&mut sigset, libc::SIGTERM);
-            libc::sigaddset(&mut sigset, libc::SIGUSR1);
-        }
-
-        loop {
-            let mut caught_sig: libc::c_int = 0;
-            // SAFETY: sigwait writes one c_int to caught_sig and reads the
-            // initialized mask local to this signal thread.
-            let rc = unsafe { libc::sigwait(&sigset, &mut caught_sig) };
+        (mask, previous)
+    };
+    let finishing = Arc::new(AtomicBool::new(false));
+    let owner = Arc::clone(&finishing);
+    let handle = std::thread::Builder::new()
+        .name("ublk-sigwait".into())
+        .spawn(move || loop {
+            let mut sig = 0;
+            // SAFETY: mask stays initialized in this thread. sigwait writes one c_int.
+            let rc = unsafe { libc::sigwait(&mask, &mut sig) };
             if rc != 0 {
-                continue;
-            }
-            if caught_sig == libc::SIGUSR1 {
+                eprintln!("{log_prefix}: sigwait failed: {rc}; stopping");
+                shutdown.store(true, Ordering::Release);
                 break;
             }
-            eprintln!("{log_prefix}: received signal {caught_sig}, initiating graceful shutdown");
-            shutdown.store(true, Ordering::Relaxed);
-            break;
-        }
-    });
-
-    Ok(SignalShutdownThread {
-        handle: Some(handle),
-    })
+            match rule::choose(sig, owner.load(Ordering::Acquire)) {
+                rule::Action::RefuseResize => eprintln!(
+                    "{log_prefix}: SIGHUP: live resize not supported; keeping the current disk"
+                ),
+                rule::Action::RequestShutdown => {
+                    shutdown.store(true, Ordering::Release);
+                    eprintln!("{log_prefix}: received signal {sig}, initiating graceful shutdown");
+                }
+                rule::Action::FinishWaiter => break,
+                rule::Action::Ignore => (),
+            }
+        })
+        .map_err(|error| {
+            // SAFETY: spawn failed on the installing thread; restore its saved mask.
+            unsafe {
+                libc::pthread_sigmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut());
+            }
+            format!("start signal waiter: {error}")
+        })?;
+    Ok(SignalShutdownThread { handle, finishing })
 }

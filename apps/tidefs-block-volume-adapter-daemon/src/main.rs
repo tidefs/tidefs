@@ -28,11 +28,10 @@ use std::env;
 use std::error::Error;
 use std::fmt;
 use std::fs;
-use std::os::fd::AsFd;
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -52,8 +51,7 @@ use tidefs_block_volume_adapter_core::{
     BLOCK_VOLUME_QUEUE_ADMISSION_GATE_OW_301B, BLOCK_VOLUME_RESIZE_FENCE_GATE_OW_301F,
 };
 use tidefs_block_volume_adapter_ublk_control_runtime::{
-    enumerate_device_capacities, issue_update_size, resolve_resize_policy,
-    UblkControlUpdateSizeInput, UblkIoctlDispatch, BLOCK_VOLUME_UBLK_CONTROL_ADD_DEV_GATE_OW_301Q,
+    enumerate_device_capacities, UblkIoctlDispatch, BLOCK_VOLUME_UBLK_CONTROL_ADD_DEV_GATE_OW_301Q,
     BLOCK_VOLUME_UBLK_CONTROL_DEL_DEV_GATE_OW_301R,
     BLOCK_VOLUME_UBLK_CONTROL_READONLY_PROBE_GATE_OW_301P,
     BLOCK_VOLUME_UBLK_CONTROL_SET_PARAMS_GATE_OW_301S,
@@ -79,7 +77,7 @@ use tidefs_ublk_abi::{
 
 use crate::block_device_validation::run_block_device_appearance_validation;
 // The daemon and tidefsctl use the library’s storage backends.
-use tidefs_block_volume_adapter_daemon::storage_backend::{self, BlockVolumeStorageBackend};
+use tidefs_block_volume_adapter_daemon::storage_backend;
 use crate::ublk_control_open::{
     run_ublk_acceptance_harness, run_ublk_control_add_del_dev_boundary,
     run_ublk_control_add_dev_boundary, run_ublk_control_open_preflight,
@@ -496,6 +494,7 @@ fn print_help() {
     println!("  ublk-enumerate-devices  enumerate ublk devices and query capacity");
     println!("  ublk-serve  serve a live block device backed by a regular file or block device (SIGINT to stop)");
     println!("    --create requires a new regular-file name; omit it to reopen an existing image");
+    println!("    SIGHUP keeps the current disk and size; SIGTERM or SIGINT stops the export");
     println!("    --nr-hw-queues N requests exactly N queues; the default uses available parallelism, up to 4");
     println!("    regular files allow multiple read-only exports or one writer, including through hard links");
     println!("  ublk-live  alias for ublk-serve");
@@ -1000,10 +999,6 @@ impl UblkServeBacking {
             Self::BlockDevice(_) => "block-device",
         }
     }
-
-    fn resize_supported(&self) -> bool {
-        matches!(self, Self::RegularFile(_))
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1296,7 +1291,6 @@ fn run_ublk_enumerate_devices() -> Result<(), AppError> {
     Ok(())
 }
 
-#[allow(unsafe_code)]
 fn run_ublk_serve(cli_nr_hw_queues: u16) -> Result<(), AppError> {
     let args: Vec<String> = std::env::args().collect();
     let config = parse_ublk_serve_args(&args[2..], cli_nr_hw_queues).inspect_err(|err| {
@@ -1328,224 +1322,34 @@ fn run_ublk_serve(cli_nr_hw_queues: u16) -> Result<(), AppError> {
         eprintln!("tidefs ublk-serve: read-only mode enabled");
     }
 
-    let resize_policy =
-        resolve_resize_policy(config.backing.resize_supported() && !config.read_only);
-    if let Some(reason) = resize_policy.reason {
-        eprintln!(
-            "tidefs ublk-serve: resize refused -- {} (guest errno: {})",
-            reason.as_str(),
-            reason.guest_errno()
-        );
-    }
-
-    let mut file_image = serve_preflight::open(&config, geometry)?;
-    let nr_hw_queues = config.nr_hw_queues;
-    let drain_deadline_secs = config.drain_deadline_secs;
-
-    // Block SIGTERM, SIGINT, and SIGUSR1 in the main thread (and all threads
-    // spawned from it, since the signal mask is inherited). SIGTERM/SIGINT
-    // are caught by the dedicated sigwait thread. SIGUSR1 is used to unblock
-    // the sigwait thread for clean shutdown join.
-    {
-        // SAFETY: sigset_t is a C signal-set object; it is immediately
-        // initialized by sigemptyset before pthread_sigmask observes it.
-        let mut sigset: libc::sigset_t = unsafe { std::mem::zeroed() };
-        // SAFETY: sigemptyset/sigaddset mutate only the local sigset, and
-        // pthread_sigmask reads that initialized mask for this process thread.
-        unsafe {
-            libc::sigemptyset(&mut sigset);
-            libc::sigaddset(&mut sigset, libc::SIGINT);
-            libc::sigaddset(&mut sigset, libc::SIGTERM);
-            libc::sigaddset(&mut sigset, libc::SIGUSR1);
-            libc::sigaddset(&mut sigset, libc::SIGHUP);
-            libc::pthread_sigmask(libc::SIG_BLOCK, &sigset, std::ptr::null_mut());
-        }
-    }
-    let resize_requested = Arc::new(AtomicBool::new(false));
-    let resize_for_handler = resize_requested.clone();
-    let resize_refusal_reason = resize_policy.reason;
-
-    let shutdown_handle =
-        crate::shutdown::ShutdownHandle::new(std::time::Duration::from_secs(drain_deadline_secs));
-    let shutdown_for_handler = shutdown_handle.flag();
-
-    // Dedicated signal-handling thread using sigwait(3).
-    // Signals are already blocked by the inherited mask from the main thread;
-    // sigwait atomically unblocks and waits for them.
-    // SIGUSR1 is included so the main thread can unblock the sigwait thread
-    // after the I/O loop completes (by raising SIGUSR1 via pthread_kill or
-    // kill(2)). This allows us to join the thread before exit.
-    let signal_thread = std::thread::spawn(move || {
-        // SAFETY: sigset_t is a C signal-set object; it is initialized by
-        // sigemptyset/sigaddset before sigwait reads it.
-        let mut sigset: libc::sigset_t = unsafe { std::mem::zeroed() };
-        // SAFETY: the signal thread owns this stack sigset while constructing
-        // the exact mask passed to sigwait.
-        unsafe {
-            libc::sigemptyset(&mut sigset);
-            libc::sigaddset(&mut sigset, libc::SIGINT);
-            libc::sigaddset(&mut sigset, libc::SIGTERM);
-            libc::sigaddset(&mut sigset, libc::SIGUSR1);
-            libc::sigaddset(&mut sigset, libc::SIGHUP);
-        }
-        loop {
-            let mut caught_sig: libc::c_int = 0;
-            // SAFETY: sigwait reads the initialized mask and writes one c_int
-            // to the stack caught_sig slot.
-            let rc = unsafe { libc::sigwait(&sigset, &mut caught_sig) };
-            if rc != 0 {
-                continue;
-            }
-            if caught_sig == libc::SIGUSR1 {
-                // Main thread signalled us to exit after normal I/O loop completion
-                break;
-            }
-            if caught_sig == libc::SIGHUP {
-                if let Some(reason) = resize_refusal_reason {
-                    eprintln!(
-                        "tidefs ublk-serve: received SIGHUP, resize refused -- {} (guest errno: {})",
-                        reason.as_str(),
-                        reason.guest_errno()
-                    );
-                    continue;
-                }
-                eprintln!("tidefs ublk-serve: received SIGHUP, initiating resize");
-                resize_for_handler.store(true, Ordering::Relaxed);
-                shutdown_for_handler.store(true, Ordering::Relaxed);
-                break;
-            }
-            eprintln!("tidefs ublk-serve: received signal {caught_sig}, initiating shutdown");
-            shutdown_for_handler.store(true, Ordering::Relaxed);
-            break;
-        }
-    });
-
+    let mut image = serve_preflight::open(&config, geometry)?;
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let signals = tidefs_block_volume_adapter_daemon::signal_shutdown::install_serve_signals(
+        Arc::clone(&shutdown),
+    )
+    .map_err(AppError::new)?;
     eprintln!(
         "tidefs ublk-serve: starting live block device (pid={})",
-        std::process::id()
+        process::id()
     );
-
-    let backend: &mut dyn BlockVolumeStorageBackend = &mut file_image;
-
-    // This development carrier always creates its own fresh device. Pool-bound
-    // crash recovery belongs exclusively to `tidefsctl block attach`, which can
-    // prove Pool, volume, stale-lock, predecessor PID, and kernel-device identity.
-    let reconnect_for_io_loop: Option<(u32, u32)> = None;
-    // ── Live device I/O loop with resize restart ──
-    // Remember the dev_id for UPDATE_SIZE (set during first I/O loop run)
-    let mut saved_dev_id: u32 = 0;
-    let report = loop {
-        // Reset shutdown flag before each I/O loop run (so restart after
-        // resize does not immediately exit on a stale flag).
-        shutdown_handle.flag().store(false, Ordering::Relaxed);
-
-        let loop_report = run_ublk_live_device(
-            reconnect_for_io_loop,
-            backend,
-            shutdown_handle.flag(),
-            serve_preflight::DIRECT_FILE_IO,
-            nr_hw_queues,
-            SERVE_QUEUE_DEPTH,
-            drain_deadline_secs,
-        )?;
-
-        eprintln!("tidefs ublk-serve: device stopped");
-
-        // Capture dev_id from this run for potential UPDATE_SIZE later
-        if saved_dev_id == 0 {
-            if let Ok(caps) = enumerate_device_capacities() {
-                saved_dev_id = caps.first().map(|c| c.dev_id).unwrap_or(0);
-            }
-        }
-
-        // Check whether this exit was a resize request (file-backed only)
-        if resize_requested.load(Ordering::Relaxed) && resize_policy.reason.is_none() {
-            resize_requested.store(false, Ordering::Relaxed);
-
-            // Grow: double the backing file block count
-            let current_geom = backend.geometry();
-            let new_block_count = current_geom.block_count.saturating_mul(2);
-            let new_sectors = (new_block_count as u64)
-                .saturating_mul(current_geom.block_size_bytes as u64)
-                / crate::LINUX_SECTOR_SIZE_BYTES as u64;
-
-            eprintln!(
-                "tidefs ublk-serve: resize grow {} -> {} blocks ({} -> {} sectors)",
-                current_geom.block_count,
-                new_block_count,
-                current_geom.block_count * current_geom.block_size_bytes
-                    / crate::LINUX_SECTOR_SIZE_BYTES,
-                new_sectors,
-            );
-
-            if let Err(e) = backend.resize_to(new_block_count) {
-                eprintln!("tidefs ublk-serve: backend resize failed: {e}");
-                break loop_report;
-            }
-
-            // Issue UPDATE_SIZE to notify the kernel of the capacity change
-            if saved_dev_id > 0 {
-                let ctrl_path = std::path::Path::new(crate::ublk_control_open::UBLK_CONTROL_PATH);
-                match crate::ublk_control_open::open_control_device_file(ctrl_path) {
-                    Ok(ctrl_dev) => {
-                        let update_params = tidefs_ublk_abi::UblkParams {
-                            len: core::mem::size_of::<tidefs_ublk_abi::UblkParams>() as u32,
-                            types: tidefs_ublk_abi::UBLK_PARAM_TYPE_BASIC,
-                            basic: tidefs_ublk_abi::UblkParamBasic {
-                                dev_sectors: new_sectors,
-                                ..tidefs_ublk_abi::UblkParamBasic::default()
-                            },
-                            ..tidefs_ublk_abi::UblkParams::default()
-                        };
-                        let update_input =
-                            UblkControlUpdateSizeInput::from_kernel_dev_id_and_params(
-                                saved_dev_id,
-                                update_params,
-                            );
-                        match issue_update_size(ctrl_dev.as_fd(), update_input) {
-                            Ok(outcome) => {
-                                eprintln!(
-                                    "tidefs ublk-serve: UPDATE_SIZE ok dev={} new_sectors={}",
-                                    outcome.dev_id, outcome.params.basic.dev_sectors,
-                                );
-                            }
-                            Err(e) => {
-                                eprintln!("tidefs ublk-serve: UPDATE_SIZE failed: {}", e.as_str(),);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!(
-                            "tidefs ublk-serve: cannot open control device for UPDATE_SIZE: {e:?}"
-                        );
-                    }
-                }
-            } else {
-                eprintln!("tidefs ublk-serve: cannot determine dev_id for UPDATE_SIZE");
-            }
-
-            eprintln!("tidefs ublk-serve: resize complete, restarting I/O loop...");
-            continue;
-        }
-
-        break loop_report;
-    };
-
+    // The carrier owns this export only. A signal names neither a device nor a new size.
+    let result = run_ublk_live_device(
+        None,
+        &mut image,
+        shutdown,
+        serve_preflight::DIRECT_FILE_IO,
+        config.nr_hw_queues,
+        SERVE_QUEUE_DEPTH,
+        config.drain_deadline_secs,
+    );
+    signals.finish();
+    let report = result?;
     report.print();
 
     if report.ublk_device_pair_deleted {
         eprintln!("tidefs ublk-serve: device pair cleaned up");
     }
 
-    // Unblock the sigwait thread: SIGUSR1 is blocked in the main thread mask
-    // but included in the sigset watched by sigwait. Raising it unblocks
-    // sigwait so the thread can exit cleanly and we can join.
-    // SAFETY: raise(3) delivers SIGUSR1 to this process; the signal is part of
-    // the dedicated sigwait mask and carries no Rust references.
-    unsafe {
-        libc::raise(libc::SIGUSR1);
-    }
-    let _ = signal_thread.join();
     eprintln!("tidefs ublk-serve: resources cleaned up, exiting");
 
     Ok(())
@@ -1932,7 +1736,6 @@ mod tests {
         assert_eq!(config.block_size, 4096);
         assert_eq!(config.block_count, 8);
         assert_eq!(config.nr_hw_queues, 2);
-        assert!(config.backing.resize_supported());
         assert!(backing.remove().expect("remove"));
     }
 
