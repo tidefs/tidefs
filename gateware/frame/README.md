@@ -95,7 +95,24 @@ they differ, the dispatcher refuses the observation without starting a read
 or producing a completion. This also prevents a corrected copy from starting
 a write whose stored descriptor is malformed.
 
-For confirmed bytes, the dispatcher checks the entire descriptor against the
+Reset leaves the slot disarmed. A trusted controller installs a nonzero
+`arm_session` on a separate idle edge (`arm` and `armed_now`, no command or
+reset). A descriptor cannot install a session. An armed slot refuses another
+installation, even while idle. For each confirmed head, the registered owner
+must name that session and have an unsigned operation ID strictly greater
+than the last one consumed. Gaps are allowed; IDs need not match ring
+positions. Admission and a stored malformed head each consume the owner's
+ID. A replay, a foreign session, or an unconfirmed proposal gets no read or
+completion and does not change the stored ID. After the maximum ID, no
+further operation qualifies in that session.
+
+The controller must drain the old session before a planned reset and supply
+a fresh session identity afterward. Reset does not remember past session IDs,
+drain host queues, cancel DMA, or resolve interrupted operations. The file
+adapter quarantines live work on destructive reset. The replay changes IDs
+after clean drain; it does not demonstrate physical DMA containment.
+
+For a fresh, confirmed owner, the dispatcher checks the entire descriptor against the
 registration, including the v1 fields and 16-page staging window. A valid
 head starts the verifier. For an invalid head, RTL captures the registered
 session, operation and ticket, never the identity in the malformed bytes.
@@ -138,7 +155,9 @@ queue and publish the transferred `Invalid` record.
 
 From the repository root, run `gateware/frame/rtl/check-join.sh` with Icarus
 Verilog on `PATH` and `TMPDIR` on a filesystem admitted by the file member.
-The Rust `rtl_join` example writes, syncs and reads back real temporary file
+A directed port test crosses bit 63, consumes operation `0xffffffffffffffff`,
+and refuses a duplicate, zero and one without a completion. The Rust
+`rtl_join` example writes, syncs and reads back real temporary file
 placements. It drives the simulated port and passes the actual sampled offers
 to the file session's admission and completion code. The run exercises early
 and late receipts, a receipt racing an abort, a damaged data beat despite an

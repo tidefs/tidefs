@@ -5,9 +5,11 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/tidefs-rtl-join.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-iverilog -g2012 -Wall -s verify_io_test -o "$work/verify.vvp" "$here/verify_io_tb.sv" \
-    "$here/tidefs_join_completion.sv" "$here/tidefs_stage_reader.sv" "$here/tidefs_join_dispatch.sv" \
+set -- "$here/tidefs_join_completion.sv" "$here/tidefs_stage_reader.sv" "$here/tidefs_join_dispatch.sv" \
     "$here/tidefs_frame_verify.sv" "$here/tidefs_frame_check.sv" \
     "$here/tidefs_frame_hash.sv" "$here/tidefs_hash_round.sv"
+iverilog -g2012 -Wall -s watermark_test -o "$work/watermark.vvp" "$here/watermark_tb.sv" "$@"
+vvp "$work/watermark.vvp"
+iverilog -g2012 -Wall -s verify_io_test -o "$work/verify.vvp" "$here/verify_io_tb.sv" "$@"
 cd "$here/../../.."
 cargo run --quiet --locked -p tidefs-local-member --example rtl_join -- "$work/verify.vvp"

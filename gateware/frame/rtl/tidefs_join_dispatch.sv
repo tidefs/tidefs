@@ -2,7 +2,7 @@
 // Command boundary for the synchronous file transport. The trusted registration
 // is selected by queue position, NOT by any address or identity in proposed.
 module tidefs_join_dispatch(
-  input wire slot_idle, command_valid, registration_valid, stored_match,
+  input wire slot_idle, command_valid, registration_valid, stored_match, owner_fresh,
   input wire [1023:0] proposed, registered,
   input wire [127:0] dataset, input wire [31:0] payload_len,
   input wire [1725:0] sideband,
@@ -18,8 +18,8 @@ module tidefs_join_dispatch(
              tag[127:64]!=0 && tag[63:0]!=0 && ticket!=0 && binding!=0 && payload_len<=4032;
   wire inspect=slot_idle && !sideband[259] && command_valid && registration_valid;
   wire matches_head=shape && proposed==registered;
-  assign accepted=inspect && stored_match && matches_head;
-  assign rejected=inspect && !(stored_match && matches_head);
+  assign accepted=inspect && stored_match && owner_fresh && matches_head;
+  assign rejected=inspect && !(stored_match && owner_fresh && matches_head);
   // The descriptor carries neither dataset nor logical length. Both come from
   // the head registration, never from the bytes about to be verified.
   wire [944:0] identity={binding,ticket,1'b1,tag,proposed[831:576],dataset,
@@ -33,6 +33,7 @@ endmodule
 // Single-slot file transport participant. sample is the actual VerifyIO bus
 // on this edge so the host can check a transfer against its own registration.
 module tidefs_join_slot(input wire clk, command_valid, registration_valid, stored_match,
+  input wire arm, input wire [63:0] arm_session, output wire armed_now,
   input wire [1023:0] proposed, registered, input wire [127:0] dataset,
   input wire [31:0] payload_len, input wire [1725:0] sideband,
   input wire read_ready, response_valid, input wire [127:0] response_tag,
@@ -46,6 +47,19 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   tidefs_join_completion completion(.reset_slot(sideband[259]), .*);
   // Raw auxiliary TAKE cannot bypass the completion consumer.
   wire [1725:0] reply={stream[1725:257],completion_take,stream[255:0]};
+  // Session installation is a separate trusted control transaction. Descriptor
+  // traffic, idle time and terminal takes cannot open or replace a session.
+  reg [63:0] session_id, watermark;
+  assign armed_now=arm && session_id==0 && arm_session!=0 && offer[389] &&
+                   !command_valid && !sideband[259];
+  wire [63:0] owner_op=registered[191:128];
+  wire owner_fresh=session_id!=0 && registered[127:64]==session_id && owner_op>watermark;
+  wire reject_owned=rejected && stored_match && owner_fresh;
+  always @(posedge clk) begin
+    if (sideband[259]) begin session_id<=0; watermark<=0; end
+    else if (armed_now) begin session_id<=arm_session; watermark<=0; end
+    else if (accepted || reject_owned) watermark<=owner_op;
+  end
   tidefs_join_dispatch dispatch(.slot_idle(offer[389]), .sideband(reply), .*);
   // An unconfirmed proposal can be refused, but cannot occupy the slot or
   // retire a command. Only the stored entry owns a future error completion.
@@ -53,7 +67,7 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   reg [191:0] invalid_owner;
   always @(posedge clk) begin
     if (sideband[259] || completion_take) invalid_pending<=0;
-    else if (rejected && stored_match) begin
+    else if (reject_owned) begin
       invalid_pending<=1;
       invalid_owner<={registered[895:832],registered[191:64]};
     end

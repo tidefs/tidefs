@@ -70,7 +70,7 @@ struct Edge {
     sampled: VerifyInput,
     read: Option<Read>,
     completion: Option<CompletionRecord>,
-    disposition: u8, // 0: no transfer, 1: accepted, 2: rejected
+    disposition: u8, // 0: no transfer, 1: accepted, 2: rejected, 4: session installed
 }
 fn hex(line: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
     for b in bytes.iter().rev() {
@@ -166,6 +166,25 @@ impl Rtl {
             read: Read::parse(read)?,
             disposition: status.parse().map_err(io::Error::other)?,
         })
+    }
+    fn arm(&mut self, session: u64) -> io::Result<bool> {
+        let mut line = format!("A {session:016x} ").into_bytes();
+        hex(&mut line, &[0; 216])?;
+        let edge = self.edge(line)?;
+        assert!(matches!(edge.disposition, 0 | 4));
+        Ok(edge.disposition == 4)
+    }
+    fn expect_stale(&mut self, raw: &JoinCommand, reg: &JoinRegistration) -> io::Result<()> {
+        assert!(reg.matches_stored(raw));
+        let edge = self.descriptor(raw, reg, true, &[0; 216])?;
+        assert_eq!(edge.disposition, 2, "replayed owner started a Join");
+        assert_eq!(edge.sampled[32] & 4, 0);
+        assert_eq!(ctl(&self.offer), 4);
+        assert!(
+            self.request.is_none() && self.completion.is_none(),
+            "stale owner received credit"
+        );
+        Ok(())
     }
     fn ready(&mut self, aux: &VerifyInput) -> io::Result<Edge> {
         let mut line = b"D ".to_vec();
@@ -352,12 +371,11 @@ fn abort_outstanding_read(
     let submitted = p.submit();
     let cmd = submitted.command();
     let local = submitted.persist()?;
-    let start = rtl.descriptor(
-        &cmd,
-        &session.head_registration()?.unwrap(),
-        true,
-        &[0; 216],
-    )?;
+    let registration = session.head_registration()?.unwrap();
+    rtl.expect_stale(&cmd, &registration)?; // no session installed, despite an authentic head
+    assert!(!rtl.arm(0)?);
+    assert!(rtl.arm(b.session.get())?);
+    let start = rtl.descriptor(&cmd, &registration, true, &[0; 216])?;
     assert_eq!(start.disposition, 1);
     session.observe_start(&cmd, ctl(&start.before), &start.sampled, ctl(&rtl.offer))?;
     let issued = rtl
@@ -366,6 +384,7 @@ fn abort_outstanding_read(
         .expect("missing first read");
     let bytes = session.read_staging_beat(issued.tag, issued.address)?;
     assert_eq!(rtl.request, None);
+    assert!(!rtl.arm(42)?);
     session.request_abort(&b)?;
     let mut abort = start.sampled;
     abort[215] |= 32;
@@ -385,6 +404,9 @@ fn abort_outstanding_read(
         session.read_staging_beat(issued.tag, issued.address),
         Err(Error::ReceiptBindingMismatch)
     ));
+    assert!(!rtl.arm(b.session.get())?); // idle reconfiguration must not rewind the watermark
+    assert!(!rtl.arm(42)?);
+    rtl.expect_stale(&cmd, &registration)?;
     Ok((issued, bytes, b))
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -400,6 +422,7 @@ fn lost_completion(
     id: MemberIdentity,
     key: FrameKey,
     loss: Loss,
+    prior: Option<&JoinRegistration>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("member");
@@ -427,6 +450,11 @@ fn lost_completion(
     let second = session.prepare(key, b"still queued")?;
     let pending = second.binding();
     second.submit().persist()?;
+    assert!(rtl.arm(b.session.get())?);
+    if let Some(old) = prior {
+        rtl.expect_stale(&old.expected, old)?; // higher operation, wrong session
+        assert_eq!(b.operation.get(), 1);
+    }
     let admitted = rtl.descriptor(
         &command,
         &session.head_registration()?.unwrap(),
@@ -525,7 +553,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sim = std::env::args_os()
         .nth(1)
         .ok_or_else(|| io::Error::other("usage: rtl_join COMPILED_VVP"))?;
-    let mut rtl = Rtl::open(sim)?;
+    let mut rtl = Rtl::open(sim.clone())?;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("member");
     let id = MemberIdentity {
@@ -549,6 +577,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let mut session = store.receipt_session(NonZeroU64::new(0xabcd000123451234).unwrap())?;
     let (old_read, old_bytes, retired) = abort_outstanding_read(&mut rtl, &mut session, key)?;
+    // Preparing consumes an identity but not a command queue position.
+    let positions = session.command_positions();
+    let skipped = session.prepare(key, b"not submitted")?.binding().operation;
+    assert_eq!(session.command_positions(), positions);
     let mut delayed = Some((old_read, old_bytes));
     let mut entries = Vec::new();
     let mut stale = None;
@@ -584,6 +616,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let head = session.command_head()?.unwrap();
         assert_eq!(head, command);
         let registration = session.head_registration()?.unwrap();
+        if case == Late {
+            assert!(b.operation > skipped && skipped > retired.operation);
+        }
         let mut aux = [0; 216];
         if let Some(rx) = stale {
             ReceiptOffer::drive(&rx, &mut aux);
@@ -624,6 +659,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(*completion.digest(), [0; 32]);
             assert!(session.poll_completion()?.is_none());
             assert!(session.post_receipt(&b, &local).is_err());
+            rtl.expect_stale(&head, &registration)?; // a pre-admission Invalid also spent the owner ID
             placements.push(b.placement);
             continue;
         }
@@ -772,6 +808,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             matches!(case, Abort | Short)
         );
         assert!(session.poll_completion()?.is_none());
+        rtl.expect_stale(&head, &registration)?;
+        if case != Late {
+            rtl.expect_stale(&earlier.expected, &earlier)?;
+        }
         stale = Some(rx);
         placements.push(b.placement);
     }
@@ -790,12 +830,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for p in placements {
         assert_eq!(reopened.read_frame(&p)?, data);
     }
-    for loss in [Loss::CorruptStable, Loss::ResetStable, Loss::ResetInvalid] {
-        lost_completion(&mut rtl, id, key, loss)?;
-    }
+    // Only after clean host drain, reset and install a different opaque ID.
+    // Operation numbers from the old session exceed the new zero watermark.
+    let mut reset = [0; 216];
+    reset[32] = 8;
+    rtl.tick(&reset)?;
+    rtl.expect_stale(&earlier.expected, &earlier)?;
+    // A real first Join in the new session follows the old-session probe.
+    lost_completion(&mut rtl, id, key, Loss::CorruptStable, Some(&earlier))?;
     rtl.close()?;
+    for loss in [Loss::ResetStable, Loss::ResetInvalid] {
+        // Independent fixtures, not a claimed recovery of the quarantined session.
+        let mut separate = Rtl::open(sim.clone())?;
+        lost_completion(&mut separate, id, key, loss, None)?;
+        separate.close()?;
+    }
     println!(
-        "Retired seven RTL completion records, including a rejected head for its registered owner; corrupt delivery and reset at ready kept both file writes unresolved in each session"
+        "Retired seven RTL completions; replay produced no extra reads or records, and a fresh session admitted operation one after clean drain and reset"
     );
     Ok(())
 }
