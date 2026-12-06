@@ -43,6 +43,7 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   input wire completion_ready, output wire [512:0] completion_offer,
   output wire accepted, rejected, output wire [1725:0] sample, output wire [454:0] offer);
   wire [1725:0] stream;
+  wire reads_drained;
   tidefs_stage_reader reader(.beat_ready(offer[388]), .held(offer[387]), .*);
   wire completion_take;
   tidefs_join_completion completion(.reset_slot(sideband[259]), .*);
@@ -61,7 +62,7 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   // The host requests release only after its own queue and storage drain.
   // Never infer that drain from slot idle. Local release is a separate edge.
   assign released_now=enabled && release_req && !arm && !close_req && addressed &&
-                      lifecycle==DRAINING && offer[389] && !command_valid;
+                      lifecycle==DRAINING && offer[389] && reads_drained && !command_valid;
   wire [63:0] owner_op=registered[191:128];
   wire owner_fresh=lifecycle==OPEN && !closed_now && registered[127:64]==session_id && owner_op>watermark;
   wire reject_owned=rejected && stored_match && owner_fresh;

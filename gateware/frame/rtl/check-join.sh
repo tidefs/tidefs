@@ -8,6 +8,8 @@ trap 'rm -rf "$work"' EXIT
 set -- "$here/tidefs_join_completion.sv" "$here/tidefs_stage_reader.sv" "$here/tidefs_join_dispatch.sv" \
     "$here/tidefs_frame_verify.sv" "$here/tidefs_frame_check.sv" \
     "$here/tidefs_frame_hash.sv" "$here/tidefs_hash_round.sv"
+iverilog -g2012 -Wall -s read_drain_test -o "$work/drain.vvp" "$here/read_drain_tb.sv" "$here/tidefs_stage_reader.sv"
+vvp "$work/drain.vvp"
 iverilog -g2012 -Wall -s watermark_test -o "$work/watermark.vvp" "$here/watermark_tb.sv" "$@"
 vvp "$work/watermark.vvp"
 iverilog -g2012 -Wall -s verify_io_test -o "$work/verify.vvp" "$here/verify_io_tb.sv" "$@"

@@ -114,8 +114,9 @@ cancelling the current read, receipt, abort or held completion.
 
 Closing admission does not release the session. The host waits until all its
 slots and queues are empty, including unread completions and stale receipts.
-Only then does it send `release_req`. The slot acknowledges on a separate
-idle edge for the closed session. After observing the acknowledgement, the
+Only then does it send `release_req`. The closed slot acknowledges on a later
+idle edge, after every issued staging read has received its tagged response.
+An idle verifier alone is not enough. After observing the acknowledgement, the
 host can return the locked writer and install a fresh ID. The slot refuses
 immediate reuse of the released ID; the controller remains responsible for
 freshness across all incarnations.
@@ -134,13 +135,22 @@ both the registration and `stored_match` for the current queue position;
 this port does not fetch queue entries or implement DMA.
 
 [`rtl/tidefs_stage_reader.sv`](rtl/tidefs_stage_reader.sv) issues one 32-byte
-read at a time from the admitted descriptor's page. The 193-bit offer consists
+read at a time for the active Join. The 193-bit offer consists
 of valid, the 128-bit operation/session tag, and the 64-bit byte address, high
 to low. A read issues on a valid/ready edge. A response on a later edge must
 echo both the tag and address. A nonmatching response is discarded; the read
 stays outstanding. The reader advances after a matching full beat and sets
 LAST on beat 127. A short response reports its actual byte count to the
 verifier and stops the reader. The auxiliary bus cannot inject data or LAST.
+
+The reader keeps two entries for issued reads, each holding its tag and
+address until a matching response arrives. Aborting a Join stops forwarding
+bytes to the verifier but does not erase its entry. One remaining entry lets
+a later Join read while the first reply is delayed. When both entries are
+occupied, no further read issues. A reply for a retired Join frees its entry
+without producing a frame beat or a second completion. If a reply never
+arrives, clean release stays blocked. Reset discards the bookkeeping and
+requires quarantine; it is not evidence that the read returned.
 
 The file adapter answers each request from the admitted operation's immutable
 staging image. It rejects reads before admission or after retirement, and

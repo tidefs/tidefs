@@ -419,6 +419,68 @@ fn abort_outstanding_read(
     rtl.expect_stale(&cmd, &registration)?;
     Ok((issued, bytes, b))
 }
+// Host queues can be empty although a response from an issued read has not
+// crossed the RTL port. Clean release must wait for that exact transaction.
+fn drain_retired_read(
+    rtl: &mut Rtl,
+    id: MemberIdentity,
+    key: FrameKey,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("member");
+    let writer = FreshMember::create_new(&path, id, 2 * LABEL_AREA_BYTES + FRAME_BYTES as u64)?;
+    let epoch = NonZeroU64::new(73).unwrap();
+    let mut session = writer.receipt_session(epoch)?;
+    let (issued, bytes, owner) = abort_outstanding_read(rtl, &mut session, key)?;
+    session.begin_drain()?;
+    let closing = session.close_request()?.unwrap();
+    assert!(rtl.close_admission(closing.get())?);
+    session.observe_close(closing)?;
+    let release = session.release_request()?.expect("host queues still live");
+    assert!(
+        !rtl.release(release.get())?,
+        "released before aborted read returned"
+    );
+    assert!(!rtl.arm(74)?);
+    for wrong in [
+        Read {
+            tag: issued.tag ^ 1,
+            ..issued
+        },
+        Read {
+            address: issued.address ^ 32,
+            ..issued
+        },
+        Read {
+            tag: issued.tag ^ (1u128 << 64),
+            ..issued
+        },
+    ] {
+        let edge = rtl.memory(false, Some((wrong, 32, bytes)), &[0; 216])?;
+        assert_eq!(edge.sampled[32] & 2, 0);
+        assert!(
+            !rtl.release(release.get())?,
+            "foreign response drained read"
+        );
+    }
+    let returned = rtl.memory(false, Some((issued, 32, bytes)), &[0; 216])?;
+    assert_eq!(returned.sampled[32] & 2, 0);
+    assert!(rtl.request.is_none() && rtl.completion.is_none());
+    assert!(rtl.release(release.get())?);
+    session.observe_release(release)?;
+    assert!(session.poll_completion()?.is_none());
+    drop(
+        session
+            .try_finish()
+            .ok()
+            .ok_or_else(|| io::Error::other("writer not released"))?,
+    );
+    assert_eq!(
+        MemberReader::open(&path, id)?.read_frame(&owner.placement)?,
+        b"retired staging image"
+    );
+    Ok(())
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Loss {
     CorruptStable,
@@ -953,6 +1015,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         b"same writer after clean release"
     );
     rtl.close()?;
+    let mut drain = Rtl::open(sim.clone())?;
+    drain_retired_read(&mut drain, id, key)?;
+    drain.close()?;
     for loss in [Loss::CorruptStable, Loss::ResetStable, Loss::ResetInvalid] {
         // Independent fixtures, not a claimed recovery of the quarantined session.
         let mut separate = Rtl::open(sim.clone())?;
@@ -960,7 +1025,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         separate.close()?;
     }
     println!(
-        "Closed admission with a Join in flight; drained the old session, completed a new write on the same member without reset, and reopened all eight placements"
+        "Clean release waited for the aborted read's tagged return; eight handover placements reopened without resetting the slot"
     );
     Ok(())
 }
