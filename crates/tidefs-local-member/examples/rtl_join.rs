@@ -11,7 +11,6 @@ use tidefs_local_member::{
 };
 
 struct Rtl {
-    consumer: u64,
     published: u64,
     child: Child,
     input: ChildStdin,
@@ -72,7 +71,8 @@ struct Edge {
     sampled: VerifyInput,
     read: Option<Read>,
     completion: Option<CompletionRecord>,
-    disposition: u8, // bit 0/1: accept/reject, bit 2/3/4: arm/close/release, bit 5: write OK
+    word: u32,
+    disposition: u8, // bit 0/1: accept/reject, bit 2/3/4: arm/close/release, bit 5/6: write/read OK
 }
 fn hex(line: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
     for b in bytes.iter().rev() {
@@ -91,7 +91,6 @@ impl Rtl {
         idle[32] = 6;
         idle[48] = 4 << 3;
         Ok(Self {
-            consumer: 0,
             published: 0,
             input: child.stdin.take().unwrap(),
             output: BufReader::new(child.stdout.take().unwrap()),
@@ -149,7 +148,7 @@ impl Rtl {
         let mut row = String::new();
         self.output.read_line(&mut row)?;
         let fields: Vec<_> = row.split_whitespace().collect();
-        let [pre, post, sample, status, read, next_read, completion, next_completion, consumer, published] =
+        let [pre, post, sample, status, read, next_read, completion, next_completion, word, published] =
             fields.as_slice()
         else {
             return Err(io::Error::other(format!("missing RTL samples: {row}")));
@@ -157,7 +156,6 @@ impl Rtl {
         let before = decode(pre)?;
         assert_eq!(before, self.offer, "offer changed between clocks");
         self.offer = decode(post)?;
-        self.consumer = u64::from_str_radix(consumer, 16).map_err(io::Error::other)?;
         self.published = u64::from_str_radix(published, 16).map_err(io::Error::other)?;
         self.request = Read::parse(next_read)?;
         let incoming = record(completion)?;
@@ -171,6 +169,7 @@ impl Rtl {
             sampled,
             completion: incoming,
             read: Read::parse(read)?,
+            word: u32::from_str_radix(word, 16).map_err(io::Error::other)?,
             disposition: u8::from_str_radix(status, 16).map_err(io::Error::other)?,
         })
     }
@@ -192,6 +191,20 @@ impl Rtl {
             .edge(format!("W {session:016x} {address:03x} {strobe:x} {data:08x}").into_bytes())?;
         assert!(matches!(edge.disposition, 0 | 32));
         Ok(edge.disposition == 32)
+    }
+    fn consumer_word(&mut self, owner: NonZeroU64, address: u16) -> io::Result<u32> {
+        let edge = self.edge(format!("G {:016x} {address:03x}", owner.get()).into_bytes())?;
+        match edge.disposition {
+            64 => Ok(edge.word),
+            0 if edge.word == 0 => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "consumer read refused",
+            )),
+            _ => Err(io::Error::other("bad consumer read response")),
+        }
+    }
+    fn consumer(&mut self, session: &ReceiptSession) -> Result<u64, Error> {
+        session.read_command_consumer(|id, address| self.consumer_word(id, address))
     }
     fn publish(&mut self, (owner, position): (NonZeroU64, u64)) -> io::Result<()> {
         let session = owner.get();
@@ -411,6 +424,9 @@ fn abort_outstanding_read(
     let local = submitted.persist()?;
     let registration = session.head_registration()?.unwrap();
     rtl.expect_stale(&cmd, &registration)?; // no session installed, despite an authentic head
+    assert!(
+        matches!(rtl.consumer(session),Err(Error::Io(e)) if e.kind()==io::ErrorKind::PermissionDenied)
+    );
     assert!(!rtl.arm(0)?);
     assert!(rtl.arm(b.session.get())?);
     // A genuine stored head is not visible until BOTH words are written.
@@ -427,6 +443,14 @@ fn abort_outstanding_read(
     assert!(!rtl.close_admission(id)?, "closed with a published head");
     let start = rtl.descriptor(&cmd, &registration, true, &[0; 216])?;
     assert_eq!(start.disposition, 1);
+    // The device has consumed the command. Merely reading that fact does not
+    // consume the file head or authorize a staging read: observe_start must.
+    assert_eq!(rtl.consumer(session)?, 1);
+    assert_eq!(session.command_positions(), (1, 0));
+    assert!(matches!(
+        session.read_staging_beat(tag(&b), rtl.request.unwrap().address),
+        Err(Error::ReceiptNotAdmitted)
+    ));
     session.observe_start(&cmd, ctl(&start.before), &start.sampled, ctl(&rtl.offer))?;
     let issued = rtl
         .memory(true, None, &[0; 216])?
@@ -745,9 +769,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (case, b, command, local) in entries {
         let head = session.command_head()?.unwrap();
         assert_eq!(head, command);
-        assert_eq!(rtl.consumer, session.command_positions().1);
+        let cursor = rtl.consumer(&session)?;
+        assert_eq!(cursor, session.command_positions().1);
         let registration = session
-            .command_at(rtl.consumer)?
+            .command_at(cursor)?
             .expect("no record at RTL cursor");
         assert_eq!(registration.record(), &head);
         if case == Late {
@@ -755,7 +780,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Genuine published records with their own authentic registrations.
             // Neither a valid later command nor the later malformed head can
             // start a read, hold an error, or spend the current ring position.
-            let pos = rtl.consumer;
+            let pos = cursor;
             for offset in [1, 2] {
                 let other = session.command_at(pos + offset)?.unwrap();
                 let refused = rtl.descriptor(other.record(), &other, true, &[0; 216])?;
@@ -763,7 +788,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     refused.disposition, 2,
                     "out-of-order published record admitted"
                 );
-                assert_eq!(rtl.consumer, pos);
+                assert_eq!(rtl.consumer(&session)?, pos);
                 assert!(rtl.request.is_none() && rtl.completion.is_none());
             }
         }
@@ -799,11 +824,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(rtl.request, None);
             assert_eq!(rtl.completion, Some(held));
             assert_eq!(
-                rtl.consumer, before.1,
+                rtl.consumer(&session)?,
+                before.1,
                 "held error consumed head before take"
             );
             let wire = rtl.receive(&mut session, &b)?;
-            assert_eq!(rtl.consumer, session.command_positions().1);
+            assert_eq!(rtl.consumer(&session)?, session.command_positions().1);
             assert_eq!(session.command_positions(), (before.0, before.1 + 1));
             let completion = session.poll_completion()?.unwrap();
             assert_eq!(completion.record(), &wire);
@@ -865,7 +891,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(Error::ReceiptNotAdmitted)
         ));
         session.observe_start(&head, ctl(&admitted.before), &start, ctl(&rtl.offer))?;
-        assert_eq!(rtl.consumer, session.command_positions().1);
+        assert_eq!(rtl.consumer(&session)?, session.command_positions().1);
         if case == Abort {
             // last submitted head is in flight, its image is still needed
             let id = session
@@ -1056,6 +1082,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let closing = next.close_request()?.unwrap();
     assert!(rtl.close_admission(closing.get())?);
     next.observe_close(closing)?;
+    assert_eq!(rtl.consumer(&next)?, 1); // readable during drain; result still held
+    assert_eq!(
+        rtl.consumer_word(release, 0x58).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
     assert!(matches!(
         next.command_publication(),
         Err(Error::ReceiptSessionDraining)
@@ -1073,6 +1104,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let id2 = next.release_request()?.unwrap();
     assert!(rtl.release(id2.get())?);
     next.observe_release(id2)?;
+    assert_eq!(
+        rtl.consumer_word(id2, 0x58).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(matches!(
+        rtl.consumer(&next),
+        Err(Error::ReceiptSessionDraining)
+    ));
     drop(
         next.try_finish()
             .ok()

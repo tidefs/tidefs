@@ -36,7 +36,8 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   input wire arm, close_req, release_req, input wire [63:0] control_session,
   output wire armed_now, closed_now, released_now,
   input wire [63:0] command_position, output reg [63:0] command_consumer,
-  input wire producer_write, input wire [11:0] producer_address,
+  input wire producer_write, consumer_read, input wire [11:0] command_reg_address,
+  output wire consumer_read_ok, output wire [31:0] consumer_read_data,
   input wire [31:0] producer_data, input wire [3:0] producer_strobe,
   output wire producer_write_ok, output wire [63:0] published_position,
   input wire [1023:0] proposed, registered, input wire [127:0] dataset,
@@ -68,10 +69,18 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   // Never infer that drain from slot idle. Local release is a separate edge.
   assign released_now=enabled && release_req && !arm && !close_req && addressed &&
                       lifecycle==DRAINING && offer[389] && reads_drained && !command_valid;
+  // Reads return a single pre-edge word; they never consume a descriptor.
+  wire control_access=enabled && addressed && !arm && !close_req && !release_req;
+  wire read_low=command_reg_address==12'h058, read_high=command_reg_address==12'h05c;
+  assign consumer_read_ok=control_access && lifecycle!=DISARMED && consumer_read && !producer_write &&
+                          (read_low || read_high);
+  assign consumer_read_data=!consumer_read_ok ? 32'd0 :
+                            read_low ? command_consumer[31:0] : command_consumer[63:32];
   // Publication is separate from the descriptor response. Dispatch uses the
   // committed value from before the edge, never the incoming write data.
   tidefs_command_producer doorbell(.clear(!enabled || armed_now),
-    .open_session(lifecycle==OPEN && !closed_now), .addressed(addressed && !arm && !close_req && !release_req), .*);
+    .open_session(lifecycle==OPEN && !closed_now), .addressed(control_access && !consumer_read),
+    .producer_address(command_reg_address), .*);
   wire at_head=command_position==command_consumer && command_consumer<published_position;
   wire [63:0] owner_op=registered[191:128];
   wire owner_fresh=at_head && lifecycle==OPEN && !closed_now && registered[127:64]==session_id && owner_op>watermark;

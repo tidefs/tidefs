@@ -125,6 +125,19 @@ read nor completion credit. The slot cannot close admission while a committed
 head remains unconsumed. A closed slot cannot publish new work. These positions
 are separate from operation IDs.
 
+To read the device consumer, `ReceiptSession::read_command_consumer` reads
+`0x05c` (high), `0x058` (low), then `0x05c` again. If the high word changed,
+the low word may be from either side of a carry: the host discards all three
+samples. Three inconsistent attempts return `WouldBlock` without a position.
+A refused read is an error, not a cursor of zero. Reads are allowed for the
+addressed session while open or draining, but not after release or reset.
+
+The file adapter uses the sampled position to look up a descriptor. Reading
+it does not advance the file queue, authorize a staging read, or prove that
+a command completed. Those transitions still require the corresponding
+admission or completion transfer. The register checks assume ordered reads
+and a fresh ID for each session; they do not establish PCIe ordering.
+
 Reset leaves the slot disarmed. A trusted controller installs a nonzero
 `control_session` on a separate idle edge (`arm` and `armed_now`, no command or
 reset). A descriptor cannot install a session. An armed slot refuses another

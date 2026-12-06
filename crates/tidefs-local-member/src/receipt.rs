@@ -392,6 +392,25 @@ impl ReceiptSession {
         Ok((self.id, self.commands.positions().0))
     }
 
+    /// Read the addressed device position without transferring queue ownership.
+    /// `word` performs one ordered 32-bit register read, returning an error
+    /// on a refused or lost read. Do not mix sessions or synthesize zeroes.
+    pub fn read_command_consumer(
+        &self,
+        mut word: impl FnMut(NonZeroU64, u16) -> io::Result<u32>,
+    ) -> Result<u64, Error> {
+        self.live()?;
+        if self.drain == Drain::Released {
+            return Err(Error::ReceiptSessionDraining);
+        }
+        let observed = command::read_consumer(|address| word(self.id, address))?;
+        let (producer, consumer) = self.command_positions();
+        if !(consumer..=producer).contains(&observed) {
+            return Err(Error::InvalidJoinTransfer);
+        }
+        Ok(observed)
+    }
+
     /// Peek without consuming. Only the head can be dispatched or rejected.
     pub fn command_head(&self) -> Result<Option<JoinCommand>, Error> {
         self.live()?;

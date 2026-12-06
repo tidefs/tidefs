@@ -4,6 +4,26 @@ use crate::WriteBinding;
 use tidefs_canonical_frame::{Kind, FRAME_BYTES};
 
 pub type JoinCommand = [u8; 128];
+// A racing carry invalidates the low sample. Never return a guessed value
+// or spin forever if the transport cannot supply a coherent observation.
+const CONSUMER_LOW: u16 = 0x058;
+const CONSUMER_HIGH: u16 = 0x05c;
+pub(super) fn read_consumer(
+    mut word: impl FnMut(u16) -> std::io::Result<u32>,
+) -> std::io::Result<u64> {
+    for _ in 0..3 {
+        let hi = word(CONSUMER_HIGH)?;
+        let lo = word(CONSUMER_LOW)?;
+        if word(CONSUMER_HIGH)? == hi {
+            return Ok((u64::from(hi) << 32) | u64::from(lo));
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::WouldBlock,
+        "unstable command consumer",
+    ))
+}
+
 // A private, 4 KiB aligned address window per simulated transport session.
 const STAGING_BASE: u64 = 0x100_0000_0000;
 
@@ -89,5 +109,52 @@ impl CommandQueue {
         debug_assert!(self.consumer < self.producer);
         self.records[self.consumer as usize % COMMAND_DEPTH] = None;
         self.consumer += 1;
+    }
+}
+
+#[cfg(test)]
+mod consumer_tests {
+    use super::read_consumer;
+    use std::io;
+
+    #[test]
+    fn retry_the_whole_consumer_sample_after_carry() {
+        // Low is sampled before carry; a reader using only the final high
+        // would jump almost a full low-word range ahead of the actual cursor.
+        let mut words = [
+            (0x5c, 0x7fff_ffff),
+            (0x58, 0xffff_ffff),
+            (0x5c, 0x8000_0000),
+            (0x5c, 0x8000_0000),
+            (0x58, 0),
+            (0x5c, 0x8000_0000),
+        ]
+        .into_iter();
+        let value = read_consumer(|address| {
+            let (expected, word) = words.next().unwrap();
+            assert_eq!(address, expected);
+            Ok(word)
+        })
+        .unwrap();
+        assert_eq!(value, 0x8000_0000_0000_0000);
+        assert_eq!(words.next(), None);
+    }
+
+    #[test]
+    fn failed_consumer_reads_return_no_partial_cursor() {
+        let mut calls = 0;
+        let err = read_consumer(|_| {
+            calls += 1;
+            Ok(calls)
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(calls, 9);
+        let err = read_consumer(|address| match address {
+            0x5c => Ok(0),
+            _ => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
 }

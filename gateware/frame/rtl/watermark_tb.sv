@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-// Directed port check for identities impractical to reach by allocating file
-// operations. Drive only the public slot pins; never force its watermark.
+// Drive operation IDs through the public slot. The final carry check seeds
+// only the ring positions; it advances the consumer through a real admission.
 module watermark_test;
   reg clk=0, command_valid=0, arm=0, completion_ready=0;
   reg [1725:0] sideband=0;
@@ -13,8 +13,9 @@ module watermark_test;
   wire accepted, rejected, armed_now, closed_now, released_now;
   wire [63:0] command_consumer;
   reg [63:0] command_position=0; wire [63:0] published_position;
-  reg producer_write=0; reg [11:0] producer_address; reg [31:0] producer_data;
+  reg producer_write=0; reg [11:0] command_reg_address; reg [31:0] producer_data;
   reg [3:0] producer_strobe=15; wire producer_write_ok;
+  reg consumer_read=0; wire consumer_read_ok; wire [31:0] consumer_read_data;
   reg [63:0] session=64'h8000000000000001;
   tidefs_join_slot dut(.proposed(registered),.control_session(session),.registration_valid(1'b1),
     .stored_match(1'b1),.dataset(128'd0),.payload_len(32'd0),.read_ready(1'b0),
@@ -22,7 +23,7 @@ module watermark_test;
     .response_bytes(6'd0),.response_data(256'd0),.*);
   task tick; begin #1; clk=1; #1; clk=0; #1; end endtask
   task word_write(input [11:0] address, input [31:0] data, input ok); begin
-    producer_address=address; producer_data=data; producer_write=1; #1;
+    command_reg_address=address; producer_data=data; producer_write=1; #1;
     if (producer_write_ok!==ok) $fatal(1,"producer write %h:%h expected %d",address,data,ok);
     tick; producer_write=0;
   end endtask
@@ -57,6 +58,11 @@ module watermark_test;
     if (command_consumer!==before_pos || read_offer!==0 || completion_offer!==0)
       $fatal(1,"bad ring position spent credit");
   end endtask
+  task read_word(input [11:0] addr,input ok,input [31:0] want); begin
+    command_reg_address=addr; consumer_read=1; #1;
+    if ({consumer_read_ok,consumer_read_data}!=={ok,want}) $fatal(1,"consumer register %h",addr);
+    tick; consumer_read=0;
+  end endtask
   integer n;
   initial begin
     registered[63:0]=64'h0000000000020001; registered[127:64]=session;
@@ -68,7 +74,7 @@ module watermark_test;
     tick; arm=0;
     // A staged low word is not a published head. Close at an empty ring wins
     // against a racing high write, even if a genuine descriptor is present.
-    word_write(12'h050,1,1); producer_address=12'h054; producer_data=0; producer_write=1;
+    word_write(12'h050,1,1); command_reg_address=12'h054; producer_data=0; producer_write=1;
     registered[191:128]=1; command_valid=1; close_req=1; #1;
     if ({closed_now,accepted,rejected,producer_write_ok}!==4'b1010) $fatal(1,"close lost to fresh command");
     tick; close_req=0; producer_write=0; #1;
@@ -83,7 +89,7 @@ module watermark_test;
     refuse_position(0,1); publish(65,0); refuse_position(0,1);
     // Even if commit and a valid descriptor share an edge, that descriptor
     // cannot consume the newly published position until the following edge.
-    word_write(12'h050,1,1); command_valid=1; producer_address=12'h054;
+    word_write(12'h050,1,1); command_valid=1; command_reg_address=12'h054;
     producer_write=1; producer_data=0; #1;
     if ({producer_write_ok,accepted,rejected}!==3'b101) $fatal(1,"torn commit admitted command");
     tick; producer_write=0; command_valid=0;
@@ -99,6 +105,20 @@ module watermark_test;
     submit(0,0); submit(64'h7fffffffffffffff,1); submit(64'h8000000000000000,1);
     submit(64'h7fffffffffffffff,0); submit(64'hffffffffffffffff,1);
     submit(64'hffffffffffffffff,0); submit(0,0); submit(1,0);
+    // Seed a legal empty ring just before carry; use a genuine admission to
+    // advance it. The read on the admission edge must sample the old low word.
+    sideband[259]=1; tick; sideband=0; arm=1; tick; arm=0;
+    dut.command_consumer=64'h7fff_ffff_ffff_ffff;
+    dut.doorbell.published_position=64'h7fff_ffff_ffff_ffff;
+    publish(64'h8000_0000_0000_0000,1);
+    read_word(12'h059,0,0); read_word(12'h098,0,0);
+    producer_write=1; read_word(12'h058,0,0); producer_write=0;
+    read_word(12'h05c,1,32'h7fff_ffff);
+    command_position=64'h7fff_ffff_ffff_ffff; registered[191:128]=1; command_valid=1; #1;
+    if (accepted!==1) $fatal(1,"carry setup did not admit");
+    read_word(12'h058,1,32'hffff_ffff); command_valid=0;
+    read_word(12'h05c,1,32'h8000_0000); // high changed: discard entire sample
+    read_word(12'h05c,1,32'h8000_0000); read_word(12'h058,1,0); read_word(12'h05c,1,32'h8000_0000);
     $display("Unsigned admission order holds across bit 63 and does not wrap at MAX"); $finish;
   end
 endmodule
