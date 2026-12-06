@@ -1791,3 +1791,51 @@ fn neither_mount_exposes_a_published_successor_with_corrupt_file_data() {
         5
     );
 }
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mount_live_filesystem_read_only_beside_retirement() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = zstd::bulk::decompress(
+        include_bytes!(
+            "../../../crates/tidefs-local-member/tests/fixtures/live-fs-with-retirement.img.zst"
+        ),
+        2293760,
+    )
+    .unwrap();
+    let digest = "aba421cba1a65997460466864e0586c2a57191d6e9ceb08d6e1640429ccbea6e";
+    fs::write(dir.path().join("member"), &image).unwrap();
+    fs::create_dir(dir.path().join("mounted")).unwrap();
+    let guard = mount_dataset(dir, false, 7, FS, Some(digest));
+    let point = guard.dir.as_ref().unwrap().path().join("mounted");
+    assert_eq!(
+        fs::read(point.join("survivor")).unwrap(),
+        b"bytes from the live filesystem\n"
+    );
+    assert_eq!(
+        fs::read(point.join("retired-only")).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        fs::write(point.join("survivor"), b"edit")
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::EROFS)
+    );
+    let mut dir = unmount(guard);
+    assert!(fs::read(dir.path().join("member")).unwrap() == image);
+    for (edit, id, digest, reason) in [
+        (false, DatasetId([6; 16]), digest, "has a retirement record"),
+        (true, FS, digest, "has a retirement record"),
+        (
+            false,
+            FS,
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "RootDigestMismatch",
+        ),
+    ] {
+        let cmd = mount_command(dir.path(), edit, 7, id, Some(digest));
+        dir = expect_refused_mount(dir, cmd, Some(reason));
+        assert!(fs::read(dir.path().join("member")).unwrap() == image);
+    }
+}

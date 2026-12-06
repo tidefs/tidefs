@@ -22,6 +22,13 @@ pub struct Retirement {
     pub transition_observed: bool,
 }
 impl Retirement {
+    pub(super) fn refusal(self, dataset: DatasetId) -> Error {
+        Error::UnsupportedRetirementRecord {
+            dataset,
+            kind: self.kind.name(),
+            generation: self.generation.get(),
+        }
+    }
     fn matches(self, prior: &Dataset) -> bool {
         matches!(
             (self.kind, prior),
@@ -60,14 +67,23 @@ pub struct PoolInventory {
     pub retired: Vec<(DatasetId, Retirement)>,
 }
 impl MemberReader {
+    // Keep this projection private: the live catalog alone is not sufficient
+    // to re-encode mixed catalogs for writers or block range verification.
+    pub(super) fn read_verified_catalog(
+        &self,
+        expectation: RootExpectation,
+    ) -> Result<(PoolView<'_>, Retirements), Error> {
+        let scanned = self.retained_roots(expectation.minimum_generation)?;
+        let (view, records) = self.walk_retained(&scanned, CatalogUse::VerifyRetirements)?;
+        expectation.confirm(view.stamp())?;
+        Ok((view, records))
+    }
     pub fn inspect_inventory(
         &self,
         expectation: RootExpectation,
         check_append_space: bool,
     ) -> Result<PoolInventory, Error> {
-        let scanned = self.retained_roots(expectation.minimum_generation)?;
-        let (view, records) = self.walk_retained(&scanned, CatalogUse::Inventory)?;
-        expectation.confirm(view.stamp())?;
+        let (view, records) = self.read_verified_catalog(expectation)?;
         Ok(PoolInventory {
             stamp: view.stamp(),
             pairs: view.root_pairs(),
