@@ -96,7 +96,20 @@ async fn start(id: u64, b: &Arc<Mutex<Bus>>, d: &Domain, path: &Path, recover: b
         bus: b.clone(),
     };
     let r = if recover {
-        Voter::reopen(&dir, d.clone(), id, factory).await
+        // A stopped core may still have a log reader releasing the store.
+        // Never start the replacement until it acquires the owner lock.
+        timeout(Duration::from_secs(3), async {
+            loop {
+                match Voter::reopen(&dir, d.clone(), id, factory.clone()).await {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        sleep(Duration::from_millis(10)).await;
+                    }
+                    result => return result,
+                }
+            }
+        })
+        .await
+        .expect("stopped voter did not release its store")
     } else {
         Voter::create(&dir, d.clone(), id, factory).await
     }
