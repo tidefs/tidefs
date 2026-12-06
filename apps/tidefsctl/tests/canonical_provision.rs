@@ -227,7 +227,16 @@ fn offline_dataset_creation_checks_admission_before_takeover() {
         .unwrap();
     raw.sync_all().unwrap();
     for opts in [&flags[..], &flags[..flags.len() - 1]] {
-        let output = run(&[&["pool", "status", POOL][..], opts].concat());
+        // Even the correct descriptor digest is not a substitute for checking its children.
+        let output = run(&[
+            &["pool", "status", POOL][..],
+            opts,
+            &[
+                "--expected-root-digest",
+                status["root_digest"].as_str().unwrap(),
+            ],
+        ]
+        .concat());
         assert!(!output.status.success() && output.stdout.is_empty());
         assert!(String::from_utf8_lossy(&output.stderr).contains("DigestMismatch"));
     }
@@ -324,6 +333,105 @@ fn stale_inspection_cannot_select_a_retained_root_or_repair_the_member() {
 
 #[test]
 #[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn offline_status_confirms_the_selected_tip_not_just_its_generation() {
+    use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+    let t = tempfile::tempdir().unwrap();
+    let left = t.path().join("left");
+    let right = t.path().join("right");
+    let id = MemberIdentity {
+        pool: [0xaa; 16],
+        member: [0xbb; 16],
+    };
+    let dataset = DatasetId([0xdd; 16]);
+    drop(LocalPool::create_new(&left, id, 2 * LABEL_AREA_BYTES + 20 * 4096).unwrap());
+    fs::copy(&left, &right).unwrap();
+    let mut pool = LocalPool::import(&left, id, 1).unwrap();
+    let retained = pool.view().unwrap().stamp();
+    pool.create_filesystem(dataset).unwrap();
+    drop(pool);
+    let mut pool = LocalPool::import(&right, id, 1).unwrap();
+    pool.create_volume(dataset, 8192).unwrap();
+    drop(pool);
+    let status = |file, extra: &[&str]| {
+        cli(
+            t.path(),
+            &[
+                &[
+                    "pool",
+                    "status",
+                    POOL,
+                    "--devices",
+                    file,
+                    "--canonical-member",
+                    MEMBER,
+                ][..],
+                extra,
+            ]
+            .concat(),
+        )
+    };
+    let inspect = |file| {
+        report(status(
+            file,
+            &[
+                "--minimum-generation",
+                "3",
+                "--check-append-space",
+                "--json",
+            ],
+        ))
+    };
+    let a = inspect("left");
+    let b = inspect("right");
+    assert_eq!(a["generation"], 3);
+    assert_eq!(a["generation"], b["generation"]);
+    assert_ne!(a["datasets"], b["datasets"]);
+    assert_ne!(a["root_digest"], b["root_digest"]);
+    let digest = a["root_digest"].as_str().unwrap();
+    let before = fs::read(&left).unwrap();
+    let other = fs::read(&right).unwrap();
+    let exact = [
+        "--expected-root-digest",
+        digest,
+        "--minimum-generation",
+        "3",
+        "--check-append-space",
+        "--json",
+    ];
+    assert_eq!(report(status("left", &exact)), a);
+    let refuse = |out: Output, reason: &str| {
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    // Same generation and member identity, but not the inspected catalog.
+    refuse(status("right", &exact), "RootDigestMismatch");
+    // A surviving older descriptor is not a request for a historical report.
+    let previous = blake3::Hash::from_bytes(retained.digest).to_hex();
+    refuse(
+        status("left", &["--expected-root-digest", previous.as_str()]),
+        "RootDigestMismatch",
+    );
+    refuse(
+        status(
+            "left",
+            &[
+                "--expected-root-digest",
+                digest,
+                "--minimum-generation",
+                "4",
+            ],
+        ),
+        "RootBelowFloor",
+    );
+    assert!(before == fs::read(&left).unwrap() && other == fs::read(&right).unwrap());
+}
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
 fn abandoned_append_charges_one_allocator_frame_before_dataset_takeover() {
     use std::os::unix::fs::FileExt;
     use tidefs_local_member::LABEL_AREA_BYTES;
@@ -411,7 +519,9 @@ fn inspect_torn_append_space_without_taking_ownership() {
     ] {
         let path = dir.path().join(name);
         let owner = LocalPool::create_new(&path, id, size).unwrap();
-        let committed = owner.view().unwrap().remaining_append_bytes();
+        let view = owner.view().unwrap();
+        let committed = view.remaining_append_bytes();
+        let digest = blake3::Hash::from_bytes(view.stamp().digest).to_hex();
         drop(owner);
         if let Some(tail) = tail {
             let f = fs::OpenOptions::new().write(true).open(&path).unwrap();
@@ -434,8 +544,19 @@ fn inspect_torn_append_space_without_taking_ownership() {
         assert!(normal.get("append_recovery").is_none());
         let checked = report(cli(
             dir.path(),
-            &[&args[..], &["--check-append-space", "--json"]].concat(),
+            &[
+                &args[..],
+                &[
+                    "--expected-root-digest",
+                    digest.as_str(),
+                    "--check-append-space",
+                    "--json",
+                ],
+            ]
+            .concat(),
         ));
+        // The digest still identifies the committed tip, not the abandoned tail.
+        assert_eq!(checked["root_digest"], digest.as_str());
         let expected = match tail {
             None => Some(committed),
             Some(n) => n.checked_sub(1).map(|frames| frames * B),
