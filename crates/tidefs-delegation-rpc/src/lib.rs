@@ -17,7 +17,10 @@ use rustls::{ClientConfig, RootCertStore, ServerConfig, ServerConnection, Stream
 pub mod authority;
 mod cache;
 pub mod control;
-pub use cache::{CacheReadError, PreparedRead, VolumeCache};
+pub use cache::{
+    CacheReadError, InlineFill, InlineLookup, InlineRange, PreparedRead, VolumeCache, INLINE_BYTES,
+    INLINE_CHUNKS,
+};
 mod frame_use;
 pub use frame_use::FrameUse;
 mod holder;

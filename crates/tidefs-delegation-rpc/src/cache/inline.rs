@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Complete-map witness for the bounded inline volume only. Missing bytes are
+//! never interpreted as a hole without the entire authenticated logical map.
+use super::*;
+use crate::{BoundView, Scope};
+use tidefs_canonical_frame::{verify, volume_root, DatasetId, Kind, ObjectId, FRAME_BYTES};
+pub const INLINE_BYTES: u64 = 32 * 1024;
+pub const INLINE_CHUNKS: usize = (INLINE_BYTES as usize).div_ceil(MAX_PAYLOAD);
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct InlineRange {
+    pub scope: Scope,
+    pub grant: NonZeroU64,
+    pub view: BoundView,
+    pub offset: u64,
+    pub len: u32,
+}
+impl InlineRange {
+    pub fn valid(&self) -> bool {
+        self.len as usize <= MAX_PAYLOAD
+            && self
+                .offset
+                .checked_add(self.len as u64)
+                .is_some_and(|end| end <= INLINE_BYTES)
+    }
+    pub fn covers(&self, ordinal: u64) -> bool {
+        self.valid()
+            && self.len != 0
+            && (self.offset / MAX_PAYLOAD as u64
+                ..=(self.offset + self.len as u64 - 1) / MAX_PAYLOAD as u64)
+                .contains(&ordinal)
+    }
+}
+pub(super) struct Map {
+    pool: [u8; 16],
+    dataset: [u8; 16],
+    root: [u8; 32],
+    refs: Vec<FrameRef>,
+}
+impl Map {
+    fn checked(q: InlineRange, refs: Vec<FrameRef>) -> Result<Self, CacheReadError> {
+        let bad = CacheReadError::InvalidFrame;
+        if refs.len() > INLINE_CHUNKS {
+            return Err(bad);
+        }
+        let mut prev = None;
+        for r in &refs {
+            let k = r.key;
+            if k.ordinal >= INLINE_CHUNKS as u64
+                || prev.is_some_and(|p| p >= k.ordinal)
+                || k.kind != Kind::Data
+                || k.dataset != DatasetId(q.scope.dataset)
+                || k.object != ObjectId(*b"TIDE:VOL:RAW:v1\0")
+                || k.version == 0
+                || k.version > q.view.applied_index.get()
+                || r.payload_len as u64
+                    != (INLINE_BYTES - k.ordinal * MAX_PAYLOAD as u64).min(MAX_PAYLOAD as u64)
+            {
+                return Err(bad);
+            }
+            prev = Some(k.ordinal)
+        }
+        let root = volume_root(
+            q.scope.pool,
+            DatasetId(q.scope.dataset),
+            INLINE_BYTES,
+            refs.iter(),
+        );
+        if root != q.view.root_digest {
+            return Err(CacheReadError::WrongView);
+        }
+        Ok(Self {
+            pool: q.scope.pool,
+            dataset: q.scope.dataset,
+            root,
+            refs,
+        })
+    }
+    // Only called with a validated range and a checked map. Caller owns private bytes.
+    fn render(
+        &self,
+        q: InlineRange,
+        bytes: &mut [u8],
+        mut get: impl FnMut(&FrameRef) -> Option<Arc<[u8]>>,
+    ) -> bool {
+        for r in self.refs.iter().filter(|r| q.covers(r.key.ordinal)) {
+            let Some(data) = get(r) else { return false };
+            let base = r.key.ordinal * MAX_PAYLOAD as u64;
+            let lo = base.max(q.offset);
+            let hi = (base + r.payload_len as u64).min(q.offset + q.len as u64);
+            bytes[(lo - q.offset) as usize..(hi - q.offset) as usize]
+                .copy_from_slice(&data[(lo - base) as usize..(hi - base) as usize]);
+        }
+        true
+    }
+}
+pub enum InlineLookup<'a> {
+    Hit(PreparedRead<'a>),
+    Miss(InlineFill<'a>),
+}
+#[must_use = "keep the pin until publication or discard"]
+pub struct InlineFill<'a> {
+    staged: PreparedRead<'a>,
+    range: InlineRange,
+}
+impl VolumeCache {
+    pub fn inline<'a>(
+        &'a self,
+        h: &'a Holder,
+        grant: NonZeroU64,
+        offset: u64,
+        len: usize,
+    ) -> Result<InlineLookup<'a>, CacheReadError> {
+        let pin = h.begin(grant, Access::Read)?;
+        let mut staged = PreparedRead {
+            cache: self,
+            pin: Some(pin),
+            bytes: Vec::new(),
+            fills: Vec::new(),
+            map: None,
+        };
+        let range = InlineRange {
+            scope: h.scope(),
+            grant,
+            view: staged
+                .pin
+                .as_ref()
+                .and_then(Use::read_view)
+                .ok_or(CacheReadError::WrongView)?,
+            offset,
+            len: u32::try_from(len).map_err(|_| CacheReadError::Range)?,
+        };
+        if !range.valid() {
+            return Err(CacheReadError::Range);
+        }
+        staged.bytes.resize(len, 0);
+        let state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
+        if let Some(map) = state.map.as_ref().filter(|m| {
+            (m.pool, m.dataset, m.root)
+                == (
+                    range.scope.pool,
+                    range.scope.dataset,
+                    range.view.root_digest,
+                )
+        }) {
+            if map.render(range, &mut staged.bytes, |r| {
+                state
+                    .frames
+                    .iter()
+                    .find(|e| e.pool == map.pool && e.frame == *r)
+                    .map(|e| e.data.clone())
+            }) {
+                return Ok(InlineLookup::Hit(staged));
+            }
+        }
+        Ok(InlineLookup::Miss(InlineFill { staged, range }))
+    }
+}
+impl<'a> InlineFill<'a> {
+    pub fn request(&self) -> InlineRange {
+        self.range
+    }
+    /// Verify the full sparse map and exactly the touched, allocated frames, in
+    /// order. No socket task ever receives the output buffer or cache lock.
+    pub fn stage(
+        mut self,
+        refs: Vec<FrameRef>,
+        frames: &[u8],
+    ) -> Result<PreparedRead<'a>, CacheReadError> {
+        let map = Map::checked(self.range, refs)?;
+        let mut bytes = frames;
+        for r in map.refs.iter().filter(|r| self.range.covers(r.key.ordinal)) {
+            let (frame, rest) = bytes
+                .split_at_checked(FRAME_BYTES)
+                .ok_or(CacheReadError::InvalidFrame)?;
+            bytes = rest;
+            let payload = verify(r, frame).map_err(|_| CacheReadError::InvalidFrame)?;
+            self.staged.fills.push(Entry {
+                pool: map.pool,
+                frame: *r,
+                data: payload.into(),
+            });
+        }
+        if !bytes.is_empty() {
+            return Err(CacheReadError::InvalidFrame);
+        }
+        // A partial cache hit may have staged earlier bytes; holes must be zero.
+        self.staged.bytes.fill(0);
+        let ok = map.render(self.range, &mut self.staged.bytes, |r| {
+            self.staged
+                .fills
+                .iter()
+                .find(|e| e.frame == *r)
+                .map(|e| e.data.clone())
+        });
+        if !ok {
+            return Err(CacheReadError::InvalidFrame);
+        }
+        self.staged.map = Some(map);
+        Ok(self.staged)
+    }
+}

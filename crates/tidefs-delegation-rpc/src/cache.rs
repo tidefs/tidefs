@@ -8,6 +8,8 @@ use std::{
 use tidefs_canonical_frame::{FrameRef, MAX_PAYLOAD};
 use tidefs_local_member::{AttachedVolume, Error, VolumeProjection};
 
+mod inline;
+pub use inline::{InlineFill, InlineLookup, InlineRange, INLINE_BYTES, INLINE_CHUNKS};
 const CACHE_FRAMES: usize = 32;
 #[derive(Debug)]
 pub enum CacheReadError {
@@ -37,12 +39,19 @@ struct Entry {
 /// Bounded FIFO of verified immutable payloads, with no lookup by mutable
 /// offset, path or naked digest. Never lends unpinned cache memory to callers.
 pub struct VolumeCache {
-    frames: Mutex<VecDeque<Entry>>,
+    state: Mutex<CacheState>,
+}
+struct CacheState {
+    frames: VecDeque<Entry>,
+    map: Option<inline::Map>,
 }
 impl Default for VolumeCache {
     fn default() -> Self {
         Self {
-            frames: Mutex::new(VecDeque::with_capacity(CACHE_FRAMES)),
+            state: Mutex::new(CacheState {
+                frames: VecDeque::with_capacity(CACHE_FRAMES),
+                map: None,
+            }),
         }
     }
 }
@@ -63,6 +72,7 @@ impl VolumeCache {
             pin: Some(pin),
             bytes: Vec::new(),
             fills: Vec::new(),
+            map: None,
         };
         let s = holder.scope();
         if s.pool != map.pool()
@@ -92,9 +102,10 @@ impl VolumeCache {
             if let Some(chunk) = map.chunk(pos / MAX_PAYLOAD as u64)? {
                 let frame = chunk.reference();
                 let hit = self
-                    .frames
+                    .state
                     .lock()
                     .map_err(|_| CacheReadError::Poisoned)?
+                    .frames
                     .iter()
                     .find(|e| e.pool == s.pool && e.frame == frame)
                     .map(|e| e.data.clone());
@@ -126,21 +137,26 @@ pub struct PreparedRead<'a> {
     pin: Option<Use<'a>>,
     bytes: Vec<u8>,
     fills: Vec<Entry>,
+    map: Option<inline::Map>,
 }
 impl PreparedRead<'_> {
     pub fn publish(mut self, dst: &mut [u8]) -> Result<(), CacheReadError> {
         if dst.len() != self.bytes.len() {
             return Err(CacheReadError::Range);
         }
-        let mut frames = self
+        let mut state = self
             .cache
-            .frames
+            .state
             .lock()
             .map_err(|_| CacheReadError::Poisoned)?;
         self.pin
             .as_ref()
             .expect("pin until drop")
             .publish_read(|| {
+                if let Some(map) = self.map.take() {
+                    state.map = Some(map)
+                }
+                let frames = &mut state.frames;
                 for e in self.fills.drain(..) {
                     if frames
                         .iter()
