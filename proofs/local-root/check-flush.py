@@ -28,6 +28,7 @@ with tempfile.TemporaryDirectory() as work:
               'RetiredInventory.witness_exact', 'RetiredInventory.carry_exact', 'RetiredInventory.no_invented_origin',
               'LiveCatalog.unchanged_exact', 'LiveCatalog.reports_prior_id', 'LiveCatalog.oldest_unconstrained',
               'RetirementRecord.shape_exact', 'RetirementRecord.record_exact',
+              'RepairStatus.same_plan', 'RepairStatus.ordered_witness',
               'RepairStatus.report_blocks_iff', 'RepairStatus.report_count_exact', 'RepairStatus.repaired_status',
               'DescriptorRepair.copy_preserves', 'DescriptorRepair.split_no_plan', 'DescriptorRepair.replay', 'DescriptorRepair.receipt_exact',
               'IdentityLabels.select_exact', 'IdentityLabels.discovery_binds_open', 'IdentityLabels.complete_only',

@@ -152,7 +152,10 @@ pub enum Error {
     RootBelowFloor,
     RootDigestMismatch,
     RootStampMismatch,
-    RootRotationInProgress,
+    RootRotationInProgress {
+        primary: NonZeroU64,
+        backup: NonZeroU64,
+    },
     RootGenerationExhausted,
     RootReadback {
         offset: u64,
@@ -183,6 +186,7 @@ impl fmt::Display for Error {
             }
             Self::ExpectedVolume => f.write_str("requested dataset is a filesystem, not a volume"),
             Self::UnwitnessedRootPair { odd, observed } => write!(f,"member storage: AmbiguousRoots: {} root pair has no valid copy (primary: {}, backup: {})",if *odd {"odd"} else {"even"},observed.primary,observed.backup),
+            Self::RootRotationInProgress { primary, backup } => write!(f,"member storage: RootRotationInProgress: {} root pair is mid-rotation (primary: generation {primary}, backup: generation {backup}); no descriptor copies repaired",if primary.get()%2==1 {"odd"} else {"even"}),
             Self::ResizeUnconfirmed { published,cause } => write!(f,"volume resize published generation {} ({}), but readback failed: {cause}; inspect the member before retrying",published.generation,blake3::Hash::from_bytes(published.digest).to_hex()),
             Self::CreationUnconfirmed { published, cause } => write!(f, "dataset creation published generation {} ({}), but readback failed: {cause}; inspect the member before retrying", published.generation, blake3::Hash::from_bytes(published.digest).to_hex()),
             other => write!(f, "member storage: {other:?}"),

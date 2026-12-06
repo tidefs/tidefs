@@ -563,7 +563,7 @@ impl MemberReader {
             previous = walk.seen;
             frontier = start;
             view = Some(PoolView {
-                missing_root_copies: scanned.missing_copies,
+                missing_root_copies: scanned.missing_copies(),
                 pairs: scanned.pairs,
                 reader: self,
                 root,
