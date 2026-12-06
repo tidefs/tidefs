@@ -1324,10 +1324,7 @@ fn status_reports_retirement_without_authorizing_reuse() {
             &[&["pool", "status", POOL][..], &flags, &["--json"]].concat(),
         );
         let status = report(status);
-        assert_eq!(
-            status["root_copy_repair"]["state"],
-            "unsupported-retirement"
-        );
+
         if witnessed {
             assert_eq!(status["generation"], 5);
             assert_eq!(status["datasets"], serde_json::json!([]));
@@ -1355,25 +1352,55 @@ fn status_reports_retirement_without_authorizing_reuse() {
             }
         )));
         assert!(fs::read(&path).unwrap() == image);
-        let repair = cli(
-            dir.path(),
-            &[
-                &["pool", "repair", POOL][..],
-                &flags,
+        let inspect = || {
+            report(cli(
+                dir.path(),
+                &[&["pool", "status", POOL][..], &flags, &["--json"]].concat(),
+            ))
+        };
+        let repair = |digest: &str| {
+            cli(
+                dir.path(),
                 &[
-                    "--expected-root-digest",
-                    status["root_digest"].as_str().unwrap(),
-                    "--json",
-                ],
-            ]
-            .concat(),
-        );
-        assert!(!repair.status.success());
+                    &["pool", "repair", POOL][..],
+                    &flags,
+                    &["--expected-root-digest", digest, "--json"],
+                ]
+                .concat(),
+            )
+        };
+        let digest = status["root_digest"].as_str().unwrap();
+        const BLOCK: usize = 4096;
+        let primary = (1 + status["generation"].as_u64().unwrap() as usize % 2) * BLOCK;
+        let mut damaged = image.clone();
+        damaged[primary..primary + BLOCK].fill(0);
+        fs::write(&path, &damaged).unwrap();
+        let stale = repair(&"00".repeat(32));
+        assert!(!stale.status.success() && stale.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&stale.stderr).contains("RootDigestMismatch"));
         assert!(
-            String::from_utf8_lossy(&repair.stderr).contains(&why)
-                || String::from_utf8_lossy(&repair.stdout).contains(&why),
-            "unexpected repair failure: {repair:?}"
+            fs::read(&path).unwrap() == damaged,
+            "stale repair changed the member"
         );
+        let before = inspect();
+        let receipt = report(repair(digest));
+        assert_eq!(
+            before["root_copy_repair"],
+            serde_json::json!({"state":"copies-missing","copies":1})
+        );
+        assert_eq!(receipt["repaired_root_copies"], 1);
+        assert_eq!(receipt["generation"], status["generation"]);
+        assert_eq!(receipt["root_digest"], digest);
+        assert!(
+            fs::read(&path).unwrap() == image,
+            "repair did more than restore the missing descriptor"
+        );
+        assert_eq!(inspect(), status);
+        assert_eq!(
+            status["root_copy_repair"],
+            serde_json::json!({"state":"not-needed","copies":0})
+        );
+        assert_eq!(report(repair(digest))["repaired_root_copies"], 0);
         assert!(fs::read(&path).unwrap() == image);
         let target = format!("{POOL}/{id}");
         let mut create = vec![kind, "create", &target];

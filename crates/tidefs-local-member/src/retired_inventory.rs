@@ -73,10 +73,8 @@ impl MemberReader {
         &self,
         expectation: RootExpectation,
     ) -> Result<(PoolView<'_>, Retirements), Error> {
-        let scanned = self.retained_roots(expectation.minimum_generation)?;
-        let (view, records) = self.walk_retained(&scanned, CatalogUse::VerifyRetirements)?;
-        expectation.confirm(view.stamp())?;
-        Ok((view, records))
+        self.inspect_catalog(expectation, CatalogUse::VerifyRetirements)
+            .map(|(_, view, records)| (view, records))
     }
     pub fn inspect_inventory(
         &self,

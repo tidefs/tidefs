@@ -273,6 +273,13 @@ impl MemberReader {
         Self::open_locked(path, expected, false)
     }
 
+    // Settle earlier I/O under exclusive custody before examining the roots.
+    fn open_exclusive_synced(path: &Path, expected: MemberIdentity) -> Result<Self, Error> {
+        let member = Self::open_locked(path, expected, true)?;
+        member.file.sync_all()?;
+        Ok(member)
+    }
+
     fn open_locked(path: &Path, expected: MemberIdentity, writer: bool) -> Result<Self, Error> {
         let (file, layout) = Self::lock_file(path, writer)?;
         read_labels(&file, layout, Some(expected))?;
