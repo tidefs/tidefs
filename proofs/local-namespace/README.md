@@ -258,4 +258,8 @@ before admitting a new ID. Offline creation uses the catalog admitted by the
 final takeover check under the same exclusive lock. `DatasetAdmission` proves
 that both paths supply the same staging input for the same verified catalog;
 the generated code checks capacity before writing either kind of dataset.
-This covers admission, not the durability of the subsequent writes.
+After both labels acknowledge publication, creation recovers the successor and
+checks its whole catalog against the one it intended to publish. A failure
+fences the writer; it does not undo a visible generation. `PublishedView`
+models this receipt assuming the descriptor scan and graph walk report their
+observations correctly. It does not prove backing-device durability.

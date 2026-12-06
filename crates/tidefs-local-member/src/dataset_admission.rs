@@ -29,6 +29,36 @@ impl LocalPool {
             }
         };
         catalog.insert(id.0, value);
-        self.commit(catalog, g)
+        self.commit_dataset_using(catalog, g, FreshMember::publish_root)
+    }
+    pub(super) fn commit_dataset_using(
+        &mut self,
+        catalog: Catalog,
+        g: NonZeroU64,
+        labels: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
+    ) -> Result<RootStamp, Error> {
+        self.commit_using(
+            catalog,
+            g,
+            None,
+            FreshMember::persist_frame,
+            |writer, roots, expected| {
+                let result = (|| {
+                    let (stamp, prior_roots) = writer.head.ok_or(Error::NoPublishedRoot)?;
+                    let prior = RecoveredRoot {
+                        stamp,
+                        roots: prior_roots,
+                    };
+                    let written = labels(writer, roots)?;
+                    let view = writer.published_view(prior, written, roots)?;
+                    if &view.catalog == expected {
+                        Ok(written)
+                    } else {
+                        Err(Error::ReadbackMismatch)
+                    }
+                })();
+                result.inspect_err(|_| writer.fenced = true)
+            },
+        )
     }
 }

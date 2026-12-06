@@ -79,16 +79,8 @@ pub(super) fn publish(
         };
         birth.check(writer.reader(), prior_roots, roots)?;
         let written = labels(writer, roots)?;
-        if written.generation != next {
-            return Err(Error::InvalidRoot);
-        }
-        let reader = writer.reader();
-        let (view, _) = reader.recover_checked(next.get(), |scan| {
-            scan.held_after(prior, written, roots).map(|_| ())
-        })?;
-        if view.first_free != writer.next {
-            return Err(Error::InvalidAllocation);
-        }
+        let view = writer.published_view(prior, written, roots)?;
+        let reader = view.reader;
         let (inode, recovered) = fs(&view.catalog, id)?.lookup(name)?;
         if inode != next || recovered != file {
             return Err(Error::InvalidNamespace);

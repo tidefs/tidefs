@@ -17,6 +17,8 @@ use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 mod dataset_admission;
 #[path = "held_view.rs"]
 mod held_view;
+#[path = "published_view.rs"]
+mod published_view;
 
 #[path = "catalog_row.rs"]
 mod catalog_row;
@@ -83,13 +85,13 @@ impl DatasetSpec {
         Ok(())
     }
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum Dataset {
     Volume(Volume),
     Filesystem(Filesystem),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Volume {
     capacity: u64,
     manifest: FramePlacement,
@@ -540,13 +542,9 @@ impl LocalPool {
         }
     }
     fn commit(&mut self, catalog: Catalog, g: NonZeroU64) -> Result<RootStamp, Error> {
-        self.commit_using(
-            catalog,
-            g,
-            None,
-            FreshMember::persist_frame,
-            FreshMember::publish_root,
-        )
+        self.commit_using(catalog, g, None, FreshMember::persist_frame, |w, r, _| {
+            w.publish_root(r)
+        })
     }
     fn commit_using(
         &mut self,
@@ -558,7 +556,7 @@ impl LocalPool {
             FrameKey,
             &[u8],
         ) -> Result<FramePlacement, Error>,
-        publish: impl FnOnce(&mut FreshMember, RootSet) -> Result<RootStamp, Error>,
+        publish: impl FnOnce(&mut FreshMember, RootSet, &Catalog) -> Result<RootStamp, Error>,
     ) -> Result<RootStamp, Error> {
         // Both maps are immutable from here through final on-media readback.
         // Reject out-of-range edits before appending the catalog or labels.
@@ -674,7 +672,7 @@ impl LocalPool {
                 updates: &updates,
             }),
             persist_allocator,
-            publish,
+            |w, r, _| publish(w, r),
         )
     }
 }
@@ -740,6 +738,90 @@ mod tests {
     use super::*;
     use crate::VIRGIN;
     use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
+    #[test]
+    fn dataset_receipt_refuses_damage_after_the_labels_acknowledge() {
+        use std::{fs, os::unix::fs::FileExt};
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let vol = DatasetId([4; 16]);
+        let path = t.path().join("member");
+        let mut pool =
+            LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 32 * BLOCK).unwrap();
+        let generation = pool.revision().unwrap();
+        let target = pool.stage_empty_volume(vol, generation, BLOCK).unwrap();
+        let at = target.manifest.offset + tidefs_canonical_frame::HEADER_BYTES as u64;
+        let mut catalog = pool.catalog.clone();
+        catalog.insert(vol.0, Dataset::Volume(target));
+        let mut visible = None;
+        let mut cut = Vec::new();
+        let reply = pool.commit_dataset_using(catalog, generation, |writer, roots| {
+            let stamp = writer.publish_root(roots)?;
+            visible = Some(stamp);
+            writer.reader().file.write_all_at(b"!", at)?;
+            writer.reader().file.sync_all()?;
+            cut = fs::read(&path)?;
+            Ok(stamp)
+        });
+        assert!(
+            matches!(
+                reply,
+                Err(Error::Frame(
+                    tidefs_canonical_frame::FrameError::DigestMismatch
+                ))
+            ),
+            "{reply:?}"
+        );
+        assert!(!pool.catalog.contains_key(&vol.0));
+        assert!(matches!(pool.revision(), Err(Error::WriterFenced)));
+        drop(pool);
+        let reader = MemberReader::open(&path, owner).unwrap();
+        assert_eq!(reader.recover_root(0).unwrap().stamp, visible.unwrap());
+        assert!(matches!(
+            reader.recover_pool(0),
+            Err(Error::Frame(
+                tidefs_canonical_frame::FrameError::DigestMismatch
+            ))
+        ));
+        assert!(fs::read(path).unwrap() == cut);
+    }
+    #[test]
+    fn a_recoverable_but_different_volume_map_is_not_a_creation_receipt() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let mut pool =
+            LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 32 * BLOCK).unwrap();
+        let g = pool.revision().unwrap();
+        let mut volume = pool.stage_empty_volume(id, g, BLOCK).unwrap();
+        // Both the empty published map and this staged data frame verify. The
+        // intended catalog says the frame is linked, but the manifest does not.
+        let placement = pool
+            .member
+            .persist_frame(key(id, Kind::Data, 0, g), &vec![7; MAX_PAYLOAD])
+            .unwrap();
+        volume.chunks.insert(0, placement);
+        let mut intended = pool.catalog.clone();
+        intended.insert(id.0, Dataset::Volume(volume));
+        assert!(matches!(
+            pool.commit_dataset_using(intended, g, FreshMember::publish_root),
+            Err(Error::ReadbackMismatch)
+        ));
+        assert!(matches!(pool.revision(), Err(Error::WriterFenced)));
+        assert!(!pool.catalog.contains_key(&id.0));
+        drop(pool);
+        let reader = MemberReader::open(&path, owner).unwrap();
+        let actual = reader.recover_pool(g.get()).unwrap();
+        assert_eq!(actual.stamp().generation, g);
+        assert_eq!(actual.read_volume(id, 0, 1).unwrap(), [0]);
+    }
+
     #[test]
     fn lost_flush_reply_cannot_reuse_a_success_or_continue_on_the_owner() {
         let t = tempfile::tempdir().unwrap();
@@ -883,7 +965,7 @@ mod tests {
                     updates: &updates,
                 }),
                 FreshMember::persist_frame,
-                FreshMember::publish_root,
+                |w, r, _| w.publish_root(r),
             );
             assert!(
                 matches!(result, Err(Error::InvalidVolume)),
@@ -1395,7 +1477,7 @@ mod tests {
                     Err(std::io::Error::other("lost allocator flush reply"))
                 })
             },
-            FreshMember::publish_root,
+            |w, r, _| w.publish_root(r),
         );
         assert!(matches!(fail, Err(Error::Io(_))));
         assert!(p.catalog.contains_key(&fs.0));

@@ -76,7 +76,7 @@ type Inodes = BTreeMap<NonZeroU64, FileData>;
 fn prune_last_link(names: &Names, inodes: &mut Inodes, candidate: Option<NonZeroU64>) -> bool {
     include!("last_link.inc")
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Filesystem {
     pub(super) manifest: FramePlacement,
     dir: FramePlacement,
@@ -345,7 +345,9 @@ impl LocalPool {
         s.manifest = self.stage_manifest(id, g, s.dir, s.table)?;
         let mut catalog = self.catalog.clone();
         catalog.insert(id.0, Dataset::Filesystem(s));
-        self.commit_using(catalog, g, None, FreshMember::persist_frame, publish)
+        self.commit_using(catalog, g, None, FreshMember::persist_frame, |w, r, _| {
+            publish(w, r)
+        })
     }
     pub fn create_filesystem(&mut self, id: DatasetId) -> Result<RootStamp, Error> {
         self.create_dataset(id, DatasetSpec::Filesystem)

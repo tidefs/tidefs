@@ -14,21 +14,9 @@ pub(super) fn checked(
             stamp,
             roots: prior_roots,
         };
-        let next = stamp
-            .generation
-            .checked_add(1)
-            .ok_or(Error::RootGenerationExhausted)?;
         preview(writer.reader(), prior_roots, roots)?;
         let written = labels(writer, roots)?;
-        if written.generation != next {
-            return Err(Error::InvalidRoot);
-        }
-        let (view, _) = writer.reader().recover_checked(next.get(), |scan| {
-            scan.held_after(prior, written, roots).map(|_| ())
-        })?;
-        if view.first_free != writer.next {
-            return Err(Error::InvalidAllocation);
-        }
+        let view = writer.published_view(prior, written, roots)?;
         confirm(&view, prior_roots)?;
         Ok(written)
     })();
