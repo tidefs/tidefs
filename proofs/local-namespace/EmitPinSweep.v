@@ -8,13 +8,11 @@ Fixpoint expression g (a b : string) := match g with First => a | Second => b
 Definition render_external := expression external_guard
   "lookups.contains_key(&n.get())"
   "handles.values().any(|o| matches!(o, Open::File { ino, .. } if *ino == n.get()))".
-Definition render_sweep := "pins.retain(|n, h| {
-    let keep = " ++ expression retention_guard "live.inodes.contains_key(n)" "referenced(*n)" ++ ";
-    if !keep {
-        pool.handles.pins.remove(&h.serial);
-    }
-    keep
-})".
+(* The session samples external references during planning, never during commit. *)
+Definition render_sweep := "pins.iter().filter_map(|(n, h)| {
+    let keep = " ++ expression retention_guard "names.values().any(|id| id == n)" "referenced(*n)" ++ ";
+    (!keep).then_some((*n, h.serial))
+}).collect()".
 Set Printing Width 2000.
 Redirect "pin-external" Eval vm_compute in render_external.
 Redirect "pin-sweep" Eval vm_compute in render_sweep.

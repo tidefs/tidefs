@@ -210,13 +210,33 @@ impl AttachedNamespace {
         let State::Edit { pool, id, pins } = &mut self.0 else {
             return Err(Error::ReadOnly);
         };
-        pool.member.require_writer()?;
-        if pins.len() >= OpenFiles::LIMIT {
-            let live = fs(&pool.catalog, *id)?;
-            include!("pin_sweep.inc");
+        let (stamp, p, (serial, retire)) = pool.insert_file(*id, name, &[], |handles, names| {
+            let retire: Vec<_> = if pins.len() >= OpenFiles::LIMIT {
+                include!("pin_sweep.inc")
+            } else {
+                Vec::new()
+            };
+            // Every retired slot belongs to a distinct current attachment token.
+            // FileHandle is not Clone, and the maps stay exclusively borrowed.
+            for (n, _) in &retire {
+                let h = &pins[n];
+                if h.dataset != *id || h.inode != *n {
+                    return Err(Error::InvalidNamespace);
+                }
+                handles.entry(h)?;
+            }
+            let count = handles
+                .pins
+                .len()
+                .checked_sub(retire.len())
+                .ok_or(Error::InvalidNamespace)?;
+            Ok((handles.next_serial(count)?, retire))
+        })?;
+        // An unsuccessful or uncertain publication never changes session ownership.
+        for (n, h) in retire {
+            pins.remove(&n);
+            pool.handles.pins.remove(&h);
         }
-        let serial = pool.handles.next_serial()?;
-        let (stamp, p) = pool.insert_file(*id, name, &[])?;
         pins.insert(
             stamp.generation,
             pool.handles.pin(serial, *id, stamp.generation, p),
@@ -267,6 +287,78 @@ impl AttachedNamespace {
 #[cfg(test)]
 mod barrier_tests {
     use super::*;
+
+    #[test]
+    fn refused_create_keeps_both_pin_tables_until_a_birth_is_acknowledged() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let mut p =
+            LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 2048).unwrap();
+        p.create_filesystem(id).unwrap();
+        p.create_file(id, b"named", b"initial").unwrap();
+        drop(p);
+        let mut ns = AttachedNamespace::writable(&path, owner, id, 0).unwrap();
+        let mut past = Vec::new();
+        for _ in 1..OpenFiles::LIMIT {
+            let n = ns.create(b"temporary", |_| true).unwrap();
+            ns.unlink(b"temporary").unwrap();
+            past.push(n);
+        }
+        let stamp = ns.barrier(None).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            ns.create(b"named", |_| panic!(
+                "a verified collision must not start a sweep"
+            )),
+            Err(Error::NameExists)
+        ));
+        assert!(matches!(
+            ns.create(b"fresh", |_| true),
+            Err(Error::ProfileLimit)
+        ));
+        let tables = |ns: &AttachedNamespace| {
+            let State::Edit { pool, pins, .. } = &ns.0 else {
+                unreachable!()
+            };
+            (
+                pins.iter().map(|(n, h)| (*n, h.serial)).collect::<Vec<_>>(),
+                pool.handles.pins.keys().copied().collect::<Vec<_>>(),
+            )
+        };
+        let old = tables(&ns);
+        assert_eq!(old.0.len(), OpenFiles::LIMIT);
+        assert_eq!(old.1.len(), OpenFiles::LIMIT);
+        let State::Edit { pool, .. } = &mut ns.0 else {
+            unreachable!()
+        };
+        let last = pool.handles.last;
+        pool.handles.last = u64::MAX;
+        assert!(matches!(
+            ns.create(b"fresh", |n| n == past[0]),
+            Err(Error::ProfileLimit)
+        ));
+        assert_eq!(tables(&ns), old);
+        assert!(std::fs::read(&path).unwrap() == before);
+        assert_eq!(ns.barrier(None).unwrap(), stamp);
+        let State::Edit { pool, .. } = &mut ns.0 else {
+            unreachable!()
+        };
+        assert_eq!(pool.handles.last, u64::MAX);
+        pool.handles.last = last;
+        let fresh = ns.create(b"fresh", |n| n == past[0]).unwrap();
+        assert_eq!(ns.lookup(b"fresh").unwrap(), fresh);
+        ns.check_file(past[0]).unwrap();
+        assert!(matches!(ns.check_file(past[1]), Err(Error::NameNotFound)));
+        let after = tables(&ns);
+        assert_eq!(after.0.len(), 3);
+        assert_eq!(after.1.len(), 3);
+        assert_eq!(after.1.last(), Some(&(last + 1)));
+    }
 
     #[test]
     fn a_stale_version_cannot_answer_a_linked_inode_even_when_both_caches_agree() {

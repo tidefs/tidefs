@@ -4,7 +4,7 @@ Require Import HandleSerial.
 Local Open Scope string_scope.
 Definition render_admission a := match a with NoSlot => "None"
   | CheckedSuccessor => "self.last.checked_add(1)" end.
-Definition render_serial := "if self.pins.len() >= Self::LIMIT {
+Definition render_serial := "if count >= Self::LIMIT {
     " ++ render_admission (choose_serial true) ++ "
 } else {
     " ++ render_admission (choose_serial false) ++ "

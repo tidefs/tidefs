@@ -171,7 +171,7 @@ pub(super) struct OpenFiles {
 struct PlannedSerial(u64);
 impl OpenFiles {
     const LIMIT: usize = 128;
-    fn next_serial(&self) -> Result<PlannedSerial, Error> {
+    fn next_serial(&self, count: usize) -> Result<PlannedSerial, Error> {
         include!("handle_serial.inc")
             .map(PlannedSerial)
             .ok_or(Error::ProfileLimit)
@@ -356,25 +356,29 @@ impl LocalPool {
         name: &[u8],
         bytes: &[u8],
     ) -> Result<RootStamp, Error> {
-        self.insert_file(id, name, bytes).map(|(stamp, _)| stamp)
+        self.insert_file(id, name, bytes, |_, _| Ok(()))
+            .map(|(stamp, _, ())| stamp)
     }
-    fn insert_file(
+    // Direct and attached creation use the same verified name decision. A session
+    // may plan a handle here but must not change its pin tables until publication.
+    fn insert_file<P>(
         &mut self,
         id: DatasetId,
         name: &[u8],
         bytes: &[u8],
-    ) -> Result<(RootStamp, FileData), Error> {
+        plan: impl FnOnce(&OpenFiles, &Names) -> Result<P, Error>,
+    ) -> Result<(RootStamp, FileData, P), Error> {
         let g = self.revision()?;
         valid_name(name)?;
+        fs(&self.catalog, id)?; // An unknown dataset is a caller error, not a damaged held filesystem.
+        let names = directory_observation::read(self, id)?;
+        file_birth::admit(&names, name)?;
+        let resources = plan(&self.handles, &names)?;
         let s = fs(&self.catalog, id)?.clone();
-        if s.names.contains_key(name) {
-            return Err(Error::NameExists);
-        }
-        if s.names.len() >= Tree::Names.limit() || s.inodes.len() >= Tree::Inodes.limit() {
-            return Err(Error::ProfileLimit);
-        }
         let p = self.stage_file_data(id, g, g, None, FileEdit::write(bytes.len(), 0, bytes))?;
-        self.finish_birth(id, name, bytes, g, p, s, FreshMember::publish_root)
+        let (stamp, file) =
+            self.finish_birth(id, name, bytes, g, p, s, FreshMember::publish_root)?;
+        Ok((stamp, file, resources))
     }
     fn finish_birth(
         &mut self,
@@ -627,7 +631,7 @@ impl LocalPool {
     pub fn open_file(&mut self, id: DatasetId, name: &[u8]) -> Result<FileHandle, Error> {
         self.member.require_writer()?;
         let (n, p) = fs(&self.catalog, id)?.lookup(name)?;
-        let serial = self.handles.next_serial()?;
+        let serial = self.handles.next_serial(self.handles.pins.len())?;
         Ok(self.handles.pin(serial, id, n, p.clone()))
     }
     pub fn read_handle(&mut self, h: &FileHandle) -> Result<Vec<u8>, Error> {
@@ -802,6 +806,48 @@ mod tests {
             view.read_named_file(id, b"free"),
             Err(Error::NameNotFound)
         ));
+    }
+
+    #[test]
+    fn create_checks_held_metadata_before_reporting_a_cached_collision() {
+        use std::os::unix::fs::FileExt;
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let mut p = LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + 48 * BLOCK).unwrap();
+        p.create_filesystem(id).unwrap();
+        let tip = p.create_file(id, b"taken", b"original").unwrap();
+        assert!(matches!(
+            p.create_file(DatasetId([9; 16]), b"taken", b""),
+            Err(Error::FilesystemNotFound)
+        ));
+        let off =
+            fs(&p.catalog, id).unwrap().table.offset + tidefs_canonical_frame::HEADER_BYTES as u64;
+        let raw = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let mut saved = [0];
+        raw.read_exact_at(&mut saved, off).unwrap();
+        raw.write_all_at(&[saved[0] ^ 1], off).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            p.create_file(id, b"taken", b"replacement"),
+            Err(Error::Frame(_))
+        ));
+        assert!(matches!(p.sync_directory(id), Err(Error::WriterFenced)));
+        assert!(std::fs::read(&path).unwrap() == before);
+        drop(p);
+        raw.write_all_at(&saved, off).unwrap();
+        let reader = MemberReader::open(&path, owner).unwrap();
+        let view = reader.recover_pool(tip.generation.get()).unwrap();
+        assert_eq!(view.stamp(), tip);
+        assert_eq!(view.read_named_file(id, b"taken").unwrap(), b"original");
     }
 
     #[test]
