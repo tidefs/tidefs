@@ -80,6 +80,8 @@ check('FileResizeCommit', 'crates/tidefs-block-volume-adapter-core/src/file_resi
       ('publish_iff', 'final_agreement', 'failure_preserves', 'no_early_publication', 'retry_after_failure'))
 check('ResizePrepare', 'crates/tidefs-block-volume-adapter-core/src/resize_prepare.rs',
       ('live_exact', 'new_epoch_excludes_old', 'commit_consumes', 'refusal_preserves', 'append_exact'))
+check('QueueShape', 'apps/tidefs-block-volume-adapter-daemon/src/queue_shape.rs',
+      ('default_range', 'explicit_exact', 'queue_setup_exact', 'admitted_slot_bounds'))
 check('ServePreflight', 'apps/tidefs-block-volume-adapter-daemon/src/serve_preflight.rs',
       ('reject_no_effect', 'open_exactly_on_grant', 'ValueSlot.accepting_exact',
        'serve_independent_of_args', 'diagnostic_requests_only_flag'))
