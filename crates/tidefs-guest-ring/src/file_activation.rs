@@ -241,6 +241,22 @@ pub fn serve_authorized_rename_peer(
         Some((Grant::Rename, digest)),
     )
 }
+/// Bound regular-file writes, with no permission to edit directory entries.
+pub fn serve_authorized_write_peer(
+    peer: UnixStream,
+    approved_ram: &File,
+    window: FileRamWindow,
+    config: FileExportConfig<'_>,
+    digest: [u8; 32],
+) -> Result<Option<FileQueueBases>> {
+    serve_with_access(
+        peer,
+        approved_ram,
+        window,
+        config,
+        Some((Grant::Write, digest)),
+    )
+}
 fn serve_with_access(
     peer: UnixStream,
     approved_ram: &File,

@@ -476,3 +476,6 @@ mod statfs;
 
 #[path = "file_directory_tests.rs"]
 mod directory_tests;
+
+#[path = "file_write_ring_tests.rs"]
+mod write_ring;

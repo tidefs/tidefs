@@ -63,9 +63,27 @@ static int replace_and_sync(void)
     return close(installed) || close(dst) || close(src) || close(dir);
 }
 
+/* Stop with the writable descriptor still open. No RELEASE or unmount may
+   make a missing file barrier look successful. */
+static int overwrite_and_wait(void)
+{
+    int fd = open("/mnt/records", O_RDWR);
+    if (fd < 0) { perror("open records O_RDWR"); return 1; }
+    unsigned char patch[97], actual[97];
+    for (unsigned i = 0; i < sizeof(patch); i++) patch[i] = (unsigned char)(i * 43);
+    if (pwrite(fd, patch, sizeof(patch), 193) != sizeof(patch)) { perror("pwrite records"); return 1; }
+    if (fsync(fd)) { perror("fsync records"); return 1; }
+    if (pread(fd, actual, sizeof(actual), 193) != sizeof(actual) || memcmp(actual, patch, sizeof(patch))) {
+        fputs("wrong data on read/write descriptor\n", stderr); return 1;
+    }
+    puts("TIDEFS-MOUNT:write-synced"); fflush(stdout);
+    for (;;) pause();
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
+    if (!strcmp(argv[1], "--overwrite-and-wait")) return overwrite_and_wait();
     if (!strcmp(argv[1], "--replace-and-sync")) return replace_and_sync();
     if (!strcmp(argv[1], "--unlink-and-sync")) return unlink_and_sync();
     int fd = open(argv[1], O_RDONLY | O_DIRECTORY);

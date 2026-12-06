@@ -43,6 +43,12 @@ The supervisor can grant rename **instead of** unlink for the selected root. Bot
 
 The [mounted replacement test](../../../validation/guest-virtiofs/README.md#rename-and-worker-loss) checks both open inodes across replacement and verifies the recovered directory and contents after killing the worker following a successful directory `fsync`. This establishes one local process-loss history, not power-loss or distributed durability.
 
+### Implemented guest data writes
+
+A separate `--allow-write` grant permits writes to existing regular files, not edits to the root directory. A writable open records the inode and access mode; subsequent requests cannot grant write access to a read-only or released handle. The worker checks all input and output extents for overlap, snapshots the input bytes in descriptor order, then calls the shared namespace writer. A failed operation does not return a successful byte count. The current canonical file-size limit is 4,032 bytes; append, truncate, create and writeback caching are outside this profile.
+
+The [mounted file-write test](../../../validation/guest-virtiofs/README.md#file-write-and-worker-loss) verifies exact recovery after a successful `fsync` and worker process loss, before close or unmount. The [Rocq policy](../../../proofs/virtiofs-write/FileWrite.v) checks the write admission conditions and supplies the guard compiled into the receiver. Neither result establishes hardware durability or a full writable POSIX mount.
+
 ## vhost-user-blk: sectors, not files
 
 Candidate baseline: one writable attachment and a single request queue. Use 512-byte protocol sector addressing; advertise the logical block size (reference 4 KiB) and fixed segment limits. Capacity is an integer count of protocol sectors. Validate complete range and capacity arithmetic. Online growth requires negotiated vhost-user `CONFIG` and `BACKEND_REQ`, a configured backend-request channel, and a frontend that can notify the guest and reread the capacity. Publish the larger storage size durably first, then signal configuration change. Without the complete path, require detach/reprobe. Baseline refuses online shrink. Offline shrink requires no protected references to truncated space and clear operator consent. Device ID identifies this export, not the physical backing path.

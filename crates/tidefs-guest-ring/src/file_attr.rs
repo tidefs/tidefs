@@ -8,19 +8,22 @@ fn encode(node: u64, fields: PosixAttrs) -> [u8; 88] {
     include!("file-stat-attr.inc")
 }
 
-pub(super) fn entry(id: u64, size: u32, links: u32, owner: (u32, u32)) -> [u8; 128] {
-    // The attachment is immutable: no node reuse. Both cache TTLs are zero.
+pub(super) fn entry(id: u64, size: u32, links: u32, persona: Persona) -> [u8; 128] {
+    // No node reuse on these exports. Both cache TTLs are zero.
     let mut outbuf = [0; 128];
     outbuf[..8].copy_from_slice(&id.to_le_bytes());
     outbuf[8..16].copy_from_slice(&1u64.to_le_bytes());
-    let attr = encode(id, PosixAttrs::canonical_file(owner, false, size, links));
+    let attr = encode(
+        id,
+        PosixAttrs::canonical_file(persona.owner, persona.grant == Grant::Write, size, links),
+    );
     include!("file-stat-entry.inc");
     outbuf
 }
 
 pub(super) fn observe(
     view: &mut AttachedNamespace,
-    owner: (u32, u32),
+    persona: Persona,
     request_owner: (u32, u32),
     node: u64,
     (flags, fh): (u32, u64),
@@ -28,6 +31,7 @@ pub(super) fn observe(
     handles: &file_handles::Handles,
 ) -> std::result::Result<[u8; 104], i32> {
     // Interpret fh only for GETATTR_FH. Neither lookup nor open grants credentials.
+    let owner = persona.owner;
     let refs = credits.count(node);
     let error: Option<i32> = include!("handle-stat-gate.inc");
     if let Some(errno) = error {
@@ -37,7 +41,7 @@ pub(super) fn observe(
     let (size, links) = view.info(id).map_err(|_| 5)?;
     Ok(out(
         node,
-        PosixAttrs::canonical_file(owner, false, size, links),
+        PosixAttrs::canonical_file(persona.owner, persona.grant == Grant::Write, size, links),
     ))
 }
 

@@ -31,3 +31,9 @@ Only the configured guest UID/GID pair may unlink a regular file from the canoni
 Use `--allow-rename HEX_ROOT_DIGEST` **instead of** `--allow-unlink` to authorize renames between regular-file names in the same canonical root. The same exclusive lock, exact-root check and guest UID/GID restriction apply. The two flags cannot be combined. A rename-only guest cannot call `unlink`, but **it can remove the last name of a destination file by replacing it**. Do not grant rename if existing destinations must be protected. `RENAME_NOREPLACE` protects an existing destination for that particular request; it is not an export-wide policy.
 
 Ordinary replacement, `RENAME_NOREPLACE`, and `RENAME_EXCHANGE` use the host namespace writer. The worker does not emulate replacement with an unlink followed by a move. A lost reply still has an unknown outcome; inspect the recovered namespace rather than retrying blindly. File creation and data writes remain unsupported.
+
+### Grant writes to existing files
+
+Append `--allow-write HEX_ROOT_DIGEST` instead of either namespace grant. The worker takes exclusive custody of the selected filesystem. The configured guest owner can open existing regular files for reading, writing, or both. The root directory stays read-only. This grant does not allow creation, rename, or unlink. Opening a file for append or truncation is unsupported.
+
+Each write must match the inode and access mode of a live handle. The worker copies at most one page of input from the guest before calling the canonical file writer; it returns a byte count only after the writer succeeds. The current single-frame file format holds at most 4,032 bytes per file. A write ending beyond that limit returns `EFBIG`. `fsync` on a writable handle checks the storage backend; guest writeback caching is not negotiated.

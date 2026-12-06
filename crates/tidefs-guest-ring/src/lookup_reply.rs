@@ -140,6 +140,7 @@ pub(crate) enum Grant {
     ReadOnly,
     Unlink,
     Rename,
+    Write,
 }
 #[derive(Clone, Copy)]
 struct Persona {
@@ -149,6 +150,8 @@ struct Persona {
 
 #[path = "file_rename.rs"]
 mod file_rename;
+#[path = "file_write.rs"]
+mod file_write;
 
 /// One locked dataset and one guest attachment's lookup counts. `open` is read-only. The
 /// guest uid/gid select an export persona, never credentials on the host.
@@ -394,7 +397,8 @@ fn ordinary(
     let word = |i: usize| u32::from_le_bytes(h[i..i + 4].try_into().unwrap());
     let wide = |i: usize| u64::from_le_bytes(h[i..i + 8].try_into().unwrap());
     let unique = wide(8);
-    if word(0) as usize != 40 + input.len()
+    if word(0) as usize != 40 + input.len() + chain.payload_len
+        || (word(4) != 16 && chain.payload_len != 0)
         || unique == 0
         || unique >> 63 != 0
         || h[36..38] != [0; 2]
@@ -417,6 +421,36 @@ fn ordinary(
         return Err(invalid("unsupported segmented reply"));
     }
     match (word(4), input.len(), chain.capacity) {
+        (16, 40, 8) => {
+            let mut raw = [0; 40];
+            mem.read_slice(&mut raw, input.start)
+                .map_err(io::Error::other)?;
+            let mut payload = Vec::with_capacity(chain.payload_len);
+            for r in &chain.payload {
+                let start = payload.len();
+                payload.resize(start + r.len(), 0);
+                mem.read_slice(&mut payload[start..], r.start)
+                    .map_err(io::Error::other)?;
+            }
+            return match file_write::apply(
+                view,
+                handles,
+                persona,
+                request_owner,
+                node,
+                &raw,
+                &payload,
+            ) {
+                Ok(n) => {
+                    let mut bytes = [0; 8];
+                    bytes[..4].copy_from_slice(&n.to_le_bytes());
+                    let written = 24;
+                    let errno = 0;
+                    include!("read-data.inc")
+                }
+                Err(errno) => include!("lookup-negative.inc"),
+            };
+        }
         (12 | 45, _, 0) => {
             let mut raw = [0; file_rename::MAX_ARG];
             let arg = &mut raw[..input.len()];
@@ -545,7 +579,7 @@ fn ordinary(
                 })
             } else {
                 handles.open(
-                    owner,
+                    persona,
                     request_owner,
                     node,
                     flags,
@@ -619,8 +653,13 @@ fn ordinary(
                 } else {
                     handles.release_dir(node, fh).err().unwrap_or(0)
                 }
-            } else if handles.abi.normalize(flags) != 0 || special != 0 {
+            } else if special != 0
+                || handles.access_flags(flags) > 2
+                || (persona.grant != Grant::Write && handles.abi.normalize(flags) != 0)
+            {
                 95
+            } else if handles.mode(node, fh) != Some(handles.access_flags(flags)) {
+                9
             } else {
                 handles.release(node, fh).err().unwrap_or(0)
             };
@@ -632,12 +671,12 @@ fn ordinary(
                 .map_err(io::Error::other)?;
             let flags = u32::from_le_bytes(raw[..4].try_into().unwrap());
             let body = if node == 1 {
-                root_getattr::observe(view, owner, request_owner, node, flags)
+                root_getattr::observe(view, persona, request_owner, node, flags)
             } else {
                 let fh = u64::from_le_bytes(raw[8..16].try_into().unwrap());
                 file_attr::observe(
                     view,
-                    owner,
+                    persona,
                     request_owner,
                     node,
                     (flags, fh),
@@ -679,7 +718,7 @@ fn ordinary(
             _ => 5,
         })?;
         let id = file.inode.get();
-        let entry = file_attr::entry(id, file.size, file.links, owner);
+        let entry = file_attr::entry(id, file.size, file.links, persona);
         Ok((id, entry))
     })();
     match resolved.and_then(|(id, entry)| include!("lookup-prepare.inc")) {

@@ -4,6 +4,8 @@ use super::*;
 pub(super) struct Chain {
     // Input header, input argument, output header, in descriptor order.
     pub prefix: [Range<usize>; 3],
+    pub payload: Vec<Range<usize>>,
+    pub payload_len: usize,
     pub body: Vec<Range<usize>>,
     pub capacity: usize,
 }
@@ -26,6 +28,8 @@ pub(super) fn spans(
 ) -> Result<Frame> {
     let mut prefix: [Range<usize>; 3] = std::array::from_fn(|_| 0..0);
     let mut body = Vec::new();
+    let mut payload = Vec::new();
+    let mut payload_len: usize = 0;
     let mut seen = 0u128;
     let mut total = 0usize;
     let mut part = 0;
@@ -45,7 +49,16 @@ pub(super) fn spans(
         // A no-argument request with a body reply skips the input slot. Keep
         // the range empty so dispatch must explicitly accept input length 0.
         let skip_arg = include!("statfs-tail.inc");
-        let valid = short
+        // Only a 40-byte WRITE argument may have further device-readable
+        // extents. Keep them separate from the reply, including alias checks.
+        let data = part == 2
+            && prefix[1].len() == 40
+            && flags == 1
+            && len > 0
+            && payload.len() < MAX_DATA_SEGMENTS as usize
+            && payload_len.saturating_add(len) <= 4096;
+        let valid = data
+            || short
             || skip_arg
             || match part {
                 0 => flags == 1 && len == 40,
@@ -68,10 +81,17 @@ pub(super) fn spans(
             .iter()
             .chain(peer)
             .chain(&prefix[..part.min(3)])
+            .chain(&payload)
             .chain(&body)
             .any(|prev| overlaps(prev, &r))
         {
             return Err(invalid("ordinary extents overlap"));
+        }
+        if data {
+            payload_len += len;
+            payload.push(r);
+            i = u16::from_le_bytes(d[14..].try_into().unwrap());
+            continue;
         }
         if short {
             return Ok(Frame::HeaderOnly {
@@ -91,6 +111,8 @@ pub(super) fn spans(
         if flags == 2 {
             return Ok(Frame::WithArgument(Chain {
                 prefix,
+                payload,
+                payload_len,
                 body,
                 capacity: total,
             }));

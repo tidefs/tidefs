@@ -309,15 +309,27 @@ mod linux {
     fn synced_guest_replace_survives_worker_loss() {
         mount_probe(Probe::RenameCut);
     }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn synced_guest_file_write_survives_worker_loss() {
+        mount_probe(Probe::WriteCut);
+    }
     #[derive(PartialEq, Eq, Clone, Copy)]
     enum Probe {
         ReadOnly,
         Unlink,
         RenameCut,
+        WriteCut,
     }
     fn mount_probe(probe: Probe) {
         let edit = probe != Probe::ReadOnly;
-        let cut = probe == Probe::RenameCut;
+        let write = probe == Probe::WriteCut;
+        let cut = write || probe == Probe::RenameCut;
+        let completed = if write {
+            "TIDEFS-MOUNT:write-synced"
+        } else {
+            "TIDEFS-MOUNT:replace-synced"
+        };
         const FIXTURE_BYTES: u64 = 2 * LABEL_AREA_BYTES + 1024 * 1024;
         let kernel = asset("TIDEFS_PROBE_KERNEL");
         let initrd = asset("TIDEFS_PROBE_INITRD");
@@ -407,7 +419,9 @@ mod linux {
         .arg(initrd)
         .args([
             "-append",
-            if cut {
+            if write {
+                "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4 tidefs_probe=write"
+            } else if cut {
                 "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4 tidefs_probe=rename"
             } else if edit {
                 "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4 tidefs_probe=unlink"
@@ -460,7 +474,9 @@ mod linux {
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>();
-                cmd.arg(if cut {
+                cmd.arg(if write {
+                    "--allow-write"
+                } else if cut {
                     "--allow-rename"
                 } else {
                     "--allow-unlink"
@@ -501,7 +517,7 @@ mod linux {
                 use std::os::unix::process::ExitStatusExt;
                 loop {
                     let trace = log(&serial)?;
-                    if trace.lines().any(|l| l == "TIDEFS-MOUNT:replace-synced") {
+                    if trace.lines().any(|l| l == completed) {
                         break;
                     }
                     if worker.0.try_wait()?.is_some()
@@ -509,7 +525,7 @@ mod linux {
                         || Instant::now() >= end
                     {
                         return Err(io::Error::other(format!(
-                            "replacement marker missing: {}, guest: {trace}",
+                            "completion marker missing: {}, guest: {trace}",
                             log(&worker_err)?
                         )));
                     }
@@ -548,13 +564,33 @@ mod linux {
                 .filter_map(|s| s.strip_prefix("TIDEFS-MOUNT:"));
             assert!(
                 matches!(backend, Ok(None))
-                    && marks.eq(["rename-mounted", "replace-synced"])
+                    && marks.eq(if write {
+                        ["write-mounted", "write-synced"]
+                    } else {
+                        ["rename-mounted", "replace-synced"]
+                    })
                     && lock_trace.eq(["waiting", "continued"]),
                 "replacement cut: {backend:?}; QEMU {status:?} {diag}; guest {serial}"
             );
             let mut view =
                 AttachedNamespace::read_only(&member, id, dataset, stamp.generation.get() + 2)
                     .unwrap();
+            if write {
+                let mut expected = (0..63)
+                    .map(|i| format!("{i:04}\0{:059}", i + 1))
+                    .collect::<String>()
+                    .into_bytes();
+                for (i, b) in expected[193..290].iter_mut().enumerate() {
+                    *b = (i * 43) as u8;
+                }
+                let records = view.lookup(b"records").unwrap();
+                assert_eq!(view.read(records, 0, 4096).unwrap(), expected);
+                let other = view.lookup(b"other").unwrap();
+                assert_eq!(view.read(other, 0, 16).unwrap(), b"second");
+                assert_eq!(view.entries().unwrap().len(), 2);
+                eprintln!("mounted write: killed worker with file open after fsync; recovered exact 4032 bytes and neighbor");
+                return;
+            }
             assert!(matches!(view.lookup(b"records"), Err(Error::NameNotFound)));
             let n = view.lookup(b"other").unwrap();
             let expected: String = (0..63).map(|i| format!("{i:04}\0{:059}", i + 1)).collect();

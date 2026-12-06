@@ -103,3 +103,14 @@ cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test moun
 ```
 
 The guest holds both files open. It observes `EPERM` on explicit unlink and `EEXIST` on `RENAME_NOREPLACE`, then replaces `other` with `records`. A new open of `other` resolves to the source inode; the original descriptor for `other` still reads `second`. After the directory `fsync` completes, the guest reports success and stays mounted. The host sends `SIGKILL` to the worker before stopping QEMU. An independent host reader then requires exactly one name (`other`) and checks all 4,032 recovered bytes. The cut is backend process loss, not a physical power cut. The unlink-only mounted test separately checks that rename returns `EPERM`.
+
+## File write and worker loss
+
+With the same disposable kernel, initramfs, and worker, run:
+
+```sh
+cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test mounted_virtiofs \
+  linux::synced_guest_file_write_survives_worker_loss -- --exact --ignored --nocapture
+```
+
+The guest opens `records` for reading and writing, overwrites 97 bytes at offset 193, calls `fsync`, and reads the new bytes back through the same descriptor. It keeps the descriptor open and the filesystem mounted. Only after the success marker does the host kill the worker. A fresh host reader compares the entire 4,032-byte file, including its unchanged prefix and suffix, and checks the contents and name of its neighbor. This test does not simulate loss of host power or failure during an unacknowledged write.

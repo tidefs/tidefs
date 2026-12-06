@@ -38,8 +38,14 @@ impl Read {
             read_flags,
             flags,
         } = *self;
-        let flags = handles.abi.normalize(flags);
-        let held = handles.holds(node, fh);
+        let mode = handles.mode(node, fh);
+        let supplied = flags & 3;
+        let flags = if mode == Some(2) && supplied == 2 {
+            handles.abi.normalize(flags & !3)
+        } else {
+            handles.abi.normalize(flags)
+        };
+        let held = matches!(mode,Some(m @ (0|2)) if m==supplied);
         let refused: Option<i32> = include!("read-gate.inc");
         if let Some(errno) = refused {
             return Err(errno);
