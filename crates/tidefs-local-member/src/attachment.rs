@@ -89,7 +89,7 @@ impl AttachedNamespace {
             State::Read(v) => v.read_at(n, offset, size),
             State::Edit { pool, pins, .. } => {
                 let h = pins.get(&n).ok_or(Error::NameNotFound)?;
-                let bytes = pool.read_handle(h).inspect_err(|_| pool.member.fence())?;
+                let bytes = pool.read_handle(h)?;
                 let start = offset.min(bytes.len() as u64) as usize;
                 let end = start.saturating_add(size as usize).min(bytes.len());
                 Ok(bytes[start..end].to_vec())
@@ -114,10 +114,26 @@ impl AttachedNamespace {
             .filter(|v| *v <= MAX_PAYLOAD as u64)
             .ok_or(Error::FileTooLarge)? as usize;
         pool.reserve(5)?;
-        let mut bytes = pool.read_handle(h).inspect_err(|_| pool.member.fence())?;
+        let mut bytes = pool.read_handle(h)?;
         bytes.resize(end.max(bytes.len()), 0);
         bytes[offset as usize..end].copy_from_slice(data);
         pool.replace_inode(*id, n, &bytes)?;
+        Ok(())
+    }
+    /// The mount has reserved a writable open handle, not a new inode. Never
+    /// use truncation to conceal a damaged source, even if its length is zero.
+    pub fn truncate_on_open(&mut self, n: NonZeroU64) -> Result<(), Error> {
+        let State::Edit { pool, id, pins } = &mut self.0 else {
+            return Err(Error::ReadOnly);
+        };
+        pool.member.require_writer()?;
+        let h = pins.get(&n).ok_or(Error::NameNotFound)?;
+        if !fs(&pool.catalog, *id)?.inodes.contains_key(&n) {
+            return Err(Error::DetachedWrite);
+        }
+        if !pool.read_handle(h)?.is_empty() {
+            pool.replace_inode(*id, n, &[])?;
+        }
         Ok(())
     }
     pub fn rename(&mut self, from: &[u8], to: &[u8], noreplace: bool) -> Result<(), Error> {

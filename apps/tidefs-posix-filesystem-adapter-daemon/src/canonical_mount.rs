@@ -73,6 +73,7 @@ mod linux {
     const ROOT: u64 = 1;
     struct Adapter {
         view: AttachedNamespace,
+        atomic_trunc: bool,
         next: u64,
         handles: BTreeMap<u64, Open>,
         uid: u32,
@@ -162,6 +163,15 @@ mod linux {
         }
     }
     impl Filesystem for Adapter {
+        fn init(&mut self, _: &Request<'_>, config: &mut fuser::KernelConfig) -> Result<(), i32> {
+            self.atomic_trunc = self.view.is_writable()
+                && config
+                    .add_capabilities(fuser::consts::FUSE_ATOMIC_O_TRUNC)
+                    .is_ok();
+            // Without this capability Linux may ask for SETATTR separately.
+            // Leave that operation unsupported; never acknowledge a size change.
+            Ok(())
+        }
         fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, r: ReplyEntry) {
             if parent != ROOT {
                 return r.error(libc::ENOTDIR);
@@ -187,19 +197,31 @@ mod linux {
             if !self.view.is_writable() && (mode != libc::O_RDONLY || flags & libc::O_TRUNC != 0) {
                 return r.error(libc::EROFS);
             }
-            if mode == 3 || flags & (libc::O_APPEND | libc::O_TRUNC) != 0 {
+            let truncate = flags & libc::O_TRUNC != 0;
+            if mode == 3
+                || flags & libc::O_APPEND != 0
+                || (truncate && (!self.atomic_trunc || mode == libc::O_RDONLY))
+            {
                 return r.error(libc::EOPNOTSUPP);
             }
             if ino == ROOT {
                 return r.error(libc::EISDIR);
             }
-            match self
-                .inode(ino)
-                .and_then(|_| self.register(Open::File { ino, mode }))
-            {
-                Ok(fh) => r.opened(fh, fuser::consts::FOPEN_DIRECT_IO),
-                Err(e) => r.error(e),
+            let n = match self.inode(ino) {
+                Ok(n) => n,
+                Err(e) => return r.error(e),
+            };
+            let fh = match self.register(Open::File { ino, mode }) {
+                Ok(fh) => fh,
+                Err(e) => return r.error(e),
+            };
+            if truncate {
+                if let Err(e) = self.view.truncate_on_open(n) {
+                    self.handles.remove(&fh);
+                    return r.error(errno(e));
+                }
             }
+            r.opened(fh, fuser::consts::FOPEN_DIRECT_IO);
         }
         fn read(
             &mut self,
@@ -414,6 +436,7 @@ mod linux {
             .map_err(|e| format!("canonical mount admission: {e}"))?;
         let adapter = Adapter {
             view,
+            atomic_trunc: false,
             next: 0,
             handles: BTreeMap::new(),
             uid: rustix::process::geteuid().as_raw(),

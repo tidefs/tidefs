@@ -394,9 +394,15 @@ impl LocalPool {
             session: Arc::downgrade(&self.handles.session),
         })
     }
-    pub fn read_handle(&self, h: &FileHandle) -> Result<Vec<u8>, Error> {
+    pub fn read_handle(&mut self, h: &FileHandle) -> Result<Vec<u8>, Error> {
         self.member.require_writer()?;
-        self.member.reader().read_frame(&self.handles.placement(h)?)
+        // A bad caller handle is not a media failure. Only fence after the
+        // checked handle has selected a real placement and its read fails.
+        let p = self.handles.placement(h)?;
+        self.member
+            .reader()
+            .read_frame(&p)
+            .inspect_err(|_| self.member.fence())
     }
     pub fn close_file(&mut self, h: FileHandle) -> Result<(), Error> {
         self.member.require_writer()?;

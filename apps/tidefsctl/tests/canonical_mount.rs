@@ -190,7 +190,72 @@ fn mounted_replace_preserves_open_inodes_and_reopens_through_read_only_mount() {
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_truncating_open_changes_the_pinned_inode_only_after_handle_admission() {
+    use std::os::unix::fs::FileExt;
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 24 * 4096).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    let initial = pool.create_file(FS, b"old", b"old secret tail").unwrap();
+    drop(pool);
+    let name = point.join("old");
+    let guard = mount(dir, true, initial.generation.get());
+    let old = fs::File::open(&name).unwrap();
+    let ino = old.metadata().unwrap().ino();
+    let trunc = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&name)
+    };
+    // Use up the mount's 128 file/dir handles, not the process fd limit.
+    let mut pins: Vec<_> = (1..128).map(|_| fs::File::open(&name).unwrap()).collect();
+    assert_eq!(trunc().unwrap_err().raw_os_error(), Some(24)); // EMFILE
+    let mut before = [0; 15];
+    old.read_exact_at(&mut before, 0).unwrap();
+    assert_eq!(&before, b"old secret tail");
+    pins.clear();
+    let writer = trunc().unwrap();
+    assert_eq!(writer.metadata().unwrap().ino(), ino);
+    assert_eq!(old.metadata().unwrap().size(), 0);
+    assert_eq!(old.read_at(&mut before, 0).unwrap(), 0);
+    writer.write_all_at(b"x", 2).unwrap();
+    writer.sync_all().unwrap();
+    let mut bytes = [0; 4];
+    assert_eq!(old.read_at(&mut bytes, 0).unwrap(), 3);
+    assert_eq!(&bytes[..3], b"\0\0x");
+    // After these two inode updates there is no space for a third. The
+    // failed open must undo its handle reservation and preserve the bytes.
+    assert_eq!(trunc().unwrap_err().raw_os_error(), Some(28)); // ENOSPC
+    assert_eq!(fs::read(&name).unwrap(), b"\0\0x");
+    drop(writer);
+    drop(old);
+    let dir = unmount(guard);
+    let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    let selected = reader.recover_pool(0).unwrap();
+    // Exactly takeover + truncate + write. Neither refusal published anything.
+    assert_eq!(
+        selected.stamp().generation.get(),
+        initial.generation.get() + 3
+    );
+    assert_eq!(selected.read_named_file(FS, b"old").unwrap(), b"\0\0x");
+    drop(reader);
+    drop(dir);
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
+    // Both paths must detect corruption independently. In particular, a
+    // truncating open cannot rely on an earlier read having fenced the writer.
+    for truncate_first in [false, true] {
+        corrupt_then_refuse(truncate_first);
+    }
+}
+
+fn corrupt_then_refuse(truncate_first: bool) {
     use std::os::unix::fs::FileExt;
     use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
     const DATA: &[u8] = b"private-test-corruption-marker";
@@ -236,8 +301,17 @@ fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
     drop(raw);
     // The requested byte itself is unchanged: accepting it from a cache or
     // validating only that range would conceal the damaged frame.
+    let first_error = if truncate_first {
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(point.join("old"))
+            .unwrap_err()
+    } else {
+        f.read_at(&mut b, 0).unwrap_err()
+    };
     for err in [
-        f.read_at(&mut b, 0).unwrap_err(),
+        first_error,
         f.sync_all().unwrap_err(),
         fs::rename(point.join("old"), point.join("new")).unwrap_err(),
     ] {
