@@ -493,3 +493,21 @@ and revision named in `gateware/frame/README.md`:
 ```sh
 proofs/frame-join/check.sh "$KOIKA_COQ_DIR"
 ```
+
+### Staging read credits
+
+`ReadCredits.credit_history` compares the two register entries with an
+independent list of reads owed a response. After any finite sequence of
+edges the lists agree up to order, including multiplicity. A reply removes
+at most one pre-edge token; issuing a read on that edge adds a new one.
+`drained_iff_no_debt` characterizes the empty indication, `request_iff_room`
+checks capacity before issue, and `reset_clears_validity` explains why reset
+is not evidence that a read returned. None requires eventual responses.
+
+Run `gateware/frame/rtl/check-read-credits.sh` (Rocq, Python 3; no Kôika
+build required). The script checks the theorems and compares the module
+emitted from their expressions with the one instantiated by the reader.
+Token equality is modeled over binary naturals; the port compares all 192
+bits of tag and address. The proof does not verify the printer, pin wiring,
+response source, four-state simulation or synthesis. The separate
+`gateware/frame/rtl/check-join.sh` exercises the wired module.

@@ -45,6 +45,13 @@ module read_drain_test;
     response_tag={64'd2,64'd1}; issue;
     response_tag={64'd4,64'd1}; abort_current; response_valid=0;
     if (reads_drained!==1) $fatal(1,"abort and exact response left phantom credit");
+    // Below the dispatch watermark: even if a caller reuses the same token
+    // twice, one response is not evidence that both reads have returned.
+    start(5); issue; abort_current; start(5); issue; abort_current;
+    response_valid=1; response_tag={64'd5,64'd1}; tick;
+    if (reads_drained!==0) $fatal(1,"one response discharged two equal tokens");
+    tick; response_valid=0;
+    if (reads_drained!==1) $fatal(1,"second response did not drain remaining token");
     $display("Issued reads drain across saturation, reverse returns and abort/response races"); $finish;
   end
 endmodule

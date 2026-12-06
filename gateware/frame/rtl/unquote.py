@@ -6,6 +6,7 @@ from pathlib import Path
 
 module, origin = {
     'frame': ('tidefs_frame_check', 'EmitFrameCheck.v from FrameCheck.v'),
+    'credits': ('tidefs_read_credits', 'EmitReadCredits.v from ReadCredits.v'),
     'round': ('tidefs_hash_round', 'EmitHashRound.v from FrameHash.v'),
 }[sys.argv[2] if len(sys.argv) > 2 else 'frame']
 match = re.fullmatch(rf'\s*= "(module {module}\(\n[^"\r]+\nendmodule\n)"\s*: string\s*',

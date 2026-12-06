@@ -5,10 +5,10 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/tidefs-rtl-join.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-set -- "$here/tidefs_join_completion.sv" "$here/tidefs_stage_reader.sv" "$here/tidefs_join_dispatch.sv" \
+set -- "$here/tidefs_read_credits.sv" "$here/tidefs_join_completion.sv" "$here/tidefs_stage_reader.sv" "$here/tidefs_join_dispatch.sv" \
     "$here/tidefs_frame_verify.sv" "$here/tidefs_frame_check.sv" \
     "$here/tidefs_frame_hash.sv" "$here/tidefs_hash_round.sv"
-iverilog -g2012 -Wall -s read_drain_test -o "$work/drain.vvp" "$here/read_drain_tb.sv" "$here/tidefs_stage_reader.sv"
+iverilog -g2012 -Wall -s read_drain_test -o "$work/drain.vvp" "$here/read_drain_tb.sv" "$here/tidefs_stage_reader.sv" "$here/tidefs_read_credits.sv"
 vvp "$work/drain.vvp"
 iverilog -g2012 -Wall -s watermark_test -o "$work/watermark.vvp" "$here/watermark_tb.sv" "$@"
 vvp "$work/watermark.vvp"

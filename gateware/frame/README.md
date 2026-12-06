@@ -152,6 +152,15 @@ without producing a frame beat or a second completion. If a reply never
 arrives, clean release stays blocked. Reset discards the bookkeeping and
 requires quarantine; it is not evidence that the read returned.
 
+The stage reader instantiates [`tidefs_read_credits`](rtl/tidefs_read_credits.sv).
+Its [Rocq model](../../proofs/frame-join/ReadCredits.v) proves that the two
+entries contain exactly the issued reads still owed a response since reset,
+counting repetitions. A single reply cannot clear two entries, even if they
+hold the same token. To check the proof and compare the RTL with freshly generated
+output, run `gateware/frame/rtl/check-read-credits.sh` from the repository root.
+The proof covers the credit equations, not the surrounding reader, the
+SystemVerilog emitter or a physical DMA engine.
+
 The file adapter answers each request from the admitted operation's immutable
 staging image. It rejects reads before admission or after retirement, and
 unaligned or out-of-page addresses. While a read is outstanding, an addressed

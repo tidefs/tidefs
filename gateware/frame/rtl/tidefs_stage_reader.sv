@@ -15,25 +15,15 @@ module tidefs_stage_reader(input wire clk, accepted, beat_ready, held,
   wire [63:0] address={page,index,5'd0};
   wire cancel=sideband[259] || (sideband[1725] && tag==sideband[1082:955]);
   wire service=active && beat_ready && !cancel;
-  // Two return credits allow the next Join to run while one aborted read is
-  // delayed. Aborting again must not evict the earlier token. A full table
-  // backpressures issuance until an exact reply frees one of the credits.
-  reg [1:0] pending;
-  assign reads_drained=pending==0;
-  wire request=service && !waiting && !(&pending);
+  // Credit ownership outlives forwarding on abort. The table sees the same
+  // request/ready handshake and the full 192-bit token on both ports.
+  wire request;
+  wire [191:0] returned={response_tag,response_address};
+  tidefs_read_credits credits(.clk(clk), .reset(sideband[259]), .want(service && !waiting),
+    .read_ready(read_ready), .response_valid(response_valid), .issued_token({tag,address}),
+    .returned(returned), .request(request), .reads_drained(reads_drained));
   wire issue=request && read_ready;
   assign read_offer=request ? {1'b1,tag,address} : 193'd0;
-  wire [191:0] returned={response_tag,response_address};
-  genvar i;
-  for (i=0;i<2;i=i+1) begin: credit
-    reg [191:0] token;
-    wire fill=issue && (i==0 ? !pending[0] : pending[0]);
-    always @(posedge clk) begin
-      if (sideband[259]) pending[i]<=0;
-      else if (fill) begin token<={tag,address}; pending[i]<=1; end
-      else if (pending[i] && response_valid && returned==token) pending[i]<=0;
-    end
-  end
   // Retirement cancels only forwarding; the return-credit table keeps the
   // issued transaction, including when abort and the reply share an edge.
   wire forward=service && waiting && response_valid && returned=={tag,address};
