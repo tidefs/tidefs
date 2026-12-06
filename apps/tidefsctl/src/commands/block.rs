@@ -45,9 +45,12 @@ impl PendingClusterLease {
     }
 }
 
-/// Preconditions on the canonical root selected for writer takeover.
+/// Canonical attachment mode and recovered-root preconditions.
 #[derive(clap::Args, Debug)]
-pub struct CanonicalRootFilter {
+pub struct CanonicalAttachOptions {
+    /// Expose a read-only canonical device without repairing roots or taking writer ownership.
+    #[arg(long, requires = "canonical_member")]
+    read_only: bool,
     /// Reject a recovered root older than this generation.
     #[arg(long, requires = "canonical_member")]
     minimum_generation: Option<u64>,
@@ -67,7 +70,7 @@ pub enum BlockCommand {
         #[arg(long, requires = "devices")]
         canonical_member: Option<String>,
         #[command(flatten)]
-        root: CanonicalRootFilter,
+        canonical: CanonicalAttachOptions,
 
         /// Offline pool member devices. Omit only for a reachable live owner.
         #[arg(long, value_name = "DEVICE", num_args = 1..)]
@@ -168,7 +171,7 @@ pub fn handle_block(cmd: BlockCommand) {
         BlockCommand::Attach {
             target,
             canonical_member,
-            root,
+            canonical,
             devices,
             nr_hw_queues,
             queue_depth,
@@ -200,7 +203,7 @@ pub fn handle_block(cmd: BlockCommand) {
                         nr_hw_queues,
                         queue_depth,
                         drain_deadline_secs,
-                        root,
+                        canonical,
                     )
                 })();
                 if let Err(e) = result {
@@ -314,7 +317,7 @@ fn attach_canonical(
     nr_hw_queues: u16,
     queue_depth: u16,
     drain_deadline_secs: u64,
-    root: CanonicalRootFilter,
+    canonical: CanonicalAttachOptions,
 ) -> Result<(), String> {
     let [path] = devices else {
         return Err("canonical attach requires exactly one --devices path".into());
@@ -330,14 +333,20 @@ fn attach_canonical(
     }
     let (p, v) = target.split_once('/').ok_or("expected POOL_ID/VOLUME_ID")?;
     use super::pool::canonical_id as id;
+    use daemon::storage_backend::CanonicalVolumeBackend;
     use tidefs_block_volume_adapter_daemon as daemon;
-    let mut backend = daemon::storage_backend::CanonicalVolumeBackend::open(
+    let open = if canonical.read_only {
+        CanonicalVolumeBackend::open_read_only
+    } else {
+        CanonicalVolumeBackend::open
+    };
+    let mut backend = open(
         path,
         id(p)?,
         id(member)?,
         id(v)?,
-        root.minimum_generation.unwrap_or(0),
-        root.expected_root_digest.map(|d| *d.as_bytes()),
+        canonical.minimum_generation.unwrap_or(0),
+        canonical.expected_root_digest.map(|d| *d.as_bytes()),
     )
     .map_err(|e| e.to_string())?;
     let shutdown = Arc::new(AtomicBool::new(false));

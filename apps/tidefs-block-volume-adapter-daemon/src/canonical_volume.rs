@@ -2,11 +2,15 @@
 use super::*;
 use std::{cell::RefCell, path::Path};
 use tidefs_canonical_frame::DatasetId;
-use tidefs_local_member::{AttachedVolume, Error, MemberIdentity};
+use tidefs_local_member::{AttachedVolume, Error, MemberIdentity, ReadOnlyVolume};
 const BLOCK: usize = 4096;
-/// One serialized queue. Each success follows the canonical root publication.
+enum Volume {
+    Reader(Box<ReadOnlyVolume>),
+    Writer(Box<RefCell<AttachedVolume>>),
+}
+/// One serialized queue, with either shared read custody or exclusive writer ownership.
 pub struct CanonicalVolumeBackend {
-    volume: RefCell<AttachedVolume>,
+    volume: Volume,
     geometry: BlockDeviceGeometry,
     last: Option<u64>,
 }
@@ -25,23 +29,34 @@ impl CanonicalVolumeBackend {
             DatasetId(id),
             minimum,
             expected_digest,
-            |bytes| {
-                // The kernel uses signed byte offsets, and the ublk parameter
-                // builder computes the whole capacity in host usize. Reject
-                // either overflow before repairing roots or publishing takeover.
-                let sectors = tidefs_local_member::linux_block_sectors(bytes);
-                match (sectors, usize::try_from(bytes)) {
-                    (Some(_), Ok(bytes)) => Ok(bytes / BLOCK),
-                    _ => Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "capacity exceeds the host ublk address range",
-                    )
-                    .into()),
-                }
-            },
+            block_count,
         )
         .map_err(map)?;
-        Ok(Self {
+        Ok(Self::new(Volume::Writer(Box::new(RefCell::new(v))), count))
+    }
+    pub fn open_read_only(
+        path: &Path,
+        pool: [u8; 16],
+        member: [u8; 16],
+        id: [u8; 16],
+        minimum: u64,
+        expected_digest: Option<[u8; 32]>,
+    ) -> Result<Self, BackendError> {
+        let v = ReadOnlyVolume::open(
+            path,
+            MemberIdentity { pool, member },
+            DatasetId(id),
+            minimum,
+        )
+        .map_err(map)?;
+        if expected_digest.is_some_and(|pin| pin != v.stamp().digest) {
+            return Err(map(Error::RootDigestMismatch));
+        }
+        let count = block_count(v.capacity()).map_err(map)?;
+        Ok(Self::new(Volume::Reader(Box::new(v)), count))
+    }
+    fn new(volume: Volume, count: usize) -> Self {
+        Self {
             geometry: BlockDeviceGeometry {
                 block_size_bytes: BLOCK,
                 block_count: count,
@@ -52,9 +67,15 @@ impl CanonicalVolumeBackend {
                 min_io_size: 4096,
                 alignment_offset: 0,
             },
-            volume: RefCell::new(v),
+            volume,
             last: None,
-        })
+        }
+    }
+    fn writer(&mut self) -> Result<&mut AttachedVolume, BackendError> {
+        match &mut self.volume {
+            Volume::Writer(w) => Ok(w.get_mut()),
+            Volume::Reader(_) => Err(BackendError::ReadOnly),
+        }
     }
     fn offset(&self, start: usize, len: usize, size: usize) -> Result<u64, BackendError> {
         if size != BLOCK || len % BLOCK != 0 {
@@ -71,6 +92,21 @@ impl CanonicalVolumeBackend {
             .ok()
             .and_then(|n| n.checked_mul(BLOCK as u64))
             .ok_or(BackendError::OutOfBounds)
+    }
+}
+// Host ublk needs both a signed Linux byte offset and a host-sized byte
+// capacity. For writers this runs under the lock before repair or takeover.
+fn block_count(bytes: u64) -> Result<usize, Error> {
+    match (
+        tidefs_local_member::linux_block_sectors(bytes),
+        usize::try_from(bytes),
+    ) {
+        (Some(_), Ok(bytes)) => Ok(bytes / BLOCK),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "capacity exceeds the host ublk address range",
+        )
+        .into()),
     }
 }
 fn map(e: Error) -> BackendError {
@@ -92,6 +128,9 @@ fn data_error(e: Error) -> BackendError {
     }
 }
 impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
+    fn is_read_only(&self) -> bool {
+        matches!(self.volume, Volume::Reader(_))
+    }
     fn fresh_only_max_io(&self) -> Option<u32> {
         Some(AttachedVolume::MAX_IO_BYTES as u32)
     }
@@ -106,11 +145,11 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
     ) -> Result<BackendReadResult, BackendError> {
         let len = count.checked_mul(size).ok_or(BackendError::OutOfBounds)?;
         let off = self.offset(start, len, size)?;
-        let bytes = self
-            .volume
-            .borrow_mut()
-            .read(off, len)
-            .map_err(data_error)?;
+        let bytes = match &self.volume {
+            Volume::Reader(r) => r.read(off, len),
+            Volume::Writer(w) => w.borrow_mut().read(off, len),
+        }
+        .map_err(data_error)?;
         Ok(BackendReadResult {
             payload: Some(bytes),
             completion_class: BlockVolumeCompletionClass::Completed,
@@ -123,17 +162,14 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
         size: usize,
     ) -> Result<BackendWriteResult, BackendError> {
         let off = self.offset(start, payload.len(), size)?;
-        self.volume
-            .get_mut()
-            .write(off, payload)
-            .map_err(data_error)?;
+        self.writer()?.write(off, payload).map_err(data_error)?;
         Ok(BackendWriteResult {
             completion_class: BlockVolumeCompletionClass::Completed,
         })
     }
     fn flush(&mut self) -> Result<(), BackendError> {
         self.last = None;
-        let stamp = self.volume.get_mut().flush().map_err(map)?;
+        let stamp = self.writer()?.flush().map_err(map)?;
         self.last = Some(stamp.generation.get());
         Ok(())
     }
@@ -141,6 +177,9 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
         self.last
     }
     fn discard_blocks(&mut self, _: usize, _: usize, _: usize) -> Result<(), BackendError> {
+        if self.is_read_only() {
+            return Err(BackendError::ReadOnly);
+        }
         Err(BackendError::Io(std::io::Error::from_raw_os_error(
             libc::EOPNOTSUPP,
         )))
@@ -151,6 +190,9 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
         count: usize,
         size: usize,
     ) -> Result<(), BackendError> {
+        if self.is_read_only() {
+            return Err(BackendError::ReadOnly);
+        }
         let len = count.checked_mul(size).ok_or(BackendError::OutOfBounds)?;
         self.offset(start, len, size)?;
         self.write_blocks(start, &vec![0; len], size)?;

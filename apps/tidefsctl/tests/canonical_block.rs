@@ -659,3 +659,84 @@ fn pinned_attach_refuses_another_root_at_the_same_generation() {
     assert_eq!(view.stamp().generation.get(), floor + 2);
     assert_eq!(view.read_volume(VOL, 4096, 4096).unwrap(), [0x33; 4096]);
 }
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn read_only_device_serves_damaged_mirror_without_repair_or_takeover() {
+    use tidefs_canonical_frame::FRAME_BYTES;
+    use tidefs_local_member::ReadOnlyVolume;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let size = 2 * LABEL_AREA_BYTES + 48 * FRAME_BYTES as u64;
+    let mut p = LocalPool::create_new(&member, ID, size).unwrap();
+    let empty = p.create_volume(VOL, 16384).unwrap();
+    let tip = p.write_volume(VOL, 4096, &[0x34; 4096]).unwrap();
+    drop(p);
+    let floor = tip.generation.get();
+    let backup = size - LABEL_AREA_BYTES + (1 + floor % 2) * FRAME_BYTES as u64;
+    let raw = OpenOptions::new().write(true).open(&member).unwrap();
+    raw.write_all_at(&[0; FRAME_BYTES], backup).unwrap();
+    raw.sync_all().unwrap();
+    drop(raw);
+    let damaged = fs::read(&member).unwrap();
+    let command = |g, digest| {
+        let mut c = export_command(&member, VOL, g, None);
+        c.args([
+            "--read-only",
+            "--expected-root-digest",
+            blake3::Hash::from_bytes(digest).to_hex().as_str(),
+        ]);
+        c
+    };
+    expect_refused(command(floor, empty.digest), "RootDigestMismatch");
+    expect_refused(command(floor + 1, tip.digest), "RootBelowFloor");
+    // Open a second reader first: no momentary promotion to writer on attach.
+    let peer = ReadOnlyVolume::open(&member, ID, VOL, floor).unwrap();
+    let (server, dev, sys) =
+        ublk::wait_for_device(Server(command(floor, tip.digest).spawn().unwrap()), false);
+    assert_eq!(fs::read_to_string(sys.join("ro")).unwrap().trim(), "1");
+    assert_eq!(fs::read_to_string(sys.join("size")).unwrap().trim(), "32");
+    assert_eq!(
+        fs::read_to_string(sys.join("queue/write_zeroes_max_bytes"))
+            .unwrap()
+            .trim(),
+        "0"
+    );
+    let mut bytes = [0xff; 16384];
+    dev.read_exact_at(&mut bytes, 0).unwrap();
+    let mut expected = [0; 16384];
+    expected[4096..8192].fill(0x34);
+    assert!(bytes == expected);
+    drop(peer);
+    expect_refused(export_command(&member, VOL, floor, None), "MemberBusy");
+    let path = Path::new("/dev").join(sys.file_name().unwrap());
+    // Depending on kernel policy the refusal can be at open or at write.
+    let err = OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.write_at(&[0x76; 4096], 4096))
+        .unwrap_err();
+    assert!(
+        matches!(
+            err.raw_os_error(),
+            Some(libc::EROFS | libc::EACCES | libc::EPERM)
+        ),
+        "write to read-only device: {err}"
+    );
+    drop(dev);
+    stop_export(server);
+    assert!(
+        fs::read(&member).unwrap() == damaged,
+        "read-only attach changed damaged member"
+    );
+    assert_eq!(
+        ReadOnlyVolume::open(&member, ID, VOL, floor)
+            .unwrap()
+            .stamp(),
+        tip
+    );
+}

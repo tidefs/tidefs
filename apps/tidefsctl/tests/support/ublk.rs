@@ -75,7 +75,10 @@ pub(super) fn expect_refused(mut command: Command, why: &str) {
         .unwrap();
     assert!(err.contains(why), "expected {why}: {err}");
 }
-pub(super) fn wait_for_export(mut server: Server) -> (Server, File, PathBuf) {
+pub(super) fn wait_for_export(server: Server) -> (Server, File, PathBuf) {
+    wait_for_device(server, true)
+}
+pub(super) fn wait_for_device(mut server: Server, writable: bool) -> (Server, File, PathBuf) {
     let deadline = Instant::now() + Duration::from_secs(10);
     let control = OpenOptions::new()
         .read(true)
@@ -122,7 +125,7 @@ pub(super) fn wait_for_export(mut server: Server) -> (Server, File, PathBuf) {
             }
             let dev = match OpenOptions::new()
                 .read(true)
-                .write(true)
+                .write(writable)
                 .open(Path::new("/dev").join(name))
             {
                 Ok(f) => f,
