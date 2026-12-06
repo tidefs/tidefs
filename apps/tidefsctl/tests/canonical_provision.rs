@@ -375,3 +375,142 @@ fn inspect_torn_append_space_without_taking_ownership() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn offline_volume_create_reserves_torn_data_but_not_trailing_zero_extents() {
+    use std::{fs::OpenOptions, os::unix::fs::FileExt};
+    use tidefs_local_member::{LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+    let t = tempfile::tempdir().unwrap();
+    let id = MemberIdentity {
+        pool: [0xaa; 16],
+        member: [0xbb; 16],
+    };
+    let size = 2 * LABEL_AREA_BYTES + 136 * 4096;
+    let end = size - LABEL_AREA_BYTES;
+    for (name, full) in [("room", false), ("full", true)] {
+        let path = t.path().join(name);
+        let p = LocalPool::create_new(&path, id, size).unwrap();
+        let start = end - p.view().unwrap().remaining_append_bytes();
+        drop(p);
+        let f = OpenOptions::new().write(true).open(&path).unwrap();
+        // A sparse gap before the torn byte and allocated but zero-filled
+        // blocks after it: extent allocation alone gives the wrong answer.
+        let mark = if full {
+            end - 1
+        } else {
+            start + 2 * 128 * 1024
+        };
+        f.write_all_at(b"!", start + 1).unwrap();
+        f.write_all_at(b"?", mark).unwrap();
+        if !full {
+            f.write_all_at(&[0; 8192], end - 8192).unwrap();
+        }
+        f.sync_all().unwrap();
+        drop(f);
+        let before = fs::read(&path).unwrap();
+        let target = format!("{POOL}/{}", "dd".repeat(16));
+        let opts = ["--devices", name, "--canonical-member", MEMBER, "--json"];
+        let got = cli(
+            t.path(),
+            &[&["volume", "create", &target, "--size", "8192"][..], &opts].concat(),
+        );
+        let after = fs::read(&path).unwrap();
+        if full {
+            assert!(!got.status.success());
+            let why: Value = serde_json::from_slice(&got.stdout).unwrap();
+            assert!(why["error"].as_str().unwrap().contains("NoSpace"), "{why}");
+            assert!(before == after);
+        } else {
+            report(got);
+            let next = (mark / 4096 + 1) * 4096;
+            assert!(before[start as usize..next as usize] == after[start as usize..next as usize]);
+            // Exactly one takeover allocator and three volume creation frames.
+            let status = report(cli(
+                t.path(),
+                &[&["pool", "status", POOL][..], &opts].concat(),
+            ));
+            assert_eq!(status["committed_append_bytes"], end - next - 4 * 4096);
+            assert_eq!(status["datasets"][0]["volume_capacity_bytes"], 8192);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires Linux procfs process I/O accounting and a local backing filesystem that reports holes"]
+fn append_space_check_does_not_read_a_reported_sparse_gap() {
+    use rustix::fs::{seek, SeekFrom};
+    use std::{io::Read, os::unix::fs::FileExt, process::Stdio};
+    use tidefs_local_member::{LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let end = LABEL_AREA_BYTES + 64 * 1024 * 1024;
+    let owner = LocalPool::create_new(
+        &path,
+        MemberIdentity {
+            pool: [0xaa; 16],
+            member: [0xbb; 16],
+        },
+        end + LABEL_AREA_BYTES,
+    )
+    .unwrap();
+    let committed = owner.view().unwrap().remaining_append_bytes();
+    drop(owner);
+    let raw = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mark = end - committed + 2 * 4096;
+    raw.write_all_at(b"!", mark).unwrap();
+    raw.sync_all().unwrap();
+    // Verify the fixture really offers the optimization. Its valid backup
+    // label is data beyond the interval, not part of the free suffix.
+    let hole = seek(&raw, SeekFrom::Hole(mark)).unwrap();
+    let next = seek(&raw, SeekFrom::Data(hole)).unwrap();
+    assert!(
+        end.min(next) - hole > 48 * 1024 * 1024,
+        "backing store did not report the sparse gap"
+    );
+    let status = |inspect| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.args([
+            "pool",
+            "status",
+            POOL,
+            "--canonical-member",
+            MEMBER,
+            "--devices",
+        ])
+        .arg(&path)
+        .arg("--json");
+        if inspect {
+            cmd.arg("--check-append-space");
+        }
+        let mut child = cmd.stdout(Stdio::piped()).spawn().unwrap();
+        let mut out = Vec::new();
+        child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+        // Sample this invocation only, after output closes but before reaping.
+        let counters = fs::read_to_string(format!("/proc/{}/io", child.id())).unwrap();
+        assert!(child.wait().unwrap().success());
+        let reads = counters
+            .lines()
+            .find_map(|s| s.strip_prefix("rchar: "))
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        (serde_json::from_slice::<Value>(&out).unwrap(), reads)
+    };
+    let (normal, baseline) = status(false);
+    let (checked, reads) = status(true);
+    assert_eq!(normal["root_digest"], checked["root_digest"]);
+    assert_eq!(
+        checked["append_recovery"],
+        serde_json::json!({"abandoned_prefix_bytes":3*4096,"post_takeover_append_bytes":committed-4*4096})
+    );
+    eprintln!("append-space status read {reads} bytes; ordinary status read {baseline}");
+    assert!(
+        reads <= baseline + 2 * 1024 * 1024,
+        "sparse status read {reads} bytes vs ordinary status {baseline}"
+    );
+}

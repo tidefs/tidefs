@@ -55,19 +55,50 @@ pub(super) fn lock(file: &File, writer: bool) -> Result<(), Error> {
     }
 }
 
-/// The append-only writer has no durable high watermark for unpublished I/O.
-/// Skip even unparseable/torn bytes and gaps before them. Do not repair them,
-/// truncate the member, or use the bytes to reconstruct a user's transaction.
-pub(super) fn after_abandoned(file: &File, start: u64, mut end: u64) -> Result<u64, Error> {
-    let mut buffer = vec![0; 128 * 1024];
-    while end > start {
-        let count = (end - start).min(buffer.len() as u64) as usize;
-        let offset = end - count as u64;
-        file.read_exact_at(&mut buffer[..count], offset)?;
-        if let Some(i) = buffer[..count].iter().rposition(|b| *b != 0) {
-            return Ok(offset + (i as u64 / BLOCK + 1) * BLOCK);
-        }
-        end = offset;
+#[path = "import_extent.rs"]
+mod extent;
+#[path = "import_scan.rs"]
+mod scan;
+
+// Keep OS error translation separate from the checked range decisions. The
+// backup identity label lies beyond the scan, so ENXIO does not certify EOF.
+fn data_run(file: &File, start: u64, end: u64) -> Result<(u64, u64), Error> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use rustix::{
+            fs::{seek, SeekFrom},
+            io::Errno,
+        };
+        let query = |whence| match seek(file, whence) {
+            Ok(n) => Ok(Some(n)),
+            Err(Errno::INVAL | Errno::OPNOTSUPP) => Ok(None),
+            Err(e) => Err(Error::Io(io::Error::from(e))),
+        };
+        extent::range(
+            start,
+            end,
+            |at| query(SeekFrom::Data(at)),
+            |at| query(SeekFrom::Hole(at)),
+        )
     }
-    Ok(start)
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = file;
+        extent::range(start, end, |_| Ok(None), |_| Ok(None))
+    }
 }
+
+/// Reserve through the last nonzero byte, without interpreting abandoned
+/// frames. Where hole reporting is unsupported, scan the remaining bytes.
+pub(super) fn after_abandoned(file: &File, start: u64, end: u64) -> Result<u64, Error> {
+    scan::run(
+        start,
+        end,
+        &mut vec![0; 128 * 1024],
+        |cursor, end| data_run(file, cursor, end),
+        |offset, b| Ok(file.read_exact_at(b, offset)?),
+    )
+}
+#[cfg(test)]
+#[path = "import_scan_tests.rs"]
+mod scan_tests;
