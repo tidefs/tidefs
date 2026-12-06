@@ -123,6 +123,18 @@ reads and verifies block 5 and a sparse block. A accepts no new data
 connection. The writer subsequently waits for B’s return before writing. This checks an orderly
 source return, not source death, timeout fencing, or an RDMA hardware fault.
 
+### Disconnect a peer after it accepts a demand
+
+Run `process_trio::two_guest::transfer::disconnected_peer_source` on A and
+`remote_reader::disconnected_peer_sink` on B with the same setup. B first
+verifies block 5 over RXE. For the next cold read, A accepts the authenticated
+selector and route header, then closes the stream without replying. B returns
+`EIO` without changing the 4,096-byte buffer and deletes the device. A sees no
+second demand. Unlike loss of the voter majority, this peer failure stops the
+device before a writer requests recall. The writer still waits for consumer
+confirmation and the sink's committed return. The failed transfer never
+posted a receive; this check does not exercise completion after a post.
+
 ### Lose the majority while the reader stays attached
 
 Run `process_trio::two_guest::transfer::minority_source` on A and

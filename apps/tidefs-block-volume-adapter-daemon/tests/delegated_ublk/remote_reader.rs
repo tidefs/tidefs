@@ -48,11 +48,18 @@ fn direct_consumer() {
         return;
     }
     let minority = std::env::var_os("TIDEFS_TEST_MINORITY").is_some();
-    if minority || std::env::var_os("TIDEFS_TEST_RETIRED_SOURCE").is_some() {
+    let disconnect = std::env::var_os("TIDEFS_TEST_PEER_DISCONNECT").is_some();
+    if disconnect || minority || std::env::var_os("TIDEFS_TEST_RETIRED_SOURCE").is_some() {
         let expected = fs::read("expected").unwrap();
         dev.read_exact_at(&mut b.0, 5 * 4096).unwrap();
         assert_eq!(blake3::hash(&b.0).as_bytes(), expected.as_slice());
-        let cut = if minority { 3 } else { 2 };
+        let cut = if disconnect {
+            5
+        } else if minority {
+            3
+        } else {
+            2
+        };
         assert_eq!(control(cut).unwrap(), cut);
         b.0.fill(0x55);
         dev.read_exact_at(&mut b.0, 5 * 4096).unwrap();
@@ -63,6 +70,12 @@ fn direct_consumer() {
             Some(libc::EIO)
         );
         assert_eq!(b.0, [0x55; 4096]);
+        if disconnect {
+            println!(
+                "owned ublkb{n}: peer closed during a cold demand; EIO left 4096 bytes unchanged"
+            );
+            return;
+        }
         // No cache fill and no new attachment after the refusal.
         assert_eq!(
             dev.read_at(&mut b.0, 5 * 4096)
@@ -122,6 +135,11 @@ async fn retired_source_sink() {
 async fn minority_sink() {
     run_block_sink(Profile::Minority).await
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "two private guests: accepted demand closes before the source route reply"]
+async fn disconnected_peer_sink() {
+    run_block_sink(Profile::Disconnect).await
+}
 fn control(which: u8) -> io::Result<u8> {
     let mut s =
         TcpStream::connect_timeout(&"192.0.2.1:19102".parse().unwrap(), Duration::from_secs(3))?;
@@ -141,6 +159,7 @@ enum Profile {
     MidRead,
     Retired,
     Minority,
+    Disconnect,
 }
 async fn run_block_sink(profile: Profile) {
     let mid_read = profile == Profile::MidRead;
@@ -344,7 +363,11 @@ async fn run_block_sink(profile: Profile) {
     command
         .env_remove("TIDEFS_TEST_RECALL_MID_BLOCK")
         .env_remove("TIDEFS_TEST_RETIRED_SOURCE")
-        .env_remove("TIDEFS_TEST_MINORITY");
+        .env_remove("TIDEFS_TEST_MINORITY")
+        .env_remove("TIDEFS_TEST_PEER_DISCONNECT");
+    if profile == Profile::Disconnect {
+        command.env("TIDEFS_TEST_PEER_DISCONNECT", "1");
+    }
     if profile == Profile::Minority {
         command.env("TIDEFS_TEST_MINORITY", "1");
     }
@@ -386,11 +409,24 @@ async fn run_block_sink(profile: Profile) {
     assert!(status.success());
     if mid_read {
         assert_eq!(armed_calls.load(Ordering::Relaxed), 1)
-    } else {
+    } else if profile != Profile::Disconnect {
         request_writer().unwrap();
     }
-    teardown.recv_timeout(WAIT).unwrap();
+    teardown
+        .recv_timeout(WAIT)
+        .expect("device did not reach consumer confirmation");
     assert!(possible().is_empty());
+    if profile == Profile::Disconnect {
+        // No writer has requested recall. Only the peer error can have
+        // stopped this device; deletion alone cannot discharge its pin.
+        assert!(matches!(
+            exact(async |id| c.poll_recall(id, &h, o.serial).await)
+                .await
+                .1,
+            RecallPoll::NoRecall
+        ));
+        request_writer().unwrap();
+    }
     timeout(WAIT, async {
         loop {
             match exact(async |id| c.poll_recall(id, &h, o.serial).await)
@@ -412,6 +448,10 @@ async fn run_block_sink(profile: Profile) {
         panic!("reader did not retire")
     };
     let (_, slot) = exact(async |id| c.finish_return(id, &p).await).await;
+    if profile == Profile::Disconnect {
+        println!("two kernels: peer failure stopped the device before writer recall; return {slot} required consumer confirmation");
+        return;
+    }
     if profile == Profile::Minority {
         println!("two kernels: original reader survived quorum loss, filled the cold block after recovery, and returned at {slot}");
         return;

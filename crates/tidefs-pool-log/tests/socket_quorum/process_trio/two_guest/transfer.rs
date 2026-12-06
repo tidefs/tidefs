@@ -91,6 +91,11 @@ async fn retired_source() {
 async fn minority_source() {
     run_source(Mode::Minority).await;
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "two private guests: close one authenticated frame demand before replying"]
+async fn disconnected_peer_source() {
+    run_source(Mode::Disconnect).await;
+}
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Mode {
     Scheduled,
@@ -98,12 +103,13 @@ enum Mode {
     MidRead,
     Retire,
     Minority,
+    Disconnect,
     Refuse,
 }
 async fn run_source(mode: Mode) {
     let wait_for_block = matches!(
         mode,
-        Mode::Block | Mode::MidRead | Mode::Retire | Mode::Minority
+        Mode::Block | Mode::MidRead | Mode::Retire | Mode::Minority | Mode::Disconnect
     );
     let dir = tempfile::tempdir().unwrap();
     let (mut f, ca, roots) = bundle();
@@ -192,6 +198,7 @@ async fn run_source(mode: Mode) {
     let mut observed = vec![];
     let mut scheduled = 0;
     let mut retired = false;
+    let mut dropped_demands = None;
     let mut paused = Vec::new();
     let mut restored = false;
     loop {
@@ -256,6 +263,11 @@ async fn run_source(mode: Mode) {
                     restored = true;
                     ctl.write_u8(4).await.unwrap();
                 }
+                5 if mode == Mode::Disconnect && dropped_demands.is_none() => {
+                    assert!(observed.ends_with(&[5, 6]) && !observed.contains(&2));
+                    dropped_demands = Some(0);
+                    ctl.write_u8(5).await.unwrap();
+                }
                 _ => panic!("unexpected fixture control"),
             }
             continue;
@@ -268,6 +280,18 @@ async fn run_source(mode: Mode) {
         assert_eq!(from.ip(), std::net::IpAddr::from([192, 0, 2, 2]));
         let sock = sock.into_std().unwrap();
         sock.set_nonblocking(false).unwrap();
+        if let Some(count) = &mut dropped_demands {
+            assert_eq!(*count, 0, "unexpected second peer connection after failure");
+            tokio::task::block_in_place(|| {
+                // Accept the pinned TLS selector and route header, then drop
+                // this stream without a route reply, a verbs post, or a recall.
+                let _request =
+                    tidefs_rdma_stage::peer::IncomingDemand::accept(&idn, sock, &sink_leaf)
+                        .unwrap();
+            });
+            *count += 1;
+            continue;
+        }
         if wait_for_block {
             let service = tidefs_pool_log::write_rpc::FrameSource {
                 client: &c,
@@ -372,10 +396,13 @@ async fn run_source(mode: Mode) {
         println!(
             "two kernels: source loaded {loads:?} from voter on demand and sent them over RXE"
         );
-        if !retired {
+        if !retired && mode != Mode::Disconnect {
             assert!(observed.windows(2).any(|w| w[0] > w[1]));
         }
-        if mode == Mode::Retire {
+        if mode == Mode::Disconnect {
+            assert_eq!(dropped_demands, Some(1));
+            assert!(!observed.contains(&2));
+        } else if mode == Mode::Retire {
             assert!(retired);
             assert!(!observed.contains(&2));
         } else if mode == Mode::Minority {

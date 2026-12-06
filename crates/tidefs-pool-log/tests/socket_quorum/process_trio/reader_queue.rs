@@ -156,13 +156,24 @@ async fn missing_or_recalled_frame_never_publishes_partial_block() {
             );
             assert!(fill.is_none());
             assert_eq!(dst, data);
-            // Keep only the tail. Recall after the head's independent refill
-            // must still block publication of the assembled answer.
+            // Keep the tail, then race a failed fetch with a verified head fill.
+            // Even a complete block cannot hide an error from the active attempt.
             cache.set_frame_limit(1).unwrap();
             dst.fill(0x55);
-            assert!(q
+            let err = q
                 .read_if_available(0, &mut dst, |f| {
                     assert_eq!(f.key.ordinal, 0);
+                    rt.block_on(rc.warm_inline_frame(id, &cache, &r, o.serial, f))?;
+                    Err(std::io::ErrorKind::BrokenPipe.into())
+                })
+                .unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+            assert_eq!(dst, [0x55; 4096]);
+            // The head is now resident. Recall during the tail refill must
+            // still stop publication under the original grant.
+            assert!(q
+                .read_if_available(0, &mut dst, |f| {
+                    assert_eq!(f.key.ordinal, 1);
                     no_source();
                     rt.block_on(async {
                         rc.warm_inline_frame(id, &cache, &r, o.serial, f)
