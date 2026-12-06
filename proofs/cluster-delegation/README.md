@@ -261,7 +261,10 @@ matching successful write receipt is not a teardown; no ordinary queue event
 discharges the attachment's `Holder` pin. For two readers on one serial,
 `sibling_close_stops_but_cannot_return` shows that closing one makes the
 other observe retirement, but return stays blocked until the other pin is
-released. This assumes distinct use tokens and confirmed consumer shutdown;
+released. `sibling_close_refuses_staged_block` connects that same local close
+to the block publication check: even a fully captured block cannot be published
+under the closed serial, regardless of later holder events.
+This assumes distinct use tokens for the two attachments and confirmed consumer shutdown;
 it does not prove that the owner can stop every consumer.
 `replica_miss_preserves_queue` and
 `replica_hit_requires_applied_decision` connect this successful drain path to

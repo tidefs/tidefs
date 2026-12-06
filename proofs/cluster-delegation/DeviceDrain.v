@@ -65,6 +65,15 @@ Proof. intros D P E. change (stop_observed (end_use (recall h g) g first) g answ
    apply (pin_survives (recall h g) g other (EndUse g first)); [|simpl; tauto].
    apply (pin_survives h g other (Holder.Recall g)); simpl; tauto. Qed.
 
+(* A sibling can have all the required immutable frames in hand. A local
+   clean close, without an authority recall message, still bars publication. *)
+Require BlockCacheRead.
+Theorem sibling_close_refuses_staged_block h g first prior closed es root view need present :
+ let after := advance_gate h (Queue 0 prior closed false) CleanClose g first in
+ BlockCacheRead.complete_block (run es after) g root view need present=None.
+Proof. change (BlockCacheRead.complete_block (run (EndUse g first :: es) (recall h g))
+ g root view need present=None). apply BlockCacheRead.late_block_refuses, Nat.le_refl. Qed.
+
 (* Refine CleanClose at the boundary exercised by the Linux carrier. The
    kernel's clean report and the consumer callback are distinct observations.
    Failure consumes the callback, not the attachment's lifetime pin. *)
