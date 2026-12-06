@@ -390,14 +390,11 @@ impl BlockVolumeStorageBackend for BlockVolumeFileImage {
     }
 
     fn resize_to(&mut self, new_block_count: usize) -> Result<(), BackendError> {
-        let new_geometry = BlockVolumeGeometryRecord::new(
-            self.geometry.volume_id,
-            self.geometry.block_size_bytes,
-            new_block_count,
-            self.geometry.discard_granularity_blocks,
-        );
-        self.resize_to(new_geometry)
-            .map_err(|e| BackendError::Other(format!("resize file image: {e}")))?;
+        let new_geometry = self.geometry.with_block_count(new_block_count);
+        self.resize_to(new_geometry).map_err(|e| match e {
+            BlockVolumeFileImageError::Io(err) => BackendError::Io(err),
+            other => BackendError::Other(format!("resize file image: {other}")),
+        })?;
         Ok(())
     }
 }

@@ -39,8 +39,12 @@ pub const BLOCK_VOLUME_FILE_IMAGE_BACKING_GATE_OW_301N: &str =
     "OW-301N block-volume file-backed image surface binds block-volume image requests to durable userspace backing files without live ublk";
 
 pub mod boundary;
+mod drain_guard;
 mod epoch_remainder;
+mod file_resize_commit;
 mod image_barrier;
+mod image_resize;
+mod resize_prepare;
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct BlockVolumeId(pub u64);
 
@@ -847,7 +851,8 @@ pub struct BlockVolumeResizeFenceRuntime {
     pub current_geometry: BlockVolumeGeometryRecord,
     pub lifecycle_runtime: BlockVolumeExportLifecycleRuntime,
     pub cache_runtime: BlockVolumeCacheCoherencyRuntime,
-    pub resize_records: Vec<BlockVolumeResizeTransitionRecord>,
+    resize_records: Vec<BlockVolumeResizeTransitionRecord>,
+    prepares: resize_prepare::PrepareWindow,
     next_resize_counter: u64,
 }
 
@@ -1784,10 +1789,7 @@ impl BlockVolumeQueueRuntime {
         }
     }
 
-    fn publish_geometry(&mut self, geometry: BlockVolumeGeometryRecord) -> bool {
-        if geometry.block_count == 0 || self.queue_set.shard_count == 0 {
-            return false;
-        }
+    fn publish_geometry(&mut self, geometry: BlockVolumeGeometryRecord) {
         let shard_span_blocks = geometry.block_count.div_ceil(self.queue_set.shard_count);
         self.queue_set.block_count = geometry.block_count;
         self.queue_set.shard_span_blocks = shard_span_blocks;
@@ -1797,7 +1799,6 @@ impl BlockVolumeQueueRuntime {
             shard.covered_range =
                 BlockRangeRecord::new(start_block, end_block.saturating_sub(start_block));
         }
-        true
     }
 
     fn next_context_receipt(&mut self, salt: u64) -> BlockVolumeReceiptId {
@@ -2772,8 +2773,15 @@ impl BlockVolumeResizeFenceRuntime {
             lifecycle_runtime,
             cache_runtime: BlockVolumeCacheCoherencyRuntime::open(geometry.volume_id),
             resize_records: Vec::new(),
+            prepares: Default::default(),
             next_resize_counter: 1,
         })
+    }
+
+    /// Transition history in append order, including preparations no longer live.
+    #[must_use]
+    pub fn resize_records(&self) -> &[BlockVolumeResizeTransitionRecord] {
+        &self.resize_records
     }
 
     pub fn prepare_resize(
@@ -2802,7 +2810,7 @@ impl BlockVolumeResizeFenceRuntime {
         let outcome_class =
             if authority_anchor_ref != self.lifecycle_runtime.export_runtime.authority_anchor_ref {
                 BlockVolumeResizeTransitionOutcomeClass::RefusedNoAuthority
-            } else if target_block_count == 0 || target_block_count == from_geometry.block_count {
+            } else if !from_geometry.can_publish_resize(target_geometry) {
                 BlockVolumeResizeTransitionOutcomeClass::RefusedInvalidCapacity
             } else if self.lifecycle_runtime.export_runtime.export_phase_class
                 != BlockVolumeExportPhaseClass::Fenced
@@ -2836,12 +2844,44 @@ impl BlockVolumeResizeFenceRuntime {
         })
     }
 
+    /// Apply a prepared resize to the supplied image before publishing its new capacity.
+    /// A backing error leaves the preparation available for retry under the same fence.
+    pub fn commit_file_resize(
+        &mut self,
+        id: BlockVolumeReceiptId,
+        image: &mut BlockVolumeFileImage,
+    ) -> Result<BlockVolumeResizeTransitionRecord, BlockVolumeFileImageError> {
+        self.commit_resize_with(id, |old, next| {
+            if image.geometry != old {
+                return Err(BlockVolumeFileImageError::InvalidGeometry);
+            }
+            image.resize_to(next)
+        })
+    }
+
+    /// Commit adapter metadata only. File-backed callers must use `commit_file_resize`.
     pub fn commit_resize(
         &mut self,
         prepare_transition_id: BlockVolumeReceiptId,
     ) -> BlockVolumeResizeTransitionRecord {
-        let Some(prepared) = self
-            .resize_records
+        self.commit_resize_with(prepare_transition_id, |_, _| {
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .unwrap_or_else(|never| match never {})
+    }
+
+    fn commit_resize_with<E>(
+        &mut self,
+        prepare_transition_id: BlockVolumeReceiptId,
+        apply: impl FnOnce(BlockVolumeGeometryRecord, BlockVolumeGeometryRecord) -> Result<(), E>,
+    ) -> Result<BlockVolumeResizeTransitionRecord, E> {
+        // A receipt in the history is not sufficient: its position must still
+        // belong to the uncommitted part of this fence epoch.
+        let first = self
+            .prepares
+            .first(self.lifecycle_runtime.export_runtime.fence_epoch_ref)
+            .unwrap_or(self.resize_records.len());
+        let Some(prepared) = self.resize_records[first..]
             .iter()
             .find(|record| {
                 record.transition_id == prepare_transition_id
@@ -2850,7 +2890,7 @@ impl BlockVolumeResizeFenceRuntime {
             })
             .cloned()
         else {
-            return self.record_resize_transition(ResizeTransitionDraft {
+            return Ok(self.record_resize_transition(ResizeTransitionDraft {
                 transition_class: BlockVolumeResizeTransitionClass::Refuse,
                 outcome_class: BlockVolumeResizeTransitionOutcomeClass::RefusedMissingPrepare,
                 direction_class: None,
@@ -2862,19 +2902,35 @@ impl BlockVolumeResizeFenceRuntime {
                 requires_drain: false,
                 blockers: ResizeTransitionBlockers::default(),
                 authority_anchor_ref: self.lifecycle_runtime.export_runtime.authority_anchor_ref,
-            });
+            }));
         };
 
         let blockers = prepared
             .affected_tail_range
             .map(|range| self.overlapping_resize_blockers(range))
             .unwrap_or_default();
-        if self.lifecycle_runtime.export_runtime.export_phase_class
+        let refusal = if self.lifecycle_runtime.export_runtime.export_phase_class
             != BlockVolumeExportPhaseClass::Fenced
         {
-            return self.record_resize_transition(ResizeTransitionDraft {
+            Some(BlockVolumeResizeTransitionOutcomeClass::RefusedNotFenced)
+        } else if self.current_geometry != prepared.from_geometry
+            || self.lifecycle_runtime.queue_runtime.queue_set.shard_count == 0
+            || self.lifecycle_runtime.queue_runtime.queue_set.shard_count
+                != self.lifecycle_runtime.queue_runtime.shards.len()
+            || !self
+                .current_geometry
+                .can_publish_resize(prepared.target_geometry)
+        {
+            Some(BlockVolumeResizeTransitionOutcomeClass::RefusedInvalidCapacity)
+        } else if !blockers.is_empty() {
+            Some(BlockVolumeResizeTransitionOutcomeClass::RefusedDrainIncomplete)
+        } else {
+            None
+        };
+        if let Some(outcome_class) = refusal {
+            return Ok(self.record_resize_transition(ResizeTransitionDraft {
                 transition_class: BlockVolumeResizeTransitionClass::Refuse,
-                outcome_class: BlockVolumeResizeTransitionOutcomeClass::RefusedNotFenced,
+                outcome_class,
                 direction_class: prepared.direction_class,
                 from_geometry: self.current_geometry,
                 target_geometry: prepared.target_geometry,
@@ -2884,24 +2940,15 @@ impl BlockVolumeResizeFenceRuntime {
                 requires_drain: prepared.requires_drain,
                 blockers,
                 authority_anchor_ref: prepared.authority_anchor_ref,
-            });
+            }));
         }
-        if !blockers.is_empty() {
-            return self.record_resize_transition(ResizeTransitionDraft {
-                transition_class: BlockVolumeResizeTransitionClass::Refuse,
-                outcome_class: BlockVolumeResizeTransitionOutcomeClass::RefusedDrainIncomplete,
-                direction_class: prepared.direction_class,
-                from_geometry: self.current_geometry,
-                target_geometry: prepared.target_geometry,
-                post_resize_geometry: None,
-                affected_tail_range: prepared.affected_tail_range,
-                zero_visible_range: prepared.zero_visible_range,
-                requires_drain: prepared.requires_drain,
-                blockers,
-                authority_anchor_ref: prepared.authority_anchor_ref,
-            });
-        }
+        self.finish_resize(prepared, apply)
+    }
 
+    fn publish_resize(
+        &mut self,
+        prepared: BlockVolumeResizeTransitionRecord,
+    ) -> BlockVolumeResizeTransitionRecord {
         self.current_geometry = prepared.target_geometry;
         self.lifecycle_runtime
             .queue_runtime
@@ -2993,6 +3040,11 @@ impl BlockVolumeResizeFenceRuntime {
             issue_receipt_ref: self.next_resize_receipt(0x155E),
             close_receipt_ref,
         };
+        self.prepares.append(
+            self.lifecycle_runtime.export_runtime.fence_epoch_ref,
+            self.resize_records.len(),
+            record.outcome_class,
+        );
         self.resize_records.push(record.clone());
         record
     }
@@ -4324,7 +4376,21 @@ impl BlockVolumeImage {
     /// Grow extends with zeros; shrink truncates.
     /// Returns `None` if capacity overflows.
     pub fn resize_to(&mut self, new_geometry: BlockVolumeGeometryRecord) -> Option<()> {
-        let new_cap = new_geometry.capacity_bytes()?;
+        if !self.geometry.admits_resize(new_geometry) {
+            return None;
+        }
+        let new_cap = new_geometry.resize_bytes()?;
+        if drain_guard::needs_drain(
+            &self.dirty_epochs,
+            self.geometry.block_count,
+            new_geometry.block_count,
+        ) {
+            return None;
+        }
+
+        if new_cap > self.bytes.len() {
+            self.bytes.try_reserve(new_cap - self.bytes.len()).ok()?;
+        }
         self.bytes.resize(new_cap, 0);
         self.geometry = new_geometry;
         Some(())
@@ -4691,8 +4757,8 @@ impl BlockVolumeFileImage {
     ///
     /// Grow extends the file with zeros; shrink truncates the tail.
     /// Geometry is updated immediately so subsequent reads/writes see
-    /// the new bounds.  No dirty-epoch or flush-barrier state is
-    /// carried across the resize — callers must drain/fence first.
+    /// the new bounds. A shrink returns `EBUSY` if it would truncate a pending write.
+    /// Flush and retry; history and pending writes in the retained prefix stay intact.
     ///
     /// # Errors
     ///
@@ -4701,14 +4767,26 @@ impl BlockVolumeFileImage {
     /// [`BlockVolumeFileImageError::CapacityTooLarge`] if the computed
     /// capacity overflows `u64`,
     /// or [`BlockVolumeFileImageError::Io`] if the backing file
-    /// `set_len` fails.
+    /// `set_len` fails or a pending write overlaps the removed tail (`EBUSY`).
     pub fn resize_to(
         &mut self,
         new_geometry: BlockVolumeGeometryRecord,
     ) -> Result<(), BlockVolumeFileImageError> {
-        let new_cap = file_image_capacity_bytes(new_geometry)?;
+        if !self.geometry.admits_resize(new_geometry) {
+            return Err(BlockVolumeFileImageError::InvalidGeometry);
+        }
+        let new_cap = new_geometry
+            .resize_bytes()
+            .ok_or(BlockVolumeFileImageError::CapacityTooLarge)?;
+        if drain_guard::needs_drain(
+            &self.dirty_epochs,
+            self.geometry.block_count,
+            new_geometry.block_count,
+        ) {
+            return Err(io::Error::from_raw_os_error(libc::EBUSY).into());
+        }
         self.file
-            .set_len(new_cap)
+            .set_len(new_cap as u64)
             .map_err(BlockVolumeFileImageError::Io)?;
         self.geometry = new_geometry;
         Ok(())

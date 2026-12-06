@@ -2020,6 +2020,7 @@ dependencies = [
 name = "tidefs-block-volume-adapter-core"
 version = "0.421.0"
 dependencies = [
+ "libc",
  "tidefs-block-allocator",
  "tidefs-types-vfs-core",
 ]

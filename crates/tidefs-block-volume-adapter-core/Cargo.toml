@@ -13,6 +13,7 @@ authors.workspace = true
 description = "TideFS block-volume adapter core: shared trait contracts and type definitions for ublk/kernel block adapters"
 
 [dependencies]
+libc = "0.2"
 tidefs-block-allocator = { workspace = true }
 
 [dev-dependencies]

@@ -1644,15 +1644,19 @@ fn run_resize_fence_file_smoke() -> Result<ResizeFenceFileSmokeReport, AppError>
     let grow_direction_tail = prepare_grow.affected_tail_range.map(|r| r.block_count);
     let grow_zero_visible = prepare_grow.zero_visible_range.is_some();
 
-    let commit_grow = runtime.commit_resize(prepare_grow.transition_id);
+    let commit_grow = runtime
+        .commit_file_resize(prepare_grow.transition_id, &mut image)
+        .map_err(|err| file_image_error("resize file image for grow", err))?;
     let grow_committed =
         commit_grow.outcome_class == BlockVolumeResizeTransitionOutcomeClass::Committed;
+    if !grow_committed {
+        return Err(AppError::new(format!(
+            "resize grow refused: {:?}",
+            commit_grow.outcome_class
+        )));
+    }
     runtime.lifecycle_runtime.resume_after_fence();
-
-    // Update file image geometry after grow
-    image
-        .resize_to(runtime.current_geometry)
-        .map_err(|err| file_image_error("resize file image for grow", err))?;
+    let post_grow_block_count = image.geometry.block_count;
 
     // Write to expanded area (block 12, beyond original 8-block capacity)
     let grow_write_data = [0x77_u8; 4096];
@@ -1674,6 +1678,11 @@ fn run_resize_fence_file_smoke() -> Result<ResizeFenceFileSmokeReport, AppError>
         grow_oob.unwrap().completion_class == BlockVolumeCompletionClass::RefusedOutOfBounds;
 
     // ── SHRINK: 16 → 12 blocks ──
+    // The post-grow write sits at block 12, the first block being removed.
+    let pre_shrink_flush = image
+        .flush()
+        .map_err(|err| file_image_error("flush before shrink", err))?;
+    let pre_shrink_flush_barrier = pre_shrink_flush.flush_barrier_ref.is_some();
     runtime
         .lifecycle_runtime
         .begin_quiesce(BlockVolumeExportTransitionClass::ResizeQuiesce);
@@ -1685,15 +1694,19 @@ fn run_resize_fence_file_smoke() -> Result<ResizeFenceFileSmokeReport, AppError>
         prepare_shrink.outcome_class == BlockVolumeResizeTransitionOutcomeClass::Prepared;
     let shrink_direction_tail = prepare_shrink.affected_tail_range.map(|r| r.block_count);
 
-    let commit_shrink = runtime.commit_resize(prepare_shrink.transition_id);
+    let commit_shrink = runtime
+        .commit_file_resize(prepare_shrink.transition_id, &mut image)
+        .map_err(|err| file_image_error("resize file image for shrink", err))?;
     let shrink_committed =
         commit_shrink.outcome_class == BlockVolumeResizeTransitionOutcomeClass::Committed;
+    if !shrink_committed {
+        return Err(AppError::new(format!(
+            "resize shrink refused: {:?}",
+            commit_shrink.outcome_class
+        )));
+    }
     runtime.lifecycle_runtime.resume_after_fence();
-
-    // Update file image geometry after shrink
-    image
-        .resize_to(runtime.current_geometry)
-        .map_err(|err| file_image_error("resize file image for shrink", err))?;
+    let post_shrink_block_count = image.geometry.block_count;
 
     // OOB after shrink (write at block 12, the new end)
     let shrink_oob = image.write_blocks(12, &[0xFF; 4096]);
@@ -1702,7 +1715,7 @@ fn run_resize_fence_file_smoke() -> Result<ResizeFenceFileSmokeReport, AppError>
 
     // Collect validation
     let lifecycle_transitions = runtime.lifecycle_runtime.transition_records.clone();
-    let resize_transitions = runtime.resize_records.clone();
+    let resize_transition_count = runtime.resize_records().len();
 
     drop(image);
     let path_removed = backing.remove()?;
@@ -1718,17 +1731,18 @@ fn run_resize_fence_file_smoke() -> Result<ResizeFenceFileSmokeReport, AppError>
         grow_direction_tail,
         grow_zero_visible,
         grow_committed,
-        post_grow_block_count: runtime.current_geometry.block_count,
+        post_grow_block_count,
         grow_write_ok,
         grow_oob_refused,
         shrink_fenced,
+        pre_shrink_flush_barrier,
         shrink_prepared,
         shrink_direction_tail,
         shrink_committed,
-        post_shrink_block_count: 12,
+        post_shrink_block_count,
         shrink_oob_refused,
         lifecycle_transition_count: lifecycle_transitions.len(),
-        resize_transition_count: resize_transitions.len(),
+        resize_transition_count,
         path_removed,
         non_claim_count: NON_CLAIMS.len(),
     })
@@ -1750,6 +1764,7 @@ struct ResizeFenceFileSmokeReport {
     grow_write_ok: bool,
     grow_oob_refused: bool,
     shrink_fenced: bool,
+    pre_shrink_flush_barrier: bool,
     shrink_prepared: bool,
     shrink_direction_tail: Option<usize>,
     shrink_committed: bool,
@@ -1795,6 +1810,10 @@ impl ResizeFenceFileSmokeReport {
         println!("resize.grow_write_ok={}", self.grow_write_ok);
         println!("resize.grow_oob_refused={}", self.grow_oob_refused);
         println!("resize.shrink_fenced={}", self.shrink_fenced);
+        println!(
+            "resize.pre_shrink_flush_barrier={}",
+            self.pre_shrink_flush_barrier
+        );
         println!("resize.shrink_prepared={}", self.shrink_prepared);
         println!(
             "resize.shrink_direction_tail={}",
