@@ -194,7 +194,11 @@ pub struct AppendRecovery {
 /// Facts about one dataset at a verified root, not a provisioning request.
 #[derive(Clone, Copy, Debug)]
 pub enum DatasetInventory {
-    Filesystem,
+    Filesystem {
+        names: u64,
+        files: u64,
+        logical_bytes: u64,
+    },
     Volume {
         capacity: u64,
         mapped_bytes: u64,
@@ -229,14 +233,14 @@ impl PoolView<'_> {
             .iter()
             .map(|(id, d)| (DatasetId(*id), d.spec()))
     }
-    /// Logical coverage of current volume map entries; not physical usage.
-    /// Recovery has checked unique ordinals, bounds and each frame's width.
+    /// Current linked files and logical volume coverage, not physical usage.
+    /// Recovery has verified name-to-inode coverage, volume extents and file data.
     pub fn dataset_inventory(
         &self,
     ) -> impl ExactSizeIterator<Item = (DatasetId, DatasetInventory)> + '_ {
         self.catalog.iter().map(|(id, d)| {
             let row = match d {
-                Dataset::Filesystem(_) => DatasetInventory::Filesystem,
+                Dataset::Filesystem(fs) => fs.inventory(),
                 Dataset::Volume(volume) => volume_usage::inventory(volume),
             };
             (DatasetId(*id), row)

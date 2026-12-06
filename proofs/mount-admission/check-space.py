@@ -57,15 +57,18 @@ with tempfile.TemporaryDirectory() as work:
     if closed.splitlines() != ['Closed under the global context'] * len(claims):
         raise ValueError(closed)
     compare(output, 'crates/tidefs-local-member/src/mount_selection.rs')
-    name = 'VolumeUsage.v'
-    (w / name).write_bytes((root / 'proofs/mount-admission' / name).read_bytes())
-    output = sp.check_output(['rocq', 'compile', '-q', name], cwd=w, text=True)
-    sp.run(['rocqchk', '-silent', 'VolumeUsage'], cwd=w, check=True)
-    claims = ('ordered_layout', 'partition', 'report_exact', 'sum_fits')
-    (w / 'UsageAudit.v').write_text('Require Import VolumeUsage.\n' + ''.join(
-        'Print Assumptions ' + claim + '.\n' for claim in claims))
-    closed = sp.check_output(['rocq', 'compile', '-q', 'UsageAudit.v'], cwd=w, text=True)
-    if closed.splitlines() != ['Closed under the global context'] * len(claims):
-        raise ValueError(closed)
-    compare(output, 'crates/tidefs-local-member/src/volume_usage.rs')
-print('Checked canonical space, attributes, directory page, dataset selection and volume usage rules.')
+    for unit, claims, artifact in [
+        ('VolumeUsage', ('ordered_layout', 'partition', 'report_exact', 'sum_fits'), 'volume_usage'),
+        ('FilesystemUsage', ('report_distinct', 'alias_only', 'last_link', 'fields_exact'), 'filesystem_usage'),
+    ]:
+        name = unit + '.v'
+        (w / name).write_bytes((root / 'proofs/mount-admission' / name).read_bytes())
+        output = sp.check_output(['rocq', 'compile', '-q', name], cwd=w, text=True)
+        sp.run(['rocqchk', '-silent', unit], cwd=w, check=True)
+        (w / 'UsageAudit.v').write_text(f'Require Import {unit}.\n' + ''.join(
+            'Print Assumptions ' + claim + '.\n' for claim in claims))
+        closed = sp.check_output(['rocq', 'compile', '-q', 'UsageAudit.v'], cwd=w, text=True)
+        if closed.splitlines() != ['Closed under the global context'] * len(claims):
+            raise ValueError(closed)
+        compare(output, f'crates/tidefs-local-member/src/{artifact}.rs')
+print('Checked canonical space, attributes, directory page, dataset selection and usage rules.')

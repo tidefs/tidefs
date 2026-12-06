@@ -5,6 +5,8 @@ use super::*;
 use std::sync::{Arc, Weak};
 #[path = "attachment.rs"]
 mod attachment;
+#[path = "filesystem_usage.rs"]
+mod filesystem_usage;
 pub use attachment::AttachedNamespace;
 /// Region sought in a regular file. Zero bytes in a dense frame are data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,6 +62,9 @@ pub(super) struct Filesystem {
     inodes: Inodes,
 }
 impl Filesystem {
+    pub(super) fn inventory(&self) -> DatasetInventory {
+        filesystem_usage::inventory(self)
+    }
     pub(super) fn has_mount_root_collision(&self) -> bool {
         self.inodes.contains_key(&NonZeroU64::MIN)
     }
