@@ -1,0 +1,37 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import List PeanoNat Bool.
+Require Import Holder.
+Import ListNotations.
+(* One installed writer, block device tag space and attachment-lifetime pin.
+   ExactReply is an authenticated durable write decision for a request digest;
+   CleanClose represents evidence from the carrier, not a local FD close. *)
+Record queue := Queue { pending:nat; applied:nat; closed:bool; detached:bool }.
+Inductive event := Submit (key:nat) | ExactReply (key slot:nat) | Ambiguous | Recall | CleanClose.
+Definition step q e := if detached q then q else match e with
+ | Submit k => if (pending q =? 0) && negb (closed q) then Queue k (applied q) false false else q
+ | ExactReply k i => if negb (k =? 0) && (pending q =? k) && (applied q <? i) then
+     Queue 0 i (closed q) false else q
+ | Ambiguous => q | Recall => Queue (pending q) (applied q) true false
+ | CleanClose => if pending q =? 0 then Queue 0 (applied q) true true else q end.
+Definition flush q := if (pending q =? 0) && negb (closed q) && negb (detached q) then Some (applied q) else None.
+Theorem unknown_blocks_flush q : pending q<>0 -> flush q=None.
+Proof. unfold flush. destruct (Nat.eqb_spec (pending q) 0); simpl; congruence. Qed.
+Theorem ack_not_teardown q k i : detached (step q (ExactReply k i))=detached q.
+Proof. unfold step. destruct (detached q) eqn:D; [exact D|].
+ destruct (negb (k =? 0) && (pending q =? k) && (applied q <? i)); simpl; auto. Qed.
+Theorem detach_requires_clean_close q e : detached q=false -> detached (step q e)=true -> e=CleanClose /\ pending q=0.
+Proof. intros D. unfold step; rewrite D. destruct e; simpl; try rewrite D; try discriminate.
+ - destruct ((pending q =? 0) && negb (closed q)); simpl; congruence.
+ - destruct (negb (key =? 0) && (pending q =? key) && (applied q <? slot)); simpl; congruence.
+ - destruct (Nat.eqb_spec (pending q) 0); simpl; intuition congruence. Qed.
+Theorem unknown_preserves_operand q : step q Ambiguous=q.
+Proof. unfold step. destruct (detached q); reflexivity. Qed.
+(* No ordinary queue event discharges the attachment's Holder use. *)
+Definition advance_gate h q e g pin :=
+ if detached (step q e) && negb (detached q) then end_use (recall h g) g pin
+ else match e with Recall => recall h g | _ => h end.
+Theorem device_pin_survives_without_clean_close h q e g pin : pinned h g pin -> e<>CleanClose ->
+ pinned (advance_gate h q e g pin) g pin.
+Proof. intros P N. unfold advance_gate. destruct (detached (step q e) && negb (detached q)) eqn:E.
+ - apply andb_true_iff in E as [D B]. apply negb_true_iff in B. apply (detach_requires_clean_close q e B) in D. tauto.
+ - destruct e; auto. apply (pin_survives h g pin (Holder.Recall g)); simpl; auto. Qed.

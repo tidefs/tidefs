@@ -170,3 +170,10 @@ every nonempty admitted byte range needs at most two. The abstract block
 update changes exactly the requested bytes and preserves its neighbours. The
 proof does not establish that the Rust encoder or the disk implements this
 update. The cross-frame replay and readback test exercises that boundary.
+
+`DeviceDrain.v` models the exclusive block attachment from admission through
+clean teardown. An ambiguous write retains its operand and blocks flush. A
+matching successful write receipt is not a teardown; no ordinary queue event
+discharges the attachment's `Holder` pin. The clean-close event assumes both
+kernel drain and external-consumer quiescence. It does not prove either from
+a file descriptor, a callback, or a Raft receipt.
