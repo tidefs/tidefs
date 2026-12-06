@@ -199,3 +199,11 @@ map cannot select a frame, and a receive after recall changes neither the
 destination nor the installed frame identities. The model assumes correct
 root and frame verification and authenticated completions; it does not prove
 the provider, lock implementation, encryption or cache replacement policy.
+
+`CrashReplay.v` proves that replay of a well-formed stable log preserves an
+earlier holder reservation if none of the newly committed commands returns
+that exact holder and serial. A fresh write acquisition then fails, even
+outside a writer queue. This assumes the storage model preserves the committed
+prefix and that `Returned` represents qualified evidence; process exit and
+queue cancellation are not such evidence. It does not prove a dead holder
+can be recovered or fenced.

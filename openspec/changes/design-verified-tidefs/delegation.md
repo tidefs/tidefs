@@ -453,6 +453,33 @@ guest**, with one software RXE device. It does not measure bandwidth, qualify
 an RNIC or a second machine, or connect this path to an ordinary mounted read.
 The caller still selects the peer, socket and fabric addresses.
 
+### Receiver death during recall
+
+The writer must wait for the **receiver's committed return**, not the sender's
+completion or return. To reproduce the crash check, use the same RXE guest and
+`TIDEFS_TEST_LOCAL_RC_GID` as above:
+
+```sh
+cargo test --locked -p tidefs-pool-log --features native-peer-tests \
+  --test socket_quorum -- --ignored --exact \
+  process_trio::peer_cache::receiver_crash::dead_receiver_does_not_release_even_after_cold_replay
+```
+
+Both runs begin with a successful send. A writer queues, the receiver observes
+`Draining` without polling its receive completion, and the sender returns its
+grant. In the control, the receiver polls, discards the recalled bytes, and
+returns. The same queued writer then commits a write. In the crash run, the
+receiver gets `SIGKILL` instead. Its existing state directory refuses a
+same-incarnation restart. The surviving majority, then all three voters
+reopened on their original stores, report `Waiting` for the same ticket.
+Cancelling the ticket succeeds, but a fresh write acquisition reports `Busy`.
+
+Both outcomes reproduced on three fresh guest boots. The receive was
+outstanding **at the holder gate**; the provider may already have queued a
+completion. The test does not observe DMA after process death or prove that
+device teardown fenced the receiver. A lost holder can still block writers
+indefinitely. Do not remove its activation marker to fabricate a return.
+
 ## Sources, evidence and integration order
 
 The [Raft extended paper](https://raft.github.io/raft.pdf) (§§5–8) governs replicated decisions. [RFC 8881 §10.4](https://www.rfc-editor.org/rfc/rfc8881.html#section-10.4) distinguishes recall and return; its lease-expiry policy is **not** adopted.

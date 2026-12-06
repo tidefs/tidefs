@@ -111,21 +111,13 @@ async fn discovered_peer_fills_cache_and_recalled_receive_cannot_warm_it() {
     for (i, b) in data.iter_mut().enumerate() {
         *b = seed.as_bytes()[i % 32] ^ (i / 32) as u8
     }
-    let mut write = domain()
-        .prepare_write(&writer, wo.serial, Nz::MIN, wo.view.root_digest, 0, &data)
-        .unwrap();
-    let (_, ack) = retry(async |id| wc.write(id, write.request()).await).await;
-    let done = write.resolve(&ack).unwrap();
-    assert_eq!(done.status, WriteStatus::Written);
-    let (_, p) = retry(async |id| wc.prepare_return(id, &writer, wo.serial).await).await;
-    let p = p.unwrap();
-    retry(async |id| wc.finish_return(id, &p).await).await;
+    let root = write_then_return(&wc, &writer, wo, 0, &data).await;
     let h = holder(second_scope(), 8);
     let rc = trio.client(&roots, &c[8]);
     let identity =
         Identity::new(roots.clone(), vec![c[8].cert.clone()], c[8].key.clone_key()).unwrap();
     let (id, o) = acquire(&rc, &h, Nz::MIN).await;
-    assert_eq!(o.view.root_digest, done.root);
+    assert_eq!(o.view.root_digest, root);
     let cache = VolumeCache::default();
     rc.prepare_read(id, &cache, &h, o.serial, 0, 0)
         .await
@@ -204,7 +196,7 @@ async fn discovered_peer_fills_cache_and_recalled_receive_cannot_warm_it() {
     assert!(ch.wait().unwrap().success());
     let (_, fresh) = acquire(&rc, &h, inc(2)).await;
     assert_ne!(fresh.serial, o.serial);
-    assert_eq!(fresh.view.root_digest, done.root);
+    assert_eq!(fresh.view.root_digest, root);
     assert!(matches!(
         cache.inline(&h, fresh.serial, 0, 1).unwrap(),
         InlineLookup::Hit(_)
@@ -226,25 +218,10 @@ async fn discovered_peer_fills_cache_and_recalled_receive_cannot_warm_it() {
     else {
         panic!("writer did not reacquire")
     };
-    let mut write = domain()
-        .prepare_write(
-            &writer,
-            w.serial,
-            Nz::MIN,
-            w.view.root_digest,
-            2 * MAX_PAYLOAD as u64,
-            b"next",
-        )
-        .unwrap();
-    let (_, ack) = retry(async |id| wc.write(id, write.request()).await).await;
-    let changed = write.resolve(&ack).unwrap();
-    assert_eq!(changed.status, WriteStatus::Written);
-    assert_ne!(changed.root, done.root);
-    let (_, p) = retry(async |id| wc.prepare_return(id, &writer, w.serial).await).await;
-    let p = p.unwrap();
-    retry(async |id| wc.finish_return(id, &p).await).await;
+    let changed = write_then_return(&wc, &writer, w, 2 * MAX_PAYLOAD as u64, b"next").await;
+    assert_ne!(changed, root);
     let (id, r) = acquire(&rc, &h, inc(3)).await;
-    assert_eq!(r.view.root_digest, changed.root);
+    assert_eq!(r.view.root_digest, changed);
     assert!(matches!(
         tidefs_delegation_rpc::FrameUse::begin_inline(&h, r.serial, &cache, 0),
         Err(CacheReadError::WrongView)
@@ -269,3 +246,24 @@ async fn discovered_peer_fills_cache_and_recalled_receive_cannot_warm_it() {
     retry(async |id| rc.finish_return(id, &p).await).await;
     println!("changed root refused stale map; metadata refresh selected the original RXE payload without fetching it again");
 }
+
+async fn write_then_return(
+    client: &Client,
+    h: &Holder,
+    o: GrantOffer,
+    at: u64,
+    data: &[u8],
+) -> [u8; 32] {
+    let mut write = domain()
+        .prepare_write(h, o.serial, Nz::MIN, o.view.root_digest, at, data)
+        .unwrap();
+    let (_, ack) = retry(async |id| client.write(id, write.request()).await).await;
+    let done = write.resolve(&ack).unwrap();
+    assert_eq!(done.status, WriteStatus::Written);
+    let (_, p) = retry(async |id| client.prepare_return(id, h, o.serial).await).await;
+    let p = p.expect("write is settled");
+    retry(async |id| client.finish_return(id, &p).await).await;
+    done.root
+}
+#[path = "peer_cache/receiver_crash.rs"]
+mod receiver_crash;
