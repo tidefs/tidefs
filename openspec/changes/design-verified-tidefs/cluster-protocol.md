@@ -964,6 +964,21 @@ Set `TIDEFS_UBLK_COMPLETION_ARTIFACT` to a fresh writable path for that
 single-device test to distinguish native zeroing from a fallback data write:
 the trace should show `write_zeroes` with `completion_cqe` and result `0`.
 
+A direct write returning `EIO` does not establish that the write was never
+committed. To check this, run `cluster::submitted_eio_does_not_roll_back_the_write`
+with `TIDEFS_UBLK_COMPLETION_ARTIFACT_INJECT_ERROR_OP=write` for that test
+process only (leave the injected result at its default, `-EIO`). The backend
+commits one 4 KiB write; the adapter then submits the error completion. No one
+retries the write. The original device reads back the bytes, and the next writer
+reads the same bytes after clean close and committed return.
+
+This differs from failing to *submit* the completion. In a separate local guest
+experiment, a private build refused submission after the same backend write.
+The caller still saw `EIO`, and a follower still had the exact committed receipt,
+but device deletion did not discharge the attachment: the holder stayed in
+`Draining` and the next writer kept its ticket. The refusal was injected before
+submission, not observed as a spontaneous kernel or hardware failure.
+
 To test a lost write reply on the same disposable guest, repeat the command
 above with `cluster::lost_ack::committed`, then `cluster::lost_ack::unseen`.
 The consumer submits one aligned 4 KiB direct write. A test relay either

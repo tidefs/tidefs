@@ -278,6 +278,75 @@ async fn idle_device_observes_local_recall() {
     println!("idle ublk: all three observer routes refused; local recall removed the device, ticket {ticket} followed committed return {released}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "isolated Linux ublk with TIDEFS_UBLK_COMPLETION_ARTIFACT_INJECT_ERROR_OP=write"]
+async fn submitted_eio_does_not_roll_back_the_write() {
+    use tidefs_block_volume_adapter_daemon::ublk_completion::UBLK_COMPLETION_ARTIFACT_INJECT_ERROR_OP_ENV;
+    assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
+    assert_eq!(
+        std::env::var(UBLK_COMPLETION_ARTIFACT_INJECT_ERROR_OP_ENV).as_deref(),
+        Ok("write")
+    );
+    assert!(possible().is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    let group = Group::start(tmp.path()).await;
+    let [(wc, h), (nc, n)] = &group.owners;
+    let (id, TryGrant::Granted(o)) =
+        exact(async |id| wc.try_acquire(id, h, Access::Write, Nz::MIN).await).await
+    else {
+        panic!("first writer refused")
+    };
+    let srv = attach(wc.clone(), h.clone(), o, id, Arc::default(), || {
+        assert!(possible().is_empty());
+        Ok(())
+    });
+    let (_, dev) = open_owned_direct_except(std::process::id(), true, None);
+    let at = 7 * 4096;
+    let bytes = Aligned(pattern());
+    // The injector changes only the completion result, after the backend has
+    // committed the write. Do not retry the write after seeing EIO.
+    assert_eq!(
+        dev.write_at(&bytes.0, at).unwrap_err().raw_os_error(),
+        Some(libc::EIO)
+    );
+    let mut read = Aligned([0; 4096]);
+    assert_eq!(dev.read_at(&mut read.0, at).unwrap(), read.0.len());
+    assert_eq!(read.0, bytes.0);
+    drop(dev);
+    let (_, QueueResult::Waiting(ticket)) =
+        exact(async |id| nc.queue_writer(id, n, Nz::MIN).await).await
+    else {
+        panic!("writer bypassed the device")
+    };
+    srv.join().unwrap().unwrap();
+    let (_, RecallPoll::Ready(permit)) =
+        exact(async |id| wc.poll_recall(id, h, o.serial).await).await
+    else {
+        panic!("submitted EIO stranded the attachment")
+    };
+    assert_eq!(
+        exact(async |id| nc.queue_writer(id, n, Nz::MIN).await)
+            .await
+            .1,
+        QueueResult::Waiting(ticket)
+    );
+    let (_, released) = exact(async |id| wc.finish_return(id, &permit).await).await;
+    let (_, QueueResult::Granted(next)) =
+        exact(async |id| nc.queue_writer(id, n, Nz::MIN).await).await
+    else {
+        panic!("successor still blocked")
+    };
+    assert!(next.view.applied_index > released && released > ticket);
+    assert_ne!(next.view.root_digest, o.view.root_digest);
+    read.0.fill(0);
+    exact(async |id| {
+        nc.read_writer(id, n, next.serial, next.view.root_digest, at, &mut read.0)
+            .await
+    })
+    .await;
+    assert_eq!(read.0, bytes.0);
+}
+
 #[path = "lost_ack.rs"]
 mod lost_ack;
 
