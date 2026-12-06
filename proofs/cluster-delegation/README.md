@@ -149,3 +149,10 @@ pending ticket requires the modelled owner and ticket and leaves every recall
 intact. Combined with `WriterWait.v`, any one row lacking a matching committed
 return still prevents activation. This proves an exclusion property, not that
 a holder will poll, respond or drain within any deadline.
+
+`RecallWorker.v` models an observer for one grant. Pauses and inconclusive
+polls preserve its state. A newer drained permit cannot regress the recall
+index, term or configuration. A report names an exact committed return from
+`ReleaseReceipt.v`, and later inputs cannot change it. The model assumes the
+holder's drain check and the pinned voter's authenticated receipt. It does not
+establish that a voter will reply or a worker will get CPU time.
