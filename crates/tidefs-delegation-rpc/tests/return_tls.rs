@@ -276,6 +276,11 @@ fn returned_waits_for_matching_holder_work_and_cannot_reopen_after_restart() {
         ..o
     };
     h.offer(w).unwrap();
+    // A real committed read on a writer is a use, unlike a rejected frozen-view probe.
+    let read = h.begin(w.serial, Access::Read).unwrap();
+    assert!(read.read_view().is_none());
+    read.complete().unwrap();
+    assert!(matches!(h.attach_writer(w), Err(GateError::Occupied)));
     {
         let lost = h.begin(w.serial, Access::Write).unwrap();
         assert!(lost.read_view().is_none());

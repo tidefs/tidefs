@@ -42,7 +42,10 @@ Neither the theorem nor a TLS close establishes that the holder drained its IO.
 
 `CountedHolder.v` relates the holder's bounded count to `Holder.v`'s list of
 use identities. In reachable states the identities are distinct. Begin adds
-one; finishing a live, exact token subtracts one; forgetting it does not. The
+one; finishing a live, exact token subtracts one; forgetting it does not.
+`frozen_probe_preserves_unused_writer` distinguishes a rejected cache probe
+from an ordinary read on a writer: only the latter advances the use history.
+`frozen_pin_requires_reader` connects a successful probe to the same pin count. The
 counted recall decision equals `can_return` even when an older recall arrives
 during a newer grant. The correspondence relies on Rust's private, affine `Use`
 and serialized gate updates, not on caller-supplied completion IDs. The proof

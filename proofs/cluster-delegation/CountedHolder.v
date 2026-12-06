@@ -37,6 +37,25 @@ Lemma count_settle f t hi xs : count (settle f (Some (Slot t hi xs))) = length x
 Proof. destruct xs; simpl; auto. destruct (serial t <=? f); reflexivity. Qed.
 Theorem begin_count h serial m id n : begin_use h serial m id = Some n -> count n = S (count h).
 Proof. intros B. apply begin_exact in B as (s & R & _ & _ & _ & _ & ->). unfold count; rewrite R; auto. Qed.
+(* Selecting a frozen read view is stricter than submitting an ordinary read.
+   Refusal must not advance the high-water mark: ending a mistakenly admitted
+   writer use would restore its pin count, but not its unused status. *)
+Definition begin_frozen h g id := match resident h with
+ | Some s => match right (ticket s) with Read => begin_use h g Read id | Write => None end
+ | None => None end.
+Theorem frozen_probe_preserves_unused_writer floor g id : floor < g -> 0 < id ->
+ let h := Holder floor (Some (Slot (Grant g Write) 0 [])) in
+ begin_frozen h g id=None /\
+ begin_use h g Read id=Some (Holder floor (Some (Slot (Grant g Write) id [id]))).
+Proof. intros F I; split; [reflexivity|]. apply Nat.ltb_lt in F,I.
+ cbn [begin_use resident ticket serial right high stopped permits].
+ now rewrite Nat.eqb_refl,F,I. Qed.
+Theorem frozen_pin_requires_reader h g id n : begin_frozen h g id=Some n ->
+ (exists s, resident h=Some s /\ right (ticket s)=Read) /\ count n=S (count h).
+Proof. unfold begin_frozen. destruct (resident h) as [s|] eqn:R; [|discriminate].
+ destruct (right (ticket s)) eqn:M; [|discriminate]. intro H; split.
+ - exists s; auto.
+ - now apply (begin_count h g Read id n). Qed.
 Lemma remove_one i xs : NoDup xs -> In i xs -> S (length (remove Nat.eq_dec i xs)) = length xs.
 Proof. induction 1 as [|x xs N D IH]; simpl; [tauto|]. intros [E|I].
  - subst. destruct (Nat.eq_dec i i); [now rewrite notin_remove|congruence].

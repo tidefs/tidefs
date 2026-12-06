@@ -27,7 +27,15 @@ async fn unknown_write_blocks_flush_and_settled_receipt_does_not_detach() {
     let peer = holder(second_scope(), 8);
     let (old, o) = t.writer(&wc, &h).await;
     let id = old as u64 + 1;
-    let mut q = wc.attach_block_queue(&h, o).unwrap();
+    // A map-only read requires a frozen read view, not the writer's mutable root.
+    let cache = tidefs_delegation_rpc::VolumeCache::default();
+    assert!(wc
+        .prepare_reader_map(id, &cache, &h, o.serial)
+        .await
+        .is_err());
+    let mut q = wc
+        .attach_block_queue(&h, o)
+        .expect("rejected map probe consumed the fresh writer");
     assert!(wc.attach_block_queue(&h, o).is_err());
     assert!(h.begin(o.serial, Access::Write).is_err());
     assert_eq!(q.flush().unwrap(), o.view.applied_index);

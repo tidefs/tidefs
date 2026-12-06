@@ -41,6 +41,12 @@ async fn missing_or_recalled_frame_never_publishes_partial_block() {
     else {
         panic!("missing reader")
     };
+    // Hold a verified map-only reply private in a separate, cold cache.
+    let delayed_cache = VolumeCache::default();
+    let delayed_map = rc
+        .prepare_read(id, &delayed_cache, &r, o.serial, 0, 0)
+        .await
+        .unwrap();
     let cache = VolumeCache::default();
     assert!(wc.attach_reader_queue(&r, o, &cache).is_err());
     let q = rc.attach_reader_queue(&r, o, &cache).unwrap();
@@ -162,7 +168,25 @@ async fn missing_or_recalled_frame_never_publishes_partial_block() {
         .unwrap()
     });
     q.finish_quiesced(|| Ok(())).unwrap();
+    assert!(rc.prepare_return(id, &r, o.serial).await.unwrap().is_none());
+    assert!(matches!(
+        delayed_map.publish(&mut []),
+        Err(tidefs_delegation_rpc::CacheReadError::Gate(
+            tidefs_delegation_rpc::GateError::Retired
+        ))
+    ));
     let (_, p) = retry(async |id| rc.prepare_return(id, &r, o.serial).await).await;
     let p = p.unwrap();
     retry(async |id| rc.finish_return(id, &p).await).await;
+    let (_, TryGrant::Granted(fresh)) =
+        retry(async |i| rc.try_acquire(i, &r, Access::Read, inc(2)).await).await
+    else {
+        panic!("reader did not drain")
+    };
+    assert_eq!(fresh.view.root_digest, o.view.root_digest);
+    // Same root: an early install would turn this zero-length probe into a hit.
+    assert!(matches!(
+        delayed_cache.inline(&r, fresh.serial, 0, 0).unwrap(),
+        tidefs_delegation_rpc::InlineLookup::Miss(_)
+    ));
 }

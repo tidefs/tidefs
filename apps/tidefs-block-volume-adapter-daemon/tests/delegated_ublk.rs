@@ -291,6 +291,19 @@ async fn flush_and_recall_through_two_fresh_devices() {
     else {
         panic!("first writer refused")
     };
+    // A reader attachment cannot substitute its offer for the installed writer.
+    // Refusing it must leave the real writer's one fresh attachment available.
+    let cache = tidefs_delegation_rpc::VolumeCache::default();
+    assert!(wc
+        .attach_reader_queue(
+            h,
+            GrantOffer {
+                mode: Access::Read,
+                ..o
+            },
+            &cache
+        )
+        .is_err());
     let (entered, wait) = mpsc::channel();
     let (confirm, until) = mpsc::channel();
     let srv = attach(
