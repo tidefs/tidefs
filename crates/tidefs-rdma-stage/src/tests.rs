@@ -155,6 +155,25 @@ fn recv(id: u64) -> Completion {
     }
 }
 #[test]
+fn recall_before_post_releases_unsubmitted_pin_without_touching_provider() {
+    for send in [false, true] {
+        let f = Fixture::new();
+        let recovered = f.reader.recover_pool(0).unwrap();
+        let map = recovered.volume_projection(DATA).unwrap();
+        let (mut lane, state) = script(f.bytes);
+        let frame = FrameUse::begin(&f.holder, f.recall.grant, &map, 0).unwrap();
+        assert!(f.holder.recall(&f.recall).unwrap().is_none());
+        let src = send.then_some(&f.bytes);
+        assert!(matches!(
+            lane.post(frame, src),
+            Err(Error::Read(CacheReadError::Gate(_)))
+        ));
+        assert!(state.borrow().posts.is_empty());
+        assert!(!state.borrow().quarantined);
+        assert!(f.holder.recall(&f.recall).unwrap().is_some());
+    }
+}
+#[test]
 fn completion_is_not_permission_to_publish_after_recall() {
     let f = Fixture::new();
     let view = f.reader.recover_pool(0).unwrap();

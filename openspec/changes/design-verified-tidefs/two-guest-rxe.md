@@ -89,7 +89,7 @@ TIDEFS_TEST_ISOLATED_UBLK=1 cargo test --locked \
   --test delegated_ublk -- --ignored --exact --nocapture remote_reader::block_sink
 ```
 
-The source has two different blocks at logical block numbers 1 and 5. A
+The authority stores two different blocks at logical block numbers 1 and 5. A
 separate consumer on B opens the read-only device and reads blocks 5, 1, 5
 and a hole with `O_DIRECT`. On six fresh guest pairs, the first frame request
 was ordinal 1 during Linux's block-zero probe: a 4 KiB read also touches the
@@ -102,5 +102,22 @@ notification that the consumer exited, not a release or grant.
 When a writer queued on A, the sink remained `Draining` after device deletion
 until the owner confirmed consumer quiescence. It then returned the read grant
 and A committed a write. The caller still provisions the pair, fabric and
-listener. This does not test cold source storage, a mounted filesystem,
+listener.
+
+In three fresh guest pairs the same block test began with **both reader
+caches empty**. Each reader first obtained just the complete map. A loads the
+four requested frames from a voter under its own grant and sends them over
+RXE. B still fetches no payload from a voter. This is a cold *reader cache*
+check, not a physical disk cache or storage power-cycle test.
+
+For the refusal case, use `source.bundle` and `sink.bundle` with the
+`socket_quorum` binary in both guests. Follow the first procedure but run
+`process_trio::two_guest::transfer::cold_source` and
+`process_trio::two_guest::transfer::cold_sink`. The first source loader
+returns success without installing anything. On the second request the source
+stages an actual voter response, a writer queues, and the source observes
+`Draining` before publishing. Both requests leave the sink cache empty. The
+private link carried TCP control traffic and zero UDP packets to port 4791 in
+each of three fresh guest pairs for this refusal case. Both holders can return because no receive or send was
+posted; the writer then commits. This does not test mounted filesystems,
 physical NICs or independent voter failure domains.

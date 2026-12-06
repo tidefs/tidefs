@@ -64,14 +64,26 @@ fn identity(roots: &RootCertStore, c: &Cred) -> Identity {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "two isolated guests: source, writer and three voters"]
 async fn source() {
-    run_source(false).await;
+    run_source(Mode::Scheduled).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "source for remote read-only Linux block device"]
 async fn block_source() {
-    run_source(true).await;
+    run_source(Mode::Block).await;
 }
-async fn run_source(wait_for_block: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "two isolated guests: refuse empty and recalled source loads before reply"]
+async fn cold_source() {
+    run_source(Mode::Refuse).await;
+}
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Mode {
+    Scheduled,
+    Block,
+    Refuse,
+}
+async fn run_source(mode: Mode) {
+    let wait_for_block = mode == Mode::Block;
     let dir = tempfile::tempdir().unwrap();
     let (mut f, ca, roots) = bundle();
     let creds: [Cred; 8] = std::array::from_fn(|_| key(&mut f));
@@ -128,19 +140,22 @@ async fn run_source(wait_for_block: bool) {
     let (id, o) = acquire(&c, &h, Nz::MIN).await;
     assert_eq!(o.view.root_digest, root);
     let cache = VolumeCache::default();
-    for (at, expected) in if wait_for_block {
-        vec![(4096, &reversed), (5 * 4096, &block)]
-    } else {
-        vec![(0, &block)]
-    } {
-        let mut fetched = [0; 4096];
-        c.prepare_read(id, &cache, &h, o.serial, at, 4096)
+    if mode != Mode::Scheduled {
+        c.prepare_read(id, &cache, &h, o.serial, 0, 0)
             .await
             .unwrap()
-            .publish(&mut fetched)
+            .publish(&mut [])
             .unwrap();
-        assert_eq!(&fetched[..], expected.as_slice());
+    } else {
+        let mut data = [0; 4096];
+        c.prepare_read(id, &cache, &h, o.serial, 0, 4096)
+            .await
+            .unwrap()
+            .publish(&mut data)
+            .unwrap();
+        assert_eq!(&data[..], block.as_slice());
     }
+    let mut loads = vec![];
     // A separate fixture-only signal says the consumer exited. It confers no
     // grant and cannot complete a return. Frame service needs no order or count.
     let done = if wait_for_block {
@@ -189,7 +204,7 @@ async fn run_source(wait_for_block: bool) {
         })
         .await;
         assert_eq!(pair.sink().1, sink_leaf);
-        if wait_for_block {
+        if mode != Mode::Scheduled {
             let svc = tidefs_rdma_stage::peer::DemandPeer {
                 holder: &h,
                 pair: &pair,
@@ -197,7 +212,57 @@ async fn run_source(wait_for_block: bool) {
                 gids: gates(),
                 cache: &cache,
             };
-            let selected = svc.serve(sock).unwrap();
+            if mode == Mode::Refuse {
+                let mut called = false;
+                let result = tokio::task::block_in_place(|| {
+                    svc.serve_with(sock, |r| {
+                        assert_eq!(r.key.ordinal, 0);
+                        called = true;
+                        if scheduled == 1 {
+                            tokio::runtime::Handle::current().block_on(async {
+                                // Real voter response staged under this source's grant.
+                                let staged = c
+                                    .prepare_read(id, &cache, &h, o.serial, 0, 1)
+                                    .await
+                                    .unwrap();
+                                assert!(matches!(
+                                    retry(async |id| wc.queue_writer(id, &wh, inc(2)).await)
+                                        .await
+                                        .1,
+                                    QueueResult::Waiting(_)
+                                ));
+                                assert!(matches!(
+                                    retry(async |id| c.poll_recall(id, &h, o.serial).await)
+                                        .await
+                                        .1,
+                                    RecallPoll::Draining
+                                ));
+                                let mut sentinel = [0x55];
+                                assert!(matches!(
+                                    staged.publish(&mut sentinel),
+                                    Err(CacheReadError::Gate(_))
+                                ));
+                                assert_eq!(sentinel, [0x55]);
+                            });
+                        }
+                        // First callback installs nothing. Second withholds the recalled
+                        // reply. Neither success indication is a verified payload.
+                        Ok(())
+                    })
+                });
+                assert!(called);
+                assert!(result.is_err());
+                scheduled += 1;
+                continue;
+            }
+            let selected = tokio::task::block_in_place(|| {
+                svc.serve_with(sock, |r| {
+                    loads.push(r.key.ordinal);
+                    tokio::runtime::Handle::current()
+                        .block_on(c.warm_inline_frame(id, &cache, &h, o.serial, r))
+                })
+            })
+            .unwrap();
             eprintln!("demand source finished {selected}");
             observed.push(selected);
         } else {
@@ -209,7 +274,10 @@ async fn run_source(wait_for_block: bool) {
         }
     }
     if wait_for_block {
-        println!("two kernels: demand source served {observed:?}");
+        assert_eq!(loads, observed);
+        println!(
+            "two kernels: source loaded {loads:?} from voter on demand and sent them over RXE"
+        );
         assert!(observed.windows(2).any(|w| w[0] > w[1]));
         observed.sort_unstable();
         assert_eq!(observed, [1, 2, 5, 6]);
@@ -263,6 +331,14 @@ async fn dial() -> TcpStream {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "two isolated guests: remote read holder with no voter or source private key"]
 async fn sink() {
+    run_sink(false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "two isolated guests: check source refusals do not fill the sink"]
+async fn cold_sink() {
+    run_sink(true).await;
+}
+async fn run_sink(refuse: bool) {
     let dir = tempfile::tempdir().unwrap();
     let (mut f, _, roots) = bundle();
     let me = key(&mut f);
@@ -294,6 +370,36 @@ async fn sink() {
     })
     .await;
     let mut first = Some(first);
+    if refuse {
+        let svc = tidefs_rdma_stage::peer::DemandPeer {
+            holder: &h,
+            pair: &pair,
+            identity: &idn,
+            gids: gates(),
+            cache: &cache,
+        };
+        for _ in 0..2 {
+            let sock = match first.take() {
+                Some(s) => s,
+                None => dial().await,
+            };
+            assert!(svc.fetch(sock, "localhost".try_into().unwrap(), 0).is_err());
+            assert!(matches!(
+                cache.inline(&h, o.serial, 0, 1).unwrap(),
+                InlineLookup::Miss(_)
+            ));
+        }
+        let (_, RecallPoll::Ready(p)) =
+            retry(async |id| c.poll_recall(id, &h, o.serial).await).await
+        else {
+            panic!("a pre-post refusal stranded a receive")
+        };
+        let (_, idx) = retry(async |id| c.finish_return(id, &p).await).await;
+        println!(
+            "two kernels: empty and recalled source loads left a sink miss, returned at {idx}"
+        );
+        return;
+    }
     for ordinal in [0, 1] {
         assert!(matches!(
             cache

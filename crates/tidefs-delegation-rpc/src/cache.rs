@@ -19,6 +19,8 @@ pub enum CacheReadError {
     Gate(GateError),
     WrongView,
     InvalidFrame,
+    /// A frame named by an authenticated map has no local immutable payload.
+    NotCached,
     Range,
     Member(Error),
     Poisoned,

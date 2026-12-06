@@ -461,9 +461,20 @@ inline map. Under the existing pinned TLS session it sends a 16-byte request:
 `0..INLINE_CHUNKS`. `serve` checks the sink leaf and bounded selector, looks
 up the ordinal under its own grant and map, and verifies the cached payload.
 The demand transcript binds the selector to both grants and the frame's
-identity. It cannot be substituted for scheduled queue setup. A hole or cold
-source frame fails before any send. Only queue setup, not the payload, crosses
-TLS; a send still requires the receive-ready transcript. There is no implicit
+identity. It cannot be substituted for scheduled queue setup. `serve` is
+cache-only. `serve_with` can call a loader once when the map names a frame but
+its payload is absent. `Client::warm_inline_frame` checks that exact reference
+against the source map and reads the frame through the source holder's voter
+RPC. A hole, corrupt payload, wrong view or closed grant is not a cache miss.
+Loader success alone is not data: the source re-encodes the verified cache
+entry under the grant before it sends its reply. The peer TLS connection
+carries only setup; a send still requires the receive-ready transcript.
+
+The local holder lock orders recall against the provider's final queue post.
+If recall wins, the lane releases its never-submitted pin without invoking the
+provider. If the post wins, completion must still drain it; an ambiguous post
+quarantines the lane. No voter call, TLS exchange or completion wait holds
+that lock. There is no implicit
 payload fallback or retry of ambiguous verbs work. Interrupted TCP reads and
 writes may retry the same syscall under the original absolute deadline.
 

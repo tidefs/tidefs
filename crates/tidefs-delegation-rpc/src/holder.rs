@@ -258,9 +258,9 @@ impl Use<'_> {
     pub fn read_view(&self) -> Option<BoundView> {
         self.read_view
     }
-    // Keep the final bounded memory copy and cache installation atomic with
-    // admission closure. Internal callers must not perform I/O or wait here.
-    pub(crate) fn publish_read(&self, publish: impl FnOnce()) -> Result<(), GateError> {
+    // Serialize bounded publication or a nonblocking queue submission with closure.
+    // No network exchange, completion wait or holder reentry under this lock.
+    pub(crate) fn publish_read<T>(&self, publish: impl FnOnce() -> T) -> Result<T, GateError> {
         let g = self.holder.lock()?;
         if self.serial.get() <= g.stopped
             || !g.active.is_some_and(|o| {
@@ -269,8 +269,7 @@ impl Use<'_> {
         {
             return Err(GateError::Retired);
         }
-        publish();
-        Ok(())
+        Ok(publish())
     }
     /// Identity of the actual local gate, not a user-supplied holder ID.
     pub fn principal(&self) -> (Scope, &CertificateDer<'static>) {

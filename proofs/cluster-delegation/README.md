@@ -210,7 +210,10 @@ can be recovered or fenced.
 
 `FrameDemand.v` checks source selection against a local map and cache. The
 pair, requested ordinal and frame identity must agree, the ordinal must be in
-range, and recall prevents a new selection. The model assumes authenticated
+range, and recall prevents a new selection. An empty load cannot enable a
+post; recall between private encoding and the final provider call prevents
+submission. An ambiguous post is distinct from a gate refusal before the
+provider ran. The model assumes authenticated
 context equality; it does not prove TLS or digest collision resistance.
 
 `BlockCacheRead.v` models publication of a complete logical block from a

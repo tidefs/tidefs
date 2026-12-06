@@ -66,6 +66,12 @@ impl<'a> FrameUse<'a> {
             .ok_or(CacheReadError::WrongView)?
             .peer_bytes(&self.pin, self.expected, out)
     }
+    /// Linearize the single bounded queue post with recall. The inner operation
+    /// must not block for a reply/completion or reenter the holder. An outer
+    /// error means the provider was never invoked; an inner failure is ambiguous.
+    pub fn submit_if_open<T>(&self, post: impl FnOnce() -> T) -> Result<T, CacheReadError> {
+        Ok(self.pin.publish_read(post)?)
+    }
     pub fn view(&self) -> crate::BoundView {
         self.pin
             .read_view()

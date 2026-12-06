@@ -88,6 +88,37 @@ pub(super) async fn serve(
     .await
 }
 impl Client {
+    /// Fill one immutable frame named by the holder's already verified map.
+    /// The one-byte logical range touches exactly that frame; the voter supplies
+    /// its entire canonical encoding. No arbitrary offset or naked digest source.
+    pub async fn warm_inline_frame(
+        &self,
+        id: u64,
+        cache: &VolumeCache,
+        h: &Holder,
+        grant: Nz,
+        want: FrameRef,
+    ) -> io::Result<()> {
+        let bound =
+            tidefs_delegation_rpc::FrameUse::begin_inline(h, grant, cache, want.key.ordinal)
+                .map_err(cache_err)?;
+        let actual = bound.expected();
+        bound.finish().map_err(cache_err)?;
+        if actual != want {
+            return Err(bad());
+        }
+        self.prepare_read(
+            id,
+            cache,
+            h,
+            grant,
+            want.key.ordinal * tidefs_canonical_frame::MAX_PAYLOAD as u64,
+            1,
+        )
+        .await?
+        .publish(&mut [0])
+        .map_err(cache_err)
+    }
     /// Hits/holes reuse verified content without network I/O. A prepared answer
     /// is private and is still subject to the gate at final publication.
     pub async fn prepare_read<'a>(

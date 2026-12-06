@@ -77,11 +77,19 @@ async fn missing_or_recalled_frame_never_publishes_partial_block() {
                         return Err(std::io::ErrorKind::BrokenPipe.into());
                     }
                     rt.block_on(async {
-                        rc.prepare_read(id, &cache, &r, o.serial, 0, 1)
+                        let mut wrong = f;
+                        wrong.digest[0] ^= 1;
+                        assert!(rc
+                            .warm_inline_frame(id, &cache, &r, o.serial, wrong)
                             .await
-                            .unwrap()
-                            .publish(&mut [0])
-                            .unwrap()
+                            .is_err());
+                        assert!(matches!(
+                            cache.inline(&r, o.serial, 0, 1).unwrap(),
+                            tidefs_delegation_rpc::InlineLookup::Miss(_)
+                        ));
+                        rc.warm_inline_frame(id, &cache, &r, o.serial, f)
+                            .await
+                            .unwrap();
                     });
                     Ok(())
                 })

@@ -86,11 +86,18 @@ impl<'a> Lane<'a> {
             op: if src.is_some() { Op::Send } else { Op::Recv },
             frame,
         });
-        if let Err(e) = self.port.post(id, src) {
-            self.quarantine();
-            return Err(Error::Provider(e));
+        let flight = self.flight.as_ref().unwrap();
+        match flight.frame.submit_if_open(|| self.port.post(id, src)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => {
+                self.quarantine();
+                Err(Error::Provider(e))
+            }
+            Err(e) => {
+                self.flight.take().unwrap().frame.finish()?;
+                Err(Error::Read(e))
+            }
         }
-        Ok(())
     }
     pub fn recv(
         &mut self,

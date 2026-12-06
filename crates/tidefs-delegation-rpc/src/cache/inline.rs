@@ -271,8 +271,11 @@ impl VolumeCache {
             .frames
             .iter()
             .find(|e| e.pool == pool && e.frame == r)
-            .map(|e| e.data.clone())
-            .ok_or(CacheReadError::InvalidFrame)?;
+            .map(|e| e.data.clone());
+        let Some(data) = data else {
+            pin.publish_read(|| ())?;
+            return Err(CacheReadError::NotCached);
+        };
         let mut frame = [0; FRAME_BYTES];
         if tidefs_canonical_frame::encode_into(r.key, &data, &mut frame) != Ok(r) {
             return Err(CacheReadError::InvalidFrame);

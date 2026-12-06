@@ -51,6 +51,17 @@ impl DemandPeer<'_> {
     }
     /// Serve a single request; return its ordinal only after a matched SEND WC.
     pub fn serve(&self, socket: TcpStream) -> io::Result<u64> {
+        self.serve_with(socket, |_| Err(io::ErrorKind::NotFound.into()))
+    }
+    /// Only a true cache miss invokes `load`, once, before either peer posts.
+    /// The callback gets the source map's exact reference, not a writable frame.
+    /// Success must have installed that payload under the source grant. Both
+    /// encoding and submission independently recheck that the grant is open.
+    pub fn serve_with(
+        &self,
+        socket: TcpStream,
+        load: impl FnOnce(tidefs_canonical_frame::FrameRef) -> io::Result<()>,
+    ) -> io::Result<u64> {
         self.check(Role::Source)?;
         let mut s = self.identity.server(socket, &self.pair.sink().1)?;
         let req = s.read()?;
@@ -68,12 +79,16 @@ impl DemandPeer<'_> {
         ep.ctx = binding(ep.ctx, req);
         peer(call, 1, ep.ctx, ep.gid, ep.idle.route())?;
         let mut bytes = [0; FRAME_BYTES];
-        ep.pin
-            .0
-            .as_ref()
-            .unwrap()
-            .encode_cached(&mut bytes)
-            .map_err(|e| fail(Error::Read(e)))?;
+        let f = ep.pin.0.as_ref().unwrap();
+        match f.encode_cached(&mut bytes) {
+            Ok(()) => (),
+            Err(tidefs_delegation_rpc::CacheReadError::NotCached) => {
+                load(f.expected())?;
+                f.encode_cached(&mut bytes)
+                    .map_err(|e| fail(Error::Read(e)))?;
+            }
+            Err(e) => return Err(fail(Error::Read(e))),
+        };
         let mut sent = ep.source_on(s, call, &bytes)?;
         complete(&mut sent, &mut [], Progress::Sent)?;
         Ok(ord)
