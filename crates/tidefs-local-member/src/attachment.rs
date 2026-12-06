@@ -129,6 +129,7 @@ impl AttachedNamespace {
                     .names
                     .clone())
             },
+            crate::receipt::JoinedMember::new,
             crate::receipt::JoinedMember::publish_root,
         )?;
         let mut pins = BTreeMap::new();

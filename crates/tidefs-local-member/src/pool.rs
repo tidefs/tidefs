@@ -506,6 +506,27 @@ impl LocalPool {
     pub fn import(path: &Path, id: MemberIdentity, minimum: u64) -> Result<Self, Error> {
         Self::import_checked(path, id, minimum, 0, |_| Ok(())).map(|(pool, ())| pool)
     }
+    /// Writable takeover using a fresh, private synchronous file port. No
+    /// prior physical device or outstanding DMA may address this member.
+    /// A dirty free suffix requires a checked allocator Join before publication.
+    pub fn import_with_file_port(
+        path: &Path,
+        id: MemberIdentity,
+        minimum: u64,
+        port: Box<dyn crate::FileJoinPort>,
+    ) -> Result<Self, Error> {
+        Self::import_using(
+            path,
+            id,
+            minimum,
+            0,
+            |_| Ok(()),
+            |w| JoinedMember::with_port(w, port),
+            JoinedMember::publish_root,
+        )
+        .map(|(pool, ())| pool)
+    }
+
     /// Validate creation under the same exclusive lock as takeover and publication.
     /// Admission errors must not publish even an ownership-only root.
     pub fn create_dataset_offline(
@@ -540,6 +561,7 @@ impl LocalPool {
             minimum,
             mutation_frames,
             |view| admit(&view.catalog),
+            JoinedMember::new,
             JoinedMember::publish_root,
         )
     }
@@ -550,6 +572,7 @@ impl LocalPool {
         minimum: u64,
         mutation_frames: u64,
         admit: impl FnOnce(&PoolView<'_>) -> Result<T, Error>,
+        join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
         publish: impl FnOnce(&mut JoinedMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<(Self, T), Error> {
         let member = MemberReader::open_locked(path, id, true)?;
@@ -567,14 +590,16 @@ impl LocalPool {
             return Err(Error::NoSpace);
         }
         drop(view);
-        member.prepare_takeover(&scanned)?;
-        let mut writer = JoinedMember::new(FreshMember {
+        let mut writer = join(FreshMember {
             member,
             next,
             head: Some((root.stamp, root.roots)),
             fenced: false,
             owner_pid: std::process::id(),
         })?;
+        // A refused port must not even repair an existing descriptor copy.
+        // Joining takes ownership of the same locked file; there is no reopen.
+        writer.reader().prepare_takeover(&scanned)?;
         let mut roots = root.roots;
         if space.abandoned_prefix_bytes != 0 {
             let free = encode_allocator(next + BLOCK, end)?;
@@ -843,6 +868,26 @@ impl AttachedVolume {
     ) -> Result<Self, Error> {
         Self::open_admitted(path, identity, id, minimum, None, |_| Ok(())).map(|(disk, ())| disk)
     }
+    /// Attach an existing volume to a fresh synchronous file port. Dataset
+    /// admission and taking ownership use the same lock as subsequent writes.
+    pub fn open_with_file_port(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        minimum: u64,
+        port: Box<dyn crate::FileJoinPort>,
+    ) -> Result<Self, Error> {
+        Self::open_using(
+            path,
+            identity,
+            id,
+            minimum,
+            None,
+            |_| Ok(()),
+            |w| JoinedMember::with_port(w, port),
+        )
+        .map(|(disk, ())| disk)
+    }
     /// Check the exact tip (if required) and frontend geometry while the same
     /// exclusive lock protects selection, repair and takeover publication.
     pub fn open_admitted<T>(
@@ -852,6 +897,25 @@ impl AttachedVolume {
         minimum: u64,
         digest: Option<[u8; 32]>,
         admit: impl FnOnce(u64) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
+        Self::open_using(
+            path,
+            identity,
+            id,
+            minimum,
+            digest,
+            admit,
+            JoinedMember::new,
+        )
+    }
+    fn open_using<T>(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        minimum: u64,
+        digest: Option<[u8; 32]>,
+        admit: impl FnOnce(u64) -> Result<T, Error>,
+        join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
     ) -> Result<(Self, T), Error> {
         let (owner, (capacity, geometry)) = LocalPool::import_using(
             path,
@@ -865,6 +929,7 @@ impl AttachedVolume {
                 let capacity = mount_selection::volume_capacity(&view.catalog, id)?;
                 Ok((capacity, admit(capacity)?))
             },
+            join,
             JoinedMember::publish_root,
         )?;
         Ok((
@@ -942,6 +1007,7 @@ mod tests {
             prior.generation.get(),
             0,
             |_| Ok(()),
+            JoinedMember::new,
             |w, r| {
                 let stamp = w.publish_root(r)?;
                 successor = Some(stamp);
@@ -1005,6 +1071,7 @@ mod tests {
                     prior.generation.get(),
                     0,
                     |_| Ok(()),
+                    JoinedMember::new,
                     |w, r| {
                         let written = w.publish_root(r)?;
                         w.reader().file.write_all_at(&[0; FRAME_BYTES], off)?;

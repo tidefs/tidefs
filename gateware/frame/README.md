@@ -347,7 +347,7 @@ fenced. Reopen still selects the published root, not the abandoned frame.
 This path is software only; it does not dispatch to a physical FPGA. Raw
 `FreshMember` writes remain available below the pool transaction boundary.
 
-**Clocked Join in a fresh file pool.** `LocalPool::create_new_with_file_port`
+**Clocked Join in a regular-file pool.** `LocalPool::create_new_with_file_port`
 uses an exclusively owned synchronous port instead of the default software
 Join. The pool still owns the locked file, writes and syncs each candidate
 frame, and checks its readback. The port supplies clock observations; it cannot
@@ -360,8 +360,20 @@ It then fails a second overwrite on its allocator leaf, either by losing the
 post-take producer read or by changing a staging beat before hashing. Both
 cases fence the writer. Reopening recovers the previous root and volume bytes,
 even though the replacement data can be read directly from the abandoned extent.
-This exercises a fresh regular-file pool and a private simulator, not writable
-import through the port, physical DMA, or power-loss durability.
+
+`LocalPool::import_with_file_port` opens an existing pool for writing;
+`AttachedVolume::open_with_file_port` selects an existing volume under the same
+exclusive lock. Import verifies the retained graph, checks the requested volume
+(if any), and scans the free suffix before arming the port. A refused arm leaves
+the member unchanged, even if a descriptor copy needs repair. Once armed, import
+can repair a copy of the old root without publishing a successor.
+
+If the suffix contains abandoned frames, takeover writes a replacement allocator
+after them and requires its `StableLocal` completion before publishing the new
+root. If that Join fails, the next import must skip the failed allocator too.
+A clean takeover reuses the existing allocator. The replay covers both cases
+and reopens a subsequent volume write. Each import owns a fresh private simulator;
+these checks do not establish physical DMA containment or power-loss durability.
 
 The [regular-file adapter](../../crates/tidefs-local-member/src/receipt.rs)
 provides a read-only view of the prepared bytes and an immutable binding to the

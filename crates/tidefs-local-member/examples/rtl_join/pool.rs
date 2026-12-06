@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use std::sync::{Arc, Mutex};
-use tidefs_local_member::{FileJoinPort, FramePlacement, JoinEdge, LocalPool, PoolTree};
+use tidefs_local_member::{
+    AttachedVolume, FileJoinPort, FramePlacement, JoinEdge, LocalPool, PoolTree, RootStamp,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failure {
@@ -19,8 +21,28 @@ struct Fault {
     armed: bool,
     allocator: bool,
     injected: bool,
+    starts: u64,
+    owner: Option<NonZeroU64>,
 }
 impl PoolPort {
+    fn new(
+        sim: &std::ffi::OsStr,
+        failure: Failure,
+        armed: bool,
+    ) -> io::Result<(Box<Self>, Arc<Mutex<Fault>>)> {
+        let loss = Arc::new(Mutex::new(Fault {
+            armed,
+            ..Fault::default()
+        }));
+        Ok((
+            Box::new(Self {
+                failure,
+                rtl: Rtl::open(sim.to_owned())?,
+                loss: loss.clone(),
+            }),
+            loss,
+        ))
+    }
     fn sample(&self, e: Edge) -> JoinEdge {
         JoinEdge {
             before: e.before,
@@ -32,6 +54,7 @@ impl PoolPort {
 impl FileJoinPort for PoolPort {
     fn arm(&mut self, owner: NonZeroU64) -> io::Result<()> {
         if self.rtl.arm(owner.get())? {
+            self.loss.lock().unwrap().owner = Some(owner);
             Ok(())
         } else {
             Err(io::Error::other("slot did not arm"))
@@ -60,11 +83,15 @@ impl FileJoinPort for PoolPort {
     fn start(&mut self, head: &JoinRegistration) -> io::Result<JoinEdge> {
         // Select the allocator leaf by its canonical object identity, not by
         // an assumed number or order of participant calls.
-        self.loss.lock().unwrap().allocator = head.expected[40..56]
-            == PoolTree::Allocator
-                .key(head.dataset.0, NonZeroU64::MIN)
-                .object
-                .0;
+        {
+            let mut probe = self.loss.lock().unwrap();
+            probe.starts += 1;
+            probe.allocator = head.expected[40..56]
+                == PoolTree::Allocator
+                    .key(head.dataset.0, NonZeroU64::MIN)
+                    .object
+                    .0;
+        }
         let e = self.rtl.descriptor(head.record(), head, true, &[0; 216])?;
         Ok(self.sample(e))
     }
@@ -131,14 +158,9 @@ fn try_recovery(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("pool");
-    let fault = Arc::new(Mutex::new(Fault::default()));
-    let port = PoolPort {
-        failure,
-        rtl: Rtl::open(sim)?,
-        loss: fault.clone(),
-    };
+    let (port, fault) = PoolPort::new(&sim, failure, false)?;
     let size = 2 * LABEL_AREA_BYTES + 32 * FRAME_BYTES as u64;
-    let mut pool = LocalPool::create_new_with_file_port(&path, id, size, Box::new(port))?;
+    let mut pool = LocalPool::create_new_with_file_port(&path, id, size, port)?;
     let vol = DatasetId([4; 16]);
     pool.create_volume(vol, 8192)?;
     let prior = pool.write_volume(vol, 0, b"before")?;
@@ -184,15 +206,13 @@ fn try_recovery(
         &mut [0; FRAME_BYTES],
     )
     .map_err(Error::from)?;
-    assert_eq!(
-        reader.read_frame(&FramePlacement {
-            identity: id,
-            offset: abandoned_offset,
-            allocation_generation: NonZeroU64::MIN,
-            frame
-        })?,
-        payload
-    );
+    let orphan = FramePlacement {
+        identity: id,
+        offset: abandoned_offset,
+        allocation_generation: NonZeroU64::MIN,
+        frame,
+    };
+    assert_eq!(reader.read_frame(&orphan)?, payload);
     assert_eq!(
         view.inspect_append_recovery()?.abandoned_prefix_bytes,
         4 * FRAME_BYTES as u64
@@ -200,5 +220,135 @@ fn try_recovery(
     println!(
         "File-pool recovery retained the committed volume after {failure:?} on the allocator Join"
     );
+    drop(reader);
+    takeover(&path, &sim, id, vol, prior, orphan, failure)?;
+    Ok(())
+}
+
+fn takeover(
+    path: &std::path::Path,
+    sim: &std::ffi::OsStr,
+    id: MemberIdentity,
+    vol: DatasetId,
+    prior: RootStamp,
+    orphan: FramePlacement,
+    failure: Failure,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::{fs, os::unix::fs::FileExt};
+    // Damage only the primary tip of this private fixture. Compare the whole
+    // member, including both descriptor areas, across two kinds of refusal.
+    let block = FRAME_BYTES as u64;
+    let offset = (1 + prior.generation.get() % 2) * block;
+    let file = fs::OpenOptions::new().write(true).open(path)?;
+    file.write_all_at(&[0; FRAME_BYTES], offset)?;
+    file.sync_all()?;
+    drop(file);
+    let before = fs::read(path)?;
+    let (port, probe) = PoolPort::new(sim, failure, false)?;
+    assert!(matches!(
+        AttachedVolume::open_with_file_port(path, id, DatasetId([99; 16]), 0, port),
+        Err(Error::VolumeNotFound)
+    ));
+    assert!(
+        probe.lock().unwrap().owner.is_none(),
+        "port armed before volume selection"
+    );
+    assert!(fs::read(path)? == before, "volume refusal modified member");
+    let (mut busy, _) = PoolPort::new(sim, failure, false)?;
+    assert!(busy.rtl.arm(u64::MAX)?);
+    assert!(matches!(
+        LocalPool::import_with_file_port(path, id, prior.generation.get(), busy),
+        Err(Error::Io(_))
+    ));
+    assert!(
+        fs::read(path)? == before,
+        "port refusal repaired or published a descriptor"
+    );
+
+    // Fail the replacement allocator after it reached disk. Repairing the
+    // surviving tip is allowed now, but no successor may become authoritative.
+    let (port, rejected) = PoolPort::new(sim, failure, true)?;
+    let denied = LocalPool::import_with_file_port(path, id, prior.generation.get(), port);
+    match failure {
+        Failure::LostProducerRead => {
+            assert!(matches!(denied,Err(Error::Io(e)) if e.kind()==io::ErrorKind::TimedOut))
+        }
+        Failure::DamagedBeat => assert!(matches!(
+            denied,
+            Err(Error::JoinFailed(JoinStatus::IntegrityMismatch))
+        )),
+    }
+    assert!(rejected.lock().unwrap().injected);
+    let reader = MemberReader::open(path, id)?;
+    let view = reader.recover_pool(0)?;
+    assert_eq!(view.stamp(), prior);
+    assert_eq!(view.read_volume(vol, 0, 6)?, b"before");
+    let skipped = view.inspect_append_recovery()?.abandoned_prefix_bytes;
+    assert_eq!(
+        skipped,
+        5 * block,
+        "failed takeover allocator must also be abandoned"
+    );
+    let next = orphan.offset + skipped;
+    drop(reader);
+
+    let (port, accepted) = PoolPort::new(sim, failure, false)?;
+    let pool = LocalPool::import_with_file_port(path, id, prior.generation.get(), port)?;
+    let stamp = pool.view()?.stamp();
+    assert_eq!(stamp.generation, prior.generation.checked_add(1).unwrap());
+    assert_eq!(
+        accepted.lock().unwrap().starts,
+        1,
+        "dirty takeover must join its changed allocator"
+    );
+    assert_ne!(
+        accepted.lock().unwrap().owner,
+        rejected.lock().unwrap().owner
+    );
+    drop(pool);
+    let reader = MemberReader::open(path, id)?;
+    assert_eq!(
+        reader
+            .recover_root(stamp.generation.get())?
+            .roots
+            .allocator
+            .offset,
+        next
+    );
+    assert_eq!(
+        reader
+            .recover_pool(0)?
+            .inspect_append_recovery()?
+            .abandoned_prefix_bytes,
+        0
+    );
+    drop(reader);
+
+    // On a clean takeover, the existing allocator is reused. The port still
+    // owns future writes; it is not merely an initialization hook.
+    let (port, attached) = PoolPort::new(sim, failure, false)?;
+    let mut disk =
+        AttachedVolume::open_with_file_port(path, id, vol, stamp.generation.get(), port)?;
+    assert!(attached.lock().unwrap().owner.is_some());
+    assert_eq!(attached.lock().unwrap().starts, 0);
+    assert_eq!(
+        disk.flush()?.generation,
+        stamp.generation.checked_add(1).unwrap()
+    );
+    assert_eq!(disk.read(0, 6)?, b"before");
+    let written = disk.write(0, b"after!")?;
+    assert_eq!(disk.flush()?, written);
+    assert!(attached.lock().unwrap().starts > 0);
+    drop(disk);
+    let reader = MemberReader::open(path, id)?;
+    let view = reader.recover_pool(0)?;
+    assert_eq!(view.stamp(), written);
+    assert_eq!(view.read_volume(vol, 0, 6)?, b"after!");
+    assert_eq!(
+        &reader.read_frame(&orphan)?[..6],
+        b"orphan",
+        "takeover overwrote an abandoned extent"
+    );
+    println!("Clocked volume takeover skipped the failed {failure:?} allocator and reopened a later write");
     Ok(())
 }
