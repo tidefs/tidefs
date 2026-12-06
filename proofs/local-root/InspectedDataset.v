@@ -27,6 +27,27 @@ Theorem geometry_exact floor want verified id m cap :
  inspected floor want verified (fun c=>mount m (option_map for_volume (c id)))=Some([match m with View=>ExposeReader | Edit=>StartTakeover end],Allow cap) <->
  exists g d c, verified=Some((g,d),c) /\ floor<=g /\ (want=None \/ want=Some d) /\ c id=Some(Volume cap).
 Proof. rewrite inspected_exact;split;intros (g & d & c & S & G & D & Vv);exists g,d,c;repeat split;auto;[exact (proj1 (volume_mode_exact c id m cap) Vv)|exact (proj2 (volume_mode_exact c id m cap) Vv)]. Qed.
+(* The guest service exposes the verified stamp as well as the capacity, but
+   neither observation exists when the inspected reader cannot be opened. *)
+Definition reader_binding floor want (verified:option view) id :=
+ match verified with
+ | Some(stamp,c) => if admit same floor want (Some stamp) then
+     match c id with Some(Volume cap)=>Some(stamp,cap) | _=>None end else None
+ | None=>None end.
+Theorem reader_binding_exact floor want verified id g d cap :
+ reader_binding floor want verified id=Some((g,d),cap) <-> exists c,
+ verified=Some((g,d),c) /\ floor<=g /\ (want=None \/ want=Some d) /\ c id=Some(Volume cap).
+Proof. destruct verified as [[[h e] c]|];[|split;[discriminate|intros (? & H & _);discriminate]].
+ cbn [reader_binding];split.
+ - destruct (admit _ _ _ _) eqn:A;[|discriminate].
+   destruct (c id) as [[b f|v]|] eqn:C;try discriminate;intros [= -> -> ->].
+   apply (admits_only_selected same equality) in A as (? & ? & [= <- <-] & G & D).
+   exists c;auto.
+ - intros (c' & [= <- <- <-] & G & D & C).
+   assert (admit same floor want (Some(h,e))=true) as A by
+     (apply (admits_only_selected same equality);exists h,e;auto).
+   now rewrite A,C.
+Qed.
 Lemma fs_mode {c:catalog} id m obj : mount m (option_map for_filesystem (c id))=
  ([match m with View=>ExposeReader | Edit=>StartTakeover end],Allow obj) <-> c id=Some(Filesystem false obj).
 Proof. destruct m;destruct (c id) as [[[] a|v]|];cbn;intuition congruence. Qed.

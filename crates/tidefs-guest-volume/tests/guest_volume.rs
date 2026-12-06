@@ -3,7 +3,7 @@ use std::{fs, path::Path, sync::atomic::Ordering};
 use tidefs_guest_ring::{with_mapping, Binding, Layout};
 use tidefs_guest_volume::ReadOnlyExport;
 use tidefs_local_member::{
-    AttachedVolume, DatasetId, Error, LocalPool, MemberIdentity, LABEL_AREA_BYTES,
+    AttachedVolume, DatasetId, Error, LocalPool, MemberIdentity, RootExpectation, LABEL_AREA_BYTES,
 };
 use vm_memory::{Bytes, FileOffset, MmapRegion, VolatileMemory};
 
@@ -227,7 +227,17 @@ fn fresh_ublk_cut_serves_the_guest_ring() {
     assert_eq!(cut.backup, RootCopy::Damaged);
     drop(view);
     drop(reader);
-    let export = ReadOnlyExport::open(&path, ID, VOL, g, false).unwrap();
+    let export = ReadOnlyExport::open(
+        &path,
+        ID,
+        VOL,
+        RootExpectation {
+            minimum_generation: g,
+            expected_digest: Some(stamp.digest),
+        },
+        false,
+    )
+    .unwrap();
     assert_eq!(export.stamp(), stamp);
     assert_eq!(export.capacity(), 131072);
     let mut want = vec![0; 131072];
@@ -268,16 +278,28 @@ fn selection_controls_bytes_and_guest_id_not_the_member_path() {
     let path = dir.path().join("member");
     let other = DatasetId([3; 16]);
     let mut pool = LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 128 * 4096).unwrap();
-    for (vol, value) in [(VOL, 0x71), (other, 0x92)] {
-        pool.create_volume(vol, 8192).unwrap();
-        pool.write_volume(vol, 4096, &[value; 512]).unwrap();
-    }
+    pool.create_volume(VOL, 8192).unwrap();
+    pool.create_volume(other, 16384).unwrap();
+    let previous = pool.write_volume(VOL, 4096, &[0x71; 512]).unwrap();
+    let current = pool.write_volume(other, 4096, &[0x92; 512]).unwrap();
     drop(pool);
-    let a = ReadOnlyExport::open(&path, ID, VOL, 0, false).unwrap();
-    let b = ReadOnlyExport::open(&path, ID, other, 0, false).unwrap();
+    let image = fs::read(&path).unwrap();
+    // Both roots satisfy this floor. A retained predecessor must not supply a
+    // guest-visible stamp or select an older version of the second volume.
+    let expect = |digest| RootExpectation {
+        minimum_generation: previous.generation.get(),
+        expected_digest: Some(digest),
+    };
+    assert!(matches!(
+        ReadOnlyExport::open(&path, ID, other, expect(previous.digest), false),
+        Err(Error::RootDigestMismatch)
+    ));
+    let a = ReadOnlyExport::open(&path, ID, VOL, expect(current.digest), false).unwrap();
+    let b = ReadOnlyExport::open(&path, ID, other, expect(current.digest), false).unwrap();
+    assert_eq!((a.stamp(), b.stamp()), (current, current));
     let serial = a.serial();
     assert_ne!(serial, b.serial());
-    assert_eq!(a.capacity(), b.capacity());
+    assert_eq!((a.capacity(), b.capacity()), (8192, 16384));
     for (service, value) in [(&a, 0x71), (&b, 0x92)] {
         let (back, guest) = paired();
         let mut f = Front {
@@ -299,6 +321,10 @@ fn selection_controls_bytes_and_guest_id_not_the_member_path() {
     }
     drop(a);
     drop(b);
+    assert!(
+        fs::read(&path).unwrap() == image,
+        "guest export changed member bytes"
+    );
     let renamed = dir.path().join("moved-member");
     fs::rename(path, &renamed).unwrap();
     assert_eq!(
