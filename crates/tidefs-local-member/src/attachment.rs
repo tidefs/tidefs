@@ -137,13 +137,7 @@ impl AttachedNamespace {
             identity,
             id,
             root.generation.get(),
-            |stamp| {
-                if stamp == root {
-                    Ok(())
-                } else {
-                    Err(Error::RootStampMismatch)
-                }
-            },
+            |stamp| root.confirm_exact(stamp),
             |writer| JoinedMember::with_port(writer, port),
         )
     }
@@ -166,6 +160,7 @@ impl AttachedNamespace {
                     .names
                     .clone())
             },
+            Ok,
             join,
             JoinedMember::publish_root,
         )?;

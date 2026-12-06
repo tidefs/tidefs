@@ -205,18 +205,78 @@ fn completed_guest_write_survives_backend_kill_without_guest_flush() {
         c
     };
     let before = fs::read(&member).unwrap();
-    let refused = command(&"00".repeat(32)).output().unwrap();
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(
+        &watch,
+        dir.path(),
+        WatchFlags::CREATE | WatchFlags::MOVED_TO,
+    )
+    .unwrap();
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 512];
+    let mut events = inotify::Reader::new(&watch, &mut buffer);
+    let stale = || {
+        let refused = command(&"00".repeat(32)).output().unwrap();
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            !refused.status.success() && error.contains("RootDigestMismatch"),
+            "{error}"
+        );
+    };
+    stale();
     assert!(
-        !refused.status.success()
-            && String::from_utf8_lossy(&refused.stderr).contains("RootDigestMismatch")
+        matches!(events.next(), Err(rustix::io::Errno::WOULDBLOCK)),
+        "stale writer published a socket name"
+    );
+    assert!(fs::read(&member).unwrap() == before);
+    let occupied = UnixListener::bind(&socket).unwrap();
+    assert_eq!(
+        events.next().unwrap().file_name().unwrap().to_bytes(),
+        b"writer.sock"
+    );
+    stale(); // Storage refusal takes precedence even when the name is already in use.
+    let busy = command(hex.as_str()).output().unwrap();
+    assert!(
+        !busy.status.success()
+            && String::from_utf8_lossy(&busy.stderr).contains("Address already in use")
+    );
+    assert!(matches!(events.next(), Err(rustix::io::Errno::WOULDBLOCK)));
+    let client = UnixStream::connect(&socket).unwrap();
+    drop(occupied.accept().unwrap());
+    drop(client);
+    assert!(fs::read(&member).unwrap() == before);
+    drop(occupied);
+    fs::remove_file(&socket).unwrap();
+    // Make the first repair/publication write return EFBIG rather than kill
+    // the child. This is a normal error after reservation, not a crash or rollback test.
+    let admitted = command(hex.as_str());
+    let failed = Command::new("prlimit")
+        .args([
+            "--fsize=0:0",
+            "--",
+            "sh",
+            "-c",
+            "trap '' XFSZ || exit 70; exec \"$@\"",
+            "sh",
+        ])
+        .arg(admitted.get_program())
+        .args(admitted.get_args())
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        failed.status.code().is_some()
+            && !failed.status.success()
+            && error.contains("File too large"),
+        "{error}"
+    );
+    assert_eq!(
+        events.next().unwrap().file_name().unwrap().to_bytes(),
+        b"writer.sock"
     );
     assert!(!socket.exists());
     assert!(fs::read(&member).unwrap() == before);
-    fs::write(&socket, b"occupied").unwrap();
-    assert!(!command(hex.as_str()).output().unwrap().status.success());
-    assert_eq!(fs::read(&socket).unwrap(), b"occupied");
-    assert!(fs::read(&member).unwrap() == before);
-    fs::remove_file(&socket).unwrap();
     let mut backend = Server(command(hex.as_str()).spawn().unwrap());
     let wait = Instant::now() + Duration::from_secs(10);
     while !socket.exists() {
