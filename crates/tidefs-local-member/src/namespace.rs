@@ -95,6 +95,26 @@ fn encode_fsroot(dir: FramePlacement, table: FramePlacement) -> Result<Vec<u8>, 
     push_ref(&mut row, &table);
     Tree::FsRoot.encode(&row)
 }
+fn filesystem_leaves(
+    reader: &MemberReader,
+    id: DatasetId,
+    manifest: FramePlacement,
+) -> Result<(FramePlacement, FramePlacement), Error> {
+    let desc = reader.read_frame(&manifest)?;
+    let mut rows = Tree::FsRoot.rows(&desc)?;
+    let root = rows.next().ok_or(Error::InvalidNamespace)?;
+    if rows.next().is_some() {
+        return Err(Error::InvalidNamespace);
+    }
+    let edge = |role, raw: &[u8]| {
+        decode_ref(raw, reader.identity, manifest.frame.key.version, |v| {
+            meta_key(id, role, v)
+        })
+    };
+    let dir = edge(Tree::Names, &root[..64])?;
+    let table = edge(Tree::Inodes, &root[64..])?;
+    Ok((dir, table))
+}
 impl Walk<'_> {
     pub(super) fn filesystem(
         &mut self,
@@ -102,19 +122,7 @@ impl Walk<'_> {
         manifest: FramePlacement,
     ) -> Result<Filesystem, Error> {
         self.live(manifest)?;
-        let desc = self.reader.read_frame(&manifest)?;
-        let mut rows = Tree::FsRoot.rows(&desc)?;
-        let root = rows.next().ok_or(Error::InvalidNamespace)?;
-        if rows.next().is_some() {
-            return Err(Error::InvalidNamespace);
-        }
-        let edge = |role, raw: &[u8]| {
-            decode_ref(raw, self.reader.identity, manifest.frame.key.version, |v| {
-                meta_key(id, role, v)
-            })
-        };
-        let dir = edge(Tree::Names, &root[..64])?;
-        let table = edge(Tree::Inodes, &root[64..])?;
+        let (dir, table) = filesystem_leaves(self.reader, id, manifest)?;
         self.live(dir)?;
         self.live(table)?;
         let mut names = Names::new();
@@ -207,7 +215,9 @@ impl OpenFiles {
 pub struct ReadOnlyNamespace {
     reader: MemberReader,
     fs: Filesystem,
-    stamp: RootStamp,
+    dataset: DatasetId,
+    root: RecoveredRoot,
+    first_free: u64,
 }
 impl ReadOnlyNamespace {
     pub fn open(
@@ -221,11 +231,17 @@ impl ReadOnlyNamespace {
         let Some(Dataset::Filesystem(fs)) = recovered.catalog.remove(&dataset.0) else {
             return Err(Error::FilesystemNotFound);
         };
-        let stamp = recovered.stamp();
-        Ok(Self { reader, fs, stamp })
+        let (root, first_free) = (recovered.root, recovered.first_free);
+        Ok(Self {
+            reader,
+            fs,
+            dataset,
+            root,
+            first_free,
+        })
     }
     pub fn stamp(&self) -> RootStamp {
-        self.stamp
+        self.root.stamp
     }
     pub fn entries(&self) -> impl Iterator<Item = (&[u8], NonZeroU64)> {
         self.fs.names.iter().map(|(k, n)| (k.as_slice(), *n))

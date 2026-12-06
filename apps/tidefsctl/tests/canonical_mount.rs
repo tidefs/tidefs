@@ -599,3 +599,171 @@ fn mounted_create_on_an_empty_filesystem_and_recover_its_first_file() {
     );
     drop(unmount(guard));
 }
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_statfs_tracks_pool_frames_and_live_inodes() {
+    use rustix::fs::statvfs;
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    use tidefs_local_member::MemberReader;
+    let dir = tempfile::tempdir().unwrap();
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let member = dir.path().join("member");
+    const BLOCK: u64 = 4096;
+    const FRAMES: u64 = 96;
+    let mut pool =
+        LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + FRAMES * BLOCK).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    let initial = pool.create_file(FS, b"a", b"bytes").unwrap();
+    drop(pool);
+    let committed_free = || {
+        MemberReader::open(&member, ID)
+            .unwrap()
+            .recover_pool(0)
+            .unwrap()
+            .remaining_append_bytes()
+            / BLOCK
+    };
+    let before = committed_free();
+    let guard = mount(dir, true, initial.generation.get());
+    let start = statvfs(&point).unwrap();
+    assert_eq!(
+        (start.f_blocks, start.f_bfree, start.f_bavail),
+        (FRAMES, before, before)
+    );
+    assert_eq!(
+        (start.f_bsize, start.f_frsize, start.f_namemax),
+        (BLOCK, BLOCK, 255)
+    );
+    assert_eq!(start.f_files - start.f_ffree, 2); // root and a
+    fs::hard_link(point.join("a"), point.join("b")).unwrap();
+    let link = statvfs(point.join("b")).unwrap();
+    assert_eq!(before - link.f_bfree, 4); // copy-on-write metadata, no new inode
+    assert_eq!((link.f_files, link.f_ffree), (start.f_files, start.f_ffree));
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(point.join("c"))
+        .unwrap();
+    let create = statvfs(&point).unwrap();
+    assert_eq!(link.f_bfree - create.f_bfree, 6);
+    assert_eq!(create.f_ffree + 1, start.f_ffree);
+    fs::remove_file(point.join("c")).unwrap();
+    let end = statvfs(&point).unwrap();
+    assert_eq!(end.f_ffree, start.f_ffree);
+    assert_eq!(end.f_bavail, end.f_bfree);
+    assert_eq!(create.f_bfree - end.f_bfree, 5); // last unlink stages metadata, not reclamation
+    let dir = unmount(guard);
+    let free = committed_free();
+    assert_eq!(end.f_bfree, free);
+    // Simulate an abandoned partial frame two frames into the committed free
+    // suffix. No mount or storage writer is active while preparing the image.
+    assert!(free >= 4);
+    let frontier = LABEL_AREA_BYTES + (FRAMES - free) * BLOCK;
+    let image = fs::OpenOptions::new().write(true).open(&member).unwrap();
+    image.write_all_at(b"x", frontier + 2 * BLOCK + 7).unwrap();
+    image.sync_all().unwrap();
+    drop(image);
+    let guard = mount(dir, false, initial.generation.get());
+    let ro = statvfs(&point).unwrap();
+    assert_eq!((ro.f_blocks, ro.f_bfree, ro.f_bavail), (FRAMES, free, 0));
+    assert_eq!((ro.f_files, ro.f_ffree), (end.f_files, end.f_ffree));
+    let dir = unmount(guard);
+    let guard = mount(dir, true, initial.generation.get());
+    let recovered = statvfs(&point).unwrap();
+    // Three skipped frames plus the new allocator frame for this takeover.
+    assert_eq!(
+        (recovered.f_bfree, recovered.f_bavail),
+        (free - 4, free - 4)
+    );
+    let dir = unmount(guard);
+    assert_eq!(committed_free(), recovered.f_bfree);
+    drop(dir);
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn statfs_checks_the_held_allocator_and_inode_count_but_not_file_contents() {
+    use rustix::fs::statvfs;
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+    let mut t = tempfile::tempdir().unwrap();
+    let point = t.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let member = t.path().join("member");
+    let template = t.path().join("template");
+    let mut p = LocalPool::create_new(
+        &template,
+        ID,
+        2 * LABEL_AREA_BYTES + 80 * FRAME_BYTES as u64,
+    )
+    .unwrap();
+    p.create_filesystem(FS).unwrap();
+    let payload = b"file-contents-not-needed-by-statfs";
+    let g = p.create_file(FS, b"file", payload).unwrap();
+    drop(p);
+    let mut wrong = Vec::new();
+    for rw in [false, true] {
+        for (role, needed) in [
+            (1, true),
+            (2, true),
+            (5, true),
+            (7, true),
+            (6, false),
+            (3, false),
+            (0, false),
+        ] {
+            fs::copy(&template, &member).unwrap();
+            let guard = mount(t, rw, g.generation.get());
+            let counters = || {
+                statvfs(&point)
+                    .map(|s| (s.f_blocks, s.f_bfree, s.f_bavail, s.f_files, s.f_ffree))
+                    .map_err(|e| e.raw_os_error())
+            };
+            let good = counters().unwrap();
+            assert_eq!(good.0, 80);
+            assert_eq!(good.3 - good.4, 2);
+            assert_eq!(good.2, if rw { good.1 } else { 0 });
+            let before = fs::read(&member).unwrap();
+            let at = before
+                .chunks_exact(FRAME_BYTES)
+                .enumerate()
+                .filter(|(_, b)| {
+                    let bytes = &b[HEADER_BYTES..];
+                    b.starts_with(b"TIDEFRM\0")
+                        && if role == 0 {
+                            bytes.starts_with(payload)
+                        } else {
+                            bytes.starts_with(b"TIDELEAF")
+                                && bytes[10..12] == (role as u16).to_le_bytes()
+                        }
+                })
+                .map(|(i, _)| i * FRAME_BYTES + HEADER_BYTES)
+                .next_back()
+                .unwrap();
+            let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+            let set = |flip| {
+                raw.write_all_at(&[before[at] ^ flip], at as u64).unwrap();
+                raw.sync_all().unwrap();
+            };
+            set(1);
+            let got = counters();
+            set(0);
+            let retry = counters();
+            let expected = if needed { Err(5) } else { Ok(good) };
+            let after = if needed && rw { Err(5) } else { Ok(good) };
+            if got != expected || retry != after {
+                wrong.push((rw, role, got, retry));
+            }
+            assert!(fs::read(&member).unwrap() == before);
+            drop(raw);
+            t = unmount(guard);
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "unexpected statfs result (writable, role, damaged, restored): {wrong:?}"
+    );
+}

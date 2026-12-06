@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Dataset-scoped facade for a single attached namespace. This writable slice
-//! only changes existing inodes and names. Pinning the initial inode set keeps
-//! detached kernel references valid without an unbounded orphan table.
+//! A namespace attached to one held member and dataset. Open pins may outlive names.
 use super::*;
 
 pub struct AttachedNamespace(State);
@@ -12,6 +10,45 @@ enum State {
         id: DatasetId,
         pins: BTreeMap<NonZeroU64, FileHandle>,
     },
+}
+// Follow the selected allocator and catalog -> filesystem -> inode-table edges.
+// A capacity query does not certify names, lifecycle state, or file contents.
+fn held_space(
+    reader: &MemberReader,
+    root: RecoveredRoot,
+    id: DatasetId,
+    cursor: u64,
+    can_publish: bool,
+) -> Result<crate::MountSpace, Error> {
+    let next = free_start(reader, root)?;
+    if next != cursor {
+        return Err(Error::InvalidAllocation);
+    }
+    let catalog = root.roots.catalog;
+    let bytes = reader.read_frame(&catalog)?;
+    let row = Tree::Catalog
+        .rows(&bytes)?
+        .find(|r| r[8..24] == id.0)
+        .ok_or(Error::FilesystemNotFound)?;
+    if u64_at(row, 0) != 1 || u64_at(row, 24) != 0 {
+        return Err(Error::InvalidNamespace);
+    }
+    let manifest = decode_ref(
+        &row[32..],
+        reader.identity,
+        catalog.frame.key.version,
+        |v| meta_key(id, Tree::FsRoot, v),
+    )?;
+    let (_, table) = filesystem_leaves(reader, id, manifest)?;
+    let count = Tree::Inodes.rows(&reader.read_frame(&table)?)?.len();
+    Ok(crate::mount_space::report(
+        LABEL_AREA_BYTES / BLOCK,
+        reader.layout.backup() / BLOCK,
+        next / BLOCK,
+        Tree::Inodes.limit() as u64,
+        count as u64,
+        can_publish,
+    ))
 }
 impl AttachedNamespace {
     pub fn read_only(
@@ -57,6 +94,25 @@ impl AttachedNamespace {
             State::Edit { pool, id, .. } => {
                 pool.member.require_writer()?;
                 fs(&pool.catalog, *id)
+            }
+        }
+    }
+    /// Pool-wide frames, not a byte quota or a reservation for a future write.
+    /// Check the held allocator and the dataset's inode table, not file data.
+    pub fn space(&mut self) -> Result<crate::MountSpace, Error> {
+        match &mut self.0 {
+            State::Read(v) => held_space(&v.reader, v.root, v.dataset, v.first_free, false),
+            State::Edit { pool, id, .. } => {
+                pool.member.require_writer()?;
+                let (stamp, roots) = pool.member.head.ok_or(Error::NoPublishedRoot)?;
+                held_space(
+                    pool.member.reader(),
+                    RecoveredRoot { stamp, roots },
+                    *id,
+                    pool.member.next,
+                    stamp.generation.get() != u64::MAX,
+                )
+                .inspect_err(|_| pool.member.fence())
             }
         }
     }

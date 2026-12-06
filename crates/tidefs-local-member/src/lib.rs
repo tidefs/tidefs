@@ -12,6 +12,8 @@ pub use command::JoinCommand;
 pub use completion::{CompletionRecord, JoinCompletion, JoinStatus};
 mod import;
 mod leaf;
+mod mount_space;
+pub use mount_space::MountSpace;
 mod pool;
 mod receipt;
 mod receipt_queue;

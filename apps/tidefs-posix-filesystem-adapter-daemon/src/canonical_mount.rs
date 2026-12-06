@@ -569,9 +569,20 @@ mod linux {
             r.ok()
         }
         fn statfs(&mut self, _: &Request<'_>, _: u64, reply: fuser::ReplyStatfs) {
-            // No per-filesystem reservation/quota figures exist in this leaf profile.
-            // Don't return fuser's placeholder zero capacity as measured space.
-            reply.error(libc::EOPNOTSUPP);
+            let block = tidefs_canonical_frame::FRAME_BYTES as u32;
+            match self.view.space() {
+                Ok(s) => reply.statfs(
+                    s.blocks,
+                    s.free,
+                    s.available,
+                    s.files,
+                    s.files_free,
+                    block,
+                    255,
+                    block,
+                ),
+                Err(e) => reply.error(errno(e)),
+            }
         }
         fn flush(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: u64, r: ReplyEmpty) {
             self.barrier_file(ino, fh, r)
