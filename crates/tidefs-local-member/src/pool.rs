@@ -323,10 +323,21 @@ fn read_published_range(
     let Some(Dataset::Volume(v)) = catalog.get(&id.0) else {
         return Err(Error::VolumeNotFound);
     };
+    read_bound_range(reader, root, &encode_catalog(catalog)?, v, offset, len)
+}
+// Check the full catalog, including rows outside this volume, then verify the
+// map before serving a hole or following a data placement. Writers supply
+// their live catalog encoding; shared readers pin the exact verified bytes.
+fn read_bound_range(
+    reader: &MemberReader,
+    root: RecoveredRoot,
+    catalog_bytes: &[u8],
+    v: &Volume,
+    offset: u64,
+    len: usize,
+) -> Result<Vec<u8>, Error> {
     let end = range(v.capacity, offset, len)?;
-    if reader.read_frame(&root.roots.catalog)? != encode_catalog(catalog)?
-        || reader.read_frame(&v.manifest)? != encode_map(&v.chunks)?
-    {
+    if !include!("volume_read_binding.inc") {
         return Err(Error::InvalidVolume);
     }
     include!("volume_range.inc")
@@ -1104,9 +1115,8 @@ impl LocalPool {
 pub struct ReadOnlyVolume {
     reader: MemberReader,
     root: RecoveredRoot,
-    catalog: Catalog,
-    id: DatasetId,
-    capacity: u64,
+    catalog_bytes: Vec<u8>,
+    volume: Volume,
 }
 impl ReadOnlyVolume {
     pub fn open(
@@ -1116,19 +1126,22 @@ impl ReadOnlyVolume {
         expectation: impl Into<RootExpectation>,
     ) -> Result<Self, Error> {
         let reader = MemberReader::open(path, identity)?;
-        let view = reader.recover_pool(expectation)?;
-        let capacity = mount_selection::volume_capacity(&view.catalog, id)?;
-        let (root, catalog) = (view.root, view.catalog);
+        let (view, records) = reader.read_verified_catalog(expectation.into())?;
+        if let Some(record) = records.get(&id.0) {
+            return Err(record.refusal(id));
+        }
+        let volume = mount_selection::volume(&view.catalog, id)?.clone();
+        let root = view.root;
+        let catalog_bytes = reader.read_frame(&root.roots.catalog)?;
         Ok(Self {
             reader,
             root,
-            catalog,
-            id,
-            capacity,
+            volume,
+            catalog_bytes,
         })
     }
     pub fn capacity(&self) -> u64 {
-        self.capacity
+        self.volume.capacity
     }
     pub fn stamp(&self) -> RootStamp {
         self.root.stamp
@@ -1141,7 +1154,14 @@ impl ReadOnlyVolume {
         if scanned.roots.last() != Some(&self.root) {
             return Err(Error::AmbiguousRoots);
         }
-        read_published_range(&self.reader, self.root, &self.catalog, self.id, offset, len)
+        read_bound_range(
+            &self.reader,
+            self.root,
+            &self.catalog_bytes,
+            &self.volume,
+            offset,
+            len,
+        )
     }
 }
 
@@ -1276,7 +1296,7 @@ impl AttachedVolume {
             0,
             |view| {
                 check_root(view.stamp())?;
-                let capacity = mount_selection::volume_capacity(&view.catalog, id)?;
+                let capacity = mount_selection::volume(&view.catalog, id)?.capacity;
                 Ok((capacity, admit(capacity)?))
             },
             |(capacity, selected)| Ok((capacity, reserve(selected)?)),

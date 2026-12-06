@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory() as work:
     # Use the same typed selector that mount-admission checks against Rust.
     shutil.copyfile(here.parent / 'mount-admission/DatasetSelection.v', Path(work) / 'DatasetSelection.v')
     sp.run(['rocq', 'compile', '-q', 'DatasetSelection.v'], cwd=work, check=True)
-    for unit in ('RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'IdentityLabels', 'CreationReceipt', 'TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'PairEvidence', 'EmitPairEvidence', 'EmitRotation', 'ExpectedRoot', 'BlockAttach', 'InspectedDataset', 'MountCustody', 'FlushReceipt', 'EmitFlushReceipt'):
+    for unit in ('RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'IdentityLabels', 'CreationReceipt', 'TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'PairEvidence', 'EmitPairEvidence', 'EmitRotation', 'ExpectedRoot', 'BlockAttach', 'InspectedDataset', 'MountCustody', 'FlushReceipt', 'EmitFlushReceipt'):
         name = unit + '.v'
         shutil.copyfile(here / name, Path(work) / name)
         source = sp.check_output(['rocq', 'compile', '-q', name], cwd=work, text=True)
@@ -21,8 +21,9 @@ with tempfile.TemporaryDirectory() as work:
         name = unit + '.v'
         shutil.copyfile(here.parent / 'virtiofs-grants' / name, Path(work) / name)
         sp.run(['rocq','compile','-q',name],cwd=work,check=True)
-    sp.run(['rocqchk', '-silent', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'IdentityLabels', 'MountCustody', 'InspectedGrants', 'EmitFlushReceipt', 'InspectedDataset', 'BlockAttach', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'CreationReceipt', 'TakeoverReceipt', 'EmitPairEvidence'], cwd=work, check=True)
-    claims = ('RetiredNamespace.exact_reader', 'RetiredNamespace.retired_never_exposed', 'RetiredNamespace.no_takeover',
+    sp.run(['rocqchk', '-silent', 'RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'IdentityLabels', 'MountCustody', 'InspectedGrants', 'EmitFlushReceipt', 'InspectedDataset', 'BlockAttach', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'CreationReceipt', 'TakeoverReceipt', 'EmitPairEvidence'], cwd=work, check=True)
+    claims = ('RetiredVolumeRead.exact_reader', 'RetiredVolumeRead.hole_exact', 'RetiredVolumeRead.data_exact',
+              'RetiredNamespace.exact_reader', 'RetiredNamespace.retired_never_exposed', 'RetiredNamespace.no_takeover',
               'RetiredInventory.witness_exact', 'RetiredInventory.carry_exact', 'RetiredInventory.no_invented_origin',
               'LiveCatalog.unchanged_exact', 'LiveCatalog.reports_prior_id', 'LiveCatalog.oldest_unconstrained',
               'RetirementRecord.shape_exact', 'RetirementRecord.record_exact',
@@ -45,7 +46,7 @@ with tempfile.TemporaryDirectory() as work:
               'PairEvidence.unwitnessed_exact', 'PairEvidence.mirror_exact', 'PairEvidence.rotation_exact',
               'PairEvidence.accepted_pair_refines', 'PairEvidence.first_pair_cut', 'PairEvidence.second_pair_cut')
     audit = Path(work) / 'Audit.v'
-    audit.write_text('Require Import RetiredNamespace RetiredInventory LiveCatalog RetirementRecord DescriptorRepair RepairStatus IdentityLabels MountCustody InspectedGrants InspectedDataset BlockAttach ExpectedRoot FlushReceipt TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
+    audit.write_text('Require Import RetiredVolumeRead RetiredNamespace RetiredInventory LiveCatalog RetirementRecord DescriptorRepair RepairStatus IdentityLabels MountCustody InspectedGrants InspectedDataset BlockAttach ExpectedRoot FlushReceipt TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
     checked = sp.check_output(['rocq', 'compile', '-q', audit.name], cwd=work, text=True)
     if checked.splitlines() != ['Closed under the global context'] * len(claims):
         raise SystemExit(checked)
@@ -56,7 +57,7 @@ with tempfile.TemporaryDirectory() as work:
     result = sp.check_output(['rustfmt', '--edition', '2021', '--emit', 'stdout'], input=raw, cwd=work)
     if result != artifact.read_bytes():
         raise SystemExit('ublk receipt code differs from the checked rules')
-    for name, unit in [('retired-inventory','RetiredInventory'), ('live-catalog','LiveCatalog'), ('retirement-record','RetirementRecord'), ('repair-status','RepairStatus'), ('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('may-rotate','EmitRotation'), ('takeover-generation','TakeoverBudget'),
+    for name, unit in [('volume-read-binding','RetiredVolumeRead'), ('retired-inventory','RetiredInventory'), ('live-catalog','LiveCatalog'), ('retirement-record','RetirementRecord'), ('repair-status','RepairStatus'), ('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('may-rotate','EmitRotation'), ('takeover-generation','TakeoverBudget'),
                        ('takeover-pairs','TakeoverReceipt'), ('takeover-budget','TakeoverBudget'), ('takeover-fits','TakeoverBudget'),
                        ('creation-receipt','CreationReceipt')]:
         output = Path(work, name + '.out').read_text()
@@ -66,4 +67,4 @@ with tempfile.TemporaryDirectory() as work:
                   f'// Generated by proofs/local-root/{unit}.v.\n')
         if not rendered or code.read_text() != header + rendered[1] + '\n':
             raise SystemExit(f'{name} differs from checked rules')
-print('Checked retirement-aware namespace selection, retired inventory, live catalog continuity, retirement record refusal, descriptor repair assessment and receipt, identity labels, flush receipt, generation floor, pool rotation, takeover repair, error sign, and FUA routing.')
+print('Checked retirement-aware block reads, retirement-aware namespace selection, retired inventory, live catalog continuity, retirement record refusal, descriptor repair assessment and receipt, identity labels, flush receipt, generation floor, pool rotation, takeover repair, error sign, and FUA routing.')

@@ -17,3 +17,5 @@
 `retired-before-window.img.zst` was captured from the same writer and volume workflow, followed by creation of a different filesystem. At generation 7 the generation-5 retirement is older than either retained root. Status can report the record but cannot claim to have seen the retirement. Uncompressed SHA-256: `de69b189f02a29825148a864e71d404df3b388cd200e02b551e62382fc318e96`.
 
 `live-fs-with-retirement.img.zst` was captured from the retirement-aware writer used above. It created two filesystems, wrote `survivor` in the first and `retired-only` in the second, and retired only the second at generation 7. The read-only mount test uses the captured root digest and reads through the Linux mount. Uncompressed SHA-256: `a75b0851faed951b7bc0965662f7dee6bb343ba7f7492930fc516fdadbdc6c3e`.
+
+`live-volume-with-retirement.img.zst` was captured from the same retirement-aware writer. It created two 16 KiB volumes, wrote distinct markers, then retired the second at generation 7. The block test expects the first volume’s marker at byte 8192 and zeros elsewhere. Uncompressed SHA-256: `805b3ffae48f84d204c2b0c3aa76f34bfbac85b17dbeb15ea26fd504de803a9e`.
