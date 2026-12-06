@@ -38,5 +38,7 @@ check('DescriptorWindow', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io/d
       ('granted_exact', 'short_refused', 'read_tail_untouched'))
 check('BlockProjection', 'apps/tidefs-block-volume-adapter-daemon/src/block_projection.rs',
       ('accepted', 'same_bytes', 'membership', 'round_trip', 'backing_span_exact'))
+check('BackingWriteMode', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/write_mode.rs',
+      ('positioned_exact', 'barrier_exact', 'target_exact'))
 check('BackingHandle', None, ('capture_live', 'retained', 'release_only_private'))
-print('Checked generated FLUSH, buffer, and projection rules; verified backing-handle identity and release.')
+print('Checked generated FLUSH, buffer, and projection rules; verified backing-handle identity, write mode, and release.')
