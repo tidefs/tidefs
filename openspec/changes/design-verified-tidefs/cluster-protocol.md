@@ -150,7 +150,8 @@ An arbitrary nonempty root still admits delegation control only.
 A [write entry](../../../crates/tidefs-pool-log/src/volume.rs) carries a `TWRT`
 v1 header, pool and dataset, holder and incarnation, grant serial, operation ID,
 BLAKE3 fingerprint of the enrolled leaf, expected current root, offset and
-1–4,032 bytes of data. Operation IDs are scoped to that holder, leaf and grant.
+1–4,032 bytes of data. `TWRT` v2 uses the same fields but admits only one
+[aligned 4 KiB block](#aligned-logical-blocks). Operation IDs are scoped to that holder, leaf and grant.
 The leader submits the complete operand to the same Raft log as recalls. Apply
 first looks up the operation. An exact retry returns the saved decision, even
 after release. Reusing the ID with different bytes returns `Conflict` and does
@@ -184,7 +185,8 @@ The `0x0301` request and `0x0302` decision use the 84-byte envelope. Term is
 zero: this RPC claims no leadership term. Configuration is fixed at 1. The
 request names the holder and incarnation in the envelope, then the dataset,
 target voter and service incarnation, grant, operation ID, expected root,
-offset and 1–4,032 bytes. There is no `TWRT` field or peer-supplied log record.
+offset and either 1–4,032 bytes or one aligned 4 KiB block. There is no `TWRT`
+field or peer-supplied log record.
 The server reconstructs the log record from those operands and the TLS leaf.
 A complete request must end with an authenticated half-close before lookup or
 submission. The reply binds voter, service incarnation, round, dataset and a
@@ -230,7 +232,7 @@ view. The client also checks that its credential belongs to the local holder
 before using the cache.
 
 Reply `0x0304` binds the round, service identity and digest of the complete
-request. A read of at most 4,032 bytes spans at most two frames. The body
+request. Either admitted read shape spans at most two frames. The body
 contains the complete map (at most nine sorted references) followed by exactly
 the allocated frames touching the range, in ordinal order. The receiver checks
 lengths before allocating (8,693-byte maximum body), requires a clean TLS
@@ -315,7 +317,8 @@ expected root, offset and length. Under one applied-state lock after a leader
 barrier, the server checks the open writer row, the TLS leaf and the current
 root. It verifies the canonical frames it reads, returning zeros for holes.
 The reply (`0x0308`) contains the request digest and exactly the requested
-bytes (at most 4032). The holder trusts the authenticated, non-Byzantine data
+bytes (at most 4,032, or exactly 4,096 at an aligned offset). The holder trusts
+the authenticated, non-Byzantine data
 service for this uncached response; it does not install a sparse map or accept
 these bytes as an independently verified frame. Only after a complete response
 and authenticated half-close can it copy under the holder gate. If recall wins,
@@ -504,3 +507,36 @@ This reserves application worker slots, not bandwidth, CPU, file descriptors,
 Raft log space or progress at the storage device. Recall traffic can exhaust
 its own slots, and a holder whose work never drains can still block a writer.
 No cross-host latency or overload bound has been measured.
+
+
+### Aligned logical blocks
+
+The canonical block adapter serves 4 KiB blocks. Each canonical storage frame
+holds only 4,032 payload bytes after its header. Do not split a guest block
+write into two independent replicated mutations: a recall or leader loss
+between them could leave the block partially written.
+
+The 32 KiB inline volume admits one 4,096-byte write at any of its eight
+block-aligned offsets. The one operation ID, expected root, receipt and retry
+cover the whole block. Apply stages both changed frames before replacing
+either; unchanged bytes in each frame come from the old version. Adjacent
+blocks can share a frame. Arbitrary byte writes of 1–4,032 bytes still use
+`TWRT` v1. A v1 block-sized write, a short v2 operand or a misaligned v2
+operand is invalid even on replay. The wire message types are unchanged;
+the service derives the log format from the validated operand. All voters
+must understand v2 before block writes are enabled. Mixed-version operation
+and rollback to a v1-only voter are not qualified.
+
+Writer reads and checked read-only cache fills accept the same block size and
+alignment. For block `k` (0 through 7), the first byte lies in frame `k` and
+the last in frame `k+1`. The final frame holds only 512 bytes. The two-frame
+witness limit and canonical frame format are unchanged.
+
+`process_trio::aligned_block::lost_block_reply_survives_takeover_and_cold_read_handoff`
+abandons the first write reply, observes the saved decision on another voter,
+and kills the serving voter while the local write pin is still held. Retrying
+recovers the original decision. After an adjacent block write and cold replay,
+a new reader checks both blocks. A later recall prevents a staged 4 KiB hit
+from copying into the destination. This exercises the cluster RPCs with three
+processes on one host. It does not attach a Linux block device or certify guest
+flush, reset, multi-block atomicity or a storage power-loss boundary.

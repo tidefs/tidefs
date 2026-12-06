@@ -833,3 +833,6 @@ mod recall_worker;
 
 #[path = "process_trio/split_ingress.rs"]
 mod split_ingress;
+
+#[path = "process_trio/aligned_block.rs"]
+mod aligned_block;
