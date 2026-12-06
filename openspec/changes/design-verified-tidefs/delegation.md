@@ -453,6 +453,20 @@ guest**, with one software RXE device. It does not measure bandwidth, qualify
 an RNIC or a second machine, or connect this path to an ordinary mounted read.
 The caller still selects the peer, socket and fabric addresses.
 
+### On-demand frame selection
+
+`DemandPeer::fetch` names a frame by its ordinal in the receiver's verified
+inline map. Under the existing pinned TLS session it sends a 16-byte request:
+`TDFQ`, version 1, three zero bytes, then a little-endian `u64` ordinal in
+`0..INLINE_CHUNKS`. `serve` checks the sink leaf and bounded selector, looks
+up the ordinal under its own grant and map, and verifies the cached payload.
+The demand transcript binds the selector to both grants and the frame's
+identity. It cannot be substituted for scheduled queue setup. A hole or cold
+source frame fails before any send. Only queue setup, not the payload, crosses
+TLS; a send still requires the receive-ready transcript. There is no implicit
+payload fallback or retry of ambiguous verbs work. Interrupted TCP reads and
+writes may retry the same syscall under the original absolute deadline.
+
 ### RXE across two Linux kernels
 
 The [two-guest check](two-guest-rxe.md) places the receiver on a second guest

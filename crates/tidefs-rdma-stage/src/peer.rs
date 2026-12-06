@@ -207,7 +207,7 @@ impl<'a, P: Idle> Setup<'a, P> {
         })
     }
     fn sink(
-        mut self,
+        self,
         id: &Identity,
         socket: TcpStream,
         name: ServerName<'static>,
@@ -215,7 +215,10 @@ impl<'a, P: Idle> Setup<'a, P> {
         if self.role != Role::Sink || id.leaf() != &self.local {
             return Err(denied());
         }
-        let mut s = id.client(socket, name, &self.remote)?;
+        let s = id.client(socket, name, &self.remote)?;
+        self.sink_on(s)
+    }
+    fn sink_on(mut self, mut s: link::Link) -> io::Result<PeerFlight<'a>> {
         let local = self.idle.route();
         let call = header(1, self.ctx, local);
         s.write(&call)?;
@@ -241,7 +244,7 @@ impl<'a, P: Idle> Setup<'a, P> {
         })
     }
     fn source(
-        mut self,
+        self,
         id: &Identity,
         socket: TcpStream,
         frame: &[u8; FRAME_BYTES],
@@ -253,8 +256,16 @@ impl<'a, P: Idle> Setup<'a, P> {
             return Err(invalid());
         }
         let mut s = id.server(socket, &self.remote)?;
-        let local = self.idle.route();
         let call = s.read()?;
+        self.source_on(s, call, frame)
+    }
+    fn source_on(
+        mut self,
+        mut s: link::Link,
+        call: [u8; 64],
+        frame: &[u8; FRAME_BYTES],
+    ) -> io::Result<PeerFlight<'a>> {
+        let local = self.idle.route();
         let remote = peer(call, 1, self.ctx, self.gid, local)?;
         let rep = header(2, self.ctx, local);
         let ctx = transcript(&call, &rep);
@@ -354,3 +365,8 @@ impl<'a> Endpoint<'a> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(any(test, feature = "verbs"))]
+mod demand;
+#[cfg(feature = "verbs")]
+pub use demand::DemandPeer;

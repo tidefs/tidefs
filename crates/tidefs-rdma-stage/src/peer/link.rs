@@ -83,24 +83,34 @@ struct Timed {
     tcp: TcpStream,
     end: Instant,
 }
-impl Timed {
-    fn left(&self) -> io::Result<Duration> {
-        self.end
+// A signal may interrupt the kernel's blocking TCP read or write with zero
+// progress. Retry *that syscall*, not a TLS record, frame request or verbs post.
+fn socket_io<T>(end: Instant, mut op: impl FnMut(Duration) -> io::Result<T>) -> io::Result<T> {
+    loop {
+        let left = end
             .checked_duration_since(Instant::now())
             .filter(|t| !t.is_zero())
-            .ok_or_else(|| io::ErrorKind::TimedOut.into())
+            .ok_or(io::ErrorKind::TimedOut)?;
+        match op(left) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            r => return r,
+        }
     }
 }
 impl Read for Timed {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-        self.tcp.set_read_timeout(Some(self.left()?))?;
-        self.tcp.read(b)
+        socket_io(self.end, |left| {
+            self.tcp.set_read_timeout(Some(left))?;
+            self.tcp.read(b)
+        })
     }
 }
 impl Write for Timed {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        self.tcp.set_write_timeout(Some(self.left()?))?;
-        self.tcp.write(b)
+        socket_io(self.end, |left| {
+            self.tcp.set_write_timeout(Some(left))?;
+            self.tcp.write(b)
+        })
     }
     fn flush(&mut self) -> io::Result<()> {
         self.tcp.flush()
@@ -180,5 +190,38 @@ impl Link {
         Ok(aead::LessSafeKey::new(
             aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &k).map_err(|_| invalid())?,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn interrupted_socket_only_retries_zero_progress_within_deadline() {
+        let mut n = 0;
+        let end = Instant::now() + Duration::from_secs(2);
+        let bytes = socket_io(end, |_| {
+            n += 1;
+            if n == 1 {
+                Err(io::ErrorKind::Interrupted.into())
+            } else {
+                Ok(7)
+            }
+        })
+        .unwrap();
+        assert_eq!((n, bytes), (2, 7));
+        let err = socket_io(end, |_| {
+            Err::<usize, _>(io::ErrorKind::UnexpectedEof.into())
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(
+            socket_io(Instant::now(), |_| -> io::Result<usize> {
+                panic!("expired")
+            })
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::TimedOut
+        );
     }
 }

@@ -94,25 +94,85 @@ async fn run_source(wait_for_block: bool) {
     let wh = holder(dir.path(), scope(), &roots, w);
     let wc = trio.client(&roots, w);
     let (_, wo) = trio.writer(&wc, &wh).await;
-    let root = write_then_return(&wc, &wh, wo, 0, &block).await;
+    let mut reversed = block.clone();
+    reversed.reverse();
+    let root = if wait_for_block {
+        let mut op = domain()
+            .prepare_write(
+                &wh,
+                wo.serial,
+                Nz::MIN,
+                wo.view.root_digest,
+                4096,
+                &reversed,
+            )
+            .unwrap();
+        let (_, ack) = retry(async |id| wc.write(id, op.request()).await).await;
+        let first = op.resolve(&ack).unwrap();
+        assert_eq!(first.status, WriteStatus::Written);
+        let mut op = domain()
+            .prepare_write(&wh, wo.serial, inc(2), first.root, 5 * 4096, &block)
+            .unwrap();
+        let (_, ack) = retry(async |id| wc.write(id, op.request()).await).await;
+        let next = op.resolve(&ack).unwrap();
+        assert_eq!(next.status, WriteStatus::Written);
+        let (_, p) = retry(async |id| wc.prepare_return(id, &wh, wo.serial).await).await;
+        let p = p.unwrap();
+        retry(async |id| wc.finish_return(id, &p).await).await;
+        next.root
+    } else {
+        write_then_return(&wc, &wh, wo, 0, &block).await
+    };
     let h = holder(dir.path(), second_scope(), &roots, me);
     let c = trio.client(&roots, me);
     let (id, o) = acquire(&c, &h, Nz::MIN).await;
     assert_eq!(o.view.root_digest, root);
     let cache = VolumeCache::default();
-    let mut fetched = [0; 4096];
-    c.prepare_read(id, &cache, &h, o.serial, 0, 4096)
-        .await
-        .unwrap()
-        .publish(&mut fetched)
-        .unwrap();
-    assert_eq!(fetched[..], block);
-    let l = TcpListener::bind(ADDR).await.unwrap();
-    for ordinal in [0, 1] {
-        let (sock, from) = timeout(Duration::from_secs(30), l.accept())
+    for (at, expected) in if wait_for_block {
+        vec![(4096, &reversed), (5 * 4096, &block)]
+    } else {
+        vec![(0, &block)]
+    } {
+        let mut fetched = [0; 4096];
+        c.prepare_read(id, &cache, &h, o.serial, at, 4096)
             .await
             .unwrap()
+            .publish(&mut fetched)
             .unwrap();
+        assert_eq!(&fetched[..], expected.as_slice());
+    }
+    // A separate fixture-only signal says the consumer exited. It confers no
+    // grant and cannot complete a return. Frame service needs no order or count.
+    let done = if wait_for_block {
+        Some(TcpListener::bind("192.0.2.1:19102").await.unwrap())
+    } else {
+        None
+    };
+    let l = TcpListener::bind(ADDR).await.unwrap();
+    let mut observed = vec![];
+    let mut scheduled = 0;
+    loop {
+        let accept = async {
+            if let Some(done) = &done {
+                tokio::select! {
+                    r = l.accept() => Some(r.unwrap()),
+                    r = done.accept() => {
+                        use tokio::io::AsyncReadExt;
+                        let (mut control, from) = r.unwrap();
+                        assert_eq!(from.ip(), std::net::IpAddr::from([192,0,2,2]));
+                        assert_eq!(control.read_u8().await.unwrap(), 1);
+                        None
+                    }
+                }
+            } else if scheduled < 2 {
+                Some(l.accept().await.unwrap())
+            } else {
+                None
+            }
+        };
+        let Some((sock, from)) = timeout(Duration::from_secs(30), accept).await.unwrap() else {
+            break;
+        };
         assert_eq!(from.ip(), std::net::IpAddr::from([192, 0, 2, 2]));
         let sock = sock.into_std().unwrap();
         sock.set_nonblocking(false).unwrap();
@@ -129,20 +189,30 @@ async fn run_source(wait_for_block: bool) {
         })
         .await;
         assert_eq!(pair.sink().1, sink_leaf);
-        let ep = Endpoint::open_inline(&h, &pair, Role::Source, gates(), &cache, ordinal).unwrap();
-        let mut tx = ep.send_cached(&idn, sock).unwrap();
-        assert_eq!(poll(&mut tx, &mut []).unwrap(), Progress::Sent);
+        if wait_for_block {
+            let svc = tidefs_rdma_stage::peer::DemandPeer {
+                holder: &h,
+                pair: &pair,
+                identity: &idn,
+                gids: gates(),
+                cache: &cache,
+            };
+            let selected = svc.serve(sock).unwrap();
+            eprintln!("demand source finished {selected}");
+            observed.push(selected);
+        } else {
+            let ep =
+                Endpoint::open_inline(&h, &pair, Role::Source, gates(), &cache, scheduled).unwrap();
+            scheduled += 1;
+            let mut tx = ep.send_cached(&idn, sock).unwrap();
+            assert_eq!(poll(&mut tx, &mut []).unwrap(), Progress::Sent);
+        }
     }
     if wait_for_block {
-        // Test scheduling only. Receiving this byte cannot close or release a grant.
-        use tokio::io::AsyncReadExt;
-        timeout(Duration::from_secs(30), async {
-            let (mut s, from) = l.accept().await.unwrap();
-            assert_eq!(from.ip(), std::net::IpAddr::from([192, 0, 2, 2]));
-            assert_eq!(s.read_u8().await.unwrap(), 1);
-        })
-        .await
-        .unwrap();
+        println!("two kernels: demand source served {observed:?}");
+        assert!(observed.windows(2).any(|w| w[0] > w[1]));
+        observed.sort_unstable();
+        assert_eq!(observed, [1, 2, 5, 6]);
     }
     let (_, QueueResult::Waiting(t)) =
         retry(async |id| wc.queue_writer(id, &wh, inc(2)).await).await
@@ -174,7 +244,7 @@ async fn run_source(wait_for_block: bool) {
         write_then_return(&wc, &wh, o, 0, b"after remote recall").await,
         root
     );
-    println!("two kernels: source observed both sends and a committed write after remote return");
+    println!("two kernels: source committed a write after remote return");
 }
 async fn dial() -> TcpStream {
     timeout(Duration::from_secs(25), async {

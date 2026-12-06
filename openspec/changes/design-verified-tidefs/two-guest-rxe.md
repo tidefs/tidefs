@@ -72,7 +72,7 @@ power failure, automatic peer selection, or a mounted volume read.
 
 The block variant starts a fresh, read-only ublk export on B. Provision the
 same way, but give B `block-sink.bundle` **instead of** `sink.bundle`: its
-expected digest covers the entire 4 KiB logical block. Use a disposable guest
+two expected digests cover two complete 4 KiB logical blocks. Use a disposable guest
 with `/dev/ublk-control`, io_uring, devtmpfs, sysfs and **no existing ublk
 exports**. Keep the same trusted GIDs, private addresses and role-specific
 `TIDEFS_TEST_GUEST_BUNDLE`. Run these two tests concurrently:
@@ -89,12 +89,18 @@ TIDEFS_TEST_ISOLATED_UBLK=1 cargo test --locked \
   --test delegated_ublk -- --ignored --exact --nocapture remote_reader::block_sink
 ```
 
-On three fresh guest pairs, a separate consumer on B checked that its device
-was read-only and issued aligned `O_DIRECT` reads. The first 4 KiB block
-required two RXE frames. Its digest matched; repeating the read and reading a
-fully sparse block required no additional frame transfers. The consumer
-exited before the harness requested a writer on A. Even after kernel device
-deletion, the sink still reported `Draining` until the owner confirmed
-consumer quiescence. It then returned the read grant and A committed a write.
-The test does not mount a filesystem or use physical NICs. The caller still
-configures the peer and supplies the source-side frame schedule.
+The source has two different blocks at logical block numbers 1 and 5. A
+separate consumer on B opens the read-only device and reads blocks 5, 1, 5
+and a hole with `O_DIRECT`. On six fresh guest pairs, the first frame request
+was ordinal 1 during Linux's block-zero probe: a 4 KiB read also touches the
+next 4,032-byte frame. A then served ordinals 5, 6 and 2. B verified both
+block digests. The repeated read and the hole needed no additional transfers.
+The source records these ordinals **after** matching send completions; it is
+not told which block the consumer is reading. TCP port 19102 carries a fixture
+notification that the consumer exited, not a release or grant.
+
+When a writer queued on A, the sink remained `Draining` after device deletion
+until the owner confirmed consumer quiescence. It then returned the read grant
+and A committed a write. The caller still provisions the pair, fabric and
+listener. This does not test cold source storage, a mounted filesystem,
+physical NICs or independent voter failure domains.

@@ -43,6 +43,11 @@ fn provision() {
             put(&mut b, &v.cert)
         }
         put(&mut b, blake3::hash(data).as_bytes());
+        if name == "block-sink.bundle" {
+            let mut reversed = block;
+            reversed.reverse();
+            put(&mut b, blake3::hash(&reversed).as_bytes());
+        }
     }
 }
 #[cfg(target_os = "linux")]

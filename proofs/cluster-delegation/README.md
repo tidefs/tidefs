@@ -208,6 +208,11 @@ prefix and that `Returned` represents qualified evidence; process exit and
 queue cancellation are not such evidence. It does not prove a dead holder
 can be recovered or fenced.
 
+`FrameDemand.v` checks source selection against a local map and cache. The
+pair, requested ordinal and frame identity must agree, the ordinal must be in
+range, and recall prevents a new selection. The model assumes authenticated
+context equality; it does not prove TLS or digest collision resistance.
+
 `BlockCacheRead.v` models publication of a complete logical block from a
 checked sparse map. Success requires every touched allocation to be present
 and the final read gate to be open. An absent map is distinct from a block

@@ -18,10 +18,7 @@ use tidefs_block_volume_adapter_daemon::delegated_device::{
 };
 use tidefs_delegation_rpc::{authority::pairing::Lookup, Scope, VolumeCache};
 use tidefs_pool_log::{transport::Peer, Domain};
-use tidefs_rdma_stage::{
-    peer::{Endpoint, Identity, Role},
-    Progress,
-};
+use tidefs_rdma_stage::peer::{DemandPeer, Identity, Role};
 const SOURCE: &str = "192.0.2.1:19101";
 fn get(f: &mut fs::File) -> Vec<u8> {
     let mut n = [0; 4];
@@ -64,17 +61,17 @@ fn direct_consumer() {
     assert_eq!(attr(&sys, "ro"), 1);
     assert_eq!(attr(&sys, "queue/logical_block_size"), 4096);
     let mut b = Aligned([0x55; 4096]);
-    for _ in 0..2 {
-        dev.read_exact_at(&mut b.0, 0).unwrap();
+    for (block, hashfile) in [(5, "expected"), (1, "earlier"), (5, "expected")] {
+        dev.read_exact_at(&mut b.0, block * 4096).unwrap();
         assert_eq!(
             blake3::hash(&b.0).as_bytes(),
-            fs::read("expected").unwrap().as_slice()
+            fs::read(hashfile).unwrap().as_slice()
         );
     }
     dev.read_exact_at(&mut b.0, 7 * 4096).unwrap();
     assert_eq!(b.0, [0; 4096]);
     drop(dev);
-    println!("owned read-only ublkb{n}: verified two direct reads and sparse block");
+    println!("owned read-only ublkb{n}: verified nonsequential direct reads, a repeat and a hole");
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "two isolated guests, private RXE link and disposable Linux ublk"]
@@ -94,6 +91,8 @@ async fn block_sink() {
         name: "localhost".try_into().unwrap(),
     });
     let expected: [u8; 32] = get(&mut f).try_into().unwrap();
+    let earlier: [u8; 32] = get(&mut f).try_into().unwrap();
+    fs::write(tmp.path().join("earlier"), earlier).unwrap();
     assert_eq!(f.read(&mut [0]).unwrap(), 0);
     fs::write(tmp.path().join("expected"), expected).unwrap();
     let scope = Scope {
@@ -185,25 +184,25 @@ async fn block_sink() {
                 },
                 Arc::new(AtomicBool::new(false)),
                 |r| {
-                    let ep =
-                        Endpoint::open_inline(&h, &pair, Role::Sink, gids, &cache, r.key.ordinal)?;
                     let sock = match first.borrow_mut().take() {
-                        Some(s) => s,
+                        Some(sock) => sock,
                         None => TcpStream::connect_timeout(&addr, Duration::from_secs(3))?,
                     };
-                    let mut rx = ep.receive(&idn, sock, "localhost".try_into().unwrap())?;
-                    let mut scratch = vec![0; r.payload_len as usize];
-                    let end = Instant::now() + Duration::from_secs(4);
-                    loop {
-                        match rx.poll(&mut scratch) {
-                            Ok(Progress::Published) => {
-                                count.fetch_add(1, Ordering::Relaxed);
-                                return Ok(());
-                            }
-                            Ok(Progress::Pending) if Instant::now() < end => thread::yield_now(),
-                            r => return Err(io::Error::other(format!("receive: {r:?}"))),
-                        }
-                    }
+                    let demand = DemandPeer {
+                        holder: &h,
+                        pair: &pair,
+                        identity: &idn,
+                        gids,
+                        cache: &cache,
+                    };
+                    eprintln!("demand sink requests {}", r.key.ordinal);
+                    demand
+                        .fetch(sock, "localhost".try_into().unwrap(), r.key.ordinal)
+                        .inspect_err(|e| {
+                            eprintln!("demand sink {} refused: {e:?}", r.key.ordinal)
+                        })?;
+                    count.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
                 },
                 || {
                     deleted.send(()).unwrap();
@@ -226,9 +225,19 @@ async fn block_sink() {
             .spawn()
             .unwrap(),
     );
-    assert!(child.0.wait().unwrap().success());
-    assert_eq!(count.load(Ordering::Relaxed), 2);
-    TcpStream::connect_timeout(&addr, Duration::from_secs(3))
+    let status = timeout(WAIT, async {
+        loop {
+            if let Some(s) = child.0.try_wait().unwrap() {
+                break s;
+            }
+            sleep(Duration::from_millis(10)).await
+        }
+    })
+    .await
+    .expect("direct consumer did not exit");
+    assert!(status.success());
+    assert_eq!(count.load(Ordering::Relaxed), 4);
+    TcpStream::connect_timeout(&"192.0.2.1:19102".parse().unwrap(), Duration::from_secs(3))
         .unwrap()
         .write_all(&[1])
         .unwrap();
@@ -247,5 +256,5 @@ async fn block_sink() {
         panic!("reader did not retire")
     };
     let (_, slot) = exact(async |id| c.finish_return(id, &p).await).await;
-    println!("two kernels: ublk served a cold block from two RXE frames, repeated read and hole with no extra fills; device drain and consumer exit before return {slot}");
+    println!("two kernels: ublk served two selected blocks from four demanded RXE frames, repeated read and hole with no extra fills; device drain and consumer exit before return {slot}");
 }
