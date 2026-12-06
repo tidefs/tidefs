@@ -56,5 +56,7 @@ check('BackingResult', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_urin
       ('bytes_exact', 'zero_only', 'failed_bounds', 'receipt_identity'), ('CompletionErrno',))
 check('BackendReceipt', 'crates/tidefs-block-volume-adapter-ublk-control-runtime/src/backend_receipt.rs',
       ('accepted_iff', 'bad_count_stops', 'wire_exact'))
+check('RuntimeByteSpan', 'crates/tidefs-block-volume-adapter-ublk-control-runtime/src/runtime_byte_span.rs',
+      ('span_exact', 'exact_end', 'widened_fits', 'rejected_no_dispatch', 'projection_agrees'), ('BlockProjection',))
 check('BackingHandle', None, ('capture_live', 'retained', 'release_only_private'))
 print('Checked descriptor shapes, backing ownership, byte ranges, and buffer-free batches, exclusive tags, blocking retirement, backing completion results, exact guest data counts, and guest error signs.')
