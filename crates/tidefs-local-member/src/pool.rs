@@ -882,7 +882,7 @@ impl AttachedVolume {
             identity,
             id,
             minimum,
-            None,
+            |_| Ok(()),
             |_| Ok(()),
             |w| JoinedMember::with_port(w, port),
         )
@@ -903,9 +903,41 @@ impl AttachedVolume {
             identity,
             id,
             minimum,
-            digest,
+            |stamp| {
+                if digest.is_some_and(|expected| expected != stamp.digest) {
+                    Err(Error::RootDigestMismatch)
+                } else {
+                    Ok(())
+                }
+            },
             admit,
             JoinedMember::new,
+        )
+    }
+    /// Admit frontend geometry and an exact root before arming a private file
+    /// port. Reuse the locked member for takeover and later volume I/O.
+    pub fn open_admitted_with_file_port<T>(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        root: RootStamp,
+        port: Box<dyn crate::FileJoinPort>,
+        admit: impl FnOnce(u64) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
+        Self::open_using(
+            path,
+            identity,
+            id,
+            root.generation.get(),
+            |stamp| {
+                if stamp == root {
+                    Ok(())
+                } else {
+                    Err(Error::RootStampMismatch)
+                }
+            },
+            admit,
+            |writer| JoinedMember::with_port(writer, port),
         )
     }
     fn open_using<T>(
@@ -913,7 +945,7 @@ impl AttachedVolume {
         identity: MemberIdentity,
         id: DatasetId,
         minimum: u64,
-        digest: Option<[u8; 32]>,
+        check_root: impl FnOnce(RootStamp) -> Result<(), Error>,
         admit: impl FnOnce(u64) -> Result<T, Error>,
         join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
     ) -> Result<(Self, T), Error> {
@@ -923,9 +955,7 @@ impl AttachedVolume {
             minimum,
             0,
             |view| {
-                if digest.is_some_and(|expected| expected != view.stamp().digest) {
-                    return Err(Error::RootDigestMismatch);
-                }
+                check_root(view.stamp())?;
                 let capacity = mount_selection::volume_capacity(&view.catalog, id)?;
                 Ok((capacity, admit(capacity)?))
             },

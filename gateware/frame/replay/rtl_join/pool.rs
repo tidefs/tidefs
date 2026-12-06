@@ -199,6 +199,9 @@ fn unwind_after_credit(
     Ok(())
 }
 
+#[path = "block.rs"]
+mod block;
+
 #[path = "guest.rs"]
 mod guest;
 
@@ -215,6 +218,7 @@ pub(super) fn recovery(
     }
     namespace::rename_recovery(&sim, id)?;
     guest::write_recovery(&sim, id)?;
+    block::write_recovery(&sim, id)?;
     Ok(())
 }
 fn try_recovery(

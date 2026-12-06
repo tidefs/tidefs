@@ -396,13 +396,24 @@ checks the initial used indices before taking writer custody. The Linux
 `serve_authorized_edits_peer_with_file_port` entry point also requires the usual
 memory-window, ring, and eventfd checks. The command-line worker is unchanged.
 
-The [split-ring replay](../../crates/tidefs-guest-ring/examples/rtl_join/guest.rs)
+The [split-ring replay](replay/rtl_join/guest.rs)
 sends FUSE INIT, LOOKUP, OPEN, WRITE, and FSYNC through a shared mapping. After
 one acknowledged write it loses the catalog completion on the next write. The
 reply and used entry both report 16 bytes: an `EIO` header, no write count, and
 no change to the reply body. A retry and FSYNC return `EIO`; reopening the member
 recovers the acknowledged bytes. This replay runs without a mounted guest or a
 physical FPGA.
+
+For block exports, `StableExport::open_with_file_port` checks the root stamp,
+selected volume, and Linux sector geometry before arming the port. The Linux
+`serve_writable_with_file_port` entry point reserves the private socket before
+writable takeover; the existing command-line backend still uses software Join.
+The [block-ring replay](replay/rtl_join/block.rs) writes across two canonical
+chunks. If the allocator Join detects an integrity mismatch on an overwrite,
+OUT returns `VIRTIO_BLK_S_IOERR`. A subsequent IN returns only the status byte
+and leaves its data buffer unchanged. Reopening retains both committed chunks.
+OUT is stable without FLUSH; a negotiated FLUSH fails once the writer is fenced.
+These checks use shared ring memory and a simulated slot, not a Linux guest.
 
 The [regular-file adapter](../../crates/tidefs-local-member/src/receipt.rs)
 provides a read-only view of the prepared bytes and an immutable binding to the

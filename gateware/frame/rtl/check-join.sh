@@ -16,4 +16,4 @@ iverilog -g2012 -Wall -s watermark_test -o "$work/watermark.vvp" "$here/watermar
 vvp "$work/watermark.vvp"
 iverilog -g2012 -Wall -s verify_io_test -o "$work/verify.vvp" "$here/verify_io_tb.sv" "$@"
 cd "$here/../../.."
-cargo run --quiet --locked -p tidefs-guest-ring --features canonical-lookup --example rtl_join -- "$work/verify.vvp"
+cargo run --quiet --locked -p tidefs-frame-rtl-replay --example rtl_join -- "$work/verify.vvp"

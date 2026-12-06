@@ -69,10 +69,32 @@ pub fn serve_writable(
     floor: u64,
     digest: [u8; 32],
 ) -> Result<()> {
+    serve_writer(socket, || {
+        StableExport::open(member, id, dataset, floor, digest)
+    })
+}
+/// Serve stable writes through a private file port using the same single-peer
+/// protocol and socket admission as the software writer. No board is selected.
+pub fn serve_writable_with_file_port(
+    socket: &Path,
+    member: &Path,
+    id: MemberIdentity,
+    dataset: DatasetId,
+    root: tidefs_local_member::RootStamp,
+    port: Box<dyn tidefs_local_member::FileJoinPort>,
+) -> Result<()> {
+    serve_writer(socket, || {
+        StableExport::open_with_file_port(member, id, dataset, root, port)
+    })
+}
+fn serve_writer(
+    socket: &Path,
+    open: impl FnOnce() -> std::result::Result<StableExport, tidefs_local_member::Error>,
+) -> Result<()> {
     private_dir(socket)?;
     let listener = UnixListener::bind(socket)?;
     let _cleanup = Cleanup(socket);
-    let disk = StableExport::open(member, id, dataset, floor, digest).map_err(io::Error::other)?;
+    let disk = open().map_err(io::Error::other)?;
     accept(listener, Disk::Writer(disk))
 }
 struct Cleanup<'a>(&'a Path);

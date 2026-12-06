@@ -114,12 +114,33 @@ impl StableExport {
     ) -> Result<Self, Error> {
         let (bound, sectors) =
             AttachedVolume::open_admitted(path, id, volume, minimum, Some(digest), linux_sectors)?;
-        Ok(Self {
-            volume: bound,
+        Ok(Self::bound(bound, sectors, volume_serial(id.pool, volume)))
+    }
+    /// A supervisor-selected private file port, not a feature requested by the guest.
+    pub fn open_with_file_port(
+        path: &Path,
+        id: MemberIdentity,
+        volume: DatasetId,
+        root: RootStamp,
+        port: Box<dyn tidefs_local_member::FileJoinPort>,
+    ) -> Result<Self, Error> {
+        let (bound, sectors) = AttachedVolume::open_admitted_with_file_port(
+            path,
+            id,
+            volume,
+            root,
+            port,
+            linux_sectors,
+        )?;
+        Ok(Self::bound(bound, sectors, volume_serial(id.pool, volume)))
+    }
+    fn bound(volume: AttachedVolume, sectors: u64, serial: [u8; 20]) -> Self {
+        Self {
+            volume,
             sectors,
-            serial: volume_serial(id.pool, volume),
+            serial,
             flush: false,
-        })
+        }
     }
     pub fn sectors(&self) -> u64 {
         self.sectors
