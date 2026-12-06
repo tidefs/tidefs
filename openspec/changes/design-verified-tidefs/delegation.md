@@ -150,7 +150,9 @@ Recover the entire prefix and establish current leadership before dispatch.
 
 One queued writer, identified by its wait entry's index, stops new readers.
 Up to 128 current reservations can still block it. Activation issues a distinct
-write grant only when no row remains. Queue cancellation needs the exact ticket.
+write grant only when no row remains. The [queued-write RPC](cluster-protocol.md#queued-writer-and-holder-recall-poll)
+marks conflicting grants for recall in the same commit that reserves the ticket.
+Cancelling requires the ticket owner and exact ticket; it does not undo recalls.
 The applied recall slot supplies its correlation, term and configuration. A
 qualified return produces a proposal, without removing anything. Apply compares
 the full proposal with the current closing row again. Two simultaneous returns

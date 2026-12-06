@@ -101,8 +101,12 @@ async fn leader(nodes: &BTreeMap<u64, Voter>) -> u64 {
         )
     })
 }
+// These tests introduce deliberate voter failures. Isolate election experiments
+// from each other's scheduling load; the fixtures do not qualify loaded-host timing.
+static ELECTION_EXPERIMENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn only_enrolled_socket_peers_can_elect_and_preserve_a_reservation() {
+    let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let d = Domain {
         pool: [1; 16],
@@ -548,6 +552,7 @@ async fn read_majority(v: &Voter, h: &Holder, grant: Nz, at: u64, dst: &mut [u8]
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result() {
+    let _exclusive = ELECTION_EXPERIMENT.lock().await;
     use tidefs_canonical_frame::MAX_PAYLOAD;
     use tidefs_delegation_rpc::authority::WriteStatus;
     let tmp = tempfile::tempdir().unwrap();

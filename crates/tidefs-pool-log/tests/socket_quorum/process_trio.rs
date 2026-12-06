@@ -34,6 +34,12 @@ fn reader_scope() -> Scope {
         ..scope()
     }
 }
+fn second_scope() -> Scope {
+    Scope {
+        holder: [45; 16],
+        ..scope()
+    }
+}
 fn inc(epoch: u64) -> Nz {
     Nz::new(epoch).unwrap()
 }
@@ -131,6 +137,7 @@ impl Trio {
             put(stdin, creds[3 + i].key.secret_der());
             put(stdin, &creds[6].cert);
             put(stdin, &creds[7].cert);
+            put(stdin, &creds[8].cert);
             stdin.flush().unwrap()
         }
         Self { workers, service }
@@ -231,6 +238,13 @@ async fn run_voter(id: usize, epoch: u64) {
             },
             maximum: Access::Read,
         },
+        Enrollment {
+            holder: EnrolledHolder {
+                scope: second_scope(),
+                leaf: get(&mut input).into(),
+            },
+            maximum: Access::Write,
+        },
     ])
     .unwrap();
     drop(input);
@@ -258,6 +272,7 @@ async fn run_voter(id: usize, epoch: u64) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn acknowledged_bytes_survive_leader_kill_and_minority_cannot_ack_new_write() {
+    let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let mut trio = Trio::start(temp.path(), 1, &ca, &c);
@@ -359,6 +374,7 @@ async fn acknowledged_bytes_survive_leader_kill_and_minority_cannot_ack_new_writ
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn voluntary_return_drains_across_takeover_and_replays_committed_receipt() {
+    let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let mut trio = Trio::start(dir.path(), 1, &ca, &c);
@@ -543,4 +559,229 @@ async fn voluntary_return_drains_across_takeover_and_replays_committed_receipt()
         .await
         .unwrap();
     assert_eq!(&dst, data);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_writer_after_takeover_needs_each_readers_polled_return() {
+    let _exclusive = ELECTION_EXPERIMENT.lock().await;
+    use tidefs_pool_log::write_rpc::{QueueResult as Q, RecallPoll as P};
+    let dir = tempfile::tempdir().unwrap();
+    let (roots, c, ca) = credentials();
+    let mut trio = Trio::start(dir.path(), 1, &ca, &c);
+    let holder = |scope, i: usize| {
+        Holder::start(
+            dir.path(),
+            scope,
+            roots.clone(),
+            vec![c[i].cert.clone()],
+            c[i].key.clone_key(),
+        )
+        .unwrap()
+    };
+    let w = holder(scope(), 6);
+    let a = holder(reader_scope(), 7);
+    let b = holder(second_scope(), 8);
+    let wc = trio.client(&roots, &c[6]);
+    let ac = trio.client(&roots, &c[7]);
+    let bc = trio.client(&roots, &c[8]);
+    let (id, ga) = timeout(Duration::from_secs(15), async {
+        loop {
+            for id in 1..=3 {
+                match ac.try_acquire(id, &a, Access::Read, Nz::MIN).await {
+                    Ok(TryGrant::Granted(o)) => return (id, o),
+                    Ok(d) => panic!("reader: {d:?}"),
+                    Err(_) => (),
+                }
+            }
+            sleep(Duration::from_millis(20)).await
+        }
+    })
+    .await
+    .unwrap();
+    let TryGrant::Granted(gb) = bc.try_acquire(id, &b, Access::Read, Nz::MIN).await.unwrap() else {
+        panic!("second reader")
+    };
+    assert!(matches!(
+        ac.poll_recall(id, &a, ga.serial).await.unwrap(),
+        P::NoRecall
+    ));
+    assert!(matches!(
+        bc.poll_recall(id, &b, gb.serial).await.unwrap(),
+        P::NoRecall
+    ));
+    assert!(ac.queue_writer(id, &a, inc(2)).await.is_err());
+    let cache = tidefs_delegation_rpc::VolumeCache::default();
+    let staged = ac
+        .prepare_read(id, &cache, &a, ga.serial, 0, 4)
+        .await
+        .unwrap();
+    let Q::Waiting(ticket) = wc.queue_writer(id, &w, Nz::MIN).await.unwrap() else {
+        panic!("writer bypassed readers")
+    };
+    assert_eq!(
+        wc.try_acquire(id, &w, Access::Write, Nz::MIN)
+            .await
+            .unwrap(),
+        TryGrant::Stale
+    );
+    assert_eq!(wc.queue_writer(id, &w, inc(2)).await.unwrap(), Q::Stale);
+    assert_eq!(bc.cancel_writer(id, &b, ticket).await.unwrap(), Q::Stale);
+    assert!(matches!(
+        ac.poll_recall(id, &a, ga.serial).await.unwrap(),
+        P::Draining
+    ));
+    let P::Ready(pb) = bc.poll_recall(id, &b, gb.serial).await.unwrap() else {
+        panic!("reader B not recalled")
+    };
+    assert_eq!(pb.binding().0.correlation, ticket);
+    bc.finish_return(id, &pb).await.unwrap();
+    assert_eq!(
+        bc.try_acquire(id, &b, Access::Read, inc(2)).await.unwrap(),
+        TryGrant::Busy
+    );
+    assert_eq!(
+        wc.queue_writer(id, &w, Nz::MIN).await.unwrap(),
+        Q::Waiting(ticket)
+    );
+    // Cancellation abandons priority only: A's already-committed recall must
+    // survive. Its staged read remains pinned while a new reader can now enter.
+    assert_eq!(
+        wc.cancel_writer(id, &w, ticket).await.unwrap(),
+        Q::Cancelled
+    );
+    assert_eq!(
+        wc.cancel_writer(id, &w, ticket).await.unwrap(),
+        Q::Cancelled
+    );
+    assert_eq!(wc.queue_writer(id, &w, Nz::MIN).await.unwrap(), Q::Stale);
+    let TryGrant::Granted(gb) = bc.try_acquire(id, &b, Access::Read, inc(3)).await.unwrap() else {
+        panic!("cancel did not reopen admission")
+    };
+    assert!(matches!(
+        ac.poll_recall(id, &a, ga.serial).await.unwrap(),
+        P::Draining
+    ));
+    let Q::Waiting(next) = wc.queue_writer(id, &w, inc(2)).await.unwrap() else {
+        panic!("writer bypassed outstanding returns")
+    };
+    assert_ne!(next, ticket);
+    assert_eq!(wc.cancel_writer(id, &w, ticket).await.unwrap(), Q::Stale);
+    let P::Ready(old) = bc.poll_recall(id, &b, gb.serial).await.unwrap() else {
+        panic!("second B grant not recalled")
+    };
+    assert_eq!(old.binding().0.correlation, next);
+    let mut dst = [0x55; 4];
+    assert!(staged.publish(&mut dst).is_err());
+    assert_eq!(dst, [0x55; 4]);
+    let P::Ready(ra) = ac.poll_recall(id, &a, ga.serial).await.unwrap() else {
+        panic!("A did not drain")
+    };
+    assert_eq!(ra.binding().0.correlation, ticket);
+    ac.finish_return(id, &ra).await.unwrap();
+    assert_eq!(
+        wc.queue_writer(id, &w, inc(2)).await.unwrap(),
+        Q::Waiting(next)
+    );
+    trio.workers[id as usize - 1].kill();
+    async fn find_waiter(wc: &Client, w: &Holder, next: Nz) -> u64 {
+        timeout(Duration::from_secs(15), async {
+            loop {
+                for id in 1..=3 {
+                    match wc.queue_writer(id, w, inc(2)).await {
+                        Ok(Q::Waiting(t)) if t == next => return id,
+                        Ok(d) => panic!("lost pending writer: {d:?}"),
+                        Err(_) => (),
+                    }
+                }
+                sleep(Duration::from_millis(20)).await
+            }
+        })
+        .await
+        .unwrap()
+    }
+    let live = find_waiter(&wc, &w, next).await;
+    assert_ne!(live, id);
+    // Force a new applied entry through the surviving majority. A read barrier
+    // is not itself a log entry, and process lifetime is not a consensus term.
+    let ac = trio.client(&roots, &c[7]);
+    assert_eq!(
+        ac.try_acquire(live, &a, Access::Read, inc(2))
+            .await
+            .unwrap(),
+        TryGrant::Busy
+    );
+    let P::Ready(renewed) = bc.poll_recall(live, &b, gb.serial).await.unwrap() else {
+        panic!("new leader did not renew recall")
+    };
+    assert!(renewed.binding().0.term > old.binding().0.term);
+    assert!(bc.finish_return(live, &old).await.is_err());
+    // Cold reopen with B outstanding. No assumption that process death alone
+    // invalidates a recall. Matching still requires the applied term/round.
+    for worker in &mut trio.workers {
+        if worker.0.is_some() {
+            worker.kill()
+        }
+    }
+    drop(trio);
+    let cold = Trio::start(dir.path(), 2, &ca, &c);
+    let wc = cold.client(&roots, &c[6]);
+    let bc = cold.client(&roots, &c[8]);
+    let id = find_waiter(&wc, &w, next).await;
+    let P::Ready(fresh) = bc.poll_recall(id, &b, gb.serial).await.unwrap() else {
+        panic!("cold recall missing")
+    };
+    assert!(fresh.binding().0.term > old.binding().0.term);
+    assert!(bc.finish_return(id, &old).await.is_err());
+    bc.finish_return(id, &fresh).await.unwrap();
+    let Q::Granted(g) = wc.queue_writer(id, &w, inc(2)).await.unwrap() else {
+        panic!("writer did not activate")
+    };
+    assert_eq!(
+        wc.queue_writer(id, &w, inc(2)).await.unwrap(),
+        Q::Granted(g)
+    );
+    assert_eq!(wc.cancel_writer(id, &w, next).await.unwrap(), Q::Stale);
+    let mut write = domain()
+        .prepare_write(&w, g.serial, Nz::MIN, g.view.root_digest, 0, b"done")
+        .unwrap();
+    let ack = wc.write(id, write.request()).await.unwrap();
+    let root = write.resolve(&ack).unwrap().root;
+    wc.read_writer(id, &w, g.serial, root, 0, &mut dst)
+        .await
+        .unwrap();
+    assert_eq!(&dst, b"done");
+    // Queue against a writer as well as against readers. Its local gate has
+    // not yet heard the recall, but fresh mutations must already fail at apply.
+    let mut late = domain()
+        .prepare_write(&w, g.serial, inc(2), root, 0, b"late")
+        .unwrap();
+    let Q::Waiting(t) = bc.queue_writer(id, &b, inc(4)).await.unwrap() else {
+        panic!("competing writer was admitted")
+    };
+    assert!(matches!(
+        wc.poll_recall(id, &w, g.serial).await.unwrap(),
+        P::Draining
+    ));
+    let refusal = wc.write(id, late.request()).await.unwrap();
+    let refused = late.resolve(&refusal).unwrap();
+    assert_eq!(
+        (refused.status, refused.root, refused.count),
+        (WriteStatus::Closed, root, 0)
+    );
+    assert_eq!(
+        bc.queue_writer(id, &b, inc(4)).await.unwrap(),
+        Q::Waiting(t)
+    );
+    let P::Ready(done) = wc.poll_recall(id, &w, g.serial).await.unwrap() else {
+        panic!("previous writer did not drain")
+    };
+    wc.finish_return(id, &done).await.unwrap();
+    let Q::Granted(last) = bc.queue_writer(id, &b, inc(4)).await.unwrap() else {
+        panic!("last writer did not activate")
+    };
+    dst.fill(0x55);
+    bc.read_writer(id, &b, last.serial, root, 0, &mut dst)
+        .await
+        .unwrap();
+    assert_eq!(&dst, b"done");
 }

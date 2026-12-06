@@ -381,3 +381,50 @@ restart. A staged cache hit cannot publish after its reader gate closes; a
 receipt for the original writer cannot release its later grant. Wrong-certificate,
 truncated, oversized and bare-FIN returns received no acknowledgement and left
 the competing reader blocked. These are software results, not DMA fencing.
+
+### Queued writer and holder recall poll
+
+Use `queue_writer` when the caller needs exclusive access even if other holders
+have grants. `try_acquire` still returns a decision without recalling anyone.
+Both use the same enrolled scope, write ceiling and per-incarnation attempt
+sequence. On `tidefs-acquire/1`, operation byte 3 requests a queued write; 4
+cancels the ticket named in the sequence field. A `Waiting(ticket)` reply
+(status 4) puts the queue entry's log index in the first u64 after the status.
+It is not a grant. Status 5 confirms cancellation. An older endpoint that
+does not recognize an operation refuses it; all voters must understand the new
+`TDLG` v1 kind 9 before admitting queued requests. No mixed-version upgrade is
+qualified here.
+
+With no reservations, the queued request grants a writer directly. With
+conflicting reservations, its committed entry installs one waiting ticket and
+marks **all** current rows for recall without removing any. A current recall
+keeps its round; repeated queues cannot keep invalidating a holder's prepared
+return. The waiting ticket blocks new grants. A caller that already holds a
+row cannot upgrade in place. Retry the same queue attempt after a lost reply
+or to request activation. A changed intent or a new sequence while that
+caller's ticket is waiting is stale. Once there are no rows, activation commits
+a new write grant with the then-current root. Only the matching principal and
+ticket may cancel via RPC, and cancellation never reopens a recalled grant.
+A lost cancel reply can be recovered until a later admitted attempt replaces
+the principal's record.
+
+`poll_recall` on `tidefs-self-close/1` uses types `0x030b` / `0x030c` with the
+same fixed body sizes as voluntary close. An authenticated poll of the holder's
+own open row returns three zero round fields (`NoRecall`); it does not request
+a recall, install an offer or extend authority. For a closing row, the leader
+returns its committed round, committing a fresh one first if the applied term
+or configuration changed. The holder closes its gate and reports `Draining`
+or a permit. The existing authenticated return/receipt path and committed
+release, not the poll, unblock the writer. Holders must poll or receive a
+callback; if an unresponsive holder never returns, no timeout can bypass it.
+The waiting writer must retry activation. There is no background delivery,
+automatic failover routing or bounded handoff-time guarantee in this path.
+
+The `process_trio` test queues behind two readers, cancels and requeues while
+a read is pinned, and kills the serving leader. After the new majority commits
+in its term it rejects the old recall round. All three stores are then reopened
+with one reader still outstanding. Only its committed return allows the writer
+to activate. A second writer queues behind the first: an unresolved late write
+gets a committed refusal without changing the root, and the successor reads
+back the earlier bytes. All three voters are separate processes on one host;
+process restart is not itself a term change or proof of a physical fence.
