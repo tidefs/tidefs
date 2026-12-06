@@ -56,11 +56,3 @@ Proof. unfold review,prepare;destruct names as [ns|],part as [f|];try discrimina
 Theorem issuance h ks birth issued : HandleSerial.session cap bound last active issued -> review=Reserve h ks -> HandleSerial.session cap bound h ((birth,h)::ks) ((birth,h)::issued).
 Proof. intros Hist R;apply reservation in R as (ns&f&_&_&_&_&_&->&C&M&E);apply HandleSerial.Issue with (last:=last);[apply HandleSerial.Retire;exact Hist|apply HandleSerial.serial_exact;auto]. Qed.
 End Gate.
-(* Implementation keeps a list of removals, not a copied set of live handles.
-   No serial or placement is removed during planning. *)
-Definition retirees {A} (keep:A->bool) xs := filter (fun x=>negb (keep x)) xs.
-Lemma count_after_plan {A} (keep:A->bool) xs : length xs - length (retirees keep xs) = length (filter keep xs).
-Proof. assert (H:length xs=length (retirees keep xs)+length (filter keep xs)).
- { induction xs as [|x xs IH];cbn;auto;unfold retirees in *;cbn;destruct (keep x);cbn;lia. } lia. Qed.
-Lemma drop_exact {A} (keep:A->bool) xs x : In x (retirees keep xs) <-> In x xs /\ keep x=false.
-Proof. unfold retirees;rewrite filter_In,negb_true_iff;tauto. Qed.
