@@ -14,6 +14,16 @@ enum State {
         pins: BTreeMap<NonZeroU64, FileHandle>,
     },
 }
+// The map key is the requested inode; the token is not itself proof that
+// the map placed it under the right key or in the right dataset.
+fn attached_pin<'a>(
+    pool: &mut LocalPool,
+    id: DatasetId,
+    pins: &'a BTreeMap<NonZeroU64, FileHandle>,
+    n: NonZeroU64,
+) -> Result<&'a FileHandle, Error> {
+    include!("attachment_pin.inc")
+}
 impl AttachedNamespace {
     pub const MAX_FILE_BYTES: usize = file_data::MAX_FILE_BYTES;
     pub fn read_only(
@@ -73,19 +83,27 @@ impl AttachedNamespace {
             .map(|(k, n)| (k.clone(), *n))
             .collect())
     }
+    /// Validate the open identity without loading attributes or file bytes.
+    pub fn check_file(&mut self, n: NonZeroU64) -> Result<(), Error> {
+        match &mut self.0 {
+            State::Read(v) => v.fs.inodes.get(&n).map(|_| ()).ok_or(Error::NameNotFound),
+            State::Edit { pool, id, pins } => {
+                let h = attached_pin(pool, *id, pins, n)?;
+                pool.handles.placement(h).map(|_| ())
+            }
+        }
+    }
     /// Logical bytes, live name count, and reachable file-owned frame bytes.
-    pub fn info(&self, n: NonZeroU64) -> Result<(u32, u32, u64), Error> {
-        match &self.0 {
+    pub fn info(&mut self, n: NonZeroU64) -> Result<(u32, u32, u64), Error> {
+        match &mut self.0 {
             State::Read(v) => v.file_info(n),
-            State::Edit { pool, pins, .. } => {
-                let s = self.fs()?;
-                let h = pins.get(&n).ok_or(Error::NameNotFound)?;
-                let p = pool.handles.placement(h)?;
-                Ok((
-                    p.len() as u32,
-                    s.names.values().filter(|v| **v == n).count() as u32,
-                    p.allocated_bytes(),
-                ))
+            State::Edit { pool, id, pins } => {
+                let h = attached_pin(pool, *id, pins, n)?;
+                let id = *id;
+                pin_observation::observe(pool, id, n, h, |reader, file, links| {
+                    file.verify_map(reader, id, n)?;
+                    Ok((file.len() as u32, links, file.allocated_bytes()))
+                })
             }
         }
     }
@@ -105,11 +123,11 @@ impl AttachedNamespace {
                     .seek(&v.reader, v.dataset, n, offset, region)
             }
             State::Edit { pool, id, pins } => {
-                pool.member.require_writer()?;
-                pool.handles
-                    .placement(pins.get(&n).ok_or(Error::NameNotFound)?)?
-                    .seek(pool.member.reader(), *id, n, offset, region)
-                    .inspect_err(|_| pool.member.fenced = true)
+                let h = attached_pin(pool, *id, pins, n)?;
+                let id = *id;
+                pin_observation::observe(pool, id, n, h, |reader, file, _| {
+                    file.seek(reader, id, n, offset, region)
+                })
             }
         }
     }
@@ -117,12 +135,11 @@ impl AttachedNamespace {
         match &mut self.0 {
             State::Read(v) => v.read_at(n, offset, size),
             State::Edit { pool, pins, id } => {
-                let h = pins.get(&n).ok_or(Error::NameNotFound)?;
-                pool.member.require_writer()?;
-                pool.handles
-                    .placement(h)?
-                    .read(pool.member.reader(), *id, n, offset, size)
-                    .inspect_err(|_| pool.member.fenced = true)
+                let h = attached_pin(pool, *id, pins, n)?;
+                let id = *id;
+                pin_observation::observe(pool, id, n, h, |reader, file, _| {
+                    file.read(reader, id, n, offset, size)
+                })
             }
         }
     }
@@ -133,14 +150,13 @@ impl AttachedNamespace {
         let State::Edit { pool, id, pins } = &mut self.0 else {
             return Err(Error::ReadOnly);
         };
-        pool.member.require_writer()?;
-        let h = pins.get(&n).ok_or(Error::NameNotFound)?;
+        let h = attached_pin(pool, *id, pins, n)?;
         let linked = fs(&pool.catalog, *id)?
             .inodes
             .get(&n)
             .ok_or(Error::DetachedWrite)?;
         let pin = pool.handles.placement(h)?;
-        if h.dataset != *id || h.inode != n || pin != linked {
+        if pin != linked {
             pool.member.fenced = true;
             return Err(Error::InvalidNamespace);
         }
@@ -255,49 +271,60 @@ mod barrier_tests {
     use super::*;
 
     #[test]
-    fn truncate_cannot_keep_a_stale_length_even_when_both_caches_agree() {
-        let t = tempfile::tempdir().unwrap();
-        let path = t.path().join("member");
-        let owner = MemberIdentity {
-            pool: [7; 16],
-            member: [8; 16],
-        };
-        let id = DatasetId([4; 16]);
-        let mut p = LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 64).unwrap();
-        p.create_filesystem(id).unwrap();
-        p.create_file(id, b"file", b"old").unwrap();
-        drop(p);
-        let mut ns = AttachedNamespace::writable(&path, owner, id, 0).unwrap();
-        let n = ns.lookup(b"file").unwrap();
-        let old = match &ns.0 {
-            State::Edit { pool, pins, .. } => pool
-                .handles
-                .placement(pins.get(&n).unwrap())
-                .unwrap()
-                .clone(),
-            _ => unreachable!(),
-        };
-        ns.write(n, 3, b"-longer").unwrap();
-        let stamp = ns.barrier(Some(n)).unwrap();
-        let before = std::fs::read(&path).unwrap();
-        // Both in-memory rows describe the same real, shorter version. Merely
-        // comparing the two, or reading the old frames, cannot detect this.
-        let State::Edit { pool, pins, .. } = &mut ns.0 else {
-            unreachable!()
-        };
-        let Dataset::Filesystem(s) = pool.catalog.get_mut(&id.0).unwrap() else {
-            unreachable!()
-        };
-        s.inodes.insert(n, old.clone());
-        pool.handles.pins.insert(pins[&n].serial, old);
-        assert!(matches!(ns.truncate(n, 3), Err(Error::InvalidNamespace)));
-        assert!(matches!(ns.barrier(None), Err(Error::WriterFenced)));
-        drop(ns);
-        assert!(std::fs::read(&path).unwrap() == before);
-        let rd = MemberReader::open(&path, owner).unwrap();
-        let view = rd.recover_pool(stamp.generation.get()).unwrap();
-        assert_eq!(view.stamp(), stamp);
-        assert_eq!(view.read_named_file(id, b"file").unwrap(), b"old-longer");
+    fn a_stale_version_cannot_answer_a_linked_inode_even_when_both_caches_agree() {
+        for op in ["truncate", "read", "seek"] {
+            let t = tempfile::tempdir().unwrap();
+            let path = t.path().join("member");
+            let owner = MemberIdentity {
+                pool: [7; 16],
+                member: [8; 16],
+            };
+            let id = DatasetId([4; 16]);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 64).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(id, b"file", b"old").unwrap();
+            drop(p);
+            let mut ns = AttachedNamespace::writable(&path, owner, id, 0).unwrap();
+            let n = ns.lookup(b"file").unwrap();
+            let old = match &ns.0 {
+                State::Edit { pool, pins, .. } => pool
+                    .handles
+                    .placement(pins.get(&n).unwrap())
+                    .unwrap()
+                    .clone(),
+                _ => unreachable!(),
+            };
+            ns.write(n, 3, b"-longer").unwrap();
+            let stamp = ns.barrier(Some(n)).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            // Both in-memory rows describe the same real, shorter version. Merely
+            // comparing the two, or reading the old frames, cannot detect this.
+            let State::Edit { pool, pins, .. } = &mut ns.0 else {
+                unreachable!()
+            };
+            let Dataset::Filesystem(s) = pool.catalog.get_mut(&id.0).unwrap() else {
+                unreachable!()
+            };
+            s.inodes.insert(n, old.clone());
+            pool.handles.pins.insert(pins[&n].serial, old);
+            let answer = match op {
+                "truncate" => ns.truncate(n, 3),
+                "read" => ns.read(n, 0, 9).map(drop),
+                _ => ns.seek(n, 3, crate::FileRegion::Data).map(drop),
+            };
+            assert!(
+                matches!(answer, Err(Error::InvalidNamespace)),
+                "stale version answered {op}: {answer:?}"
+            );
+            assert!(matches!(ns.barrier(None), Err(Error::WriterFenced)));
+            drop(ns);
+            assert!(std::fs::read(&path).unwrap() == before);
+            let rd = MemberReader::open(&path, owner).unwrap();
+            let view = rd.recover_pool(stamp.generation.get()).unwrap();
+            assert_eq!(view.stamp(), stamp);
+            assert_eq!(view.read_named_file(id, b"file").unwrap(), b"old-longer");
+        }
     }
 
     #[test]

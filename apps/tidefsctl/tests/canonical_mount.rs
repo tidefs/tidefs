@@ -1963,3 +1963,65 @@ fn unchanged_file_edits_require_the_linked_inode_without_publishing() {
         "acknowledged despite damaged inode table or indirect data: {wrongly_accepted:?}"
     );
 }
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_read_and_seek_do_not_treat_an_unreadable_inode_table_as_unlink() {
+    use rustix::fs::{seek, SeekFrom};
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+    let mut dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 4096 * 64).unwrap();
+    p.create_filesystem(FS).unwrap();
+    let floor = p
+        .create_file(FS, b"a", b"initial")
+        .unwrap()
+        .generation
+        .get();
+    drop(p);
+    for reading in [true, false] {
+        let guard = mount(dir, true, floor);
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(point.join("a"))
+            .unwrap();
+        let before = fs::read(&member).unwrap();
+        let at = before
+            .chunks_exact(FRAME_BYTES)
+            .enumerate()
+            .filter(|(_, r)| {
+                r.starts_with(b"TIDEFRM\0")
+                    && r[HEADER_BYTES..].starts_with(b"TIDELEAF")
+                    && r[HEADER_BYTES + 10..HEADER_BYTES + 12] == 7u16.to_le_bytes()
+            })
+            .map(|(i, _)| i * FRAME_BYTES + HEADER_BYTES)
+            .next_back()
+            .unwrap();
+        let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+        raw.write_all_at(&[before[at] ^ 1], at as u64).unwrap();
+        raw.sync_all().unwrap();
+        let result = if reading {
+            file.read_at(&mut [0; 1], 0).map(|_| ())
+        } else {
+            seek(&file, SeekFrom::Hole(0))
+                .map(|_| ())
+                .map_err(io::Error::from)
+        };
+        raw.write_all_at(&before[at..=at], at as u64).unwrap();
+        raw.sync_all().unwrap();
+        assert_eq!(
+            result
+                .expect_err("cached pin bypassed unreadable inode table")
+                .raw_os_error(),
+            Some(5)
+        );
+        assert_eq!(file.sync_all().unwrap_err().raw_os_error(), Some(5));
+        drop((raw, file));
+        dir = unmount(guard);
+        assert!(fs::read(&member).unwrap() == before);
+    }
+}

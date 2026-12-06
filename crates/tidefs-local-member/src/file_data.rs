@@ -101,7 +101,12 @@ impl FileData {
     pub(super) fn allocated_bytes(&self) -> u64 {
         include!("file_allocation_charge.inc")
     }
-    fn verify_map(&self, reader: &MemberReader, id: DatasetId, n: NonZeroU64) -> Result<(), Error> {
+    pub(super) fn verify_map(
+        &self,
+        reader: &MemberReader,
+        id: DatasetId,
+        n: NonZeroU64,
+    ) -> Result<(), Error> {
         include!("live_file_map.inc")
     }
     pub(super) fn seek(

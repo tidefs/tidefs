@@ -7,7 +7,7 @@ pub(super) struct Part {
     pub(super) table: FramePlacement,
     pub(super) rows: Vec<u8>,
 }
-fn part(
+pub(super) fn part(
     reader: &MemberReader,
     id: DatasetId,
     catalog: FramePlacement,

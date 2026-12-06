@@ -8,7 +8,7 @@ Definition source := ["// SPDX-License-Identifier: GPL-2.0-only WITH Linux-sysca
  "use super::*;";
  "// Return the directory identity and authenticated inode-table payload, not the writer cache.";
  "pub(super) struct Part{pub(super) directory:FramePlacement,pub(super) table:FramePlacement,pub(super) rows:Vec<u8>}";
- "fn part(reader:&MemberReader, id:DatasetId, catalog:FramePlacement, bytes:&[u8])->Result<Part,Error>{";
+ "pub(super) fn part(reader:&MemberReader, id:DatasetId, catalog:FramePlacement, bytes:&[u8])->Result<Part,Error>{";
  "let mut previous=None;let mut selected=None;for row in Tree::Catalog.rows(bytes)?{let (owner,link)=catalog_writer::read_row(row,reader.identity,catalog.frame.key.version,previous)?;previous=Some(owner.0);if owner==id{let catalog_writer::Link::Filesystem(manifest)=link else{return Err(Error::InvalidNamespace);};selected=Some(manifest);}}";
  "let manifest=selected.ok_or(Error::InvalidNamespace)?;let (directory,table)=table_refs(id,reader.identity,manifest.frame.key.version,&reader.read_frame(&manifest)?)?;Ok(Part{directory,table,rows:reader.read_frame(&table)?})}";
  "pub(super) fn parts(reader:&MemberReader,old:RootSet,new:RootSet,id:DatasetId)->Result<(Part,Part),Error>{";

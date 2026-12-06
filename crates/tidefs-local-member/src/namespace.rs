@@ -27,6 +27,8 @@ mod move_receipt;
 mod name_publication;
 #[path = "namespace_barrier.rs"]
 mod namespace_barrier;
+#[path = "pin_observation.rs"]
+mod pin_observation;
 #[path = "rename_keep.rs"]
 mod rename_keep;
 #[path = "unlink.rs"]

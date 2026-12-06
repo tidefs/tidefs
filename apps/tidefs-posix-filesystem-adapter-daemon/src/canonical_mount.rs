@@ -104,11 +104,11 @@ mod linux {
     // Birth generations are stable node IDs. Do not assign IDs by directory
     // position: a rename or an unrelated insertion would change a file's inode.
     impl Adapter {
-        fn inode(&self, node: u64) -> Result<NonZeroU64, i32> {
+        fn inode(&mut self, node: u64) -> Result<NonZeroU64, i32> {
             let n = NonZeroU64::new(node)
                 .filter(|n| n.get() != ROOT)
                 .ok_or(libc::ENOENT)?;
-            self.view.info(n).map_err(errno)?;
+            self.view.check_file(n).map_err(errno)?;
             Ok(n)
         }
         fn allocate_handle(&mut self) -> Result<u64, i32> {
@@ -129,11 +129,12 @@ mod linux {
                 lookup_refs::account(&mut self.lookups, ino, lookup_refs::Event::EntryReply);
             }
         }
-        fn file(&self, ino: u64, fh: u64) -> Result<(NonZeroU64, i32), i32> {
-            match self.handles.get(&fh) {
-                Some(Open::File { ino: n, mode }) if ino == *n => Ok((self.inode(ino)?, *mode)),
-                _ => Err(libc::EBADF),
-            }
+        fn file(&mut self, ino: u64, fh: u64) -> Result<(NonZeroU64, i32), i32> {
+            let mode = match self.handles.get(&fh) {
+                Some(Open::File { ino: n, mode }) if ino == *n => *mode,
+                _ => return Err(libc::EBADF),
+            };
+            Ok((self.inode(ino)?, mode))
         }
         fn barrier_file(&mut self, ino: u64, fh: u64, r: ReplyEmpty) {
             match self
@@ -144,7 +145,7 @@ mod linux {
                 Err(e) => r.error(e),
             }
         }
-        fn attr(&self, node: u64) -> Result<FileAttr, i32> {
+        fn attr(&mut self, node: u64) -> Result<FileAttr, i32> {
             let (dir, size, links, allocated) = if node == ROOT {
                 self.view.check_directory().map_err(errno)?;
                 (true, 0, 2, 0)

@@ -283,23 +283,48 @@ fn sparse_range_reads_verify_only_touched_frames_and_never_return_a_partial_pref
         expected
     );
     assert_eq!(r.read_at(n, right - 1, u32::MAX).unwrap(), b"\0RIGHT");
+    drop(r);
+    // Repeat through the writable attachment: checking its inode binding must
+    // not turn a range read or sparse seek into a whole-file verification.
+    let mut live = AttachedNamespace::writable(&path, ID, FS, floor).unwrap();
     // Damage only the last byte of the right-hand data frame after admission.
     let f = OpenOptions::new()
         .read(true)
         .write(true)
         .open(&path)
         .unwrap();
-    let mut damaged = 0;
+    let mut damaged = Vec::new();
     for i in 0..48 {
         let at = LABEL_AREA_BYTES + i * B;
         let mut h = [0; HEADER_BYTES];
         f.read_exact_at(&mut h, at).unwrap();
         if &h[..8] == b"TIDEFRM\0" && h[10..12] == [1, 0] && h[40..48] == 2u64.to_le_bytes() {
             f.write_all_at(b"!", at + HEADER_BYTES as u64 + 4).unwrap();
-            damaged += 1;
+            damaged.push(at + HEADER_BYTES as u64 + 4);
         }
     }
-    assert_eq!(damaged, 1);
+    assert_eq!(damaged.len(), 1);
+    f.sync_all().unwrap();
+    assert_eq!(live.read(n, start, prefix.len() as u32).unwrap(), prefix);
+    assert!(live.read(n, right, 0).unwrap().is_empty());
+    assert_eq!(
+        live.seek(n, width as u64, tidefs_local_member::FileRegion::Data)
+            .unwrap(),
+        Some(right)
+    );
+    assert!(matches!(
+        live.read(n, start, prefix.len() as u32 + 1),
+        Err(Error::Frame(FrameError::DigestMismatch))
+    ));
+    assert!(matches!(live.barrier(None), Err(Error::WriterFenced)));
+    drop(live);
+    // Restore the original read-only carrier coverage on an independently
+    // admitted snapshot, disturbing the same frame after opening it.
+    let at = damaged[0];
+    f.write_all_at(b"T", at).unwrap();
+    f.sync_all().unwrap();
+    let r = ReadOnlyNamespace::open(&path, ID, FS, floor).unwrap();
+    f.write_all_at(b"!", at).unwrap();
     f.sync_all().unwrap();
     assert_eq!(r.read_at(n, start, prefix.len() as u32).unwrap(), prefix);
     assert!(r.read_at(n, right, 0).unwrap().is_empty());
