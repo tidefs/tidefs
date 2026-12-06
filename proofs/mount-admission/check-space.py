@@ -57,4 +57,15 @@ with tempfile.TemporaryDirectory() as work:
     if closed.splitlines() != ['Closed under the global context'] * len(claims):
         raise ValueError(closed)
     compare(output, 'crates/tidefs-local-member/src/mount_selection.rs')
-print('Checked canonical space, attributes, directory page and dataset selection rules.')
+    name = 'VolumeUsage.v'
+    (w / name).write_bytes((root / 'proofs/mount-admission' / name).read_bytes())
+    output = sp.check_output(['rocq', 'compile', '-q', name], cwd=w, text=True)
+    sp.run(['rocqchk', '-silent', 'VolumeUsage'], cwd=w, check=True)
+    claims = ('ordered_layout', 'partition', 'report_exact', 'sum_fits')
+    (w / 'UsageAudit.v').write_text('Require Import VolumeUsage.\n' + ''.join(
+        'Print Assumptions ' + claim + '.\n' for claim in claims))
+    closed = sp.check_output(['rocq', 'compile', '-q', 'UsageAudit.v'], cwd=w, text=True)
+    if closed.splitlines() != ['Closed under the global context'] * len(claims):
+        raise ValueError(closed)
+    compare(output, 'crates/tidefs-local-member/src/volume_usage.rs')
+print('Checked canonical space, attributes, directory page, dataset selection and volume usage rules.')

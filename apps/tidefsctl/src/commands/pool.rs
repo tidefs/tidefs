@@ -2529,7 +2529,7 @@ fn canonical_status(
     check_append_space: bool,
     json: bool,
 ) -> Result<(), String> {
-    use tidefs_local_member::{DatasetSpec, MemberIdentity, MemberReader, RootCopy};
+    use tidefs_local_member::{DatasetInventory, MemberIdentity, MemberReader, RootCopy};
     let [path] = devices else {
         return Err("canonical status requires exactly one member path".into());
     };
@@ -2557,12 +2557,12 @@ fn canonical_status(
     let pairs = view.root_pairs();
     let redundant = pairs.iter().all(|p| p.primary == p.backup);
     let datasets = view
-        .datasets()
+        .dataset_inventory()
         .map(|(id, spec)| (format!("{:032x}", u128::from_be_bytes(id.0)), spec));
     if json {
         let rows: Vec<_> = datasets.map(|(id, spec)| match spec {
-            DatasetSpec::Filesystem => serde_json::json!({"dataset_id":id,"type":"filesystem"}),
-            DatasetSpec::Volume { capacity } => serde_json::json!({"dataset_id":id,"type":"volume","volume_capacity_bytes":capacity}),
+            DatasetInventory::Filesystem => serde_json::json!({"dataset_id":id,"type":"filesystem"}),
+            DatasetInventory::Volume { capacity, mapped_bytes, hole_bytes } => serde_json::json!({"dataset_id":id,"type":"volume","volume_capacity_bytes":capacity,"volume_mapped_bytes":mapped_bytes,"volume_hole_bytes":hole_bytes}),
         }).collect();
         let slots: Vec<_> = pairs.into_iter().enumerate().map(|(parity,p)| {
             serde_json::json!({"parity":parity, "primary":slot(p.primary), "backup":slot(p.backup)})
@@ -2598,9 +2598,13 @@ fn canonical_status(
         println!("Datasets: {}", datasets.len());
         for (id, spec) in datasets {
             match spec {
-                DatasetSpec::Filesystem => println!("  filesystem {id}"),
-                DatasetSpec::Volume { capacity } => {
-                    println!("  volume {id}: {capacity} logical bytes")
+                DatasetInventory::Filesystem => println!("  filesystem {id}"),
+                DatasetInventory::Volume {
+                    capacity,
+                    mapped_bytes,
+                    hole_bytes,
+                } => {
+                    println!("  volume {id}: {capacity} logical bytes ({mapped_bytes} mapped, {hole_bytes} holes)")
                 }
             }
         }

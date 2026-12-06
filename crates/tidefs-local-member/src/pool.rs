@@ -18,6 +18,8 @@ use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 mod mount_selection;
 #[path = "namespace.rs"]
 mod namespace;
+#[path = "volume_usage.rs"]
+mod volume_usage;
 pub use namespace::{
     AttachedNamespace, DirectoryEntries, FileHandle, FileRegion, NamedFile, ReadOnlyNamespace,
     RenameMode,
@@ -189,6 +191,17 @@ pub struct AppendRecovery {
     pub post_takeover_append_bytes: Option<u64>,
 }
 
+/// Facts about one dataset at a verified root, not a provisioning request.
+#[derive(Clone, Copy, Debug)]
+pub enum DatasetInventory {
+    Filesystem,
+    Volume {
+        capacity: u64,
+        mapped_bytes: u64,
+        hole_bytes: u64,
+    },
+}
+
 /// The verified live view is tied to the reader that supplied it. Do not mix
 /// a recovered map with a file opened for another member or generation.
 pub struct PoolView<'a> {
@@ -215,6 +228,19 @@ impl PoolView<'_> {
         self.catalog
             .iter()
             .map(|(id, d)| (DatasetId(*id), d.spec()))
+    }
+    /// Logical coverage of current volume map entries; not physical usage.
+    /// Recovery has checked unique ordinals, bounds and each frame's width.
+    pub fn dataset_inventory(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (DatasetId, DatasetInventory)> + '_ {
+        self.catalog.iter().map(|(id, d)| {
+            let row = match d {
+                Dataset::Filesystem(_) => DatasetInventory::Filesystem,
+                Dataset::Volume(volume) => volume_usage::inventory(volume),
+            };
+            (DatasetId(*id), row)
+        })
     }
     /// Committed suffix size, not writable admission or post-crash reuse authority.
     pub fn remaining_append_bytes(&self) -> u64 {
