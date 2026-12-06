@@ -82,7 +82,14 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
     ) -> Result<BackendReadResult, BackendError> {
         let len = count.checked_mul(size).ok_or(BackendError::OutOfBounds)?;
         let off = self.offset(start, len, size)?;
-        let bytes = self.volume.borrow_mut().read(off, len).map_err(map)?;
+        // Geometry was already admitted. Verification and fencing failures are
+        // storage errors, not an out-of-range client request.
+        let bytes = self.volume.borrow_mut().read(off, len).map_err(|e| {
+            BackendError::Io(match e {
+                Error::Io(e) => e,
+                other => std::io::Error::other(other),
+            })
+        })?;
         Ok(BackendReadResult {
             payload: Some(bytes),
             completion_class: BlockVolumeCompletionClass::Completed,

@@ -149,33 +149,45 @@ impl PoolView<'_> {
         }
     }
     pub fn read_volume(&self, id: DatasetId, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
-        let Some(Dataset::Volume(volume)) = self.catalog.get(&id.0) else {
-            return Err(Error::VolumeNotFound);
-        };
-        read_range(self.reader, volume, offset, len)
+        read_published_range(self.reader, self.root, &self.catalog, id, offset, len)
     }
 }
-fn read_range(
+
+/// The selected catalog binds the volume's capacity and manifest. Authenticated
+/// bytes must agree with the cache before an absent entry can supply zeros.
+fn read_published_range(
     reader: &MemberReader,
-    volume: &Volume,
+    root: RecoveredRoot,
+    catalog: &Catalog,
+    id: DatasetId,
     offset: u64,
     len: usize,
 ) -> Result<Vec<u8>, Error> {
-    let end = range(volume.capacity, offset, len)?;
-    let mut out = vec![0; len];
-    let mut pos = offset;
-    while pos < end {
-        let ord = pos / CHUNK;
-        let within = (pos % CHUNK) as usize;
-        let take = (end - pos).min(CHUNK - pos % CHUNK) as usize;
-        if let Some(p) = volume.chunks.get(&ord) {
-            let data = reader.read_frame(p)?;
-            let i = (pos - offset) as usize;
-            out[i..i + take].copy_from_slice(&data[within..within + take]);
-        }
-        pos += take as u64;
+    let Some(Dataset::Volume(v)) = catalog.get(&id.0) else {
+        return Err(Error::VolumeNotFound);
+    };
+    let end = range(v.capacity, offset, len)?;
+    if reader.read_frame(&root.roots.catalog)? != encode_catalog(catalog)?
+        || reader.read_frame(&v.manifest)? != encode_map(&v.chunks)?
+    {
+        return Err(Error::InvalidVolume);
     }
-    Ok(out)
+    include!("volume_range.inc")
+}
+
+/// A live writer requires both copies of its own tip; recovery may use one.
+fn verify_held_tip(
+    held: RecoveredRoot,
+    observed: RecoveredRoot,
+    pairs: [crate::RootPair; 2],
+) -> Result<(), Error> {
+    let g = held.stamp.generation;
+    let pair = pairs[(g.get() % 2) as usize];
+    let tip = crate::RootCopy::Valid(g);
+    if observed != held || pair.primary != tip || pair.backup != tip {
+        return Err(Error::AmbiguousRoots);
+    }
+    Ok(())
 }
 
 type KeyTuple = ([u8; 16], [u8; 16], u64, u64, u8);
@@ -437,16 +449,7 @@ impl LocalPool {
             self.member.sync_backing()?;
             let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
             let view = self.member.reader().recover_pool(stamp.generation.get())?;
-            if view.root != (RecoveredRoot { stamp, roots }) {
-                return Err(Error::AmbiguousRoots);
-            }
-            // Recovery may use one surviving label. A writable acknowledgment
-            // is stronger: both copies of our published tip must still match.
-            let pair = view.pairs[(stamp.generation.get() % 2) as usize];
-            let tip = crate::RootCopy::Valid(stamp.generation);
-            if pair.primary != tip || pair.backup != tip {
-                return Err(Error::AmbiguousRoots);
-            }
+            verify_held_tip(RecoveredRoot { stamp, roots }, view.root, view.pairs)?;
             if view.first_free != self.member.next {
                 return Err(Error::InvalidAllocation);
             }
@@ -611,11 +614,19 @@ impl AttachedVolume {
     pub fn read(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
         self.owner.member.require_writer()?;
         range(self.capacity, offset, len)?;
-        let Some(Dataset::Volume(v)) = self.owner.catalog.get(&self.id.0) else {
-            return Err(Error::VolumeNotFound);
-        };
-        read_range(self.owner.member.reader(), v, offset, len)
-            .inspect_err(|_| self.owner.member.fence())
+        let result = (|| {
+            let (stamp, roots) = self.owner.member.head.ok_or(Error::NoPublishedRoot)?;
+            let held = RecoveredRoot { stamp, roots };
+            let reader = self.owner.member.reader();
+            let scan = reader.retained_roots(stamp.generation.get())?;
+            verify_held_tip(
+                held,
+                *scan.roots.last().ok_or(Error::NoPublishedRoot)?,
+                scan.pairs,
+            )?;
+            read_published_range(reader, held, &self.owner.catalog, self.id, offset, len)
+        })();
+        result.inspect_err(|_| self.owner.member.fence())
     }
     pub fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<RootStamp, Error> {
         self.owner.write_volume(self.id, offset, bytes)

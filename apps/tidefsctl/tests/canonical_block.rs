@@ -360,3 +360,85 @@ fn flush_cannot_report_the_previous_receipt_after_retained_data_changes() {
     drop(dev);
     drop(server);
 }
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn direct_sparse_read_requires_the_published_map_but_not_unrequested_data() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut p = LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
+    let empty = p.create_volume(VOL, 128 * 1024).unwrap();
+    let marker = b"unrequested-authenticated-volume-bytes";
+    let mut first = vec![0x31; MAX_PAYLOAD];
+    first[..marker.len()].copy_from_slice(marker);
+    let expected = p.write_volume(VOL, 0, &first).unwrap();
+    drop(p);
+    let (server, dev, sys) = attach(&path, expected.generation.get());
+    let direct = OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::DIRECT.bits() as i32)
+        .open(Path::new("/dev").join(sys.file_name().unwrap()))
+        .unwrap();
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    let mut page = Page([0x71; 4096]);
+    direct.read_exact_at(&mut page.0, 0).unwrap();
+    assert_eq!(&page.0[..MAX_PAYLOAD], &first);
+    assert!(page.0[MAX_PAYLOAD..].iter().all(|b| *b == 0));
+    let hole = 12288;
+    let before = fs::read(&path).unwrap();
+    let frames = before.chunks_exact(FRAME_BYTES);
+    let find = |version: u64, obj: &[u8]| {
+        let mut matches = frames.clone().enumerate().filter(|(_, b)| {
+            &b[..8] == b"TIDEFRM\0"
+                && &b[16..32] == obj
+                && b[32..40] == version.to_le_bytes()
+                && b[48..64] == VOL.0
+        });
+        let i = matches.next().unwrap().0;
+        assert!(matches.next().is_none());
+        i * FRAME_BYTES
+    };
+    let old = find(empty.generation.get(), b"TIDE:VOL:MAP:v1\0");
+    let map = find(expected.generation.get(), b"TIDE:VOL:MAP:v1\0");
+    let data = find(expected.generation.get(), b"TIDE:VOL:RAW:v1\0") + HEADER_BYTES;
+    let raw = OpenOptions::new().write(true).open(&path).unwrap();
+    raw.write_all_at(b"!", data as u64).unwrap();
+    raw.sync_all().unwrap();
+    direct.read_exact_at(&mut page.0, hole).unwrap();
+    assert_eq!(page.0, [0; 4096]);
+    raw.write_all_at(&before[data..data + 1], data as u64)
+        .unwrap();
+    // Replace just the current manifest with a formerly valid manifest. The
+    // requested range is a hole in both. Cached absence must not suffice.
+    raw.write_all_at(&before[old..old + FRAME_BYTES], map as u64)
+        .unwrap();
+    raw.sync_all().unwrap();
+    let e = direct
+        .read_at(&mut page.0, hole)
+        .expect_err("cached sparse hole returned without its published map");
+    assert_eq!(e.raw_os_error(), Some(libc::EIO));
+    raw.write_all_at(&before[map..map + FRAME_BYTES], map as u64)
+        .unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(
+        direct.read_at(&mut page.0, 0).unwrap_err().raw_os_error(),
+        Some(libc::EIO)
+    );
+    drop(raw);
+    drop(direct);
+    drop(dev);
+    drop(server);
+    assert!(fs::read(&path).unwrap() == before);
+    let (server, dev, _) = attach(&path, expected.generation.get() + 1);
+    dev.read_exact_at(&mut page.0, 0).unwrap();
+    assert_eq!(&page.0[..marker.len()], marker);
+    drop(dev);
+    drop(server);
+}
