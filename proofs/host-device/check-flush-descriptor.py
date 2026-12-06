@@ -49,7 +49,7 @@ check('BackingBatch', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring
        'live_tag_refuses', 'failed_push_untouched', 'queued_exact', 'queued_reaps_its_owner'))
 check('BlockingRetirement', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/retirement.rs',
       ('finish_receipt', 'discard_exact', 'return_requires_retirement', 'returning_trace'))
-check('CompletionErrno', 'apps/tidefs-block-volume-adapter-daemon/src/completion_errno.rs',
+check('CompletionErrno', 'crates/tidefs-block-volume-adapter-ublk-control-runtime/src/completion_errno.rs',
       ('raw_negative', 'raw_preserved', 'signed_bounds', 'signed_preserved', 'either_bounds',
        'either_raw', 'either_signed', 'raw_invalid', 'signed_invalid', 'either_invalid'))
 check('BackingResult', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/result.rs',
@@ -57,4 +57,4 @@ check('BackingResult', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_urin
 check('BackendReceipt', 'crates/tidefs-block-volume-adapter-ublk-control-runtime/src/backend_receipt.rs',
       ('accepted_iff', 'bad_count_stops', 'wire_exact'))
 check('BackingHandle', None, ('capture_live', 'retained', 'release_only_private'))
-print('Checked descriptor shapes, backing ownership, byte ranges, and buffer-free batches, exclusive tags, blocking retirement, backing completion results, and exact guest data counts.')
+print('Checked descriptor shapes, backing ownership, byte ranges, and buffer-free batches, exclusive tags, blocking retirement, backing completion results, exact guest data counts, and guest error signs.')

@@ -12,7 +12,6 @@ use std::io;
 use tidefs_ublk_abi::{
     UblkSrvIoCmd, UblkSrvIoDesc, UBLK_IO_F_FUA, UBLK_IO_OP_DISCARD, UBLK_IO_OP_FLUSH,
     UBLK_IO_OP_READ, UBLK_IO_OP_WRITE, UBLK_IO_OP_WRITE_SAME, UBLK_IO_OP_WRITE_ZEROES,
-    UBLK_IO_RES_ABORT,
 };
 
 use crate::{
@@ -190,11 +189,7 @@ impl UblkIoDispatchResult {
         match self {
             Self::Completed { byte_count } => self.to_ublk_result_checked(byte_count as u64),
             Self::Refused { errno } | Self::IoError { errno } => {
-                if errno == -libc::ENODEV {
-                    UBLK_IO_RES_ABORT
-                } else {
-                    -errno
-                }
+                crate::completion_errno::either(errno)
             }
         }
     }
@@ -210,11 +205,7 @@ impl UblkIoDispatchResult {
                 }
             }
             Self::Refused { errno } | Self::IoError { errno } => {
-                if errno == -libc::ENODEV {
-                    UBLK_IO_RES_ABORT
-                } else {
-                    -errno
-                }
+                crate::completion_errno::either(errno)
             }
         }
     }
@@ -337,7 +328,7 @@ impl UblkIoHandlerError {
             | Self::MissingBufferAddress
             | Self::UnexpectedBufferAddress
             | Self::RangeOnFlush => libc::EINVAL,
-            Self::BackendIoError(errno) => errno,
+            Self::BackendIoError(errno) => -crate::completion_errno::raw(Some(errno)),
         }
     }
 }
@@ -423,7 +414,7 @@ fn dispatch_write(
 }
 
 fn backend_error(e: io::Error) -> UblkIoHandlerError {
-    UblkIoHandlerError::BackendIoError(e.raw_os_error().unwrap_or(libc::EIO))
+    UblkIoHandlerError::BackendIoError(-crate::completion_errno::raw(e.raw_os_error()))
 }
 fn completed_data(
     desc: &UblkIoDescriptor,
@@ -445,9 +436,7 @@ fn dispatch_flush(
     })?;
     match backend.flush() {
         Ok(()) => Ok(UblkIoDispatchResult::Completed { byte_count: 0 }),
-        Err(e) => Err(UblkIoHandlerError::BackendIoError(
-            e.raw_os_error().unwrap_or(libc::EIO),
-        )),
+        Err(e) => Err(backend_error(e)),
     }
 }
 
@@ -460,9 +449,7 @@ fn dispatch_discard(
 
     match backend.discard(byte_offset, byte_len) {
         Ok(()) => Ok(UblkIoDispatchResult::Completed { byte_count: 0 }),
-        Err(e) => Err(UblkIoHandlerError::BackendIoError(
-            e.raw_os_error().unwrap_or(libc::EIO),
-        )),
+        Err(e) => Err(backend_error(e)),
     }
 }
 
@@ -475,9 +462,7 @@ fn dispatch_write_zeroes(
 
     match backend.write_zeroes(byte_offset, byte_len) {
         Ok(()) => Ok(UblkIoDispatchResult::Completed { byte_count: 0 }),
-        Err(e) => Err(UblkIoHandlerError::BackendIoError(
-            e.raw_os_error().unwrap_or(libc::EIO),
-        )),
+        Err(e) => Err(backend_error(e)),
     }
 }
 
@@ -621,7 +606,7 @@ pub fn process_io_batch(
                                 Ok(n) if backend_receipt::count(byte_count, n).is_some() => r,
                                 Ok(_) => UblkIoDispatchResult::Refused { errno: libc::EIO },
                                 Err(e) => UblkIoDispatchResult::Refused {
-                                    errno: e.raw_os_error().unwrap_or(libc::EIO),
+                                    errno: crate::completion_errno::raw(e.raw_os_error()),
                                 },
                             }
                         } else {
@@ -645,7 +630,10 @@ pub fn process_io_batch(
                             },
                         }
                     }
-                    Ok(_) | Err(_) => UblkIoDispatchResult::Refused { errno: libc::EIO },
+                    Ok(_) => UblkIoDispatchResult::Refused { errno: libc::EIO },
+                    Err(e) => UblkIoDispatchResult::Refused {
+                        errno: crate::completion_errno::raw(e.raw_os_error()),
+                    },
                 }
             }
             _ => match dispatch_io(backend, desc, None, None) {
@@ -1092,7 +1080,7 @@ mod tests {
         let r = UblkIoDispatchResult::Refused {
             errno: libc::ENODEV,
         };
-        assert_eq!(r.to_ublk_result(), UBLK_IO_RES_ABORT);
+        assert_eq!(r.to_ublk_result(), tidefs_ublk_abi::UBLK_IO_RES_ABORT);
     }
 
     #[test]
@@ -1547,5 +1535,32 @@ mod tests {
         // u32::MAX * 512 = 2_199_023_255_040 - 512 = fits in u64
         let bytes = desc.sector_bytes();
         assert!(bytes > 0);
+    }
+
+    #[test]
+    fn raw_backend_errors_and_signed_completions_obey_different_conventions() {
+        for (n, raw_magnitude, completion) in [
+            (-7, 5, -7),
+            (-4095, 5, -4095),
+            (1, 1, -1),
+            (i32::MAX, 5, -5),
+            (0, 5, -5),
+            (4096, 5, -5),
+            (-4096, 5, -5),
+            (i32::MIN, 5, -5),
+            (4095, 4095, -4095),
+        ] {
+            assert_eq!(
+                UblkIoHandlerError::BackendIoError(n).to_linux_errno(),
+                raw_magnitude
+            );
+            for r in [
+                UblkIoDispatchResult::IoError { errno: n },
+                UblkIoDispatchResult::Refused { errno: n },
+            ] {
+                assert_eq!(r.to_io_cmd(0, 0).result, completion);
+                assert_eq!(r.to_ublk_result_checked(4096), completion);
+            }
+        }
     }
 }

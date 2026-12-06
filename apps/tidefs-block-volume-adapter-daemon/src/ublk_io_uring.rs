@@ -13,7 +13,7 @@ mod keep_size;
 mod positional_data;
 mod result;
 mod retirement;
-use crate::completion_errno;
+use tidefs_block_volume_adapter_ublk_control_runtime::completion_errno;
 mod write_mode;
 
 use batch::Batch;

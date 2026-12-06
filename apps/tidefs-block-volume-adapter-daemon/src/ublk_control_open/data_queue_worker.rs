@@ -5,6 +5,7 @@ use tidefs_block_volume_adapter_core::{
 
 use crate::storage_backend::{BackendError, BlockDeviceGeometry, BlockVolumeStorageBackend};
 use tidefs_block_volume_adapter_ublk_control_runtime::backend_receipt;
+use tidefs_block_volume_adapter_ublk_control_runtime::completion_errno;
 use tidefs_ublk_abi::{
     UblkSrvIoCmd, UblkSrvIoDesc, UBLK_IO_F_FAILFAST_DEV, UBLK_IO_F_FAILFAST_DRIVER,
     UBLK_IO_F_FAILFAST_TRANSPORT, UBLK_IO_F_FUA, UBLK_IO_F_META, UBLK_IO_F_NEED_REG_BUF,
@@ -69,7 +70,7 @@ impl DataQueueWorkerError {
             | Self::RangeOnFlush
             | Self::UnexpectedBufferAddress
             | Self::PayloadBufferTooShort => -22,
-            Self::BackingStoreError(errno) => errno,
+            Self::BackingStoreError(errno) => completion_errno::signed(errno),
             Self::ReadOnlyVolume => -30,
         }
     }
@@ -617,7 +618,7 @@ impl DataQueueWorker {
             }
             Err(BackendError::Io(e)) => {
                 self.error_ops += 1;
-                let errno = -e.raw_os_error().unwrap_or(libc::EIO);
+                let errno = completion_errno::raw(e.raw_os_error());
                 Err(DataQueueWorkerError::BackingStoreError(errno))
             }
             Err(BackendError::NoSpace) => {
@@ -733,7 +734,7 @@ impl DataQueueWorker {
             }
             Err(BackendError::Io(e)) => {
                 self.error_ops += 1;
-                let errno = -e.raw_os_error().unwrap_or(libc::EIO);
+                let errno = completion_errno::raw(e.raw_os_error());
                 Err(DataQueueWorkerError::BackingStoreError(errno))
             }
             Err(BackendError::NoSpace) => {
@@ -798,7 +799,7 @@ impl DataQueueWorker {
                 self.barrier_audit.record(kind, BarrierResult::Failed);
                 Err(match error {
                     BackendError::Io(e) => DataQueueWorkerError::BackingStoreError(
-                        crate::completion_errno::raw(e.raw_os_error()),
+                        completion_errno::raw(e.raw_os_error()),
                     ),
                     BackendError::NoSpace => DataQueueWorkerError::BackingStoreError(-libc::ENOSPC),
                     BackendError::ReadOnly => DataQueueWorkerError::ReadOnlyVolume,
@@ -851,7 +852,7 @@ impl DataQueueWorker {
             }
             Err(BackendError::Io(e)) => {
                 self.error_ops += 1;
-                let errno = -e.raw_os_error().unwrap_or(libc::EIO);
+                let errno = completion_errno::raw(e.raw_os_error());
                 Err(DataQueueWorkerError::BackingStoreError(errno))
             }
             Err(BackendError::NoSpace) => {
@@ -908,7 +909,7 @@ impl DataQueueWorker {
             }
             Err(BackendError::Io(e)) => {
                 self.error_ops += 1;
-                let errno = -e.raw_os_error().unwrap_or(libc::EIO);
+                let errno = completion_errno::raw(e.raw_os_error());
                 Err(DataQueueWorkerError::BackingStoreError(errno))
             }
             Err(BackendError::NoSpace) => {
@@ -2039,5 +2040,41 @@ mod tests {
         assert_eq!(payload.len(), 4096);
         assert!(payload.iter().any(|byte| *byte != 0));
         assert!(payload.windows(2).any(|pair| pair[0] != pair[1]));
+    }
+
+    #[test]
+    fn raw_backend_errors_never_complete_data_or_ranges_as_success() {
+        let payload = [0x56; 4096];
+        for (raw, expected) in [
+            (-7, -libc::EIO),
+            (0, -libc::EIO),
+            (i32::MIN, -libc::EIO),
+            (4096, -libc::EIO),
+            (4095, -4095),
+            (libc::ENOSPC, -libc::ENOSPC),
+        ] {
+            let mut backend = RawErrBackend::new(raw);
+            let mut worker = DataQueueWorker::new(0, test_geometry());
+            for (op, addr) in [
+                (UBLK_IO_OP_READ, DEMO_BUFFER_ADDR),
+                (UBLK_IO_OP_WRITE, DEMO_BUFFER_ADDR),
+                (UBLK_IO_OP_DISCARD, 0),
+                (UBLK_IO_OP_WRITE_ZEROES, 0),
+            ] {
+                let mut dst = [0xa7; 4096];
+                let err = worker
+                    .process_one_with_buffers(
+                        &mut backend,
+                        0,
+                        &io_desc(op, 0, 0, 8, addr),
+                        Some(&mut dst),
+                        Some(&payload),
+                    )
+                    .unwrap_err();
+                assert_eq!(err.linux_errno(), expected, "op={op} raw={raw}");
+                assert_eq!(dst, [0xa7; 4096]);
+            }
+            assert_eq!(worker.completed_ops, 0);
+        }
     }
 }

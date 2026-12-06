@@ -9,6 +9,7 @@
 use tidefs_block_volume_adapter_core::{
     BlockRangeRecord, BlockVolumeGeometryRecord, Volume, VOLUME_SECTOR_SIZE,
 };
+use tidefs_block_volume_adapter_ublk_control_runtime::completion_errno;
 use tidefs_ublk_abi::{
     UblkSrvIoCmd, UblkSrvIoDesc, UBLK_IO_F_FUA, UBLK_IO_OP_DISCARD, UBLK_IO_OP_FLUSH,
     UBLK_IO_OP_READ, UBLK_IO_OP_WRITE, UBLK_IO_OP_WRITE_SAME, UBLK_IO_OP_WRITE_ZEROES,
@@ -46,7 +47,7 @@ impl UblkIoHandlerResult {
     pub fn to_linux_errno(self) -> i32 {
         match self {
             Self::Completed { .. } => UBLK_IO_RES_OK,
-            Self::Refused { errno } => errno,
+            Self::Refused { errno } => completion_errno::signed(errno),
         }
     }
 
@@ -221,7 +222,7 @@ impl UblkIoHandler {
             }
             Err(e) => {
                 self.error_ops += 1;
-                let errno = -e.raw_os_error().unwrap_or(libc::EIO);
+                let errno = completion_errno::raw(e.raw_os_error());
                 UblkIoHandlerResult::Refused { errno }
             }
         }
@@ -294,7 +295,7 @@ impl UblkIoHandler {
             }
             Err(e) => {
                 self.error_ops += 1;
-                let errno = -e.raw_os_error().unwrap_or(libc::EIO);
+                let errno = completion_errno::raw(e.raw_os_error());
                 UblkIoHandlerResult::Refused { errno }
             }
         }
@@ -334,7 +335,7 @@ impl UblkIoHandler {
                 self.error_ops += 1;
                 self.barrier_audit.record(kind, BarrierResult::Failed);
                 Err(UblkIoHandlerResult::Refused {
-                    errno: crate::completion_errno::raw(error.raw_os_error()),
+                    errno: completion_errno::raw(error.raw_os_error()),
                 })
             }
         }
@@ -352,7 +353,7 @@ impl UblkIoHandler {
             }
             Err(e) => {
                 self.error_ops += 1;
-                let errno = -e.raw_os_error().unwrap_or(libc::EIO);
+                let errno = completion_errno::raw(e.raw_os_error());
                 UblkIoHandlerResult::Refused { errno }
             }
         }
@@ -370,7 +371,7 @@ impl UblkIoHandler {
             }
             Err(e) => {
                 self.error_ops += 1;
-                let errno = -e.raw_os_error().unwrap_or(libc::EIO);
+                let errno = completion_errno::raw(e.raw_os_error());
                 UblkIoHandlerResult::Refused { errno }
             }
         }
@@ -1067,5 +1068,37 @@ mod tests {
         let geometry = BlockVolumeGeometryRecord::new(BlockVolumeId::new(1), 4096, 16, 1); // 16 blocks
         let result = UblkIoHandler::validate_range(geometry, 0, 1024); // way past capacity
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn raw_backend_errors_never_complete_a_volume_command_as_success() {
+        for (raw, expected) in [
+            (-7, -libc::EIO),
+            (0, -libc::EIO),
+            (i32::MIN, -libc::EIO),
+            (4096, -libc::EIO),
+            (4095, -4095),
+            (libc::ENOSPC, -libc::ENOSPC),
+        ] {
+            let mut handler = test_handler();
+            let mut volume = RawErrVolume::new(raw);
+            for desc in [
+                read_desc(0, 1),
+                write_desc(0, 1),
+                flush_desc(),
+                discard_desc(0, 1),
+                write_zeroes_desc(0, 1),
+            ] {
+                let mut dst = [0xa7; 512];
+                let r =
+                    handler.handle_command(&mut volume, &desc, Some(&mut dst), Some(&[0x5a; 512]));
+                assert_eq!(
+                    r.to_io_cmd(0, 1).result,
+                    expected,
+                    "op={} raw={raw}",
+                    desc.op()
+                );
+            }
+        }
     }
 }
