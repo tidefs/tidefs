@@ -53,6 +53,13 @@ pub struct MemberIdentity {
     pub member: [u8; 16],
 }
 
+/// Exact sector count for Linux block exports with 4 KiB logical blocks.
+/// The end-of-device byte offset must fit in a signed 64-bit offset. This
+/// is an export restriction, not a limit on the sparse on-disk volume.
+pub fn linux_block_sectors(bytes: u64) -> Option<u64> {
+    include!("linux_block_sectors.inc")
+}
+
 /// A candidate manifest entry, not proof of a committed root. On read this
 /// entire reference must come from an independently trusted parent or caller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

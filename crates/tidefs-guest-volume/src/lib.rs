@@ -10,7 +10,7 @@ mod plan;
 use plan::{plan, Action};
 
 fn linux_sectors(bytes: u64) -> Result<u64, Error> {
-    include!("guest_capacity.inc").ok_or(Error::ProfileLimit)
+    tidefs_local_member::linux_block_sectors(bytes).ok_or(Error::ProfileLimit)
 }
 fn volume_serial(pool: [u8; 16], volume: DatasetId) -> [u8; 20] {
     let mut hash = blake3::Hasher::new_derive_key("TideFS virtio-blk serial v1");

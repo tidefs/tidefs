@@ -603,6 +603,8 @@ fn export_selects_volume_before_root_repair_and_uses_its_geometry() {
     let other = DatasetId([2; 16]);
     let fsid = DatasetId([3; 16]);
     let mut p = LocalPool::create_new(&path, ID, size).unwrap();
+    let oversized = DatasetId([6; 16]);
+    p.create_volume(oversized, 1u64 << 63).unwrap();
     p.create_volume(other, 8192).unwrap();
     p.write_volume(other, 0, &[0x21; 4096]).unwrap();
     p.create_filesystem(fsid).unwrap();
@@ -626,6 +628,7 @@ fn export_selects_volume_before_root_repair_and_uses_its_geometry() {
     for (id, why) in [
         (DatasetId([5; 16]), "VolumeNotFound"),
         (fsid, "dataset is a filesystem"),
+        (oversized, "capacity exceeds the host ublk address range"),
     ] {
         let mut server = Server(
             export_command(&path, id, floor, None)
@@ -676,4 +679,44 @@ fn export_selects_volume_before_root_repair_and_uses_its_geometry() {
     assert_eq!(view.stamp().generation.get(), floor + 2);
     assert_eq!(view.read_volume(VOL, 8192, 4096).unwrap(), [0x65; 4096]);
     assert_eq!(view.read_volume(other, 0, 4096).unwrap(), [0x21; 4096]);
+}
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn largest_host_volume_serves_its_last_logical_block() {
+    use tidefs_local_member::MemberReader;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let capacity = (i64::MAX as u64).min(usize::MAX as u64) / 4096 * 4096;
+    let mut pool = LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 40 * 4096).unwrap();
+    let tip = pool.create_volume(VOL, capacity).unwrap();
+    drop(pool);
+    let (server, dev, sys) = attach(&path, tip.generation.get());
+    assert_eq!(
+        fs::read_to_string(sys.join("size")).unwrap().trim(),
+        (capacity / 512).to_string()
+    );
+    let mut bytes = [0xff; 4096];
+    dev.read_exact_at(&mut bytes, capacity - 4096).unwrap();
+    assert_eq!(bytes, [0; 4096]);
+    dev.write_all_at(&[0x5c; 4096], capacity - 4096).unwrap();
+    dev.sync_all().unwrap();
+    // Keep offset + length representable so this observes end-of-device,
+    // not Linux rejecting a signed byte-range overflow before reaching ublk.
+    assert_eq!(dev.read_at(&mut bytes[..1], capacity).unwrap(), 0);
+    drop(dev);
+    drop(server);
+    let member = MemberReader::open(&path, ID).unwrap();
+    assert_eq!(
+        member
+            .recover_pool(tip.generation.get() + 2)
+            .unwrap()
+            .read_volume(VOL, capacity - 4096, 4096)
+            .unwrap(),
+        [0x5c; 4096]
+    );
 }

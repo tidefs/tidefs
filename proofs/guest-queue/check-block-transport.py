@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory() as work:
     (w/'Audit.v').write_text('From Stdlib Require Import Strings.String.\nFrom TideGuest Require Import Transport GuestCapacity BlockLimits.\nSet Printing Width 2000.\nRedirect "capacity" Eval vm_compute in GuestCapacity.emit.\n' + ''.join('Print Assumptions '+c+'.\n' for c in claims))
     if sp.check_output(['rocq','compile',*opts,'Audit.v'], cwd=w, text=True).splitlines() != ['Closed under the global context'] * len(claims):
         raise SystemExit('unexpected transport assumptions')
-    for name, file in [('start-rule', 'tidefs-guest-block/src/start-rule.inc'), ('stop-rule', 'tidefs-guest-block/src/stop-rule.inc'), ('capacity','tidefs-guest-volume/src/guest_capacity.inc')]:
+    for name, file in [('start-rule', 'tidefs-guest-block/src/start-rule.inc'), ('stop-rule', 'tidefs-guest-block/src/stop-rule.inc'), ('capacity','tidefs-local-member/src/linux_block_sectors.inc')]:
         rule = re.fullmatch(r'\s*= "([^"\n]+)"\s*:\s*string\s*', (w/(name+'.out')).read_text())
         if not rule or (crates/file).read_text() != rule[1] + '\n':
             raise SystemExit('generated rule differs: '+file)

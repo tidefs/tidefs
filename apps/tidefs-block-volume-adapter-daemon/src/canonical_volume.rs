@@ -18,15 +18,28 @@ impl CanonicalVolumeBackend {
         id: [u8; 16],
         minimum: u64,
     ) -> Result<Self, BackendError> {
-        let v = AttachedVolume::open(
+        let (v, count) = AttachedVolume::open_admitted(
             path,
             MemberIdentity { pool, member },
             DatasetId(id),
             minimum,
+            None,
+            |bytes| {
+                // The kernel uses signed byte offsets, and the ublk parameter
+                // builder computes the whole capacity in host usize. Reject
+                // either overflow before repairing roots or publishing takeover.
+                let sectors = tidefs_local_member::linux_block_sectors(bytes);
+                match (sectors, usize::try_from(bytes)) {
+                    (Some(_), Ok(bytes)) => Ok(bytes / BLOCK),
+                    _ => Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "capacity exceeds the host ublk address range",
+                    )
+                    .into()),
+                }
+            },
         )
         .map_err(map)?;
-        let count =
-            usize::try_from(v.capacity() / BLOCK as u64).map_err(|_| BackendError::OutOfBounds)?;
         Ok(Self {
             geometry: BlockDeviceGeometry {
                 block_size_bytes: BLOCK,
