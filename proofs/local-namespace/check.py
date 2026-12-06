@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Check the rename theorems and compare the emitted expression with the one Rust includes."""
 import argparse
-import json
 from pathlib import Path
 import re
 import shutil
@@ -17,6 +16,13 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--write', action='store_true', help='replace the checked-in expression after verification')
 args = parser.parse_args()
 
+def rocq_string(line):
+    # Rocq prints embedded quotation marks twice; these are not JSON escapes.
+    match = re.fullmatch(r'"((?:[^"]|"")*)"', line)
+    if match is None:
+        raise ValueError(f'not a printed Rocq string: {line!r}')
+    return match[1].replace('""', '"')
+
 with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     work = Path(tmp)
     sector_units = ('RetainedSelection', 'RootHeader', 'RootReferences', 'RootSector',
@@ -29,6 +35,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     line_modules['EmitFlushReceipt'] = root / 'apps/tidefs-block-volume-adapter-daemon/src/flush_receipt.rs'
     line_modules['EmitDirectoryObservation'] = member / 'directory_observation.rs'
     line_modules['EmitPinObservation'] = member / 'pin_observation.rs'
+    line_modules['EmitMountpoint'] = adapter / 'mountpoint.rs'
     line_modules['EmitAttrTarget'] = root / 'crates/tidefs-fuser/src/attr_target.rs'
     line_modules['EmitFileEnd'] = adapter / 'file_end.rs'
     line_modules['EmitExtent'] = member / 'edit_extent.rs'
@@ -56,7 +63,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     line_modules['EmitFrontier'] = member / 'allocator_frontier.rs'
     line_modules['EmitNames'] = member / 'directory_names.rs'
     for unit in ('Rename', 'RenameRust', 'DirectoryStream', 'EmitDirectoryStream', 'HeldRoot', 'EmitHeldRoot', 'RenameEffects', 'EmitRenameEffects', 'RenameGeneration', 'EmitRenameGeneration', 'LastLink', 'EmitLastLink',
-                 'PinSweep', 'EmitPinSweep', 'LookupRefs', 'EmitLookupRefs', 'HandleSerial', 'EmitHandleSerial', 'OpenIssue', 'EmitOpenIssue', 'FileEnd', 'EmitFileEnd', 'AttrTarget', 'EmitAttrTarget', 'AttrAdmission', 'EmitAttrAdmission',
+                 'PinSweep', 'EmitPinSweep', 'LookupRefs', 'EmitLookupRefs', 'HandleSerial', 'EmitHandleSerial', 'OpenIssue', 'EmitOpenIssue', 'FileEnd', 'EmitFileEnd', 'Mountpoint', 'EmitMountpoint', 'AttrTarget', 'EmitAttrTarget', 'AttrAdmission', 'EmitAttrAdmission',
                  'HandleSession', 'EmitHandleSession', 'PinRefresh', 'EmitPinRefresh', 'FileKey', 'EmitFileKey',
                  'FileRevision', 'EmitFileRevision', 'SparseRow', 'EmitSparseRow', 'SparseRead', 'EmitSparseRead',
                  'SparseSeek', 'EmitSparseSeek', 'FileLength', 'EmitFileLength', 'EditLayout', 'EmitEditLayout',
@@ -89,14 +96,14 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
             source = here.parent / 'inode-table'
         elif unit == 'Manifest':
             source = here.parent / 'filesystem-manifest'
-        elif unit in ('EditExtent', 'EmitExtent', 'FileEnd', 'EmitFileEnd', 'AttrTarget', 'EmitAttrTarget', 'AttrAdmission', 'EmitAttrAdmission'):
+        elif unit in ('EditExtent', 'EmitExtent', 'FileEnd', 'EmitFileEnd', 'Mountpoint', 'EmitMountpoint', 'AttrTarget', 'EmitAttrTarget', 'AttrAdmission', 'EmitAttrAdmission'):
             source = here.parent / 'mount-admission'
         elif unit == 'Resize':
             source = here.parent / 'local-resize'
         shutil.copyfile(source / src, work / src)
         output = subprocess.check_output(['rocq', 'c', '-w', '-deprecated', '-q', '-output-directory', '.', src], cwd=work, text=True)
         if unit in line_modules:
-            rust = ''.join(json.loads(line) + '\n' for line in output.splitlines())
+            rust = ''.join(rocq_string(line) + '\n' for line in output.splitlines())
             expected = subprocess.check_output(['rustfmt', '--edition', '2021', '--emit', 'stdout'], input=rust.encode(), cwd=work)
             artifact = line_modules[unit]
             if args.write:
@@ -222,7 +229,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     theorems += ['OpenIssue.' + t for t in ('no_room_no_prepare', 'failed_prepare_no_issue', 'success_installs_once', 'preserves_session', 'final_retry')]
     theorems += ['FileEnd.' + t for t in ('wrong_slot_stutters', 'flush_keeps_handle', 'final_release', 'failure_not_a_retry', 'selects_file', 'other_slots_unchanged', 'invalid_keeps_table', 'selected_slot_exact')]
     theorems += ['AttrTarget.flagged_exact', 'AttrTarget.modern_requires_body', 'AttrTarget.legacy_node_only', 'AttrAdmission.bare_inspects', 'AttrAdmission.explicit_exact']
-    (work / 'Audit.v').write_text('Require Import AttrTarget AttrAdmission FileEnd OpenIssue DirectoryStream HeldRoot CreateCapacity CreateAdmission CheckedRowVisit VisitProgram LinkAdmission UnlinkAdmission Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority PredecessorCut ImportExtent ImportScan TakeoverBudget TakeoverReview TakeoverGraph TakeoverReceipt CleanTakeover VolumeReceipt VolumeIoReply FlushReceipt VolumeFlush LiveVolumeRead VolumeAdmission VolumeNeighbors VolumeWhole VolumePeers VolumeRootHealth NamespaceBarrier AttachmentPin AttachmentBarrier LiveFileMap FileEditAdmission FileEditReceipt FileEditBytes FileEditAllocation FileEditScope FileEditPreview FileBirth HardLink Unlink Exchange MoveReceipt RenameKeep RenameDispatch RenameGeneration EditExtent UnchangedEdit HeldFileEdit AttachmentObserve PinObservation DetachedPin RenameRefusal DirectoryObservation ReadOnlyDirectory ReadOnlyInode PinEditAdmission.\n' + ''.join(
+    theorems += ['Mountpoint.' + t for t in ('empty_subtree', 'empty_cannot_cover_member', 'enter_only_after_empty', 'preserves_listing_error')]
+    (work / 'Audit.v').write_text('Require Import Mountpoint AttrTarget AttrAdmission FileEnd OpenIssue DirectoryStream HeldRoot CreateCapacity CreateAdmission CheckedRowVisit VisitProgram LinkAdmission UnlinkAdmission Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority PredecessorCut ImportExtent ImportScan TakeoverBudget TakeoverReview TakeoverGraph TakeoverReceipt CleanTakeover VolumeReceipt VolumeIoReply FlushReceipt VolumeFlush LiveVolumeRead VolumeAdmission VolumeNeighbors VolumeWhole VolumePeers VolumeRootHealth NamespaceBarrier AttachmentPin AttachmentBarrier LiveFileMap FileEditAdmission FileEditReceipt FileEditBytes FileEditAllocation FileEditScope FileEditPreview FileBirth HardLink Unlink Exchange MoveReceipt RenameKeep RenameDispatch RenameGeneration EditExtent UnchangedEdit HeldFileEdit AttachmentObserve PinObservation DetachedPin RenameRefusal DirectoryObservation ReadOnlyDirectory ReadOnlyInode PinEditAdmission.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):

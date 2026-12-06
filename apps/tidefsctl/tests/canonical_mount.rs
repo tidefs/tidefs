@@ -51,12 +51,11 @@ const ID: MemberIdentity = MemberIdentity {
     member: [8; 16],
 };
 const FS: DatasetId = DatasetId([4; 16]);
-fn start_mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
-    let point = dir.path().join("mounted");
-    let member = dir.path().join("member");
-    let child = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+fn mount_command(point: &Path, member: &Path, edit: bool, floor: u64) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+    command
         .args(["pool", "mount", &"07".repeat(16)])
-        .arg(&point)
+        .arg(point)
         .args([
             "--canonical-member",
             &"08".repeat(16),
@@ -71,9 +70,13 @@ fn start_mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
             },
             "--devices",
         ])
-        .arg(&member)
-        .spawn()
-        .unwrap();
+        .arg(member);
+    command
+}
+fn start_mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
+    let point = dir.path().join("mounted");
+    let member = dir.path().join("member");
+    let child = mount_command(&point, &member, edit, floor).spawn().unwrap();
     MountGuard {
         child,
         dir: Some(dir),
@@ -531,6 +534,60 @@ fn mounted_recovery_never_splices_a_new_file_into_an_old_root() {
     ));
     drop(reader);
     expect_refused_mount(dir, false, prior.generation.get());
+}
+
+#[test]
+#[ignore = "requires Linux inotify and TMPDIR on an admitted local filesystem"]
+fn mount_checks_the_directory_before_opening_the_member_as_named() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use std::os::unix::fs::symlink;
+    let t = tempfile::tempdir().unwrap();
+    let member = t.path().join("member");
+    let point = t.path().join("mount");
+    fs::create_dir(&point).unwrap();
+    let live = t.path().join("live-link");
+    let missing = t.path().join("dangling-link");
+    symlink(&member, &live).unwrap();
+    symlink(t.path().join("absent"), &missing).unwrap();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    drop(pool);
+    let before = fs::read(&member).unwrap();
+    let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+    let wd = inotify::add_watch(&fd, &member, WatchFlags::OPEN).unwrap();
+    let mut buf = [std::mem::MaybeUninit::uninit(); 512];
+    let mut events = inotify::Reader::new(&fd, &mut buf);
+    let refusal = |member: &Path, edit: bool| {
+        // Impossible floor: a broken preflight cannot start a live mount.
+        let out = mount_command(&point, member, edit, u64::MAX)
+            .output()
+            .unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    for edit in [false, true] {
+        let link_error = refusal(&live, edit);
+        assert!(
+            link_error.contains(
+                &std::io::Error::from_raw_os_error(rustix::io::Errno::LOOP.raw_os_error())
+                    .to_string()
+            ),
+            "{link_error}"
+        );
+        assert_eq!(refusal(&missing, edit), link_error);
+        assert!(matches!(events.next(), Err(rustix::io::Errno::AGAIN)));
+    }
+    let inside = point.join("member");
+    fs::hard_link(&member, &inside).unwrap();
+    for candidate in [&inside, &missing] {
+        let msg = refusal(candidate, true);
+        assert!(msg.contains("empty directory"), "{msg}");
+        assert!(matches!(events.next(), Err(rustix::io::Errno::AGAIN)));
+    }
+    fs::remove_file(inside).unwrap();
+    assert!(refusal(&member, false).contains("RootBelowFloor"));
+    assert_eq!(events.next().unwrap().wd(), wd);
+    assert!(fs::read(&member).unwrap() == before);
 }
 
 fn expect_refused_mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> tempfile::TempDir {

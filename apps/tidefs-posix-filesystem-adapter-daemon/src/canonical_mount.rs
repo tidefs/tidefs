@@ -63,6 +63,10 @@ mod lookup_refs;
 mod file_end;
 
 #[cfg(target_os = "linux")]
+#[path = "mountpoint.rs"]
+mod mountpoint;
+
+#[cfg(target_os = "linux")]
 mod linux {
     use super::*;
     use fuser::{
@@ -967,17 +971,9 @@ mod linux {
     }
     pub(crate) fn mount(c: CanonicalMount) -> Result<(), String> {
         let mp = fs::canonicalize(&c.mountpoint).map_err(|e| format!("mountpoint: {e}"))?;
-        let member = fs::canonicalize(&c.member).map_err(|e| format!("member: {e}"))?;
-        if member.starts_with(&mp)
-            || fs::read_dir(&mp)
-                .map_err(|e| format!("mountpoint: {e}"))?
-                .next()
-                .is_some()
-        {
-            return Err(
-                "mountpoint must be an existing empty directory outside the member path".into(),
-            );
-        }
+        // A quiescent empty mountpoint cannot cover the backing file. Only
+        // the attachment opens the named member and checks its final component.
+        mountpoint::check(fs::read_dir(&mp).and_then(|mut dir| dir.next().transpose()))?;
         let op = if c.edit {
             AttachedNamespace::writable
         } else {
