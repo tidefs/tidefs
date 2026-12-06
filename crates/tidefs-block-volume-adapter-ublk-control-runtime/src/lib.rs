@@ -114,6 +114,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
 pub mod device;
+mod device_slot;
 
 pub mod boundary;
 pub mod queue;
@@ -510,7 +511,7 @@ pub const TIDEFS_UBLK_ADD_DEV_DEFAULT_QUEUE_DEPTH: u16 = 64;
 /// Tidefs Ublk Add Dev Default Nr Hw Queues.
 pub const TIDEFS_UBLK_ADD_DEV_DEFAULT_NR_HW_QUEUES: u16 = 1;
 /// Tidefs Ublk Add Dev Auto Dev Id.
-pub const TIDEFS_UBLK_ADD_DEV_AUTO_DEV_ID: u32 = u32::MAX;
+pub const TIDEFS_UBLK_ADD_DEV_AUTO_DEV_ID: u32 = device_slot::ANY_FREE;
 // ── Resize policy (explicit refusal) ─────────────────────────────────
 
 /// Reason why ublk device resize is refused by the current TideFS release.
@@ -940,6 +941,13 @@ pub enum UblkControlAddDevError {
     CompletionMissing,
     /// Unexpectedcompletionuserdata.
     UnexpectedCompletionUserData(u64),
+    /// ADD_DEV returned the allocation sentinel or a different named slot.
+    UnexpectedDeviceId {
+        /// Slot in the submitted command.
+        requested: u32,
+        /// Slot in the returned device info.
+        returned: u32,
+    },
     /// Ublkcommanderrno.
     UblkCommandErrno(i32),
 }
@@ -963,6 +971,7 @@ impl UblkControlAddDevError {
             Self::IoUringSubmitMissingErrno => "io_uring_submit_missing_errno",
             Self::CompletionMissing => "completion_missing",
             Self::UnexpectedCompletionUserData(_) => "unexpected_completion_user_data",
+            Self::UnexpectedDeviceId { .. } => "add_dev_returned_unexpected_device_id",
             Self::UblkCommandErrno(_) => "ublk_command_errno",
         }
     }
@@ -1018,18 +1027,25 @@ pub fn build_add_dev_spec(
 pub fn build_add_dev_info(
     input: UblkControlAddDevInput,
 ) -> Result<UblkSrvCtrlDevInfo, UblkControlAddDevError> {
+    // Existing one-shot diagnostics use slot zero unless running the fixed profile.
+    let id = if input.flags == TIDEFS_UBLK_FIXED_FEATURES {
+        device_slot::ANY_FREE
+    } else {
+        0
+    };
+    add_dev_info_for(input, id)
+}
+
+fn add_dev_info_for(
+    input: UblkControlAddDevInput,
+    dev_id: u32,
+) -> Result<UblkSrvCtrlDevInfo, UblkControlAddDevError> {
     validate_add_dev_input(input)?;
     Ok(UblkSrvCtrlDevInfo {
         nr_hw_queues: input.nr_hw_queues,
         queue_depth: input.queue_depth,
         max_io_buf_bytes: input.max_io_buf_bytes,
-        // A fresh fixed export must not collide with or rebind a crashed
-        // predecessor. Legacy explicit-zero behavior remains unchanged.
-        dev_id: if input.flags == TIDEFS_UBLK_FIXED_FEATURES {
-            TIDEFS_UBLK_ADD_DEV_AUTO_DEV_ID
-        } else {
-            0
-        },
+        dev_id,
         flags: input.flags.bits(),
         ..UblkSrvCtrlDevInfo::default()
     })
@@ -1059,6 +1075,30 @@ pub fn issue_add_dev(
     fd: BorrowedFd<'_>,
     input: UblkControlAddDevInput,
 ) -> Result<UblkControlAddDevOutcome, UblkControlAddDevError> {
+    // One-shot diagnostic commands retain their existing slot policy.
+    let info = build_add_dev_info(input)?;
+    submit_add_dev(fd, input, info)
+}
+
+/// Start a fresh allocation without claiming any particular device number.
+/// The result contains the concrete kernel-assigned id, including a valid zero.
+///
+/// # Errors
+/// Returns an error on a failed allocation or a reply without a usable id.
+pub fn issue_fresh_add_dev(
+    fd: BorrowedFd<'_>,
+    input: UblkControlAddDevInput,
+) -> Result<UblkControlAddDevOutcome, UblkControlAddDevError> {
+    let info = add_dev_info_for(input, device_slot::ANY_FREE)?;
+    submit_add_dev(fd, input, info)
+}
+
+fn submit_add_dev(
+    fd: BorrowedFd<'_>,
+    input: UblkControlAddDevInput,
+    mut dev_info: UblkSrvCtrlDevInfo,
+) -> Result<UblkControlAddDevOutcome, UblkControlAddDevError> {
+    let requested = dev_info.dev_id;
     if let Some(err) = apply_add_dev_injection() {
         return Err(err);
     }
@@ -1066,7 +1106,6 @@ pub fn issue_add_dev(
     let mut ring = IoUring::<squeue::Entry128, cqueue::Entry>::builder()
         .build(UBLK_CONTROL_ADD_DEV_RING_ENTRIES)
         .map_err(map_add_dev_io_uring_setup_error)?;
-    let mut dev_info = build_add_dev_info(input)?;
     let command = build_add_dev_ctrl_cmd(&mut dev_info);
     let entry = opcode::UringCmd80::new(types::Fd(fd.as_raw_fd()), spec.request_raw)
         .cmd(encode_add_dev_cmd80(command))
@@ -1103,7 +1142,22 @@ pub fn issue_add_dev(
         ));
     }
 
-    Ok(UblkControlAddDevOutcome::from_dev_info(dev_info))
+    checked_add_dev_reply(requested, dev_info)
+}
+
+fn checked_add_dev_reply(
+    requested: u32,
+    info: UblkSrvCtrlDevInfo,
+) -> Result<UblkControlAddDevOutcome, UblkControlAddDevError> {
+    let wanted = (requested != device_slot::ANY_FREE).then_some(requested);
+    if device_slot::admits(wanted, info.dev_id) {
+        Ok(UblkControlAddDevOutcome::from_dev_info(info))
+    } else {
+        Err(UblkControlAddDevError::UnexpectedDeviceId {
+            requested,
+            returned: info.dev_id,
+        })
+    }
 }
 
 /// Ublk Control Del Dev Command.
@@ -5747,6 +5801,13 @@ impl UblkControlGetDevInfo2Spec {
 pub enum UblkControlGetDevInfo2Error {
     /// Autodeviceid.
     AutoDeviceId,
+    /// GET_DEV_INFO2 returned an id other than the one requested.
+    UnexpectedDeviceId {
+        /// Concrete id in the lookup.
+        requested: u32,
+        /// Id reported by the kernel.
+        returned: u32,
+    },
     /// Iouringsetuperrno.
     IoUringSetupErrno(i32),
     /// Iouringsetupmissingerrno.
@@ -5771,6 +5832,7 @@ impl UblkControlGetDevInfo2Error {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::AutoDeviceId => "auto_device_id_not_concrete",
+            Self::UnexpectedDeviceId { .. } => "get_dev_info2_returned_unexpected_device_id",
             Self::IoUringSetupErrno(_) => "io_uring_setup_errno",
             Self::IoUringSetupMissingErrno => "io_uring_setup_missing_errno",
             Self::SubmissionQueueFull => "submission_queue_full",
@@ -5941,7 +6003,21 @@ pub fn issue_get_dev_info2(
         ));
     }
 
-    Ok(payload.dev_info())
+    checked_named_reply(dev_id, payload.dev_info())
+}
+
+fn checked_named_reply(
+    requested: u32,
+    info: UblkSrvCtrlDevInfo,
+) -> Result<UblkSrvCtrlDevInfo, UblkControlGetDevInfo2Error> {
+    if device_slot::admits(Some(requested), info.dev_id) {
+        Ok(info)
+    } else {
+        Err(UblkControlGetDevInfo2Error::UnexpectedDeviceId {
+            requested,
+            returned: info.dev_id,
+        })
+    }
 }
 
 fn map_get_dev_info2_io_uring_setup_error(error: io::Error) -> UblkControlGetDevInfo2Error {
@@ -6354,6 +6430,47 @@ mod tests {
         assert!(UblkFeatureFlags(info.flags).contains(UblkFeatureFlags::USER_COPY));
         assert!(UblkFeatureFlags(info.flags).contains(UblkFeatureFlags::USER_RECOVERY));
         assert!(UblkFeatureFlags(info.flags).contains(UblkFeatureFlags::USER_RECOVERY_REISSUE));
+    }
+
+    #[test]
+    fn fresh_slot_reply_must_be_concrete_and_named_reply_must_match() {
+        let any = TIDEFS_UBLK_ADD_DEV_AUTO_DEV_ID;
+        let info = |id| UblkSrvCtrlDevInfo {
+            dev_id: id,
+            ..UblkSrvCtrlDevInfo::default()
+        };
+        for id in [0, 1, 17, any - 1] {
+            assert_eq!(
+                checked_add_dev_reply(any, info(id))
+                    .unwrap()
+                    .dev_info
+                    .dev_id,
+                id
+            );
+            assert_eq!(
+                checked_add_dev_reply(id, info(id)).unwrap().dev_info.dev_id,
+                id
+            );
+            assert_eq!(checked_named_reply(id, info(id)).unwrap().dev_id, id);
+        }
+        for (requested, returned) in [(any, any), (0, any), (17, 0), (0, 17)] {
+            assert_eq!(
+                checked_add_dev_reply(requested, info(returned)).unwrap_err(),
+                UblkControlAddDevError::UnexpectedDeviceId {
+                    requested,
+                    returned
+                }
+            );
+        }
+        for (requested, returned) in [(any, any), (any, 0), (0, any), (17, 0), (0, 17)] {
+            assert_eq!(
+                checked_named_reply(requested, info(returned)).unwrap_err(),
+                UblkControlGetDevInfo2Error::UnexpectedDeviceId {
+                    requested,
+                    returned
+                }
+            );
+        }
     }
 
     #[test]

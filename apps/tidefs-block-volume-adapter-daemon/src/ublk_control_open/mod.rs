@@ -576,6 +576,7 @@ enum UblkControlAddDevFailureClass {
     IoUringSubmitMissingErrno,
     CompletionMissing,
     UnexpectedCompletionUserData,
+    UnexpectedDeviceId,
     UblkCommandErrno,
 }
 
@@ -598,12 +599,14 @@ impl UblkControlAddDevFailureClass {
             Self::IoUringSubmitMissingErrno => "io_uring_submit_missing_errno",
             Self::CompletionMissing => "completion_missing",
             Self::UnexpectedCompletionUserData => "unexpected_completion_user_data",
+            Self::UnexpectedDeviceId => "add_dev_returned_unexpected_device_id",
             Self::UblkCommandErrno => "ublk_command_errno",
         }
     }
 
     const fn from_runtime_error(error: UblkControlAddDevError) -> Self {
         match error {
+            UblkControlAddDevError::UnexpectedDeviceId { .. } => Self::UnexpectedDeviceId,
             UblkControlAddDevError::UnsupportedCommand(_)
             | UblkControlAddDevError::ZeroHardwareQueues
             | UblkControlAddDevError::TooManyHardwareQueues

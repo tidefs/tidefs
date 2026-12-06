@@ -264,7 +264,6 @@ fn run_ublk_data_queue_io_loop_impl(
     let mut del_dev_errno = None;
 
     // ── Device ID tracking: supports reconnect to existing devices ──
-    let mut resolved_dev_id: Option<u32> = None;
     let mut from_reconnect = false;
     let mut reconnect_dev_info = None;
 
@@ -343,7 +342,6 @@ fn run_ublk_data_queue_io_loop_impl(
         add_dev_input = recovered_add_dev_input;
         completion_trace =
             UblkCompletionTrace::from_env(add_dev_input.nr_hw_queues, add_dev_input.queue_depth);
-        resolved_dev_id = Some(outcome.dev_id);
         reconnect_dev_info = Some(dev_info);
         from_reconnect = true;
     }
@@ -377,7 +375,13 @@ fn run_ublk_data_queue_io_loop_impl(
                         Ok(tidefs_block_volume_adapter_ublk_control_runtime::UblkControlAddDevOutcome::from_dev_info(
                             reconnect_dev_info.expect("named recovery retained GET_DEV_INFO2")
                         ))
+                    } else if shutdown.is_some() {
+                        tidefs_block_volume_adapter_ublk_control_runtime::issue_fresh_add_dev(
+                            control_device.as_fd(),
+                            add_dev_input,
+                        )
                     } else {
+                        // The bounded diagnostic keeps its existing slot policy.
                         issue_add_dev(control_device.as_fd(), add_dev_input)
                     };
                     if let Ok(add_outcome) = &current_add_dev_result {
@@ -498,7 +502,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                             start_dev_uring_cmd_attempted = true;
                                             let sd_result = if from_reconnect {
                                                 let end_input = tidefs_block_volume_adapter_ublk_control_runtime::UblkControlEndUserRecoveryInput::from_kernel_dev_id_and_daemon_pid(
-                                                    resolved_dev_id.unwrap_or(0),
+                                                    add_outcome.dev_info.dev_id,
                                                     daemon_pid,
                                                 );
                                                 match tidefs_block_volume_adapter_ublk_control_runtime::issue_end_user_recovery(control_device.as_fd(), end_input) {
@@ -520,6 +524,12 @@ fn run_ublk_data_queue_io_loop_impl(
                                             };
                                             if sd_result.is_ok() {
                                                 start_dev_uring_cmd_completed = true;
+                                                if shutdown.is_some() {
+                                                    eprintln!(
+                                                        "tidefs ublk carrier: serving /dev/ublkb{}",
+                                                        add_outcome.dev_info.dev_id
+                                                    );
+                                                }
                                                 start_dev_refusal_class = None;
                                                 io_loop_failure_class =
                                                     UblkDataQueueIoLoopFailureClass::None;
@@ -1527,18 +1537,16 @@ mod tests {
         let _ = dir.close();
     }
 
-    /// Verify that the live-device path passes the shutdown flag through
-    /// to the I/O loop. On a host without a real ublk control device the
-    /// call will fail early (HostNotAdmitted), which is fine: the test
-    /// ensures the code path compiles and links the flag.
     #[test]
-    fn live_device_path_passes_shutdown_flag_to_io_loop() {
-        let (dir, mut image) = test_image();
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let _report = run_ublk_live_device(None, &mut image, shutdown, false, 1, 16, 30);
-        // On hosts without /dev/ublk-control this returns Err; on real
-        // ublk hosts it returns Ok. Either is acceptable.
-        let _ = dir.close();
+    fn live_device_path_honors_a_pending_shutdown() {
+        if std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref() != Ok("1") {
+            return;
+        }
+        let (_dir, mut image) = test_image();
+        let shutdown = Arc::new(AtomicBool::new(true));
+        let report = run_ublk_live_device(None, &mut image, shutdown, false, 1, 16, 3)
+            .expect("start and close the isolated live device");
+        assert!(report.shutdown_graceful && report.ublk_device_pair_deleted);
     }
 
     #[test]

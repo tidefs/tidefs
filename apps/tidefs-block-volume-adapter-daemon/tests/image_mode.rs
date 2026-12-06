@@ -117,6 +117,25 @@ struct LiveDisk {
     log: PathBuf,
 }
 impl LiveDisk {
+    fn image(path: &Path, log: &Path, blocks: usize) -> Self {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"));
+        cmd.arg("ublk-serve")
+            .arg("--backing-file")
+            .arg(path)
+            .args([
+                "--block-count",
+                &blocks.to_string(),
+                "--block-size",
+                "4096",
+                "--nr-hw-queues",
+                "1",
+                "--drain-deadline",
+                "3",
+            ])
+            .stdout(Stdio::null());
+        Self::spawn(&mut cmd, log)
+    }
+
     // The test VM has no other allocators; record existing nodes before spawning.
     fn spawn(cmd: &mut Command, log: &Path) -> Self {
         let before = disks();
@@ -751,22 +770,7 @@ fn hangup_keeps_both_live_disks_and_their_capacities() {
     pool.create_volume(volume, 65536).unwrap();
     let floor = pool.write_volume(volume, 0, &peer_bytes).unwrap();
     drop(pool);
-    let mut serve = Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"));
-    serve
-        .arg("ublk-serve")
-        .arg("--backing-file")
-        .arg(&image)
-        .args([
-            "--block-count",
-            "8",
-            "--block-size",
-            "4096",
-            "--nr-hw-queues",
-            "1",
-        ])
-        .args(["--drain-deadline", "3"])
-        .stdout(Stdio::null());
-    let mut image_disk = LiveDisk::spawn(&mut serve, &tmp.path().join("image.log"));
+    let mut image_disk = LiveDisk::image(&image, &tmp.path().join("image.log"), 8);
     let mut cmd = Command::new(
         std::env::var_os("TIDEFS_TEST_TIDEFSCTL").unwrap_or_else(|| "tidefsctl".into()),
     );
@@ -809,5 +813,63 @@ fn hangup_keeps_both_live_disks_and_their_capacities() {
     image_disk.stop("-INT");
     assert_eq!(peer.identity_and_size(), peer_id);
     peer.stop("-TERM");
+    assert!(disks().is_empty());
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk with no competing allocations"]
+fn fresh_images_use_independent_kernel_slots() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    assert!(disks().is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = [tmp.path().join("disk-a"), tmp.path().join("disk-b")];
+    let mut bytes = [vec![0x31; 32768], vec![0x72; 65536]];
+    for (p, b) in paths.iter().zip(&bytes) {
+        fs::write(p, b).unwrap();
+    }
+    let first = LiveDisk::image(&paths[0], &tmp.path().join("a.log"), 8);
+    let second = LiveDisk::image(&paths[1], &tmp.path().join("b.log"), 16);
+    for d in [&first, &second] {
+        let expected = format!("tidefs ublk carrier: serving {}", d.node.display());
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            let log = fs::read_to_string(&d.log).unwrap();
+            if log.lines().any(|l| l == expected) {
+                break;
+            }
+            assert!(Instant::now() < until, "missing {expected}: {log}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert_ne!(first.node, second.node);
+    let a = first.identity_and_size();
+    let b = second.identity_and_size();
+    assert_ne!(a.0, b.0);
+    assert_eq!((a.1, b.1), (64, 128));
+    let write = |d: &LiveDisk, off: u64, value: u8| {
+        let f = fs::OpenOptions::new().write(true).open(&d.node).unwrap();
+        f.write_all_at(&[value; 4096], off).unwrap();
+        f.sync_all().unwrap();
+    };
+    write(&first, 0, 0x53);
+    bytes[0][..4096].fill(0x53);
+    write(&second, 4096, 0xa9);
+    bytes[1][4096..8192].fill(0xa9);
+    for (n, d) in [&first, &second].into_iter().enumerate() {
+        let mut got = vec![0; bytes[n].len()];
+        d.disk.read_exact_at(&mut got, 0).unwrap();
+        assert_eq!(got, bytes[n]);
+    }
+    first.stop("-TERM");
+    assert_eq!(second.identity_and_size(), b);
+    write(&second, 61440, 0xbc);
+    bytes[1][61440..].fill(0xbc);
+    second.stop("-TERM");
+    for (p, b) in paths.iter().zip(&bytes) {
+        assert_eq!(&fs::read(p).unwrap(), b);
+    }
     assert!(disks().is_empty());
 }

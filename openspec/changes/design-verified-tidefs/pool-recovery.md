@@ -80,6 +80,8 @@ A failed ublk request returns a [negative Linux error](../../../proofs/host-devi
 
 The dispatcher [checks write access and append mode](../../../proofs/host-device/BackingWriteMode.v) before it queues a positioned write or falls back to writing zeroes. A writable append-mode file can still serve a data-free barrier. Callers must not change the shared status flags while a write is outstanding.
 
+A fresh image export asks Linux for a free device number. After the device starts, the daemon prints the assigned `/dev/ublkbN` path; zero is a valid assignment, not a fallback. Recovery instead requires the kernel reply to identify the named device. The [device-slot model](../../../proofs/host-device/DeviceSlot.v) checks which replies each path accepts. Linux owns allocation and reuse of device numbers.
+
 `ublk-serve` keeps the same disk and capacity on `SIGHUP`. A signal does not identify a target device or a new capacity, so it cannot authorize resize, restart, or a command to another export. `SIGTERM` and `SIGINT` request graceful shutdown. The [signal model](../../../proofs/host-device/ServeSignal.v) covers these decisions; kernel signal delivery and device teardown are tested separately.
 
 `--nr-hw-queues N` requests exactly `N` queues. Without the option, the daemon uses the available parallelism, from one to four queues. It rejects counts outside 1–4096 before creating an image. If Linux returns a different queue count or depth, the daemon [refuses the grant](../../../proofs/host-device/QueueShape.v) before opening data queues and cleans up the device. This later refusal does not undo a successful image creation.
