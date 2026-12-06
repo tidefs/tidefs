@@ -1286,14 +1286,15 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
 
 #[test]
 #[ignore = "requires TMPDIR on an admitted local filesystem"]
-fn retirement_bearing_members_refuse_inspection_and_id_reuse_without_writes() {
+fn status_reports_retirement_without_authorizing_reuse() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("member");
     let flags = ["--devices", "member", "--canonical-member", MEMBER];
-    for (kind, id, compressed) in [
+    for (kind, id, witnessed, compressed) in [
         (
             "volume",
             "dd".repeat(16),
+            true,
             &include_bytes!(
                 "../../../crates/tidefs-local-member/tests/fixtures/retired-volume.img.zst"
             )[..],
@@ -1301,8 +1302,17 @@ fn retirement_bearing_members_refuse_inspection_and_id_reuse_without_writes() {
         (
             "filesystem",
             "cc".repeat(16),
+            true,
             &include_bytes!(
                 "../../../crates/tidefs-local-member/tests/fixtures/retired-filesystem.img.zst"
+            )[..],
+        ),
+        (
+            "volume",
+            "dd".repeat(16),
+            false,
+            &include_bytes!(
+                "../../../crates/tidefs-local-member/tests/fixtures/retired-before-window.img.zst"
             )[..],
         ),
     ] {
@@ -1313,11 +1323,56 @@ fn retirement_bearing_members_refuse_inspection_and_id_reuse_without_writes() {
             dir.path(),
             &[&["pool", "status", POOL][..], &flags, &["--json"]].concat(),
         );
-        assert!(!status.status.success() && status.stdout.is_empty());
-        let error = String::from_utf8_lossy(&status.stderr);
+        let status = report(status);
+        assert_eq!(
+            status["root_copy_repair"]["state"],
+            "unsupported-retirement"
+        );
+        if witnessed {
+            assert_eq!(status["generation"], 5);
+            assert_eq!(status["datasets"], serde_json::json!([]));
+        } else {
+            assert_eq!(status["generation"], 7);
+            assert_eq!(status["datasets"].as_array().unwrap().len(), 1);
+            assert_eq!(status["datasets"][0]["dataset_id"], "ee".repeat(16));
+            assert_eq!(status["datasets"][0]["type"], "filesystem");
+        }
+        assert_eq!(
+            status["retired_datasets"],
+            serde_json::json!([{"dataset_id":id,"type":kind,"generation":5,"transition_observed":witnessed}])
+        );
+        let text = cli(
+            dir.path(),
+            &[&["pool", "status", POOL][..], &flags].concat(),
+        );
+        assert!(text.status.success());
+        assert!(String::from_utf8_lossy(&text.stdout).contains(&format!(
+            "retired {kind} {id} at generation 5 ({})",
+            if witnessed {
+                "transition observed"
+            } else {
+                "already present in oldest retained root"
+            }
+        )));
+        assert!(fs::read(&path).unwrap() == image);
+        let repair = cli(
+            dir.path(),
+            &[
+                &["pool", "repair", POOL][..],
+                &flags,
+                &[
+                    "--expected-root-digest",
+                    status["root_digest"].as_str().unwrap(),
+                    "--json",
+                ],
+            ]
+            .concat(),
+        );
+        assert!(!repair.status.success());
         assert!(
-            error.contains(&why) && error.contains("retirement-aware reader"),
-            "{error}"
+            String::from_utf8_lossy(&repair.stderr).contains(&why)
+                || String::from_utf8_lossy(&repair.stdout).contains(&why),
+            "unexpected repair failure: {repair:?}"
         );
         assert!(fs::read(&path).unwrap() == image);
         let target = format!("{POOL}/{id}");

@@ -23,8 +23,8 @@ pub use receipt_queue::{ReceiptOffer, ReceiptPositions};
 mod root;
 pub use pool::{
     AppendRecovery, AttachedNamespace, AttachedVolume, DatasetInventory, DatasetSpec,
-    DirectoryEntries, FileHandle, FileRegion, LocalPool, NamedFile, PoolView, ReadOnlyNamespace,
-    ReadOnlyVolume, RenameMode,
+    DirectoryEntries, FileHandle, FileRegion, LocalPool, NamedFile, PoolInventory, PoolView,
+    ReadOnlyNamespace, ReadOnlyVolume, RenameMode, RetiredKind, Retirement,
 };
 // Keep the provisioning API spelling; observations and creation share one type.
 pub use pool::DatasetSpec as NewDataset;
@@ -111,6 +111,7 @@ pub enum Error {
     NoPublishedRoot,
     InvalidRoot,
     InvalidLeaf,
+    InvalidRetirementHistory,
     LiveDatasetDiscontinuity {
         dataset: DatasetId,
         previous: NonZeroU64,
@@ -174,8 +175,9 @@ impl fmt::Display for Error {
             Self::Io(e) => write!(f, "member I/O: {e}"),
             Self::LiveDatasetDiscontinuity {dataset, previous, current} => write!(f,
                 "live dataset {:032x} disappeared or changed type between retained generations {previous} and {current}", u128::from_be_bytes(dataset.0)),
+            Self::InvalidRetirementHistory => f.write_str("inconsistent dataset retirement between retained catalog roots"),
             Self::UnsupportedRetirementRecord { dataset, kind, generation } => write!(f,
-                "{kind} {:032x} has a retirement record at generation {generation}; use a retirement-aware reader to verify the catalog history", u128::from_be_bytes(dataset.0)),
+                "{kind} {:032x} has a retirement record at generation {generation}; use pool status to inspect the retained catalog history", u128::from_be_bytes(dataset.0)),
             Self::ExpectedFilesystem => {
                 f.write_str("requested dataset is a volume, not a filesystem")
             }

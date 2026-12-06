@@ -96,7 +96,7 @@ Run only in a disposable guest with no existing ublk exports, `prlimit` from uti
 
 ### Repair missing copies of canonical root descriptors
 
-Canonical `pool status` reports whether descriptor repair is needed at the inspected root. In JSON, `root_copy_repair.state` is `not-needed` (zero copies), `copies-missing` (one or two copies), or `rotation-in-progress` (no count). A rotation blocks repair even if the other pair has a missing copy. Status does not take a write lock, reserve the member, or promise that a later repair will succeed.
+Canonical `pool status` reports whether descriptor repair is needed at the inspected root. Without retirement records, `root_copy_repair.state` in JSON is `not-needed` (zero copies), `copies-missing` (one or two copies), or `rotation-in-progress` (no count). A rotation blocks repair even if the other pair has a missing copy. Status does not take a write lock, reserve the member, or promise that a later repair will succeed.
 
 Use `tidefsctl pool repair POOL_ID --canonical-member MEMBER_ID --devices FILE --expected-root-digest DIGEST [--json]` on an offline member. Take the digest from `pool status`. Repair holds an exclusive lock, verifies the retained graphs and the selected digest, and copies a surviving descriptor only to its missing or checksum-damaged mate. It refuses to overwrite a valid descriptor from an interrupted publication. A successful report includes the number of copies restored and the unchanged generation and digest, after a fresh verification under the same lock.
 
@@ -104,7 +104,9 @@ This does not reconstruct data or a missing root, repair identity labels, import
 
 When adjacent retained roots both have supported catalogs, every live dataset ID in the older catalog must remain present with the same type in the newer one. A volume can change capacity, a filesystem can change contents, and new IDs can appear. A missing or rebound live ID stops recovery before status returns an inventory or repair or takeover may write. The oldest retained catalog has no observed predecessor; this check makes no claim about earlier history.
 
-The ordinary catalog reader refuses a recognized filesystem or volume retirement record, naming the recorded ID and generation. This is not a verified retirement history or a partial dataset inventory. Use a retirement-aware reader for that member. Malformed records do not receive this diagnostic, and neither case authorizes repair, takeover or ID reuse.
+`pool status` lists ordinary filesystem and volume retirement records separately from live datasets. A recorded transition is witnessed only when both roots are retained and they show the same dataset type, the retirement at the child generation, unchanged siblings and lifecycle, and exactly the catalog and allocator appended at the prior frontier. An older record must keep its type and generation; it cannot reappear as live. If the record already exists in the oldest retained root, status reports it without claiming to have observed the transition. A malformed record or inconsistent retained history stops the report.
+
+Status takes a shared lock and returns inventory, not an attachment. In JSON, `retired_datasets` contains the ID, type, recorded generation and `transition_observed` for each record. A nonempty retired inventory blocks attachment, descriptor repair (`root_copy_repair.state: unsupported-retirement`) and writable import, even when the expected digest matches. Append-space figures are measurements, not authority to write or reuse any ID.
 
 ### Discover canonical file identities
 
