@@ -59,6 +59,10 @@ pub(super) use linux::mount as run;
 mod lookup_refs;
 
 #[cfg(target_os = "linux")]
+#[path = "file_end.rs"]
+mod file_end;
+
+#[cfg(target_os = "linux")]
 mod linux {
     use super::*;
     use fuser::{
@@ -151,6 +155,109 @@ mod linux {
     ) -> Result<(u64, T), i32> {
         include!("open_issue.inc")
     }
+    #[test]
+    #[ignore = "requires TMPDIR on an admitted local filesystem"]
+    fn final_release_preserves_barrier_error_and_retires_only_the_requested_file() {
+        use fuser::Reply;
+        use std::os::unix::fs::FileExt;
+        use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+        use tidefs_local_member::{LocalPool, LABEL_AREA_BYTES};
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member");
+        let id = MemberIdentity {
+            pool: [1; 16],
+            member: [2; 16],
+        };
+        let dataset = DatasetId([4; 16]);
+        let data = b"final release barrier probe";
+        let mut pool =
+            LocalPool::create_new(&member, id, 2 * LABEL_AREA_BYTES + 32 * FRAME_BYTES as u64)
+                .unwrap();
+        pool.create_filesystem(dataset).unwrap();
+        let tip = pool.create_file(dataset, b"a", data).unwrap();
+        drop(pool);
+        let mut view =
+            AttachedNamespace::writable(&member, id, dataset, tip.generation.get()).unwrap();
+        let node = view.lookup(b"a").unwrap();
+        let ino = node.get();
+        let mut adapter = Adapter {
+            view,
+            last_issued: 0,
+            handles: BTreeMap::new(),
+            lookups: BTreeMap::new(),
+            uid: 0,
+            gid: 0,
+        };
+        let file = |a: &mut Adapter| {
+            a.register(Open::File {
+                ino,
+                mode: libc::O_RDWR,
+            })
+            .unwrap()
+        };
+        let flagged = file(&mut adapter);
+        let ordinary = file(&mut adapter);
+        let directory = adapter.register(Open::Directory(vec![])).unwrap();
+        let capture = fuser::CapturingSender::new();
+        let reply = || ReplyEmpty::new(1, capture.clone());
+        let code = || {
+            let b = capture.take_data();
+            assert_eq!(b.len(), 16);
+            i32::from_ne_bytes(b[4..8].try_into().unwrap())
+        };
+        adapter.finish_file(ino, directory, file_end::Operation::Release(true), reply());
+        assert_eq!(code(), -libc::EBADF);
+        adapter.finish_file(ROOT, flagged, file_end::Operation::Release(true), reply());
+        assert_eq!(code(), -libc::EBADF);
+        // A corrupt binding cannot turn the reserved directory or null node
+        // into a file barrier, even if the request repeats that node exactly.
+        for reserved in [0, ROOT] {
+            let bad = adapter
+                .register(Open::File {
+                    ino: reserved,
+                    mode: libc::O_RDWR,
+                })
+                .unwrap();
+            adapter.finish_file(reserved, bad, file_end::Operation::Release(true), reply());
+            assert_eq!(code(), -libc::EBADF);
+            assert!(adapter.handles.remove(&bad).is_some());
+        }
+        for _ in 0..2 {
+            adapter.finish_file(ino, flagged, file_end::Operation::Flush, reply());
+            assert_eq!(code(), 0);
+        }
+        let healthy = file(&mut adapter);
+        adapter.finish_file(ino, healthy, file_end::Operation::Release(true), reply());
+        assert_eq!(code(), 0);
+        // No read or FLUSH observes this fault before the flagged RELEASE.
+        let bytes = fs::read(&member).unwrap();
+        let frames: Vec<_> = bytes
+            .chunks_exact(FRAME_BYTES)
+            .enumerate()
+            .filter(|(_, c)| c[HEADER_BYTES..].starts_with(data))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(frames.len(), 1);
+        let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+        raw.write_all_at(b"!", (frames[0] * FRAME_BYTES + HEADER_BYTES) as u64)
+            .unwrap();
+        raw.sync_all().unwrap();
+        adapter.finish_file(ino, flagged, file_end::Operation::Release(true), reply());
+        assert_eq!(code(), -libc::EIO);
+        assert!(matches!(
+            adapter.view.barrier(Some(node)),
+            Err(Error::WriterFenced)
+        ));
+        adapter.finish_file(ino, ordinary, file_end::Operation::Flush, reply());
+        assert_eq!(code(), -libc::EIO);
+        adapter.finish_file(ino, flagged, file_end::Operation::Release(false), reply());
+        assert_eq!(code(), -libc::EBADF);
+        adapter.finish_file(ino, ordinary, file_end::Operation::Release(false), reply());
+        assert_eq!(code(), 0);
+        assert_eq!(adapter.handles.len(), 1);
+        assert!(adapter.handles.contains_key(&directory));
+    }
+
     #[test]
     #[ignore = "requires TMPDIR on an admitted local filesystem"]
     fn failed_create_and_truncate_leave_the_last_wire_handle_available() {
@@ -288,19 +395,31 @@ mod linux {
                 lookup_refs::account(&mut self.lookups, ino, lookup_refs::Event::EntryReply);
             }
         }
-        fn file(&mut self, ino: u64, fh: u64) -> Result<(NonZeroU64, i32), i32> {
-            let mode = match self.handles.get(&fh) {
-                Some(Open::File { ino: n, mode }) if ino == *n => *mode,
-                _ => return Err(libc::EBADF),
+        fn file_slot(&self, ino: u64, fh: u64) -> Option<(NonZeroU64, i32)> {
+            let binding = match self.handles.get(&fh) {
+                Some(Open::File { ino, mode }) => Some((*ino, *mode)),
+                _ => None,
             };
-            Ok((self.inode(ino)?, mode))
+            file_end::select(ROOT, ino, binding)
         }
-        fn barrier_file(&mut self, ino: u64, fh: u64, r: ReplyEmpty) {
-            match self
-                .file(ino, fh)
-                .and_then(|(n, _)| self.view.barrier(Some(n)).map_err(errno))
-            {
-                Ok(_) => r.ok(),
+        fn file(&mut self, ino: u64, fh: u64) -> Result<(NonZeroU64, i32), i32> {
+            let (node, mode) = self.file_slot(ino, fh).ok_or(libc::EBADF)?;
+            self.view.check_file(node).map_err(errno)?;
+            Ok((node, mode))
+        }
+        fn finish_file(&mut self, ino: u64, fh: u64, op: file_end::Operation, r: ReplyEmpty) {
+            // Final RELEASE must still retire this slot when its barrier fails.
+            let file = self.file_slot(ino, fh).map(|(node, _)| node);
+            let result = file_end::finish(
+                file,
+                op,
+                |n| self.view.barrier(Some(n)).map(|_| ()).map_err(errno),
+                || {
+                    self.handles.remove(&fh);
+                },
+            );
+            match result {
+                Ok(()) => r.ok(),
                 Err(e) => r.error(e),
             }
         }
@@ -687,15 +806,10 @@ mod linux {
             fh: u64,
             _: i32,
             _: Option<u64>,
-            _: bool,
+            flush: bool,
             r: ReplyEmpty,
         ) {
-            if matches!(self.handles.get(&fh),Some(Open::File{ino:n,..}) if *n==ino) {
-                self.handles.remove(&fh);
-                r.ok()
-            } else {
-                r.error(libc::EBADF)
-            }
+            self.finish_file(ino, fh, file_end::Operation::Release(flush), r)
         }
         fn opendir(&mut self, _: &Request<'_>, ino: u64, flags: i32, r: ReplyOpen) {
             if ino != ROOT {
@@ -739,10 +853,10 @@ mod linux {
             reply.error(libc::EOPNOTSUPP);
         }
         fn flush(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: u64, r: ReplyEmpty) {
-            self.barrier_file(ino, fh, r)
+            self.finish_file(ino, fh, file_end::Operation::Flush, r)
         }
         fn fsync(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: bool, r: ReplyEmpty) {
-            self.barrier_file(ino, fh, r)
+            self.finish_file(ino, fh, file_end::Operation::Flush, r)
         }
         fn fsyncdir(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: bool, r: ReplyEmpty) {
             if ino != ROOT || !matches!(self.handles.get(&fh), Some(Open::Directory(_))) {

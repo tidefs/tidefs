@@ -247,9 +247,25 @@ fn mounted_fdatasync_detects_damage_before_any_read() {
     check_corrupt_file_operation(|f, _| f.sync_data());
 }
 
+fn close_checked(file: fs::File) -> rustix::io::Result<()> {
+    use std::os::fd::IntoRawFd;
+    // SAFETY: transfer ownership exactly once. Never retry even after EIO.
+    unsafe { rustix::io::try_close(file.into_raw_fd()) }
+}
+
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_fsync_follows_an_unlinked_descriptor_outside_both_retained_roots() {
+    check_detached_barrier(false);
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn closing_a_duplicate_first_detects_damage_to_the_unlinked_inode() {
+    check_detached_barrier(true);
+}
+
+fn check_detached_barrier(close_duplicate: bool) {
     use std::os::unix::fs::FileExt;
     use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
     const MARK: &[u8] = b"mounted-detached-child";
@@ -274,6 +290,7 @@ fn mounted_fsync_follows_an_unlinked_descriptor_outside_both_retained_roots() {
     fs::remove_file(&path).unwrap();
     fs::rename(point.join("spare"), &path).unwrap();
     assert_eq!(pin.metadata().unwrap().nlink(), 0);
+    close_checked(pin.try_clone().unwrap()).unwrap();
     pin.sync_data().unwrap();
     let root = fs::File::open(&point).unwrap();
     let before = fs::read(&member).unwrap();
@@ -291,17 +308,26 @@ fn mounted_fsync_follows_an_unlinked_descriptor_outside_both_retained_roots() {
     // Both retained graphs still recover: the bad frame belongs only to pin.
     root.sync_all().unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"replacement");
-    let outcome = pin.sync_all();
+    let replacement = fs::File::open(&path).unwrap();
+    replacement.sync_all().unwrap(); // same pathname, different open inode
+    let outcome = if close_duplicate {
+        close_checked(pin.try_clone().unwrap()).map_err(io::Error::from)
+    } else {
+        pin.sync_all()
+    };
     raw.write_all_at(&MARK[..1], at).unwrap();
     raw.sync_all().unwrap();
     assert_eq!(
         outcome
-            .expect_err("fsync acknowledged a corrupt detached inode")
+            .expect_err("file barrier acknowledged a corrupt detached inode")
             .raw_os_error(),
         Some(5)
     );
+    assert_eq!(pin.sync_all().unwrap_err().raw_os_error(), Some(5));
+    assert_eq!(close_checked(pin), Err(rustix::io::Errno::IO));
+    assert_eq!(replacement.sync_all().unwrap_err().raw_os_error(), Some(5));
     assert_eq!(root.sync_all().unwrap_err().raw_os_error(), Some(5));
-    drop((raw, root, pin));
+    drop((raw, root, replacement));
     let _dir = unmount(guard);
     assert!(fs::read(&member).unwrap() == before);
 }
@@ -356,6 +382,7 @@ fn check_corrupt_file_operation(op: impl FnOnce(&fs::File, u64) -> io::Result<()
         .write(true)
         .open(point.join("old"))
         .unwrap();
+    close_checked(f.try_clone().unwrap()).unwrap(); // healthy FLUSH is not final retirement
     let mut b = [0; 1];
     f.read_exact_at(&mut b, MAX_PAYLOAD as u64).unwrap();
     assert_eq!(b, [DATA[0]]);
@@ -396,7 +423,18 @@ fn check_corrupt_file_operation(op: impl FnOnce(&fs::File, u64) -> io::Result<()
         fs::read(&member).unwrap() == before,
         "failed operation changed backing bytes"
     );
-    drop(f);
+    // Linux close on a duplicate reports the flush error; the surviving
+    // description still reaches the fenced backend, rather than a stale FH.
+    assert_eq!(
+        close_checked(f.try_clone().unwrap()),
+        Err(rustix::io::Errno::IO)
+    );
+    assert_eq!(f.sync_all().unwrap_err().raw_os_error(), Some(5));
+    assert_eq!(close_checked(f), Err(rustix::io::Errno::IO));
+    assert!(
+        fs::read(&member).unwrap() == before,
+        "close changed the fenced member"
+    );
     let dir = unmount(guard);
     let m = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
     assert_eq!(

@@ -29,6 +29,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     line_modules['EmitFlushReceipt'] = root / 'apps/tidefs-block-volume-adapter-daemon/src/flush_receipt.rs'
     line_modules['EmitDirectoryObservation'] = member / 'directory_observation.rs'
     line_modules['EmitPinObservation'] = member / 'pin_observation.rs'
+    line_modules['EmitFileEnd'] = adapter / 'file_end.rs'
     line_modules['EmitExtent'] = member / 'edit_extent.rs'
     line_modules['EmitHeldFileEdit'] = member / 'held_file_edit.rs'
     line_modules['EmitRenameRefusal'] = member / 'rename_refusal.rs'
@@ -54,7 +55,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     line_modules['EmitFrontier'] = member / 'allocator_frontier.rs'
     line_modules['EmitNames'] = member / 'directory_names.rs'
     for unit in ('Rename', 'RenameRust', 'DirectoryStream', 'EmitDirectoryStream', 'HeldRoot', 'EmitHeldRoot', 'RenameEffects', 'EmitRenameEffects', 'RenameGeneration', 'EmitRenameGeneration', 'LastLink', 'EmitLastLink',
-                 'PinSweep', 'EmitPinSweep', 'LookupRefs', 'EmitLookupRefs', 'HandleSerial', 'EmitHandleSerial', 'OpenIssue', 'EmitOpenIssue',
+                 'PinSweep', 'EmitPinSweep', 'LookupRefs', 'EmitLookupRefs', 'HandleSerial', 'EmitHandleSerial', 'OpenIssue', 'EmitOpenIssue', 'FileEnd', 'EmitFileEnd',
                  'HandleSession', 'EmitHandleSession', 'PinRefresh', 'EmitPinRefresh', 'FileKey', 'EmitFileKey',
                  'FileRevision', 'EmitFileRevision', 'SparseRow', 'EmitSparseRow', 'SparseRead', 'EmitSparseRead',
                  'SparseSeek', 'EmitSparseSeek', 'FileLength', 'EmitFileLength', 'EditLayout', 'EmitEditLayout',
@@ -87,7 +88,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
             source = here.parent / 'inode-table'
         elif unit == 'Manifest':
             source = here.parent / 'filesystem-manifest'
-        elif unit in ('EditExtent', 'EmitExtent'):
+        elif unit in ('EditExtent', 'EmitExtent', 'FileEnd', 'EmitFileEnd'):
             source = here.parent / 'mount-admission'
         elif unit == 'Resize':
             source = here.parent / 'local-resize'
@@ -218,7 +219,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     theorems += ['HeldRoot.has_exact','HeldRoot.mirrored_exact','HeldRoot.held_exact','HeldRoot.after_exact','TakeoverReceipt.held_successor']
     theorems += ['DirectoryStream.' + t for t in ('next_row', 'resume', 'past_end', 'word_clip', 'cookie_bounds', 'refused_first', 'empty_only_at_end', 'page_resumes')]
     theorems += ['OpenIssue.' + t for t in ('no_room_no_prepare', 'failed_prepare_no_issue', 'success_installs_once', 'preserves_session', 'final_retry')]
-    (work / 'Audit.v').write_text('Require Import OpenIssue DirectoryStream HeldRoot CreateCapacity CreateAdmission CheckedRowVisit VisitProgram LinkAdmission UnlinkAdmission Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority PredecessorCut ImportExtent ImportScan TakeoverBudget TakeoverReview TakeoverGraph TakeoverReceipt CleanTakeover VolumeReceipt VolumeIoReply FlushReceipt VolumeFlush LiveVolumeRead VolumeAdmission VolumeNeighbors VolumeWhole VolumePeers VolumeRootHealth NamespaceBarrier AttachmentPin AttachmentBarrier LiveFileMap FileEditAdmission FileEditReceipt FileEditBytes FileEditAllocation FileEditScope FileEditPreview FileBirth HardLink Unlink Exchange MoveReceipt RenameKeep RenameDispatch RenameGeneration EditExtent UnchangedEdit HeldFileEdit AttachmentObserve PinObservation DetachedPin RenameRefusal DirectoryObservation ReadOnlyDirectory ReadOnlyInode PinEditAdmission.\n' + ''.join(
+    theorems += ['FileEnd.' + t for t in ('wrong_slot_stutters', 'flush_keeps_handle', 'final_release', 'failure_not_a_retry', 'selects_file', 'other_slots_unchanged', 'invalid_keeps_table', 'selected_slot_exact')]
+    (work / 'Audit.v').write_text('Require Import FileEnd OpenIssue DirectoryStream HeldRoot CreateCapacity CreateAdmission CheckedRowVisit VisitProgram LinkAdmission UnlinkAdmission Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority PredecessorCut ImportExtent ImportScan TakeoverBudget TakeoverReview TakeoverGraph TakeoverReceipt CleanTakeover VolumeReceipt VolumeIoReply FlushReceipt VolumeFlush LiveVolumeRead VolumeAdmission VolumeNeighbors VolumeWhole VolumePeers VolumeRootHealth NamespaceBarrier AttachmentPin AttachmentBarrier LiveFileMap FileEditAdmission FileEditReceipt FileEditBytes FileEditAllocation FileEditScope FileEditPreview FileBirth HardLink Unlink Exchange MoveReceipt RenameKeep RenameDispatch RenameGeneration EditExtent UnchangedEdit HeldFileEdit AttachmentObserve PinObservation DetachedPin RenameRefusal DirectoryObservation ReadOnlyDirectory ReadOnlyInode PinEditAdmission.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
