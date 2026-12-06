@@ -195,8 +195,8 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
             return Err(BackendError::ReadOnly);
         }
         let len = count.checked_mul(size).ok_or(BackendError::OutOfBounds)?;
-        self.offset(start, len, size)?;
-        self.write_blocks(start, &vec![0; len], size)?;
+        let off = self.offset(start, len, size)?;
+        self.writer()?.write_zeroes(off, len).map_err(data_error)?;
         Ok(())
     }
 }
