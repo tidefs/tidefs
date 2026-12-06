@@ -78,6 +78,11 @@ fn refusing_a_write_under_space_pressure_keeps_the_old_volume_and_frontier() {
         );
     }
     let last = p.write_volume(VOL, 17, b"ok").unwrap();
+    // Dropping the last data entry still needs metadata for the successor.
+    assert!(matches!(
+        p.write_volume(VOL, 0, &[0; FRAME_BYTES]),
+        Err(Error::NoSpace)
+    ));
     drop(p);
     let m = MemberReader::open(&path, ID).unwrap();
     let v = m.recover_pool(0).unwrap();
@@ -141,7 +146,9 @@ fn interrupted_two_chunk_write_reopens_as_whole_old_or_whole_new_bytes() {
     let mut p = LocalPool::create_new(&path, ID, size).unwrap();
     p.create_volume(VOL, BLOCK).unwrap();
     let old = [0x23; FRAME_BYTES];
-    let new = [0x7d; FRAME_BYTES];
+    // The successor drops the first map entry and replaces the second.
+    let mut new = [0; FRAME_BYTES];
+    new[MAX_PAYLOAD..].fill(0x7d);
     let before = p.write_volume(VOL, 0, &old).unwrap();
     // Next publication will overwrite the parity slot opposite the present tip.
     let primary = (1 + (before.generation.get() + 1) % 2) * BLOCK;
@@ -216,4 +223,39 @@ fn captured_ublk_flush_and_torn_takeover_reopen_without_a_kernel_export() {
         RootCopy::Valid(v.stamp().generation)
     );
     assert_eq!(v.root_pairs()[0].backup, v.root_pairs()[0].primary);
+}
+
+#[test]
+fn sparse_replacement_uses_the_final_map_limit_not_the_old_occupancy() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut pool = LocalPool::create_new(&path, ID, size(100)).unwrap();
+    let chunk = MAX_PAYLOAD;
+    pool.create_volume(VOL, 56 * BLOCK).unwrap();
+    // Fill the 55-entry leaf. The 56th logical chunk is a hole.
+    pool.write_volume(VOL, 0, &vec![0x31; chunk * 30]).unwrap();
+    let full = pool
+        .write_volume(VOL, (chunk * 30) as u64, &vec![0x72; chunk * 25])
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        pool.write_volume(VOL, (chunk * 55) as u64, b"x"),
+        Err(Error::ProfileLimit)
+    ));
+    assert!(std::fs::read(&path).unwrap() == before);
+    let mut patch = vec![0; chunk + 1];
+    patch[chunk] = 0xb3;
+    let swapped = pool.write_volume(VOL, (chunk * 54) as u64, &patch).unwrap();
+    assert_eq!(swapped.generation.get(), full.generation.get() + 1);
+    drop(pool);
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let view = reader.recover_pool(swapped.generation.get()).unwrap();
+    let mut expected = vec![0x72; chunk];
+    expected.extend_from_slice(&patch);
+    expected.resize(chunk * 3, 0);
+    assert_eq!(
+        view.read_volume(VOL, (chunk * 53) as u64, chunk * 3)
+            .unwrap(),
+        expected
+    );
 }

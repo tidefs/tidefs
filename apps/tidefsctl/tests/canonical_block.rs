@@ -894,3 +894,59 @@ fn shared_read_only_exports_need_no_takeover_space_or_descriptor_repair() {
         "read-only export changed member bytes"
     );
 }
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn direct_zero_overwrite_preserves_tail_at_exact_append_budget() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use tidefs_canonical_frame::FRAME_BYTES;
+    use tidefs_local_member::MemberReader;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let member = t.path().join("member");
+    let mut pool =
+        LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 15 * FRAME_BYTES as u64).unwrap();
+    pool.create_volume(VOL, 8192).unwrap();
+    let mut expected = vec![0; 8192];
+    expected[..4096].fill(0x71);
+    expected[4096..4100].copy_from_slice(b"tail");
+    let prior = pool.write_volume(VOL, 0, &expected[..4100]).unwrap();
+    // One replacement data frame (the second chunk still has a tail),
+    // plus map, catalog and allocator. Two data frames cannot fit.
+    assert_eq!(
+        pool.view().unwrap().remaining_append_bytes(),
+        4 * FRAME_BYTES as u64
+    );
+    drop(pool);
+    let (mut server, dev, sys) = attach(&member, prior.generation.get());
+    let direct = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(rustix::fs::OFlags::DIRECT.bits() as i32)
+        .open(Path::new("/dev").join(sys.file_name().unwrap()))
+        .unwrap();
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    let zeros = Page([0; 4096]);
+    direct
+        .write_all_at(&zeros.0, 0)
+        .expect("ordinary zero overwrite should fit one data frame and three metadata frames");
+    direct.sync_all().unwrap();
+    expected[..4096].fill(0);
+    let mut out = Page([1; 4096]);
+    for i in 0..2 {
+        direct.read_exact_at(&mut out.0, (i * 4096) as u64).unwrap();
+        assert_eq!(&out.0, &expected[i * 4096..(i + 1) * 4096]);
+    }
+    server.0.kill().unwrap();
+    assert!(!server.0.wait().unwrap().success());
+    drop((direct, dev, server));
+    let reader = MemberReader::open(&member, ID).unwrap();
+    let view = reader.recover_pool(prior.generation.get() + 2).unwrap();
+    assert_eq!(view.stamp().generation.get(), prior.generation.get() + 2);
+    assert_eq!(view.remaining_append_bytes(), 0);
+    assert_eq!(view.read_volume(VOL, 0, 8192).unwrap(), expected);
+}
