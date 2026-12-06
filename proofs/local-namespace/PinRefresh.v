@@ -74,3 +74,16 @@ Proof.
   rewrite refresh_lookup. destruct result; rewrite H; cbn in *; congruence.
 Qed.
 End Refresh.
+
+(* The adapter may return any success token. Only the owner's completed
+   receipt, not the result of writing a label, selects the refresh branch. *)
+Definition outcome_of {H} (report:option H) := match report with Some _=>Returned|None=>Failed end.
+Section Receipt.
+Context {S I D R H:Type} (es:forall a b:S,{a=b}+{a<>b}) (ei:forall a b:I,{a=b}+{a<>b}) (er:forall a b:R,{a=b}+{a<>b}) (root:D->R) (owner:R->I).
+Variables (versions:I->D) (i:I) (fresh:D) (rows:list(@binding S I D)).
+Definition after_report (report:option H) := edited er root (outcome_of report) (root(versions i)) fresh rows.
+Lemma refusal_preserves_rows : after_report None=rows. Proof. reflexivity. Qed.
+Theorem serial_after_report report h row : Forall (agrees root owner versions) rows -> owner(root(versions i))=i -> inspect es h rows=Some row ->
+ option_map data (inspect es h (after_report report))=Some(match report with None=>versions(inode row)|Some _=>if ei (inode row) i then fresh else versions(inode row) end).
+Proof. intros A K E;unfold after_report;rewrite (open_observation es ei er root owner _ _ _ _ _ _ _ A K E);destruct report;reflexivity. Qed.
+End Receipt.

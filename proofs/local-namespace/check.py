@@ -143,7 +143,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 'absent_quiescent', 'live_protected', 'slot_exact', 'map_refines',
                 'serial_exact', 'serial_refused', 'serial_bounds', 'strictly_fresh', 'issued_owned', 'sweep_rows_owned',
                 'token_identity', 'stale_session_stutters', 'current_session_result', 'current_session_effect',
-                'predecessor_exact', 'edit_one_exact', 'refresh_preserves', 'refresh_lookup', 'open_observation',
+                'predecessor_exact', 'edit_one_exact', 'refresh_preserves', 'refresh_lookup', 'open_observation', 'PinRefresh.refusal_preserves_rows', 'PinRefresh.serial_after_report',
                 'little_width', 'little_bytes', 'little_round_trip', 'u64_capacity', 'object_width', 'object_round_trip',
                 'key_owner', 'key_exact', 'foreign_key_rejected', 'window_exact', 'future_exact', 'before_birth_exact',
                 'file_window_exact', 'cow_window', 'no_future_chunk', 'hole_fields_exact', 'reference_only', 'hole_stride',
