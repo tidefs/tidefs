@@ -60,6 +60,11 @@ volume_cache` exercises the implementation on three real member files: it
 checks placement-independent logical identity, a verified warm hit, refusal
 after recall, and that discarded fills cannot mask a later media error.
 
+`recalled_source_preserves_setup_and_pending_sink` connects the submission
+gate to the one-session peer model: even a ready session cannot submit after
+source recall. Finishing that unposted source use is not a completion on the
+sink's queue. Without a matching local report, the posted sink remains pinned.
+
 `WriterWait.v` checks an arbitrary waiting interval. If a reader reservation
 was present and no committed matching return occurs, unrelated releases,
 recalls, arrivals and writer activation attempts cannot make that reader go

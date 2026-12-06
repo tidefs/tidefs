@@ -61,13 +61,33 @@ async fn source() {
     signal(&mut ctl, b'R').await;
     expect(&mut ctl, b'C').await;
     assert_eq!(ticket(&ids, &w).await, t);
-    // The sink has closed; the source has not yet consumed its own recall.
-    // Force the host to check zero data packets before permitting this one post.
+    // The sink has closed. The switch chooses which side of local source
+    // recall the post sees. Only the authenticated poll can close that gate.
     println!("S9-FLIGHT-CLOSED");
     std::io::stdout().flush().unwrap();
-    serial("SEND-ALLOWED");
-    let mut sent = send.post().unwrap();
-    assert_eq!(poll(&mut sent, &mut []).unwrap(), Progress::Sent);
+    let mut order = String::new();
+    std::io::stdin().read_line(&mut order).unwrap();
+    let outcome = match order.trim_end() {
+        "RECALL-SOURCE" => {
+            assert!(matches!(
+                live(&ids, async |i| src.c.poll_recall(i, &src.h, o.serial).await)
+                    .await
+                    .1,
+                RecallPoll::Draining
+            ));
+            assert!(
+                send.post().is_err(),
+                "recalled source posted its prepared SEND"
+            );
+            b'F'
+        }
+        "SEND-ALLOWED" => {
+            let mut sent = send.post().unwrap();
+            assert_eq!(poll(&mut sent, &mut []).unwrap(), Progress::Sent);
+            b'S'
+        }
+        _ => panic!("unknown source schedule"),
+    };
     let (_, RecallPoll::Ready(p)) =
         live(&ids, async |i| src.c.poll_recall(i, &src.h, o.serial).await).await
     else {
@@ -75,7 +95,7 @@ async fn source() {
     };
     let (_, idx) = live(&ids, async |i| src.c.finish_return(i, &p).await).await;
     assert_eq!(ticket(&ids, &w).await, t);
-    signal(&mut ctl, b'S').await;
+    signal(&mut ctl, outcome).await;
     expect(&mut ctl, b'L').await;
     assert_eq!(ticket(&ids, &w).await, t);
     signal(&mut ctl, b'G').await;
@@ -160,13 +180,39 @@ async fn sink() {
     assert_eq!(rx.poll(&mut out).unwrap(), Progress::Pending);
     assert!(out.iter().all(|b| *b == 0x55));
     signal(&mut ctl, b'C').await;
-    expect(&mut ctl, b'S').await;
-    // A matched WC, full-length canonical frame and live cache pin reach the
-    // publication gate. Timeout or an unrelated provider error cannot pass.
-    assert!(matches!(
-        poll(&mut rx, &mut out),
-        Err(Error::Read(CacheReadError::Gate(_)))
-    ));
+    match timeout(Duration::from_secs(30), ctl.read_u8())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        b'S' => {
+            // A full matched frame reaches the closed publication gate.
+            assert!(matches!(
+                poll(&mut rx, &mut out),
+                Err(Error::Read(CacheReadError::Gate(_)))
+            ));
+        }
+        b'F' => {
+            // Source refusal and even its committed return cannot complete
+            // our receive. The dedicated local CQ must report its flush.
+            assert_eq!(rx.poll(&mut out).unwrap(), Progress::Pending);
+            let mut drain = rx.discard_receive().unwrap();
+            assert!(matches!(
+                live(&ALL, async |i| n.c.poll_recall(i, &n.h, o.serial).await)
+                    .await
+                    .1,
+                RecallPoll::Draining
+            ));
+            assert_eq!(
+                drain
+                    .wait_until(std::time::Instant::now() + Duration::from_secs(5))
+                    .unwrap(),
+                tidefs_rdma_stage::peer::DiscardedReceive::Flushed
+            );
+            println!("five guests: source refused the prepared SEND; sink still pinned after source return and locally matched its flushed receive");
+        }
+        other => panic!("unexpected source result {other}"),
+    }
     assert!(out.iter().all(|b| *b == 0x55));
     let (_, RecallPoll::Ready(p)) =
         live(&ALL, async |i| n.c.poll_recall(i, &n.h, o.serial).await).await
@@ -199,5 +245,5 @@ async fn sink() {
     .await;
     println!("S9-SINK-RETURNED");
     std::io::stdout().flush().unwrap();
-    println!("five guests: posted receive pending before and after recall, late WC refused; sentinel unchanged and exact frame still missing under fresh grant; sink returned at {idx}");
+    println!("five guests: posted receive drained without publication; sentinel unchanged and exact frame still missing under fresh grant; sink returned at {idx}");
 }

@@ -27,15 +27,23 @@ class RxeLinkTest(unittest.TestCase):
         msg = bytearray(62)
         msg[12:14], msg[20], msg[56:58] = b'\x86\xdd', 17, (4791).to_bytes(2, 'big')
         with self.assertRaises(RuntimeError):
-            link.allow_send(0)
+            link.source_step(0)
         for phase in (0, 1):
             with self.assertRaises(RuntimeError):
                 link.observe(phase, 4, 5, msg)
-        link.allow_send(1)
+        self.assertEqual(link.source_step(1), b'SEND-ALLOWED')
         with self.assertRaises(RuntimeError):
-            link.allow_send(1)
+            link.source_step(1)
         link.observe(1, 4, 5, msg)
         self.assertEqual(dict(link.packets), {(1, 4, 5): 1})
+
+    def test_recalled_source_must_not_send_even_after_the_schedule_signal(self):
+        link = RxeLink(flight=True, no_send=True)
+        self.assertEqual(link.source_step(1), b'RECALL-SOURCE')
+        frame = bytearray(62)
+        frame[12:14], frame[20], frame[56:58] = b'\x86\xdd', 17, (4791).to_bytes(2, 'big')
+        with self.assertRaises(RuntimeError):
+            link.observe(1, 4, 5, frame)
 
     def test_dead_source_must_not_send_payload(self):
         link = RxeLink(loss=True)

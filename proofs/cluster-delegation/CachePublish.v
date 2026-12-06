@@ -1,6 +1,7 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import List PeanoNat Bool Lia.
 Require Import Holder StageDrain.
+Require PeerFrame.
 Import ListNotations.
 
 (* The recovered map and the pinned grant must agree; the cache only holds
@@ -45,3 +46,18 @@ Proof. intro P. split.
  - apply no_matching_completion_no_return; [exact P|simpl; intuition discriminate].
  - change (publishable (run (trace posted g id Pending [Successful posted]) (recall h g))
      g selected staged = false). apply recalled_fill_cannot_publish. lia. Qed.
+
+(* One prepared, authenticated SEND. The local read gate is checked again at
+   submission; Ready is session evidence, not permission to bypass this check.
+   The sink's CQ remains its own even if the source cancels its idle use. *)
+Definition submit_prepared source grant frame sid setup :=
+ if publishable source grant frame frame then
+   PeerFrame.apply sid setup (PeerFrame.PostSend sid) else setup.
+Theorem recalled_source_preserves_setup_and_pending_sink source sg src_events frame sid setup
+ sink rg id posted reports : pinned sink rg id ->
+ Forall (fun r => classify_discard true posted r <> Successful posted) reports ->
+ submit_prepared (run src_events (recall source sg)) sg frame sid setup=setup /\
+ can_return (run (trace posted rg id Pending (map (classify_discard true posted) reports)) sink) rg=false.
+Proof. intros P H. split.
+ - unfold submit_prepared. rewrite recalled_fill_cannot_publish by lia. reflexivity.
+ - now apply discard_without_evidence_keeps_pin. Qed.

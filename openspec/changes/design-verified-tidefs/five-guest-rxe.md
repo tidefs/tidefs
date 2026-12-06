@@ -156,12 +156,21 @@ instead of `--rxe` to `private_link.py`.
    frame is still missing. A timeout, provider error or malformed frame would
    not satisfy the test.
 
-Four fresh runs passed this ordering. A separate scripted-provider check
-covers the opposite delivery order: if the source observes its recall before
-`PreparedSend::post`, only the receive reaches the provider. Abandoning that
-unmatched receive does not release the sink's pin. The [model](../../../proofs/cluster-delegation/CachePublish.v)
-separates local completion from permission to publish; it assumes trusted
-completion attribution, not an election or a device implementation.
+### Recall the source before it submits the prepared send
+
+Run the same `flight::source` and `flight::sink` guest images with
+`private_link.py --rxe-no-send`. The switch selects the order; only a poll of
+an authenticated voter closes the source grant. With the sink receive posted
+and both grants recalled, the source attempts its prepared SEND. The local
+gate refuses it before the provider post. The source can then return its own
+grant, but the writer still has the same waiting ticket.
+
+The sink sees the receive still pending after the source return. It requests a
+flush and remains pinned until it consumes the matching flushed work completion
+from its own queue. No bytes reach the application or cache. Only the sink's
+committed return admits the writer. Three fresh runs saw no RoCEv2 packets
+between the guests. The late-send profile above, using the same images, saw
+traffic in both directions. Neither test establishes physical NIC behavior.
 
 ## Stop the source before its send
 

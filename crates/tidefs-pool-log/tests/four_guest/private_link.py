@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Private guest Ethernet fixture; no host interface, NAT or packet capture.
 
-Usage: python3 private_link.py [--partition | --restart | --rxe | --rxe-attach | --rxe-flight | --rxe-loss | --holder-saved | --holder-pinned] BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
+Usage: python3 private_link.py [--partition | --restart | --rxe | --rxe-attach | --rxe-flight | --rxe-no-send | --rxe-loss | --holder-saved | --holder-pinned] BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
 BOOT takes kernel, initrd, inherited datagram FD, MAC. Its stdin/stdout are
 one VM's serial console. IMAGE_DIR contains guest1.gz through guest4.gz (also guest5.gz for RXE or holder restart). Holder restart needs guest5-reopen.gz.
 """
@@ -188,8 +188,7 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None, holde
                             procs[5].stdin.flush()
                             continue
                         if i == 4 and line == b'S9-FLIGHT-CLOSED':
-                            rxe.allow_send(len(stopped))
-                            procs[4].stdin.write(b'SEND-ALLOWED\n')
+                            procs[4].stdin.write(rxe.source_step(len(stopped)) + b'\n')
                             procs[4].stdin.flush()
                         if i == 5 and line == b'S9-SINK-RETURNED':
                             require(len(stopped) == 1 and not rxe.returned, 'unexpected sink milestone')
@@ -250,9 +249,10 @@ if __name__ == '__main__':
         from restart_disks import Restart
         restart = Restart()
         args = args[1:]
-    elif args[:1] in (['--rxe'], ['--rxe-attach'], ['--rxe-flight'], ['--rxe-loss']):
+    elif args[:1] in (['--rxe'], ['--rxe-attach'], ['--rxe-flight'], ['--rxe-no-send'], ['--rxe-loss']):
         from rxe_link import RxeLink
-        rxe = RxeLink(flight=args[0] == '--rxe-flight', loss=args[0] == '--rxe-loss', attach=args[0] == '--rxe-attach')
+        rxe = RxeLink(flight=args[0] in ('--rxe-flight', '--rxe-no-send'), no_send=args[0] == '--rxe-no-send',
+                      loss=args[0] == '--rxe-loss', attach=args[0] == '--rxe-attach')
         args = args[1:]
     elif args[:1] in (['--holder-saved'], ['--holder-pinned']):
         from holder_restart import HolderRestart
