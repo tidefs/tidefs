@@ -250,8 +250,8 @@ pub mod consts {
     #[cfg(feature = "abi-7-17")]
     pub const FUSE_RELEASE_FLOCK_UNLOCK: u32 = 1 << 1;
 
-    // Getattr flags
-    #[cfg(feature = "abi-7-9")]
+    // The Linux decoder also handles peers negotiating a legacy minor.
+    #[cfg(any(target_os = "linux", feature = "abi-7-9"))]
     pub const FUSE_GETATTR_FH: u32 = 1 << 0;
 
     // Lock flags

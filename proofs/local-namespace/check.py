@@ -29,6 +29,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     line_modules['EmitFlushReceipt'] = root / 'apps/tidefs-block-volume-adapter-daemon/src/flush_receipt.rs'
     line_modules['EmitDirectoryObservation'] = member / 'directory_observation.rs'
     line_modules['EmitPinObservation'] = member / 'pin_observation.rs'
+    line_modules['EmitAttrTarget'] = root / 'crates/tidefs-fuser/src/attr_target.rs'
     line_modules['EmitFileEnd'] = adapter / 'file_end.rs'
     line_modules['EmitExtent'] = member / 'edit_extent.rs'
     line_modules['EmitHeldFileEdit'] = member / 'held_file_edit.rs'
@@ -55,7 +56,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     line_modules['EmitFrontier'] = member / 'allocator_frontier.rs'
     line_modules['EmitNames'] = member / 'directory_names.rs'
     for unit in ('Rename', 'RenameRust', 'DirectoryStream', 'EmitDirectoryStream', 'HeldRoot', 'EmitHeldRoot', 'RenameEffects', 'EmitRenameEffects', 'RenameGeneration', 'EmitRenameGeneration', 'LastLink', 'EmitLastLink',
-                 'PinSweep', 'EmitPinSweep', 'LookupRefs', 'EmitLookupRefs', 'HandleSerial', 'EmitHandleSerial', 'OpenIssue', 'EmitOpenIssue', 'FileEnd', 'EmitFileEnd',
+                 'PinSweep', 'EmitPinSweep', 'LookupRefs', 'EmitLookupRefs', 'HandleSerial', 'EmitHandleSerial', 'OpenIssue', 'EmitOpenIssue', 'FileEnd', 'EmitFileEnd', 'AttrTarget', 'EmitAttrTarget', 'AttrAdmission', 'EmitAttrAdmission',
                  'HandleSession', 'EmitHandleSession', 'PinRefresh', 'EmitPinRefresh', 'FileKey', 'EmitFileKey',
                  'FileRevision', 'EmitFileRevision', 'SparseRow', 'EmitSparseRow', 'SparseRead', 'EmitSparseRead',
                  'SparseSeek', 'EmitSparseSeek', 'FileLength', 'EmitFileLength', 'EditLayout', 'EmitEditLayout',
@@ -88,7 +89,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
             source = here.parent / 'inode-table'
         elif unit == 'Manifest':
             source = here.parent / 'filesystem-manifest'
-        elif unit in ('EditExtent', 'EmitExtent', 'FileEnd', 'EmitFileEnd'):
+        elif unit in ('EditExtent', 'EmitExtent', 'FileEnd', 'EmitFileEnd', 'AttrTarget', 'EmitAttrTarget', 'AttrAdmission', 'EmitAttrAdmission'):
             source = here.parent / 'mount-admission'
         elif unit == 'Resize':
             source = here.parent / 'local-resize'
@@ -102,7 +103,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
                 artifact.write_bytes(expected)
             elif artifact.read_bytes() != expected:
                 raise SystemExit(f'{artifact.name} differs from shared root reader')
-    subprocess.run(['rocqchk', '-silent', 'EmitOpenIssue', 'EmitDirectoryStream', 'EmitDirectoryObservation', 'EmitRenameRefusal', 'EmitDetachedPin', 'EmitPinObservation', 'EmitAttachmentPin', 'EmitExtent', 'EmitUnchangedEdit', 'EmitHeldFileEdit', 'RenameDispatch', 'EmitRenameGeneration', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence', 'EmitLeaf', 'EmitCatalog', 'EmitFileMapWire', 'EmitFileMapScan', 'EmitRecoveredRead', 'EmitFrame', 'EmitStagedMap', 'EmitEditReadback', 'EmitCrashFileView', 'EmitNamespacePath', 'SelectedFile', 'EmitLiveGraph', 'EmitFilesystemTrace', 'EmitPoolTrace', 'EmitLinkedRows', 'EmitInodeWriter', 'EmitManifestAppend', 'EmitCatalogWrite', 'EmitVolumeMapWrite', 'EmitVolumeRange', 'EmitVolumeAppend', 'EmitVolumePublication', 'VolumeCut', 'SelectedRepair', *line_modules], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitAttrAdmission', 'EmitOpenIssue', 'EmitDirectoryStream', 'EmitDirectoryObservation', 'EmitRenameRefusal', 'EmitDetachedPin', 'EmitPinObservation', 'EmitAttachmentPin', 'EmitExtent', 'EmitUnchangedEdit', 'EmitHeldFileEdit', 'RenameDispatch', 'EmitRenameGeneration', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitLookupRefs', 'EmitHandleSerial', 'EmitHandleSession', 'EmitPinRefresh', 'EmitFileKey', 'EmitFileRevision', 'EmitSparseRow', 'EmitSparseRead', 'EmitSparseSeek', 'EmitFileLength', 'EmitEditLayout', 'EmitEditBytes', 'EmitEditReuse', 'EmitEditPreflight', 'EmitEditReserve', 'EmitEditPublication', 'EmitEditFence', 'EmitLeaf', 'EmitCatalog', 'EmitFileMapWire', 'EmitFileMapScan', 'EmitRecoveredRead', 'EmitFrame', 'EmitStagedMap', 'EmitEditReadback', 'EmitCrashFileView', 'EmitNamespacePath', 'SelectedFile', 'EmitLiveGraph', 'EmitFilesystemTrace', 'EmitPoolTrace', 'EmitLinkedRows', 'EmitInodeWriter', 'EmitManifestAppend', 'EmitCatalogWrite', 'EmitVolumeMapWrite', 'EmitVolumeRange', 'EmitVolumeAppend', 'EmitVolumePublication', 'VolumeCut', 'SelectedRepair', *line_modules], cwd=work, check=True)
     theorems = ['PinEditAdmission.refusal_exact','PinEditAdmission.permission_exact','PinEditAdmission.map_exact','PinEditAdmission.refused','PinEditAdmission.confirmed_cut','PinEditAdmission.authorized','PinEditAdmission.unreadable_fences',
                 'ReadOnlyInode.missing','ReadOnlyInode.present','ReadOnlyInode.no_alias_if_missing','ReadOnlyInode.verified_exact','ReadOnlyInode.dispatch_absent','ReadOnlyInode.dispatch_ready','ReadOnlyInode.stat_bound','ReadOnlyInode.read_bound','ReadOnlyInode.seek_bound',
                 'ReadOnlyDirectory.accepted','ReadOnlyDirectory.mounted','ReadOnlyDirectory.answers_both','ReadOnlyDirectory.cannot_fall_back',
@@ -220,7 +221,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
     theorems += ['DirectoryStream.' + t for t in ('next_row', 'resume', 'past_end', 'word_clip', 'cookie_bounds', 'refused_first', 'empty_only_at_end', 'page_resumes')]
     theorems += ['OpenIssue.' + t for t in ('no_room_no_prepare', 'failed_prepare_no_issue', 'success_installs_once', 'preserves_session', 'final_retry')]
     theorems += ['FileEnd.' + t for t in ('wrong_slot_stutters', 'flush_keeps_handle', 'final_release', 'failure_not_a_retry', 'selects_file', 'other_slots_unchanged', 'invalid_keeps_table', 'selected_slot_exact')]
-    (work / 'Audit.v').write_text('Require Import FileEnd OpenIssue DirectoryStream HeldRoot CreateCapacity CreateAdmission CheckedRowVisit VisitProgram LinkAdmission UnlinkAdmission Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority PredecessorCut ImportExtent ImportScan TakeoverBudget TakeoverReview TakeoverGraph TakeoverReceipt CleanTakeover VolumeReceipt VolumeIoReply FlushReceipt VolumeFlush LiveVolumeRead VolumeAdmission VolumeNeighbors VolumeWhole VolumePeers VolumeRootHealth NamespaceBarrier AttachmentPin AttachmentBarrier LiveFileMap FileEditAdmission FileEditReceipt FileEditBytes FileEditAllocation FileEditScope FileEditPreview FileBirth HardLink Unlink Exchange MoveReceipt RenameKeep RenameDispatch RenameGeneration EditExtent UnchangedEdit HeldFileEdit AttachmentObserve PinObservation DetachedPin RenameRefusal DirectoryObservation ReadOnlyDirectory ReadOnlyInode PinEditAdmission.\n' + ''.join(
+    theorems += ['AttrTarget.flagged_exact', 'AttrTarget.modern_requires_body', 'AttrTarget.legacy_node_only', 'AttrAdmission.bare_inspects', 'AttrAdmission.explicit_exact']
+    (work / 'Audit.v').write_text('Require Import AttrTarget AttrAdmission FileEnd OpenIssue DirectoryStream HeldRoot CreateCapacity CreateAdmission CheckedRowVisit VisitProgram LinkAdmission UnlinkAdmission Rename RenameRust RenameEffects LastLink PinSweep LookupRefs HandleSerial HandleSession PinRefresh FileKey FileRevision SparseRow SparseRead SparseSeek FileLength EditLayout EditBytes EditReuse EditPreflight EditReserve EditPublication EditFence EditRows FileMapWire FileMapCanonical RecoveredRead StagedMap EditReadback CrashFileView NamespacePath SelectedFile LiveGraph FilesystemTrace PoolTrace LinkedRows InodeWriter ManifestAppend CatalogWrite VolumeMapWrite VolumeRange VolumeAppend VolumePublication VolumeCut LabelReview GenesisScan SelectedRepair RepairReview RepairAuthority PredecessorCut ImportExtent ImportScan TakeoverBudget TakeoverReview TakeoverGraph TakeoverReceipt CleanTakeover VolumeReceipt VolumeIoReply FlushReceipt VolumeFlush LiveVolumeRead VolumeAdmission VolumeNeighbors VolumeWhole VolumePeers VolumeRootHealth NamespaceBarrier AttachmentPin AttachmentBarrier LiveFileMap FileEditAdmission FileEditReceipt FileEditBytes FileEditAllocation FileEditScope FileEditPreview FileBirth HardLink Unlink Exchange MoveReceipt RenameKeep RenameDispatch RenameGeneration EditExtent UnchangedEdit HeldFileEdit AttachmentObserve PinObservation DetachedPin RenameRefusal DirectoryObservation ReadOnlyDirectory ReadOnlyInode PinEditAdmission.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
@@ -250,6 +252,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-rename-') as tmp:
         ('hole-row.out', member / 'hole_row.inc'), ('file-revision.out', member / 'file_revision.inc'), ('file-key.out', member / 'file_key.inc'), ('pin-refresh.out', member / 'pin_refresh.inc'), ('handle-inspect.out', member / 'handle_inspect.inc'), ('handle-close.out', member / 'handle_close.inc'),
         ('handle-serial.out', member / 'handle_serial.inc'), ('last-link.out', member / 'last_link.inc'), ('pin-sweep.out', member / 'pin_sweep.inc'),
         ('open-issue.out', adapter / 'open_issue.inc'),
+        ('attr-admission.out', adapter / 'attr_admission.inc'),
         ('directory-full.out', adapter / 'directory_full.inc'),
         ('directory-suffix.out', adapter / 'directory_suffix.inc'),
         ('pin-external.out', adapter / 'pin_external.inc'), ('lookup-update.out', adapter / 'lookup_update.inc'),

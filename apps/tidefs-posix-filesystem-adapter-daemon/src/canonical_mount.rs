@@ -157,6 +157,76 @@ mod linux {
     }
     #[test]
     #[ignore = "requires TMPDIR on an admitted local filesystem"]
+    fn getattr_targets_the_handle_owner_after_replacement() {
+        use tidefs_canonical_frame::FRAME_BYTES;
+        use tidefs_local_member::{LocalPool, RenameMode, LABEL_AREA_BYTES};
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let dataset = DatasetId([4; 16]);
+        let mut pool =
+            LocalPool::create_new(&member, id, 2 * LABEL_AREA_BYTES + 48 * FRAME_BYTES as u64)
+                .unwrap();
+        pool.create_filesystem(dataset).unwrap();
+        pool.create_file(dataset, b"name", b"old").unwrap();
+        let tip = pool.create_file(dataset, b"tmp", b"replacement").unwrap();
+        drop(pool);
+        let mut view =
+            AttachedNamespace::writable(&member, id, dataset, tip.generation.get()).unwrap();
+        let old = view.lookup(b"name").unwrap().get();
+        let new = view.lookup(b"tmp").unwrap().get();
+        let mut a = Adapter {
+            view,
+            last_issued: 0,
+            handles: BTreeMap::new(),
+            lookups: BTreeMap::new(),
+            uid: 0,
+            gid: 0,
+        };
+        let old_fh = a.open_file(old, libc::O_RDONLY).unwrap();
+        let new_fh = a.open_file(new, libc::O_RDWR).unwrap();
+        let dir_fh = a.register(Open::Directory(vec![])).unwrap();
+        a.view.rename(b"tmp", b"name", RenameMode::Replace).unwrap();
+        for (ino, handle, size, links) in [
+            (old, Some(old_fh), 3, 0),
+            (new, Some(new_fh), 11, 1),
+            (old, None, 3, 0),
+            (new, None, 11, 1),
+            (ROOT, Some(dir_fh), 0, 2),
+        ] {
+            let attr = a.attr_target(ino, handle).unwrap();
+            assert_eq!((attr.ino, attr.size, attr.nlink), (ino, size, links));
+        }
+        for (ino, fh) in [
+            (old, new_fh),
+            (new, old_fh),
+            (ROOT, old_fh),
+            (new, dir_fh),
+            (new, u64::MAX),
+        ] {
+            assert_eq!(a.attr_target(ino, Some(fh)).unwrap_err(), libc::EBADF);
+        }
+        // A corrupt file slot with the root's reserved number is not a directory.
+        let bad_root = a
+            .register(Open::File {
+                ino: ROOT,
+                mode: libc::O_RDONLY,
+            })
+            .unwrap();
+        assert_eq!(
+            a.attr_target(ROOT, Some(bad_root)).unwrap_err(),
+            libc::EBADF
+        );
+        a.handles.remove(&new_fh);
+        assert_eq!(a.attr_target(new, Some(new_fh)).unwrap_err(), libc::EBADF);
+        assert_eq!(a.attr_target(new, None).unwrap().size, 11);
+    }
+
+    #[test]
+    #[ignore = "requires TMPDIR on an admitted local filesystem"]
     fn final_release_preserves_barrier_error_and_retires_only_the_requested_file() {
         use fuser::Reply;
         use std::os::unix::fs::FileExt;
@@ -395,6 +465,18 @@ mod linux {
                 lookup_refs::account(&mut self.lookups, ino, lookup_refs::Event::EntryReply);
             }
         }
+        fn directory_slot(&self, fh: u64) -> Option<&[(Vec<u8>, NonZeroU64)]> {
+            match self.handles.get(&fh) {
+                Some(Open::Directory(names)) => Some(names),
+                _ => None,
+            }
+        }
+        fn attr_target(&mut self, ino: u64, fh: Option<u64>) -> Result<FileAttr, i32> {
+            if !include!("attr_admission.inc") {
+                return Err(libc::EBADF);
+            }
+            self.attr(ino)
+        }
         fn file_slot(&self, ino: u64, fh: u64) -> Option<(NonZeroU64, i32)> {
             let binding = match self.handles.get(&fh) {
                 Some(Open::File { ino, mode }) => Some((*ino, *mode)),
@@ -540,8 +622,17 @@ mod linux {
                 fuser::consts::FOPEN_DIRECT_IO,
             )
         }
-        fn getattr(&mut self, _: &Request<'_>, ino: u64, r: ReplyAttr) {
-            match self.attr(ino) {
+        fn getattr(&mut self, req: &Request<'_>, ino: u64, r: ReplyAttr) {
+            self.getattr_with_handle(req, ino, None, r)
+        }
+        fn getattr_with_handle(
+            &mut self,
+            _: &Request<'_>,
+            ino: u64,
+            fh: Option<u64>,
+            r: ReplyAttr,
+        ) {
+            match self.attr_target(ino, fh) {
                 Ok(a) => r.attr(&Duration::ZERO, &a),
                 Err(e) => r.error(e),
             }
@@ -829,7 +920,7 @@ mod linux {
             }
         }
         fn readdir(&mut self, _: &Request<'_>, ino: u64, fh: u64, offset: i64, r: ReplyDirectory) {
-            let Some(Open::Directory(names)) = self.handles.get(&fh) else {
+            let Some(names) = self.directory_slot(fh) else {
                 return r.error(libc::EBADF);
             };
             if ino != ROOT {
@@ -841,7 +932,7 @@ mod linux {
             directory_page(names, offset, r)
         }
         fn releasedir(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: i32, r: ReplyEmpty) {
-            if ino != ROOT || !matches!(self.handles.get(&fh), Some(Open::Directory(_))) {
+            if ino != ROOT || self.directory_slot(fh).is_none() {
                 return r.error(libc::EBADF);
             }
             self.handles.remove(&fh);
@@ -859,7 +950,7 @@ mod linux {
             self.finish_file(ino, fh, file_end::Operation::Flush, r)
         }
         fn fsyncdir(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: bool, r: ReplyEmpty) {
-            if ino != ROOT || !matches!(self.handles.get(&fh), Some(Open::Directory(_))) {
+            if ino != ROOT || self.directory_slot(fh).is_none() {
                 return r.error(libc::EBADF);
             }
             match self.view.barrier(None) {

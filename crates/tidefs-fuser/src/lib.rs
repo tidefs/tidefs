@@ -64,6 +64,8 @@ use std::cmp::min;
 
 pub mod abort;
 pub mod access;
+#[cfg(target_os = "linux")]
+mod attr_target;
 mod channel;
 pub mod copy_file_range;
 pub mod create;
@@ -454,6 +456,18 @@ pub trait Filesystem {
     fn getattr(&mut self, _req: &Request<'_>, ino: u64, reply: ReplyAttr) {
         warn!("[Not Implemented] getattr(ino: {ino:#x?})");
         reply.error(ENOSYS);
+    }
+
+    /// Get attributes, preserving the optional handle on Linux. Existing
+    /// inode-based filesystems may continue to implement only `getattr`.
+    fn getattr_with_handle(
+        &mut self,
+        req: &Request<'_>,
+        ino: u64,
+        _fh: Option<u64>,
+        reply: ReplyAttr,
+    ) {
+        self.getattr(req, ino, reply);
     }
 
     /// Set file attributes.

@@ -337,8 +337,23 @@ mod op {
     #[derive(Debug)]
     pub struct GetAttr<'a> {
         header: &'a fuse_in_header,
+        #[cfg(target_os = "linux")]
+        body: &'a [u8],
     }
     impl_request!(GetAttr<'_>);
+
+    #[cfg(target_os = "linux")]
+    impl GetAttr<'_> {
+        pub(crate) fn file_handle(&self, minor: u32) -> Result<Option<u64>, crate::ll::Errno> {
+            // Linux fuse_getattr_in: flags, padding, fh, in native byte order.
+            let body = self.body.get(..16).map(|b| {
+                let flags = u32::from_ne_bytes(b[..4].try_into().unwrap());
+                let fh = u64::from_ne_bytes(b[8..16].try_into().unwrap());
+                (flags & FUSE_GETATTR_FH != 0, fh)
+            });
+            crate::attr_target::decode(minor >= 9, body).map_err(crate::ll::Errno::from_i32)
+        }
+    }
 
     /// Set file attributes.
     #[derive(Debug)]
@@ -1720,7 +1735,11 @@ mod op {
                 header,
                 arg: data.fetch()?,
             }),
-            fuse_opcode::FUSE_GETATTR => Operation::GetAttr(GetAttr { header }),
+            fuse_opcode::FUSE_GETATTR => Operation::GetAttr(GetAttr {
+                header,
+                #[cfg(target_os = "linux")]
+                body: data.fetch_all(),
+            }),
             fuse_opcode::FUSE_SETATTR => Operation::SetAttr(SetAttr {
                 header,
                 arg: data.fetch()?,
@@ -2506,13 +2525,39 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(target_os = "linux", target_endian = "little"))]
+    fn getattr_arguments_respect_negotiated_layout_and_valid_bit() {
+        let sentinel = 0xff12_3456_789a_bcdeu64;
+        let mut bytes = AlignedData([0u8; 56]);
+        bytes.0[..40].copy_from_slice(&GETATTR_REQUEST[..]);
+        for (size, minor, flags, handle, want) in [
+            (0, 8, 0, 0, Ok(None)),
+            (0, 9, 0, 0, Err(Errno::EINVAL)),
+            (15, 9, 1, sentinel, Err(Errno::EINVAL)),
+            (16, 9, 0, sentinel, Ok(None)),
+            (16, 31, 2, sentinel, Ok(None)),
+            (16, 31, 3, sentinel, Ok(Some(sentinel))),
+            (16, 9, 1, 0, Ok(Some(0))),
+        ] {
+            bytes.0[..4].copy_from_slice(&(40u32 + size).to_ne_bytes());
+            bytes.0[40..44].copy_from_slice(&(flags as u32).to_ne_bytes());
+            bytes.0[48..].copy_from_slice(&handle.to_ne_bytes());
+            let req = AnyRequest::try_from(&bytes[..]).unwrap();
+            let Operation::GetAttr(x) = req.operation().unwrap() else {
+                panic!("wrong opcode")
+            };
+            assert_eq!(x.file_handle(minor).map_err(|e| e.0), want.map_err(|e| e.0));
+        }
+    }
+
+    #[test]
     fn parse_getattr() {
         let req = AnyRequest::try_from(&GETATTR_REQUEST[..]).unwrap();
         assert_eq!(req.header.len, 40);
         assert_eq!(req.header.opcode, 3);
         assert_eq!(req.unique(), RequestId(0xdead_beef_baad_f00d));
         match req.operation().unwrap() {
-            Operation::GetAttr(_) => {} // GetAttr has no additional fields to verify
+            Operation::GetAttr(_) => {} // Header-only, as in the pre-7.9 layout.
             other => panic!("Expected GetAttr, got {:?}", other),
         }
     }

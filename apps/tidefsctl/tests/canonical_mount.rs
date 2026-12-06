@@ -137,6 +137,9 @@ fn mounted_replace_survives_killed_writer_and_fresh_writable_takeover() {
     a.read_exact_at(&mut old, 0).unwrap();
     assert_eq!(&old, b"before");
     assert_eq!(a.metadata().unwrap().nlink(), 0);
+    assert_eq!(a.metadata().unwrap().len(), 6);
+    assert_eq!(b.metadata().unwrap().len(), 2);
+    assert_eq!(b.metadata().unwrap().nlink(), 1);
     assert_ne!(a.metadata().unwrap().ino(), b.metadata().unwrap().ino());
     assert_eq!(
         fs::metadata(point.join("old")).unwrap().ino(),

@@ -548,9 +548,20 @@ impl<'a> Request<'a> {
                 se.filesystem
                     .forget(self, self.request.nodeid().into(), x.nlookup()); // no reply
             }
-            ll::Operation::GetAttr(_) => {
-                se.filesystem
-                    .getattr(self, self.request.nodeid().into(), self.reply());
+            ll::Operation::GetAttr(x) => {
+                #[cfg(target_os = "linux")]
+                let fh = x.file_handle(se.proto_minor.min(abi::FUSE_KERNEL_MINOR_VERSION))?;
+                #[cfg(not(target_os = "linux"))]
+                let fh = {
+                    let _ = x;
+                    None
+                };
+                se.filesystem.getattr_with_handle(
+                    self,
+                    self.request.nodeid().into(),
+                    fh,
+                    self.reply(),
+                );
             }
             ll::Operation::SetAttr(x) => {
                 se.filesystem.setattr(
