@@ -1067,7 +1067,7 @@ fn data_queue_worker_smoke_payload(len: usize) -> Vec<u8> {
 mod tests {
     use super::*;
     use std::io;
-    use std::os::fd::AsRawFd;
+    use std::os::fd::AsFd;
     use tidefs_block_volume_adapter_core::{
         BlockVolumeCompletionClass, BlockVolumeGeometryRecord, BlockVolumeId,
     };
@@ -1562,7 +1562,7 @@ mod tests {
             .expect("open io_uring image");
         file.set_len(4096).expect("size io_uring image");
         let mut dispatcher =
-            UblkIoUringDispatcher::new(file.as_raw_fd()).expect("create io_uring dispatcher");
+            UblkIoUringDispatcher::new(file.as_fd()).expect("create io_uring dispatcher");
         let mut worker = DataQueueWorker::new(0, geometry);
 
         let result = worker

@@ -534,7 +534,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                 let mut io_uring_dispatcher: Option<
                                                     UblkIoUringDispatcher,
                                                 > = if io_uring_enabled {
-                                                    backend.as_raw_fd().and_then(|fd| {
+                                                    backend.direct_backing_fd().and_then(|fd| {
                                                         UblkIoUringDispatcher::new(fd).ok()
                                                     })
                                                 } else {

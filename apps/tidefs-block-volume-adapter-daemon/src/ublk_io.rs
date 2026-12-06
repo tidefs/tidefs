@@ -398,7 +398,7 @@ mod tests {
     use super::*;
     use crate::ublk_io_uring::UblkIoUringDispatcher;
     use std::io::Write;
-    use std::os::fd::AsRawFd;
+    use std::os::fd::AsFd;
     use tidefs_block_volume_adapter_core::BlockVolumeId;
     use tidefs_ublk_abi::{UBLK_IO_F_FAILFAST_DEV, UBLK_IO_F_NOUNMAP};
 
@@ -623,7 +623,7 @@ mod tests {
             .expect("create dispatch test file");
         f.set_len(4096 * 64).expect("set_len");
         f.flush().expect("flush");
-        let fd = f.as_raw_fd();
+        let fd = f.as_fd();
         let dispatcher = UblkIoUringDispatcher::new(fd).expect("dispatcher");
         (dir, f, dispatcher)
     }
@@ -685,7 +685,7 @@ mod tests {
                 .expect("create persist test file");
             f.set_len(4096 * 64).expect("set_len");
             f.flush().expect("flush");
-            let fd = f.as_raw_fd();
+            let fd = f.as_fd();
             let mut dispatcher = UblkIoUringDispatcher::new(fd).expect("dispatcher");
 
             let mut payload: Vec<u8> = (0..4096u16).map(|i| (i % 251) as u8).collect();
@@ -709,7 +709,7 @@ mod tests {
             .write(true)
             .open(&path)
             .expect("reopen persist test file");
-        let fd = f.as_raw_fd();
+        let fd = f.as_fd();
         let mut dispatcher = UblkIoUringDispatcher::new(fd).expect("dispatcher");
 
         let mut read_buf = vec![0u8; 4096];

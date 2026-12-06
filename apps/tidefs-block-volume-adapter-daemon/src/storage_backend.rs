@@ -216,9 +216,8 @@ pub trait BlockVolumeStorageBackend {
         ))
     }
 
-    /// Return the raw file descriptor for io_uring, if applicable.
-    #[allow(dead_code)]
-    fn as_raw_fd(&self) -> Option<std::os::fd::RawFd> {
+    /// Lend the backing file only if direct ring I/O is supported.
+    fn direct_backing_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         None
     }
 
@@ -309,8 +308,8 @@ impl BlockVolumeStorageBackend for BlockVolumeFileImage {
         self.geometry.into()
     }
 
-    fn as_raw_fd(&self) -> Option<std::os::fd::RawFd> {
-        Some(BlockVolumeFileImage::as_raw_fd(self))
+    fn direct_backing_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        Some(std::os::fd::AsFd::as_fd(self))
     }
 
     fn resize_to(&mut self, new_block_count: usize) -> Result<(), BackendError> {
