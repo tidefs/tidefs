@@ -43,6 +43,8 @@ mod drain_guard;
 mod epoch_remainder;
 mod file_resize_commit;
 mod image_barrier;
+mod image_mode;
+use image_mode::Mode;
 mod image_resize;
 mod resize_prepare;
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -4666,6 +4668,7 @@ impl From<io::Error> for BlockVolumeFileImageError {
 pub struct BlockVolumeFileImage {
     pub geometry: BlockVolumeGeometryRecord,
     file: File,
+    mode: Mode,
     pub dirty_epochs: Vec<BlockVolumeDirtyRangeEpochRecord>,
     pub flush_barriers: Vec<BlockVolumeFlushBarrierRecord>,
     pub discard_intents: Vec<BlockVolumeDiscardIntentRecord>,
@@ -4704,7 +4707,7 @@ impl BlockVolumeFileImage {
             .truncate(true)
             .open(path)?;
         file.set_len(capacity_bytes)?;
-        Ok(Self::new(file, geometry))
+        Ok(Self::new(file, geometry, Mode::Writer))
     }
 
     /// # Errors
@@ -4718,31 +4721,35 @@ impl BlockVolumeFileImage {
         path: impl AsRef<Path>,
         geometry: BlockVolumeGeometryRecord,
     ) -> Result<Self, BlockVolumeFileImageError> {
-        let expected_bytes = file_image_capacity_bytes(geometry)?;
-        let path = path.as_ref();
-        let file = OpenOptions::new().read(true).write(true).open(path)?;
-        let actual_bytes = existing_backing_capacity_bytes(path, &file)?;
-        if actual_bytes != expected_bytes {
-            return Err(BlockVolumeFileImageError::BackingLengthMismatch {
-                expected_bytes,
-                actual_bytes,
-            });
-        }
-        Ok(Self::new(file, geometry))
+        Self::open(path.as_ref(), geometry, Mode::Writer)
     }
 
     /// Reopen an existing backing file in read-only mode.
     ///
-    /// Opens the file with read-only permissions; write/flush/discard
-    /// operations will be rejected at the OS level. Suitable for
-    /// read-only ublk export and snapshot-backed devices.
+    /// Open with read-only permissions and refuse mutations before I/O or receipts.
     pub fn reopen_read_only(
         path: impl AsRef<Path>,
         geometry: BlockVolumeGeometryRecord,
     ) -> Result<Self, BlockVolumeFileImageError> {
+        Self::open(path.as_ref(), geometry, Mode::Reader)
+    }
+
+    /// Whether this image was opened without write access.
+    #[must_use]
+    pub const fn is_read_only(&self) -> bool {
+        !self.mode.writable()
+    }
+
+    fn open(
+        path: &Path,
+        geometry: BlockVolumeGeometryRecord,
+        mode: Mode,
+    ) -> Result<Self, BlockVolumeFileImageError> {
         let expected_bytes = file_image_capacity_bytes(geometry)?;
-        let path = path.as_ref();
-        let file = OpenOptions::new().read(true).write(false).open(path)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(mode.writable())
+            .open(path)?;
         let actual_bytes = existing_backing_capacity_bytes(path, &file)?;
         if actual_bytes != expected_bytes {
             return Err(BlockVolumeFileImageError::BackingLengthMismatch {
@@ -4750,7 +4757,7 @@ impl BlockVolumeFileImage {
                 actual_bytes,
             });
         }
-        Ok(Self::new(file, geometry))
+        Ok(Self::new(file, geometry, mode))
     }
 
     /// Resize the backing file to match `new_geometry`.
@@ -4772,6 +4779,7 @@ impl BlockVolumeFileImage {
         &mut self,
         new_geometry: BlockVolumeGeometryRecord,
     ) -> Result<(), BlockVolumeFileImageError> {
+        self.mode.require_writer()?;
         if !self.geometry.admits_resize(new_geometry) {
             return Err(BlockVolumeFileImageError::InvalidGeometry);
         }
@@ -4830,6 +4838,7 @@ impl BlockVolumeFileImage {
         start_block: usize,
         payload: &[u8],
     ) -> Result<BlockVolumeRequestPlan, BlockVolumeFileImageError> {
+        self.mode.require_writer()?;
         if payload.is_empty() || payload.len() % self.geometry.block_size_bytes != 0 {
             return Ok(self.refusal_plan(
                 BlockVolumeRequestClass::Write,
@@ -4902,6 +4911,7 @@ impl BlockVolumeFileImage {
     ///
     /// Returns [`BlockVolumeFileImageError::Io`] if `sync_all` on the backing file fails.
     pub fn flush(&mut self) -> Result<BlockVolumeRequestPlan, BlockVolumeFileImageError> {
+        self.mode.require_writer()?;
         self.file.sync_all()?;
         let covered_epoch_ids = image_barrier::seal_pending(&mut self.dirty_epochs);
         if covered_epoch_ids.is_empty() {
@@ -4926,7 +4936,7 @@ impl BlockVolumeFileImage {
     /// this model implementation zero-fills the range.
     #[must_use]
     pub fn supports_discard(&self) -> bool {
-        self.geometry.admits_discard()
+        self.mode.writable() && self.geometry.admits_discard()
     }
 
     /// # Errors
@@ -4951,6 +4961,7 @@ impl BlockVolumeFileImage {
     /// Returns [`BlockVolumeFileImageError::Io`] if the backing file hole-punch
     /// or zero-fill fallback fails.
     pub fn trim_range(&self, offset: u64, length: u64) -> Result<(), BlockVolumeFileImageError> {
+        self.mode.require_writer()?;
         self.punch_hole_at(offset, length as usize)
     }
 
@@ -4965,10 +4976,11 @@ impl BlockVolumeFileImage {
         self.zero_or_discard_blocks(BlockVolumeRequestClass::WriteZeroes, range, false)
     }
 
-    const fn new(file: File, geometry: BlockVolumeGeometryRecord) -> Self {
+    const fn new(file: File, geometry: BlockVolumeGeometryRecord, mode: Mode) -> Self {
         Self {
             geometry,
             file,
+            mode,
             dirty_epochs: Vec::new(),
             flush_barriers: Vec::new(),
             discard_intents: Vec::new(),
@@ -4982,6 +4994,7 @@ impl BlockVolumeFileImage {
         range: BlockRangeRecord,
         require_discard_granularity: bool,
     ) -> Result<BlockVolumeRequestPlan, BlockVolumeFileImageError> {
+        self.mode.require_writer()?;
         if require_discard_granularity && !self.geometry.admits_discard() {
             return Ok(BlockVolumeRequestPlan {
                 request_class,

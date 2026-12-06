@@ -385,8 +385,13 @@ impl BlockVolumeStorageBackend for BlockVolumeFileImage {
         self.geometry.into()
     }
 
+    fn is_read_only(&self) -> bool {
+        BlockVolumeFileImage::is_read_only(self)
+    }
+
     fn direct_backing_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
-        Some(std::os::fd::AsFd::as_fd(self))
+        // Direct I/O bypasses the worker’s mutation checks.
+        (!self.is_read_only()).then(|| std::os::fd::AsFd::as_fd(self))
     }
 
     fn resize_to(&mut self, new_block_count: usize) -> Result<(), BackendError> {
@@ -1463,6 +1468,7 @@ mod ublk_io_backend_tests {
             libc::EBADF
         );
         assert!(read_only.image.flush_barriers.is_empty());
+        // Unlike a write barrier, a plain flush goes through the image mode guard.
         assert_eq!(
             dispatch_io(
                 &mut read_only,
@@ -1470,9 +1476,9 @@ mod ublk_io_backend_tests {
                 None,
                 None
             )
-            .unwrap()
-            .to_ublk_result(),
-            0
+            .unwrap_err()
+            .to_linux_errno(),
+            libc::EROFS
         );
         assert!(read_only.image.flush_barriers.is_empty());
     }

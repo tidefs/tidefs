@@ -120,7 +120,8 @@ fn build_ublk_parameters_for_queue(
         .map_err(|_| UblkParameterSpecError::MaxSectorsOverflow)?;
     let block_sectors = u32::try_from(geometry.block_size_bytes / LINUX_SECTOR_SIZE_BYTES)
         .map_err(|_| UblkParameterSpecError::BlockSectorsOverflow)?;
-    let (discard_granularity, discard_sectors) = if geometry.admits_discard() {
+    let discard_enabled = !read_only && geometry.admits_discard();
+    let (discard_granularity, discard_sectors) = if discard_enabled {
         (
             project_discard_granularity_bytes(geometry)?,
             project_discard_granularity_sectors(geometry, block_sectors)?,
@@ -160,13 +161,9 @@ fn build_ublk_parameters_for_queue(
         discard: UblkParamDiscard {
             discard_alignment: 0,
             discard_granularity,
-            max_discard_sectors: if geometry.admits_discard() {
-                max_sectors
-            } else {
-                0
-            },
-            max_write_zeroes_sectors: max_sectors,
-            max_discard_segments: if geometry.admits_discard() { 1 } else { 0 },
+            max_discard_sectors: if discard_enabled { max_sectors } else { 0 },
+            max_write_zeroes_sectors: if read_only { 0 } else { max_sectors },
+            max_discard_segments: if discard_enabled { 1 } else { 0 },
             reserved0: 0,
         },
         seg: UblkParamSegment {
