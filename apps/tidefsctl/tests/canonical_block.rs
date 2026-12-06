@@ -57,11 +57,38 @@ fn export_command(member: &Path, id: DatasetId, floor: u64, limit: Option<u64>) 
     .arg(member);
     cmd
 }
+fn expect_refused(mut command: Command, why: &str) {
+    use std::{io::Read, process::Stdio};
+    let mut server = Server(command.stderr(Stdio::piped()).spawn().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = server.0.try_wait().unwrap() {
+            assert!(!status.success());
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "unexpected live export; expected {why}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut err = String::new();
+    server
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    assert!(err.contains(why), "expected {why}: {err}");
+}
 fn start_export(member: &Path, floor: u64, limit: Option<u64>) -> Server {
     Server(export_command(member, VOL, floor, limit).spawn().unwrap())
 }
 fn attach(member: &Path, floor: u64) -> (Server, File, PathBuf) {
-    let mut server = start_export(member, floor, None);
+    wait_for_export(start_export(member, floor, None))
+}
+fn wait_for_export(mut server: Server) -> (Server, File, PathBuf) {
     let deadline = Instant::now() + Duration::from_secs(10);
     let control = OpenOptions::new()
         .read(true)
@@ -590,7 +617,6 @@ fn direct_block_write_requires_a_verified_source_and_safe_backup_rotation() {
 #[test]
 #[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
 fn export_selects_volume_before_root_repair_and_uses_its_geometry() {
-    use std::{io::Read, process::Stdio};
     use tidefs_canonical_frame::FRAME_BYTES;
     use tidefs_local_member::MemberReader;
     assert_eq!(
@@ -630,33 +656,7 @@ fn export_selects_volume_before_root_repair_and_uses_its_geometry() {
         (fsid, "dataset is a filesystem"),
         (oversized, "capacity exceeds the host ublk address range"),
     ] {
-        let mut server = Server(
-            export_command(&path, id, floor, None)
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Some(status) = server.0.try_wait().unwrap() {
-                assert!(!status.success());
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "invalid dataset started a block export"
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
-        let mut err = String::new();
-        server
-            .0
-            .stderr
-            .take()
-            .unwrap()
-            .read_to_string(&mut err)
-            .unwrap();
-        assert!(err.contains(why), "expected {why}: {err}");
+        expect_refused(export_command(&path, id, floor, None), why);
         assert!(
             fs::read(&path).unwrap() == image,
             "refused export changed member"
@@ -719,4 +719,99 @@ fn largest_host_volume_serves_its_last_logical_block() {
             .unwrap(),
         [0x5c; 4096]
     );
+}
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn pinned_attach_refuses_another_root_at_the_same_generation() {
+    use tidefs_canonical_frame::FRAME_BYTES;
+    use tidefs_local_member::MemberReader;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    let fork = dir.path().join("fork");
+    let size = 2 * LABEL_AREA_BYTES + 40 * FRAME_BYTES as u64;
+    let mut p = LocalPool::create_new(&path, ID, size).unwrap();
+    let base = p.create_volume(VOL, 8192).unwrap();
+    drop(p);
+    fs::copy(&path, &fork).unwrap();
+    let change = |path: &Path, b| {
+        let mut p = LocalPool::import(path, ID, base.generation.get()).unwrap();
+        p.write_volume(VOL, 0, &[b; 4096]).unwrap()
+    };
+    let sibling = change(&fork, 0x11);
+    let chosen = change(&path, 0x22);
+    assert_eq!(sibling.generation, chosen.generation);
+    assert_ne!(sibling.digest, chosen.digest);
+    let floor = chosen.generation.get();
+    let backup = size - LABEL_AREA_BYTES + (1 + floor % 2) * FRAME_BYTES as u64;
+    let raw = OpenOptions::new().write(true).open(&path).unwrap();
+    raw.write_all_at(&[0; FRAME_BYTES], backup).unwrap();
+    raw.sync_all().unwrap();
+    drop(raw);
+    let before = fs::read(&path).unwrap();
+    let report = offline_status(&path, floor);
+    assert!(report.status.success());
+    let status: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    let reported = status["root_digest"].as_str().unwrap();
+    assert_eq!(
+        reported,
+        blake3::Hash::from_bytes(chosen.digest).to_hex().as_str()
+    );
+    let pinned = |floor, digest: &str| {
+        let mut c = export_command(&path, VOL, floor, None);
+        c.args(["--expected-root-digest", digest]);
+        c
+    };
+    // The noncanonical path must never silently discard the operator's pin.
+    let noncanonical = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args([
+            "block",
+            "attach",
+            "pool/volume",
+            "--expected-root-digest",
+            reported,
+            "--devices",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(noncanonical.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&noncanonical.stderr).contains("--canonical-member"));
+    let malformed = pinned(floor, "not-a-digest").output().unwrap();
+    assert_eq!(malformed.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&malformed.stderr).contains("--expected-root-digest"));
+    expect_refused(
+        pinned(
+            floor,
+            blake3::Hash::from_bytes(sibling.digest).to_hex().as_str(),
+        ),
+        "RootDigestMismatch",
+    );
+    expect_refused(pinned(floor + 1, reported), "RootBelowFloor");
+    assert!(
+        fs::read(&path).unwrap() == before,
+        "refusal repaired or advanced the member"
+    );
+    let (server, dev, _) = wait_for_export(Server(pinned(floor, reported).spawn().unwrap()));
+    let mut first = [0; 4096];
+    dev.read_exact_at(&mut first, 0).unwrap();
+    assert_eq!(first, [0x22; 4096]);
+    dev.write_all_at(&[0x33; 4096], 4096).unwrap();
+    dev.sync_all().unwrap();
+    drop(dev);
+    drop(server);
+    let after = fs::read(&path).unwrap();
+    expect_refused(pinned(floor, reported), "RootDigestMismatch");
+    assert!(
+        fs::read(&path).unwrap() == after,
+        "stale digest advanced the new root"
+    );
+    let member = MemberReader::open(&path, ID).unwrap();
+    let view = member.recover_pool(floor + 2).unwrap();
+    assert_eq!(view.stamp().generation.get(), floor + 2);
+    assert_eq!(view.read_volume(VOL, 4096, 4096).unwrap(), [0x33; 4096]);
 }

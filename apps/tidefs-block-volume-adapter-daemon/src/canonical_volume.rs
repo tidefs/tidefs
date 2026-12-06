@@ -17,13 +17,14 @@ impl CanonicalVolumeBackend {
         member: [u8; 16],
         id: [u8; 16],
         minimum: u64,
+        expected_digest: Option<[u8; 32]>,
     ) -> Result<Self, BackendError> {
         let (v, count) = AttachedVolume::open_admitted(
             path,
             MemberIdentity { pool, member },
             DatasetId(id),
             minimum,
-            None,
+            expected_digest,
             |bytes| {
                 // The kernel uses signed byte offsets, and the ublk parameter
                 // builder computes the whole capacity in host usize. Reject

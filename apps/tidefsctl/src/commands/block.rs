@@ -45,6 +45,17 @@ impl PendingClusterLease {
     }
 }
 
+/// Preconditions on the canonical root selected for writer takeover.
+#[derive(clap::Args, Debug)]
+pub struct CanonicalRootFilter {
+    /// Reject a recovered root older than this generation.
+    #[arg(long, requires = "canonical_member")]
+    minimum_generation: Option<u64>,
+    /// Require the committed pool root digest (64 hex digits) reported by pool status.
+    #[arg(long, requires = "canonical_member", value_name = "HEX")]
+    expected_root_digest: Option<blake3::Hash>,
+}
+
 /// Subcommands for the `tidefsctl block` group.
 #[derive(Subcommand, Debug)]
 pub enum BlockCommand {
@@ -55,9 +66,8 @@ pub enum BlockCommand {
         /// Use the canonical file-member format. Target is POOL_ID/VOLUME_ID (32 hex each).
         #[arg(long, requires = "devices")]
         canonical_member: Option<String>,
-        /// Reject an older recovered canonical root before taking writer ownership.
-        #[arg(long, requires = "canonical_member")]
-        minimum_generation: Option<u64>,
+        #[command(flatten)]
+        root: CanonicalRootFilter,
 
         /// Offline pool member devices. Omit only for a reachable live owner.
         #[arg(long, value_name = "DEVICE", num_args = 1..)]
@@ -155,7 +165,7 @@ pub fn handle_block(cmd: BlockCommand) {
         BlockCommand::Attach {
             target,
             canonical_member,
-            minimum_generation,
+            root,
             devices,
             nr_hw_queues,
             queue_depth,
@@ -187,7 +197,7 @@ pub fn handle_block(cmd: BlockCommand) {
                         nr_hw_queues,
                         queue_depth,
                         drain_deadline_secs,
-                        minimum_generation.unwrap_or(0),
+                        root,
                     )
                 })();
                 if let Err(e) = result {
@@ -299,7 +309,7 @@ fn attach_canonical(
     nr_hw_queues: u16,
     queue_depth: u16,
     drain_deadline_secs: u64,
-    minimum: u64,
+    root: CanonicalRootFilter,
 ) -> Result<(), String> {
     let [path] = devices else {
         return Err("canonical attach requires exactly one --devices path".into());
@@ -321,7 +331,8 @@ fn attach_canonical(
         id(p)?,
         id(member)?,
         id(v)?,
-        minimum,
+        root.minimum_generation.unwrap_or(0),
+        root.expected_root_digest.map(|d| *d.as_bytes()),
     )
     .map_err(|e| e.to_string())?;
     let shutdown = Arc::new(AtomicBool::new(false));
