@@ -213,6 +213,14 @@ fn lookup_errors_only_write_a_header_and_never_grant_a_reference() {
     }
     assert!(forget(&mut e, 0, node, 1).is_err());
 }
+// The member fixture appends whole verified frames. Its file payloads never
+// contain the leaf signature; the last leaf of this role is the current one.
+fn last_leaf_payload(image: &[u8], role: u8) -> usize {
+    image
+        .windows(12)
+        .rposition(|b| b.starts_with(b"TIDELEAF") && b[10..12] == [role, 0])
+        .unwrap()
+}
 #[test]
 fn lookup_damage_never_grants_a_reference_or_fabricates_absence() {
     use std::{fs, os::unix::fs::FileExt};
@@ -222,10 +230,7 @@ fn lookup_damage_never_grants_a_reference_or_fabricates_absence() {
     for (role, missing_errno) in [(5u8, 5), (6, 5), (7, 2)] {
         let mut f = open(&t);
         let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
-        let at = before
-            .windows(12)
-            .rposition(|b| b.starts_with(b"TIDELEAF") && b[10..12] == [role, 0])
-            .unwrap();
+        let at = last_leaf_payload(&before, role);
         raw.write_all_at(&[before[at] ^ 1], at as u64).unwrap();
         lookup(&mut f, 0, b"gone", OWNER.0, 1, missing_errno, 0);
         lookup(&mut f, 1, b"\xff", OWNER.0, 1, 5, 0);

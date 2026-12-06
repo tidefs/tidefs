@@ -11,6 +11,22 @@ enum State {
         pins: BTreeMap<NonZeroU64, FileHandle>,
     },
 }
+// A missing slot is a caller error. A slot naming a different file is a
+// session invariant failure: never expose it as the requested inode.
+fn writer_pin<'p>(
+    pool: &mut LocalPool,
+    pins: &'p BTreeMap<NonZeroU64, FileHandle>,
+    id: DatasetId,
+    n: NonZeroU64,
+) -> Result<&'p FileHandle, Error> {
+    pool.member.require_writer()?;
+    let h = pins.get(&n).ok_or(Error::NameNotFound)?;
+    if (h.dataset, h.inode) != (id, n) {
+        pool.member.fence();
+        return Err(Error::InvalidNamespace);
+    }
+    Ok(h)
+}
 // Follow the selected allocator and catalog -> filesystem -> inode-table edges.
 // A capacity query does not certify names, lifecycle state, or file contents.
 fn held_space(
@@ -144,24 +160,42 @@ impl AttachedNamespace {
     pub fn entries(&mut self) -> Result<DirectoryEntries, Error> {
         self.observe_directory(Filesystem::entries)
     }
-    pub fn info(&self, n: NonZeroU64) -> Result<(u32, u32), Error> {
+    /// Handle admission checks session identity only. It is not a metadata observation.
+    pub fn check_file(&self, n: NonZeroU64) -> Result<(), Error> {
         match &self.0 {
-            State::Read(v) => v.file_info(n),
+            State::Read(v) => v.pinned(n).map(|_| ()),
             State::Edit { pool, pins, .. } => {
-                let s = self.fs()?;
+                pool.member.require_writer()?;
                 let h = pins.get(&n).ok_or(Error::NameNotFound)?;
-                Ok((
-                    pool.handles.placement(h)?.frame.payload_len,
-                    s.names.values().filter(|v| **v == n).count() as u32,
-                ))
+                pool.handles.placement(h).map(|_| ())
+            }
+        }
+    }
+    pub fn info(&mut self, n: NonZeroU64) -> Result<(u32, u32), Error> {
+        match &mut self.0 {
+            State::Read(v) => v.file_info(n),
+            State::Edit { pool, id, pins } => {
+                let h = writer_pin(pool, pins, *id, n)?;
+                let result = (|| {
+                    let pin = pool.handles.placement(h)?;
+                    let (stamp, _) = pool.member.head.ok_or(Error::NoPublishedRoot)?;
+                    fs(&pool.catalog, *id)?.pin_info(
+                        pool.member.reader(),
+                        *id,
+                        n,
+                        pin,
+                        Some((stamp.generation, pool.member.next)),
+                    )
+                })();
+                result.inspect_err(|_| pool.member.fence())
             }
         }
     }
     pub fn read(&mut self, n: NonZeroU64, offset: u64, size: u32) -> Result<Vec<u8>, Error> {
         match &mut self.0 {
             State::Read(v) => v.read_at(n, offset, size),
-            State::Edit { pool, pins, .. } => {
-                let h = pins.get(&n).ok_or(Error::NameNotFound)?;
+            State::Edit { pool, id, pins } => {
+                let h = writer_pin(pool, pins, *id, n)?;
                 let bytes = pool.read_handle(h)?;
                 let start = offset.min(bytes.len() as u64) as usize;
                 let end = start.saturating_add(size as usize).min(bytes.len());
@@ -173,8 +207,7 @@ impl AttachedNamespace {
         let State::Edit { pool, id, pins } = &mut self.0 else {
             return Err(Error::ReadOnly);
         };
-        pool.member.require_writer()?;
-        let h = pins.get(&n).ok_or(Error::NameNotFound)?;
+        let h = writer_pin(pool, pins, *id, n)?;
         let s = fs(&pool.catalog, *id)?;
         if !s.inodes.contains_key(&n) {
             return Err(Error::DetachedWrite);
@@ -199,8 +232,7 @@ impl AttachedNamespace {
         let State::Edit { pool, id, pins } = &mut self.0 else {
             return Err(Error::ReadOnly);
         };
-        pool.member.require_writer()?;
-        let h = pins.get(&n).ok_or(Error::NameNotFound)?;
+        let h = writer_pin(pool, pins, *id, n)?;
         if !fs(&pool.catalog, *id)?.inodes.contains_key(&n) {
             return Err(Error::DetachedWrite);
         }
@@ -271,18 +303,14 @@ impl AttachedNamespace {
         match &mut self.0 {
             State::Read(v) => {
                 if let Some(n) = node {
-                    v.file_info(n)?;
+                    v.pinned(n)?;
                 }
                 Ok(v.stamp())
             }
             State::Edit { pool, id, pins } => match node {
                 None => pool.sync_directory(*id),
                 Some(n) => {
-                    let h = pins.get(&n).ok_or(Error::NameNotFound)?;
-                    if (h.dataset, h.inode) != (*id, n) {
-                        pool.member.fence();
-                        return Err(Error::InvalidNamespace);
-                    }
+                    let h = writer_pin(pool, pins, *id, n)?;
                     pool.sync_file(h)
                 }
             },

@@ -154,7 +154,7 @@ mod linux {
             let n = NonZeroU64::new(node)
                 .filter(|n| n.get() != ROOT)
                 .ok_or(libc::ENOENT)?;
-            self.view.info(n).map_err(errno)?;
+            self.view.check_file(n).map_err(errno)?;
             Ok(n)
         }
         fn remember(&mut self, ino: u64) {
@@ -178,14 +178,17 @@ mod linux {
                 Err(e) => r.error(e),
             }
         }
-        fn attr(&self, node: u64) -> Result<FileAttr, i32> {
+        fn attr(&mut self, node: u64) -> Result<FileAttr, i32> {
             let owner = (self.uid, self.gid);
             let writable = self.view.is_writable();
             let a = if node == ROOT {
                 self.view.check_directory().map_err(errno)?;
                 PosixAttrs::canonical_root(owner, writable)
             } else {
-                let (size, links) = self.view.info(self.inode(node)?).map_err(errno)?;
+                let (size, links) = self
+                    .view
+                    .info(NonZeroU64::new(node).ok_or(libc::ENOENT)?)
+                    .map_err(errno)?;
                 PosixAttrs::canonical_file(owner, writable, size, links)
             };
             Ok(Self::file_attr(node, a))

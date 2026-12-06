@@ -112,3 +112,29 @@ fn descriptor_stat_survives_forget_but_not_release() {
     stat_target(&mut a, 9, node, (1, 1), OWNER, Err(9));
     stat_target(&mut a, 10, node, (0, 1), OWNER, Ok(&attr));
 }
+
+#[test]
+fn issued_node_and_open_handle_require_verified_metadata() {
+    use handle_tests::{check, Op};
+    use std::{fs, os::unix::fs::FileExt};
+    let (t, node) = fixture();
+    let member = t.path().join("member");
+    let image = fs::read(&member).unwrap();
+    let mut f = open(&t);
+    lookup(&mut f, 0, b"\xff", OWNER.0, 1, 0, node);
+    let attr = read::<88>(&f.guest, ENTRY + 40);
+    check(&mut f, node, OWNER, Op::Open(0, 0), Ok(1));
+    let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+    for (i, role) in [5, 6, 7].into_iter().enumerate() {
+        let at = last_leaf_payload(&image, role);
+        let base = 2 + 3 * i as u16;
+        raw.write_all_at(&[image[at] ^ 1], at as u64).unwrap();
+        stat(&mut f, base, node, 0, OWNER, Err(5));
+        stat_target(&mut f, base + 1, node, (1, 1), OWNER, Err(5));
+        raw.write_all_at(&image[at..=at], at as u64).unwrap();
+        stat_target(&mut f, base + 2, node, (1, 1), OWNER, Ok(&attr));
+    }
+    assert_eq!(forget(&mut f, 0, node, 1).unwrap(), 1);
+    check(&mut f, node, OWNER, Op::Release(1, 0), Ok(0));
+    assert!(fs::read(&member).unwrap() == image);
+}

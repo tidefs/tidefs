@@ -225,7 +225,7 @@ impl MemberReader {
         })
     }
 
-    pub fn read_frame(&self, reference: &FramePlacement) -> Result<Vec<u8>, Error> {
+    fn check_placement(&self, reference: &FramePlacement) -> Result<(), Error> {
         if reference.identity != self.identity {
             return Err(Error::WrongMember);
         }
@@ -235,6 +235,10 @@ impl MemberReader {
         if !self.layout.contains_frame(reference.offset) {
             return Err(Error::InvalidOffset);
         }
+        Ok(())
+    }
+    pub fn read_frame(&self, reference: &FramePlacement) -> Result<Vec<u8>, Error> {
+        self.check_placement(reference)?;
         let mut bytes = [0; FRAME_BYTES];
         self.file.read_exact_at(&mut bytes, reference.offset)?;
         Ok(verify(&reference.frame, &bytes)?.to_vec())

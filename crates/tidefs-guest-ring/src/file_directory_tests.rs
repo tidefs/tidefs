@@ -137,10 +137,7 @@ fn fresh_dir_handles_check_metadata_without_changing_a_held_stream() {
     let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
     for (i, role) in [5, 6].into_iter().enumerate() {
         // Newest manifest and names leaf in this append-only fixture.
-        let at = before
-            .windows(12)
-            .rposition(|b| b.starts_with(b"TIDELEAF") && b[10..12] == [role, 0])
-            .unwrap();
+        let at = last_leaf_payload(&before, role);
         raw.write_all_at(&[before[at] ^ 1], at as u64).unwrap();
         handle(
             &mut f,

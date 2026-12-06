@@ -19,7 +19,7 @@ pub(super) fn entry(id: u64, size: u32, links: u32, owner: (u32, u32)) -> [u8; 1
 }
 
 pub(super) fn observe(
-    view: &AttachedNamespace,
+    view: &mut AttachedNamespace,
     owner: (u32, u32),
     request_owner: (u32, u32),
     node: u64,

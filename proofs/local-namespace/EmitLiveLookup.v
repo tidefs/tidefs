@@ -10,7 +10,7 @@ Definition render := "{
     }") "names.get(name).copied()" "Ok(None)" (fun n=>"{
             let inodes = read_inodes(reader, id, table, &names)?;
             let size = inodes.get(&" ++ n ++ ").ok_or(Error::InvalidNamespace)?.frame.payload_len;
-            let links = names.values().filter(|v| **v == " ++ n ++ ").count() as u32;
+            let links = live_links(&names, " ++ n ++ ");
             Ok(Some(NamedFile { " ++ n ++ ", size, links }))
         }") ++ "
 }".

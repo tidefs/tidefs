@@ -119,7 +119,7 @@ looks up the file again. With `FUSE_GETATTR_FH`, the worker checks the open
 handle instead: it must name the requested file in this attachment. The last
 `FORGET` does not close it. After `RELEASE`, using that handle returns
 `EBADF`, even if the guest still holds a lookup reference. Both requests
-check the configured UID/GID first and leave both lifetimes unchanged.
+check the configured UID/GID first and leave both lifetimes unchanged. After admission, both forms verify the file’s linked placement through the local member. An unreadable table returns `EIO` with no attribute body; the same read-only handle can retry.
 
 The [handle attribute model](../virtiofs-handle-getattr/HandleAttr.v) checks
 these two rules. The shared-ring regression sends the handle flag explicitly

@@ -7,7 +7,7 @@
         Some(inode) => {
             let inodes = read_inodes(reader, id, table, &names)?;
             let size = inodes.get(&inode).ok_or(Error::InvalidNamespace)?.frame.payload_len;
-            let links = names.values().filter(|v| **v == inode).count() as u32;
+            let links = live_links(&names, inode);
             Ok(Some(NamedFile { inode, size, links }))
         }
     }

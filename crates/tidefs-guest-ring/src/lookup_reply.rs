@@ -412,7 +412,7 @@ fn ordinary(
             } else {
                 let valid_node = || match std::num::NonZeroU64::new(node) {
                     Some(_) if node == 1 => view.check_directory().is_ok(),
-                    Some(n) => view.info(n).is_ok(),
+                    Some(n) => view.check_file(n).is_ok(),
                     None => false,
                 };
                 if word(4) == 22 {

@@ -1098,3 +1098,98 @@ fn lookup_distinguishes_absence_from_unreadable_directory_and_inode_tables() {
         "lookup replies with damage (writable, role, name, reply): {wrong:?}"
     );
 }
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn fstat_requires_readable_inode_metadata_even_after_the_last_unlink() {
+    use std::{
+        io::Write,
+        os::unix::fs::{FileExt, OpenOptionsExt},
+    };
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+    let mut t = tempfile::tempdir().unwrap();
+    let point = t.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let member = t.path().join("member");
+    let template = t.path().join("template");
+    let marker = b"payload not needed by descriptor stat";
+    let mut pool = LocalPool::create_new(
+        &template,
+        ID,
+        2 * LABEL_AREA_BYTES + 96 * FRAME_BYTES as u64,
+    )
+    .unwrap();
+    pool.create_filesystem(FS).unwrap();
+    let birth = pool.create_file(FS, b"a", marker).unwrap().generation.get();
+    drop(pool);
+    let mut wrong = Vec::new();
+    for (rw, detached) in [(false, false), (true, false), (true, true)] {
+        for role in [5u16, 6, 7, 0] {
+            fs::copy(&template, &member).unwrap();
+            let guard = mount(t, rw, birth);
+            let path = point.join("a");
+            let fd = fs::File::open(&path).unwrap();
+            if detached {
+                fs::remove_file(&path).unwrap();
+                let mut new = fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .mode(0o600)
+                    .open(&path)
+                    .unwrap();
+                new.write_all(b"another inode").unwrap();
+                assert_ne!(new.metadata().unwrap().ino(), birth);
+            }
+            let observe = || {
+                fd.metadata()
+                    .map(|m| (m.ino(), m.len(), m.nlink()))
+                    .map_err(|e| e.raw_os_error().unwrap())
+            };
+            let good = (birth, marker.len() as u64, u64::from(!detached));
+            assert_eq!(observe(), Ok(good));
+            let before = fs::read(&member).unwrap();
+            let at = before
+                .chunks_exact(FRAME_BYTES)
+                .enumerate()
+                .filter(|(_, b)| {
+                    let payload = &b[HEADER_BYTES..];
+                    b.starts_with(b"TIDEFRM\0")
+                        && if role == 0 {
+                            payload.starts_with(marker)
+                        } else {
+                            payload.starts_with(b"TIDELEAF")
+                                && payload[10..12] == role.to_le_bytes()
+                        }
+                })
+                .map(|(i, _)| i * FRAME_BYTES + HEADER_BYTES)
+                .next_back()
+                .unwrap();
+            let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+            let set = |flip: u8| {
+                raw.write_all_at(&[before[at] ^ flip], at as u64).unwrap();
+                raw.sync_all().unwrap();
+            };
+            set(1);
+            let observed = observe();
+            set(0);
+            let retry = observe();
+            if observed != if role == 0 { Ok(good) } else { Err(libc::EIO) }
+                || retry
+                    != if rw && role != 0 {
+                        Err(libc::EIO)
+                    } else {
+                        Ok(good)
+                    }
+            {
+                wrong.push((rw, detached, role, observed, retry));
+            }
+            drop((raw, fd));
+            t = unmount(guard);
+            assert!(fs::read(&member).unwrap() == before);
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "fstat (writable, unlinked, role, damaged, retry): {wrong:?}"
+    );
+}

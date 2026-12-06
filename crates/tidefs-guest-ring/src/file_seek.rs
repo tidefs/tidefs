@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 /// The guest owns its current offset. No seek changes a handle, lookup credit,
 /// file contents or placement. The pinned size is sufficient for a dense file.
 pub(super) fn position(
-    view: &AttachedNamespace,
+    view: &mut AttachedNamespace,
     handles: &file_handles::Handles,
     owner: (u32, u32),
     request_owner: (u32, u32),

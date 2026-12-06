@@ -166,6 +166,46 @@ fn read_inodes(
     }
     Ok(inodes)
 }
+// A pin outside the current inode table is usable only by its original writer.
+// This profile never reuses a frame. Checking the locator is not a payload read.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PinBinding {
+    Linked,
+    Detached,
+}
+fn bind_pin(
+    reader: &MemberReader,
+    id: DatasetId,
+    inode: NonZeroU64,
+    pin: FramePlacement,
+    current: Option<&FramePlacement>,
+    writer: Option<(NonZeroU64, u64)>,
+) -> Result<PinBinding, Error> {
+    include!("pin_binding.inc")
+}
+fn detached_pin(
+    reader: &MemberReader,
+    id: DatasetId,
+    inode: NonZeroU64,
+    pin: FramePlacement,
+    generation: NonZeroU64,
+    frontier: u64,
+) -> Result<PinBinding, Error> {
+    let v = NonZeroU64::new(pin.frame.key.version).ok_or(Error::InvalidNamespace)?;
+    if v < inode
+        || v > generation
+        || pin.frame.key != data_key(id, inode, v)
+        || pin.offset >= frontier
+        || pin.frame.payload_len as usize > MAX_PAYLOAD
+    {
+        return Err(Error::InvalidNamespace);
+    }
+    reader.check_placement(&pin)?;
+    Ok(PinBinding::Detached)
+}
+fn live_links(names: &Names, inode: NonZeroU64) -> u32 {
+    names.values().filter(|v| **v == inode).count() as u32
+}
 /// Metadata needed for a positive lookup, all from one pinned manifest.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NamedFile {
@@ -185,6 +225,19 @@ impl Filesystem {
     }
     fn entries(&self, reader: &MemberReader, id: DatasetId) -> Result<DirectoryEntries, Error> {
         Ok(self.directory(reader, id)?.0.into_iter().collect())
+    }
+    fn pin_info(
+        &self,
+        reader: &MemberReader,
+        id: DatasetId,
+        inode: NonZeroU64,
+        pin: FramePlacement,
+        writer: Option<(NonZeroU64, u64)>,
+    ) -> Result<(u32, u32), Error> {
+        let (names, table) = self.directory(reader, id)?;
+        let inodes = read_inodes(reader, id, table, &names)?;
+        bind_pin(reader, id, inode, pin, inodes.get(&inode), writer)?;
+        Ok((pin.frame.payload_len, live_links(&names, inode)))
     }
     fn probe(
         &self,
@@ -306,15 +359,15 @@ impl ReadOnlyNamespace {
             .ok_or(Error::NameNotFound)?
             .inode)
     }
+    fn pinned(&self, n: NonZeroU64) -> Result<&FramePlacement, Error> {
+        self.fs.inodes.get(&n).ok_or(Error::NameNotFound)
+    }
     pub fn file_info(&self, n: NonZeroU64) -> Result<(u32, u32), Error> {
-        let p = self.fs.inodes.get(&n).ok_or(Error::NameNotFound)?;
-        Ok((
-            p.frame.payload_len,
-            self.fs.names.values().filter(|v| **v == n).count() as u32,
-        ))
+        let p = *self.pinned(n)?;
+        self.fs.pin_info(&self.reader, self.dataset, n, p, None)
     }
     pub fn read_at(&self, n: NonZeroU64, offset: u64, size: u32) -> Result<Vec<u8>, Error> {
-        let p = self.fs.inodes.get(&n).ok_or(Error::NameNotFound)?;
+        let p = self.pinned(n)?;
         if offset >= u64::from(p.frame.payload_len) || size == 0 {
             return Ok(vec![]);
         }
@@ -560,21 +613,17 @@ impl LocalPool {
             if let Some((inode, p)) = pin {
                 // The walk has already checked linked file contents. A detached
                 // open may be older than *both* retained namespace roots.
-                match dataset.inodes.get(&inode) {
-                    Some(linked) if *linked != p => return Err(Error::InvalidNamespace),
-                    Some(_) => (),
-                    None => {
-                        let v =
-                            NonZeroU64::new(p.frame.key.version).ok_or(Error::InvalidNamespace)?;
-                        if v < inode
-                            || v > view.stamp().generation
-                            || p.frame.key != data_key(id, inode, v)
-                            || p.offset >= view.first_free
-                        {
-                            return Err(Error::InvalidNamespace);
-                        }
-                        view.reader.read_frame(&p)?;
-                    }
+                let writer = Some((view.stamp().generation, view.first_free));
+                if bind_pin(
+                    view.reader,
+                    id,
+                    inode,
+                    p,
+                    dataset.inodes.get(&inode),
+                    writer,
+                )? == PinBinding::Detached
+                {
+                    view.reader.read_frame(&p)?;
                 }
             }
             Ok(())
