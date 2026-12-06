@@ -76,6 +76,28 @@ the last root round; it then completes two frames, consuming one result and
 resetting the other. The comparison covers these histories, not all possible
 traces. Neither the engine nor this test handles storage receipts or DMA.
 
+### File-backed Join through clocked RTL
+
+[`rtl/tidefs_frame_verify.sv`](rtl/tidefs_frame_verify.sv) implements one
+`VerifyIO` slot. It captures the manifest and command identity, then sends each
+accepted word both to the representation checks and to the clocked hash engine.
+A clean frame in Join mode stays pending until the receipt-valid bit is set
+with the captured session, operation, ticket, binding handle **and** digest.
+An addressed abort suppresses a receipt on the same edge. An offered result
+stays unchanged until reset or take.
+
+From the repository root, run `gateware/frame/rtl/check-join.sh` with Icarus
+Verilog on `PATH` and `TMPDIR` on a filesystem admitted by the file member.
+The Rust `rtl_join` example writes, syncs and reads back real temporary file
+placements. It drives the simulated port and passes the actual sampled offers
+to the file session's admission and completion code. The run exercises early
+and late receipts, a receipt racing an abort, a damaged data beat despite an
+earlier valid receipt, and an early LAST. It checks all five completions and
+reopens the original placements. The bad transfer changes the wire bytes, not
+the stored bytes. `StableLocal` here denotes the file adapter's local fence,
+not a committed pool root. The handwritten RTL is not covered by the Kôika
+compiler proof; this test has no PCIe, DMA, or physical storage target.
+
 ## Single-frame verifier
 
 `FrameVerify.v` captures the expected manifest and `(session, operation)` tag

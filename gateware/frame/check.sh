@@ -25,6 +25,7 @@ python3 "$src/rtl/unquote.py" round_rtl.out round > round.sv
 cmp round.sv "$src/rtl/tidefs_hash_round.sv"
 python3 "$src/rtl/replay.py" FrameVectors.v
 python3 "$src/rtl/clock_replay.py" clock_trace.out
+"$src/rtl/check-join.sh"
 # Keep the real file session in Rust while Coq reports sampled start pins.
 # Generate the receipt vectors only after the session has observed admission.
 (cd "$src/../.." && cargo run --quiet --locked -p tidefs-local-member --example join_vector -- "$koika" "$build") > JoinVector.v
