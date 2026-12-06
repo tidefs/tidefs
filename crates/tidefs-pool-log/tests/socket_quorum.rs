@@ -1001,7 +1001,8 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     // A second legitimate reader of the same view can observe whether the
     // failed fill populated shared immutable cache state.
     let second = make_holder(9);
-    let TryGrant::Granted(second_offer) = rpc_client(peers.clone(), 9)
+    let second_client = rpc_client(peers.clone(), 9);
+    let TryGrant::Granted(second_offer) = second_client
         .try_acquire(cold, &second, Access::Read, Nz::MIN)
         .await
         .unwrap()
@@ -1033,6 +1034,23 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
         .publish(&mut dst)
         .unwrap();
     assert_eq!(dst, expected);
+    // Two independently enrolled readers stage hits from the same cache with
+    // the selected data listener down. Only the first reader is recalled.
+    let staged_first = other
+        .prepare_read(cold, &cache, &r, ro.serial, at - 2, dst.len())
+        .await
+        .unwrap();
+    let staged_second = second_client
+        .prepare_read(
+            cold,
+            &cache,
+            &second,
+            second_offer.serial,
+            at - 2,
+            dst.len(),
+        )
+        .await
+        .unwrap();
     let close = v.inspect(|t| t.recall(ro).unwrap());
     assert_eq!(v.propose(&close).await.unwrap().1, Decision::Recalling);
     assert!(
@@ -1043,6 +1061,12 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     dst.fill(0x55);
     assert!(delayed.publish(&mut dst).is_err());
     assert_eq!(dst, [0x55; 15]);
+    assert!(
+        r.recall(&p.recall).unwrap().is_none(),
+        "staged cache hit still pins the returning reader"
+    );
+    assert!(staged_first.publish(&mut dst).is_err());
+    assert_eq!(dst, [0x55; 15]);
     assert!(r.recall(&p.recall).unwrap().is_some());
     assert!(matches!(
         late_cache.inline(&second, second_offer.serial, at, 1),
@@ -1052,6 +1076,25 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
         .prepare_read(cold, &cache, &r, ro.serial, at, 1)
         .await
         .is_err());
+    staged_second
+        .publish(&mut dst)
+        .expect("recall of a different reader invalidated a staged hit");
+    assert_eq!(dst, expected);
+    dst.fill(0x55);
+    second_client
+        .prepare_read(
+            cold,
+            &cache,
+            &second,
+            second_offer.serial,
+            at - 2,
+            dst.len(),
+        )
+        .await
+        .unwrap()
+        .publish(&mut dst)
+        .expect("surviving reader lost the shared verified frames");
+    assert_eq!(dst, expected);
     for (_, t) in services {
         t.abort();
         let _ = t.await;

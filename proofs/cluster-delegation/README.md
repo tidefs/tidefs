@@ -326,6 +326,9 @@ context equality; it does not prove TLS or digest collision resistance.
 checked sparse map. Each selected frame must have been observed in a verified
 cache snapshot during the pinned read; the final read gate must still be open.
 `assembled_block_has_witness` traces each private slice back to a snapshot.
+`shared_frames_separate_reader_gates` uses the same captured frames for two
+readers. After one observes recall, it cannot publish; the other can publish
+exactly while its own gate admits that view.
 `checked_miss_separates_block_results` connects this to the pair-lookup model:
 a checked absence has a voter snapshot as its witness. In contrast,
 `interrupted_lookup_separates_block_results` gives no decision after any

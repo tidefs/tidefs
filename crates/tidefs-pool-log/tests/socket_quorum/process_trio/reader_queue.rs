@@ -83,6 +83,18 @@ async fn missing_or_recalled_frame_never_publishes_partial_block() {
                     rt.block_on(async {
                         let mut wrong = f;
                         wrong.digest[0] ^= 1;
+                        // A different enrolled client must be refused before
+                        // inspecting even the map-selected identity.
+                        for operand in [f, wrong] {
+                            assert_eq!(
+                                wc.warm_inline_frame(id, &cache, &r, o.serial, operand)
+                                    .await
+                                    .unwrap_err()
+                                    .kind(),
+                                std::io::ErrorKind::PermissionDenied,
+                                "foreign client inspected the reader's frame reference"
+                            );
+                        }
                         assert!(rc
                             .warm_inline_frame(id, &cache, &r, o.serial, wrong)
                             .await

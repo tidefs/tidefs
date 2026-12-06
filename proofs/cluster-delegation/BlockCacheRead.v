@@ -32,6 +32,16 @@ Theorem late_block_refuses h closed g root view need present es : g<=closed ->
 Proof. intro C. unfold complete_block. destruct need as [rs|]; auto.
  now rewrite (recalled_fill_cannot_publish h closed g root view es C), andb_false_r. Qed.
 
+(* The same captured frames can back two reads. Only the reader whose gate
+   is closed loses publication, even if it staged everything before recall. *)
+Theorem shared_frames_separate_reader_gates a ga closed es b gb root refs present :
+ ga<=closed -> Forall (fun n=>present n=true) refs ->
+ complete_block (run es (recall a closed)) ga root root (Some refs) present=None /\
+ (complete_block b gb root root (Some refs) present=Some refs <->
+  publishable b gb root root=true).
+Proof. intros C F. split; [now apply late_block_refuses|].
+ rewrite complete_block_exact. tauto. Qed.
+
 (* Each observation is a snapshot of verified frame identities in the cache,
    including the initial snapshot before demand fetch. Only private captured
    slices persist between snapshots; no resident-cache union is required. *)
