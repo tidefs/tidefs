@@ -17,6 +17,8 @@ use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 mod dataset_admission;
 #[path = "genesis_receipt.rs"]
 mod genesis_receipt;
+#[path = "held_barrier.rs"]
+mod held_barrier;
 #[path = "held_view.rs"]
 mod held_view;
 #[path = "published_view.rs"]
@@ -942,6 +944,66 @@ mod tests {
         let actual = reader.recover_pool(g.get()).unwrap();
         assert_eq!(actual.stamp().generation, g);
         assert_eq!(actual.read_volume(id, 0, 1).unwrap(), [0]);
+    }
+
+    #[test]
+    fn held_barrier_reads_after_sync_and_a_refusal_fences_both_targets() {
+        use std::{cell::Cell, fs, os::unix::fs::FileExt};
+        let t = tempfile::tempdir().unwrap();
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let vol = DatasetId([4; 16]);
+        let ns = DatasetId([5; 16]);
+        for damage in [false, true] {
+            let path = t.path().join(if damage { "damage" } else { "target" });
+            let mut p =
+                LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 48 * BLOCK).unwrap();
+            p.create_volume(vol, 8192).unwrap();
+            let tip = p.create_filesystem(ns).unwrap();
+            assert_eq!(p.sync_directory(ns).unwrap(), tip);
+            let sector = (1 + tip.generation.get() % 2) * BLOCK;
+            let calls = Cell::new(0);
+            let mut expected = fs::read(&path).unwrap();
+            let result = p.member.sync_held(
+                |file| {
+                    // The last successful barrier saw two copies. Damage one only
+                    // inside this sync, so a pre-sync read could not see the loss.
+                    if damage {
+                        file.write_all_at(&[0; FRAME_BYTES], sector)?;
+                        expected[sector as usize..sector as usize + FRAME_BYTES].fill(0);
+                    }
+                    file.sync_all()
+                },
+                |view| {
+                    calls.set(calls.get() + 1);
+                    assert_eq!(view.stamp(), tip);
+                    Err(Error::InvalidVolume)
+                },
+            );
+            if damage {
+                assert!(matches!(result, Err(Error::AmbiguousRoots)));
+                assert_eq!(calls.get(), 0);
+            } else {
+                assert!(matches!(result, Err(Error::InvalidVolume)));
+                assert_eq!(calls.get(), 1);
+            }
+            assert!(matches!(p.sync_directory(ns), Err(Error::WriterFenced)));
+            assert!(matches!(
+                volume_flush::flush(&mut p.member, vol, 8192, |_| panic!(
+                    "a fenced writer cannot sync"
+                )),
+                Err(Error::WriterFenced)
+            ));
+            assert_eq!(fs::read(&path).unwrap(), expected);
+            drop(p);
+            let reader = MemberReader::open(&path, id).unwrap();
+            assert_eq!(
+                reader.recover_pool(tip.generation.get()).unwrap().stamp(),
+                tip
+            );
+        }
     }
 
     #[test]

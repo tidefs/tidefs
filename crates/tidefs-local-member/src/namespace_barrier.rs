@@ -7,10 +7,7 @@ pub(super) fn sync(
     pin: Option<(NonZeroU64, &OpenPin)>,
     barrier: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
 ) -> Result<RootStamp, Error> {
-    writer.require_writer()?;
-    let result = (|| {
-        barrier(&writer.member.file)?;
-        let view = writer.checked_view(crate::root::RetainedRoots::held)?;
+    writer.sync_held(barrier, |view| {
         let reader = view.reader;
         let stamp = view.stamp();
         let dataset = fs(&view.catalog, id)?;
@@ -43,7 +40,6 @@ pub(super) fn sync(
                 }
             }
         }
-        Ok(view.stamp())
-    })();
-    result.inspect_err(|_| writer.fenced = true)
+        Ok(())
+    })
 }

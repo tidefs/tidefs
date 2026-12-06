@@ -7,14 +7,10 @@ pub(super) fn flush(
     capacity: u64,
     sync: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
 ) -> Result<RootStamp, Error> {
-    writer.require_writer()?;
-    let result = (|| {
-        sync(&writer.member.file)?;
-        let view = writer.checked_view(crate::root::RetainedRoots::held)?;
+    writer.sync_held(sync, |view| {
         if view.volume_capacity(id) != Some(capacity) {
             return Err(Error::InvalidVolume);
         }
-        Ok(view.stamp())
-    })();
-    result.inspect_err(|_| writer.fenced = true)
+        Ok(())
+    })
 }
