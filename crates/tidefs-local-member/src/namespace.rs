@@ -25,6 +25,8 @@ mod move_receipt;
 mod name_publication;
 #[path = "namespace_barrier.rs"]
 mod namespace_barrier;
+#[path = "rename_keep.rs"]
+mod rename_keep;
 #[path = "unlink.rs"]
 mod unlink;
 // The pure selector comes from the Rocq rename model; see proofs/local-namespace.
@@ -418,22 +420,28 @@ impl LocalPool {
         to: &[u8],
         mode: crate::RenameMode,
     ) -> Result<RootStamp, Error> {
-        let g = self.revision()?;
-        let mut s = fs(&self.catalog, id)?.clone();
-        let (source, _) = s.lookup(from)?;
+        self.member.require_writer()?;
+        let before = fs(&self.catalog, id)?;
+        let (source, cached) = before.lookup(from)?;
+        let mut s = before.clone();
         valid_name(to)?;
-        match stage_rename(&mut s.names, from, to, source, mode)? {
-            RenameEffect::Keep => Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0),
-            RenameEffect::Publish(_) if mode == crate::RenameMode::Exchange => {
-                self.finish_exchange(id, s, g, [from, to], FreshMember::publish_root)
+        let displaced = match stage_rename(&mut s.names, from, to, source, mode)? {
+            RenameEffect::Keep => {
+                return rename_keep::check(&mut self.member, id, [from, to], mode, source, cached)
             }
-            RenameEffect::Publish(displaced) => self.finish_move(
+            RenameEffect::Publish(displaced) => displaced,
+        };
+        let g = self.revision()?;
+        if mode == crate::RenameMode::Exchange {
+            self.finish_exchange(id, s, g, [from, to], FreshMember::publish_root)
+        } else {
+            self.finish_move(
                 id,
                 s,
                 g,
                 ([from, to], mode, displaced),
                 FreshMember::publish_root,
-            ),
+            )
         }
     }
     fn finish_move(

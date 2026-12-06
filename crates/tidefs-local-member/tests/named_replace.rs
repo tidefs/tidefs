@@ -205,6 +205,60 @@ fn filesystem_recovery_walks_from_the_inode_to_verified_file_bytes() {
 }
 
 #[test]
+fn attached_alias_rename_detects_an_unreadable_retained_predecessor_without_writing() {
+    use tidefs_local_member::{AttachedNamespace, RenameMode};
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut p = LocalPool::create_new(&path, ID, size(64)).unwrap();
+    p.create_filesystem(FS).unwrap();
+    p.create_file(FS, b"a", b"current").unwrap();
+    p.create_file(FS, b"removed", b"predecessor-only").unwrap();
+    drop(p);
+    let mut w = AttachedNamespace::writable(&path, ID, FS, 0).unwrap();
+    let inode = w.lookup(b"a").unwrap();
+    w.link(inode, b"alias").unwrap();
+    w.unlink(b"removed").unwrap();
+    let stamp = w.barrier(None).unwrap();
+    // The bad frame is not reachable through either operand or even the current directory.
+    let before = std::fs::read(&path).unwrap();
+    let hits: Vec<_> = before
+        .chunks_exact(FRAME_BYTES)
+        .enumerate()
+        .filter(|(_, r)| {
+            &r[..8] == b"TIDEFRM\0" && r[HEADER_BYTES..].starts_with(b"predecessor-only")
+        })
+        .map(|(i, _)| (i * FRAME_BYTES + HEADER_BYTES) as u64)
+        .collect();
+    assert_eq!(hits.len(), 1);
+    let raw = OpenOptions::new().write(true).open(&path).unwrap();
+    raw.write_all_at(b"!", hits[0]).unwrap();
+    raw.sync_all().unwrap();
+    let damaged = std::fs::read(&path).unwrap();
+    assert_eq!(w.read(inode, 0, 7).unwrap(), b"current");
+    assert!(matches!(
+        w.rename(b"a", b"alias", RenameMode::Replace),
+        Err(Error::Frame(FrameError::DigestMismatch))
+    ));
+    assert!(matches!(
+        w.rename(b"a", b"alias", RenameMode::Exchange),
+        Err(Error::WriterFenced)
+    ));
+    assert!(std::fs::read(&path).unwrap() == damaged);
+    raw.write_all_at(b"p", hits[0]).unwrap();
+    raw.sync_all().unwrap();
+    drop((raw, w));
+    let rd = MemberReader::open(&path, ID).unwrap();
+    let v = rd.recover_pool(stamp.generation.get()).unwrap();
+    assert_eq!(v.stamp(), stamp);
+    assert_eq!(v.read_named_file(FS, b"a").unwrap(), b"current");
+    assert_eq!(v.read_named_file(FS, b"alias").unwrap(), b"current");
+    assert!(matches!(
+        v.read_named_file(FS, b"removed"),
+        Err(Error::NameNotFound)
+    ));
+}
+
+#[test]
 fn sparse_range_reads_verify_only_touched_frames_and_never_return_a_partial_prefix() {
     use tidefs_local_member::{AttachedNamespace, ReadOnlyNamespace};
     let t = tempfile::tempdir().unwrap();

@@ -1609,7 +1609,12 @@ fn mounted_exchange_publishes_both_names_without_retargeting_open_descriptors() 
     assert_eq!(&buf, b"A");
     b.read_exact_at(&mut buf, 0).unwrap();
     assert_eq!(&buf, b"B");
+    let full = fs::read(&member).unwrap();
     exchange("b", "alias").unwrap(); // same inode, no space needed
+    assert!(
+        fs::read(&member).unwrap() == full,
+        "same-inode exchange wrote to the member"
+    );
     assert_eq!(exchange("a", "b"), Err(Errno::NOSPC)); // no slots for another publication
     root.sync_all().unwrap();
     drop((a, b, root));

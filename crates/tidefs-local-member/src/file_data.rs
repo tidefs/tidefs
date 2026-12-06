@@ -322,6 +322,83 @@ mod tests {
     }
 
     #[test]
+    fn rename_keep_requires_real_aliases_and_never_changes_backing_bytes() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for fault in [
+            "stale alias",
+            "stale placement",
+            "unreadable file",
+            "healthy",
+        ] {
+            let path = t.path().join(fault);
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 48).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(id, b"a", b"identical").unwrap();
+            let mut tip = p.create_file(id, b"other", b"identical").unwrap();
+            let h = p.open_file(id, b"a").unwrap();
+            let n = h.inode;
+            if fault != "stale alias" {
+                tip = p.link_inode(id, n, b"alias").unwrap();
+            }
+            let Dataset::Filesystem(s) = p.catalog.get_mut(&id.0).unwrap() else {
+                unreachable!()
+            };
+            let at =
+                s.inodes.get(&n).unwrap().root.offset + tidefs_canonical_frame::HEADER_BYTES as u64;
+            let to = if fault == "stale alias" {
+                s.names.insert(b"other".to_vec(), n);
+                b"other".as_slice()
+            } else {
+                b"alias".as_slice()
+            };
+            if fault == "stale placement" {
+                let other = s.lookup(b"other").unwrap().1.clone();
+                s.inodes.insert(n, other);
+            }
+            if fault == "unreadable file" {
+                use std::os::unix::fs::FileExt;
+                let raw = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+                raw.write_all_at(b"!", at).unwrap();
+                raw.sync_all().unwrap();
+            }
+            let before = std::fs::read(&path).unwrap();
+            let next = p.member.next;
+            let head = p.member.head;
+            if fault == "healthy" {
+                assert!(matches!(
+                    p.rename_with(id, b"a", to, crate::RenameMode::NoReplace),
+                    Err(Error::NameExists)
+                ));
+                for mode in [crate::RenameMode::Replace, crate::RenameMode::Exchange] {
+                    assert_eq!(p.rename_with(id, b"a", to, mode).unwrap(), tip);
+                    assert_eq!(p.rename_with(id, b"a", b"a", mode).unwrap(), tip);
+                }
+                assert_eq!(p.read_handle(&h).unwrap(), b"identical");
+            } else {
+                let r = p.rename_with(id, b"a", to, crate::RenameMode::Exchange);
+                assert!(
+                    r.is_err(),
+                    "acknowledged invalid rename no-op ({fault}): {r:?}"
+                );
+                assert!(matches!(p.read_handle(&h), Err(Error::WriterFenced)));
+            }
+            assert_eq!(p.member.next, next);
+            assert_eq!(p.member.head, head);
+            drop(p);
+            assert!(
+                std::fs::read(&path).unwrap() == before,
+                "rename no-op wrote backing bytes ({fault})"
+            );
+        }
+    }
+
+    #[test]
     fn move_checks_source_identity_victim_alias_and_late_damage() {
         let dir = tempfile::tempdir().unwrap();
         let owner = MemberIdentity {
