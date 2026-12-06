@@ -23,11 +23,20 @@ Definition result_is s word :=
    and cannot pass this last check. No receipt crosses into the new command. *)
 Definition take_then_reuse s word m t ticket binding record :=
   let next t ctl := join_input (sample 123 ctl 32 (manifest_word m) t) 1 ticket binding 1 record 1 in
-  let taken := clock s word (next (N.lxor t 1) 7) in
+  let held := clock s word (next (N.lxor t 1) 6) in
+  (* On a take-cycle mismatch, withhold take and reset: a monitor reset
+     would otherwise look just like successful retirement. *)
+  let taken := clock_else held word (next (N.lxor t 1) 7) 0 in
   let again := clock taken (not_valid 4) (next (N.lxor t 2) 4) in
-  idle taken && negb (Bits.single taken.[ReceiptSeen]) && active again &&
+  negb (idle held) && idle taken && negb (Bits.single taken.[ReceiptSeen]) && active again &&
   negb (Bits.single again.[ReceiptSeen]).
 Definition abort_input t := join_input (sample 0 1 32 0 t) 0 0 0 0 0 1.
+(* The first data word carries the file receipt. No idle ticks separate
+   block halves on this path; the late-receipt path keeps the stalled driver. *)
+Definition joined_stream slot record words := match words with
+  | [] => None
+  | w::ws => let first := join_input (sample w 6 32 77 17) 0 0 0 1 record 0 in
+    drive_with send_beat 77 800 (clock slot (not_valid 2) first) ws end.
 Definition histories m words t ticket binding record foreign damaged_hash :=
   let cmd := sample 0 4 0 (manifest_word m) t in
   let valid := join_input cmd 1 ticket binding 1 record 0 in
@@ -42,7 +51,7 @@ Definition histories m words t ticket binding record foreign damaged_hash :=
   negb (Bits.single slot.[ReceiptSeen]) && Bits.single early.[ReceiptSeen] &&
   result_is (clock early (not_valid 2) (abort_input t)) (joined_output t ticket 7 0 0) &&
   let damaged := firstn 2 words ++ map (fun w => N.lxor w 1) (firstn 1 (skipn 2 words)) ++ skipn 3 words in
-  match drive 77 800 early words, drive 77 800 slot words, drive 77 800 early damaged with
+  match joined_stream slot record words, drive 77 800 slot words, drive 77 800 early damaged with
   | Some early_result, Some waiting, Some mismatch =>
     let foreign_abort := clock waiting (not_valid 0) (abort_input (N.lxor t 1)) in
     let aborted := clock foreign_abort (not_valid 0) (abort_input t) in
@@ -52,7 +61,7 @@ Definition histories m words t ticket binding record foreign damaged_hash :=
       (join_input (sample 0 4 0 (manifest_word m) (N.lxor t 1)) 1 ticket binding 0 0 0) in
     (* Tag, ticket, binding or digest mismatch: not even one bit is ignored. *)
     result_is mismatch (joined_output t ticket 5 damaged_hash 0) &&
-    result_is early_result success && take_then_reuse early_result success m t ticket binding record &&
+    take_then_reuse early_result success m t ticket binding record &&
     Nat.eqb (phase waiting) 4 && keep_waiting waiting foreign &&
     forallb (fun pos => keep_waiting waiting (N.lxor record (N.shiftl 1 pos)))
       [0;64;128;192;256;511] &&

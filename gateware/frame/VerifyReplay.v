@@ -20,28 +20,32 @@ Definition offered signals result_tag code hash :=
 Definition not_valid signals := offered signals 0 6 0.
 Definition phase (s:state) := Bits.to_nat s.[Hash FrameHash.Phase].
 Definition idle (s:state) := Nat.eqb (phase s) 0 && negb (Bits.single s.[BadSize] || Bits.single s.[Refused] || Bits.single s.[Aborted]).
-Definition clock (s:state) (expect incoming:N) :=
+Definition clock_else (s:state) (expect incoming unexpected:N) :=
   let sigma (p:port) : Sig_denote (Sigma p) := fun out =>
-    Bits.of_N 1726 (if N.eqb (Bits.to_N out) expect then incoming else noise 0 8 0) in
+    Bits.of_N 1726 (if N.eqb (Bits.to_N out) expect then incoming else unexpected) in
   interp_cycle sigma rules schedule s.
+Definition clock s expect incoming := clock_else s expect incoming (noise 0 8 0).
 Definition open_frame s m := clock s (not_valid 4) (sample 57 7 32 (manifest_word m) tag).
+Definition send_beat (live:N) (s:state) w (last:bool) len :=
+  clock s (not_valid 2) (sample w (if last then 22 else 6) len live 17).
 Definition host_beat_with (live:N) (s:state) w (last:bool) len :=
   (* Throw away an unasserted poisoned beat, including premature LAST;
      change tag and manifest while START is asserted during transfer. *)
   let stalled := clock s (not_valid 2) (noise 13 20 1) in
-  clock stalled (not_valid 2) (sample w (if last then 22 else 6) len live 17).
+  send_beat live stalled w last len.
 Definition host_beat := host_beat_with 77.
-Fixpoint drive live fuel (s:state) (words:list N) : option state :=
+Fixpoint drive_with (beat:N -> state -> N -> bool -> N -> state) live fuel (s:state) (words:list N) : option state :=
   match fuel with
   | O => None
   | S k => match phase s with
     | 1%nat | 2%nat => match words with
       | [] => Some s
       | w::ws => let last := Nat.eqb (Bits.to_nat s.[Beats]) 127 in
-        drive live k (host_beat_with live s w last 32) ws end
-    | 3%nat => drive live k (clock s (not_valid 0) (sample 0 23 0 live 17)) words
+        drive_with beat live k (beat live s w last 32) ws end
+    | 3%nat => drive_with beat live k (clock s (not_valid 0) (sample 0 23 0 live 17)) words
     | 4%nat => match words with [] => Some s | _ => None end
     | _ => None end end.
+Definition drive := drive_with host_beat_with.
 Definition held (s:state) := Bits.single s.[BadSize] || Nat.eqb (phase s) 4.
 Definition check_result s code hash :=
   let expected := offered 1 tag code hash in

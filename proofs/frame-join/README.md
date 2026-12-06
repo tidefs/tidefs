@@ -372,8 +372,25 @@ The theorem covers completed traces with the timing specified by
 `complete_block` and `completes`: the verifier accepts each block's low and
 high words on consecutive ticks and commits seven rounds per compression.
 Nonfiring ticks may occur in the six-round prefix. The proof does not cover
-arbitrary input stalls, establish liveness, or show a consumer accepted the
-digest. It ends at the hash register, not at a storage fence.
+arbitrary input stalls or establish liveness.
+
+## What the consumer takes
+
+`FrameTransfer.captured_frame_transfer` follows the same execution out to the
+`VerifyIO` port when the slot already offers stable-local at root completion.
+The consumer can withhold `take` for any finite number of ticks with reset
+clear; the proof leaves the rest of each reply unconstrained. On the tick the
+consumer takes the result, the offered word is valid and stable. Its low 259
+bits contain the digest of the 128 accepted words and status zero. Its tag and
+ticket come from the held command. The next offer is idle and the receipt
+latch is clear.
+
+The theorem also locates the matching 512-bit receipt on an earlier input
+tick after capture, with no reset, retirement or capture between that latch
+edge and the stable offer. It does not treat the matching bit pattern as a
+physical storage fence. A receipt arriving only *after* root completion is
+exercised in `JoinReplay.v`, but is not covered by this transfer theorem.
+A tick with reset and take both asserted is a reset, not a transfer.
 
 **Open refinement obligations.** Relate the actual slot registers, accepted beats,
 command/binding map and outstanding storage effects to the abstract slot and
