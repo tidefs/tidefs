@@ -2165,7 +2165,11 @@ mod tests {
         assert_eq!(report.params.discard.max_write_zeroes_sectors, 2048);
         assert_eq!(report.params.seg.max_segment_size, 1024 * 1024);
         assert_eq!(report.params.seg.max_segments, 1);
-        assert!((report.params.basic.attrs & UBLK_ATTR_FUA) != 0);
+        assert_ne!(
+            report.params.basic.attrs & tidefs_ublk_abi::UBLK_ATTR_VOLATILE_CACHE,
+            0
+        );
+        assert_eq!(report.params.basic.attrs & UBLK_ATTR_FUA, 0);
         assert!(!report.params_set_ioctl_issued);
     }
 
