@@ -67,6 +67,10 @@ mod file_end;
 mod mountpoint;
 
 #[cfg(target_os = "linux")]
+#[path = "mount_startup.rs"]
+mod mount_startup;
+
+#[cfg(target_os = "linux")]
 mod linux {
     use super::*;
     use fuser::{
@@ -981,6 +985,13 @@ mod linux {
         };
         let view = op(&c.member, c.identity, c.dataset, c.minimum)
             .map_err(|e| format!("canonical mount admission: {e}"))?;
+        let edit = view.is_writable();
+        let generation = view
+            .stamp()
+            .map_err(|e| {
+                format!("canonical namespace attached but starting generation unavailable: {e}")
+            })?
+            .generation;
         let adapter = Adapter {
             view,
             last_issued: 0,
@@ -991,11 +1002,11 @@ mod linux {
         };
         // Blocking session returns on external unmount, retaining the member lock
         // until session destruction. The operator owns the mountpoint and ancestors.
-        fuser::mount2(
+        let (initialized, result) = fuser::mount2_with_init(
             adapter,
             &mp,
             &[
-                if c.edit {
+                if edit {
                     MountOption::RW
                 } else {
                     MountOption::RO
@@ -1007,7 +1018,7 @@ mod linux {
                 MountOption::DefaultPermissions,
                 MountOption::FSName("tidefs".into()),
             ],
-        )
-        .map_err(|e| format!("canonical FUSE session: {e}"))
+        );
+        mount_startup::finish(edit, generation, initialized, result)
     }
 }

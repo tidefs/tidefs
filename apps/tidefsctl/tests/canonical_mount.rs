@@ -2311,3 +2311,81 @@ fn read_only_mount_checks_names_and_open_inodes_at_its_original_root() {
     let _dir = unmount(fresh);
     assert!(fs::read(&member).unwrap() == successor);
 }
+
+#[test]
+#[ignore = "requires Linux private mount namespace, unshare, /dev/fuse and a local filesystem"]
+fn failed_fuse_setup_releases_member_without_undoing_takeover() {
+    use tidefs_local_member::MemberReader;
+    const CHILD: &str = "TIDEFS_TEST_NO_FUSE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // Make propagation private BEFORE shadowing the FUSE device. Only the
+        // subprocess sees this fault; no persistent device or mount is changed.
+        let rc = Command::new("unshare")
+            .args([
+                "-m",
+                "sh",
+                "-ec",
+                "mount --make-rprivate /; mount -o bind /dev/null /dev/fuse; exec \"$@\"",
+                "sh",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "failed_fuse_setup_releases_member_without_undoing_takeover",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(rc.success());
+        return;
+    }
+    assert_eq!(
+        fs::metadata("/dev/null").unwrap().rdev(),
+        fs::metadata("/dev/fuse").unwrap().rdev()
+    );
+    let t = tempfile::tempdir().unwrap();
+    let member = t.path().join("member");
+    let point = t.path().join("mount");
+    fs::create_dir(&point).unwrap();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
+    let initial = pool.create_filesystem(FS).unwrap();
+    drop(pool);
+    let image = fs::read(&member).unwrap();
+    let dev = fs::metadata(&point).unwrap().dev();
+    for edit in [false, true] {
+        let out = mount_command(&point, &member, edit, initial.generation.get())
+            .output()
+            .unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+        let why = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(fs::metadata(&point).unwrap().dev(), dev);
+        assert_eq!(fs::read_dir(&point).unwrap().count(), 0);
+        // Check before this process exits: process teardown must not be what
+        // releases the lease. A live shared reader would defeat LOCK_EX too.
+        let f = fs::File::open(&member).unwrap();
+        rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+        drop(f);
+        let m = MemberReader::open(&member, ID).unwrap();
+        let recovered = m.recover_pool(initial.generation.get()).unwrap().stamp();
+        assert_eq!(
+            recovered.generation.get(),
+            initial.generation.get() + u64::from(edit)
+        );
+        if !edit {
+            assert_eq!(recovered, initial);
+            assert!(fs::read(&member).unwrap() == image);
+        }
+        let action = if edit {
+            "committed takeover generation"
+        } else {
+            "read-only generation"
+        };
+        assert!(why.contains("before INIT"), "{why}");
+        assert!(
+            why.contains(&format!("{action} {}", recovered.generation)),
+            "{why}"
+        );
+    }
+}

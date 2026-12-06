@@ -1091,8 +1091,27 @@ pub fn mount2<FS: Filesystem, P: AsRef<Path>>(
     mountpoint: P,
     options: &[MountOption],
 ) -> io::Result<()> {
-    check_option_conflicts(options)?;
-    Session::new(filesystem, mountpoint.as_ref(), options).and_then(|mut se| se.run())
+    mount2_with_init(filesystem, mountpoint, options).1
+}
+
+/// Like `mount2`, but also return whether the device reported a full write
+/// of an accepted INIT reply. This does not guarantee kernel use. EOF
+/// before INIT can end the loop without an I/O error. The session and its
+/// filesystem are dropped before this function returns in all cases.
+pub fn mount2_with_init<FS: Filesystem, P: AsRef<Path>>(
+    filesystem: FS,
+    mountpoint: P,
+    options: &[MountOption],
+) -> (bool, io::Result<()>) {
+    match check_option_conflicts(options)
+        .and_then(|()| Session::new(filesystem, mountpoint.as_ref(), options))
+    {
+        Ok(mut session) => {
+            let result = session.run();
+            (session.initialized, result)
+        }
+        Err(err) => (false, Err(err)),
+    }
 }
 
 /// Mount the given filesystem to the given mountpoint. This function spawns

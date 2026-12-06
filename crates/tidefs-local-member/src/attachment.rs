@@ -64,6 +64,19 @@ impl AttachedNamespace {
         }
         Ok(Self(State::Edit { pool, id, pins }))
     }
+    /// Root currently held by this attachment. This is not a new durability barrier.
+    pub fn stamp(&self) -> Result<RootStamp, Error> {
+        match &self.0 {
+            State::Read(view) => Ok(view.stamp()),
+            State::Edit { pool, .. } => {
+                pool.member.require_writer()?;
+                pool.member
+                    .head
+                    .map(|(stamp, _)| stamp)
+                    .ok_or(Error::NoPublishedRoot)
+            }
+        }
+    }
     pub fn is_writable(&self) -> bool {
         matches!(self.0, State::Edit { .. })
     }

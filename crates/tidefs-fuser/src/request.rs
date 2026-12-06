@@ -27,6 +27,14 @@ use crate::session::{Session, SessionACL};
 use crate::Filesystem;
 use crate::{ll, KernelConfig};
 
+mod init_policy;
+use init_policy::{Action, Kind};
+
+enum Immediate<'a> {
+    Ordinary(Response<'a>),
+    Init(Kind, Response<'a>),
+}
+
 struct AbortClearingReplySender {
     inner: ChannelSender,
     abort_registry: AbortRegistry,
@@ -342,7 +350,7 @@ impl<'a> Request<'a> {
     /// Dispatch request to the given filesystem.
     /// This calls the appropriate filesystem operation method for the
     /// request and sends back the returned reply to the kernel
-    pub(crate) fn dispatch<FS: Filesystem>(&self, se: &mut Session<FS>) {
+    pub(crate) fn dispatch<FS: Filesystem>(&self, se: &mut Session<FS>) -> io::Result<()> {
         debug!("{}", self.request);
         let unique = self.request.unique();
         let opcode = self.request.opcode();
@@ -375,9 +383,9 @@ impl<'a> Request<'a> {
         )
         .entered();
 
-        let res = match self.dispatch_req(se) {
+        let reply = match self.dispatch_req(se) {
             Ok(Some(resp)) => resp,
-            Ok(None) => return,
+            Ok(None) => return Ok(()),
             Err(errno) => {
                 // Increment per-opcode error counter and log at WARN level
                 ERROR_COUNTERS.increment(opcode);
@@ -388,20 +396,37 @@ impl<'a> Request<'a> {
                     i32::from(errno.0),
                     errno_name(i32::from(errno.0)),
                 );
-                self.request.reply_err(errno)
+                let error_reply = self.request.reply_err(errno);
+                if opcode == abi::fuse_opcode::FUSE_INIT as u32 {
+                    Immediate::Init(Kind::Declined, error_reply)
+                } else {
+                    Immediate::Ordinary(error_reply)
+                }
+            }
+        };
+        let send = |response: Response<'_>| response.with_iovec(unique, |iov| self.ch.send(iov));
+        match reply {
+            Immediate::Init(kind, response) => {
+                let result = send(response);
+                match init_policy::finish(kind, result.is_ok()) {
+                    Action::Stop => return result,
+                    Action::Wait => (),
+                    Action::Announce => se.mark_initialized(),
+                }
+            }
+            Immediate::Ordinary(response) => {
+                if let Err(err) = send(response) {
+                    warn!("Request {unique:?}: Failed to send reply: {err}");
+                }
             }
         }
-        .with_iovec(unique, |iov| self.ch.send(iov));
-
-        if let Err(err) = res {
-            warn!("Request {unique:?}: Failed to send reply: {err}")
-        }
+        Ok(())
     }
 
     fn dispatch_req<FS: Filesystem>(
         &self,
         se: &mut Session<FS>,
-    ) -> Result<Option<Response<'_>>, Errno> {
+    ) -> Result<Option<Immediate<'_>>, Errno> {
         let op = self.request.operation().map_err(|_| Errno::ENOSYS)?;
         // Implement allow_root & access check for auto_unmount
         if (se.allowed == SessionACL::RootAndOwner
@@ -479,6 +504,19 @@ impl<'a> Request<'a> {
                     error!("Unsupported FUSE ABI version {v}");
                     return Err(Errno::EPROTO);
                 }
+                if se.initialized {
+                    return Err(Errno::EPROTO);
+                }
+                if v.major() > abi::FUSE_KERNEL_VERSION {
+                    // Negotiate only the version; a matching INIT must follow.
+                    let mut version = [0; 8];
+                    version[..4].copy_from_slice(&abi::FUSE_KERNEL_VERSION.to_ne_bytes());
+                    version[4..].copy_from_slice(&abi::FUSE_KERNEL_MINOR_VERSION.to_ne_bytes());
+                    return Ok(Some(Immediate::Init(
+                        Kind::Proposal,
+                        Response::new_data(version),
+                    )));
+                }
                 // Remember ABI version supported by kernel
                 se.proto_major = v.major();
                 se.proto_minor = v.minor();
@@ -494,9 +532,7 @@ impl<'a> Request<'a> {
                     .init(self, &mut config)
                     .map_err(Errno::from_i32)?;
 
-                // Reply with our desired version and settings. If the kernel supports a
-                // larger major version, it'll re-send a matching init message. If it
-                // supports only lower major versions, we replied with an error above.
+                // The callback accepted this version; dispatch must still write its reply.
                 debug!(
                     "INIT response: ABI {}.{}, flags {:#x}, max readahead {}, max write {}",
                     abi::FUSE_KERNEL_VERSION,
@@ -505,9 +541,7 @@ impl<'a> Request<'a> {
                     config.max_readahead,
                     config.max_write
                 );
-                se.initialized = true;
-                se.mark_initialized();
-                return Ok(Some(x.reply(&config)));
+                return Ok(Some(Immediate::Init(Kind::Accepted, x.reply(&config))));
             }
             // Any operation is invalid before initialization
             _ if !se.initialized => {
@@ -518,7 +552,7 @@ impl<'a> Request<'a> {
             ll::Operation::Destroy(x) => {
                 se.filesystem.destroy();
                 se.destroyed = true;
-                return Ok(Some(x.reply()));
+                return Ok(Some(Immediate::Ordinary(x.reply())));
             }
             // Any operation is invalid after destroy
             _ if se.destroyed => {

@@ -187,7 +187,7 @@ impl<FS: Filesystem> Session<FS> {
                 }
                 Ok(size) => match Request::new(self.ch.sender(), &buf[..size]) {
                     // Dispatch request
-                    Some(req) => req.dispatch(self),
+                    Some(req) => req.dispatch(self)?,
                     // Quit loop on illegal request
                     None => {
                         eprintln!(
@@ -280,7 +280,8 @@ impl<FS: Filesystem> Session<FS> {
         self.abort_registry.signal(unique)
     }
 
-    pub(crate) fn mark_initialized(&self) {
+    pub(crate) fn mark_initialized(&mut self) {
+        self.initialized = true;
         self.readiness.mark_initialized();
     }
 
@@ -399,7 +400,9 @@ impl BackgroundSession {
 
     /// Wait until the kernel FUSE INIT request has been accepted.
     ///
-    /// Returning `Ok(true)` means the filesystem's `init` callback succeeded.
+    /// Returning `Ok(true)` means the callback accepted a matching ABI and
+    /// the device write returned the complete INIT reply length. This does
+    /// not promise that the mount is still live.
     /// `Ok(false)` means the timeout elapsed first. A caller should also inspect
     /// [`Self::guard`] when distinguishing a slow handshake from early exit.
     pub fn wait_until_initialized(&self, timeout: Duration) -> io::Result<bool> {

@@ -50,6 +50,12 @@ pub struct ChannelSender(Arc<File>);
 
 impl ReplySender for ChannelSender {
     fn send(&self, bufs: &[io::IoSlice<'_>]) -> io::Result<()> {
+        let expected = bufs
+            .iter()
+            .try_fold(0usize, |n, b| n.checked_add(b.len()))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "FUSE reply length overflow")
+            })?;
         // SAFETY: writev(2) is safe because IoSlice is ABI-compatible with
         // iovec (same layout), the slice pointer and length are correctly
         // derived from a live &[IoSlice], and the fd is the open FUSE device.
@@ -63,7 +69,14 @@ impl ReplySender for ChannelSender {
         if rc < 0 {
             Err(io::Error::last_os_error())
         } else {
-            debug_assert_eq!(bufs.iter().map(|b| b.len()).sum::<usize>(), rc as usize);
+            if rc as usize != expected {
+                // FUSE replies are messages. Sending the remainder separately
+                // would be a second malformed reply, not a continuation.
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    format!("incomplete FUSE reply: wrote {rc} of {expected} bytes"),
+                ));
+            }
             Ok(())
         }
     }
