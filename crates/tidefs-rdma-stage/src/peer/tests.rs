@@ -65,7 +65,7 @@ impl Port for Script {
         Ok(self.bus.lock().unwrap().sealed.map(|_| Completion {
             id: 1,
             qp: self.qp(),
-            op: Some(if self.role == Role::Source {
+            kind: CompletionKind::Success(if self.role == Role::Source {
                 Op::Send
             } else {
                 Op::Recv

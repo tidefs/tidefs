@@ -122,7 +122,27 @@ pub struct PeerFlight<'a> {
     lane: Lane<'a>,
     open: Option<Opening>,
 }
-impl PeerFlight<'_> {
+impl<'a> PeerFlight<'a> {
+    #[cfg(test)]
+    pub(super) fn scripted(lane: Lane<'a>) -> Self {
+        Self { lane, open: None }
+    }
+    /// Stop this dedicated receive QP and discard, never publish, its result.
+    /// Moving the QP to ERR requests a flush but does not prove local drain.
+    /// A failed transition or an abandoned drain retains staging and the pin.
+    pub fn discard_receive(mut self) -> Result<ReceiveDrain<'a>, Error> {
+        if self.lane.quarantined {
+            return Err(Error::Quarantined);
+        }
+        if self.lane.flight.as_ref().map(|f| f.op) != Some(Op::Recv) {
+            return Err(Error::UnexpectedCompletion);
+        }
+        if let Err(e) = self.lane.port.flush() {
+            self.lane.quarantine();
+            return Err(Error::Provider(e));
+        }
+        Ok(ReceiveDrain { lane: self.lane })
+    }
     pub fn poll(&mut self, dst: &mut [u8]) -> Result<Progress, Error> {
         self.lane.poll_with(dst, |b| {
             // The closure runs only for a matched receive. A missing key must
@@ -139,6 +159,53 @@ impl PeerFlight<'_> {
                 .map_err(|_| denied())?;
             Ok(())
         })
+    }
+}
+/// A private CQ for one receive on a terminal queue pair. No publication or
+/// repost operation is available. Drop before completion quarantines the lane.
+#[must_use = "poll to definite local discard; requesting a flush alone does not drain"]
+pub struct ReceiveDrain<'a> {
+    lane: Lane<'a>,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiscardedReceive {
+    Flushed,
+    AlreadyCompleted,
+}
+impl ReceiveDrain<'_> {
+    /// Empty CQ means still pinned. Other errors and mismatches are ambiguous.
+    /// Neither terminal result acknowledges any remote operation or grant.
+    pub fn poll(&mut self) -> Result<Option<DiscardedReceive>, Error> {
+        let lane = &mut self.lane;
+        if lane.quarantined {
+            return Err(Error::Quarantined);
+        }
+        let f = lane.flight.as_ref().ok_or(Error::UnexpectedCompletion)?;
+        let c = match lane.port.poll() {
+            Ok(None) => return Ok(None),
+            Ok(Some(c)) => c,
+            Err(e) => {
+                lane.quarantine();
+                return Err(Error::Provider(e));
+            }
+        };
+        let result = if c.id == f.id && c.qp == lane.port.qp() {
+            match c.kind {
+                CompletionKind::Flushed => Some(DiscardedReceive::Flushed),
+                CompletionKind::Success(Op::Recv) if c.len as usize <= FRAME_BYTES => {
+                    Some(DiscardedReceive::AlreadyCompleted)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let Some(out) = result else {
+            lane.quarantine();
+            return Err(Error::UnexpectedCompletion);
+        };
+        lane.flight.take().unwrap().frame.finish()?;
+        Ok(Some(out))
     }
 }
 struct IdleUse<'a>(Option<FrameUse<'a>>);

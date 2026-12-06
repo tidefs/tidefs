@@ -28,10 +28,16 @@ enum Op {
     Send,
     Recv,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CompletionKind {
+    Success(Op),
+    Flushed,
+    Invalid,
+}
 struct Completion {
     id: u64,
     qp: u32,
-    op: Option<Op>,
+    kind: CompletionKind,
     len: u32,
 }
 // Private provider boundary: never hand an application pointer to a device.
@@ -39,6 +45,9 @@ struct Completion {
 trait Port {
     fn qp(&self) -> u32;
     fn post(&mut self, id: u64, src: Option<&[u8; FRAME_BYTES]>) -> io::Result<()>;
+    fn flush(&mut self) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     fn poll(&mut self) -> io::Result<Option<Completion>>;
     fn copy(&self, out: &mut [u8; FRAME_BYTES]);
     fn quarantine(&mut self);
@@ -155,7 +164,7 @@ impl<'a> Lane<'a> {
         };
         if c.qp != self.port.qp()
             || c.id != f.id
-            || c.op != Some(f.op)
+            || c.kind != CompletionKind::Success(f.op)
             || (f.op == Op::Recv && c.len as usize > FRAME_BYTES)
         {
             self.quarantine();

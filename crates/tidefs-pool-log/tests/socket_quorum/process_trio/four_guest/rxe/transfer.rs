@@ -29,9 +29,12 @@ struct Input {
 }
 impl Input {
     fn open(slot: usize) -> Self {
+        Self::profile(slot, PROFILE)
+    }
+    fn profile(slot: usize, profile: &[u8]) -> Self {
         let (id, mut f) = bundle();
         assert_eq!(id, slot);
-        assert_eq!(get(&mut f), PROFILE);
+        assert_eq!(get(&mut f), profile);
         let mut roots = RootCertStore::empty();
         roots.add(get(&mut f).into()).unwrap();
         let peers = std::array::from_fn(|i| peer(addr(i + 1, SERVICE), 1, get(&mut f).into()));
@@ -140,3 +143,6 @@ async fn seed(w: &Node, block: &[u8]) -> [u8; 32] {
 }
 #[path = "flight.rs"]
 mod flight;
+
+#[path = "loss.rs"]
+mod loss;

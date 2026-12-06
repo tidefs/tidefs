@@ -104,11 +104,19 @@ int tds_post(struct stage *s, uint64_t id, const uint8_t *src) {
     w.wr_id = id; w.sg_list = &g; w.num_sge = 1;
     return ibv_post_recv(s->qp, &w, &bad) ? EIO : 0;
 }
+// Terminal for this dedicated QP. A successful modification does not mean a
+// WR completed: the caller still has to consume its own attributed completion.
+int tds_flush(struct stage *s) {
+    struct ibv_qp_attr a = {0}; a.qp_state = IBV_QPS_ERR;
+    return ibv_modify_qp(s->qp, &a, IBV_QP_STATE) ? EIO : 0;
+}
 int tds_poll(struct stage *s, uint64_t *id, uint32_t *qp, uint32_t *op, uint32_t *len) {
     struct ibv_wc wc;
     int n = ibv_poll_cq(s->cq, 1, &wc);
     if (n != 1) return n == 0 ? 0 : -1;
     *id = wc.wr_id; *qp = wc.qp_num; *op = 0; *len = 0;
+    // On an error only status, wr_id, qp_num and vendor_err are defined.
+    if (wc.status == IBV_WC_WR_FLUSH_ERR) { *op = 3; return 1; }
     if (wc.status != IBV_WC_SUCCESS) return 1;
     if (wc.opcode == IBV_WC_SEND) *op = 1;
     // All our QPs are RC. RXE reports GRH even for plain RC SEND/RECV;

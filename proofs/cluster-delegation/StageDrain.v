@@ -38,3 +38,30 @@ Theorem quarantine_no_return_even_after_matching_completion h os : pinned h g id
  can_return (run (trace Quarantined os) h) g=false.
 Proof. intro P. exact (cannot_return_undrained h g id _ P (quarantine_keeps_pin os)). Qed.
 End Flight.
+
+(* Discard-only CQ observer on an exclusive receive QP. A flushed WC has no
+   valid opcode or length. Bind it to the sole outstanding receive by the
+   known QP, WR ID and successful local ERR request. No payload action. *)
+Inductive discard_report := EmptyCQ | BrokenCQ | FlushWC (qp id:nat)
+ | RacedWC (got:wr) (bounded:bool).
+Definition classify_discard (requested:bool) (posted:wr) (r:discard_report) :=
+ match r with
+ | EmptyCQ => Again
+ | FlushWC qp id => if requested && receive posted && (qp =? qpn posted) && (id =? wrid posted)
+                    then Successful posted else Ambiguous
+ | RacedWC got bounded => if requested && receive posted && same got posted && bounded
+                          then Successful posted else Ambiguous
+ | BrokenCQ => Ambiguous end.
+Theorem attributed_flush_only requested posted qp id :
+ classify_discard requested posted (FlushWC qp id) = Successful posted <->
+ requested=true /\ receive posted=true /\ qp=qpn posted /\ id=wrid posted.
+Proof. simpl. destruct (_ && _) eqn:E; rewrite ?Bool.andb_true_iff, ?Nat.eqb_eq in *;
+ repeat rewrite Bool.andb_true_iff in *; repeat rewrite Nat.eqb_eq in *;
+ split; intros; try tauto; try discriminate; try reflexivity.
+ exfalso. apply Bool.not_true_iff_false in E. apply E. repeat rewrite Bool.andb_true_iff.
+ repeat rewrite Nat.eqb_eq. tauto. Qed.
+Theorem discard_without_evidence_keeps_pin h posted g id requested reports :
+ pinned h g id -> Forall (fun r => classify_discard requested posted r <> Successful posted) reports ->
+ can_return (run (trace posted g id Pending (map (classify_discard requested posted) reports)) h) g=false.
+Proof. intros P H. apply no_matching_completion_no_return; auto. intro I.
+ apply in_map_iff in I as [r [E I]]. rewrite Forall_forall in H. exact (H r I E). Qed.

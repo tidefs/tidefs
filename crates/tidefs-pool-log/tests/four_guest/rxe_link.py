@@ -4,7 +4,8 @@ from collections import Counter
 
 
 class RxeLink:
-    def __init__(self, flight=False):
+    def __init__(self, flight=False, loss=False):
+        self.loss = loss
         self.flight = flight
         self.allowed = False
         self.returned = False
@@ -32,11 +33,21 @@ class RxeLink:
             return
         if {src, dst} != {4, 5}:
             raise RuntimeError('unexpected RDMA route')
+        if self.loss:
+            raise RuntimeError('unexpected RDMA packet from unsubmitted source')
         if self.flight and (phase != 1 or not self.allowed):
             raise RuntimeError('RDMA before leader stop and sink recall')
         self.packets[phase, src, dst] += 1
 
     def check(self, boot_ids, stopped, traffic):
+        if self.loss:
+            if (self.done != {5} or self.passed != self.done or stopped != [4] or self.packets or
+                    len(set(boot_ids.values())) != 5):
+                raise RuntimeError('missing source loss or surviving receiver result')
+            if not any(traffic[1, 5, n, 19202] and traffic[1, n, 5, 19202] for n in (1, 2, 3)):
+                raise RuntimeError('receiver did not contact authority after source loss')
+            print('five boots; source 4 reaped before send; no RDMA data forwarded')
+            return
         if not self.returned or self.done != {4, 5} or self.passed != self.done or len(stopped) != 1:
             raise RuntimeError('both endpoints must pass after one leader stop')
         if len(set(boot_ids.values())) != 5:

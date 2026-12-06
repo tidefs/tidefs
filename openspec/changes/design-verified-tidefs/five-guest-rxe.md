@@ -97,7 +97,34 @@ unmatched receive does not release the sink's pin. The [model](../../../proofs/c
 separates local completion from permission to publish; it assumes trusted
 completion attribution, not an election or a device implementation.
 
-Both profiles use software RDMA on one physical host. The second stops a
-voter while a receive is outstanding, **before** the matching send. Neither
-stops a data peer or a physical NIC during DMA, forces an ambiguous hardware
-completion, or qualifies a kernel block-device read across failover.
+## Stop the source before its send
+
+The sink can return its own grant after a definite local flush. It cannot
+return the dead source's grant. Four fresh five-guest runs checked this with
+all three voters live. No RDMA data packet crossed the guest link.
+
+Use a new private provisioning directory and the `provision_loss` test in
+place of `provision`. Guest 4 gets only the source identity; guest 5 gets the
+writer and sink identities. Do not mix the two bundle formats. Use the same
+network and RXE setup, running these endpoint tests:
+
+```text
+process_trio::four_guest::rxe::transfer::loss::source
+process_trio::four_guest::rxe::transfer::loss::sink
+```
+
+Run `private_link.py --rxe-loss BOOT KERNEL IMAGE_DIR NEW_LOG_DIR`. The sink
+posts the receive and polls it once. After the source sees the readiness
+acknowledgment, the host kills and reaps the source VM before it can submit
+the send. The sink still sees a pending receive after recall. It moves its
+own dedicated queue pair to the error state and checks again: it still has
+no return permit. Only after polling the matching flushed work completion
+can the sink obtain the permit and commit its return. The writer then asks
+the quorum again and gets the same waiting ticket. Nothing in this sequence
+fences the dead holder or grants its authority to a replacement.
+
+All three profiles use software RDMA on one physical host. Source loss tests
+one pending receive with no matching send, not a physical NIC reset, host
+power loss, or a peer dying during hardware DMA. The successful-completion
+race and untrusted or ambiguous completion cases are scripted checks, not
+physical-device evidence.

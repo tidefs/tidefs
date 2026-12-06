@@ -98,6 +98,7 @@ struct Script {
     posts: Vec<u64>,
     fail_post: bool,
     fail_poll: bool,
+    fail_flush: bool,
     copies: usize,
 }
 struct ScriptPort(Rc<RefCell<Script>>);
@@ -113,6 +114,13 @@ impl Port for ScriptPort {
         }
         if s.fail_post {
             Err(io::Error::other("ambiguous post"))
+        } else {
+            Ok(())
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        if self.0.borrow().fail_flush {
+            Err(io::Error::other("failed QP transition"))
         } else {
             Ok(())
         }
@@ -142,6 +150,7 @@ fn script<'a>(staged: [u8; FRAME_BYTES]) -> (Lane<'a>, Rc<RefCell<Script>>) {
         posts: vec![],
         fail_post: false,
         fail_poll: false,
+        fail_flush: false,
         copies: 0,
     }));
     (Lane::new(Box::new(ScriptPort(s.clone()))), s)
@@ -150,7 +159,7 @@ fn recv(id: u64) -> Completion {
     Completion {
         id,
         qp: 19,
-        op: Some(Op::Recv),
+        kind: CompletionKind::Success(Op::Recv),
         len: FRAME_BYTES as u32,
     }
 }
@@ -234,7 +243,7 @@ fn ambiguous_work_leaves_both_mr_and_grant_quarantined() {
         lane.send(&f.holder, f.recall.grant, &map, 0, &f.bytes)
             .unwrap();
         s.borrow_mut().event = Some(Completion {
-            op: Some(Op::Send),
+            kind: CompletionKind::Success(Op::Send),
             len: 0,
             ..recv(1)
         });
@@ -248,8 +257,8 @@ fn ambiguous_work_leaves_both_mr_and_grant_quarantined() {
             "stale-id" => c.id = 1,
             "foreign-qp" => c.qp += 1,
             "oversize" => c.len += 1,
-            "wrong-op" => c.op = Some(Op::Send),
-            "failed-wc" => c.op = None,
+            "wrong-op" => c.kind = CompletionKind::Success(Op::Send),
+            "failed-wc" => c.kind = CompletionKind::Invalid,
             "poll" => s.borrow_mut().fail_poll = true,
             _ => (),
         };
@@ -307,5 +316,73 @@ fn native_provider_transfers_frame_and_recall_waits_for_matching_receive() {
         } else {
             assert_eq!(&dst[..PAYLOAD.len()], PAYLOAD);
         }
+    }
+}
+
+#[test]
+fn discarded_receive_requires_attributed_terminal_completion_and_never_copies() {
+    use peer::{DiscardedReceive, PeerFlight};
+    for case in [
+        "flush",
+        "completed",
+        "wrong-id",
+        "wrong-qp",
+        "wrong-op",
+        "oversize",
+        "other-error",
+        "cq-error",
+        "transition-error",
+        "drop",
+        "unsolicited-flush",
+    ] {
+        let f = Fixture::new();
+        let view = f.reader.recover_pool(0).unwrap();
+        let map = view.volume_projection(DATA).unwrap();
+        let (mut lane, state) = script(f.bytes);
+        lane.recv(&f.holder, f.recall.grant, &map, 0).unwrap();
+        assert!(f.holder.recall(&f.recall).unwrap().is_none());
+        let mut c = recv(1);
+        c.kind = CompletionKind::Flushed;
+        let mut rx = PeerFlight::scripted(lane);
+        if case == "unsolicited-flush" {
+            state.borrow_mut().event = Some(c);
+            assert!(matches!(rx.poll(&mut []), Err(Error::UnexpectedCompletion)));
+        } else if case == "transition-error" {
+            state.borrow_mut().fail_flush = true;
+            assert!(rx.discard_receive().is_err());
+        } else {
+            let mut d = rx.discard_receive().unwrap();
+            assert_eq!(d.poll().unwrap(), None);
+            assert!(f.holder.recall(&f.recall).unwrap().is_none());
+            match case {
+                "completed" => c.kind = CompletionKind::Success(Op::Recv),
+                "wrong-id" => c.id += 1,
+                "wrong-qp" => c.qp += 1,
+                "wrong-op" => c.kind = CompletionKind::Success(Op::Send),
+                "oversize" => {
+                    c.kind = CompletionKind::Success(Op::Recv);
+                    c.len = FRAME_BYTES as u32 + 1
+                }
+                "other-error" => c.kind = CompletionKind::Invalid,
+                "cq-error" => state.borrow_mut().fail_poll = true,
+                _ => (),
+            };
+            if case != "drop" {
+                state.borrow_mut().event = Some(c);
+                let outcome = d.poll();
+                match case {
+                    "flush" => assert_eq!(outcome.unwrap(), Some(DiscardedReceive::Flushed)),
+                    "completed" => {
+                        assert_eq!(outcome.unwrap(), Some(DiscardedReceive::AlreadyCompleted))
+                    }
+                    _ => assert!(outcome.is_err()),
+                };
+                assert!(d.poll().is_err());
+            }
+        }
+        let ok = matches!(case, "flush" | "completed");
+        assert_eq!(f.holder.recall(&f.recall).unwrap().is_some(), ok, "{case}");
+        assert_eq!(state.borrow().copies, 0);
+        assert_eq!(state.borrow().quarantined, !ok, "{case}");
     }
 }

@@ -15,6 +15,7 @@ unsafe extern "C" {
     fn tds_peer(s: *mut c_void, gid: *const u8, qpn: u32, rx_psn: u32, tx_psn: u32) -> c_int;
     fn tds_qpn(s: *mut c_void) -> u32;
     fn tds_post(s: *mut c_void, id: u64, src: *const u8) -> c_int;
+    fn tds_flush(s: *mut c_void) -> c_int;
     fn tds_poll(s: *mut c_void, id: *mut u64, qp: *mut u32, op: *mut u32, len: *mut u32) -> c_int;
     fn tds_copy(s: *mut c_void, dst: *mut u8);
 }
@@ -85,6 +86,15 @@ impl Port for Native {
             Ok(())
         }
     }
+    fn flush(&mut self) -> io::Result<()> {
+        // SAFETY: this lane exclusively owns its live, single-WR QP.
+        let e = unsafe { tds_flush(self.raw.as_ptr()) };
+        if e != 0 {
+            Err(io::Error::from_raw_os_error(e))
+        } else {
+            Ok(())
+        }
+    }
     fn poll(&mut self) -> io::Result<Option<Completion>> {
         let (mut id, mut qp, mut op, mut len) = (0, 0, 0, 0); // SAFETY: live CQ and distinct writable scalar outputs.
         match unsafe { tds_poll(self.raw.as_ptr(), &mut id, &mut qp, &mut op, &mut len) } {
@@ -92,10 +102,11 @@ impl Port for Native {
             1 => Ok(Some(Completion {
                 id,
                 qp,
-                op: match op {
-                    1 => Some(Op::Send),
-                    2 => Some(Op::Recv),
-                    _ => None,
+                kind: match op {
+                    1 => CompletionKind::Success(Op::Send),
+                    2 => CompletionKind::Success(Op::Recv),
+                    3 => CompletionKind::Flushed,
+                    _ => CompletionKind::Invalid,
                 },
                 len,
             })),

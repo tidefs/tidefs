@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Private guest Ethernet fixture; no host interface, NAT or packet capture.
 
-Usage: python3 private_link.py [--partition | --restart | --rxe | --rxe-flight] BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
+Usage: python3 private_link.py [--partition | --restart | --rxe | --rxe-flight | --rxe-loss] BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
 BOOT takes kernel, initrd, inherited datagram FD, MAC. Its stdin/stdout are
 one VM's serial console. IMAGE_DIR contains guest1.gz through guest4.gz (guest5.gz for --rxe).
 """
@@ -58,11 +58,11 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None):
             sel.register(wire, selectors.EVENT_READ, ('wire', i))
             sel.register(proc.stdout, selectors.EVENT_READ, ('console', i))
 
-        def stop_for_restart(i):
-            require(i not in stopped and procs[i].poll() is None, 'voter already stopped')
+        def stop_owned(i):
+            require(i not in stopped and procs[i].poll() is None, 'guest already stopped')
             sel.unregister(ports[i])
             sel.unregister(procs[i].stdout)
-            require(kill_owned(procs[i]) == -signal.SIGKILL, 'did not reap voter')
+            require(kill_owned(procs[i]) == -signal.SIGKILL, 'did not reap guest')
             stopped.append(i)
             ports[i].close()
             listening.discard(i)
@@ -80,7 +80,7 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None):
             require(time.monotonic() < deadline, 'four-guest deadline expired')
             for key, _ in sel.select(0.1):
                 kind, i = key.data
-                if restart and (i in stopped or key.fileobj is not (ports[i] if kind == 'wire' else procs[i].stdout)):
+                if (restart or rxe and rxe.loss) and (i in stopped or key.fileobj is not (ports[i] if kind == 'wire' else procs[i].stdout)):
                     continue  # Discard stale events from a reaped VM.
                 if kind == 'wire':
                     # A stop may retire this descriptor in the same selector batch.
@@ -115,7 +115,7 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None):
                         require(procs[i].wait(timeout=5) == 0 and i in rxe.done and i in rxe.passed,
                                 f'RDMA guest {i} failed (inspect its console)')
                         rxe.exited.add(i)
-                        if rxe.exited == {4, 5}:
+                        if rxe.exited == ({5} if rxe.loss else {4, 5}):
                             rxe.check(boot_ids, stopped, traffic)
                             return
                         continue
@@ -161,6 +161,13 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None):
                     if line == f'S9-VOTER-LISTEN {i}'.encode() and i <= 3:
                         listening.add(i)
                     if rxe and i in (4, 5):
+                        if i == 4 and line == b'S9-KILL-SOURCE':
+                            require(rxe.loss and not stopped and listening == {1, 2, 3} and
+                                    len(set(boot_ids.values())) == 5, 'unexpected source kill')
+                            stop_owned(4)
+                            procs[5].stdin.write(b'SOURCE-REAPED\n')
+                            procs[5].stdin.flush()
+                            continue
                         if i == 4 and line == b'S9-FLIGHT-CLOSED':
                             rxe.allow_send(len(stopped))
                             procs[4].stdin.write(b'SEND-ALLOWED\n')
@@ -185,7 +192,7 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None):
                         action, n = m[1].decode(), int(m[2])
                         if action == 'OFF':
                             require(listening == {1, 2, 3}, 'missing initial voters')
-                        restart.change(action, n, stop_for_restart, start_again)
+                        restart.change(action, n, stop_owned, start_again)
                         procs[4].stdin.write(f'POWERED {action} {n}\n'.encode())
                         procs[4].stdin.flush()
                     if m := re.fullmatch(rb'S9-LINK (CUT|ROTATE|HEAL) ([1-3])', line):
@@ -197,7 +204,7 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None):
                         procs[4].stdin.write(f'LINKED {action} {n}\n'.encode())
                         procs[4].stdin.flush()
                     if m := re.fullmatch(rb'S9-STOP-VOTER ([1-3])', line):
-                        require(not (partition or restart), 'unexpected VM stop')
+                        require(not (partition or restart or rxe and rxe.loss), 'unexpected VM stop')
                         n = int(m[1])
                         require(listening == {1, 2, 3} and n not in stopped and len(stopped) < (1 if rxe else 2),
                                 'unexpected or repeated VM stop request')
@@ -224,9 +231,9 @@ if __name__ == '__main__':
         from restart_disks import Restart
         restart = Restart()
         args = args[1:]
-    elif args[:1] in (['--rxe'], ['--rxe-flight']):
+    elif args[:1] in (['--rxe'], ['--rxe-flight'], ['--rxe-loss']):
         from rxe_link import RxeLink
-        rxe = RxeLink(flight=args[0] == '--rxe-flight')
+        rxe = RxeLink(flight=args[0] == '--rxe-flight', loss=args[0] == '--rxe-loss')
         args = args[1:]
     if len(args) != 4:
         sys.exit(__doc__)

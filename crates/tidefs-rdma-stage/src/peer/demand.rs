@@ -113,7 +113,18 @@ impl<'a> DemandPeer<'a> {
     ) -> io::Result<()> {
         let (mut rx, len) = self.start_fetch(socket, name, ordinal)?;
         let mut scratch = [0; tidefs_canonical_frame::MAX_PAYLOAD];
-        complete(&mut rx, &mut scratch[..len], Progress::Published)
+        let result = complete(&mut rx, &mut scratch[..len], Progress::Published);
+        if matches!(&result,Err(e) if e.kind()==io::ErrorKind::TimedOut) {
+            let mut drain = rx.discard_receive().map_err(fail)?;
+            let end = Instant::now() + Duration::from_secs(3);
+            while drain.poll().map_err(fail)?.is_none() {
+                if Instant::now() >= end {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+        }
+        result
     }
     /// Return the posted receive and expected payload length. The caller must
     /// poll this same flight. Dropping it pending does not retire the holder pin.

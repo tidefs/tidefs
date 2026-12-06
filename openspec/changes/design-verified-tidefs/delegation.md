@@ -298,8 +298,8 @@ admission lock before copying payload to the caller. A short frame or bad
 digest leaves the destination unchanged. Recall may discard a completed fill:
 local DMA quiescence permits releasing its pin, not publishing the old answer.
 
-The actual CQ must report success for the local QP, the unique pending work
-ID and its operation. One request at a time and a private CQ avoid cross-lane
+To publish a receive, the actual CQ must report success for the local QP, the
+unique pending work ID and its operation. One request at a time and a private CQ avoid cross-lane
 completion attribution. Work IDs never wrap. An empty poll changes nothing.
 An ambiguous post, CQ failure, inconsistent completion or dropping a pending
 lane retains the pin, buffer, memory registration and provider dependencies.
@@ -308,6 +308,16 @@ completion. Up to 16 live **or quarantined** native endpoints can be allocated
 per process; exhausting that budget refuses new lanes. This trades availability
 for safety. There is no administrative unfence and no evidence that a stopped
 process has drained a device.
+
+A peer receive can instead be explicitly discarded. `discard_receive` consumes
+the flight and requests `IBV_QPS_ERR` on its dedicated queue pair. This does
+not release the pin. The discard observer accepts `IBV_WC_WR_FLUSH_ERR` for
+its own QP and work-request ID, or a matching receive success that raced the
+flush. It does not read error-WC opcode or length, copy bytes, or reuse the
+QP. An empty poll changes nothing. A mismatched completion, a failed QP
+transition or a failed CQ poll retains the pin and staging. A demand-fetch
+timeout tries this drain for a bounded time and still reports failure; it
+does not resubmit. See the [five-guest source-loss check](five-guest-rxe.md#stop-the-source-before-its-send).
 
 `cargo test --locked -p tidefs-rdma-stage --features verbs` exercises actual
 holder gates and recovered frames with **scripted** completions. The separate

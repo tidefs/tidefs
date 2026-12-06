@@ -91,11 +91,13 @@ row is gone, redelivering the captured offer cannot admit a use. The release
 step assumes authenticated drain evidence for the matching owner/serial; the
 return protocol implements that premise rather than proving it cryptographically.
 
-`StageDrain.v` follows one pending WR on a dedicated QP and CQ. Without an
-exact successful completion the corresponding holder pin prevents return. Once
-quarantined, even a later matching report cannot release it. This assumes the
-provider attributes completions correctly; the proof does not verify its DMA,
-the C shim or hardware teardown.
+`StageDrain.v` follows one pending WR on a dedicated QP and CQ. A normal
+receive needs a matching success. In discard mode, a flush report can retire
+the local pin only after an explicit flush request for a receive and an exact
+QP and work-ID match. An empty CQ or the request alone cannot discharge it.
+Once quarantined, even a later matching report cannot release it. The model
+assumes the provider attributes completions correctly; it does not verify DMA,
+the C shim, or hardware teardown.
 
 `CommittedWrite.v` uses the reservation table's actual recall transition. A
 closed grant cannot change the root, and a fresh root change requires an open
