@@ -74,11 +74,11 @@ pub(super) fn inode(view: &ReadOnlyNamespace, n: NonZeroU64) -> Result<(&FileDat
     Ok((file, names.values().filter(|v| **v == n).count() as u32))
 }
 pub(super) fn held(writer: &FreshMember, id: DatasetId) -> Result<(RootStamp, Rows), Error> {
-    let (stamp, roots) = writer.head.ok_or(Error::NoPublishedRoot)?;
-    let reader = writer.reader();
-    let scan = reader.retained_roots(stamp.generation.get())?;
-    let root = scan.held(stamp, roots)?;
-    Ok((stamp, at_root(reader, id, root.roots.catalog)?))
+    let root = writer.held_root()?;
+    Ok((
+        root.stamp,
+        at_root(writer.reader(), id, root.roots.catalog)?,
+    ))
 }
 // Query uses only immutable state. Return a semantic refusal as data; only failed verification fences the writer.
 pub(super) fn with_held_names<T>(

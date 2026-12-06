@@ -8,10 +8,8 @@ pub(super) fn admit(
     n: NonZeroU64,
     old: &FileData,
 ) -> Result<(), Error> {
-    let (stamp, roots) = writer.head.ok_or(Error::NoPublishedRoot)?;
+    let root = writer.held_root()?;
     let reader = writer.reader();
-    let scan = reader.retained_roots(stamp.generation.get())?;
-    let root = scan.held(stamp, roots)?;
     volume_root_health::lifecycle(reader, root)?;
     volume_root_health::cursor(writer, root, LABEL_AREA_BYTES)?;
     let (rev, bytes) = root.read_catalog(reader)?;

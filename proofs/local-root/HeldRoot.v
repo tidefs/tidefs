@@ -42,6 +42,29 @@ Proof. cbn [owner_tip]. destruct (held_pair rs) as [[p q]|] eqn:C; cbn; split.
  - intros [r OK];apply held_exact in OK;congruence. Qed.
 End Projection.
 
+(* Read through the writer's own reader, at its head's floor, and check the
+   exact head against the mirrors from that read. No graph walk or barrier. *)
+Definition probe {H F Scan A} (floor:H->F) (read:F->Scan) (check:Scan->H->A) (h:H) :=
+ check (read (floor h)) h.
+Section HeldObservation.
+Context {H F R:Type} (floor:H->F) (read:F->option(list R*(R->option R)))
+ (same:R->R->bool) (equality:forall x y,same x y=true <-> x=y) (wanted:H->R->R).
+Definition observed (head:option H) := match head with None=>None | Some h=>
+ probe floor read (fun scan key=>match scan with None=>None | Some(rs,mirror)=>
+ option_map snd (held_pair same mirror (wanted key) rs) end) h end.
+Theorem observed_exact head tip : observed head=Some tip <-> exists h prior mirror,
+ head=Some h /\ read (floor h)=Some([prior;tip],mirror) /\ tip=wanted h prior /\
+ mirror prior=Some prior /\ mirror tip=Some tip.
+Proof. split.
+ - destruct head as [h|];[unfold observed,probe|discriminate].
+   destruct (read (floor h)) as [[rs m]|] eqn:S;[|discriminate].
+   destruct (held_pair same m (wanted h) rs) as [[p t]|] eqn:E;[|discriminate].
+   intros [= <-]. apply (held_exact _ equality) in E as (-> & A & B & C).
+   exists h,p,m;auto.
+ - intros (h&p&m&->&S&W&P&T). unfold observed,probe;rewrite S.
+   rewrite (proj2 (held_exact _ equality _ _ _ _ _) (conj eq_refl (conj W (conj P T))));reflexivity. Qed.
+End HeldObservation.
+
 (* The caller holds a prior recovered root, not its grandparent's digest. *)
 Section Publication.
 Context {R H:Type} (head:R->H) (eqh:H->H->bool) (eqh_exact:forall x y,eqh x y=true <-> x=y).

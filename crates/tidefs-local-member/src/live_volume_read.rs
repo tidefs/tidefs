@@ -36,9 +36,7 @@ pub(super) fn live(
     offset: u64,
     len: usize,
 ) -> Result<Vec<u8>, Error> {
-    let (stamp, roots) = writer.head.ok_or(Error::NoPublishedRoot)?;
-    let scan = writer.reader().retained_roots(stamp.generation.get())?;
-    let selected = scan.held(stamp, roots)?;
+    let selected = writer.held_root()?;
     verify_map_at(writer, selected.roots.catalog, id, v)?;
     range_bytes(writer.reader(), v, offset, len)
 }

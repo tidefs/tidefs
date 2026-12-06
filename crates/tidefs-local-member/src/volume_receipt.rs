@@ -8,9 +8,7 @@ pub(super) fn write_source(
     empty: bool,
 ) -> Result<Option<RootStamp>, Error> {
     let result = (|| {
-        let (stamp, roots) = writer.head.ok_or(Error::NoPublishedRoot)?;
-        let scan = writer.reader().retained_roots(stamp.generation.get())?;
-        let root = scan.held(stamp, roots)?;
+        let root = writer.held_root()?;
         volume_root_health::lifecycle(writer.reader(), root)?;
         volume_root_health::cursor(writer, root, LABEL_AREA_BYTES)?;
         verify_map_at(writer, root.roots.catalog, id, v)?;
