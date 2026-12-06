@@ -223,7 +223,11 @@ an authenticated principal and a post-barrier snapshot. Successful rediscovery
 takes both rows from one validated round; switching voters cannot reopen a
 retired local gate. `no_open_source_no_miss_route` rules out a route for a new
 miss if every validated snapshot omits the source or marks it closed. This
-does not invalidate a local hit under a still-open sink grant. The model proves neither
+does not invalidate a local hit under a still-open sink grant. In the opposite
+direction, `admitted_demand_has_current_pinned_rows` requires two open rows in
+one post-request snapshot, with leaves matching the TLS connection. This is
+source admission, not a proof of TLS or a guarantee against a later recall.
+The model proves neither
 that two network calls see the same snapshot nor that a verbs queue drained.
 
 `PeerCache.v` connects a verified map selection, a matched receive and the

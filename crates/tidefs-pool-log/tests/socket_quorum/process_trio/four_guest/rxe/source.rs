@@ -22,54 +22,79 @@ async fn serve() {
         .unwrap();
     assert_eq!(from.ip(), addr(5, 0).ip());
     expect(&mut ctl, b'M').await;
-    let mut preferred = 1;
+    // Bootstrap only the expected TLS leaf. The service never receives an old pair.
+    let (mut preferred, initial) = src
+        .c
+        .locate_read_pair(
+            1,
+            Lookup {
+                own: o,
+                other: reader_scope(),
+                side: Role::Source,
+            },
+        )
+        .await
+        .unwrap();
+    let sink_leaf = initial.sink().1.clone();
+    drop(initial);
+    let service = tidefs_pool_log::write_rpc::FrameSource {
+        client: &src.c,
+        holder: &src.h,
+        offer: o,
+        sink: reader_scope(),
+        cache: &cache,
+        identity: &src.identity,
+        gids: gates(),
+    };
     let mut dead = None;
     let mut observed = vec![];
     let mut loads = vec![];
     for phase in 0..5 {
-        let q = Lookup {
-            own: o,
-            other: reader_scope(),
-            side: Role::Source,
-        };
-        let (id, pair) = src.c.locate_read_pair(preferred, q).await.unwrap();
-        if phase != 0 {
-            assert_ne!(Some(id), dead);
-        }
         signal(&mut ctl, b'P').await;
         let (s, from) = timeout(Duration::from_secs(20), data.accept())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(from.ip(), addr(5, 0).ip());
-        let svc = DemandPeer {
-            holder: &src.h,
-            pair: &pair,
-            identity: &src.identity,
-            gids: gates(),
-            cache: &cache,
-        };
         let sent = tokio::task::block_in_place(|| {
-            svc.serve_with(socket(s), |r| {
-                loads.push(r.key.ordinal);
-                tokio::runtime::Handle::current()
-                    .block_on(src.c.warm_inline_frame(id, &cache, &src.h, o.serial, r))
-            })
+            let req = tidefs_rdma_stage::peer::IncomingDemand::accept(
+                &src.identity,
+                socket(s),
+                &sink_leaf,
+            )
+            .unwrap();
+            service.serve(&tokio::runtime::Handle::current(), preferred, req)
         })
         .unwrap();
-        observed.push(sent);
+        assert_ne!(Some(sent.voter), dead);
+        if sent.loaded_from_voter {
+            loads.push(sent.ordinal);
+        }
+        preferred = sent.voter;
+        observed.push(sent.ordinal);
         expect(&mut ctl, b'F').await;
         if phase == 0 {
-            let (leader, _) = src.c.locate_read_pair(id, q).await.unwrap();
-            stop_guest(leader);
-            dead = Some(leader);
-            preferred = leader;
+            stop_guest(preferred);
+            dead = Some(preferred);
         }
     }
     assert_eq!(observed, [0, 1, 0, 1, 0]);
     assert_eq!(loads, observed);
     expect(&mut ctl, b'V').await;
     let survivors: Vec<_> = ALL.into_iter().filter(|x| Some(*x) != dead).collect();
+    let (s, _) = timeout(Duration::from_secs(8), data.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let req = tokio::task::block_in_place(|| {
+        tidefs_rdma_stage::peer::IncomingDemand::accept(&src.identity, socket(s), &sink_leaf)
+    })
+    .unwrap();
+    // Frame zero is resident; neither local holder has polled for recall yet.
+    let InlineLookup::Hit(check) = cache.inline(&src.h, o.serial, 0, 1).unwrap() else {
+        panic!("expected a warm source")
+    };
+    check.publish(&mut [0]).unwrap();
     let pin = src.h.begin(o.serial, Access::Read).unwrap();
     let (_, QueueResult::Waiting(t)) = live(&survivors, async |id| {
         w.c.queue_writer(id, &w.h, inc(2)).await
@@ -78,6 +103,15 @@ async fn serve() {
     else {
         panic!("reader bypassed")
     };
+    let reason = tokio::task::block_in_place(|| {
+        service.serve(&tokio::runtime::Handle::current(), preferred, req)
+    })
+    .expect_err("served a waiting writer's recalled pair");
+    assert!(matches!(
+        reason,
+        tidefs_pool_log::write_rpc::FrameSourceError::NoPair(_)
+    ));
+    println!("five guests: authenticated request for resident frame refused before either local recall poll: {reason}");
     assert!(matches!(
         live(&survivors, async |id| src
             .c

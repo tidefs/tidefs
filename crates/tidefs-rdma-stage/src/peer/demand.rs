@@ -75,16 +75,74 @@ impl<'a> DemandPeer<'a, '_> {
         load: impl FnOnce(tidefs_canonical_frame::FrameRef) -> io::Result<()>,
     ) -> io::Result<(u64, PreparedSend<'a>)> {
         self.check(Role::Source)?;
-        let mut s = self.identity.server(socket, &self.pair.sink().1)?;
-        let req = s.read()?;
-        let ord = selected(req)?;
-        let call = s.read()?;
+        IncomingDemand::accept(self.identity, socket, &self.pair.sink().1)?.prepare(self, load)
+    }
+}
+/// A bounded selector and route header from one leaf-pinned TLS connection.
+/// Has not acquired a grant, allocated a QP, loaded a payload or replied.
+/// Keeping it across a pair lookup preserves the same TLS exporter.
+#[cfg(feature = "verbs")]
+pub struct IncomingDemand {
+    link: link::Link,
+    local: CertificateDer<'static>,
+    remote: CertificateDer<'static>,
+    req: [u8; 16],
+    call: [u8; 64],
+    ordinal: u64,
+}
+#[cfg(feature = "verbs")]
+impl IncomingDemand {
+    pub fn accept(
+        identity: &Identity,
+        socket: TcpStream,
+        expected_sink: &CertificateDer<'static>,
+    ) -> io::Result<Self> {
+        let mut link = identity.server(socket, expected_sink)?;
+        let req = link.read()?;
+        let ordinal = selected(req)?;
+        let call = link.read()?;
+        link.allow_demand_control();
+        Ok(Self {
+            link,
+            req,
+            ordinal,
+            call,
+            local: identity.leaf().clone(),
+            remote: expected_sink.clone(),
+        })
+    }
+    pub fn serve_with(
+        self,
+        peer: &DemandPeer<'_, '_>,
+        load: impl FnOnce(tidefs_canonical_frame::FrameRef) -> io::Result<()>,
+    ) -> io::Result<u64> {
+        let (ord, prepared) = self.prepare(peer, load)?;
+        complete_send(&mut prepared.post()?)?;
+        Ok(ord)
+    }
+    fn prepare<'a>(
+        self,
+        participant: &DemandPeer<'a, '_>,
+        load: impl FnOnce(tidefs_canonical_frame::FrameRef) -> io::Result<()>,
+    ) -> io::Result<(u64, PreparedSend<'a>)> {
+        let Self {
+            link: s,
+            req,
+            ordinal: ord,
+            call,
+            local,
+            remote,
+        } = self;
+        participant.check(Role::Source)?;
+        if local != participant.pair.source().1 || remote != participant.pair.sink().1 {
+            return Err(denied());
+        }
         let mut ep = Endpoint::open_inline(
-            self.holder,
-            self.pair,
+            participant.holder,
+            participant.pair,
             Role::Source,
-            self.gids,
-            self.cache,
+            participant.gids,
+            participant.cache,
             ord,
         )?
         .0;
@@ -103,6 +161,9 @@ impl<'a> DemandPeer<'a, '_> {
         };
         Ok((ord, ep.prepare_on(s, call, &bytes)?))
     }
+}
+#[cfg(feature = "verbs")]
+impl<'a> DemandPeer<'a, '_> {
     /// Fill one allocated frame in the sink's verified cache. Never receives an
     /// application block or imports a map from the source. Ambiguity retains the pin.
     pub fn fetch(
@@ -138,6 +199,7 @@ impl<'a> DemandPeer<'a, '_> {
         ep.ctx = binding(ep.ctx, req);
         let mut s = self.identity.client(socket, name, &self.pair.source().1)?;
         s.write(&req)?;
+        s.allow_demand_control();
         Ok((ep.sink_on(s)?, len))
     }
 }

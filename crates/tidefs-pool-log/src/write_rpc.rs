@@ -6,6 +6,10 @@ mod block_queue;
 mod reader_queue;
 pub use block_queue::BlockQueue;
 pub use reader_queue::ReaderQueue;
+#[cfg(feature = "delegated-frame-source")]
+mod frame_source;
+#[cfg(feature = "delegated-frame-source")]
+pub use frame_source::{FrameSource, FrameSourceError, SentFrame};
 mod ingress;
 pub use ingress::SplitLimits;
 mod recall_worker;

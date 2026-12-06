@@ -485,6 +485,23 @@ Loader success alone is not data: the source re-encodes the verified cache
 entry under the grant before it sends its reply. The peer TLS connection
 carries only setup; a send still requires the receive-ready transcript.
 
+The optional pool-log `delegated-frame-source` feature serves a request without
+an owner-supplied payload callback. `IncomingDemand::accept` checks the
+provisioned sink leaf, reads the bounded selector and route header, and
+retains that TLS connection. `FrameSource::serve` then looks up the current
+pair, even if the frame is already in the source cache. The request must match
+both leaves and the route context of that pair. Only a verified cache miss can
+load the selected frame from the voter that supplied the pair. `NoPair` means
+no frame transfer was attempted, not that the voter sent an authenticated
+refusal. A closed connection or timeout also yields no usable pair. A matched
+local send completion is not a remote receipt.
+
+The demand setup has a bounded allowance for up to three pair lookup rounds
+and one voter read (12 seconds beyond the original 3-second handshake budget).
+It does not extend the allowance on partial progress, restart a transfer, or
+release a posted operation on timeout. The owner still provisions and bounds
+the listener and supplies a blocking worker; this is not a network daemon.
+
 The local holder lock orders recall against the provider's final queue post.
 If recall wins, the lane releases its never-submitted pin without invoking the
 provider. If the post wins, completion must still drain it; an ambiguous post

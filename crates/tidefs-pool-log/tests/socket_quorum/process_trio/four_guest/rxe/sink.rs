@@ -105,7 +105,37 @@ async fn read() {
     assembly.capture().unwrap();
     let assembled = assembly.finish().unwrap();
     assert_eq!(ords, [0, 1, 0, 1, 0]);
+    // This sink still has its local grant and a previously valid pair. A queued
+    // writer will close the authority rows after the frame request arrives.
+    let (_, early) = sink
+        .c
+        .locate_read_pair(
+            slots[1],
+            Lookup {
+                own: o,
+                other: second_scope(),
+                side: Role::Sink,
+            },
+        )
+        .await
+        .unwrap();
     signal(&mut ctl, b'V').await;
+    let s = TcpStream::connect(addr(4, DATA)).await.unwrap();
+    let req = DemandPeer {
+        holder: &sink.h,
+        pair: &early,
+        identity: &sink.identity,
+        gids: gates(),
+        cache: &cache,
+    };
+    let (cause, drain) =
+        tokio::task::block_in_place(|| req.fetch(socket(s), "localhost".try_into().unwrap(), 0))
+            .unwrap_err()
+            .into_parts();
+    assert!(
+        drain.is_none(),
+        "source refused only after our receive post: {cause}"
+    );
     expect(&mut ctl, b'R').await;
     let id = slots[1];
     assert!(matches!(

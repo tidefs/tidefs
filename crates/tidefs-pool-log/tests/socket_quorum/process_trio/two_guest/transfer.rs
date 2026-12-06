@@ -171,6 +171,7 @@ async fn run_source(mode: Mode) {
         assert_eq!(&data[..], block.as_slice());
     }
     let mut loads = vec![];
+    let mut preferred = id;
     // A fixture signal schedules the writer, either after consumer exit or
     // between frame demands. It cannot grant access or complete a return.
     let done = if wait_for_block {
@@ -223,6 +224,29 @@ async fn run_source(mode: Mode) {
         assert_eq!(from.ip(), std::net::IpAddr::from([192, 0, 2, 2]));
         let sock = sock.into_std().unwrap();
         sock.set_nonblocking(false).unwrap();
+        if wait_for_block {
+            let service = tidefs_pool_log::write_rpc::FrameSource {
+                client: &c,
+                holder: &h,
+                offer: o,
+                sink: reader_scope(),
+                cache: &cache,
+                identity: &idn,
+                gids: gates(),
+            };
+            let sent = tokio::task::block_in_place(|| {
+                let req = tidefs_rdma_stage::peer::IncomingDemand::accept(&idn, sock, &sink_leaf)
+                    .unwrap();
+                service.serve(&tokio::runtime::Handle::current(), preferred, req)
+            })
+            .unwrap();
+            preferred = sent.voter;
+            if sent.loaded_from_voter {
+                loads.push(sent.ordinal);
+            }
+            observed.push(sent.ordinal);
+            continue;
+        }
         let (_, pair) = retry(async |id| {
             c.read_pair(
                 id,
@@ -236,7 +260,7 @@ async fn run_source(mode: Mode) {
         })
         .await;
         assert_eq!(pair.sink().1, sink_leaf);
-        if mode != Mode::Scheduled {
+        if mode == Mode::Refuse {
             let svc = tidefs_rdma_stage::peer::DemandPeer {
                 holder: &h,
                 pair: &pair,
@@ -244,59 +268,47 @@ async fn run_source(mode: Mode) {
                 gids: gates(),
                 cache: &cache,
             };
-            if mode == Mode::Refuse {
-                let mut called = false;
-                let result = tokio::task::block_in_place(|| {
-                    svc.serve_with(sock, |r| {
-                        assert_eq!(r.key.ordinal, 0);
-                        called = true;
-                        if scheduled == 1 {
-                            tokio::runtime::Handle::current().block_on(async {
-                                // Real voter response staged under this source's grant.
-                                let staged = c
-                                    .prepare_read(id, &cache, &h, o.serial, 0, 1)
-                                    .await
-                                    .unwrap();
-                                assert!(matches!(
-                                    retry(async |id| wc.queue_writer(id, &wh, inc(2)).await)
-                                        .await
-                                        .1,
-                                    QueueResult::Waiting(_)
-                                ));
-                                assert!(matches!(
-                                    retry(async |id| c.poll_recall(id, &h, o.serial).await)
-                                        .await
-                                        .1,
-                                    RecallPoll::Draining
-                                ));
-                                let mut sentinel = [0x55];
-                                assert!(matches!(
-                                    staged.publish(&mut sentinel),
-                                    Err(CacheReadError::Gate(_))
-                                ));
-                                assert_eq!(sentinel, [0x55]);
-                            });
-                        }
-                        // First callback installs nothing. Second withholds the recalled
-                        // reply. Neither success indication is a verified payload.
-                        Ok(())
-                    })
-                });
-                assert!(called);
-                assert!(result.is_err());
-                scheduled += 1;
-                continue;
-            }
-            let selected = tokio::task::block_in_place(|| {
+            let mut called = false;
+            let result = tokio::task::block_in_place(|| {
                 svc.serve_with(sock, |r| {
-                    loads.push(r.key.ordinal);
-                    tokio::runtime::Handle::current()
-                        .block_on(c.warm_inline_frame(id, &cache, &h, o.serial, r))
+                    assert_eq!(r.key.ordinal, 0);
+                    called = true;
+                    if scheduled == 1 {
+                        tokio::runtime::Handle::current().block_on(async {
+                            // Real voter response staged under this source's grant.
+                            let staged = c
+                                .prepare_read(id, &cache, &h, o.serial, 0, 1)
+                                .await
+                                .unwrap();
+                            assert!(matches!(
+                                retry(async |id| wc.queue_writer(id, &wh, inc(2)).await)
+                                    .await
+                                    .1,
+                                QueueResult::Waiting(_)
+                            ));
+                            assert!(matches!(
+                                retry(async |id| c.poll_recall(id, &h, o.serial).await)
+                                    .await
+                                    .1,
+                                RecallPoll::Draining
+                            ));
+                            let mut sentinel = [0x55];
+                            assert!(matches!(
+                                staged.publish(&mut sentinel),
+                                Err(CacheReadError::Gate(_))
+                            ));
+                            assert_eq!(sentinel, [0x55]);
+                        });
+                    }
+                    // First callback installs nothing. Second withholds the recalled
+                    // reply. Neither success indication is a verified payload.
+                    Ok(())
                 })
-            })
-            .unwrap();
-            eprintln!("demand source finished {selected}");
-            observed.push(selected);
+            });
+            assert!(called);
+            assert!(result.is_err());
+            scheduled += 1;
+            continue;
         } else {
             let ep =
                 Endpoint::open_inline(&h, &pair, Role::Source, gates(), &cache, scheduled).unwrap();

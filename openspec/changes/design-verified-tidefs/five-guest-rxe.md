@@ -16,8 +16,8 @@ one frame.
   endpoint independently looks up the read pair. On a frame miss, the source
   gets exactly that frame from a voter under its own grant and sends it over
   software RDMA (RXE). The sink checks it against its own map.
-- After both endpoints complete frame 0, guest 4 identifies the leader by a
-  fresh pair lookup. The private switch reaps that VM before acknowledging
+- After both endpoints complete frame 0, guest 4 identifies the leader from the
+  lookup that authorized that frame. The private switch reaps that VM before acknowledging
   the stop. Each endpoint makes a fresh lookup for frame 1. The source starts
   with the stopped slot and obtains a complete answer from a survivor. No one
   retries an uncertain RDMA post or copies a block from the test channel.
@@ -33,6 +33,13 @@ one frame.
   return, and again after the source drains locally. It writes only after the
   source's return commits. The sink's serial milestone merely schedules the
   ticket check; it cannot change the reservation table.
+- Before either local reader polls for that recall, the sink sends a request
+  using its previously valid pair. Guest 4 authenticates the request before
+  queuing the writer. Frame 0 is still resident. With the writer waiting, the
+  source cannot obtain a current pair, so it refuses the request before setup
+  replies or verbs posts. The sink needs no receive drain. In the comparison
+  run that reused the earlier pair, the source recorded a matched send and the
+  sink accepted frame 0. No run granted the writer early.
 
 The host checks five boot IDs, both endpoint test results, and bidirectional
 traffic on the surviving voter links. On four fresh runs, it observed UDP

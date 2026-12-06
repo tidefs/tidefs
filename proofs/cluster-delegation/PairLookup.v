@@ -74,3 +74,21 @@ Proof. intros H. destruct (locate _ _ _ _ _ _ _ _) as [p|] eqn:E; [|reflexivity]
  - unfold lookup in L. rewrite N in L. destruct (t sink); discriminate.
  - rewrite (closed_peer_not_discoverable t sink src cert g idx digest Sink y Y C) in L.
    discriminate. Qed.
+
+(* Authenticate the request on one TLS connection, then query the current
+   source and sink rows. A warm source follows this same admission path. *)
+Definition admit_demand attempts src sink cert g idx digest tls_src tls_sink :=
+ match locate attempts src sink cert g idx digest Source with
+ | Some p => if (tls_src =? leaf (snd (fst p))) && (tls_sink =? leaf (snd (snd p)))
+             then Some p else None
+ | None => None end.
+Theorem admitted_demand_has_current_pinned_rows attempts src sink cert g idx digest a b p :
+ admit_demand attempts src sink cert g idx digest a b=Some p ->
+ exists t x y, In (Validated t) attempts /\ t src=Some x /\ t sink=Some y /\
+   open_read x=true /\ open_read y=true /\ a=leaf x /\ b=leaf y /\ p=((src,x),(sink,y)).
+Proof. unfold admit_demand. destruct (locate _ _ _ _ _ _ _ _) as [q|] eqn:L; [|discriminate].
+ destruct (_ && _) eqn:P; [|discriminate]. intros [= <-].
+ apply located_pair_single_snapshot in L as (t & I & S).
+ apply reciprocal_pair in S as (x & y & X & Y & -> & _ & _ & _ & _ & C & _).
+ simpl in P. apply andb_true_iff in P as [A B]. apply Nat.eqb_eq in A,B.
+ unfold compatible in C. rewrite !andb_true_iff in C. exists t,x,y. tauto. Qed.

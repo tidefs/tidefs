@@ -137,6 +137,13 @@ impl Link {
         }
         Ok(Self { c, s })
     }
+    // A verified demand may require three 3s pair lookup rounds and one 3s
+    // frame read. Budget those once, relative to the original handshake
+    // deadline. Never refresh a deadline on partial progress or after a post.
+    #[cfg(feature = "verbs")]
+    pub(super) fn allow_demand_control(&mut self) {
+        self.s.end += Duration::from_secs(12);
+    }
     fn flush(&mut self) -> io::Result<()> {
         while self.c.wants_write() {
             if self.c.write_tls(&mut self.s)? == 0 {
