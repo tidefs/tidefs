@@ -185,6 +185,20 @@ Run `python3 proofs/local-namespace/check.py` with Rocq 9.3.0, `rocqchk`, and `r
 
 **Still trusted or open:** the printers and output decoder, Rust primitive semantics and compiler, and the wrapper preconditions above. This is not a Verus proof of the Rust collection or persistence code. Pin allocation and release, durable root publication/crash recovery, FUSE translation and kernel behavior remain separate obligations. Mounted tests check these boundaries but do not prove them.
 
+### What a held root proves
+
+`RetainedRoots` owns the check used by filesystem and volume readers, flushes,
+and publication receipts. `held` requires exactly two scanned records. The tip
+must match the writer's stamp, root set and predecessor digest, and both records
+must match their mirrored slots. `held_after` additionally checks the caller's
+expected predecessor root. Takeover checks its two expected mirrors without
+imposing a new history-length rule; import still verifies the selected graph.
+
+`HeldRoot.v` proves those decisions over a completed scan. `held_successor`
+connects the two parity slots to the existing publication model. A matching
+root pair alone does not verify a file's contents, a volume's capacity, the
+allocation cursor, or completion of a flush. These checks stay with the caller.
+
 ### Where namespace checks belong
 
 The FUSE adapter owns kernel lookup references, open handles and errno replies. It

@@ -4,7 +4,7 @@ use super::*;
 pub(super) fn admit(writer: &FreshMember, id: DatasetId, v: &Volume) -> Result<(), Error> {
     let (stamp, roots) = writer.head.ok_or(Error::NoPublishedRoot)?;
     let scan = writer.reader().retained_roots(stamp.generation.get())?;
-    let root = volume_flush::held(&scan, stamp, roots)?;
+    let root = scan.held(stamp, roots)?;
     volume_root_health::lifecycle(writer.reader(), root)?;
     volume_root_health::cursor(writer, root, LABEL_AREA_BYTES)?;
     verify_map_at(writer, root.roots.catalog, id, v)
@@ -22,26 +22,13 @@ pub(super) fn confirm(
     if prior_stamp.generation.checked_add(1) != Some(stamp.generation) {
         return Err(Error::InvalidRoot);
     }
-    let wanted = crate::root::Record {
-        root: RecoveredRoot { stamp, roots },
-        parent: prior_stamp.digest,
+    let before = RecoveredRoot {
+        stamp: prior_stamp,
+        roots: prior_roots,
     };
     let scan = writer.reader().retained_roots(stamp.generation.get())?;
-    let [before, tip] = scan.records.as_slice() else {
-        return Err(Error::AmbiguousRoots);
-    };
-    if before.root
-        != (RecoveredRoot {
-            stamp: prior_stamp,
-            roots: prior_roots,
-        })
-        || *tip != wanted
-        || !(scan.mirrors[(prior_stamp.generation.get() % 2) as usize] == Some(*before)
-            && scan.mirrors[(stamp.generation.get() % 2) as usize] == Some(wanted))
-    {
-        return Err(Error::AmbiguousRoots);
-    }
-    volume_root_health::retained(writer, before.root, tip.root)?;
+    let tip = scan.held_after(before, stamp, roots)?;
+    volume_root_health::retained(writer, before, tip)?;
     let id = review.id;
     let Some(Dataset::Volume(source)) = old.get(&id.0) else {
         return Err(Error::VolumeNotFound);
@@ -52,8 +39,8 @@ pub(super) fn confirm(
     if source.capacity != target.capacity || review.input.is_empty() {
         return Err(Error::InvalidVolume);
     }
-    let new_rows = verified_catalog_at(writer, tip.root.roots.catalog, id, target)?;
-    let old_rows = verified_catalog_at(writer, before.root.roots.catalog, id, source)?;
+    let new_rows = verified_catalog_at(writer, tip.roots.catalog, id, target)?;
+    let old_rows = verified_catalog_at(writer, before.roots.catalog, id, source)?;
     volume_peers::check(id, &old_rows, &new_rows)?;
     let offset = review.offset;
     let end = range(source.capacity, offset, review.input.len())?;

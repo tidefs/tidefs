@@ -1,0 +1,37 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Lists.List Bool.Bool.
+Import ListNotations.
+(* Inputs are records from a completed scan. Full record equality, the parity
+   index and assembly of a record from the writer's head are the bindings. *)
+Inductive copy_check := PriorCopy | TipCopy.
+Definition copies := [PriorCopy; TipCopy].
+Section Projection.
+Context {R:Type} (same:R->R->bool) (equality:forall a b, same a b=true <-> a=b).
+Variable mirror:R->option R.
+Definition has r := match mirror r with Some a=>same a r | None=>false end.
+Definition at_copy p t c := match c with PriorCopy=>has p | TipCopy=>has t end.
+Definition mirrored p t := forallb (at_copy p t) copies.
+Lemma has_exact r : has r=true <-> mirror r=Some r.
+Proof. unfold has;destruct (mirror r);[rewrite equality;intuition congruence|intuition discriminate]. Qed.
+Lemma mirrored_exact p t : mirrored p t=true <-> mirror p=Some p /\ mirror t=Some t.
+Proof. unfold mirrored,copies;cbn [forallb at_copy];rewrite andb_true_r,andb_true_iff,!has_exact;reflexivity. Qed.
+Variable wanted:R->R.
+Definition held_pair rs := match rs with [p;t]=>if same t (wanted p) && mirrored p (wanted p) then Some(p,t) else None | _=>None end.
+Theorem held_exact rs p t : held_pair rs=Some(p,t) <-> rs=[p;t] /\ t=wanted p /\ mirror p=Some p /\ mirror t=Some t.
+Proof. destruct rs as [|a [|b [|c rest]]];cbn [held_pair];try (split;intros H;[discriminate|destruct H as [H _];discriminate]).
+ destruct (same b (wanted a) && mirrored a (wanted a)) eqn:B.
+ - apply andb_true_iff in B as [E M];apply equality in E;apply mirrored_exact in M;subst b;split;[intros [= <- <-];tauto|intros [[= <- <-] _];reflexivity].
+ - split;[discriminate|intros [[= <- <-] [-> [A C]]];rewrite (proj2 (equality _ _) eq_refl),(proj2 (mirrored_exact _ _) (conj A C)) in B;discriminate]. Qed.
+End Projection.
+
+(* The caller holds a prior recovered root, not its grandparent's digest. *)
+Section Publication.
+Context {R H:Type} (head:R->H) (eqh:H->H->bool) (eqh_exact:forall x y,eqh x y=true <-> x=y).
+Definition after (pair:option(R*R)) prior := match pair with
+ | Some(p,t)=>if eqh (head p) prior then Some(head t) else None | None=>None end.
+Lemma after_exact pair prior tip : after pair prior=Some tip <-> exists p t,pair=Some(p,t) /\ head p=prior /\ head t=tip.
+Proof. unfold after;destruct pair as [[p t]|];[destruct (eqh (head p) prior) eqn:E|];
+ split;try discriminate;try (intros (a&b&K&A&B);inversion K;subst;try discriminate;rewrite (proj2 (eqh_exact _ _) eq_refl) in E;discriminate).
+ - intros [= <-];exists p,t;apply eqh_exact in E;auto.
+ - intros (a&b&[= <- <-]&A&B);now rewrite B. Qed.
+End Publication.

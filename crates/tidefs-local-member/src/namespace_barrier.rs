@@ -6,7 +6,7 @@ pub(super) fn held_view(writer: &FreshMember) -> Result<PoolView<'_>, Error> {
     let (view, _) = writer
         .reader()
         .recover_checked(stamp.generation.get(), |scan| {
-            volume_flush::held(scan, stamp, roots).map(|_| ())
+            scan.held(stamp, roots).map(|_| ())
         })?;
     if view.first_free != writer.next {
         return Err(Error::InvalidAllocation);

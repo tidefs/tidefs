@@ -38,7 +38,7 @@ pub(super) fn live(
 ) -> Result<Vec<u8>, Error> {
     let (stamp, roots) = writer.head.ok_or(Error::NoPublishedRoot)?;
     let scan = writer.reader().retained_roots(stamp.generation.get())?;
-    let selected = volume_flush::held(&scan, stamp, roots)?;
+    let selected = scan.held(stamp, roots)?;
     verify_map_at(writer, selected.roots.catalog, id, v)?;
     range_bytes(writer.reader(), v, offset, len)
 }

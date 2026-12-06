@@ -46,13 +46,7 @@ pub(super) fn owner(
         root: RecoveredRoot { stamp, roots },
         parent: prior.root.stamp.digest,
     };
-    let (view, fresh) = member.recover_checked(generation.get(), |scan| {
-        if !(scan.mirrors[(prior.root.stamp.generation.get() % 2) as usize] == Some(prior)
-            && scan.mirrors[(generation.get() % 2) as usize] == Some(wanted))
-        {
-            return Err(Error::AmbiguousRoots);
-        }
-        Ok(())
-    })?;
+    let (view, fresh) =
+        member.recover_checked(generation.get(), |scan| scan.require_mirrors(prior, wanted))?;
     accepted(view, fresh, wanted, Some(prior), cursor, admit)
 }

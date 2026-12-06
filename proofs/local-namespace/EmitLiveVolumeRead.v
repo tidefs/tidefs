@@ -12,5 +12,5 @@ Definition source := ["// SPDX-License-Identifier: GPL-2.0-only WITH Linux-sysca
  "let ord=pos/CHUNK;let within=(pos%CHUNK) as usize;let take="++take++" as usize;";
  "match volume.chunks.get(&ord){None=>out.resize(out.len()+take,0),Some(p)=>{let bytes=reader.read_frame(p)?;out.extend_from_slice(bytes.get(within..within+take).ok_or(Error::InvalidVolume)?);}}pos+=take as u64;}Ok(out)}";
  "pub(super) fn live(writer:&FreshMember,id:DatasetId,v:&Volume,offset:u64,len:usize)->Result<Vec<u8>,Error>{let (stamp,roots)=writer.head.ok_or(Error::NoPublishedRoot)?;";
- "let scan=writer.reader().retained_roots(stamp.generation.get())?;let selected=volume_flush::held(&scan,stamp,roots)?;verify_map_at(writer,selected.roots.catalog,id,v)?;range_bytes(writer.reader(),v,offset,len)}"].
+ "let scan=writer.reader().retained_roots(stamp.generation.get())?;let selected=scan.held(stamp,roots)?;verify_map_at(writer,selected.roots.catalog,id,v)?;range_bytes(writer.reader(),v,offset,len)}"].
 Goal True. Proof. let rec emit xs := lazymatch xs with nil => idtac | ?x :: ?tl => idtac x;emit tl end in let xs := (eval vm_compute in source) in emit xs. exact I. Qed.

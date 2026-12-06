@@ -13,7 +13,7 @@ Definition source := ["// SPDX-License-Identifier: GPL-2.0-only WITH Linux-sysca
  "let result=(||{let (stamp,prior_roots)=writer.head.ok_or(Error::NoPublishedRoot)?;let prior=RecoveredRoot{stamp,roots:prior_roots};let next=stamp.generation.checked_add(1).ok_or(Error::RootGenerationExhausted)?;";
  "preview(writer.reader(),prior_roots,roots,id,n,files,edit)?;let (_,fresh)=files;let written=labels(writer,roots)?;if written.generation!=next{return Err(Error::InvalidRoot);}";
  "let reader=writer.reader();let mut expected=None;let mut matched=false;";
- "let (view,_)=reader.recover_observing(next.get(),|scan|{volume_flush::held(scan,written,roots)?;if scan.records.first().map(|r|r.root)!=Some(prior){return Err(Error::AmbiguousRoots);}Ok(())},|root,catalog|{";
+ "let (view,_)=reader.recover_observing(next.get(),|scan|scan.held_after(prior,written,roots).map(|_|()),|root,catalog|{";
  "let file=fs(catalog,id)?.inodes.get(&n).ok_or(Error::InvalidNamespace)?;let bytes=whole(reader,id,n,file)?;";
  "if root==prior{expected=Some((edit.expected(bytes)?,edit.expected_allocation(file)));}else{if file!=fresh{return Err(Error::InvalidNamespace);}let (expected_bytes,expected_map)=expected.take().ok_or(Error::InvalidNamespace)?;if bytes!=expected_bytes || !expected_map.matches(file){return Err(Error::ReadbackMismatch);}matched=true;}Ok(())})?;";
  "if view.first_free!=writer.next{return Err(Error::InvalidAllocation);}if !matched{return Err(Error::InvalidNamespace);}file_edit_scope::check(reader,prior_roots,view.root.roots,id,n)?;Ok(written)})();";

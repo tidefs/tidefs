@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Lists.List Arith.PeanoNat NArith.NArith Bool.Bool Lia.
-Require RootCatalog RootHeader RootReferences RootSector SelectedRepair RepairReview GenesisScan VolumeCut RetainedSelection TakeoverGraph SelectedFile FilesystemTrace Frame Catalog Frontier PoolTrace.
+Require HeldRoot RootCatalog RootHeader RootReferences RootSector SelectedRepair RepairReview GenesisScan VolumeCut RetainedSelection TakeoverGraph SelectedFile FilesystemTrace Frame Catalog Frontier PoolTrace.
 Import ListNotations.
 Definition mirror p b := match p,b with RootCatalog.Present a,RootCatalog.Present z=>if SelectedRepair.eqr a z then Some a else None |_,_=>None end.
 Lemma mirror_exact p b r : mirror p b=Some r <-> p=RootCatalog.Present r /\ b=RootCatalog.Present r.
@@ -16,6 +16,17 @@ Proof. unfold pair_ok;destruct (mirror p b);[rewrite SelectedRepair.equality;int
 Definition gather links floor prior_even p b x y := if prior_even:bool then GenesisScan.scan links floor p b x y else GenesisScan.scan links floor x y p b.
 Lemma gathered links floor prior_even old new p b x y rs : VolumeCut.version old<VolumeCut.version new -> pair_ok p b old=true -> pair_ok x y new=true -> gather links floor prior_even p b x y=GenesisScan.Retained rs -> rs=[old;new].
 Proof. intros Order P Q;apply pair_ok_exact,mirror_exact in P as [-> ->];apply pair_ok_exact,mirror_exact in Q as [-> ->];unfold gather,GenesisScan.scan;destruct prior_even;rewrite !VolumeCut.same;unfold GenesisScan.order;cbn [app fold_left];repeat match goal with |-context [GenesisScan.insert ?f [] ?z]=>change (GenesisScan.insert f [] z) with [z] end;rewrite GenesisScan.insert_cons;match goal with |-context [?x <? ?y]=>destruct (Nat.ltb_spec x y);try lia end;change (GenesisScan.finish links floor ([old]++[new])=GenesisScan.Retained rs -> rs=[old;new]);rewrite GenesisScan.finish_retained;tauto. Qed.
+(* The scan exposes its two mirrored records by generation parity. Lift the
+   generic held-pair test to the primary/backup slots for this publication. *)
+Definition by_parity old p b x y (r:RootCatalog.record) :=
+ if Bool.eqb (N.even (RootHeader.generation (RootCatalog.head r))) (N.even (RootHeader.generation (RootCatalog.head old))) then mirror p b else mirror x y.
+Theorem held_successor old roots stamp p b x y rs : let tip:=successor old roots stamp in
+ HeldRoot.held_pair SelectedRepair.eqr (by_parity old p b x y) (fun prev=>RootCatalog.Rec
+   (RootHeader.Header (RootHeader.generation (RootCatalog.head tip)) (RootCatalog.stamp prev)) roots stamp) rs=Some(old,tip) <->
+ rs=[old;tip] /\ pair_ok p b old=true /\ pair_ok x y tip=true.
+Proof. cbn zeta;rewrite (HeldRoot.held_exact _ SelectedRepair.equality), !pair_ok_exact.
+ unfold by_parity,successor;cbn [RootCatalog.head RootHeader.generation];rewrite N.even_succ,<-N.negb_even.
+ destruct (N.even (RootHeader.generation (RootCatalog.head old)));cbn;tauto. Qed.
 Section Receipt.
 Variables (hash:Frame.hash_fn) (disk:Frame.disk) (c:RootHeader.context) (size:N)
  (rows:N->list (list N)->list (list N)->bool) (eqp:forall x y:FilesystemTrace.placement,{x=y}+{x<>y})

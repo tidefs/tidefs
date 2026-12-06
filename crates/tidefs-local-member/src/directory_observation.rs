@@ -77,7 +77,7 @@ pub(super) fn held(writer: &FreshMember, id: DatasetId) -> Result<(RootStamp, Ro
     let (stamp, roots) = writer.head.ok_or(Error::NoPublishedRoot)?;
     let reader = writer.reader();
     let scan = reader.retained_roots(stamp.generation.get())?;
-    let root = volume_flush::held(&scan, stamp, roots)?;
+    let root = scan.held(stamp, roots)?;
     Ok((stamp, at_root(reader, id, root.roots.catalog)?))
 }
 // Query uses only immutable state. Return a semantic refusal as data; only failed verification fences the writer.

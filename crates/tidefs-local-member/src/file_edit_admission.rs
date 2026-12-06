@@ -11,7 +11,7 @@ pub(super) fn admit(
     let (stamp, roots) = writer.head.ok_or(Error::NoPublishedRoot)?;
     let reader = writer.reader();
     let scan = reader.retained_roots(stamp.generation.get())?;
-    let root = volume_flush::held(&scan, stamp, roots)?;
+    let root = scan.held(stamp, roots)?;
     volume_root_health::lifecycle(reader, root)?;
     volume_root_health::cursor(writer, root, LABEL_AREA_BYTES)?;
     let (rev, bytes) = root.read_catalog(reader)?;

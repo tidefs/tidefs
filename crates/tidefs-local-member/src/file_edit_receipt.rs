@@ -85,13 +85,7 @@ pub(super) fn publish(
         let mut matched = false;
         let (view, _) = reader.recover_observing(
             next.get(),
-            |scan| {
-                volume_flush::held(scan, written, roots)?;
-                if scan.records.first().map(|r| r.root) != Some(prior) {
-                    return Err(Error::AmbiguousRoots);
-                }
-                Ok(())
-            },
+            |scan| scan.held_after(prior, written, roots).map(|_| ()),
             |root, catalog| {
                 let file = fs(catalog, id)?
                     .inodes

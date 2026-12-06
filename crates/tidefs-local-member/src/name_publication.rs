@@ -24,11 +24,7 @@ pub(super) fn checked(
             return Err(Error::InvalidRoot);
         }
         let (view, _) = writer.reader().recover_checked(next.get(), |scan| {
-            volume_flush::held(scan, written, roots)?;
-            if scan.records.first().map(|r| r.root) != Some(prior) {
-                return Err(Error::AmbiguousRoots);
-            }
-            Ok(())
+            scan.held_after(prior, written, roots).map(|_| ())
         })?;
         if view.first_free != writer.next {
             return Err(Error::InvalidAllocation);

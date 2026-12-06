@@ -2,6 +2,7 @@
 //! Format 1 single-member root descriptors. No mirror voting.
 mod binding;
 mod header;
+mod held;
 mod references;
 mod repair;
 pub(super) use repair::RepairActivity;
@@ -105,7 +106,7 @@ impl Slot {
 pub(super) struct RetainedRoots {
     pub records: Vec<Record>,
     pub pairs: [RootPair; 2],
-    pub mirrors: [Option<Record>; 2],
+    mirrors: [Option<Record>; 2],
 }
 fn configuration(id: MemberIdentity) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
