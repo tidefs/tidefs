@@ -9,7 +9,7 @@ async fn lost_block_reply_survives_takeover_and_cold_read_handoff() {
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
     let d = domain();
-    let mut trio = Trio::start_mode(dir.path(), 1, &ca, &c, true);
+    let mut trio = Trio::start(dir.path(), 1, &ca, &c);
     let wc = trio.client(&roots, &c[6]);
     let w = Holder::start(
         dir.path(),
@@ -103,7 +103,7 @@ async fn lost_block_reply_survives_takeover_and_cold_read_handoff() {
         }
     }
     drop(trio);
-    let cold = Trio::start_mode(dir.path(), 2, &ca, &c, true);
+    let cold = Trio::start(dir.path(), 2, &ca, &c);
     let wc = cold.client(&roots, &c[6]);
     let (slot, o) = cold.writer(&wc, &w).await;
     assert_eq!(offer, o);

@@ -69,7 +69,9 @@ async fn lost(forward: bool) {
         assert_eq!(b.len(), 84 + 88 + BLOCK);
         let mut idx = None;
         if forward {
-            let mut peer = test_stream(&trio.service[slot], (&roots, &c[6]), ALPN).await;
+            let mut peer = test_stream(&trio.service[slot], (&roots, &c[6]), ALPN)
+                .await
+                .unwrap();
             peer.write_all(&b).await.unwrap();
             peer.shutdown().await.unwrap();
             let reply = bounded(&mut peer, 84 + 93).await;

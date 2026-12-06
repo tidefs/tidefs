@@ -119,7 +119,7 @@ async fn committed_return_can_pass_one_occupied_data_slot() {
     // the single data worker and cannot activate until the reader's row is gone.
     let round = inc(71);
     let b = queue_retry(id, target.incarnation, round);
-    let mut s = test_stream(target, (&roots, &c[6]), ACQUIRE_ALPN).await;
+    let mut s = exact(async || test_stream(target, (&roots, &c[6]), ACQUIRE_ALPN).await).await;
     s.write_all(&b).await.unwrap();
     s.flush().await.unwrap();
     assert!(
@@ -169,8 +169,10 @@ async fn committed_return_can_pass_one_occupied_data_slot() {
     let out = write.resolve(&ack).unwrap();
     assert_eq!(out.status, WriteStatus::Written);
     let mut dst = [0; 4];
-    wc.read_writer(id, &w, g.serial, out.root, 0, &mut dst)
-        .await
-        .unwrap();
+    exact(async || {
+        wc.read_writer(id, &w, g.serial, out.root, 0, &mut dst)
+            .await
+    })
+    .await;
     assert_eq!(&dst, b"lane");
 }

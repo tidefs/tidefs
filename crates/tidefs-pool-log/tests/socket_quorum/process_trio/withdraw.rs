@@ -51,7 +51,9 @@ async fn delayed_grant_reply_after_withdraw_and_return_cannot_open_the_holder() 
         let mut call = [0; 84 + 41];
         s.read_exact(&mut call).await.unwrap();
         assert_eq!(call[124], 3);
-        let mut peer = test_stream(&trio.service[slot], (&roots, &c[6]), ACQUIRE_ALPN).await;
+        let mut peer = test_stream(&trio.service[slot], (&roots, &c[6]), ACQUIRE_ALPN)
+            .await
+            .unwrap();
         peer.write_all(&call).await.unwrap();
         peer.shutdown().await.unwrap();
         let mut reply = [0; 84 + 81];

@@ -562,7 +562,9 @@ async fn voluntary_return_drains_across_takeover_and_replays_committed_receipt()
         (&c[6], extra.as_slice(), true),
         (&c[6], raw.as_slice(), false),
     ] {
-        let mut s = test_stream(peer, (&roots, cred), tidefs_delegation_rpc::ALPN).await;
+        let mut s = test_stream(peer, (&roots, cred), tidefs_delegation_rpc::ALPN)
+            .await
+            .unwrap();
         s.write_all(bytes).await.unwrap();
         s.flush().await.unwrap();
         if clean {
