@@ -80,6 +80,8 @@ check('FileResizeCommit', 'crates/tidefs-block-volume-adapter-core/src/file_resi
       ('publish_iff', 'final_agreement', 'failure_preserves', 'no_early_publication', 'retry_after_failure'))
 check('ResizePrepare', 'crates/tidefs-block-volume-adapter-core/src/resize_prepare.rs',
       ('live_exact', 'new_epoch_excludes_old', 'commit_consumes', 'refusal_preserves', 'append_exact'))
+check('ServePreflight', 'apps/tidefs-block-volume-adapter-daemon/src/serve_preflight.rs',
+      ('reject_no_effect', 'open_exactly_on_grant'))
 check('ImageCreate', 'crates/tidefs-block-volume-adapter-core/src/image_create.rs',
       ('publish_exact', 'visible_result', 'retry_preserves', 'late_collision'))
 check('ImageLease', 'crates/tidefs-block-volume-adapter-core/src/image_lease.rs',
