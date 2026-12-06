@@ -136,3 +136,16 @@ cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test moun
 ```
 
 The guest links `records` as `alias` and checks both open descriptors for the same inode, a link count of two, and identical contents. Linking over `other` returns `EEXIST`, and unlinking `alias` is refused. After the guest calls `fsync` on the parent directory, the host kills the worker without unmounting. A new host reader checks all three names, the shared inode and its 4,032 bytes, and the unchanged neighboring file.
+
+## Staged replacement at two worker-loss boundaries
+
+Run both tests with the same kernel, initramfs, and worker:
+
+```sh
+for probe in synced_staging_file_does_not_replace_destination synced_install_preserves_old_open_reader; do
+  cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test mounted_virtiofs \
+    "linux::$probe" -- --exact --ignored --nocapture || exit 1
+done
+```
+
+Each guest starts with two distinct files and the `resize,write,rename` grant. It truncates the staging file to zero, writes 1,301 bytes in two writes, and calls `fsync` on that file. In the first run the worker is killed here: both names must recover, with the old destination and the complete new staging contents. In the second run the guest renames the staging file over the destination and syncs the directory. A new open must see the replacement, while an already-open descriptor still reads the old bytes with a link count of zero. After worker loss only the installed name and new bytes may recover. Both runs also check that the guest cannot directly link or unlink. These tests do not cut host power or interrupt the rename in flight.

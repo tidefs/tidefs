@@ -208,6 +208,21 @@ pub fn serve_authorized_file_peer(
 ) -> Result<Option<FileQueueBases>> {
     serve_with_access(peer, approved_ram, window, config, None)
 }
+/// Combine only the supervisor-selected operations on one exact root.
+/// No grant comes from the vhost peer, and empty grants never take writer custody.
+pub fn serve_authorized_edits_peer(
+    peer: UnixStream,
+    approved_ram: &File,
+    window: FileRamWindow,
+    config: FileExportConfig<'_>,
+    grants: crate::FileGrants,
+    digest: [u8; 32],
+) -> Result<Option<FileQueueBases>> {
+    if grants == Grant::READ_ONLY {
+        return Err(invalid("no file edit granted"));
+    }
+    serve_with_access(peer, approved_ram, window, config, Some((grants, digest)))
+}
 /// Permit a new root entry for an already referenced, linked regular inode.
 pub fn serve_authorized_link_peer(
     peer: UnixStream,
@@ -221,7 +236,7 @@ pub fn serve_authorized_link_peer(
         approved_ram,
         window,
         config,
-        Some((Grant::Link, digest)),
+        Some((Grant::LINK, digest)),
     )
 }
 /// Explicit supervisor authorization for unlink in the selected canonical root.
@@ -238,7 +253,7 @@ pub fn serve_authorized_unlink_peer(
         approved_ram,
         window,
         config,
-        Some((Grant::Unlink, digest)),
+        Some((Grant::UNLINK, digest)),
     )
 }
 /// The supervisor grants rename, not unlink, create, or file writes.
@@ -254,7 +269,7 @@ pub fn serve_authorized_rename_peer(
         approved_ram,
         window,
         config,
-        Some((Grant::Rename, digest)),
+        Some((Grant::RENAME, digest)),
     )
 }
 /// Bound regular-file writes, with no permission to edit directory entries.
@@ -270,7 +285,7 @@ pub fn serve_authorized_write_peer(
         approved_ram,
         window,
         config,
-        Some((Grant::Write, digest)),
+        Some((Grant::WRITE, digest)),
     )
 }
 /// Permit explicit size changes on live writable handles, not data writes.
@@ -286,7 +301,7 @@ pub fn serve_authorized_resize_peer(
         approved_ram,
         window,
         config,
-        Some((Grant::Resize, digest)),
+        Some((Grant::RESIZE, digest)),
     )
 }
 fn serve_with_access(
@@ -322,7 +337,7 @@ fn serve_with_access(
     let export = FileExport::from_namespace(
         view,
         config.guest_owner,
-        edit.map_or(Grant::ReadOnly, |(g, _)| g),
+        edit.map_or(Grant::READ_ONLY, |(g, _)| g),
         config.max_nodes,
         memory,
     );

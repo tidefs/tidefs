@@ -19,7 +19,7 @@ pub(super) fn apply(
     if !view.is_writable() {
         return 30;
     }
-    if persona.grant != Grant::Rename {
+    if !persona.grant.permits(Grant::RENAME) {
         return 1;
     }
     let result = (|| {
@@ -92,7 +92,7 @@ mod tests {
         let owner = (42, 11);
         let grant = Persona {
             owner,
-            grant: Grant::Rename,
+            grant: Grant::RENAME,
         };
         let names = [&a[..], &[0], &b[..], &[0]].concat();
         let valid = arg(1, 2, 0, &names);
@@ -108,7 +108,7 @@ mod tests {
                 &mut view,
                 Persona {
                     owner,
-                    grant: Grant::Unlink
+                    grant: Grant::UNLINK
                 },
                 owner,
                 1,

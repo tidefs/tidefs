@@ -26,7 +26,7 @@ fn split_input_is_snapshotted_before_mutation_and_late_alias_fences() {
     )
     .unwrap();
     let mut f = Frontend {
-        export: crate::FileExport::from_namespace(view, OWNER, Grant::Write, 1, mem),
+        export: crate::FileExport::from_namespace(view, OWNER, Grant::WRITE, 1, mem),
         guest: g,
     };
     post_init(&f.guest, 0, 8, 7, 41);

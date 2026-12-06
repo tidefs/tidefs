@@ -58,7 +58,7 @@ mod tests {
         let owner = (1000, 123);
         let persona = Persona {
             owner,
-            grant: Grant::Resize,
+            grant: Grant::RESIZE,
         };
         let mut h = Handles::default();
         let mut ro = AttachedNamespace::read_only(&path, id, fs, 0).unwrap();
@@ -75,7 +75,7 @@ mod tests {
         h.release(n, released).unwrap();
         let before = std::fs::read(&path).unwrap();
         let good = arg(write, 2, 72);
-        for grant in [Grant::ReadOnly, Grant::Rename, Grant::Unlink, Grant::Write] {
+        for grant in [Grant::READ_ONLY, Grant::RENAME, Grant::UNLINK, Grant::WRITE] {
             assert_eq!(
                 apply(&mut v, &h, Persona { owner, grant }, owner, n, &good),
                 Err(1)

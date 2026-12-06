@@ -49,3 +49,9 @@ The guest owner must supply a live writable handle for the named inode. The work
 Start the worker with `--allow-link HEX_ROOT_DIGEST` for hard links within the exported root. The guest must already hold a lookup reference to the source file. The new name must be unused; an occupied name returns `EEXIST`. This grant does not allow unlink, rename, or file writes.
 
 The worker checks lookup-reference capacity before changing storage. A successful entry reply adds one reference to the existing inode, not another inode. A rejected request adds none. If the worker loses the reply after committing the name, inspect the recovered directory before retrying.
+
+### Combine operations on one export
+
+Pass `--allow-ops resize,write,rename HEX_ROOT_DIGEST` to authorize all three operations in one attachment. The list can contain `resize`, `write`, `rename`, `link`, and `unlink`. Unknown names, repeated names and empty entries are errors. Omitting the grant still selects a read-only export. The `--allow-NAME` forms continue to grant one operation each.
+
+Grants apply to the exported root, not to particular paths or an enforced sequence of calls. In particular, `rename` includes replacement: omitting `unlink` does not prevent a rename from displacing its destination. The supervisor must choose the operations and trusted root digest; the guest cannot add either. To replace a file using an existing staging file, sync the staging file after writing it, rename it over the destination, then sync the parent directory. This profile does not create the staging file.

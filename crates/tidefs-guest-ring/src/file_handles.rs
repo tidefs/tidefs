@@ -130,7 +130,7 @@ mod tests {
             t.open(
                 super::super::Persona {
                     owner: (1, 2),
-                    grant: super::super::Grant::ReadOnly
+                    grant: super::super::Grant::READ_ONLY
                 },
                 (1, 2),
                 8,
@@ -145,7 +145,7 @@ mod tests {
             t.open(
                 super::super::Persona {
                     owner: (1, 2),
-                    grant: super::super::Grant::ReadOnly
+                    grant: super::super::Grant::READ_ONLY
                 },
                 (1, 2),
                 8,

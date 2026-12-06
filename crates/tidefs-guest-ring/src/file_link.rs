@@ -16,7 +16,7 @@ pub(super) fn apply(
     if !view.is_writable() {
         return Err(30);
     }
-    if persona.grant != Grant::Link {
+    if !persona.grant.permits(Grant::LINK) {
         return Err(1);
     }
     if parent != 1 {
@@ -68,7 +68,7 @@ mod tests {
         let owner = (1000, 123);
         let persona = Persona {
             owner,
-            grant: Grant::Link,
+            grant: Grant::LINK,
         };
         let mut l = Ledger::new(1);
         let arg = |id: u64, name: &[u8]| [id.to_le_bytes().as_slice(), name].concat();
@@ -84,11 +84,11 @@ mod tests {
         assert_eq!(apply(&mut v, &mut l, persona, owner, 1, &good), Err(116));
         l.grant(n).unwrap();
         for grant in [
-            Grant::ReadOnly,
-            Grant::Rename,
-            Grant::Unlink,
-            Grant::Write,
-            Grant::Resize,
+            Grant::READ_ONLY,
+            Grant::RENAME,
+            Grant::UNLINK,
+            Grant::WRITE,
+            Grant::RESIZE,
         ] {
             assert_eq!(
                 apply(&mut v, &mut l, Persona { owner, grant }, owner, 1, &good),

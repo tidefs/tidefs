@@ -57,6 +57,12 @@ A worker started with `--allow-resize` accepts changes to the size of an existin
 
 `--allow-link` lets the guest give a linked regular file a second name without replacing an existing entry. The source must have a live lookup reference in this attachment. A positive entry reply adds exactly one lookup reference for the same inode; a failed entry adds none. The [credit model](../../../proofs/virtiofs-link/GuestLink.v) checks this accounting independently of the persistent link count. The [mounted Linux test](../../../validation/guest-virtiofs/README.md#hard-link-and-worker-loss) verifies that both names and the updated link count survive directory `fsync` and worker loss. It does not test host power loss.
 
+### Staged replacement in one guest attachment
+
+The supervisor can combine file-edit permissions on one exact root. `--allow-ops resize,write,rename` lets the guest rewrite an existing staging file and install it by rename; it does not grant create, link or unlink. The [grant model](../../../proofs/virtiofs-grants/FileGrants.v) checks that membership in the supervisor's list is necessary and sufficient for the operation bit. Credential, handle, namespace and storage checks still apply. The grant is root-wide, not a path restriction or transaction over multiple syscalls.
+
+Two [mounted guest tests](../../../validation/guest-virtiofs/README.md#staged-replacement-at-two-worker-loss-boundaries) distinguish file sync before rename from directory sync after rename. The old destination survives the first cut; the replacement survives the second. An open descriptor to the displaced inode retains its bytes. Neither test establishes intermediate crash states, host power-loss durability, or FPGA behavior.
+
 ## vhost-user-blk: sectors, not files
 
 Candidate baseline: one writable attachment and a single request queue. Use 512-byte protocol sector addressing; advertise the logical block size (reference 4 KiB) and fixed segment limits. Capacity is an integer count of protocol sectors. Validate complete range and capacity arithmetic. Online growth requires negotiated vhost-user `CONFIG` and `BACKEND_REQ`, a configured backend-request channel, and a frontend that can notify the guest and reread the capacity. Publish the larger storage size durably first, then signal configuration change. Without the complete path, require detach/reprobe. Baseline refuses online shrink. Offline shrink requires no protected references to truncated space and clear operator consent. Device ID identifies this export, not the physical backing path.

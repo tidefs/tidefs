@@ -53,7 +53,7 @@ mod tests {
         let owner = (1000, 123);
         let persona = Persona {
             owner,
-            grant: Grant::Write,
+            grant: Grant::WRITE,
         };
         let mut h = Handles::default();
         let ro = h.open(persona, owner, n, 0, 0, 1).unwrap();
@@ -99,7 +99,7 @@ mod tests {
             apply(&mut view, &h, persona, owner, n + 1, &good, b"NEW"),
             Err(9)
         );
-        for grant in [Grant::ReadOnly, Grant::Rename, Grant::Unlink] {
+        for grant in [Grant::READ_ONLY, Grant::RENAME, Grant::UNLINK] {
             assert_eq!(
                 apply(
                     &mut view,

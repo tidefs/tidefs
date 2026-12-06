@@ -3,11 +3,11 @@ From Stdlib Require Import NArith List Bool Strings.String Numbers.DecimalString
 From TideGuest Require Rename.
 Import ListNotations.
 Local Open Scope N_scope.
-Inductive grant := Immutable | UnlinkOnly | RenameOnly.
-Definition gate owner writable g : option N := if negb owner then Some 13 else
- if negb writable then Some 30 else match g with RenameOnly=>None | _=>Some 1 end.
-Theorem granted_exact o w g : gate o w g=None <-> o=true /\ w=true /\ g=RenameOnly.
-Proof. destruct o,w,g;cbn;intuition discriminate. Qed.
+From TideGuest Require Import FileGrants.
+Definition gate owner writable grants : option N := if negb owner then Some 13 else
+ if negb writable then Some 30 else if permits grants (bit RenameOp) then None else Some 1.
+Theorem granted_exact o w g : gate o w g=None <-> o=true /\ w=true /\ permits g (bit RenameOp)=true.
+Proof. unfold gate;destruct o,w,(permits g (bit RenameOp));cbn;intuition discriminate. Qed.
 (* Use the host model's modes, not a second namespace transition function. *)
 Definition modes := [(0,Rename.Replace);(1,Rename.NoReplace);(2,Rename.Exchange)].
 Fixpoint decode flags (xs:list (N * Rename.mode)) := match xs with []=>None

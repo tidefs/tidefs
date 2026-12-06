@@ -24,7 +24,7 @@ Theorem admitted_exact o w h f l : refused (test o w h f l) rules=None <->
 Proof. destruct o,w,h,f,l;cbn;intuition discriminate. Qed.
 Local Open Scope string_scope.
 Definition bad g := match g with Owner=>"request_owner != persona.owner"
- | Writer=>"!view.is_writable() || persona.grant != Grant::Write" | Handle=>"!held"
+ | Writer=>"!view.is_writable() || !persona.grant.permits(Grant::WRITE)" | Handle=>"!held"
  | Format=>"write_flags & !2 != 0 || padding != 0" | Length=>"size == 0 || size > 4096 || size as usize != data.len()" end.
 Fixpoint render rs := match rs with []=>"{ None }" | (g,e)::xs=>
  "if " ++ bad g ++ " { Some(" ++ NilZero.string_of_uint (N.to_uint e) ++ ") } else " ++ render xs end.

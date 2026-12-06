@@ -129,9 +129,40 @@ static int link_and_wait(void)
     for (;;) pause();
 }
 
+/* Use existing, distinct files: create and open-time truncation are not part
+   of this grant. Stop at a different acknowledged boundary in each run. */
+static int save_and_wait(int before_rename)
+{
+    int dir = open("/mnt", O_RDONLY | O_DIRECTORY);
+    if (dir < 0) { perror("open save directory"); return 1; }
+    int stage = openat(dir, "records", O_RDWR);
+    int old = openat(dir, "other", O_RDONLY);
+    struct stat ss, os, ns;
+    if (stage < 0 || old < 0 || fstat(stage,&ss) || fstat(old,&os) || ss.st_ino==os.st_ino) return 1;
+    unsigned char next[1301], actual[1302];
+    for (size_t i=0; i<sizeof(next); ++i) next[i]=(unsigned char)(i*19+5);
+    if (ftruncate(stage,0) || pwrite(stage,next,701,0)!=701 ||
+        pwrite(stage,next+701,600,701)!=600 || fsync(stage)) { perror("stage and sync"); return 1; }
+    if (pread(stage,actual,sizeof(actual),0)!=sizeof(next) || memcmp(actual,next,sizeof(next))) return 1;
+    errno=0;
+    if (linkat(dir,"records",dir,"alias",0)!=-1 || errno!=EPERM) { perror("ungranted link");return 1; }
+    errno=0;
+    if (unlinkat(dir,"other",0)!=-1 || errno!=EPERM) { perror("ungranted unlink");return 1; }
+    if (fstatat(dir,"other",&ns,0) || ns.st_ino!=os.st_ino || pread(old,actual,sizeof(actual),0)!=6 || memcmp(actual,"second",6)) return 1;
+    if (before_rename) { puts("TIDEFS-MOUNT:stage-synced"); fflush(stdout); for (;;) pause(); }
+    if (renameat(dir,"records",dir,"other") || fsync(dir)) { perror("install and sync");return 1; }
+    int installed=openat(dir,"other",O_RDONLY);
+    if (installed<0 || fstat(installed,&ns) || ns.st_ino!=ss.st_ino || ns.st_nlink!=1 ||
+        pread(installed,actual,sizeof(actual),0)!=sizeof(next) || memcmp(actual,next,sizeof(next))) return 1;
+    if (fstat(old,&ns) || ns.st_ino!=os.st_ino || ns.st_nlink!=0 || pread(old,actual,sizeof(actual),0)!=6 || memcmp(actual,"second",6)) return 1;
+    puts("TIDEFS-MOUNT:install-synced"); fflush(stdout); for (;;) pause();
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
+    if (!strcmp(argv[1], "--stage-and-wait")) return save_and_wait(1);
+    if (!strcmp(argv[1], "--install-and-wait")) return save_and_wait(0);
     if (!strcmp(argv[1], "--link-and-wait")) return link_and_wait();
     if (!strcmp(argv[1], "--resize-and-wait")) return resize_and_wait();
     if (!strcmp(argv[1], "--overwrite-and-wait")) return overwrite_and_wait();

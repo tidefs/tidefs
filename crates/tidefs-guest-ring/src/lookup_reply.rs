@@ -135,20 +135,10 @@ enum SessionPhase {
     Destroyed,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Grant {
-    ReadOnly,
-    Unlink,
-    Rename,
-    Write,
-    Resize,
-    Link,
-}
-impl Grant {
-    fn writable_open(self) -> bool {
-        matches!(self, Self::Write | Self::Resize)
-    }
-}
+#[path = "file_grants.rs"]
+mod file_grants;
+pub use file_grants::FileGrants;
+pub(crate) use FileGrants as Grant;
 #[derive(Clone, Copy)]
 struct Persona {
     owner: (u32, u32),
@@ -192,7 +182,7 @@ impl FileExport {
         Ok(Self::from_namespace(
             AttachedNamespace::read_only(path, member, dataset, minimum)?,
             guest_owner,
-            Grant::ReadOnly,
+            Grant::READ_ONLY,
             max_nodes,
             memory,
         ))
@@ -778,7 +768,7 @@ fn unlink(
     if let Some(errno) = include!("unlink-gate.inc") {
         return errno;
     }
-    if persona.grant != Grant::Unlink {
+    if !persona.grant.permits(Grant::UNLINK) {
         return 1;
     }
     let Some(name) = arg.strip_suffix(&[0]) else {
@@ -825,7 +815,7 @@ mod unlink_tests {
                 &mut ro,
                 Persona {
                     owner,
-                    grant: Grant::ReadOnly
+                    grant: Grant::READ_ONLY
                 },
                 owner,
                 1,
@@ -852,7 +842,7 @@ mod unlink_tests {
                     &mut rw,
                     Persona {
                         owner,
-                        grant: Grant::Unlink
+                        grant: Grant::UNLINK
                     },
                     creds,
                     node,

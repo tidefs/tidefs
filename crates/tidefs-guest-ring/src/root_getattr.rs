@@ -16,10 +16,7 @@ pub(super) fn observe(
     } else {
         Ok(file_attr::out(
             node,
-            tidefs_types_vfs_core::PosixAttrs::canonical_root(
-                owner,
-                matches!(persona.grant, Grant::Rename | Grant::Unlink | Grant::Link),
-            ),
+            tidefs_types_vfs_core::PosixAttrs::canonical_root(owner, persona.grant.writable_root()),
         ))
     }
 }

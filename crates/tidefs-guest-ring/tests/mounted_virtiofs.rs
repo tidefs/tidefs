@@ -324,6 +324,16 @@ mod linux {
     fn synced_guest_hard_link_survives_worker_loss() {
         mount_probe(Probe::LinkCut);
     }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn synced_staging_file_does_not_replace_destination() {
+        mount_probe(Probe::StageCut);
+    }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn synced_install_preserves_old_open_reader() {
+        mount_probe(Probe::InstallCut);
+    }
     #[derive(PartialEq, Eq, Clone, Copy)]
     enum Probe {
         ReadOnly,
@@ -332,6 +342,8 @@ mod linux {
         WriteCut,
         ResizeCut,
         LinkCut,
+        StageCut,
+        InstallCut,
     }
     fn mount_probe(probe: Probe) {
         let edit = probe != Probe::ReadOnly;
@@ -344,7 +356,10 @@ mod linux {
             Probe::WriteCut => ("write", Some("write-synced")),
             Probe::ResizeCut => ("resize", Some("resize-synced")),
             Probe::LinkCut => ("link", Some("link-synced")),
+            Probe::StageCut => ("stage", Some("stage-synced")),
+            Probe::InstallCut => ("install", Some("install-synced")),
         };
+        let save = matches!(probe, Probe::StageCut | Probe::InstallCut);
         let cut = completed.is_some();
         const FIXTURE_BYTES: u64 = 2 * LABEL_AREA_BYTES + 1024 * 1024;
         let kernel = asset("TIDEFS_PROBE_KERNEL");
@@ -482,7 +497,12 @@ mod linux {
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>();
-                cmd.arg(format!("--allow-{mode}")).arg(hex);
+                if save {
+                    cmd.args(["--allow-ops", "resize,write,rename"]);
+                } else {
+                    cmd.arg(format!("--allow-{mode}"));
+                }
+                cmd.arg(hex);
             }
             let mut worker = Managed(
                 cmd.stdout(File::create(&worker_out)?)
@@ -573,6 +593,24 @@ mod linux {
             let mut view =
                 AttachedNamespace::read_only(&member, id, dataset, stamp.generation.get() + 2)
                     .unwrap();
+            if save {
+                let expected = (0..1301).map(|i| (i * 19 + 5) as u8).collect::<Vec<_>>();
+                let dst = view.lookup_entry(b"other").unwrap();
+                if probe == Probe::StageCut {
+                    let stage = view.lookup_entry(b"records").unwrap();
+                    assert_ne!(stage.inode, dst.inode);
+                    assert_eq!(view.read(stage.inode, 0, 4096).unwrap(), expected);
+                    assert_eq!(view.read(dst.inode, 0, 4096).unwrap(), b"second");
+                    assert_eq!(view.entries().unwrap().len(), 2);
+                    eprintln!("mounted stage: recovered synced staging bytes and unchanged destination before rename");
+                } else {
+                    assert!(matches!(view.lookup(b"records"), Err(Error::NameNotFound)));
+                    assert_eq!(view.read(dst.inode, 0, 4096).unwrap(), expected);
+                    assert_eq!(view.entries().unwrap().len(), 1);
+                    eprintln!("mounted install: recovered replacement after directory sync; old guest reader preserved");
+                }
+                return;
+            }
             if probe == Probe::LinkCut {
                 let records = view.lookup_entry(b"records").unwrap();
                 let alias = view.lookup_entry(b"alias").unwrap();

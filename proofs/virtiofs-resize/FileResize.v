@@ -27,7 +27,7 @@ Proof. destruct o,w,p,f,z,h;cbn;intuition discriminate. Qed.
 Local Open Scope string_scope.
 Definition num n := NilZero.string_of_uint (N.to_uint n).
 Fixpoint choices (ns:list N) := match ns with []=>"" | [n]=>num n | n::rest=>num n ++ " | " ++ choices rest end.
-Definition bad g := match g with Owner=>"request_owner != persona.owner" | Writer=>"!view.is_writable()" | Permission=>"persona.grant != Grant::Resize"
+Definition bad g := match g with Owner=>"request_owner != persona.owner" | Writer=>"!view.is_writable()" | Permission=>"!persona.grant.permits(Grant::RESIZE)"
  | Fields=>"!matches!(valid, " ++ choices masks ++ ")" | Padding=>"!reserved_zero" | Handle=>"!held" end.
 Fixpoint render rs := match rs with []=>"{ None }" | (g,e)::xs=>"if " ++ bad g ++ " { Some(" ++ num e ++ ") } else " ++ render xs end.
 Set Printing Width 2000.
