@@ -43,7 +43,14 @@ async fn rotate() {
     switch("CUT", old);
     let a = others(old);
     // A replay of an applied outcome is not a new grant or a read barrier.
-    assert_eq!(wc.write(old, op.request()).await.unwrap().outcome(), before);
+    assert_eq!(
+        wc.write_receipt(old, op.request())
+            .await
+            .unwrap()
+            .unwrap()
+            .outcome(),
+        before
+    );
     // Change every byte so a stale block cannot compare equal by chance.
     bytes.iter_mut().for_each(|b| *b = !*b);
     let mut unknown = domain()
@@ -58,7 +65,21 @@ async fn rotate() {
         "unknown write lost its pin"
     );
     let (new, ack) = live(&a, async |id| wc.write(id, unknown.request()).await).await;
-    let committed = unknown.resolve(&ack).unwrap();
+    // A real, authenticated miss on the isolated replica even though the
+    // majority has committed. Do not resolve the pin from that reply.
+    assert!(wc
+        .write_receipt(old, unknown.request())
+        .await
+        .unwrap()
+        .is_none());
+    assert!(w.begin(o.serial, Access::Write).is_err());
+    let saved = wc
+        .write_receipt(new, unknown.request())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.outcome(), ack.outcome());
+    let committed = unknown.resolve(&saved).unwrap();
     assert_eq!(
         (committed.status, committed.count),
         (WriteStatus::Written, 4096)
@@ -159,12 +180,17 @@ async fn rotate() {
         committed
     );
     assert!(
-        wc.write(cut, op.request()).await.is_err(),
+        wc.write_receipt(cut, op.request()).await.unwrap().is_none(),
         "isolated voter supplied the new decision before heal"
     );
     switch("HEAL", cut);
     // Ask only the voter that could not know this outcome before healing.
-    let (_, replay) = live(&[cut], async |id| wc.write(id, op.request()).await).await;
+    let (_, replay) = live(&[cut], async |id| {
+        wc.write_receipt(id, op.request())
+            .await?
+            .ok_or_else(|| std::io::ErrorKind::WouldBlock.into())
+    })
+    .await;
     assert_eq!(replay.outcome(), final_write);
     println!("four guests: live isolated leader {old} refused a stale read; majority leader {new} decided the retry at {}; rotated cut at {cut} preserved ticket {ticket} until return {returned}; majority including {old} committed at {}; healed voter {cut} returned that exact receipt",committed.index,final_write.index);
 }

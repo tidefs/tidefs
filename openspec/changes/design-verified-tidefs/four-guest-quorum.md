@@ -83,8 +83,9 @@ connection paths to all three voters.
 
 1. Isolate the leader. It can still replay a receipt it already applied, but
    the client receives no decision for a new write. The writer keeps the
-   unresolved operation pinned. The other two voters commit the exact retry.
-   The client can read the changed block there. A read of the previous root
+   unresolved operation pinned. The other two voters commit the exact retry. A read-only receipt query to the
+   isolated voter still misses. The writer resolves its pin only from a matching
+   receipt on the majority side. The client can read the changed block there. A read of the previous root
    through the isolated voter fails without modifying its destination.
 2. With a reader draining and a writer waiting, isolate the second leader and
    reconnect the first voter in the same switch transition. The only possible
@@ -92,9 +93,9 @@ connection paths to all three voters.
    including after local reader drain. Only the committed return lets it read
    the changed block and commit another write. Replaying the earlier request
    still returns the same committed index, root, status and byte count.
-3. Ask the second isolated voter for the latest write receipt. It cannot
-   supply it. Restore all links, then ask **only that voter** until it returns
-   the exact receipt. The client never inspects a log or tells Raft which
+3. Ask the second isolated voter for the latest write receipt. It returns
+   an authenticated miss. Restore all links, then query **only that voter**
+   until it returns the exact receipt. Neither query sends write data. The client never inspects a log or tells Raft which
    candidate to elect.
 
 This test passed in four fresh four-VM runs. It establishes one observable

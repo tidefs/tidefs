@@ -235,6 +235,27 @@ impl Volume {
         }
         (refs, bytes)
     }
+    pub(super) fn receipt(
+        &self,
+        scope: Scope,
+        grant: Nz,
+        op: Nz,
+        leaf: &[u8],
+        digest: [u8; 32],
+    ) -> Option<WriteReply> {
+        let key = Key {
+            owner: scope.holder,
+            inc: scope.incarnation,
+            grant,
+            op,
+            leaf: *blake3::hash(leaf).as_bytes(),
+        };
+        let (saved, outcome) = self.results.get(&key)?;
+        (*saved == digest).then_some(WriteReply {
+            digest,
+            outcome: *outcome,
+        })
+    }
     /// Look up the immutable outcome under the actual peer key. Returning an
     /// exact decision is safe on any applied replica; an absence proves nothing.
     pub(super) fn ingress(
@@ -250,13 +271,8 @@ impl Volume {
             return Err(denied());
         }
         let digest = *blake3::hash(&req.payload).as_bytes();
-        if let Some((hash, outcome)) = self.results.get(&e.key) {
-            if hash == &digest {
-                return Ok(Some(WriteReply {
-                    digest,
-                    outcome: *outcome,
-                }));
-            }
+        if let Some(saved) = self.receipt(e.scope(d), e.key.grant, e.key.op, leaf, digest) {
+            return Ok(Some(saved));
         }
         if t.writer_leaf(e.scope(d), e.key.grant)
             .is_some_and(|l| l.as_ref() == leaf)

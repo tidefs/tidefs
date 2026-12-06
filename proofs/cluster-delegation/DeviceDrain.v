@@ -60,3 +60,31 @@ Theorem refused_observer_stays_stranded es :
 Proof. simpl. induction es as [|e es IH]; [reflexivity|]. simpl. destruct e; exact IH. Qed.
 Theorem stranded_observer_never_emits q obs : emit_close q Stranded obs=q.
 Proof. destruct obs; reflexivity. Qed.
+
+(* The read-only RPC consults one replica's applied history. A successful
+   Written result supplies ExactReply. Refused mutations cannot yield a clean
+   successful device drain; this projection models only the success path. *)
+Require WriteHistory CommittedWrite.
+Definition history_event who op hash hist :=
+ match WriteHistory.recover who op hash hist with
+ | Some r => match CommittedWrite.code (WriteHistory.decided r) with
+   | CommittedWrite.Written => ExactReply (WriteHistory.digest r)
+                               (CommittedWrite.slot (WriteHistory.decided r))
+   | _ => Ambiguous end
+ | None => Ambiguous end.
+Theorem replica_miss_preserves_queue q who op hash hist :
+ WriteHistory.recover who op hash hist=None -> step q (history_event who op hash hist)=q.
+Proof. unfold history_event. intros ->. apply unknown_preserves_operand. Qed.
+Theorem replica_hit_requires_applied_decision who op hash hist k i :
+ history_event who op hash hist=ExactReply k i ->
+ exists r, In r hist /\ WriteHistory.peer r=who /\ WriteHistory.id r=op /\ k=hash /\
+  WriteHistory.digest r=hash /\ CommittedWrite.slot (WriteHistory.decided r)=i /\
+  CommittedWrite.code (WriteHistory.decided r)=CommittedWrite.Written.
+Proof. unfold history_event. destruct (WriteHistory.recover who op hash hist) as [r|] eqn:E; [|discriminate].
+ destruct (CommittedWrite.code (WriteHistory.decided r)) eqn:C; try discriminate.
+ intros [= <- <-]. pose proof (WriteHistory.historical_reply_exact _ _ _ _ _ E) as [A [B D]].
+ exists r. repeat split; auto. unfold WriteHistory.recover in E.
+ destruct (WriteHistory.first who op hist) as [v|] eqn:F; [|discriminate].
+ destruct (Nat.eqb hash (WriteHistory.digest v)); inversion E; subst.
+ clear -F. induction hist as [|x xs IH]; simpl in F; [discriminate|].
+ destruct (_ && _) eqn:T in F; [inversion F; now left|right; auto]. Qed.

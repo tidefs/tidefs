@@ -14,7 +14,9 @@ mod release;
 pub const CLOSE_ALPN: &[u8] = b"tidefs-self-close/1";
 use tidefs_delegation_rpc::authority::{pairing, ReadPair};
 mod read;
+mod write_receipt;
 mod writer_read;
+pub const WRITE_RECEIPT_ALPN: &[u8] = b"tidefs-write-receipt/1";
 pub const WRITER_READ_ALPN: &[u8] = b"tidefs-writer-read/1";
 pub use acquire::{Enrollment, QueueResult, TryGrant};
 pub use release::RecallPoll;
@@ -66,6 +68,7 @@ pub struct Client {
     read_tls: TlsConnector,
     pair_tls: TlsConnector,
     writer_read_tls: TlsConnector,
+    receipt_tls: TlsConnector,
     acquire_tls: TlsConnector,
     close_tls: TlsConnector,
     return_tls: TlsConnector,
@@ -99,6 +102,12 @@ impl Client {
             recall_peers: None,
             leaf: chain.first().ok_or_else(denied)?.clone(),
             close_tls: tls::client(CLOSE_ALPN, roots.clone(), chain.clone(), key.clone_key())?,
+            receipt_tls: tls::client(
+                WRITE_RECEIPT_ALPN,
+                roots.clone(),
+                chain.clone(),
+                key.clone_key(),
+            )?,
             return_tls: tls::client(
                 tidefs_delegation_rpc::ALPN,
                 roots.clone(),
@@ -288,6 +297,7 @@ impl Server {
                     pairing::ALPN,
                     ACQUIRE_ALPN,
                     WRITER_READ_ALPN,
+                    WRITE_RECEIPT_ALPN,
                     CLOSE_ALPN,
                     tidefs_delegation_rpc::ALPN,
                 ],
@@ -317,6 +327,9 @@ impl Server {
             v.barrier().await?;
             let pair = v.inspect(|t| q.resolve(t)).ok_or_else(denied)?;
             return q.reply(&pair).await;
+        }
+        if protocol == WRITE_RECEIPT_ALPN {
+            return self.serve_write_receipt(&mut s, &leaf, v).await;
         }
         if protocol == CLOSE_ALPN {
             return self.self_close(&mut s, &leaf, v).await;

@@ -5,6 +5,7 @@ use openraft::{
     raft::{AppendEntriesRequest, AppendEntriesResponse, VoteRequest, VoteResponse},
     BasicNode, Config, Raft, RaftMetrics, SnapshotPolicy,
 };
+use std::num::NonZeroU64 as Nz;
 use std::{collections::BTreeSet, io, path::Path, sync::Arc};
 use tidefs_delegation_rpc::authority::Reservations;
 
@@ -152,6 +153,16 @@ impl Voter {
             digest: *blake3::hash(&request.payload).as_bytes(),
             outcome,
         })
+    }
+    pub(crate) fn write_receipt(
+        &self,
+        s: tidefs_delegation_rpc::Scope,
+        grant: Nz,
+        op: Nz,
+        leaf: &[u8],
+        digest: [u8; 32],
+    ) -> io::Result<Option<WriteReply>> {
+        self.applied.write_receipt(s, grant, op, leaf, digest)
     }
     pub(crate) async fn peer_write(
         &self,

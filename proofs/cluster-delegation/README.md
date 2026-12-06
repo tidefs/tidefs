@@ -184,7 +184,12 @@ update. The cross-frame replay and readback test exercises that boundary.
 `DeviceDrain.v` models the exclusive block attachment from admission through
 clean teardown. An ambiguous write retains its operand and blocks flush. A
 matching successful write receipt is not a teardown; no ordinary queue event
-discharges the attachment's `Holder` pin. The clean-close event assumes both
+discharges the attachment's `Holder` pin. `replica_miss_preserves_queue` and
+`replica_hit_requires_applied_decision` connect this successful drain path to
+`WriteHistory.v`: a miss leaves the pending operand unchanged, and a successful
+hit identifies a written decision in that replica's applied history. These
+claims assume authenticated identity and digest binding; they do not prove
+replica catch-up. The clean-close event assumes both
 kernel drain and external-consumer quiescence. It does not prove either from
 a file descriptor, a callback, or a Raft receipt.
 

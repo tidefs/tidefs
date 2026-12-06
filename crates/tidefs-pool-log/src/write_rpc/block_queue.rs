@@ -101,11 +101,30 @@ impl BlockQueue<'_> {
         self.retry(id).await
     }
     pub async fn retry(&mut self, id: u64) -> io::Result<WriteOutcome> {
-        let req = self
-            .pending
+        // A separate recall observer may have closed the real gate without
+        // touching this queue. Do not select the mutating protocol once seen.
+        if self.stopped || self.pin.publish_committed(self.root, &[], &mut []).is_err() {
+            self.stopped = true;
+            return self
+                .reconcile(id)
+                .await?
+                .ok_or_else(|| io::ErrorKind::WouldBlock.into());
+        }
+        let r = self.client.write(id, self.operand()?).await?;
+        self.settle(r)
+    }
+    fn operand(&self) -> io::Result<&WriteRequest> {
+        self.pending
             .as_ref()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let r = self.client.write(id, req).await?;
+            .ok_or_else(|| io::ErrorKind::InvalidInput.into())
+    }
+    /// Observe only. An absent, unavailable or mismatched receipt leaves the
+    /// original write pending; even a matching receipt does not detach the device.
+    pub async fn reconcile(&mut self, id: u64) -> io::Result<Option<WriteOutcome>> {
+        let r = self.client.write_receipt(id, self.operand()?).await?;
+        r.map(|reply| self.settle(reply)).transpose()
+    }
+    fn settle(&mut self, r: WriteReply) -> io::Result<WriteOutcome> {
         let o = r.outcome();
         if o.index <= self.index {
             return Err(io::Error::other("non-advancing block decision"));

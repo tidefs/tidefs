@@ -206,8 +206,8 @@ count and status. A successful count must equal the requested count; a refusal
 must report zero. Trailing bytes, a bare FIN or a transport timeout do not
 resolve a pending operation. Both directions have a three-second call deadline;
 the default shared listener has 24 incoming call slots. Each client has 12 ordinary outgoing
-slots and two additional slots reserved for recall polls, voluntary close and
-returns.
+slots and two additional slots shared by recall polls, voluntary close, returns
+and read-only write receipt lookups.
 
 A replica can answer an **exact saved decision** from its applied prefix, even
 after the writer returns. This neither appends an entry nor claims that the
@@ -229,6 +229,38 @@ new log entries. A new reader then sees the committed bytes. The endpoints and
 separate files are on one host. Client journal recovery, mounted block
 frontends, arbitrary-volume import, flush/FUA, external
 bulk frames and independent power-failure testing are not covered.
+
+### Check a write receipt without submitting the write
+
+After a writer loses a reply, `Client::write_receipt` asks one voter whether
+its applied history contains the exact decision. A hit returns the original
+index, root, status and byte count. A miss means **unknown**, even if every
+reachable voter reports a miss. The lookup cannot propose a write, release a
+grant, or establish which root is current.
+
+The `tidefs-write-receipt/1` request (`0x030f`) has an 80-byte body: dataset,
+target slot and service incarnation, grant, operation ID and request digest.
+It carries no write data. The voter checks the caller's enrolled writer scope
+and TLS leaf. It returns a `0x0302` decision only if the stored digest for that
+operation matches. The `0x0310` miss echoes the dataset and digest. The client
+checks the issuing voter, service incarnation, round and exact framing for
+both replies. On a split service this protocol uses only the recall listener.
+
+`BlockQueue::reconcile` performs this lookup for its pending write. If
+`BlockQueue::retry` observes that the holder gate has closed, it uses the
+lookup instead of resending the mutation. A miss keeps the write pending and
+blocks flush and detach. A matching success settles just that write. The
+attachment still needs clean teardown, confirmation that external consumers
+are gone, and a committed grant return before another writer can proceed. A
+retry already in flight when recall arrives remains subject to committed apply
+ordering. The queue retains the pending operand in memory, not across a writer
+crash.
+
+The [lost-reply tests](../../../crates/tidefs-pool-log/tests/socket_quorum/process_trio/write_receipt.rs)
+drop a write before delivery or discard its committed reply, then make the
+data routes unavailable. Only the latter case recovers the original decision
+and permits a handoff. The [four-guest partition test](four-guest-quorum.md)
+checks the difference between a replica miss and a quorum decision.
 
 ### Authenticated reads and sparse cache fills
 
@@ -574,7 +606,7 @@ slot and incarnation do not change. There is no fallback to the data address.
 | Listener | Accepted operations | Concurrent workers per voter |
 | --- | --- | --- |
 | Data | Read, reader pair discovery, writer read, write, try-acquire, queue and cancel | 1–24; default 24 |
-| Recall | Poll recall, voluntary close and authenticated return | 1–4; default 4 |
+| Recall | Poll recall, voluntary close, authenticated return and read-only write receipt | 1–4; default 4 |
 
 Each accept loop has its own limit before TLS negotiation. The listeners do
 not lend slots to each other. A full listener drops a new connection without

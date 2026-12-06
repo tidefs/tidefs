@@ -63,7 +63,7 @@ impl Server {
             WRITER_READ_ALPN,
             pairing::ALPN,
         ]);
-        let recall_tls = accept(&[CLOSE_ALPN, tidefs_delegation_rpc::ALPN]);
+        let recall_tls = accept(&[CLOSE_ALPN, tidefs_delegation_rpc::ALPN, WRITE_RECEIPT_ALPN]);
         let server = Arc::new(self);
         let mut lanes = JoinSet::new();
         lanes.spawn(

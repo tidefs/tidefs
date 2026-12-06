@@ -8,9 +8,9 @@ use tidefs_delegation_rpc::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 const CALL: u16 = 0x0301;
-const REPLY: u16 = 0x0302;
+pub(super) const REPLY: u16 = 0x0302;
 const PREFIX: usize = 88; // dataset, target id/incarnation, grant, op, root, offset
-const RESULT: usize = 93; // dataset, request digest, decided slot, root, count, status
+pub(super) const RESULT: usize = 93; // dataset, request digest, decided slot, root, count, status
 pub(super) fn bad() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
@@ -149,6 +149,14 @@ pub(super) async fn recv_reply(
     if h != header(d.pool, server_id(id), inc, round, REPLY, RESULT) {
         return Err(bad());
     }
+    recv_outcome(stream, d, digest, size).await
+}
+pub(super) async fn recv_outcome(
+    stream: &mut (impl AsyncRead + Unpin),
+    d: &Domain,
+    digest: [u8; 32],
+    size: usize,
+) -> io::Result<WriteReply> {
     let b = body(stream, RESULT).await?;
     if b[..16] != d.dataset || b[16..48] != digest {
         return Err(bad());

@@ -53,6 +53,23 @@ impl Machine {
         }
         Ok(vol.witness(q))
     }
+    pub(super) fn write_receipt(
+        &self,
+        scope: tidefs_delegation_rpc::Scope,
+        grant: Nz,
+        op: Nz,
+        leaf: &[u8],
+        digest: [u8; 32],
+    ) -> std::io::Result<Option<WriteReply>> {
+        let s = self.0.lock().unwrap();
+        if (scope.pool, scope.dataset) != (s.domain.pool, s.domain.dataset) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        Ok(s.volume
+            .as_ref()
+            .ok_or(std::io::ErrorKind::Unsupported)?
+            .receipt(scope, grant, op, leaf, digest))
+    }
     pub(super) fn ingress(
         &self,
         req: &WriteRequest,
