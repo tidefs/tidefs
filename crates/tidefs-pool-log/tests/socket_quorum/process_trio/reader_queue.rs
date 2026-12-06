@@ -178,7 +178,7 @@ async fn missing_or_recalled_frame_never_publishes_partial_block() {
     let (_, p) = retry(async |id| rc.prepare_return(id, &r, o.serial).await).await;
     let p = p.unwrap();
     retry(async |id| rc.finish_return(id, &p).await).await;
-    let (_, TryGrant::Granted(fresh)) =
+    let (id, TryGrant::Granted(fresh)) =
         retry(async |i| rc.try_acquire(i, &r, Access::Read, inc(2)).await).await
     else {
         panic!("reader did not drain")
@@ -189,4 +189,34 @@ async fn missing_or_recalled_frame_never_publishes_partial_block() {
         delayed_cache.inline(&r, fresh.serial, 0, 0).unwrap(),
         tidefs_delegation_rpc::InlineLookup::Miss(_)
     ));
+    // Both frames are initially missing. An independent read stages the tail
+    // before block assembly, then publishes it while the head is being fetched.
+    rc.prepare_reader_map(id, &delayed_cache, &r, fresh.serial)
+        .await
+        .unwrap();
+    let next = rc.attach_reader_queue(&r, fresh, &delayed_cache).unwrap();
+    let mut tail = Some(
+        rc.prepare_read(id, &delayed_cache, &r, fresh.serial, MAX_PAYLOAD as u64, 1)
+            .await
+            .unwrap(),
+    );
+    let mut calls = Vec::new();
+    dst.fill(0x55);
+    tokio::task::block_in_place(|| {
+        next.read(0, &mut dst, |f| {
+            calls.push(f.key.ordinal);
+            if f.key.ordinal != 0 {
+                return Err(std::io::Error::other(
+                    "queued a peer demand for an already resident tail",
+                ));
+            }
+            rt.block_on(rc.warm_inline_frame(id, &delayed_cache, &r, fresh.serial, f))?;
+            tail.take().unwrap().publish(&mut [0]).unwrap();
+            Ok(())
+        })
+    })
+    .unwrap();
+    assert_eq!(calls, [0]);
+    assert_eq!(dst, data);
+    next.finish_quiesced(|| Ok(())).unwrap();
 }

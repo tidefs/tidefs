@@ -323,6 +323,10 @@ not promise that the device or grant remains live.
 `last_missing_capture_decides_block` covers a fill during lookup. If the read
 has already captured every other required frame, it can publish exactly when
 the final snapshot includes the missing frame and the publication gate is open.
+`rechecked_demand_witness` shows that a demand names a pending frame absent
+from the cache snapshot taken at selection. Under an open grant,
+`open_read_needs_no_demand` shows that no demand is needed exactly when all
+remaining frames are resident. Neither result predicts a later cache snapshot.
 `single_slot_snapshots_suffice` checks that the two frames can come from
 different snapshots. `recall_between_demands_stops_read` checks the sink's
 next selection and final publication after the read grant closes. It does

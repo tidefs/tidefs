@@ -54,15 +54,26 @@ Proof. intro P. apply complete_block_exact. split; [reflexivity|]. split; [|exac
 (* A sink chooses one missing reference while holding its gate. The transport
    runs after the choice, not under the gate. Selection neither posts an IO
    nor licenses a later selection or publication. *)
-Definition next_demand h g root view (missing:list nat) :=
- if publishable h g root view then hd_error missing else None.
-Theorem recall_between_demands_stops_read h g root view first rest closed es need evidence :
- next_demand h g root view (first::rest)=Some first -> g<=closed ->
+Definition next_demand h g root view (pending:list nat) (resident:nat->bool) :=
+ if publishable h g root view then find (fun r=>negb (resident r)) pending else None.
+Theorem rechecked_demand_witness h g root view pending resident r :
+ next_demand h g root view pending resident=Some r ->
+ publishable h g root view=true /\ In r pending /\ resident r=false.
+Proof. unfold next_demand. destruct (publishable h g root view); [|discriminate].
+ intro F; apply find_some in F as [I M]. apply negb_true_iff in M; auto. Qed.
+Theorem open_read_needs_no_demand h g root view pending resident :
+ publishable h g root view=true -> (next_demand h g root view pending resident=None <->
+ Forall (fun r=>resident r=true) pending).
+Proof. intro P; unfold next_demand; rewrite P. induction pending as [|r rs IH]; simpl.
+ - split; auto.
+ - rewrite Forall_cons_iff. destruct (resident r); simpl; intuition congruence. Qed.
+Theorem recall_between_demands_stops_read h g root view first rest closed es need evidence before now :
+ next_demand h g root view (first::rest) before=Some first -> g<=closed ->
  let after := run es (recall h closed) in
- publishable h g root view=true /\ next_demand after g root view rest=None /\
+ publishable h g root view=true /\ next_demand after g root view rest now=None /\
  complete_block after g root view need evidence=None.
 Proof. intros first_ok C; simpl. split.
- - unfold next_demand in first_ok. destruct (publishable h g root view); congruence.
+ - exact (proj1 (rechecked_demand_witness _ _ _ _ _ _ _ first_ok)).
  - split.
    + unfold next_demand. now rewrite (recalled_fill_cannot_publish h closed g root view es C).
    + now apply late_block_refuses.

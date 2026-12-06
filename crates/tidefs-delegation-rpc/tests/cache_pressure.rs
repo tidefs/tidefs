@@ -111,7 +111,6 @@ fn other_verified_view_at_same_ordinal_cannot_substitute_after_eviction() {
     assert!(matches!(read.capture(), Err(CacheReadError::NotCached)));
     assert_eq!(read.next_frame().unwrap(), Some(ra));
     warm(&a, ra, &ba);
-    read.capture().unwrap();
     assert_eq!(read.next_frame().unwrap(), None);
     // Evict the selected payload and replace the map again. Only the typed private
     // read, still pinned to A, can now return the sparse prefix and A's tail.
@@ -124,6 +123,44 @@ fn other_verified_view_at_same_ordinal_cannot_substitute_after_eviction() {
         cache.inline(&a, Nz::MIN, off, 1).unwrap(),
         InlineLookup::Miss(_)
     ));
+}
+
+#[test]
+fn selecting_a_missing_head_preserves_a_newly_resident_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let (head, a) = frame(0, 3, 0x31);
+    let (tail, b) = frame(1, 3, 0x72);
+    let refs = [head, tail];
+    let h = holder(dir.path(), 1, 8, &refs);
+    let cache = VolumeCache::default();
+    cache.set_frame_limit(1).unwrap();
+    miss(&cache, &h, 0, 0)
+        .stage(refs.to_vec(), &[])
+        .unwrap()
+        .publish(&mut [])
+        .unwrap();
+    let mut read = miss(&cache, &h, 0, 4096).assemble().unwrap();
+    // Tail arrives after assembly. The head fetch then evicts that tail.
+    let warm = |at, bytes: &[u8]| {
+        miss(&cache, &h, at, 1)
+            .stage(refs.to_vec(), bytes)
+            .unwrap()
+            .publish(&mut [0])
+            .unwrap()
+    };
+    warm(MAX_PAYLOAD as u64, &b);
+    assert_eq!(read.next_frame().unwrap(), Some(head));
+    warm(0, &a);
+    assert!(matches!(
+        cache.inline(&h, Nz::MIN, MAX_PAYLOAD as u64, 1).unwrap(),
+        InlineLookup::Miss(_)
+    ));
+    read.capture().unwrap();
+    assert_eq!(read.next_frame().unwrap(), None);
+    let mut dst = [0x55; 4096];
+    read.finish().unwrap().publish(&mut dst).unwrap();
+    assert_eq!(&dst[..MAX_PAYLOAD], &[0x31; MAX_PAYLOAD]);
+    assert_eq!(&dst[MAX_PAYLOAD..], &[0x72; 4096 - MAX_PAYLOAD]);
 }
 
 #[test]
