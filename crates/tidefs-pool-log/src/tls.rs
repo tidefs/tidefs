@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! TLS builders shared by the voter and client-write roles. Each caller pins
+//! TLS builders shared by the voter and holder data services. Each caller pins
 //! its own ALPN and checks peer identity after the handshake.
 use std::{io, sync::Arc};
 use tokio_rustls::{
@@ -13,7 +13,7 @@ use tokio_rustls::{
     TlsAcceptor, TlsConnector,
 };
 pub(super) fn server(
-    alpn: &[u8],
+    alpn: &[&[u8]],
     roots: RootCertStore,
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
@@ -28,7 +28,7 @@ pub(super) fn server(
         .with_client_cert_verifier(verify)
         .with_single_cert(chain, key)
         .map_err(io::Error::other)?;
-    cfg.alpn_protocols = vec![alpn.to_vec()];
+    cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
     cfg.send_tls13_tickets = 0;
     Ok(Arc::new(cfg).into())
 }

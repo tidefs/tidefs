@@ -268,6 +268,11 @@ safe; dropping an unresolved device operation is not. Cached bytes can outlive
 their grant, but every later lookup must independently resolve its current map.
 This covers neither a guest buffer delivered asynchronously nor kernel cache hits.
 
+The [remote read path](cluster-protocol.md#authenticated-reads-and-sparse-cache-fills)
+uses the same final publication gate and payload slots. For the inline volume
+it can retain one complete checked sparse map, so both a data hit and a hole
+can be served without asking the authority while the read grant is live.
+
 ### Implemented two-sided frame staging (local RC pair only)
 
 [`tidefs-rdma-stage`](../../../crates/tidefs-rdma-stage/src/lib.rs) posts one

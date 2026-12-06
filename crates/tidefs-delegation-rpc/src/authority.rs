@@ -152,6 +152,14 @@ impl Reservations {
             })
             .map(|r| &r.client.leaf)
     }
+    /// Match the exact, still-open read-only offer under the apply lock. A
+    /// writer's original view is not authoritative for immutable cache fills.
+    pub fn read_leaf(&self, offer: GrantOffer) -> Option<&CertificateDer<'static>> {
+        self.rows
+            .iter()
+            .find(|r| r.offer == offer && offer.mode == Access::Read && r.closing.is_none())
+            .map(|r| &r.client.leaf)
+    }
     /// Includes a recalling writer so that already dispatched writes can get a
     /// committed refusal. This check is for routing, never for applying data.
     pub fn writer_leaf(&self, scope: Scope, grant: Nz) -> Option<&CertificateDer<'static>> {

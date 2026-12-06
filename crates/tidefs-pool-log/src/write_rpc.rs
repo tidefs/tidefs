@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Authenticated one-call streams. No client-supplied WAL bytes or claimed
 //! credential fingerprint reach the state machine. A missing reply is unknown.
+mod read;
 mod wire;
+pub const READ_ALPN: &[u8] = b"tidefs-read/1";
 use crate::{tls, transport::Peer, Domain, Voter, WriteReply, WriteRequest};
 use std::{
     io,
@@ -43,6 +45,8 @@ pub struct Client {
     domain: Domain,
     peers: [Peer; 3],
     tls: TlsConnector,
+    read_tls: TlsConnector,
+    leaf: CertificateDer<'static>,
     round: AtomicU64,
     calls: Semaphore,
 }
@@ -68,33 +72,45 @@ impl Client {
         Ok(Self {
             domain,
             peers,
+            leaf: chain.first().ok_or_else(denied)?.clone(),
+            read_tls: tls::client(READ_ALPN, roots.clone(), chain.clone(), key.clone_key())?,
             tls: tls::client(ALPN, roots, chain, key)?,
             round: AtomicU64::new(1),
             calls: Semaphore::new(12),
         })
     }
-    pub async fn write(&self, id: u64, req: &WriteRequest) -> io::Result<WriteReply> {
-        let p = &self.peers[index(id)?];
-        let _credit = self
+    fn admission(&self) -> io::Result<(tokio::sync::SemaphorePermit<'_>, Nz)> {
+        let credit = self
             .calls
             .try_acquire()
             .map_err(|_| io::ErrorKind::WouldBlock)?;
-        let round = Nz::new(
-            self.round
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |r| r.checked_add(1))
-                .map_err(|_| io::Error::other("round exhausted"))?,
-        )
-        .unwrap();
+        let n = self
+            .round
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |r| r.checked_add(1))
+            .map_err(|_| io::Error::other("round exhausted"))?;
+        Ok((credit, Nz::new(n).unwrap()))
+    }
+    async fn connect(
+        p: &Peer,
+        connector: &TlsConnector,
+        alpn: &[u8],
+    ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+        let tcp = TcpStream::connect(p.addr).await?;
+        tcp.set_nodelay(true)?;
+        let s = connector.connect(p.name.clone(), tcp).await?;
+        let conn = s.get_ref().1;
+        if conn.alpn_protocol() != Some(alpn)
+            || conn.peer_certificates().and_then(|c| c.first()) != Some(&p.leaf)
+        {
+            return Err(denied());
+        }
+        Ok(s)
+    }
+    pub async fn write(&self, id: u64, req: &WriteRequest) -> io::Result<WriteReply> {
+        let p = &self.peers[index(id)?];
+        let (_credit, round) = self.admission()?;
         timeout(LIMIT, async {
-            let tcp = TcpStream::connect(p.addr).await?;
-            tcp.set_nodelay(true)?;
-            let mut s = self.tls.connect(p.name.clone(), tcp).await?;
-            let conn = s.get_ref().1;
-            if conn.alpn_protocol() != Some(ALPN)
-                || conn.peer_certificates().and_then(|c| c.first()) != Some(&p.leaf)
-            {
-                return Err(denied());
-            }
+            let mut s = Self::connect(p, &self.tls, ALPN).await?;
             let size = wire::send_call(&mut s, &self.domain, req, id, p.incarnation, round).await?;
             wire::recv_reply(
                 &mut s,
@@ -136,7 +152,7 @@ impl Server {
             domain,
             id,
             inc,
-            tls: tls::server(ALPN, roots, chain, key)?,
+            tls: tls::server(&[ALPN, READ_ALPN], roots, chain, key)?,
         })
     }
     pub async fn serve(self, l: TcpListener, v: Voter) -> io::Result<()> {
@@ -162,14 +178,19 @@ impl Server {
         tcp.set_nodelay(true)?;
         let mut s = self.tls.accept(tcp).await?;
         let conn = s.get_ref().1;
-        if conn.alpn_protocol() != Some(ALPN) {
-            return Err(denied());
-        }
+        let read = match conn.alpn_protocol() {
+            Some(p) if p == READ_ALPN => true,
+            Some(p) if p == ALPN => false,
+            _ => return Err(denied()),
+        };
         let leaf = conn
             .peer_certificates()
             .and_then(|c| c.first())
             .ok_or_else(denied)?
             .clone();
+        if read {
+            return read::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;
+        }
         let (round, req) = wire::recv_call(&mut s, &self.domain, self.id, self.inc, &leaf).await?;
         let reply = v.peer_write(&req, &leaf).await?;
         wire::send_reply(&mut s, &self.domain, self.id, self.inc, round, &reply).await

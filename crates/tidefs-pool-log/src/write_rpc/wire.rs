@@ -6,21 +6,21 @@ use tidefs_delegation_rpc::{
     Scope,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-const HEADER: usize = 84;
+pub(super) const HEADER: usize = 84;
 const CALL: u16 = 0x0301;
 const REPLY: u16 = 0x0302;
 const PREFIX: usize = 88; // dataset, target id/incarnation, grant, op, root, offset
 const RESULT: usize = 93; // dataset, request digest, decided slot, root, count, status
-fn bad() -> io::Error {
+pub(super) fn bad() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
-fn n(b: &[u8], at: usize) -> u64 {
+pub(super) fn n(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }
-fn nz(b: &[u8], at: usize) -> io::Result<Nz> {
+pub(super) fn nz(b: &[u8], at: usize) -> io::Result<Nz> {
     Nz::new(n(b, at)).ok_or_else(bad)
 }
-fn header(
+pub(super) fn header(
     pool: [u8; 16],
     sender: [u8; 16],
     inc: Nz,
@@ -41,7 +41,7 @@ fn header(
     h[76..].copy_from_slice(&1u64.to_le_bytes());
     h
 }
-async fn body(stream: &mut (impl AsyncRead + Unpin), len: usize) -> io::Result<Vec<u8>> {
+pub(super) async fn body(stream: &mut (impl AsyncRead + Unpin), len: usize) -> io::Result<Vec<u8>> {
     let mut b = vec![0; len];
     stream.read_exact(&mut b).await?;
     if stream.read(&mut [0]).await? != 0 {
@@ -49,7 +49,7 @@ async fn body(stream: &mut (impl AsyncRead + Unpin), len: usize) -> io::Result<V
     }
     Ok(b)
 }
-async fn send(
+pub(super) async fn send(
     stream: &mut (impl AsyncWrite + Unpin),
     h: &[u8; HEADER],
     b: &[u8],
@@ -59,7 +59,7 @@ async fn send(
     stream.flush().await?;
     stream.shutdown().await
 }
-fn server_id(slot: u64) -> [u8; 16] {
+pub(super) fn server_id(slot: u64) -> [u8; 16] {
     (slot as u128).to_le_bytes()
 }
 pub(super) async fn send_call(

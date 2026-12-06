@@ -211,6 +211,43 @@ on the surviving majority returns the original index. A write prepared before
 recall but applied after it changes no bytes. After restarting every voter,
 exact retries with the original certificate recover both decisions without any
 new log entries. A new reader then sees the committed bytes. The endpoints and
-separate files are on one host. Reads still use a local adapter; client journal
-recovery, mounted block frontends, arbitrary-volume import, flush/FUA, external
+separate files are on one host. Client journal recovery, mounted block
+frontends, arbitrary-volume import, flush/FUA, external
 bulk frames and independent power-failure testing are not covered.
+
+### Authenticated reads and sparse cache fills
+
+`Client::prepare_read` accepts a read-only holder grant for the 32 KiB inline
+volume. A cold read uses the holder data service with ALPN `tidefs-read/1`
+(distinct from writes and voter RPCs). Request `0x0303` names the exact holder,
+incarnation, grant, applied index, logical map root, target slot/incarnation,
+offset and length. Before sending any map or data, the server obtains a leader
+barrier and checks the actual TLS leaf against the still-open read-only row and
+its view. The service never treats a writer's initial root as a current read
+view. The client also checks that its credential belongs to the local holder
+before using the cache.
+
+Reply `0x0304` binds the round, service identity and digest of the complete
+request. A read of at most 4,032 bytes spans at most two frames. The body
+contains the complete map (at most nine sorted references) followed by exactly
+the allocated frames touching the range, in ordinal order. The receiver checks
+lengths before allocating (8,693-byte maximum body), requires a clean TLS
+half-close, recomputes the grant's root, then verifies each full frame against
+its reference. Only a **validated complete map** can establish a hole. Omitting
+a frame or a map entry is not a request to zero-fill the range.
+
+The holder cache retains one verified inline map and at most 32 immutable frame
+payloads, shared with the file-backed cache path. A read pins the grant before
+lookup; an offline hit needs the matching pool, dataset and root, plus every
+allocated frame covering the range. On a miss, network work uses private bytes
+only. The final gate check, map and frame installation, and destination copy are
+atomic with respect to recall. Discarding a private TCP read cannot leave a
+kernel or NIC writing into the caller's memory.
+
+The socket test reads across an allocation boundary after cold voter restart.
+With the holder data listener stopped, warm bytes and a verified hole remain
+readable but a fresh cache misses. The test holds another received reply until
+after recall; publication leaves the caller's sentinel bytes unchanged and a
+second reader still misses in that cache. The test delays **publication**, not
+packets on a WAN. Neither this test nor the sparse-map model qualifies a
+mounted frontend, independent failure domains, DMA or device fencing.

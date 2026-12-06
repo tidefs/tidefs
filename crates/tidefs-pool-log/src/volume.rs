@@ -10,7 +10,7 @@ use tidefs_delegation_rpc::{
     authority::{Reservations, WriteOutcome, WriteStatus},
     Access, Holder, Scope, Use,
 };
-pub const VOLUME_BYTES: u64 = 32 * 1024;
+pub const VOLUME_BYTES: u64 = tidefs_delegation_rpc::INLINE_BYTES;
 const MAGIC: &[u8; 8] = b"TWRT\x01\0\0\0";
 fn invalid() -> io::Error {
     io::ErrorKind::InvalidInput.into()
@@ -217,6 +217,20 @@ impl Volume {
             done += count
         }
         Ok(b)
+    }
+    pub(super) fn witness(
+        &self,
+        q: tidefs_delegation_rpc::InlineRange,
+    ) -> (Vec<FrameRef>, Vec<u8>) {
+        let mut refs = Vec::with_capacity(self.chunks.len());
+        let mut bytes = Vec::new();
+        for (&ord, c) in &self.chunks {
+            refs.push(c.reference);
+            if q.covers(ord) {
+                bytes.extend(c.frame.as_slice());
+            }
+        }
+        (refs, bytes)
     }
     /// Look up the immutable outcome under the actual peer key. Returning an
     /// exact decision is safe on any applied replica; an absence proves nothing.

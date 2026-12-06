@@ -775,7 +775,7 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     for (_, v) in nodes {
         v.stop().await.unwrap()
     }
-    let (nodes, tasks, services, peers) = open_nodes(true).await;
+    let (nodes, tasks, mut services, peers) = open_nodes(true).await;
     let cold = leader(&nodes).await;
     let v = &nodes[&cold];
     let prev = v.metrics().last_log_index;
@@ -809,12 +809,74 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     assert!(d
         .prepare_write(&r, ro.serial, Nz::MIN, written.root, 0, b"readonly")
         .is_err());
+    use tidefs_delegation_rpc::{InlineLookup, VolumeCache};
+    let cache = VolumeCache::default();
+    let late_cache = VolumeCache::default();
+    // Wrong client instance may not borrow another holder's pin, even on a hit.
+    assert!(client_rpc
+        .prepare_read(cold, &cache, &r, ro.serial, at, 1)
+        .await
+        .is_err());
     dst.fill(0x55);
-    assert_eq!(
-        read_majority(v, &r, ro.serial, at - 2, &mut dst).await,
-        written.root
-    );
+    other
+        .prepare_read(cold, &cache, &r, ro.serial, at - 2, dst.len())
+        .await
+        .unwrap()
+        .publish(&mut dst)
+        .unwrap();
     assert_eq!(dst, expected);
+    // Keep an actual received, verified result private until after recall.
+    let delayed = other
+        .prepare_read(cold, &late_cache, &r, ro.serial, at - 2, dst.len())
+        .await
+        .unwrap();
+    // A second legitimate reader of the same view can observe whether the
+    // failed fill populated shared immutable cache state.
+    let second = make_holder(5);
+    let acquire = v.inspect(|t| t.acquire(client(5), Access::Read).unwrap());
+    let Decision::Offered(second_offer) = v.propose(&acquire).await.unwrap().1 else {
+        panic!("second reader")
+    };
+    second.offer(second_offer).unwrap();
+    let socket = services.remove(&cold).unwrap();
+    socket.abort();
+    let _ = socket.await;
+    assert!(other
+        .prepare_read(cold, &VolumeCache::default(), &r, ro.serial, at, 1)
+        .await
+        .is_err());
+    let mut hole = [0x55; 8];
+    other
+        .prepare_read(cold, &cache, &r, ro.serial, 24 * 1024, hole.len())
+        .await
+        .unwrap()
+        .publish(&mut hole)
+        .unwrap();
+    assert_eq!(hole, [0; 8]);
+    dst.fill(0x55);
+    other
+        .prepare_read(cold, &cache, &r, ro.serial, at - 2, dst.len())
+        .await
+        .unwrap()
+        .publish(&mut dst)
+        .unwrap();
+    assert_eq!(dst, expected);
+    let close = v.inspect(|t| t.recall(ro).unwrap());
+    assert_eq!(v.propose(&close).await.unwrap().1, Decision::Recalling);
+    let p = v.inspect(|t| t.pending(ro.scope, ro.serial).unwrap());
+    assert!(r.recall(&p.recall).unwrap().is_none());
+    dst.fill(0x55);
+    assert!(delayed.publish(&mut dst).is_err());
+    assert_eq!(dst, [0x55; 15]);
+    assert!(r.recall(&p.recall).unwrap().is_some());
+    assert!(matches!(
+        late_cache.inline(&second, second_offer.serial, at, 1),
+        Ok(InlineLookup::Miss(_))
+    ));
+    assert!(other
+        .prepare_read(cold, &cache, &r, ro.serial, at, 1)
+        .await
+        .is_err());
     for (_, t) in services {
         t.abort();
         let _ = t.await;

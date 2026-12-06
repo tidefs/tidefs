@@ -91,7 +91,7 @@ impl VoterNet {
             id: me,
             incarnation: local.incarnation.get(),
         };
-        let accept = crate::tls::server(ALPN, roots.clone(), chain.clone(), key.clone_key())?;
+        let accept = crate::tls::server(&[ALPN], roots.clone(), chain.clone(), key.clone_key())?;
         let connect = crate::tls::client(ALPN, roots, chain, key)?;
         Ok(Self(Arc::new(Inner {
             domain,

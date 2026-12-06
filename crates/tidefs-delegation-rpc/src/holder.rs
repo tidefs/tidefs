@@ -106,6 +106,10 @@ impl Holder {
             tls,
         })
     }
+    /// Enrollment identity only; not evidence of an active grant.
+    pub fn principal(&self) -> (Scope, &CertificateDer<'static>) {
+        (self.scope, &self.leaf)
+    }
     pub(crate) fn scope(&self) -> Scope {
         self.scope
     }
@@ -204,7 +208,7 @@ impl Use<'_> {
     }
     /// Identity of the actual local gate, not a user-supplied holder ID.
     pub fn principal(&self) -> (Scope, &CertificateDer<'static>) {
-        (self.holder.scope, &self.holder.leaf)
+        self.holder.principal()
     }
     /// Copy an authority-read result only while this grant still admits it.
     /// Writers serialize all local uses; unknown writes keep that gate pinned.

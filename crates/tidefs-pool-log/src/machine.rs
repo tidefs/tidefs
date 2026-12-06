@@ -31,6 +31,28 @@ impl Machine {
             table,
         })))
     }
+    pub(super) fn witness(
+        &self,
+        q: tidefs_delegation_rpc::InlineRange,
+        leaf: &[u8],
+    ) -> std::io::Result<(Vec<tidefs_canonical_frame::FrameRef>, Vec<u8>)> {
+        use tidefs_delegation_rpc::{Access, GrantOffer};
+        let s = self.0.lock().unwrap();
+        let vol = s.volume.as_ref().ok_or(std::io::ErrorKind::Unsupported)?;
+        let offer = GrantOffer {
+            scope: q.scope,
+            serial: q.grant,
+            mode: Access::Read,
+            view: q.view,
+        };
+        if !q.valid()
+            || s.table.read_leaf(offer).is_none_or(|c| c.as_ref() != leaf)
+            || vol.root(&s.domain) != q.view.root_digest
+        {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(vol.witness(q))
+    }
     pub(super) fn ingress(
         &self,
         req: &WriteRequest,

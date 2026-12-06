@@ -163,6 +163,14 @@ impl Voter {
         }
         self.write(req).await
     }
+    pub(crate) async fn peer_frames(
+        &self,
+        q: tidefs_delegation_rpc::InlineRange,
+        leaf: &[u8],
+    ) -> io::Result<(Vec<tidefs_canonical_frame::FrameRef>, Vec<u8>)> {
+        self.barrier().await?;
+        self.applied.witness(q, leaf)
+    }
     /// A mediated read: no unmanaged caller may observe a writer's current
     /// state or ignore its pending operation. Take the pin before the barrier so
     /// a writer cannot slip in between consensus validation and observation.
