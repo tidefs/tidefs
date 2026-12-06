@@ -208,6 +208,22 @@ pub fn serve_authorized_file_peer(
 ) -> Result<Option<FileQueueBases>> {
     serve_with_access(peer, approved_ram, window, config, None)
 }
+/// Permit a new root entry for an already referenced, linked regular inode.
+pub fn serve_authorized_link_peer(
+    peer: UnixStream,
+    approved_ram: &File,
+    window: FileRamWindow,
+    config: FileExportConfig<'_>,
+    digest: [u8; 32],
+) -> Result<Option<FileQueueBases>> {
+    serve_with_access(
+        peer,
+        approved_ram,
+        window,
+        config,
+        Some((Grant::Link, digest)),
+    )
+}
 /// Explicit supervisor authorization for unlink in the selected canonical root.
 /// The peer cannot request this mode; the read-only entry point never sets it.
 pub fn serve_authorized_unlink_peer(

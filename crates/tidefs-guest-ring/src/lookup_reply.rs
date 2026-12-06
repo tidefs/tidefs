@@ -142,6 +142,7 @@ pub(crate) enum Grant {
     Rename,
     Write,
     Resize,
+    Link,
 }
 impl Grant {
     fn writable_open(self) -> bool {
@@ -154,6 +155,8 @@ struct Persona {
     grant: Grant,
 }
 
+#[path = "file_link.rs"]
+mod file_link;
 #[path = "file_rename.rs"]
 mod file_rename;
 #[path = "file_resize.rs"]
@@ -429,6 +432,18 @@ fn ordinary(
         return Err(invalid("unsupported segmented reply"));
     }
     match (word(4), input.len(), chain.capacity) {
+        (13, 1..=264, 128) => {
+            let mut raw = [0; 264];
+            let arg = &mut raw[..input.len()];
+            mem.read_slice(arg, input.start).map_err(io::Error::other)?;
+            return match file_link::apply(view, credits, persona, request_owner, node, arg) {
+                Ok(entry) => {
+                    let errno = 0;
+                    include!("lookup-positive.inc")
+                }
+                Err(errno) => include!("lookup-negative.inc"),
+            };
+        }
         (16, 40, 8) => {
             let mut raw = [0; 40];
             mem.read_slice(&mut raw, input.start)

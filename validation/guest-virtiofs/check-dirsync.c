@@ -105,9 +105,34 @@ static int resize_and_wait(void)
     for (;;) pause();
 }
 
+/* Keep the pre-link source descriptor open until the worker is killed. */
+static int link_and_wait(void)
+{
+    int dir = open("/mnt", O_RDONLY | O_DIRECTORY);
+    if (dir < 0) { perror("open link parent"); return 1; }
+    int src = openat(dir, "records", O_RDONLY);
+    struct stat before, after, alias;
+    if (src < 0 || fstat(src, &before) || before.st_nlink != 1) return 1;
+    if (linkat(dir, "records", dir, "alias", 0)) { perror("link records as alias"); return 1; }
+    errno = 0;
+    if (linkat(dir, "records", dir, "other", 0) != -1 || errno != EEXIST) return 1;
+    errno = 0;
+    if (unlinkat(dir, "alias", 0) != -1 || errno != EPERM) return 1;
+    int dst = openat(dir, "alias", O_RDONLY);
+    if (dst < 0 || fstat(dst, &alias) || fstat(src, &after)) return 1;
+    if (after.st_ino != before.st_ino || alias.st_ino != after.st_ino ||
+        after.st_nlink != 2 || alias.st_nlink != 2 || alias.st_size != 4032) return 1;
+    unsigned char a[4032], b[4032];
+    if (read(src,a,sizeof(a)) != sizeof(a) || read(dst,b,sizeof(b)) != sizeof(b) || memcmp(a,b,sizeof(a))) return 1;
+    if (fsync(dir)) { perror("fsync link parent"); return 1; }
+    puts("TIDEFS-MOUNT:link-synced"); fflush(stdout);
+    for (;;) pause();
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
+    if (!strcmp(argv[1], "--link-and-wait")) return link_and_wait();
     if (!strcmp(argv[1], "--resize-and-wait")) return resize_and_wait();
     if (!strcmp(argv[1], "--overwrite-and-wait")) return overwrite_and_wait();
     if (!strcmp(argv[1], "--replace-and-sync")) return replace_and_sync();

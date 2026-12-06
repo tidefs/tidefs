@@ -18,7 +18,7 @@ pub(super) fn observe(
             node,
             tidefs_types_vfs_core::PosixAttrs::canonical_root(
                 owner,
-                matches!(persona.grant, Grant::Rename | Grant::Unlink),
+                matches!(persona.grant, Grant::Rename | Grant::Unlink | Grant::Link),
             ),
         ))
     }

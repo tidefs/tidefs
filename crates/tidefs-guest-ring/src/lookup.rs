@@ -56,6 +56,23 @@ impl Ledger {
         Ok(())
     }
 
+    /// LINK needs an existing lookup and capacity for its entry reply. Reserve
+    /// on the already allocated row before letting storage change anything.
+    /// A failed operation does not consume credit. The mutable borrow excludes
+    /// FORGET between the capacity check and the infallible increment.
+    #[cfg(feature = "canonical-lookup")]
+    pub(super) fn with_extra_lookup<T>(
+        &mut self,
+        id: u64,
+        op: impl FnOnce() -> std::result::Result<T, i32>,
+    ) -> std::result::Result<T, i32> {
+        let slots = self.rows.len();
+        let limit = self.limit;
+        let row = self.rows.get_mut(&id).ok_or(116)?;
+        let old = *row;
+        include!("link-credit.inc")
+    }
+
     pub(super) fn forget(&mut self, id: u64, n: u64) -> Result<()> {
         let Entry::Occupied(mut entry) = self.rows.entry(id) else {
             return Err(invalid("no lookup for this node"));
@@ -68,5 +85,24 @@ impl Ledger {
             entry.insert(next);
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "canonical-lookup"))]
+mod extra_lookup_tests {
+    use super::*;
+    #[test]
+    fn credit_failure_never_calls_storage() {
+        let mut l = Ledger::new(1);
+        assert_eq!(
+            l.with_extra_lookup::<()>(7, || panic!("unknown source")),
+            Err(116)
+        );
+        l.rows.insert(7, u64::MAX);
+        assert_eq!(
+            l.with_extra_lookup::<()>(7, || panic!("saturated source")),
+            Err(12)
+        );
+        assert_eq!(l.count(7), u64::MAX);
     }
 }

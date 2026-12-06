@@ -319,6 +319,11 @@ mod linux {
     fn synced_guest_regrowth_survives_worker_loss() {
         mount_probe(Probe::ResizeCut);
     }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn synced_guest_hard_link_survives_worker_loss() {
+        mount_probe(Probe::LinkCut);
+    }
     #[derive(PartialEq, Eq, Clone, Copy)]
     enum Probe {
         ReadOnly,
@@ -326,19 +331,21 @@ mod linux {
         RenameCut,
         WriteCut,
         ResizeCut,
+        LinkCut,
     }
     fn mount_probe(probe: Probe) {
         let edit = probe != Probe::ReadOnly;
         let write = probe == Probe::WriteCut;
         let resize = probe == Probe::ResizeCut;
-        let cut = resize || write || probe == Probe::RenameCut;
-        let completed = if resize {
-            "TIDEFS-MOUNT:resize-synced"
-        } else if write {
-            "TIDEFS-MOUNT:write-synced"
-        } else {
-            "TIDEFS-MOUNT:replace-synced"
+        let (mode, completed) = match probe {
+            Probe::ReadOnly => ("ro", None),
+            Probe::Unlink => ("unlink", None),
+            Probe::RenameCut => ("rename", Some("replace-synced")),
+            Probe::WriteCut => ("write", Some("write-synced")),
+            Probe::ResizeCut => ("resize", Some("resize-synced")),
+            Probe::LinkCut => ("link", Some("link-synced")),
         };
+        let cut = completed.is_some();
         const FIXTURE_BYTES: u64 = 2 * LABEL_AREA_BYTES + 1024 * 1024;
         let kernel = asset("TIDEFS_PROBE_KERNEL");
         let initrd = asset("TIDEFS_PROBE_INITRD");
@@ -428,17 +435,7 @@ mod linux {
         .arg(initrd)
         .args([
             "-append",
-            if resize {
-                "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4 tidefs_probe=resize"
-            } else if write {
-                "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4 tidefs_probe=write"
-            } else if cut {
-                "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4 tidefs_probe=rename"
-            } else if edit {
-                "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4 tidefs_probe=unlink"
-            } else {
-                "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4"
-            },
+            &format!("console=ttyAMA0 rdinit=/init panic=-1 loglevel=4 tidefs_probe={mode}"),
             "-no-reboot",
             "-chardev",
             &format!("socket,id=fs,path={sockpath}"),
@@ -485,16 +482,7 @@ mod linux {
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>();
-                cmd.arg(if resize {
-                    "--allow-resize"
-                } else if write {
-                    "--allow-write"
-                } else if cut {
-                    "--allow-rename"
-                } else {
-                    "--allow-unlink"
-                })
-                .arg(hex);
+                cmd.arg(format!("--allow-{mode}")).arg(hex);
             }
             let mut worker = Managed(
                 cmd.stdout(File::create(&worker_out)?)
@@ -526,11 +514,12 @@ mod linux {
                 .take()
                 .ok_or_else(|| io::Error::other("missing guest serial input"))?
                 .write_all(b"writer-busy\n")?;
-            if cut {
+            if let Some(done) = completed {
                 use std::os::unix::process::ExitStatusExt;
+                let expected = format!("TIDEFS-MOUNT:{done}");
                 loop {
                     let trace = log(&serial)?;
-                    if trace.lines().any(|l| l == completed) {
+                    if trace.lines().any(|l| l == expected) {
                         break;
                     }
                     if worker.0.try_wait()?.is_some()
@@ -577,19 +566,33 @@ mod linux {
                 .filter_map(|s| s.strip_prefix("TIDEFS-MOUNT:"));
             assert!(
                 matches!(backend, Ok(None))
-                    && marks.eq(if resize {
-                        ["resize-mounted", "resize-synced"]
-                    } else if write {
-                        ["write-mounted", "write-synced"]
-                    } else {
-                        ["rename-mounted", "replace-synced"]
-                    })
+                    && marks.eq([format!("{mode}-mounted").as_str(), completed.unwrap()])
                     && lock_trace.eq(["waiting", "continued"]),
-                "replacement cut: {backend:?}; QEMU {status:?} {diag}; guest {serial}"
+                "{mode} cut: {backend:?}; QEMU {status:?} {diag}; guest {serial}"
             );
             let mut view =
                 AttachedNamespace::read_only(&member, id, dataset, stamp.generation.get() + 2)
                     .unwrap();
+            if probe == Probe::LinkCut {
+                let records = view.lookup_entry(b"records").unwrap();
+                let alias = view.lookup_entry(b"alias").unwrap();
+                assert_eq!(alias.inode, records.inode);
+                assert_eq!((records.links, alias.links), (2, 2));
+                let expected = (0..63)
+                    .map(|i| format!("{i:04}\0{:059}", i + 1))
+                    .collect::<String>();
+                assert_eq!(
+                    view.read(alias.inode, 0, 4096).unwrap(),
+                    expected.as_bytes()
+                );
+                let other = view.lookup_entry(b"other").unwrap();
+                assert_ne!(other.inode, alias.inode);
+                assert_eq!(other.links, 1);
+                assert_eq!(view.read(other.inode, 0, 16).unwrap(), b"second");
+                assert_eq!(view.entries().unwrap().len(), 3);
+                eprintln!("mounted link: recovered two names for one inode after directory fsync and worker loss");
+                return;
+            }
             if write || resize {
                 let mut expected = (0..63)
                     .map(|i| format!("{i:04}\0{:059}", i + 1))

@@ -125,3 +125,14 @@ cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test moun
 ```
 
 The guest seeks to offset 311, shrinks the 4,032-byte `records` file to 157 bytes, and regrows it to 1,027. It checks the size at both steps, EOF after shrink, and the unchanged descriptor offset. After `fsync`, the guest checks the retained prefix and all 870 new bytes. The host then kills the worker without close or unmount and independently verifies the same file and its unchanged neighbor. The test also rejects path-based `truncate` and data writes under the resize grant. This is a worker-loss test, not a power-loss test.
+
+## Hard link and worker loss
+
+With the same disposable kernel, initramfs, and worker:
+
+```sh
+cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test mounted_virtiofs \
+  linux::synced_guest_hard_link_survives_worker_loss -- --exact --ignored --nocapture
+```
+
+The guest links `records` as `alias` and checks both open descriptors for the same inode, a link count of two, and identical contents. Linking over `other` returns `EEXIST`, and unlinking `alias` is refused. After the guest calls `fsync` on the parent directory, the host kills the worker without unmounting. A new host reader checks all three names, the shared inode and its 4,032 bytes, and the unchanged neighboring file.

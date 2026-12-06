@@ -43,3 +43,9 @@ Each write must match the inode and access mode of a live handle. The worker cop
 Use `--allow-resize HEX_ROOT_DIGEST` to permit `ftruncate` on existing regular files. This is a separate grant: a resize-only worker rejects `pwrite`, and a worker started with `--allow-write` rejects `ftruncate`. Path-based `truncate`, truncation on open, and changes to other attributes are not supported.
 
 The guest owner must supply a live writable handle for the named inode. The worker accepts only the size and file-handle fields, plus an optional lock-owner token that conveys no authority. The shared writer verifies the old file, preserves the retained prefix, and fills new bytes with zeros. The 4,032-byte limit applies even when extending from an empty file. After the resize, the worker reads inode metadata for the reply; the requested size alone is not proof of success.
+
+### Give an existing file another name
+
+Start the worker with `--allow-link HEX_ROOT_DIGEST` for hard links within the exported root. The guest must already hold a lookup reference to the source file. The new name must be unused; an occupied name returns `EEXIST`. This grant does not allow unlink, rename, or file writes.
+
+The worker checks lookup-reference capacity before changing storage. A successful entry reply adds one reference to the existing inode, not another inode. A rejected request adds none. If the worker loses the reply after committing the name, inspect the recovered directory before retrying.
