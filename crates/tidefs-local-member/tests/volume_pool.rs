@@ -93,6 +93,12 @@ fn refusing_a_write_under_space_pressure_keeps_the_old_volume_and_frontier() {
 
 #[test]
 fn corrupt_reachable_data_is_not_a_hole_or_a_valid_pool() {
+    for matching_write in [false, true] {
+        check_corrupt_source(matching_write);
+    }
+}
+
+fn check_corrupt_source(matching_write: bool) {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
     let mut p = LocalPool::create_new(&path, ID, size(32)).unwrap();
@@ -120,10 +126,19 @@ fn corrupt_reachable_data_is_not_a_hole_or_a_valid_pool() {
     assert_eq!(damaged, 1);
     f.sync_all().unwrap();
     drop(f);
+    let damaged = std::fs::read(&path).unwrap();
+    // Byte zero is damaged; bytes 5..14 still match the request. Equality
+    // within that window must not authorize carrying the whole frame.
+    let access = if matching_write {
+        exported.write(5, b"allocated").map(drop)
+    } else {
+        exported.read(1, 1).map(drop)
+    };
     assert!(matches!(
-        exported.read(1, 1),
+        access,
         Err(Error::Frame(FrameError::DigestMismatch))
     ));
+    assert!(damaged == std::fs::read(&path).unwrap());
     assert!(matches!(exported.flush(), Err(Error::WriterFenced)));
     assert!(matches!(
         exported.write(17, b"no"),
@@ -258,4 +273,31 @@ fn sparse_replacement_uses_the_final_map_limit_not_the_old_occupancy() {
             .unwrap(),
         expected
     );
+}
+
+#[test]
+fn identical_range_carries_verified_frames_but_still_publishes_metadata() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut pool = LocalPool::create_new(&path, ID, size(14)).unwrap();
+    pool.create_volume(VOL, BLOCK).unwrap();
+    let image = vec![0x57; FRAME_BYTES];
+    let first = pool.write_volume(VOL, 0, &image).unwrap();
+    let start = MAX_PAYLOAD - 2;
+    let same = &image[start..start + 5];
+    // Both chunks stay mapped. Only map, catalog and allocator fit.
+    let ack = pool.write_volume(VOL, start as u64, same).unwrap();
+    assert_eq!(ack.generation.get(), first.generation.get() + 1);
+    assert_eq!(pool.view().unwrap().remaining_append_bytes(), 0);
+    let before = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        pool.write_volume(VOL, start as u64, same),
+        Err(Error::NoSpace)
+    ));
+    assert!(before == std::fs::read(&path).unwrap());
+    drop(pool);
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let view = reader.recover_pool(ack.generation.get()).unwrap();
+    assert_eq!(view.stamp(), ack);
+    assert_eq!(view.read_volume(VOL, 0, FRAME_BYTES).unwrap(), image);
 }

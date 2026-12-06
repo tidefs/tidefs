@@ -826,29 +826,47 @@ impl LocalPool {
         };
         let first = offset / CHUNK;
         let last = (end - 1) / CHUNK;
-        // Drain the touched entries from the private successor map. Verify
-        // each old frame before treating its complete replacement as a hole.
+        // Keep verified placements in this private map until their replacement
+        // is known. A carried placement still counts against the row limit.
+        enum Change {
+            Hole,
+            Carry,
+            Stage,
+        }
         let mut updates = Vec::new();
         let mut pos = offset;
         for ord in first..=last {
-            let mut bytes = match v.chunks.remove(&ord) {
+            let mut bytes = match v.chunks.get(&ord) {
                 Some(p) => self
                     .member
                     .member
-                    .read_frame(&p)
+                    .read_frame(p)
                     .inspect_err(|_| self.member.fence())?,
                 None => vec![0; chunk_len(v.capacity, ord)?],
             };
             let within = (pos % CHUNK) as usize;
             let take = (bytes.len() - within).min((end - pos) as usize);
             let i = (pos - offset) as usize;
-            bytes[within..within + take].copy_from_slice(&data[i..i + take]);
+            let window = &mut bytes[within..within + take];
+            let input = &data[i..i + take];
+            let same = window == input;
+            if !same {
+                window.copy_from_slice(input);
+            }
             pos += take as u64;
-            if include!("sparse_store.inc") {
-                updates.push((ord, bytes));
+            let nonzero = include!("sparse_store.inc");
+            match include!("chunk_change.inc") {
+                Change::Carry => (),
+                Change::Hole => {
+                    v.chunks.remove(&ord);
+                }
+                Change::Stage => {
+                    v.chunks.remove(&ord);
+                    updates.push((ord, bytes));
+                }
             }
         }
-        // The remaining map entries are untouched. Even an all-hole write
+        // The remaining entries are untouched or carried. Even an identical write
         // publishes the map, catalog and allocator before returning success.
         if updates.len() > Tree::Volume.limit() - v.chunks.len() {
             return Err(Error::ProfileLimit);

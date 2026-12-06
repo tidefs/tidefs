@@ -897,7 +897,13 @@ fn shared_read_only_exports_need_no_takeover_space_or_descriptor_repair() {
 
 #[test]
 #[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
-fn direct_zero_overwrite_preserves_tail_at_exact_append_budget() {
+fn direct_sparse_writes_preserve_the_tail_at_exact_append_budget() {
+    for carry in [false, true] {
+        exact_budget_write(carry);
+    }
+}
+
+fn exact_budget_write(carry: bool) {
     use std::os::unix::fs::OpenOptionsExt;
     use tidefs_canonical_frame::FRAME_BYTES;
     use tidefs_local_member::MemberReader;
@@ -914,8 +920,9 @@ fn direct_zero_overwrite_preserves_tail_at_exact_append_budget() {
     expected[..4096].fill(0x71);
     expected[4096..4100].copy_from_slice(b"tail");
     let prior = pool.write_volume(VOL, 0, &expected[..4100]).unwrap();
-    // One replacement data frame (the second chunk still has a tail),
-    // plus map, catalog and allocator. Two data frames cannot fit.
+    // Hole case: the first chunk becomes a hole, the second keeps a tail.
+    // Carry case: the first chunk matches; only the second chunk changes.
+    // Both need one data frame and map, catalog and allocator.
     assert_eq!(
         pool.view().unwrap().remaining_append_bytes(),
         4 * FRAME_BYTES as u64
@@ -930,12 +937,15 @@ fn direct_zero_overwrite_preserves_tail_at_exact_append_budget() {
         .unwrap();
     #[repr(align(4096))]
     struct Page([u8; 4096]);
-    let zeros = Page([0; 4096]);
+    let mut request = Page([0; 4096]);
+    if carry {
+        request.0[..tidefs_canonical_frame::MAX_PAYLOAD].fill(0x71);
+    }
     direct
-        .write_all_at(&zeros.0, 0)
-        .expect("ordinary zero overwrite should fit one data frame and three metadata frames");
+        .write_all_at(&request.0, 0)
+        .unwrap_or_else(|e| panic!("one changed data frame must fit (carry={carry}): {e}"));
     direct.sync_all().unwrap();
-    expected[..4096].fill(0);
+    expected[..4096].copy_from_slice(&request.0);
     let mut out = Page([1; 4096]);
     for i in 0..2 {
         direct.read_exact_at(&mut out.0, (i * 4096) as u64).unwrap();
