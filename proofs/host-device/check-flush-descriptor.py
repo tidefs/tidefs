@@ -59,6 +59,8 @@ check('BackendReceipt', 'crates/tidefs-block-volume-adapter-ublk-control-runtime
 check('RuntimeByteSpan', 'crates/tidefs-block-volume-adapter-ublk-control-runtime/src/runtime_byte_span.rs',
       ('span_exact', 'exact_end', 'widened_fits', 'rejected_no_dispatch', 'projection_agrees',
        'empty_discard_exact', 'empty_discard_local', 'other_discard_delegates'), ('BlockProjection',))
+check('CapacityInventory', 'crates/tidefs-block-volume-adapter-ublk-control-runtime/src/inventory_rule.rs',
+      ('keep_exact', 'no_mixed_incarnation', 'unique_ids', 'retired_exact', 'refuses_partial', 'stable_failure'))
 check('KernelCapacity', 'crates/tidefs-block-volume-adapter-ublk-control-runtime/src/kernel_capacity.rs',
       ('aligned_exact', 'whole', 'total_fits', 'mib_exact', 'admits_exact'),
       ('BlockProjection', 'RuntimeByteSpan'))
