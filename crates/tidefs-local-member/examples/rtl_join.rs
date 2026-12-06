@@ -118,7 +118,12 @@ impl Rtl {
         sideband: &VerifyInput,
     ) -> io::Result<Edge> {
         let mut line = Vec::with_capacity(1000);
-        write!(line, "C {} ", u8::from(live))?;
+        write!(
+            line,
+            "C {} {} ",
+            u8::from(live),
+            u8::from(reg.matches_stored(command))
+        )?;
         for field in [
             command.as_slice(),
             reg.expected.as_slice(),
@@ -382,22 +387,41 @@ fn abort_outstanding_read(
     ));
     Ok((issued, bytes, b))
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Loss {
+    CorruptStable,
+    ResetStable,
+    ResetInvalid,
+}
 /// Exercise uncertain completion delivery without reusing the failed session.
 /// Both writes are already on disk. Neither may become a published result.
 fn lost_completion(
     rtl: &mut Rtl,
     id: MemberIdentity,
     key: FrameKey,
-    reset: bool,
+    loss: Loss,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("member");
     let store = FreshMember::create_new(&path, id, 2 * LABEL_AREA_BYTES + 2 * FRAME_BYTES as u64)?;
-    let mut session =
-        store.receipt_session(NonZeroU64::new(if reset { 12 } else { 11 }).unwrap())?;
+    let reset = loss != Loss::CorruptStable;
+    let mut session = store.receipt_session(
+        NonZeroU64::new(match loss {
+            Loss::CorruptStable => 11,
+            Loss::ResetStable => 12,
+            Loss::ResetInvalid => 13,
+        })
+        .unwrap(),
+    )?;
     let first = session.prepare(key, b"fenced but not delivered")?;
     let b = first.binding();
-    let write = first.submit();
+    let write = if loss == Loss::ResetInvalid {
+        let mut malformed = first.command();
+        malformed[120] = 1;
+        first.submit_record(malformed)
+    } else {
+        first.submit()
+    };
     let command = write.command();
     let local = write.persist()?;
     let second = session.prepare(key, b"still queued")?;
@@ -409,24 +433,39 @@ fn lost_completion(
         true,
         &[0; 216],
     )?;
-    assert_eq!(admitted.disposition, 1);
-    session.observe_start(
-        &command,
-        ctl(&admitted.before),
-        &admitted.sampled,
-        ctl(&rtl.offer),
-    )?;
-    session.post_receipt(&b, &local)?;
-    let rx = session.receipt_head()?.unwrap();
-    let mut pins = [0; 216];
-    rx.drive(&mut pins);
-    let before = rtl.tick(&pins)?;
-    session.observe_receipt(&b, rx.position, &before, &pins)?;
-    let address = u64::from_le_bytes(command[24..32].try_into().unwrap());
-    rtl.frame(&session, &b, address, Case::Early, None)?;
-    assert_eq!(ctl(&rtl.offer), 9);
-    let held = rtl.completion.expect("missing stable record");
-    assert_eq!(held[24..28], 2u32.to_le_bytes());
+    if loss == Loss::ResetInvalid {
+        assert_eq!(admitted.disposition, 2);
+        assert_eq!(rtl.request, None);
+        assert!(matches!(
+            session.post_receipt(&b, &local),
+            Err(Error::ReceiptNotAdmitted)
+        ));
+    } else {
+        assert_eq!(admitted.disposition, 1);
+        session.observe_start(
+            &command,
+            ctl(&admitted.before),
+            &admitted.sampled,
+            ctl(&rtl.offer),
+        )?;
+        session.post_receipt(&b, &local)?;
+        let rx = session.receipt_head()?.unwrap();
+        let mut pins = [0; 216];
+        rx.drive(&mut pins);
+        let before = rtl.tick(&pins)?;
+        session.observe_receipt(&b, rx.position, &before, &pins)?;
+        let address = u64::from_le_bytes(command[24..32].try_into().unwrap());
+        rtl.frame(&session, &b, address, Case::Early, None)?;
+        assert_eq!(ctl(&rtl.offer), 9);
+    }
+    let positions = session.command_positions();
+    let held = rtl.completion.expect("missing terminal record");
+    let status = if loss == Loss::ResetInvalid {
+        JoinStatus::Invalid
+    } else {
+        JoinStatus::StableLocal
+    };
+    assert_eq!(held[24..28], (status as u32).to_le_bytes());
     let mut control = [0; 216];
     if reset {
         control[32] = 8;
@@ -461,6 +500,7 @@ fn lost_completion(
         session.observe_record_take(&b, &edge.before, &take, &rtl.offer, &held),
         Err(Error::ReceiptSessionQuarantined)
     ));
+    assert_eq!(session.command_positions(), positions);
     let session = session
         .try_finish()
         .err()
@@ -538,6 +578,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         previous_command = Some(command);
         entries.push((case, b, command, local));
     }
+    let earlier = session.head_registration()?.unwrap();
     let second = entries[1].2;
     for (case, b, command, local) in entries {
         let head = session.command_head()?.unwrap();
@@ -550,18 +591,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if case == Aliased {
             let before = session.command_positions();
             assert_ne!(registration.expected, head);
+            // The canonical record would validate, but it isn't what the
+            // producer stored. A repaired copy must not start this write.
+            let repaired = rtl.descriptor(&registration.expected, &registration, true, &aux)?;
+            assert_eq!(repaired.disposition, 2);
+            assert!(rtl.request.is_none() && rtl.completion.is_none());
             let edge = rtl.descriptor(&head, &registration, true, &aux)?;
             assert_eq!(edge.disposition, 2);
             assert_eq!(edge.read, None);
             assert_eq!(rtl.request, None);
             assert_eq!(edge.sampled[32] & 4, 0);
-            assert_eq!(ctl(&rtl.offer), 4);
-            // Revalidate the stored head before consuming it. No staging page
-            // is fetched. The completion belongs to this registration, not to
-            // the predecessor whose bytes were placed in its queue entry.
-            assert!(session.reject_invalid_head()?);
+            assert_eq!(ctl(&rtl.offer), 1);
+            assert_eq!(rtl.offer[32] & 7, 6);
+            assert_eq!(session.command_positions(), before);
+            assert!(matches!(
+                session.post_receipt(&b, &local),
+                Err(Error::ReceiptNotAdmitted)
+            ));
+            // Change the identity pins to an earlier valid registration while
+            // stalled. The error must retain its captured owner.
+            let held = rtl.completion.expect("missing rejected-head record");
+            let busy = rtl.descriptor(&earlier.expected, &earlier, true, &aux)?;
+            assert_eq!(busy.disposition, 0);
+            assert_eq!(rtl.request, None);
+            assert_eq!(rtl.completion, Some(held));
+            let wire = rtl.receive(&mut session, &b)?;
             assert_eq!(session.command_positions(), (before.0, before.1 + 1));
             let completion = session.poll_completion()?.unwrap();
+            assert_eq!(completion.record(), &wire);
             assert_eq!(completion.binding, b);
             assert_eq!(completion.status, JoinStatus::Invalid);
             assert_eq!(*completion.digest(), [0; 32]);
@@ -586,6 +643,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 assert_eq!(rtl.request, None);
                 assert_eq!(edge.sampled[32] & 4, 0);
                 assert_eq!(ctl(&rtl.offer), 4);
+                assert!(rtl.completion.is_none());
                 assert!(matches!(
                     session.observe_start(&head, ctl(&edge.before), &edge.sampled, ctl(&rtl.offer)),
                     Err(Error::ReceiptNotAdmitted)
@@ -732,11 +790,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for p in placements {
         assert_eq!(reopened.read_frame(&p)?, data);
     }
-    lost_completion(&mut rtl, id, key, false)?;
-    lost_completion(&mut rtl, id, key, true)?;
+    for loss in [Loss::CorruptStable, Loss::ResetStable, Loss::ResetInvalid] {
+        lost_completion(&mut rtl, id, key, loss)?;
+    }
     rtl.close()?;
     println!(
-        "Retired six RTL completion records; corrupt delivery and reset at ready kept both file writes unresolved in each session"
+        "Retired seven RTL completion records, including a rejected head for its registered owner; corrupt delivery and reset at ready kept both file writes unresolved in each session"
     );
     Ok(())
 }

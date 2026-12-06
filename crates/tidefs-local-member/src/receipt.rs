@@ -167,9 +167,18 @@ pub struct ResolvedJoin<'a> {
 /// Trusted metadata for the command at the consumer position. `expected` is
 /// rebuilt from the submitted registration, never copied from the queue record.
 pub struct JoinRegistration {
+    stored: JoinCommand,
     pub expected: JoinCommand,
     pub dataset: tidefs_canonical_frame::DatasetId,
     pub payload_len: u32,
+}
+
+impl JoinRegistration {
+    /// Confirm the bytes presented on this transaction against the raw queue
+    /// entry at the same consumer position (not its canonical registration).
+    pub fn matches_stored(&self, proposed: &JoinCommand) -> bool {
+        proposed == &self.stored
+    }
 }
 
 /// Constructed only after a successful write, covering sync and verified
@@ -305,7 +314,7 @@ impl ReceiptSession {
     /// proposed record's address or operation. No staging bytes are fetched.
     pub fn head_registration(&self) -> Result<Option<JoinRegistration>, Error> {
         self.live()?;
-        Ok(self.commands.head().map(|(op, _)| {
+        Ok(self.commands.head().map(|(op, stored)| {
             let slot = self
                 .slots
                 .iter()
@@ -313,6 +322,7 @@ impl ReceiptSession {
                 .expect("queued binding");
             let frame = &slot.submitted.placement.frame;
             JoinRegistration {
+                stored: *stored,
                 expected: command::encode(&slot.submitted, slot.page),
                 dataset: frame.key.dataset,
                 payload_len: frame.payload_len,
@@ -638,7 +648,19 @@ impl ReceiptSession {
             return Err(Error::InvalidJoinCompletion);
         }
         if !admitted {
-            self.require_head(slot, &command::encode(&slot.submitted, slot.page))?;
+            let canonical = command::encode(&slot.submitted, slot.page);
+            if wire.is_some() {
+                // A code-6 record on the registered v1 port belongs only to a
+                // malformed *stored* head, even if the device reports a take.
+                match self.commands.head() {
+                    Some((owner, raw)) if *owner == binding.operation && raw != &canonical => (),
+                    _ => return Err(Error::InvalidJoinTransfer),
+                }
+            } else {
+                // Raw VerifyIO transport: a verifier can refuse a presented
+                // start without accepting the canonical head into a slot.
+                self.require_head(slot, &canonical)?;
+            }
             self.commands.advance();
         }
         self.completions.publish_record(*binding, *record);

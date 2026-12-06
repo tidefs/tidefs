@@ -419,6 +419,35 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
 }
 
 #[test]
+fn matching_invalid_record_cannot_retire_a_well_formed_head() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let store = FreshMember::create_new(&path, ID, 2 * LABEL_AREA_BYTES + BLOCK).unwrap();
+    let mut session = store.receipt_session(NonZeroU64::MIN).unwrap();
+    let p = session.prepare(KEY, b"correct command").unwrap();
+    let b = p.binding();
+    p.submit().persist().unwrap();
+    let (held, take, idle) = terminal(&b, 6);
+    let mut record = [0; 64];
+    record[..8].copy_from_slice(&b.session.get().to_le_bytes());
+    record[8..16].copy_from_slice(&b.operation.get().to_le_bytes());
+    record[16..24].copy_from_slice(&b.ticket.get().to_le_bytes());
+    record[24..28].copy_from_slice(&(JoinStatus::Invalid as u32).to_le_bytes());
+    // Everything agrees with the alleged transfer except the raw queue head:
+    // it is the canonical command, not a stored malformed descriptor.
+    assert!(matches!(
+        session.observe_record_take(&b, &held, &take, &idle, &record),
+        Err(Error::InvalidJoinTransfer)
+    ));
+    assert_eq!(session.command_positions(), (1, 0));
+    assert!(matches!(
+        session.poll_completion(),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    assert_eq!(session.outstanding().collect::<Vec<_>>(), [&b]);
+}
+
+#[test]
 fn malformed_head_completes_its_own_write_not_the_live_write_named_in_its_bytes() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");

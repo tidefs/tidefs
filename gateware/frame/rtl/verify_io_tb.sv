@@ -6,7 +6,7 @@
 module verify_io_test;
   reg clk=0;
   reg [1725:0] sideband;
-  reg command_valid, registration_valid;
+  reg command_valid, registration_valid, stored_match;
   reg [1023:0] proposed, registered;
   reg [127:0] dataset;
   reg [31:0] payload_len;
@@ -44,7 +44,7 @@ module verify_io_test;
         command_valid=0; registration_valid=0;
       end else begin
         command_valid=1;
-        if ($sscanf(line,"C %h %h %h %h %h %h",registration_valid,proposed,registered,dataset,payload_len,sideband)!=6)
+        if ($sscanf(line,"C %h %h %h %h %h %h %h",registration_valid,stored_match,proposed,registered,dataset,payload_len,sideband)!=7)
           $fatal(1,"malformed command transaction");
       end
       #1; before_edge=offer; sampled=sample; pre_read=read_offer; pre_completion=completion_offer; disposition={rejected,accepted}; clk=1; #1; clk=0;
