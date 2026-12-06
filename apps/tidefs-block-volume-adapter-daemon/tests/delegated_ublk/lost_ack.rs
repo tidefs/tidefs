@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Lose a real kernel write's reply. Only the original voter is reachable
-//! through the device client's receipt roster; the ordinary owners are uncut.
+//! Lose a real kernel write’s reply. Isolate the device’s data and receipt
+//! routes independently; the ordinary owners remain connected.
 use super::*;
 use std::{
     net::SocketAddr,
@@ -112,14 +112,27 @@ impl Group {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "isolated guest: exact receipt after a recalled direct write loses its reply"]
 async fn committed() {
-    lost(true).await
+    lost(Cut::RecalledHit).await
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "isolated guest: an undelivered direct write strands the recalled attachment"]
 async fn unseen() {
-    lost(false).await
+    lost(Cut::RecalledMiss).await
 }
-async fn lost(hit: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "isolated guest: exact follower receipt before any mutating retry"]
+async fn follower_receipt() {
+    lost(Cut::FollowerHit).await
+}
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Cut {
+    RecalledHit,
+    RecalledMiss,
+    FollowerHit,
+}
+async fn lost(cut: Cut) {
+    let hit = cut != Cut::RecalledMiss;
+    let follower = cut == Cut::FollowerHit;
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
     let tmp = tempfile::tempdir().unwrap();
@@ -141,8 +154,29 @@ async fn lost(hit: bool) {
             routes[i].addr = relay.local_addr().unwrap()
         } else {
             routes[i].addr = refused(data_calls.clone()).await;
-            recall[i] = refused(misses.clone()).await;
+            if !follower {
+                recall[i] = refused(misses.clone()).await;
+            }
         }
+    }
+    // Keep the original receipt route down until the kernel has received its
+    // write disposition. Restore the *same* address for the later recall.
+    let restore = Arc::new(AtomicBool::new(false));
+    if follower {
+        let original = g.recall[slot];
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        recall[slot] = l.local_addr().unwrap();
+        let restore = restore.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                if restore.load(Ordering::Acquire) {
+                    let mut up = TcpStream::connect(original).await.unwrap();
+                    tokio::spawn(async move {
+                        let _ = tokio::io::copy_bidirectional(&mut s, &mut up).await;
+                    });
+                }
+            }
+        });
     }
     let me = &g.creds[6];
     let c = Client::new(
@@ -226,23 +260,47 @@ async fn lost(hit: bool) {
             <[u8; 32]>::try_from(&r[140..172]).unwrap(),
         ));
     }
-    let (_, QueueResult::Waiting(t)) =
-        exact(async |id| nc.queue_writer(id, n, Nz::MIN).await).await
-    else {
-        panic!("missing blocker")
+    let request_recall = async || {
+        let (_, QueueResult::Waiting(t)) =
+            exact(async |id| nc.queue_writer(id, n, Nz::MIN).await).await
+        else {
+            panic!("missing blocker")
+        };
+        timeout(WAIT, async {
+            while !stop.load(Ordering::Acquire) {
+                sleep(Duration::from_millis(5)).await
+            }
+        })
+        .await
+        .unwrap();
+        // Distinguish an actual closed gate from a stop bit set by an I/O error.
+        assert!(matches!(
+            h.begin(o.serial, Access::Write),
+            Err(tidefs_delegation_rpc::GateError::Retired)
+        ));
+        t
     };
-    timeout(WAIT, async {
-        while !stop.load(Ordering::Acquire) {
-            sleep(Duration::from_millis(5)).await
-        }
-    })
-    .await
-    .unwrap();
-    // Distinguish an actual closed gate from a stop bit set by an I/O error.
-    assert!(matches!(
-        h.begin(o.serial, Access::Write),
-        Err(tidefs_delegation_rpc::GateError::Retired)
-    ));
+    let t = if follower {
+        let index = committed.unwrap().0;
+        timeout(WAIT, async {
+            while g
+                .voters
+                .iter()
+                .any(|v| v.metrics().last_applied.is_none_or(|x| x.index < index))
+            {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            wc.poll_recall(id, h, o.serial).await.unwrap(),
+            RecallPoll::NoRecall
+        ));
+        None
+    } else {
+        Some(request_recall().await)
+    };
     count_connections(relay, data_calls.clone());
     s.shutdown().await.unwrap();
     drop(s);
@@ -258,6 +316,13 @@ async fn lost(hit: bool) {
     .unwrap();
     assert!(status.success(), "direct writer disagrees with disposition");
     assert_eq!(data_calls.load(Ordering::Relaxed), 0);
+    let t = match t {
+        Some(t) => t,
+        None => {
+            restore.store(true, Ordering::Release);
+            request_recall().await
+        }
+    };
     if hit {
         wait.recv_timeout(WAIT).unwrap();
     }

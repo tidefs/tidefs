@@ -75,7 +75,13 @@ async fn unknown_write_blocks_flush_and_settled_receipt_does_not_detach() {
     assert_eq!(q.flush().unwrap(), first.index);
     q.read(id, 1, &mut dst).await.unwrap();
     assert_eq!(dst, b);
-    let second = q.write(id, 2, &[0xe9; BLOCK]).await.unwrap();
+    // No replica can have the second operand yet: the first route is dead.
+    // Missing receipts must neither settle it nor prevent the still-open
+    // queue from submitting its saved operand at the surviving leader.
+    let (writer, second) = q.write_routed(dead, 2, &[0xe9; BLOCK]).await.unwrap();
+    assert_eq!(writer, id);
+    assert_eq!(q.read_routed(dead, 2, &mut dst).await.unwrap(), id);
+    assert_eq!(dst, [0xe9; BLOCK]);
     assert!(second.index > first.index);
     assert_eq!(q.flush().unwrap(), second.index);
     let QueueResult::Waiting(ticket) = next.queue_writer(id, &peer, Nz::MIN).await.unwrap() else {
