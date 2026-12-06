@@ -152,6 +152,11 @@ pub enum Error {
     RootBelowFloor,
     RootDigestMismatch,
     RootStampMismatch,
+    RepairUnconfirmed {
+        inspected: RootStamp,
+        confirmed: usize,
+        cause: Box<Error>,
+    },
     RootRotationInProgress {
         primary: NonZeroU64,
         backup: NonZeroU64,
@@ -186,6 +191,9 @@ impl fmt::Display for Error {
             }
             Self::ExpectedVolume => f.write_str("requested dataset is a filesystem, not a volume"),
             Self::UnwitnessedRootPair { odd, observed } => write!(f,"member storage: AmbiguousRoots: {} root pair has no valid copy (primary: {}, backup: {})",if *odd {"odd"} else {"even"},observed.primary,observed.backup),
+            Self::RepairUnconfirmed { inspected, confirmed, cause } => write!(f,
+                "repair incomplete for inspected generation {} ({}); descriptor copies confirmed: {confirmed}; {cause}; run pool status before retrying",
+                inspected.generation, blake3::Hash::from_bytes(inspected.digest).to_hex()),
             Self::RootRotationInProgress { primary, backup } => write!(f,"member storage: RootRotationInProgress: {} root pair is mid-rotation (primary: generation {primary}, backup: generation {backup}); no descriptor copies repaired",if primary.get()%2==1 {"odd"} else {"even"}),
             Self::ResizeUnconfirmed { published,cause } => write!(f,"volume resize published generation {} ({}), but readback failed: {cause}; inspect the member before retrying",published.generation,blake3::Hash::from_bytes(published.digest).to_hex()),
             Self::CreationUnconfirmed { published, cause } => write!(f, "dataset creation published generation {} ({}), but readback failed: {cause}; inspect the member before retrying", published.generation, blake3::Hash::from_bytes(published.digest).to_hex()),
@@ -197,7 +205,9 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(e) => Some(e),
-            Self::CreationUnconfirmed { cause, .. } => Some(cause.as_ref()),
+            Self::RepairUnconfirmed { cause, .. } | Self::CreationUnconfirmed { cause, .. } => {
+                Some(cause.as_ref())
+            }
             _ => None,
         }
     }

@@ -731,9 +731,12 @@ impl LocalPool {
         let repaired = member.repair_missing(&before)?;
         // Re-read every descriptor and verify the graph while still holding the
         // same exclusive lock. A successful write is not itself a repair receipt.
-        let (after, stamp) = inspect()?;
-        after.check_repair(&before)?;
-        Ok((stamp, repaired))
+        inspect()
+            .and_then(|(after, stamp)| {
+                after.check_repair(&before)?;
+                Ok((stamp, repaired))
+            })
+            .map_err(|e| before.incomplete_repair(repaired, e))
     }
     pub fn create_new(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
         Self::create_using(path, id, size, JoinedMember::new)

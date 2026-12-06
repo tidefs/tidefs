@@ -1146,7 +1146,9 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
         let cli = env!("CARGO_BIN_EXE_tidefsctl");
         let mut cmd = match limit {
             Some(n) => {
-                let mut cmd = Command::new("prlimit");
+                // Let pwrite return EFBIG instead of losing the process to SIGXFSZ.
+                let mut cmd = Command::new("sh");
+                cmd.args(["-c", "trap '' XFSZ; exec prlimit \"$@\"", "sh"]);
                 cmd.arg(format!("--fsize={n}:{n}")).arg("--").arg(cli);
                 cmd
             }
@@ -1262,11 +1264,34 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
         serde_json::json!({"state":"copies-missing","copies":1}),
         &partial,
     );
+    let explain = |out: &Output, checked: usize| {
+        let msg = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            msg.contains(&format!("generation {} ({digest})", tip.generation))
+                && msg.contains(&format!("descriptor copies confirmed: {checked}"))
+                && msg.contains("pool status")
+                && msg.contains("File too large"),
+            "{msg}"
+        );
+    };
+    explain(&cut, 1);
     let retry = report(repair(&digest));
     assert_eq!(retry["repaired_root_copies"], 1);
     assert_eq!(retry["root_digest"], digest.as_str());
     assert!(fs::read(&path).unwrap() == pristine);
 
+    // A short write can correct the only bad byte without completing the
+    // sector write, sync or readback. Zero confirmed does not mean unchanged.
+    let mut torn = pristine.clone();
+    torn[odd + 24] ^= 1;
+    fs::write(&path, &torn).unwrap();
+    let short = repair_command(&digest, Some(odd + 64)).output().unwrap();
+    assert!(!short.status.success() && short.stdout.is_empty());
+    explain(&short, 0);
+    inspect(
+        serde_json::json!({"state":"not-needed","copies":0}),
+        &pristine,
+    );
     fs::write(&path, &damaged).unwrap();
     for count in [2, 0] {
         let repaired = report(repair(&digest));
