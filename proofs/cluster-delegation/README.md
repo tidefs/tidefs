@@ -163,3 +163,10 @@ any sequence of such events. Both counts remain within their own limits; a
 full recall pool cannot borrow an ordinary slot. The model starts at the two
 accept loops. It does not model TLS, the kernel socket queues, CPU scheduling
 or eventual completion of an admitted call.
+
+`AlignedBlock.v` checks the eight logical 4 KiB blocks against the 4,032-byte
+canonical payload geometry. Each block needs exactly two adjacent frames;
+every nonempty admitted byte range needs at most two. The abstract block
+update changes exactly the requested bytes and preserves its neighbours. The
+proof does not establish that the Rust encoder or the disk implements this
+update. The cross-frame replay and readback test exercises that boundary.
