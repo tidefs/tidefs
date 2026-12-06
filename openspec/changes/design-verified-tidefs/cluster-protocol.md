@@ -257,3 +257,44 @@ is separate from the inline-volume read RPC. The authority can select two open
 readers of the same view. A dedicated TLS exchange then binds one encrypted
 canonical frame to their private two-sided queues. It does not negotiate a
 remote memory key or confer a write or flush delegation.
+
+### Holder try-acquire
+
+`Client::try_acquire` asks for a read or write grant on the 32 KiB reference
+volume. It does not queue, recall other holders or cancel a waiting writer.
+The service defaults to an empty enrollment list. Each voter must have the
+same trusted mapping from exact certificate to holder scope and maximum access.
+Changing the list does not revoke a grant. A certificate signed by the right
+CA is insufficient on its own. There is no remote enrollment or leader discovery.
+
+The `tidefs-acquire/1` request (`0x0305`) uses the data service envelope and
+a 41-byte body: dataset, target slot, target incarnation, nonzero attempt
+number and mode. The reply (`0x0306`) binds the request digest and transport
+round to its result: granted (serial, applied index, root), busy or stale.
+Both records must end at an authenticated TLS half-close. The client calls
+the holder's offer gate only after checking the whole reply. A lost response
+may leave a reservation, but cannot open the caller's gate. An old response
+cannot override recall, even if it was sent before the recall committed.
+
+The attempt number starts at one, independent of the transport round. After
+a leader barrier the service can answer an exact retry without appending.
+Otherwise a new `TDLG` read/write try record (kind 7/8) goes to consensus. At
+apply, only the immediate successor can be decided. A queued writer blocks
+new grants; compatible readers may coexist, but a writer needs an empty
+table. The latest number, intent and decision survive replay. A duplicate
+`Busy` stays busy after contention clears. An exact successful retry returns
+the original grant only while its row is open; it becomes `Stale` after
+recall or release. A gap, an older number, or different operands at the same
+number cannot grant anything. Use the same attempt after an unknown outcome
+and a new one after a decided refusal. The ledger retains one record per
+scope for at most 128 historical scopes per dataset, with no wrap or
+eviction. Once full, it admits no new scope. Concurrent copies may occupy
+two log slots but cannot create two reservations.
+
+The socket test abandons the first acquire response without reading it,
+recovers the exact grant, and retries again after leader loss. After a cold
+restart of all voters, a **separate holder process** acquires a read grant,
+reads the previously written cross-frame bytes, and exits without returning
+the grant. Its reservation still blocks a writer. This is one host, three
+voters in one process, and a separate reader process. Process exit is neither
+storage failure-domain testing nor proof that external DMA has stopped.

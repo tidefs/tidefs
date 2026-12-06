@@ -23,11 +23,13 @@ use tokio_rustls::rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
     RootCertStore,
 };
+#[path = "socket_quorum/holder_process.rs"]
+mod holder_process;
 struct Cred {
     cert: CertificateDer<'static>,
     key: PrivateKeyDer<'static>,
 }
-fn credentials() -> (RootCertStore, [Cred; 9]) {
+fn credentials() -> (RootCertStore, [Cred; 11], CertificateDer<'static>) {
     let key = KeyPair::generate().unwrap();
     let mut cp = CertificateParams::default();
     cp.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -47,7 +49,7 @@ fn credentials() -> (RootCertStore, [Cred; 9]) {
             key: PrivatePkcs8KeyDer::from(k.serialize_der()).into(),
         }
     });
-    (roots, creds)
+    (roots, creds, ca.der().clone())
 }
 // Independent sender and receiver decisions. Successful flush is intentionally
 // insufficient; assert the actual holder outcome (or refusal) on the other end.
@@ -104,7 +106,7 @@ async fn only_enrolled_socket_peers_can_elect_and_preserve_a_reservation() {
         dataset: [2; 16],
         root: [3; 32],
     };
-    let (roots, c) = credentials();
+    let (roots, c, _) = credentials();
     let mut listeners = vec![];
     for _ in 0..3 {
         listeners.push(TcpListener::bind("127.0.0.1:0").await.unwrap())
@@ -349,7 +351,7 @@ async fn follower_disconnect_or_wrong_round_is_not_an_append_ack() {
         rustls::{self, server::WebPkiClientVerifier, ServerConfig},
         TlsAcceptor,
     };
-    let (roots, creds) = credentials();
+    let (roots, creds, _) = credentials();
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     let peers = std::array::from_fn(|i| Peer {
@@ -452,28 +454,7 @@ async fn lose_write_reply(
     at: u64,
     bytes: &[u8],
 ) {
-    use tokio::io::AsyncWriteExt;
-    use tokio_rustls::{
-        rustls::{self, ClientConfig},
-        TlsConnector,
-    };
     let (id, peer) = target;
-    let (roots, c) = cred;
-    let mut cfg = ClientConfig::builder_with_provider(std::sync::Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .unwrap()
-    .with_root_certificates(roots.clone())
-    .with_client_auth_cert(vec![c.cert.clone()], c.key.clone_key())
-    .unwrap();
-    cfg.alpn_protocols = vec![b"tidefs-write/1".to_vec()];
-    let tcp = tokio::net::TcpStream::connect(peer.addr).await.unwrap();
-    let mut tls = TlsConnector::from(std::sync::Arc::new(cfg))
-        .connect(peer.name.clone(), tcp)
-        .await
-        .unwrap();
-    assert_eq!(tls.get_ref().1.peer_certificates().unwrap()[0], peer.leaf);
     let mut b = b"TDRP\x01\0\0\0\x01\x03\0\0".to_vec();
     b.extend(84u32.to_le_bytes());
     b.extend(((88 + bytes.len()) as u32).to_le_bytes());
@@ -489,7 +470,47 @@ async fn lose_write_reply(
     b.extend(grant.view.root_digest);
     b.extend(at.to_le_bytes());
     b.extend(bytes);
-    tls.write_all(&b).await.unwrap();
+    abandon(peer, cred, b"tidefs-write/1", &b).await;
+}
+async fn lose_acquire_reply(peer: &Peer, id: u64, cred: (&RootCertStore, &Cred), scope: Scope) {
+    let mut b = b"TDRP\x01\0\0\0\x05\x03\0\0".to_vec();
+    b.extend(84u32.to_le_bytes());
+    b.extend(41u32.to_le_bytes());
+    b.extend(scope.pool);
+    b.extend(scope.holder);
+    for n in [scope.incarnation.get(), 81, 0, 1] {
+        b.extend(n.to_le_bytes())
+    }
+    b.extend(scope.dataset);
+    for n in [id, peer.incarnation.get(), 1] {
+        b.extend(n.to_le_bytes())
+    }
+    b.push(2);
+    abandon(peer, cred, b"tidefs-acquire/1", &b).await;
+}
+async fn abandon(peer: &Peer, cred: (&RootCertStore, &Cred), alpn: &[u8], b: &[u8]) {
+    use tokio::io::AsyncWriteExt;
+    use tokio_rustls::{
+        rustls::{self, ClientConfig},
+        TlsConnector,
+    };
+    let (roots, c) = cred;
+    let mut cfg = ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_root_certificates(roots.clone())
+    .with_client_auth_cert(vec![c.cert.clone()], c.key.clone_key())
+    .unwrap();
+    cfg.alpn_protocols = vec![alpn.to_vec()];
+    let tcp = tokio::net::TcpStream::connect(peer.addr).await.unwrap();
+    let mut tls = TlsConnector::from(std::sync::Arc::new(cfg))
+        .connect(peer.name.clone(), tcp)
+        .await
+        .unwrap();
+    assert_eq!(tls.get_ref().1.peer_certificates().unwrap()[0], peer.leaf);
+    tls.write_all(b).await.unwrap();
     tls.shutdown().await.unwrap();
 }
 // A barrier can refuse a read transiently (especially just after election).
@@ -517,8 +538,8 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     use tidefs_delegation_rpc::authority::WriteStatus;
     let tmp = tempfile::tempdir().unwrap();
     let d = Domain::empty_volume([3; 16], [4; 16]);
-    let (roots, c) = credentials();
-    use tidefs_pool_log::write_rpc::{Client, Server};
+    let (roots, c, ca) = credentials();
+    use tidefs_pool_log::write_rpc::{Client, Enrollment, Server, TryGrant};
     let rpc_client = |peers: [Peer; 3], i: usize| {
         Client::new(
             d.clone(),
@@ -528,6 +549,24 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
             c[i].key.clone_key(),
         )
         .unwrap()
+    };
+    let client = |i: usize| EnrolledHolder {
+        scope: Scope {
+            pool: d.pool,
+            dataset: d.dataset,
+            holder: [i as u8; 16],
+            incarnation: Nz::MIN,
+        },
+        leaf: c[i].cert.clone(),
+    };
+    let roster = || {
+        vec![3, 4, 9, 10]
+            .into_iter()
+            .map(|i| Enrollment {
+                holder: client(i),
+                maximum: if i == 3 { Access::Write } else { Access::Read },
+            })
+            .collect()
     };
     let open_nodes = |cold: bool| {
         let (d, tmp, roots, c) = (&d, &tmp, &roots, &c);
@@ -594,6 +633,7 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
                     c[6 + i].key.clone_key(),
                 )
                 .unwrap();
+                let server = server.with_enrollment(roster()).unwrap();
                 let node = v.clone();
                 services.insert(id, tokio::spawn(server.serve(listener, node)));
                 nodes.insert(id, v.clone());
@@ -612,15 +652,6 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     nodes[&1].bootstrap().await.unwrap();
     let first = leader(&nodes).await;
     let v = &nodes[&first];
-    let client = |i: usize| EnrolledHolder {
-        scope: Scope {
-            pool: d.pool,
-            dataset: d.dataset,
-            holder: [i as u8; 16],
-            incarnation: Nz::MIN,
-        },
-        leaf: c[i].cert.clone(),
-    };
     let make_holder = |i| {
         Holder::start(
             tmp.path(),
@@ -633,15 +664,70 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     };
     let w = make_holder(3);
     let r = make_holder(4);
-    let cmd = v.inspect(|t| t.acquire(client(3), Access::Write).unwrap());
-    let Decision::Waiting(ticket) = v.propose(&cmd).await.unwrap().1 else {
-        panic!("no writer ticket")
-    };
-    let cmd = v.inspect(|t| t.activate_writer(ticket));
-    let Decision::Offered(o) = v.propose(&cmd).await.unwrap().1 else {
+    let read_client = rpc_client(peers.clone(), 4);
+    let prev = v.metrics().last_log_index;
+    assert!(read_client
+        .try_acquire(first, &r, Access::Write, Nz::MIN)
+        .await
+        .is_err());
+    let unlisted = make_holder(5);
+    assert!(rpc_client(peers.clone(), 5)
+        .try_acquire(first, &unlisted, Access::Read, Nz::MIN)
+        .await
+        .is_err());
+    assert_eq!(v.metrics().last_log_index, prev);
+    lose_acquire_reply(
+        &peers[first as usize - 1],
+        first,
+        (&roots, &c[3]),
+        client(3).scope,
+    )
+    .await;
+    let first_offer = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(o) = v.inspect(|t| t.blockers().next()) {
+                break o;
+            }
+            sleep(Duration::from_millis(10)).await
+        }
+    })
+    .await
+    .expect("lost acquire response did not commit");
+    // The test observer saw apply, but the holder has received no authority.
+    assert!(w.begin(first_offer.serial, Access::Write).is_err());
+    let after = v.metrics().last_log_index;
+    let TryGrant::Granted(o) = client_rpc
+        .try_acquire(first, &w, Access::Write, Nz::MIN)
+        .await
+        .unwrap()
+    else {
         panic!("no writer")
     };
-    w.offer(o).unwrap();
+    assert_eq!(first_offer, o);
+    assert_eq!(after, v.metrics().last_log_index);
+    let prev = v.metrics().last_log_index;
+    assert_eq!(
+        client_rpc
+            .try_acquire(first, &w, Access::Write, Nz::MIN)
+            .await
+            .unwrap(),
+        TryGrant::Granted(o)
+    );
+    assert_eq!(
+        client_rpc
+            .try_acquire(first, &w, Access::Read, Nz::MIN)
+            .await
+            .unwrap(),
+        TryGrant::Stale
+    );
+    assert_eq!(v.metrics().last_log_index, prev);
+    assert_eq!(
+        read_client
+            .try_acquire(first, &r, Access::Read, Nz::MIN)
+            .await
+            .unwrap(),
+        TryGrant::Busy
+    );
     let at = MAX_PAYLOAD as u64 - 2;
     let bytes = b"both frames";
     let mut dst = [0x55; 15];
@@ -698,6 +784,15 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     nodes.remove(&first).unwrap().stop().await.unwrap();
     let live = leader(&nodes).await;
     let v = &nodes[&live];
+    let prev = v.metrics().last_log_index;
+    assert_eq!(
+        client_rpc
+            .try_acquire(live, &w, Access::Write, Nz::MIN)
+            .await
+            .unwrap(),
+        TryGrant::Granted(o)
+    );
+    assert_eq!(v.metrics().last_log_index, prev);
     let again = client_rpc.write(live, &req).await.unwrap();
     let written = op.resolve(&again).unwrap();
     assert_eq!(
@@ -780,7 +875,7 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     let v = &nodes[&cold];
     let prev = v.metrics().last_log_index;
     let other = rpc_client(peers.clone(), 4);
-    let client_rpc = rpc_client(peers, 3);
+    let client_rpc = rpc_client(peers.clone(), 3);
     assert!(other.write(cold, &req).await.is_err());
     assert!(client_rpc.write(cold, conflict.request()).await.is_err());
     assert_eq!(
@@ -800,12 +895,43 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
         prev,
         "history lookup must not append"
     );
-    let acquire = v.inspect(|t| t.acquire(client(4), Access::Read).unwrap());
-    let Decision::Offered(ro) = v.propose(&acquire).await.unwrap().1 else {
+    assert_eq!(
+        client_rpc
+            .try_acquire(cold, &w, Access::Write, Nz::MIN)
+            .await
+            .unwrap(),
+        TryGrant::Stale
+    );
+    assert_eq!(
+        other
+            .try_acquire(cold, &r, Access::Read, Nz::MIN)
+            .await
+            .unwrap(),
+        TryGrant::Busy
+    );
+    assert_eq!(v.metrics().last_log_index, prev);
+    // No holder gate, map, keys for other identities, or voter handle crosses
+    // this process boundary. Child exit is not evidence that a grant returned.
+    let private = tempfile::tempdir().unwrap();
+    holder_process::run(private.path(), cold, &peers, &ca, &c[10]);
+    let stranded = v.inspect(|t| t.blockers().collect::<Vec<_>>());
+    assert_eq!(stranded.len(), 1);
+    assert_eq!(stranded[0].scope, client(10).scope);
+    assert_eq!(
+        client_rpc
+            .try_acquire(cold, &w, Access::Write, Nz::new(2).unwrap())
+            .await
+            .unwrap(),
+        TryGrant::Busy
+    );
+    let TryGrant::Granted(ro) = other
+        .try_acquire(cold, &r, Access::Read, Nz::new(2).unwrap())
+        .await
+        .unwrap()
+    else {
         panic!("reader")
     };
     assert_eq!(ro.view.root_digest, written.root);
-    r.offer(ro).unwrap();
     assert!(d
         .prepare_write(&r, ro.serial, Nz::MIN, written.root, 0, b"readonly")
         .is_err());
@@ -832,12 +958,14 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
         .unwrap();
     // A second legitimate reader of the same view can observe whether the
     // failed fill populated shared immutable cache state.
-    let second = make_holder(5);
-    let acquire = v.inspect(|t| t.acquire(client(5), Access::Read).unwrap());
-    let Decision::Offered(second_offer) = v.propose(&acquire).await.unwrap().1 else {
+    let second = make_holder(9);
+    let TryGrant::Granted(second_offer) = rpc_client(peers.clone(), 9)
+        .try_acquire(cold, &second, Access::Read, Nz::MIN)
+        .await
+        .unwrap()
+    else {
         panic!("second reader")
     };
-    second.offer(second_offer).unwrap();
     let pair = v.read_pair(ro, second_offer).await.unwrap();
     assert_eq!((pair.source().0, pair.sink().0), (ro, second_offer));
     let socket = services.remove(&cold).unwrap();

@@ -156,10 +156,10 @@ qualified return produces a proposal, without removing anything. Apply compares
 the full proposal with the current closing row again. Two simultaneous returns
 can apply in either order; replays, superseded rounds and stale-term deliveries
 cannot release a different row. After a term or configuration change, reissue
-outstanding recalls before accepting a new return. Non-release commands use the
-prior applied index as a precondition. Resending the same proposal cannot issue
-a second grant; recovering a client's earlier result still requires the pool's
-durable operation/result table.
+outstanding recalls before accepting a new return. Local planning commands use
+the prior applied index as a precondition. The [holder try-acquire RPC](cluster-protocol.md#holder-try-acquire)
+instead records a per-incarnation attempt number in the committed table. An
+exact retry can recover a grant only while that same reservation is open.
 
 The `TDLG` v1 [log payload](../../../crates/tidefs-delegation-rpc/src/authority/log_record.rs)
 is for framed **trusted committed input only**, not a third way to request a

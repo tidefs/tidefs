@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Authenticated one-call streams. No client-supplied WAL bytes or claimed
 //! credential fingerprint reach the state machine. A missing reply is unknown.
+mod acquire;
 mod read;
+pub use acquire::{Enrollment, TryGrant};
+pub const ACQUIRE_ALPN: &[u8] = b"tidefs-acquire/1";
 mod wire;
 pub const READ_ALPN: &[u8] = b"tidefs-read/1";
 use crate::{tls, transport::Peer, Domain, Voter, WriteReply, WriteRequest};
@@ -46,6 +49,7 @@ pub struct Client {
     peers: [Peer; 3],
     tls: TlsConnector,
     read_tls: TlsConnector,
+    acquire_tls: TlsConnector,
     leaf: CertificateDer<'static>,
     round: AtomicU64,
     calls: Semaphore,
@@ -73,6 +77,7 @@ impl Client {
             domain,
             peers,
             leaf: chain.first().ok_or_else(denied)?.clone(),
+            acquire_tls: tls::client(ACQUIRE_ALPN, roots.clone(), chain.clone(), key.clone_key())?,
             read_tls: tls::client(READ_ALPN, roots.clone(), chain.clone(), key.clone_key())?,
             tls: tls::client(ALPN, roots, chain, key)?,
             round: AtomicU64::new(1),
@@ -134,6 +139,8 @@ pub struct Server {
     id: u64,
     inc: Nz,
     tls: TlsAcceptor,
+    enrollment: Vec<Enrollment>,
+    service_leaf: CertificateDer<'static>,
 }
 impl Server {
     pub fn new(
@@ -152,7 +159,9 @@ impl Server {
             domain,
             id,
             inc,
-            tls: tls::server(&[ALPN, READ_ALPN], roots, chain, key)?,
+            enrollment: vec![],
+            service_leaf: chain.first().ok_or_else(denied)?.clone(),
+            tls: tls::server(&[ALPN, READ_ALPN, ACQUIRE_ALPN], roots, chain, key)?,
         })
     }
     pub async fn serve(self, l: TcpListener, v: Voter) -> io::Result<()> {
@@ -178,18 +187,20 @@ impl Server {
         tcp.set_nodelay(true)?;
         let mut s = self.tls.accept(tcp).await?;
         let conn = s.get_ref().1;
-        let read = match conn.alpn_protocol() {
-            Some(p) if p == READ_ALPN => true,
-            Some(p) if p == ALPN => false,
-            _ => return Err(denied()),
-        };
+        let protocol = conn.alpn_protocol().ok_or_else(denied)?;
         let leaf = conn
             .peer_certificates()
             .and_then(|c| c.first())
             .ok_or_else(denied)?
             .clone();
-        if read {
+        if protocol == ACQUIRE_ALPN {
+            return self.acquire(&mut s, &leaf, v).await;
+        }
+        if protocol == READ_ALPN {
             return read::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;
+        }
+        if protocol != ALPN {
+            return Err(denied());
         }
         let (round, req) = wire::recv_call(&mut s, &self.domain, self.id, self.inc, &leaf).await?;
         let reply = v.peer_write(&req, &leaf).await?;
