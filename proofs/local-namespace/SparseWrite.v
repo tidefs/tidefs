@@ -29,12 +29,6 @@ Proof. unfold stored;rewrite !existsb_app.
  assert (Z: existsb (test_byte policy) (repeat 0%N count)=false)
    by (induction count; simpl; auto).
  rewrite Z;cbn;apply Bool.orb_true_iff. Qed.
-Definition fits limit free untouched (images:list (list N)) :=
- let n:=length (filter stored images) in (untouched+n<=?limit) && (n+3<=?free).
-Theorem budget_exact limit free untouched images : fits limit free untouched images=true <->
- untouched+length(filter stored images)<=limit /\ length(filter stored images)+3<=free.
-Proof. unfold fits;rewrite Bool.andb_true_iff, !PeanoNat.Nat.leb_le;tauto. Qed.
-
 From Stdlib Require Import Strings.String Numbers.DecimalString.
 Local Open Scope string_scope.
 Definition render t := match t with DifferentFrom v=>"bytes.iter().any(|&b| b != " ++ NilZero.string_of_uint (N.to_uint v) ++ ")" end.
