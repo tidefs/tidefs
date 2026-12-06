@@ -80,7 +80,9 @@ Run only in a disposable guest with no existing ublk exports, `prlimit` from uti
 
 ### Read-only status of a canonical member
 
-`tidefsctl pool status POOL_ID --canonical-member MEMBER_ID --devices MEMBER_FILE [--minimum-generation N] [--check-append-space] [--json]` takes a shared lock and verifies the retained graphs before reporting a generation and root digest. It does not repair slots, advance ownership, or fall back to another format. A writer holding the file, conflicting descriptors, a damaged reachable frame, or a root below the requested floor produces an error rather than a partial success report.
+`tidefsctl pool status POOL_ID --canonical-member MEMBER_ID --devices MEMBER_FILE [--minimum-generation N] [--expected-root-digest DIGEST] [--check-append-space] [--json]` takes a shared lock and verifies the retained graphs before reporting a generation and root digest. It does not repair slots, advance ownership, or fall back to another format. A writer holding the file, conflicting descriptors, a damaged reachable frame, or a root below the requested floor produces an error rather than a partial success report.
+
+To confirm a previous inspection, pass its 64-hex `root_digest` as `--expected-root-digest`. Status compares it with the selected, verified root before scanning append space or printing any inventory. A different root at the same generation fails this check. A retained predecessor with the requested digest is not a match. Without this option, `--minimum-generation` remains a floor, not an exact match. The digest confirms the root, not uncommitted bytes in the free suffix.
 
 Status lists the selected root’s datasets in raw ID order. A volume’s `volume_capacity_bytes` is its logical length, not an allocation or reservation. `member_bytes` includes both label areas. `committed_append_bytes` counts the suffix after the committed allocator cursor; an interrupted writer may have used part of it.
 

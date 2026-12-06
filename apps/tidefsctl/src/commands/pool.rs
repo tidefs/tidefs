@@ -103,6 +103,9 @@ pub enum PoolCommand {
         /// Reject a selected root older than this independently known generation.
         #[arg(long, requires = "canonical_member")]
         minimum_generation: Option<u64>,
+        /// Confirm that the selected canonical root matches this inspected digest.
+        #[arg(long, requires = "canonical_member")]
+        expected_root_digest: Option<blake3::Hash>,
         /// Scan the canonical free suffix for abandoned writes and calculate takeover space.
         #[arg(long, requires = "canonical_member")]
         check_append_space: bool,
@@ -487,6 +490,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             devices,
             canonical_member,
             minimum_generation,
+            expected_root_digest,
             check_append_space,
             json,
         } => {
@@ -495,7 +499,10 @@ pub fn handle_pool(cmd: PoolCommand) {
                     &pool_name,
                     &member,
                     devices.as_deref().unwrap_or(&[]),
-                    minimum_generation.unwrap_or(0),
+                    tidefs_local_member::RootExpectation {
+                        minimum_generation: minimum_generation.unwrap_or(0),
+                        expected_digest: expected_root_digest.map(|d| *d.as_bytes()),
+                    },
                     check_append_space,
                     json,
                 ) {
@@ -2518,7 +2525,7 @@ fn canonical_status(
     pool: &str,
     member: &str,
     devices: &[PathBuf],
-    minimum: u64,
+    expectation: tidefs_local_member::RootExpectation,
     check_append_space: bool,
     json: bool,
 ) -> Result<(), String> {
@@ -2531,7 +2538,9 @@ fn canonical_status(
         member: canonical_id(member)?,
     };
     let reader = MemberReader::open(path, id).map_err(|e| e.to_string())?;
-    let view = reader.recover_pool(minimum).map_err(|e| e.to_string())?;
+    let view = reader
+        .recover_pool(expectation)
+        .map_err(|e| e.to_string())?;
     let recovery = check_append_space
         .then(|| view.inspect_append_recovery())
         .transpose()
