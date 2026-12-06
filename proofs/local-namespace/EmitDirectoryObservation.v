@@ -28,8 +28,8 @@ Definition source := ["// SPDX-License-Identifier: GPL-2.0-only WITH Linux-sysca
  "// Query uses only immutable state. Return a semantic refusal as data; only failed verification fences the writer.";
  "pub(super) fn with_held_names<T>(pool:&mut LocalPool,id:DatasetId,select:impl FnOnce(&Names)->Option<NonZeroU64>,query:impl FnOnce(&MemberReader,&Filesystem,Names,Option<FramePlacement>)->Result<T,Error>)->Result<T,Error>{";
  "pool.member.require_writer()?;let result=(||{let (_,rows)=held(&pool.member,id)?;let cached=fs(&pool.catalog,id)?;let reader=pool.member.reader();let (names,target)=checked(reader,id,rows,&cached.names,select)?;query(reader,cached,names,target)})();result.inspect_err(|_|pool.member.fenced=true)}";
- "pub(super) fn with_named_file<T>(pool:&mut LocalPool,id:DatasetId,name:&[u8],use_file:impl FnOnce(&MemberReader,NonZeroU64,&FileData)->Result<T,Error>)->Result<Option<T>,Error>{";
+ "pub(super) fn with_named_file<T>(pool:&mut LocalPool,id:DatasetId,name:&[u8],use_file:impl FnOnce(&MemberReader,NonZeroU64,&FileData)->Result<T,Error>)->Result<T,Error>{pool.member.require_writer()?;fs(&pool.catalog,id)?;valid_name(name)?;";
  "with_held_names(pool,id,|names|names.get(name).copied(),|reader,cached,names,target|{let Some(&n)=names.get(name)else{return "++bound_reply (Some None)++";};";
- "let file=bound_file(cached.inodes.get(&n),target)?.ok_or(Error::InvalidNamespace)?;"++bound_reply (Some(Some "n"))++"})}";
+ "let file=bound_file(cached.inodes.get(&n),target)?.ok_or(Error::InvalidNamespace)?;"++bound_reply (Some(Some "n"))++"})?.ok_or(Error::NameNotFound)}";
  "pub(super) fn read(pool:&mut LocalPool,id:DatasetId)->Result<Names,Error>{with_held_names(pool,id,|_|None,|_,_,names,_|Ok(names))}"].
 Goal True. Proof. let rec emit xs := lazymatch xs with nil => idtac | ?x :: ?tl => idtac x;emit tl end in let xs := (eval vm_compute in source) in emit xs. exact I. Qed.

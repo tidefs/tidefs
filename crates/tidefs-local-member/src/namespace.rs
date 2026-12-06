@@ -425,7 +425,7 @@ impl LocalPool {
         name: &[u8],
         bytes: &[u8],
     ) -> Result<RootStamp, Error> {
-        let (n, _) = fs(&self.catalog, id)?.lookup(name)?;
+        let n = directory_observation::with_named_file(self, id, name, |_, n, _| Ok(n))?;
         self.edit_inode(id, n, FileEdit::write(bytes.len(), 0, bytes))
     }
     fn edit_inode(
@@ -597,8 +597,7 @@ impl LocalPool {
     }
     fn unlink_file(&mut self, id: DatasetId, name: &[u8]) -> Result<RootStamp, Error> {
         let g = self.revision()?;
-        valid_name(name)?;
-        let old = unlink::admit(self, id, name)?.ok_or(Error::NameNotFound)?;
+        let old = unlink::admit(self, id, name)?;
         let mut s = fs(&self.catalog, id)?.clone();
         s.names.remove(name);
         self.finish_unlink(id, s, g, old, name, FreshMember::publish_root)
@@ -652,13 +651,9 @@ impl LocalPool {
         self.finish_fs_using(id, s, g, publish)
     }
     pub fn open_file(&mut self, id: DatasetId, name: &[u8]) -> Result<FileHandle, Error> {
-        self.member.require_writer()?;
-        fs(&self.catalog, id)?;
-        valid_name(name)?;
         let (n, file) = directory_observation::with_named_file(self, id, name, |_, n, file| {
             Ok((n, file.clone()))
-        })?
-        .ok_or(Error::NameNotFound)?;
+        })?;
         self.handles.open(id, n, file)
     }
     pub fn read_handle(&mut self, h: &FileHandle) -> Result<Vec<u8>, Error> {
@@ -691,6 +686,57 @@ impl LocalPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replacement_cannot_report_absence_from_an_unreadable_directory() {
+        use std::os::unix::fs::FileExt;
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let mut p = LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 48).unwrap();
+        p.create_filesystem(id).unwrap();
+        p.create_file(id, b"keep", b"original bytes").unwrap();
+        assert!(matches!(
+            p.set_file_contents(id, b"missing", b"new"),
+            Err(Error::NameNotFound)
+        ));
+        let tip = p.set_file_contents(id, b"keep", b"short").unwrap();
+        let at =
+            fs(&p.catalog, id).unwrap().dir.offset + tidefs_canonical_frame::HEADER_BYTES as u64;
+        let raw = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let mut byte = [0];
+        raw.read_exact_at(&mut byte, at).unwrap();
+        raw.write_all_at(&[byte[0] ^ 1], at).unwrap();
+        let damaged = std::fs::read(&path).unwrap();
+        let result = p.set_file_contents(id, b"missing", b"new");
+        assert!(
+            matches!(
+                result,
+                Err(Error::Frame(
+                    tidefs_canonical_frame::FrameError::DigestMismatch
+                ))
+            ),
+            "{result:?}"
+        );
+        assert!(std::fs::read(&path).unwrap() == damaged);
+        raw.write_all_at(&byte, at).unwrap();
+        assert!(matches!(
+            p.set_file_contents(id, b"missing", b"new"),
+            Err(Error::WriterFenced)
+        ));
+        drop(p);
+        let reader = MemberReader::open(&path, owner).unwrap();
+        let view = reader.recover_pool(tip.generation.get()).unwrap();
+        assert_eq!(view.stamp(), tip);
+        assert_eq!(view.read_named_file(id, b"keep").unwrap(), b"short");
+    }
     #[test]
     fn open_requires_a_verified_binding_before_issuing_a_serial() {
         use std::os::unix::fs::FileExt;

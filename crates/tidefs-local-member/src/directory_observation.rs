@@ -102,7 +102,10 @@ pub(super) fn with_named_file<T>(
     id: DatasetId,
     name: &[u8],
     use_file: impl FnOnce(&MemberReader, NonZeroU64, &FileData) -> Result<T, Error>,
-) -> Result<Option<T>, Error> {
+) -> Result<T, Error> {
+    pool.member.require_writer()?;
+    fs(&pool.catalog, id)?;
+    valid_name(name)?;
     with_held_names(
         pool,
         id,
@@ -114,7 +117,8 @@ pub(super) fn with_named_file<T>(
             let file = bound_file(cached.inodes.get(&n), target)?.ok_or(Error::InvalidNamespace)?;
             use_file(reader, n, file).map(Some)
         },
-    )
+    )?
+    .ok_or(Error::NameNotFound)
 }
 pub(super) fn read(pool: &mut LocalPool, id: DatasetId) -> Result<Names, Error> {
     with_held_names(pool, id, |_| None, |_, _, names, _| Ok(names))
