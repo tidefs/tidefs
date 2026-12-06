@@ -367,3 +367,131 @@ fn image_lease_holder_death_releases_the_inode() {
         bytes
     );
 }
+fn expect_refusal(cmd: &mut Command, log: &Path) -> String {
+    let mut server = Server(
+        cmd.stdout(Stdio::null())
+            .stderr(fs::File::create(log).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let until = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Some(status) = server.0.try_wait().unwrap() {
+            assert!(!status.success());
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "expected refusal, daemon still running"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    fs::read_to_string(log).unwrap()
+}
+
+#[test]
+fn serve_preflight_refuses_invalid_parameters_without_publishing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("disk");
+    let log = tmp.path().join("log");
+    let blocks = usize::MAX.to_string();
+    let huge_gran = (u32::MAX as u64 / 4096 + 1).to_string();
+    for (size, count, gran, reason) in [
+        ("1536", "2", "1", "non_power_of_two_block_size"),
+        ("2097152", "1", "1", "max_inflight_bytes_below_block_size"),
+        ("512", &blocks, "1", "capacity_overflow"),
+        ("4096", "2", &huge_gran, "discard_granularity_overflow"),
+    ] {
+        let err = expect_refusal(
+            Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"))
+                .arg("ublk-serve")
+                .arg("--backing-file")
+                .arg(&target)
+                .args([
+                    "--create",
+                    "--block-size",
+                    size,
+                    "--block-count",
+                    count,
+                    "--discard-granularity",
+                    gran,
+                ]),
+            &log,
+        );
+        assert!(
+            !target.exists(),
+            "published an invalid image for size={size}, count={count}, discard={gran}"
+        );
+        assert!(err.contains(reason), "{err}");
+        assert!(!err.contains("starting live block device"), "{err}");
+    }
+}
+
+#[test]
+fn serve_preflight_reports_geometry_before_a_conflicting_reopen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("disk");
+    let log = tmp.path().join("log");
+    let mut writer = Image::create_zeroed(&path, geometry()).unwrap();
+    let bytes = [0x91; 4096];
+    writer.write_blocks_fua(0, &bytes).unwrap();
+    for reader in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"));
+        cmd.args(["ublk-serve", "--backing-file"]).arg(&path).args([
+            "--block-size",
+            "1536",
+            "--block-count",
+            "2",
+        ]);
+        if reader {
+            cmd.arg("--read-only");
+        }
+        let message = expect_refusal(&mut cmd, &log);
+        assert!(
+            message.contains("non_power_of_two_block_size")
+                && !message.contains("image is busy")
+                && !message.contains("starting live block device"),
+            "{message}"
+        );
+    }
+    assert_eq!(
+        writer
+            .read_blocks(BlockRangeRecord::new(0, 1))
+            .unwrap()
+            .1
+            .unwrap(),
+        bytes
+    );
+}
+
+#[test]
+#[ignore = "requires isolated Linux guest with the test ramdisk"]
+fn serve_preflight_refuses_invalid_raw_parameters_before_open() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("log");
+    let before = disks();
+    let message = expect_refusal(
+        Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon")).args([
+            "ublk-serve",
+            "--backing-block-device",
+            "/dev/ram0",
+            "--read-only",
+            "--block-size",
+            "1536",
+            "--block-count",
+            "2",
+        ]),
+        &log,
+    );
+    assert!(
+        message.contains("non_power_of_two_block_size")
+            && !message.contains("opening block-device backing")
+            && !message.contains("starting live block device"),
+        "{message}"
+    );
+    assert_eq!(disks(), before);
+}

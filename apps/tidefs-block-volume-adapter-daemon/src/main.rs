@@ -12,6 +12,7 @@ mod backing_access;
 mod backing_write_check;
 mod block_projection;
 mod flush_receipt;
+mod serve_preflight;
 mod shutdown;
 mod temp_backing_file;
 use temp_backing_file::TempBackingFile;
@@ -968,6 +969,7 @@ const fn validate_nr_hw_queues(n: u16) -> u16 {
     }
 }
 
+const SERVE_QUEUE_DEPTH: u16 = 64;
 const UBLK_SERVE_USAGE: &str = "usage: ublk-serve (--backing-file <PATH> | --backing-block-device <PATH>) [--create] [--read-only] [--block-size <N>] [--block-count <N>] [--discard-granularity <N>] [--nr-hw-queues <N>] [--drain-deadline <SECONDS>]";
 const UBLK_SERVE_OBJECT_STORE_REFUSAL: &str = "--object-store is not a valid ublk-serve backing; use --backing-file <PATH> for a regular-file dev image or --backing-block-device <PATH> for a real block device";
 const UBLK_SERVE_SNAPSHOT_REFUSAL: &str = "--snapshot is not a valid ublk-serve backing mode; object-store snapshot export is no longer a live backing device";
@@ -1007,6 +1009,15 @@ struct UblkServeConfig {
     discard_granularity: usize,
     nr_hw_queues: u16,
     drain_deadline_secs: u64,
+}
+
+impl UblkServeConfig {
+    fn parameter_error(&self, why: crate::ublk_parameter_spec::UblkParameterSpecError) -> AppError {
+        AppError::new(format!(
+            "ublk-serve: invalid export parameters: {} (block-size={}, block-count={}, discard-granularity={})",
+            why.as_str(), self.block_size, self.block_count, self.discard_granularity
+        ))
+    }
 }
 
 fn parse_ublk_serve_args(
@@ -1356,8 +1367,7 @@ fn run_ublk_serve(io_uring_enabled: bool, cli_nr_hw_queues: u16) -> Result<(), A
         );
     }
 
-    let mut file_image =
-        open_ublk_serve_backing(&config.backing, config.create, config.read_only, geometry)?;
+    let mut file_image = serve_preflight::open(&config, geometry)?;
     let nr_hw_queues = config.nr_hw_queues;
     let drain_deadline_secs = config.drain_deadline_secs;
 
@@ -1464,7 +1474,7 @@ fn run_ublk_serve(io_uring_enabled: bool, cli_nr_hw_queues: u16) -> Result<(), A
             shutdown_handle.flag(),
             io_uring_enabled,
             nr_hw_queues,
-            64,
+            SERVE_QUEUE_DEPTH,
             drain_deadline_secs,
         )?;
 
