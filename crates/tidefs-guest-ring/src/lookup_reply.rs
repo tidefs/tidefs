@@ -608,14 +608,13 @@ fn ordinary(
         if node != 1 {
             return Err(20);
         }
-        let node = view.lookup(name).map_err(|e| match e {
+        let file = view.lookup_entry(name).map_err(|e| match e {
             Error::NameNotFound => 2,
             Error::InvalidName => 22,
             _ => 5,
         })?;
-        let (size, links) = view.info(node).map_err(|_| 5)?;
-        let id = node.get();
-        let entry = file_attr::entry(id, size, links, owner);
+        let id = file.inode.get();
+        let entry = file_attr::entry(id, file.size, file.links, owner);
         Ok((id, entry))
     })();
     match resolved.and_then(|(id, entry)| include!("lookup-prepare.inc")) {

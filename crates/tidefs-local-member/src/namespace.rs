@@ -138,11 +138,61 @@ fn read_names(reader: &MemberReader, dir: FramePlacement) -> Result<Names, Error
     }
     Ok(names)
 }
+// Verify inode metadata and its link back to the names table. Traversal into
+// file contents belongs to full recovery or file I/O, not a name lookup.
+fn read_inodes(
+    reader: &MemberReader,
+    id: DatasetId,
+    table: FramePlacement,
+    names: &Names,
+) -> Result<Inodes, Error> {
+    let mut linked: BTreeSet<_> = names.values().copied().collect();
+    let mut inodes = Inodes::new();
+    for r in Tree::Inodes.rows(&reader.read_frame(&table)?)? {
+        let n = NonZeroU64::new(u64_at(r, 0)).ok_or(Error::InvalidNamespace)?;
+        if !linked.remove(&n) || inodes.last_key_value().is_some_and(|(last, _)| *last >= n) {
+            return Err(Error::InvalidNamespace);
+        }
+        let data = decode_ref(&r[8..], reader.identity, table.frame.key.version, |v| {
+            data_key(id, n, v)
+        })?;
+        if n.get() > data.frame.key.version {
+            return Err(Error::InvalidNamespace);
+        }
+        inodes.insert(n, data);
+    }
+    if !linked.is_empty() {
+        return Err(Error::InvalidNamespace);
+    }
+    Ok(inodes)
+}
+/// Metadata needed for a positive lookup, all from one pinned manifest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NamedFile {
+    pub inode: NonZeroU64,
+    pub size: u32,
+    pub links: u32,
+}
 /// Ordered raw names and inode identities captured by one successful directory open.
 pub type DirectoryEntries = Vec<(Vec<u8>, NonZeroU64)>;
 impl Filesystem {
-    fn entries(&self, reader: &MemberReader, id: DatasetId) -> Result<DirectoryEntries, Error> {
+    fn directory(
+        &self,
+        reader: &MemberReader,
+        id: DatasetId,
+    ) -> Result<(Names, FramePlacement), Error> {
         include!("live_directory.inc")
+    }
+    fn entries(&self, reader: &MemberReader, id: DatasetId) -> Result<DirectoryEntries, Error> {
+        Ok(self.directory(reader, id)?.0.into_iter().collect())
+    }
+    fn probe(
+        &self,
+        reader: &MemberReader,
+        id: DatasetId,
+        name: &[u8],
+    ) -> Result<Option<NamedFile>, Error> {
+        include!("live_lookup.inc")
     }
 }
 impl Walk<'_> {
@@ -156,28 +206,10 @@ impl Walk<'_> {
         self.live(dir)?;
         self.live(table)?;
         let names = read_names(self.reader, dir)?;
-        let mut linked: BTreeSet<_> = names.values().copied().collect();
-        let mut inodes = Inodes::new();
-        for r in Tree::Inodes.rows(&self.reader.read_frame(&table)?)? {
-            let n = NonZeroU64::new(u64_at(r, 0)).ok_or(Error::InvalidNamespace)?;
-            if !linked.remove(&n) || inodes.last_key_value().is_some_and(|(last, _)| *last >= n) {
-                return Err(Error::InvalidNamespace);
-            }
-            let data = decode_ref(
-                &r[8..],
-                self.reader.identity,
-                table.frame.key.version,
-                |v| data_key(id, n, v),
-            )?;
-            if n.get() > data.frame.key.version {
-                return Err(Error::InvalidNamespace);
-            }
-            self.live(data)?;
-            self.reader.read_frame(&data)?;
-            inodes.insert(n, data);
-        }
-        if !linked.is_empty() {
-            return Err(Error::InvalidNamespace);
+        let inodes = read_inodes(self.reader, id, table, &names)?;
+        for data in inodes.values() {
+            self.live(*data)?;
+            self.reader.read_frame(data)?;
         }
         Ok(Filesystem {
             manifest,
@@ -267,7 +299,12 @@ impl ReadOnlyNamespace {
         self.fs.entries(&self.reader, self.dataset)
     }
     pub fn lookup(&self, name: &[u8]) -> Result<NonZeroU64, Error> {
-        self.fs.lookup(name).map(|(n, _)| n)
+        valid_name(name)?;
+        Ok(self
+            .fs
+            .probe(&self.reader, self.dataset, name)?
+            .ok_or(Error::NameNotFound)?
+            .inode)
     }
     pub fn file_info(&self, n: NonZeroU64) -> Result<(u32, u32), Error> {
         let p = self.fs.inodes.get(&n).ok_or(Error::NameNotFound)?;

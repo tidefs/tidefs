@@ -116,20 +116,33 @@ impl AttachedNamespace {
             }
         }
     }
-    pub fn lookup(&self, name: &[u8]) -> Result<NonZeroU64, Error> {
-        self.fs()?.lookup(name).map(|(n, _)| n)
-    }
-    /// Reauthenticate the held manifest and its names table before opening a stream.
-    pub fn entries(&mut self) -> Result<DirectoryEntries, Error> {
+    // Only storage verification failures reach the writer fence. Invalid input
+    // is rejected before the read; an authenticated absence returns Ok(None).
+    fn observe_directory<R>(
+        &mut self,
+        read: impl FnOnce(&Filesystem, &MemberReader, DatasetId) -> Result<R, Error>,
+    ) -> Result<R, Error> {
         match &mut self.0 {
-            State::Read(v) => v.entries(),
+            State::Read(v) => read(&v.fs, &v.reader, v.dataset),
             State::Edit { pool, id, .. } => {
                 pool.member.require_writer()?;
-                fs(&pool.catalog, *id)?
-                    .entries(pool.member.reader(), *id)
+                read(fs(&pool.catalog, *id)?, pool.member.reader(), *id)
                     .inspect_err(|_| pool.member.fence())
             }
         }
+    }
+    /// A positive reply includes the sizes and counts observed by the same lookup.
+    pub fn lookup_entry(&mut self, name: &[u8]) -> Result<NamedFile, Error> {
+        valid_name(name)?;
+        self.observe_directory(|s, r, id| s.probe(r, id, name))?
+            .ok_or(Error::NameNotFound)
+    }
+    pub fn lookup(&mut self, name: &[u8]) -> Result<NonZeroU64, Error> {
+        Ok(self.lookup_entry(name)?.inode)
+    }
+    /// Reauthenticate the held manifest and its names table before opening a stream.
+    pub fn entries(&mut self) -> Result<DirectoryEntries, Error> {
+        self.observe_directory(Filesystem::entries)
     }
     pub fn info(&self, n: NonZeroU64) -> Result<(u32, u32), Error> {
         match &self.0 {

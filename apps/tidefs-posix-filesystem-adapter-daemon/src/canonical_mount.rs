@@ -228,17 +228,19 @@ mod linux {
             if parent != ROOT {
                 return r.error(libc::ENOTDIR);
             }
-            match self
-                .view
-                .lookup(name.as_bytes())
-                .map_err(errno)
-                .and_then(|n| self.attr(n.get()))
-            {
-                Ok(a) => {
-                    self.remember(a.ino);
-                    r.entry(&Duration::ZERO, &a, a.ino)
+            match self.view.lookup_entry(name.as_bytes()) {
+                Ok(file) => {
+                    let ino = file.inode.get();
+                    let attrs = PosixAttrs::canonical_file(
+                        (self.uid, self.gid),
+                        self.view.is_writable(),
+                        file.size,
+                        file.links,
+                    );
+                    self.remember(ino);
+                    r.entry(&Duration::ZERO, &Self::file_attr(ino, attrs), ino)
                 }
-                Err(e) => r.error(e),
+                Err(e) => r.error(errno(e)),
             }
         }
         fn forget(&mut self, _: &Request<'_>, ino: u64, nlookup: u64) {

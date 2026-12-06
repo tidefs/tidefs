@@ -214,6 +214,29 @@ fn lookup_errors_only_write_a_header_and_never_grant_a_reference() {
     assert!(forget(&mut e, 0, node, 1).is_err());
 }
 #[test]
+fn lookup_damage_never_grants_a_reference_or_fabricates_absence() {
+    use std::{fs, os::unix::fs::FileExt};
+    let (t, node) = fixture();
+    let member = t.path().join("member");
+    let before = fs::read(&member).unwrap();
+    for (role, missing_errno) in [(5u8, 5), (6, 5), (7, 2)] {
+        let mut f = open(&t);
+        let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+        let at = before
+            .windows(12)
+            .rposition(|b| b.starts_with(b"TIDELEAF") && b[10..12] == [role, 0])
+            .unwrap();
+        raw.write_all_at(&[before[at] ^ 1], at as u64).unwrap();
+        lookup(&mut f, 0, b"gone", OWNER.0, 1, missing_errno, 0);
+        lookup(&mut f, 1, b"\xff", OWNER.0, 1, 5, 0);
+        raw.write_all_at(&before[at..=at], at as u64).unwrap();
+        lookup(&mut f, 2, b"\xff", OWNER.0, 1, 0, node);
+        assert_eq!(forget(&mut f, 0, node, 1).unwrap(), 1);
+        assert!(forget(&mut f, 1, node, 1).is_err());
+    }
+    assert!(fs::read(&member).unwrap() == before);
+}
+#[test]
 fn invalid_reply_destination_fences_prior_credits_without_touching_ram() {
     let (t, node) = fixture();
     for (address, len, flags) in [

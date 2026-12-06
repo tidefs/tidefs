@@ -1012,3 +1012,89 @@ fn fresh_directory_stream_authenticates_names_without_opening_file_data() {
         "fresh listing accepted damaged (writable, table role): {accepted:?}"
     );
 }
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn lookup_distinguishes_absence_from_unreadable_directory_and_inode_tables() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+    let mut t = tempfile::tempdir().unwrap();
+    let point = t.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let member = t.path().join("member");
+    let mut p =
+        LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 80 * FRAME_BYTES as u64).unwrap();
+    p.create_filesystem(FS).unwrap();
+    let birth = p
+        .create_file(FS, b"present", b"value")
+        .unwrap()
+        .generation
+        .get();
+    drop(p);
+    let mut wrong = Vec::new();
+    for rw in [false, true] {
+        for (role, name, want) in [
+            (5u16, "absent", Err(libc::EIO)),
+            (5, "present", Err(libc::EIO)),
+            (6, "absent", Err(libc::EIO)),
+            (6, "present", Err(libc::EIO)),
+            (7, "present", Err(libc::EIO)),
+            (7, "absent", Err(libc::ENOENT)),
+            (0, "present", Ok((birth, 5, 1))),
+        ] {
+            let guard = mount(t, rw, birth);
+            let before = fs::read(&member).unwrap();
+            let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+            let at = before
+                .chunks_exact(FRAME_BYTES)
+                .enumerate()
+                .filter(|(_, b)| {
+                    b.starts_with(b"TIDEFRM\0")
+                        && if role == 0 {
+                            b[HEADER_BYTES..].starts_with(b"value")
+                        } else {
+                            b[HEADER_BYTES..].starts_with(b"TIDELEAF")
+                                && b[HEADER_BYTES + 10..HEADER_BYTES + 12] == role.to_le_bytes()
+                        }
+                })
+                .map(|(i, _)| i * FRAME_BYTES + HEADER_BYTES)
+                .next_back()
+                .unwrap();
+            let set = |flip| {
+                raw.write_all_at(&[before[at] ^ flip], at as u64).unwrap();
+                raw.sync_all().unwrap();
+            };
+            set(1);
+            // Never looked up on this mount, so a cached dentry cannot answer.
+            let got = fs::metadata(point.join(name))
+                .map(|m| (m.ino(), m.len(), m.nlink()))
+                .map_err(|e| e.raw_os_error().unwrap());
+            set(0);
+            if got != want {
+                wrong.push((rw, role, name, got));
+            } else if want == Err(libc::EIO) && rw {
+                assert_eq!(
+                    fs::metadata(point.join("after-fault"))
+                        .unwrap_err()
+                        .raw_os_error(),
+                    Some(5)
+                );
+            } else {
+                assert_eq!(fs::metadata(point.join("present")).unwrap().ino(), birth);
+                assert_eq!(
+                    fs::metadata(point.join("after-fault"))
+                        .unwrap_err()
+                        .raw_os_error(),
+                    Some(2)
+                );
+            }
+            assert!(fs::read(&member).unwrap() == before);
+            drop(raw);
+            t = unmount(guard);
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "lookup replies with damage (writable, role, name, reply): {wrong:?}"
+    );
+}

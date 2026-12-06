@@ -5,6 +5,8 @@ TideFS dataset. It uses one ordinary split ring for `LOOKUP` and the same
 attachment's high-priority ring for `FORGET`. Only the configured guest UID/GID
 pair can look up a name. The pair is an export policy, not host authentication.
 
+The local member returns `ENOENT` only after verifying the names table. A hit also verifies the inode table; a failed check returns `EIO` without granting a reference.
+
 A successful lookup reserves one reference before writing the 128-byte entry,
 then the 16-byte FUSE header, used element and release index. A missing name,
 denied credential pair or full credit table returns only an error header. If a
