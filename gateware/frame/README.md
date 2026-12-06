@@ -13,6 +13,36 @@ too large), 3 (header or kind), 4 (noncanonical padding), 6 (hash not ready),
 5 (digest mismatch), and 0 (matched). These are internal datapath codes,
 not completion descriptors. Code 0 does not certify storage or durability.
 
+## Standalone frame-check RTL
+
+[`rtl/tidefs_frame_check.sv`](rtl/tidefs_frame_check.sv) implements the three
+combinational outputs above. It has no clock: the caller holds the beat
+index and sticky flags and supplies both digests. The hash engine, receipt
+latch, and storage adapter are **not** in this module.
+
+[`rtl/EmitFrameCheck.v`](rtl/EmitFrameCheck.v) walks the same three typed
+gate trees used by `FrameVerify`. Constants, slices, and additions retain
+their finite widths; an unsupported node fails generation. `check.sh` compares
+the generated source byte-for-byte with the checked-in module. To regenerate
+it alone, run `gateware/frame/rtl/emit.sh "$KOIKA_COQ_DIR"` and redirect
+stdout to a file in a private build directory.
+
+To simulate the checked-in RTL from the repository root, put Icarus Verilog
+(`iverilog` and `vvp`, tested with 13.0) on `PATH` and run:
+
+```sh
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+cargo run --quiet --locked -p tidefs-canonical-frame --example circuit_vectors > "$scratch/vectors.v" &&
+  python3 gateware/frame/rtl/replay.py "$scratch/vectors.v"
+```
+
+The simulation compares terminal status with the production Rust verifier's
+replay vectors and checks both sticky outputs on each sampled beat. Separate
+pin tests cover all 32 padding boundaries and fault priority when several
+errors coexist. This tests the emitted block; it is not an equivalence proof
+for SystemVerilog, a synthesis result, or a board test.
+
 ## Single-frame verifier
 
 `FrameVerify.v` captures the expected manifest and `(session, operation)` tag
@@ -276,12 +306,12 @@ one round before root completion, reuse with a different frame, an altered
 payload and nonzero padding. `HashCircuit.v` applies the pinned compiler
 theorem to this rule and the constant-propagated next-register circuits.
 It establishes one-step correspondence, not correctness of BLAKE3 for every
-input. The multi-slot controller, RTL emission and board integration remain
+input. The multi-slot controller, RTL emission for the scheduled engine, and board integration remain
 separate obligations.
 
 ## Recheck
 
-Use the repository's Rust toolchain, Coq 8.20.1 (`coqc` and `coqchk`), and
+Use Python 3, the repository's Rust toolchain, Coq 8.20.1 (`coqc` and `coqchk`), and
 Kôika `mit-plv/koika` at `8921e30434d9e351c49df84c9aa14e72b0456ad0`.
 `KOIKA_COQ_DIR` must contain `CircuitSemantics.vo`, `TypeInference.vo`,
 `Parsing.vo`, `Desugaring.vo`, `TypedSemantics.vo`,

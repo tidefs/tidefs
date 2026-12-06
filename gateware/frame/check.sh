@@ -11,12 +11,16 @@ trap 'rm -rf "$build"' EXIT
 modules="FrameCheck FrameReplay FrameHash HashCircuit HashReplay ReceiptMatch FrameVerify VerifyCircuit VerifyReplay JoinReplay StartReplay BeatBoundary"
 for m in $modules; do cp "$src/$m.v" "$build/"; done
 cp "$2" "$build/FrameVectors.v"
+cp "$src/rtl/EmitFrameCheck.v" "$build/"
 cd "$build"
 # Do not silently pass an empty or truncated vector stream.
 grep -qx 'Definition frame_vectors_complete := true.' FrameVectors.v
 grep -q '^Definition engine_payload_4032 ' FrameVectors.v
 grep -q '^Definition verify_wrong_digest_31 ' FrameVectors.v
-for m in $modules FrameVectors; do coqc -q -R "$koika" Koika "$m.v"; done
+for m in $modules EmitFrameCheck FrameVectors; do coqc -q -R "$koika" Koika "$m.v"; done
+# The checked-in standalone RTL must be exactly what the current circuit emits.
+python3 "$src/rtl/unquote.py" frame_rtl.out > frame.sv
+cmp frame.sv "$src/rtl/tidefs_frame_check.sv"
 # Keep the real file session in Rust while Coq reports sampled start pins.
 # Generate the receipt vectors only after the session has observed admission.
 (cd "$src/../.." && cargo run --quiet --locked -p tidefs-local-member --example join_vector -- "$koika" "$build") > JoinVector.v
