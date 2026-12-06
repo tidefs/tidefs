@@ -129,3 +129,10 @@ An old number cannot create a reservation, and a successful retry needs the
 same serial in an open row. The non-queuing acquisition preserves writer
 exclusion. The model assumes a correctly authenticated scope and an ordered
 committed log; it does not prove enrollment, TLS or leader election.
+
+`WriterRead.v` separates the authority's read from its later publication at the
+holder. A staged response requires an open writer and an exact applied root;
+a closing writer cannot stage bytes. Once the holder recalls the serial, later
+events cannot make even a previously staged response publishable. The model
+assumes the leader barrier, the authenticated reply and the frame reader; it
+does not prove consensus, TLS or device durability.
