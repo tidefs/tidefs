@@ -358,3 +358,54 @@ fn identical_frame_reference_in_another_pool_is_still_a_miss() {
     read.finish().unwrap().publish(&mut dst).unwrap();
     assert_eq!(dst, [0x71]);
 }
+
+#[test]
+fn owned_block_publication_rechecks_the_read_grant() {
+    use tidefs_delegation_rpc::{GateError, Recall, INLINE_BLOCK_BYTES};
+    let dir = tempfile::tempdir().unwrap();
+    let (frame, bytes) = frame(0, 3, 0x31);
+    let a = holder(dir.path(), scope(1), 8, &[frame]);
+    let b = holder(dir.path(), scope(2), 8, &[frame]);
+    let cache = VolumeCache::default();
+    let cold = VolumeCache::default();
+    let read = |cache, h| {
+        miss(cache, h, 0, INLINE_BLOCK_BYTES)
+            .stage(vec![frame], &bytes)
+            .unwrap()
+    };
+    let mut owned = read(&cache, &a).publish_owned().unwrap();
+    assert_eq!(owned.len(), INLINE_BLOCK_BYTES);
+    assert_eq!(&owned[..MAX_PAYLOAD], &[0x31; MAX_PAYLOAD]);
+    assert!(owned[MAX_PAYLOAD..].iter().all(|b| *b == 0));
+    owned.fill(0x55); // The caller owns a block, not the shared immutable frame.
+    let InlineLookup::Hit(hit) = cache.inline(&a, Nz::MIN, 0, INLINE_BLOCK_BYTES).unwrap() else {
+        panic!("missing resident block")
+    };
+    let fill = read(&cold, &a);
+    let recall = Recall {
+        scope: scope(1),
+        grant: Nz::MIN,
+        correlation: Nz::new(9).unwrap(),
+        term: Nz::MIN,
+        config: Nz::MIN,
+    };
+    assert!(a.recall(&recall).unwrap().is_none());
+    assert!(matches!(
+        hit.publish_owned(),
+        Err(CacheReadError::Gate(GateError::Retired))
+    ));
+    assert!(a.recall(&recall).unwrap().is_none());
+    assert!(matches!(
+        fill.publish_owned(),
+        Err(CacheReadError::Gate(GateError::Retired))
+    ));
+    assert!(a.recall(&recall).unwrap().is_some());
+    assert!(matches!(
+        cold.inline(&b, Nz::MIN, 0, 0).unwrap(),
+        InlineLookup::Miss(_)
+    ));
+    let InlineLookup::Hit(other) = cache.inline(&b, Nz::MIN, 0, 1).unwrap() else {
+        panic!("lost other reader's hit")
+    };
+    assert_eq!(other.publish_owned().unwrap(), [0x31]);
+}
