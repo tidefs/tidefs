@@ -40,7 +40,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                 'TrimWrite.trim_exact', 'TrimWrite.stable_trim', 'TrimWrite.write_publishes', 'TrimWrite.trim_receipt', 'TrimWrite.wire_exact',
                 'MappedZero.ordinary_exact', 'MappedZero.zero_mapping', 'MappedZero.zero_present_exact', 'MappedZero.zero_hole_exact',
                 'VolumeResize.last_sufficient', 'VolumeResize.noop_no_mutation', 'VolumeResize.protected_no_mutation',
-                'VolumeResize.changed_budget', 'VolumeResize.growth_preserves']
+                'VolumeResize.changed_budget', 'VolumeResize.growth_preserves',
+                'VolumeResize.observe_exact', 'VolumeResize.mixed_no_writer', 'VolumeResize.change_requires_clean']
     (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding FileWindow DenseSeek DenseResize SparseWrite CarryWrite TrimWrite MappedZero VolumeResize.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
@@ -64,6 +65,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                                ('trim-publish', destination / 'trim_publish.inc'),
                                ('zero-mapping', destination / 'zero_mapping.inc'),
                                ('volume-resize', destination / 'volume_resize.inc'),
+                               ('resize-admission', destination / 'resize_admission.inc'),
                                ('pin-sweep', destination / 'pin_sweep.inc'),
                                ('handle-serial', destination / 'handle_serial.inc'),
                                ('pin-external', adapter / 'pin_external.inc'),

@@ -32,3 +32,27 @@ Definition render := "match (same, cut, grow) {
     (false, false, false) => " ++arm (plan false false false)++ ",
 }".
 Redirect "volume-resize" Eval vm_compute in render.
+
+(* Given a verified live row, a plan can be Same, a budgeted change, or a
+   protected tail. Observe requires no writable catalog, Change does. *)
+Inductive admission := Observe | DenyRetired | Change | RefusePlan.
+Definition admit a (mixed:bool) := match a with
+ | Same=>Observe | _=>if mixed then DenyRetired else
+   match a with Protected=>RefusePlan | _=>Change end end.
+Theorem observe_exact a m : admit a m=Observe <-> a=Same.
+Proof. destruct a,m;cbn;intuition congruence. Qed.
+Theorem mixed_no_writer a : admit a true<>Change.
+Proof. destruct a;discriminate. Qed.
+Theorem change_requires_clean a m : admit a m=Change <->
+ (a=Extend \/ a=Catalog) /\ m=false.
+Proof. destruct a,m;cbn;intuition congruence. Qed.
+Definition branch_code d := match d with
+ | Observe=>"return Ok(view.stamp())" | DenyRetired=>"return Err(record.refusal(DatasetId(*id)))"
+ | Change=>"change" | RefusePlan=>"return Err(e)" end.
+Definition render_admission := "match (plan, retired.first_key_value()) {
+    (Ok(None), _) => " ++ branch_code (admit Same false) ++ ",
+    (_, Some((id, record))) => " ++ branch_code (admit Catalog true) ++ ",
+    (Ok(Some(change)), None) => " ++ branch_code (admit Extend false) ++ ",
+    (Err(e), None) => " ++ branch_code (admit Protected false) ++ ",
+}".
+Redirect "resize-admission" Eval vm_compute in render_admission.

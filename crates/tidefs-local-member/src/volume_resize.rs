@@ -2,13 +2,12 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Plan {
-    Same,
+enum Change {
     Catalog,
     Extend { ordinal: u64, len: usize },
 }
 impl Volume {
-    fn resize_plan(&self, capacity: u64) -> Result<Plan, Error> {
+    fn resize_plan(&self, capacity: u64) -> Result<Option<Change>, Error> {
         // Recovery validated every placement against the old capacity. The
         // last mapped ordinal therefore gives the greatest protected end.
         let tail = self
@@ -32,15 +31,15 @@ impl Volume {
             Catalog,
         }
         match include!("volume_resize.inc") {
-            Action::Same => Ok(Plan::Same),
+            Action::Same => Ok(None),
             Action::Protected => Err(Error::VolumeTailAllocated),
-            Action::Catalog => Ok(Plan::Catalog),
+            Action::Catalog => Ok(Some(Change::Catalog)),
             Action::Extend => {
                 let (ordinal, _) = tail.ok_or(Error::InvalidVolume)?;
-                Ok(Plan::Extend {
+                Ok(Some(Change::Extend {
                     ordinal,
                     len: chunk_len(capacity, ordinal)?,
-                })
+                }))
             }
         }
     }
@@ -56,18 +55,23 @@ impl LocalPool {
         capacity: u64,
     ) -> Result<RootStamp, Error> {
         valid_capacity(capacity)?;
-        let (pending, plan) =
-            PendingTakeover::inspect(path, identity, expectation.into(), |view| {
-                match view.catalog.get(&id.0) {
-                    None => Err(Error::VolumeNotFound),
-                    Some(Dataset::Filesystem(_)) => Err(Error::ExpectedVolume),
-                    Some(Dataset::Volume(v)) => v.resize_plan(capacity),
-                }
-            })?;
-        let frames = match plan {
-            Plan::Same => return Ok(pending.root.stamp),
-            Plan::Catalog => 2,
-            Plan::Extend { .. } => 4,
+        let member = MemberReader::open_exclusive_synced(path, identity)?;
+        let (scanned, view, retired) =
+            member.inspect_catalog(expectation.into(), CatalogUse::VerifyRetirements)?;
+        let volume = view.live_volume(id, &retired)?;
+        let plan = volume.resize_plan(capacity);
+        // Return a verified no-op receipt before constructing a pending writer.
+        // No mixed catalog may be re-encoded from its live subset.
+        let change = include!("resize_admission.inc");
+        let frames = match change {
+            Change::Catalog => 2,
+            Change::Extend { .. } => 4,
+        };
+        let pending = PendingTakeover {
+            root: view.root,
+            first_free: view.first_free,
+            scanned,
+            member,
         };
         let (mut owner, ()) = pending.finish(
             frames,
@@ -79,10 +83,10 @@ impl LocalPool {
         let Some(Dataset::Volume(v)) = edit.catalog.get_mut(&id.0) else {
             return Err(Error::ReadbackMismatch);
         };
-        if v.resize_plan(capacity)? != plan {
+        if v.resize_plan(capacity)? != Some(change) {
             return Err(Error::ReadbackMismatch);
         }
-        if let Plan::Extend { ordinal, len } = plan {
+        if let Change::Extend { ordinal, len } = change {
             let placement = v.chunks.get(&ordinal).ok_or(Error::InvalidVolume)?;
             let mut bytes = owner.member.reader().read_frame(placement)?;
             bytes.resize(len, 0);

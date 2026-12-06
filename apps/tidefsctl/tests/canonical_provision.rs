@@ -1488,3 +1488,102 @@ fn repair_names_both_rotation_witnesses_without_replacing_either() {
         assert!(why.contains(&format!("{parity} root pair is mid-rotation (primary: generation {}, backup: generation {g}); no descriptor copies repaired",g-2)),"{why}");
     }
 }
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn resize_can_confirm_but_not_change_a_live_volume_beside_a_retirement() {
+    use tidefs_canonical_frame::FRAME_BYTES as B;
+    use tidefs_local_member::{MemberIdentity, MemberReader};
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut image=zstd::bulk::decompress(include_bytes!("../../../crates/tidefs-local-member/tests/fixtures/live-volume-with-retirement.img.zst"),2293760).unwrap();
+    // Leave only one valid copy of the retirement tip: even a descriptor repair
+    // would be an observable write for this otherwise unchanged request.
+    image[2 * B..3 * B].fill(0);
+    fs::write(&path, &image).unwrap();
+    let pool = "07".repeat(16);
+    let member = "08".repeat(16);
+    let live = "04".repeat(16);
+    let retired = "06".repeat(16);
+    let status = report(cli(
+        t.path(),
+        &[
+            "pool",
+            "status",
+            &pool,
+            "--canonical-member",
+            &member,
+            "--devices",
+            "member",
+            "--json",
+        ],
+    ));
+    let digest = status["root_digest"].as_str().unwrap();
+    let generation = status["generation"].as_u64().unwrap();
+    assert_eq!(generation, 7);
+    let resize = |id: &str, capacity: u64, floor: u64, digest: &str| {
+        let before = fs::read(&path).unwrap();
+        let output = cli(
+            t.path(),
+            &[
+                "volume",
+                "resize",
+                &format!("{pool}/{id}"),
+                "--size",
+                &capacity.to_string(),
+                "--minimum-generation",
+                &floor.to_string(),
+                "--expected-root-digest",
+                digest,
+                "--canonical-member",
+                &member,
+                "--devices",
+                "member",
+                "--json",
+            ],
+        );
+        let row: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(row["ok"], output.status.success());
+        assert!(
+            fs::read(&path).unwrap() == before,
+            "resize changed member bytes"
+        );
+        row
+    };
+    let same = resize(&live, 16384, generation, digest);
+    assert_eq!(same["ok"], true, "{same}");
+    assert_eq!(same["generation"], generation);
+    assert_eq!(same["root_digest"], digest);
+    assert_eq!(same["volume_capacity_bytes"], 16384);
+    let refusal = |response: Value, why: &str| {
+        assert!(
+            response["ok"] == false && response["error"].as_str().is_some_and(|s| s.contains(why)),
+            "{response}"
+        )
+    };
+    refusal(resize(&live, 20480, generation, digest), &retired);
+    refusal(resize(&retired, 16384, generation, digest), &retired);
+    refusal(
+        resize(&live, 16384, generation, &"00".repeat(32)),
+        "RootDigestMismatch",
+    );
+    refusal(
+        resize(&live, 16384, generation + 1, digest),
+        "RootBelowFloor",
+    );
+    let _shared = MemberReader::open(
+        &path,
+        MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        },
+    )
+    .unwrap();
+    refusal(resize(&live, 16384, generation, digest), "MemberBusy");
+    drop(_shared);
+    // Knowing the catalog capacity alone is not a receipt for a verified root.
+    let at = image.windows(512).position(|w| w == [0x5a; 512]).unwrap();
+    image[at] ^= 1;
+    fs::write(&path, &image).unwrap();
+    refusal(resize(&live, 16384, generation, digest), "DigestMismatch");
+}
