@@ -70,7 +70,10 @@ after write, `sync_all` and verified readback through the locked member. The
 session releases the 64-byte record only after observing admission. This is the
 file backend's fence, not a physical power-loss qualification or a committed
 namespace update. This synchronous path permits one outstanding preparation
-and requires a fresh session ID from its caller.
+and requires a fresh session ID from its caller. The session owns the locked
+writer. `try_finish` returns it only after every submitted command has been
+taken and neither the session nor the writer was fenced. Reset quarantines the
+whole session; timeout or link loss must be reported through `quarantine`.
 
 The [receipt substep proof](../../proofs/frame-join/README.md) applies to the
 `ReceiptMatch.receipt_next` expression which writes `ReceiptSeen`. Its pins
@@ -144,14 +147,19 @@ tick. These results do not validate a physical device.
 and with a receipt for identical bytes written to a second extent. While the
 file session is still open, `StartReplay.v` runs scheduled start transactions
 and returns the input and both complete output offers of each tick to Rust. The
-host releases neither receipt for a refused start, a concurrent reset, a busy
-slot, or a start with a different dataset. The host hands off the first receipt;
+host withholds receipts for a refused start, a busy slot, or a start with a
+different dataset. The host hands off the first receipt;
 the verifier must consume it with the frame, offer the exact stable result,
 and accept a take before the second start can succeed. Holding the result
 or resetting to idle does not let the host retire the first command. A late
 abort request cannot undo its stable result; an addressed abort on the second
 command returns `Aborted`, not `StableLocal`. No reset separates the two
-commands. This is a simulator boundary, not a physical board. The early
+commands. On the third command, reset wins over a take while a framing error
+is held. The host rejects both a delayed file receipt and a stale take. The
+third command and another queued write remain unresolved; the first two do
+not reappear. This tests the simulator boundary, not a physical board.
+
+The early
 receipt arrives with the first data word; block halves then arrive on
 consecutive ticks. A second case sends the receipt between block halves while
 data-valid is clear, the length is one byte and LAST is asserted. The receipt

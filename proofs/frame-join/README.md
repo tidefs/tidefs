@@ -59,8 +59,7 @@ second handoff. A full table refuses another preparation.
 An abort request prevents further handoff but does not revoke bytes already
 handed to the transport or make the entry reusable. Only `observe_take` frees
 the entry. The terminal offer must name the live session, operation and
-ticket; take must be high
-with reset low; and the next offer must be idle. Stable-local also requires
+ticket; take must be high with reset low; and the next offer must be idle. Stable-local also requires
 a prior receipt handoff and the expected digest. Reset makes the slot idle
 but is not a take. A late event for the old operation cannot affect its
 replacement. These host checks do not prove board admission.
@@ -71,7 +70,12 @@ the sampled input, and beat-ready on the next offer. It also compares all 945
 command bits with the live binding. Beat-ready alone is not enough: a busy
 verifier can already be waiting for another word. The driver must deliver
 consecutive observations from the same slot and session, retain handed-off
-bytes across backpressure, and quarantine unresolved work on reset.
+bytes across backpressure, and report reset even on ticks with no start or
+take. A sampled reset or explicit `quarantine` permanently stops preparation,
+receipt handoff and retirement in that file session. `outstanding` lists the
+remaining bindings for reconciliation; it does not report durable outcomes.
+Dropping the session closes the writer instead of returning it. Reopening
+media is not a substitute for draining and isolating a real DMA device.
 
 For a matching binding, the renderer emits the byte order from `ReceiptABI.v`.
 `FileDelivery.wire_exact` proves that those 64 bytes fill the gateware fields

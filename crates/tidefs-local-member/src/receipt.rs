@@ -25,8 +25,11 @@ enum ReceiptState {
 /// A caller may not start a second incarnation under the same ID. Operation
 /// numbers are local to this session and never wrap. Only one prepared write
 /// may borrow its append-only member at a time.
-pub struct ReceiptSession<'a> {
-    writer: &'a mut FreshMember,
+pub struct ReceiptSession {
+    // Own the locked writer. Dropping or forgetting a live session cannot
+    // return this capability to the caller. Only a clean finish does that.
+    writer: FreshMember,
+    quarantined: bool,
     id: NonZeroU64,
     watermark: u64,
     slots: Vec<Slot>,
@@ -154,10 +157,11 @@ pub struct SubmittedFrame<'a>(PreparedFrame<'a>);
 pub struct LocalReceipt(WriteBinding);
 
 impl FreshMember {
-    pub fn receipt_session(&mut self, fresh_id: NonZeroU64) -> Result<ReceiptSession<'_>, Error> {
+    pub fn receipt_session(self, fresh_id: NonZeroU64) -> Result<ReceiptSession, Error> {
         self.require_writer()?;
         Ok(ReceiptSession {
             writer: self,
+            quarantined: false,
             id: fresh_id,
             watermark: 0,
             slots: Vec::with_capacity(RECEIPT_SLOTS),
@@ -165,8 +169,51 @@ impl FreshMember {
     }
 }
 
-impl ReceiptSession<'_> {
+impl ReceiptSession {
+    fn live(&self) -> Result<(), Error> {
+        self.writer.require_owner()?;
+        if self.quarantined {
+            Err(Error::ReceiptSessionQuarantined)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Stop the session on timeout or loss of the transport. This is a one-way
+    /// transition, not proof of DMA containment or of the fate of a file write.
+    pub fn quarantine(&mut self) -> Result<(), Error> {
+        self.writer.require_owner()?;
+        self.quarantined = true;
+        Ok(())
+    }
+
+    /// Report sampled control even when there is no command or result. Reset
+    /// wins before looking up any binding; the whole incarnation is lost.
+    pub fn observe_control(&mut self, sampled: &VerifyInput) -> Result<(), Error> {
+        if sampled[32] & 8 != 0 {
+            self.quarantine()?;
+        }
+        self.live()
+    }
+
+    /// Volatile reconciliation inventory, never a set of successful writes.
+    pub fn outstanding(&self) -> impl ExactSizeIterator<Item = &WriteBinding> {
+        self.slots.iter().map(|slot| &slot.submitted)
+    }
+
+    /// Return the locked writer only when all file-adapter entries have been
+    /// taken and neither the session nor the writer was fenced. On failure
+    /// the caller retains the session, including its unresolved bindings.
+    pub fn try_finish(self) -> Result<FreshMember, Box<Self>> {
+        if self.quarantined || !self.slots.is_empty() || self.writer.require_writer().is_err() {
+            Err(Box::new(self))
+        } else {
+            Ok(self.writer)
+        }
+    }
+
     pub fn prepare(&mut self, key: FrameKey, payload: &[u8]) -> Result<PreparedFrame<'_>, Error> {
+        self.live()?;
         if self.slots.len() == RECEIPT_SLOTS {
             return Err(Error::ReceiptSlotsFull);
         }
@@ -190,7 +237,7 @@ impl ReceiptSession<'_> {
         };
         Ok(PreparedFrame {
             slots: &mut self.slots,
-            writer: self.writer,
+            writer: &mut self.writer,
             binding,
             image,
         })
@@ -198,7 +245,7 @@ impl ReceiptSession<'_> {
 
     fn index(&self, binding: &WriteBinding) -> Result<usize, Error> {
         // A forked process inherits a copy of the table, not a second credit.
-        self.writer.require_owner()?;
+        self.live()?;
         self.slots
             .iter()
             .position(|s| s.submitted == *binding)
@@ -220,6 +267,7 @@ impl ReceiptSession<'_> {
         sampled: &VerifyInput,
         after: u8,
     ) -> Result<(), Error> {
+        self.observe_control(sampled)?;
         let entry = self.entry(binding)?;
         // Start-ready alone -> beat-ready alone. A busy slot also asserts
         // beat-ready, so the second offer cannot establish a start by itself.
@@ -280,6 +328,7 @@ impl ReceiptSession<'_> {
         sampled: &VerifyInput,
         after: &VerifyOffer,
     ) -> Result<JoinResult, Error> {
+        self.observe_control(sampled)?;
         let i = self.index(binding)?;
         let slot = &self.slots[i];
         let mut idle = [0; 57];

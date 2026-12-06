@@ -90,8 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ordinal: 7,
     };
     let data = b"local fence, not a published root";
-    let mut store =
-        FreshMember::create_new(&path, id, 2 * LABEL_AREA_BYTES + 2 * FRAME_BYTES as u64)?;
+    let store = FreshMember::create_new(&path, id, 2 * LABEL_AREA_BYTES + 4 * FRAME_BYTES as u64)?;
     let mut session = store.receipt_session(NonZeroU64::new(0xabcd000123451234).unwrap())?;
     let discarded = session.prepare(key, b"never submitted")?.binding();
     let prepared = session.prepare(key, data)?;
@@ -112,6 +111,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let prepared = session.prepare(key, data)?;
     let b2 = prepared.binding();
     let other = prepared.submit().persist()?;
+    let third = session.prepare(key, data)?;
+    let b3 = third.binding();
+    let delayed = third.submit().persist()?;
+    let fourth = session.prepare(key, data)?;
+    let b4 = fourth.binding();
+    let _waiting = fourth.submit().persist()?;
+    let tag3 = (u128::from(b3.operation.get()) << 64) | u128::from(b3.session.get());
     let tag = (u128::from(b.operation.get()) << 64) | u128::from(b.session.get());
     let tag2 = (u128::from(b2.operation.get()) << 64) | u128::from(b2.session.get());
     let manifest = format!(
@@ -134,12 +140,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "StartVector",
         &format!("start_observations {args}"),
     )?;
-    let [refused, reset, foreign, accepted, busy] = starts.as_slice() else {
-        return Err(io::Error::other("expected five start observations").into());
+    let [refused, foreign, accepted, busy] = starts.as_slice() else {
+        return Err(io::Error::other("expected four start observations").into());
     };
     for (row, binding, receipt, mismatch) in [
         (refused, &b, &receipt, false),
-        (reset, &b, &receipt, false),
         (foreign, &b, &receipt, true),
         (busy, &b2, &other, false),
     ] {
@@ -170,28 +175,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &koika,
         "NextVector",
         &format!(
-            "next_observation {manifest} [{words}] {tag:#x} {} {} {} {tag2:#x} {} {}",
+            "next_observation {manifest} [{words}] {tag:#x} {} {} {} {tag2:#x} {} {} {tag3:#x} {} {}",
             b.ticket,
             b.handle,
             le(&record),
             b2.ticket,
-            b2.handle
+            b2.handle, b3.ticket, b3.handle
         ),
     )?;
-    let [held, reset_take, taken, next, aborted] = next.as_slice() else {
+    let [held, taken, next, aborted, third_start, reset, late] = next.as_slice() else {
         return Err(io::Error::other("incomplete terminal trace").into());
     };
-    for no_transfer in [held, reset_take] {
-        assert!(matches!(
-            session.observe_take(
-                &b,
-                &no_transfer.before,
-                &no_transfer.sampled,
-                &no_transfer.after
-            ),
-            Err(Error::InvalidJoinTransfer)
-        ));
-    }
+    assert!(matches!(
+        session.observe_take(&b, &held.before, &held.sampled, &held.after),
+        Err(Error::InvalidJoinTransfer)
+    ));
     assert!(matches!(
         session.observe_take(&b2, &taken.before, &taken.sampled, &taken.after),
         Err(Error::ReceiptBindingMismatch)
@@ -223,10 +221,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_ne!(b.operation, b2.operation);
     assert_ne!(b.ticket, b2.ticket);
     assert_ne!(b.handle, b2.handle);
-    drop(store);
+    session.observe_start(
+        &b3,
+        third_start.before_controls(),
+        &third_start.sampled,
+        third_start.after_controls(),
+    )?;
+    assert!(matches!(
+        session.observe_take(&b3, &reset.before, &reset.sampled, &reset.after),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    // The local file already contains the third image. Neither its receipt
+    // nor a subsequently delivered terminal event can settle the old Join.
+    assert!(matches!(
+        session.take_receipt(&b3, &delayed),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    assert!(matches!(
+        session.observe_take(&b3, &late.before, &late.sampled, &late.after),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    let unresolved = session
+        .try_finish()
+        .err()
+        .ok_or_else(|| io::Error::other("restarted after reset"))?;
+    let pending = unresolved.outstanding().collect::<Vec<_>>();
+    assert_eq!(pending.len(), 2);
+    assert!(pending.contains(&&b3) && pending.contains(&&b4));
+    drop(unresolved);
     let reopened = MemberReader::open(&path, id)?;
     assert_eq!(&reopened.read_frame(&b.placement)?[..], data);
     assert_eq!(&reopened.read_frame(&b2.placement)?[..], data);
+    assert_eq!(&reopened.read_frame(&b3.placement)?[..], data);
     println!("From Koika Require Import TypedSemantics.\nRequire Import FrameReplay JoinReplay.\nImport ListNotations.\nOpen Scope N_scope.");
     println!(
         "Definition from_file := histories {manifest} [{words}] {tag:#x} {} {} {} {tag2:#x} {} {} {} {}.",

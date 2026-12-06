@@ -65,6 +65,7 @@ pub enum Error {
     ReceiptBindingMismatch,
     ReceiptSlotsFull,
     ReceiptNotAdmitted,
+    ReceiptSessionQuarantined,
     ReceiptUnavailable,
     InvalidJoinTransfer,
     ReadbackMismatch,
@@ -347,8 +348,7 @@ mod tests {
             pool: [1; 16],
             member: [2; 16],
         };
-        let mut writer =
-            FreshMember::create_new(&path, id, 2 * LABEL_AREA_BYTES + 2 * BLOCK).unwrap();
+        let writer = FreshMember::create_new(&path, id, 2 * LABEL_AREA_BYTES + 2 * BLOCK).unwrap();
         let key = FrameKey {
             kind: Kind::Data,
             object: ObjectId([3; 16]),
@@ -380,7 +380,7 @@ mod tests {
             .unwrap();
         session.take_receipt(&first, &confirmed).unwrap();
         assert!(matches!(
-            writer.persist_frame(key, b"other"),
+            session.prepare(key, b"other"),
             Err(Error::WriterFenced)
         ));
         let mut data = [0; 5];

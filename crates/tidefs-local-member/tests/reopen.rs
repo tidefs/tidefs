@@ -54,7 +54,7 @@ fn terminal(binding: &WriteBinding, code: u8) -> (VerifyOffer, VerifyInput, Veri
 fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
-    let mut store = FreshMember::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 2 * BLOCK).unwrap();
+    let store = FreshMember::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 2 * BLOCK).unwrap();
     let epoch = NonZeroU64::new(0x0123_4567_89ab_cdef).unwrap();
     let mut session = store.receipt_session(epoch).unwrap();
     let abandoned = session.prepare(KEY, b"dropped").unwrap().binding();
@@ -151,6 +151,13 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
     ));
     let second_record = session.take_receipt(&b, &second).unwrap();
     assert_ne!(first_record, second_record);
+    let (other, take, idle) = terminal(&b, 0);
+    session.observe_take(&b, &other, &take, &idle).unwrap();
+    let mut store = session.try_finish().ok().expect("drained session");
+    assert!(matches!(
+        store.persist_frame(KEY, b"full"),
+        Err(Error::NoSpace)
+    ));
     drop(store);
     let reader = MemberReader::open(&path, ID).unwrap();
     for (record, binding) in [(first_record, a), (second_record, b)] {
@@ -167,7 +174,7 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
 fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
-    let mut store = FreshMember::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 17 * BLOCK).unwrap();
+    let store = FreshMember::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 17 * BLOCK).unwrap();
     let mut session = store.receipt_session(NonZeroU64::MIN).unwrap();
     let mut pending = Vec::new();
     for _ in 0..16 {

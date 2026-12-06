@@ -22,15 +22,14 @@ Definition start_observations m t ticket binding t2 ticket2 binding2 :=
   let b := join_start m t2 ticket2 binding2 in
   let active := start_tick fresh a in
   [observation fresh (join_start m t 0 binding); (* refused, not merely captured *)
-   observation fresh (N.setbit a 259);           (* simultaneous reset *)
    observation fresh (N.lxor a (2^571));         (* different dataset, same tag *)
    observation fresh a;
    observation active b].                        (* busy: ready for a beat, not a start *)
 
-(* Resume the first admitted slot with the receipt handed off by Rust. The
-   reset is a separate negative trace. Only a taken stable offer may lead to
-   the second start. A wrong offer withholds take rather than forcing idle. *)
-Definition next_observation m words t ticket binding record t2 ticket2 binding2 :=
+(* Resume the first slot with the receipt handed off by Rust. The third
+   command starts after both takes. Its framing error offers a terminal word;
+   reset competes with take. Only the final delayed callback is counterfactual. *)
+Definition next_observation m words t ticket binding record t2 ticket2 binding2 t3 ticket3 binding3 :=
   let slot := start_tick fresh (join_start m t ticket binding) in
   match joined_stream slot record words with
   | None => []
@@ -42,11 +41,18 @@ Definition next_observation m words t ticket binding record t2 ticket2 binding2 
     let cmd := join_start m t2 ticket2 binding2 in
     let second := start_tick taken cmd in
     let aborted := start_tick second (abort_input t2) in
+    let take2 := noise 0 1 32 in
+    let drained := start_tick aborted take2 in
+    let cmd3 := join_start m t3 ticket3 binding3 in
+    let third := start_tick drained cmd3 in
+    let short := start_tick third (noise 0 18 32) in
     [observation result 0;                    (* result held, not consumed *)
-     observation held (N.setbit take 259);    (* reset branch also looks idle *)
      observation held take;                   (* resume without reset *)
      observation taken cmd;
-     observation aborted (noise 0 1 32)] end.
+     observation aborted take2;
+     observation drained cmd3;
+     observation short (N.setbit take2 259);
+     observation short take2] end.
 
 (* Fixed-width hex avoids depending on Coq's decimal or list pretty printer.
    No expected admission decision is sent to the host. *)

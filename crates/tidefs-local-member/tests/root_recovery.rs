@@ -86,6 +86,65 @@ fn discovers_the_published_set_not_the_last_staged_frames() {
 }
 
 #[test]
+fn reset_quarantines_candidate_but_reopen_selects_the_published_root() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("member");
+    let mut w = create(&p);
+    let old = roots(&mut w, 1);
+    let stamp = w.publish_root(old).unwrap();
+    let mut session = w.receipt_session(NonZeroU64::MIN).unwrap();
+    let key = PoolTree::Catalog.key(ID.pool, NonZeroU64::new(2).unwrap());
+    let next = session.prepare(key, b"unpublished catalog").unwrap();
+    let b = next.binding();
+    let receipt = next.submit().persist().unwrap();
+    session.observe_start(&b, 4, &b.join_start(), 2).unwrap();
+    // Trying to finish early does not lose the outstanding binding or unlock
+    // the file. The observer still has to handle the reset that follows.
+    let mut session = session.try_finish().err().expect("pending operation");
+    assert!(matches!(MemberReader::open(&p, ID), Err(Error::MemberBusy)));
+    let mut bus = b.join_start();
+    bus[32] |= 8;
+    let mut foreign = b;
+    foreign.operation = NonZeroU64::new(99).unwrap();
+    assert!(matches!(
+        session.observe_start(&foreign, 2, &bus, 4),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    assert!(matches!(
+        session.take_receipt(&b, &receipt),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    assert!(matches!(
+        session.prepare(key, b"retry"),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    assert!(matches!(
+        session.request_abort(&b),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    assert!(matches!(
+        session.observe_control(&[0; 216]),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    let session = session
+        .try_finish()
+        .err()
+        .expect("reset cannot return writer");
+    assert!(session.outstanding().copied().eq([b]));
+    drop(session);
+    // This synchronous file carrier has no outstanding DMA. Do not recover
+    // the candidate just because its bytes and digest survive a reopen.
+    let reopened = read(&p);
+    assert_eq!(
+        reopened.read_frame(&b.placement).unwrap(),
+        b"unpublished catalog"
+    );
+    let selected = reopened.recover_root(stamp.generation.get()).unwrap();
+    assert_eq!(selected.stamp, stamp);
+    assert_eq!(selected.roots, old);
+}
+
+#[test]
 fn a_bad_latest_frame_or_loss_of_both_latest_checksums_never_falls_back() {
     let t = tempfile::tempdir().unwrap();
     let p = t.path().join("member");
