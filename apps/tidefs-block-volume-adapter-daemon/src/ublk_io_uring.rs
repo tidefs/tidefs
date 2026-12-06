@@ -7,10 +7,13 @@
 // pread/pwrite calls in BlockVolumeFileImage.
 #![allow(unsafe_code)]
 
+mod keep_size;
 mod write_mode;
 
 use std::collections::HashMap;
-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+use std::fs::File;
+use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::unix::fs::{FileExt, FileTypeExt};
 
 use io_uring::{cqueue, opcode, squeue, types, IoUring};
 
@@ -54,7 +57,7 @@ impl UblkIoCompletionResult {
 /// io_uring SQEs (`IORING_OP_READ`, `IORING_OP_WRITE`, `IORING_OP_FSYNC`).
 pub struct UblkIoUringDispatcher {
     ring: IoUring<squeue::Entry, cqueue::Entry>,
-    backing_fd: OwnedFd,
+    backing_fd: File,
     next_tag: u64,
     inflight: HashMap<u64, InflightOp>,
     /// Accumulated bytes read since construction.
@@ -142,7 +145,7 @@ impl UblkIoUringDispatcher {
             })?;
         Ok(Self {
             ring,
-            backing_fd,
+            backing_fd: File::from(backing_fd),
             next_tag: 0,
             inflight: HashMap::with_capacity(UBLK_IO_URING_DISPATCH_RING_ENTRIES as usize),
             bytes_read: 0,
@@ -572,39 +575,31 @@ impl UblkIoUringDispatcher {
         if offset > i64::MAX as u64 {
             return Err(UblkIoUringDispatcherError::InvalidDescriptor);
         }
-
+        let backing_error = |err: std::io::Error| {
+            UblkIoUringDispatcherError::BackingStoreError(crate::flush_receipt::raw_errno(&err))
+        };
+        let meta = self.backing_fd.metadata().map_err(backing_error)?;
+        // KEEP_SIZE is relative to the held file, not its name. The owner must
+        // exclude concurrent truncation until the last positioned write completes.
+        let len = if meta.is_file() {
+            keep_size::visible_bytes(meta.len(), offset, len)
+        } else if meta.file_type().is_block_device() {
+            len // Device capacity is not the inode's byte length.
+        } else {
+            return Err(UblkIoUringDispatcherError::UnsupportedOperation);
+        };
         let zeroes = [0_u8; 64 * 1024];
         let mut written = 0_u64;
         while written < len {
-            let remaining = (len - written) as usize;
-            let chunk = remaining.min(zeroes.len());
-            let write_offset = offset
+            let chunk = (len - written).min(zeroes.len() as u64) as usize;
+            let pos = offset
                 .checked_add(written)
+                .filter(|v| *v <= i64::MAX as u64)
                 .ok_or(UblkIoUringDispatcherError::InvalidDescriptor)?;
-            if write_offset > i64::MAX as u64 {
-                return Err(UblkIoUringDispatcherError::InvalidDescriptor);
-            }
-
-            // SAFETY: pwrite is a C FFI call; backing_fd is valid; zeroes
-            // is a Vec with at least chunk bytes; write_offset is a valid off_t.
-            let rc = unsafe {
-                libc::pwrite(
-                    self.backing_fd.as_raw_fd(),
-                    zeroes.as_ptr().cast(),
-                    chunk,
-                    write_offset as libc::off_t,
-                )
-            };
-            if rc < 0 {
-                let errno = std::io::Error::last_os_error()
-                    .raw_os_error()
-                    .unwrap_or(libc::EIO);
-                return Err(UblkIoUringDispatcherError::BackingStoreError(-errno));
-            }
-            if rc == 0 {
-                return Err(UblkIoUringDispatcherError::BackingStoreError(-libc::EIO));
-            }
-            written += rc as u64;
+            self.backing_fd
+                .write_all_at(&zeroes[..chunk], pos)
+                .map_err(backing_error)?;
+            written += chunk as u64;
         }
         Ok(())
     }
@@ -872,6 +867,60 @@ mod tests {
         assert_eq!(dispatcher.write_ops, 1);
         assert_eq!(dispatcher.flush_ops, 1);
         assert_eq!(dispatcher.read_ops, 1);
+    }
+
+    fn check_keep_size_fallback(op: InflightOp, offset: u64, length: u64) {
+        use std::os::unix::fs::FileExt;
+        let mut expected = vec![0xa7; 70009];
+        let file = create_tempfile_with_data(&expected);
+        let mut d = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+        let mode = libc::FALLOC_FL_KEEP_SIZE
+            | match op {
+                InflightOp::Discard => libc::FALLOC_FL_PUNCH_HOLE,
+                InflightOp::WriteZeroes => libc::FALLOC_FL_ZERO_RANGE,
+                _ => unreachable!(),
+            };
+        // Add an unsupported mode bit to force Linux to refuse fallocate on
+        // this disposable file. Verify the setup before exercising the fallback.
+        let unsupported = mode | (1 << 30);
+        // SAFETY: the test holds the live file descriptor and passes integer arguments only.
+        let rc = unsafe { libc::fallocate(file.as_raw_fd(), unsupported, 7, 1) };
+        assert_eq!(rc, -1);
+        assert!(UblkIoUringDispatcher::can_zero_fill_after_fallocate_errno(
+            std::io::Error::last_os_error().raw_os_error().unwrap()
+        ));
+        d.fallocate_or_zero_fill(op, offset, length, unsupported)
+            .unwrap();
+        assert_eq!(file.metadata().unwrap().len(), expected.len() as u64);
+        // Compute the byte oracle independently of the generated span.
+        for (i, b) in expected.iter_mut().enumerate() {
+            if (offset..offset + length).contains(&(i as u64)) {
+                *b = 0;
+            }
+        }
+        let mut actual = vec![0; expected.len()];
+        file.read_exact_at(&mut actual, 0).unwrap();
+        assert!(actual == expected, "wrong visible bytes after fallback");
+        assert_eq!(
+            (d.discard_ops, d.write_zeroes_ops, d.completed_ops),
+            (
+                u64::from(matches!(op, InflightOp::Discard)),
+                u64::from(matches!(op, InflightOp::WriteZeroes)),
+                1
+            )
+        );
+    }
+
+    #[test]
+    fn keep_size_fallback_discard_across_and_past_eof() {
+        check_keep_size_fallback(InflightOp::Discard, 7, 80000);
+        check_keep_size_fallback(InflightOp::Discard, 100000, 128);
+    }
+
+    #[test]
+    fn keep_size_fallback_write_zeroes_past_and_across_eof() {
+        check_keep_size_fallback(InflightOp::WriteZeroes, 100000, 128);
+        check_keep_size_fallback(InflightOp::WriteZeroes, 7, 80000);
     }
 
     #[test]
