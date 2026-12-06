@@ -17,6 +17,28 @@ fn size(slots: u64) -> u64 {
 }
 
 #[test]
+fn a_refused_overwrite_does_not_stage_even_one_frame() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut p = LocalPool::create_new(&path, ID, size(29)).unwrap();
+    p.create_filesystem(FS).unwrap();
+    p.create_file(FS, b"other", b"second").unwrap();
+    p.create_file(FS, b"records", b"neighbor").unwrap();
+    let stamp = p.set_file_contents(FS, b"other", b"first!").unwrap();
+    assert_eq!(p.view().unwrap().remaining_append_bytes(), 4 * B);
+    let before = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        p.set_file_contents(FS, b"other", b"wrong!"),
+        Err(Error::NoSpace)
+    ));
+    assert!(
+        std::fs::read(&path).unwrap() == before,
+        "refused overwrite changed member bytes"
+    );
+    assert_eq!(p.sync_directory(FS).unwrap(), stamp);
+}
+
+#[test]
 fn replacing_an_open_destination_publishes_one_name_but_preserves_the_old_handle() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");

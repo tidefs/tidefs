@@ -451,8 +451,8 @@ fn takeover_generation(g: NonZeroU64, frames: u64) -> Option<NonZeroU64> {
 fn takeover_budget(first: u64, next: u64, end: u64) -> Option<AppendRecovery> {
     include!("takeover_budget.inc")
 }
-fn takeover_fits(post: Option<u64>, frames: u64) -> bool {
-    include!("takeover_fits.inc")
+fn append_fits(remaining: Option<u64>, frames: u64) -> bool {
+    include!("append_fits.inc")
 }
 impl LocalPool {
     pub fn create_new(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
@@ -540,7 +540,7 @@ impl LocalPool {
             takeover_generation(g, mutation_frames).ok_or(Error::RootGenerationExhausted)?;
         let end = member.layout.backup();
         let (next, space) = view.append_frontier()?;
-        if !takeover_fits(space.post_takeover_append_bytes, mutation_frames) {
+        if !append_fits(space.post_takeover_append_bytes, mutation_frames) {
             return Err(Error::NoSpace);
         }
         drop(view);
@@ -630,7 +630,14 @@ impl LocalPool {
     }
     fn reserve(&self, frames: u64) -> Result<(), Error> {
         self.member.require_writer()?;
-        if frames > (self.member.member.layout.backup() - self.member.next) / BLOCK {
+        let available = self
+            .member
+            .member
+            .layout
+            .backup()
+            .checked_sub(self.member.next)
+            .ok_or(Error::InvalidAllocation)?;
+        if !append_fits(Some(available), frames) {
             Err(Error::NoSpace)
         } else {
             Ok(())
