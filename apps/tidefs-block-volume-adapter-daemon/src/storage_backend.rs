@@ -178,6 +178,12 @@ pub trait BlockVolumeStorageBackend {
     /// Flush all pending writes to durable storage.
     fn flush(&mut self) -> Result<(), BackendError>;
 
+    /// Called only at the final shutdown barrier after stopping the device and
+    /// draining requests. Default backends need their usual durability flush.
+    fn final_flush(&mut self) -> Result<(), BackendError> {
+        self.flush()
+    }
+
     /// Discard a range of blocks (may be a no-op for some backends).
     fn discard_blocks(
         &mut self,

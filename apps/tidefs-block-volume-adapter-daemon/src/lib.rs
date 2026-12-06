@@ -20,6 +20,8 @@ pub mod signal_shutdown;
 
 // Re-export modules for integration tests
 mod block_device_validation;
+#[cfg(feature = "delegated-volume")]
+pub mod delegated_device;
 pub mod shutdown;
 pub mod storage_backend;
 pub mod ublk_completion;

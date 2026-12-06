@@ -540,3 +540,41 @@ a new reader checks both blocks. A later recall prevents a staged 4 KiB hit
 from copying into the destination. This exercises the cluster RPCs with three
 processes on one host. It does not attach a Linux block device or certify guest
 flush, reset, multi-block atomicity or a storage power-loss boundary.
+
+### Delegated writer at the Linux block queue
+
+The optional `delegated-volume` library entry point `run_delegated_device`
+uses the daemon's existing `run_ublk_live_device` loop. Its private storage
+backend exposes the 32 KiB inline volume as eight 4 KiB blocks, with one fresh
+queue, depth one, no reconnect, no discard and no raw-fd bypass. Provisioning
+and acquiring a fresh write grant are the caller's responsibility. The CLI
+does not attach this backend.
+
+An attachment takes the holder's single write pin **before** device setup. A
+previously used writer cannot start a new attachment at operation ID one or
+reset the current root by replaying the offer. Each write saves its complete
+operand before sending it. Reads use the latest committed root. Until an exact
+write decision arrives there is no successful guest flush, read or second
+write. The daemon tries the same operand on the other configured voters before
+reporting failure and requesting shutdown. Flush does not invent a storage
+barrier: the single queue has no write-back cache and all prior successful
+writes already have committed receipts. An applied Raft index is not reported
+as a txg root pointer.
+
+A separate thread polls for recall even when the device is idle. Recall closes
+the gate and requests shutdown; it does not release the pin. Clean teardown
+requires the existing carrier's successful drain, final check for unresolved
+or failed writes, STOP and DEL. The caller must **also** confirm quiescence
+of external consumers (including mounts, mappings and VM caches) before the
+attachment retires the serial and drops its pin. Dropping the queue, failing
+that confirmation, losing the process or an uncertain device teardown leaves
+the grant unavailable to a successor. After successful local teardown the
+holder still needs a committed return; the function does not manufacture one.
+
+The `process_trio::block_queue` test runs the queue over authenticated sockets
+on one host. It checks lost-reply recovery, refusal to flush with an unknown
+write, and that recall cannot release even a fully committed queue until the
+lifetime pin drains. A failed consumer confirmation still blocks return. The
+Linux daemon builds against this same queue for ARM64; this check does not run
+ublk, prove that a particular consumer is gone, or qualify guest FUA, kernel
+buffer invalidation, hardware persistence or power-loss recovery.

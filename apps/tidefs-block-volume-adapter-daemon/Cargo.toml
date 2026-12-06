@@ -13,6 +13,9 @@ authors.workspace = true
 description = "TideFS block-volume adapter daemon for live ublk serving and host/device boundary checks"
 
 [dependencies]
+tidefs-pool-log = { path = "../../crates/tidefs-pool-log", optional = true }
+tidefs-delegation-rpc = { path = "../../crates/tidefs-delegation-rpc", optional = true }
+tokio = { workspace = true, features = ["rt", "net", "time"], optional = true }
 tidefs-local-member = { path = "../../crates/tidefs-local-member" }
 tidefs-canonical-frame = { path = "../../crates/tidefs-canonical-frame" }
 libc = "0.2"
@@ -28,6 +31,7 @@ tidefs-local-object-store = { workspace = true }
 tidefs-types-package-profile-catalog = { workspace = true }
 
 [features]
+delegated-volume = ["dep:tidefs-pool-log", "dep:tidefs-delegation-rpc", "dep:tokio"]
 ublk-host = []
 
 [[bin]]

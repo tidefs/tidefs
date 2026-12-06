@@ -2362,12 +2362,15 @@ dependencies = [
  "tidefs-canonical-frame",
  "tidefs-cluster",
  "tidefs-dataset-lifecycle",
+ "tidefs-delegation-rpc",
  "tidefs-local-filesystem",
  "tidefs-local-member",
  "tidefs-local-object-store",
+ "tidefs-pool-log",
  "tidefs-pool-runtime",
  "tidefs-types-package-profile-catalog",
  "tidefs-ublk-abi",
+ "tokio",
 ]
 
 [[package]]
