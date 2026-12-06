@@ -15,6 +15,8 @@ mod leaf;
 mod mount_space;
 pub use mount_space::MountSpace;
 mod pool;
+mod pool_join;
+pub use pool_join::{FileJoinPort, JoinEdge};
 mod receipt;
 mod receipt_queue;
 pub use receipt_queue::{ReceiptOffer, ReceiptPositions};
@@ -88,6 +90,7 @@ pub enum Error {
     CompletionQueueFull,
     CompletionPositionExhausted,
     InvalidJoinCompletion,
+    JoinFailed(JoinStatus),
     ReadbackMismatch,
     MemberBusy,
     UnsupportedBacking,

@@ -347,6 +347,22 @@ fenced. Reopen still selects the published root, not the abandoned frame.
 This path is software only; it does not dispatch to a physical FPGA. Raw
 `FreshMember` writes remain available below the pool transaction boundary.
 
+**Clocked Join in a fresh file pool.** `LocalPool::create_new_with_file_port`
+uses an exclusively owned synchronous port instead of the default software
+Join. The pool still owns the locked file, writes and syncs each candidate
+frame, and checks its readback. The port supplies clock observations; it cannot
+submit a placement or publish a root. The [pool driver](../../crates/tidefs-local-member/src/pool_join.rs)
+requires a checked `StableLocal` completion for every new data or metadata
+frame and returns completion credit before giving the placement to the transaction.
+
+`rtl/check-join.sh` creates a volume through this path and overwrites it.
+It then fails a second overwrite on its allocator leaf, either by losing the
+post-take producer read or by changing a staging beat before hashing. Both
+cases fence the writer. Reopening recovers the previous root and volume bytes,
+even though the replacement data can be read directly from the abandoned extent.
+This exercises a fresh regular-file pool and a private simulator, not writable
+import through the port, physical DMA, or power-loss durability.
+
 The [regular-file adapter](../../crates/tidefs-local-member/src/receipt.rs)
 provides a read-only view of the prepared bytes and an immutable binding to the
 member, pool, frame offset, fixed placement generation, allocation generation

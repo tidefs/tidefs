@@ -456,13 +456,36 @@ fn takeover_fits(post: Option<u64>, frames: u64) -> bool {
 }
 impl LocalPool {
     pub fn create_new(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
+        Self::create_using(path, id, size, JoinedMember::new)
+    }
+
+    /// Initialize a fresh file pool using an exclusively owned synchronous
+    /// port for every data and metadata Join, including the initial root leaves.
+    /// This does not select a PCIe device or change the on-disk format.
+    pub fn create_new_with_file_port(
+        path: &Path,
+        id: MemberIdentity,
+        size: u64,
+        port: Box<dyn crate::FileJoinPort>,
+    ) -> Result<Self, Error> {
+        Self::create_using(path, id, size, |writer| {
+            JoinedMember::with_port(writer, port)
+        })
+    }
+
+    fn create_using(
+        path: &Path,
+        id: MemberIdentity,
+        size: u64,
+        join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
+    ) -> Result<Self, Error> {
         // Check before creating anything; three root leaves are mandatory.
         super::Layout::new(size)?;
         if size < 2 * LABEL_AREA_BYTES + 3 * BLOCK {
             return Err(Error::NoSpace);
         }
         let mut p = Self {
-            member: JoinedMember::new(FreshMember::create_new(path, id, size)?)?,
+            member: join(FreshMember::create_new(path, id, size)?)?,
             catalog: Catalog::new(),
             handles: OpenFiles::default(),
         };

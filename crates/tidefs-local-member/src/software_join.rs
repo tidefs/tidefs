@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Synchronous Join participant for a locked file pool. No simulated clock,
-//! physical DMA or callbacks; all queue traffic stays inside this owner.
+//! Locked file pool writer. The default Join runs in software; a pool with a
+//! private clocked file port uses the same storage and transaction authority.
 use super::*;
 use crate::{RootSet, RootStamp};
 use std::{
@@ -13,6 +13,7 @@ use tidefs_canonical_frame::verify_with_digest;
 /// is deliberately no DerefMut: pooled writes cannot bypass the participant.
 pub(crate) struct JoinedMember {
     session: ReceiptSession,
+    port: Option<Box<dyn crate::FileJoinPort>>,
     #[cfg(test)]
     pub(crate) corrupt_next_delivery: bool,
 }
@@ -56,10 +57,21 @@ impl JoinedMember {
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| Error::ReceiptIdExhausted)?;
         Ok(Self {
+            port: None,
             session: writer.receipt_session(NonZeroU64::new(prior + 1).unwrap())?,
             #[cfg(test)]
             corrupt_next_delivery: false,
         })
+    }
+
+    pub(crate) fn with_port(
+        writer: FreshMember,
+        mut port: Box<dyn crate::FileJoinPort>,
+    ) -> Result<Self, Error> {
+        let mut member = Self::new(writer)?;
+        port.arm(member.session.id)?;
+        member.port = Some(port);
+        Ok(member)
     }
 
     pub(crate) fn fence(&mut self) {
@@ -94,7 +106,13 @@ impl JoinedMember {
         let prepared = self.session.prepare(key, payload)?;
         let binding = prepared.binding();
         let confirmation = prepared.submit().persist()?;
-        let result = self.finish_join(binding, confirmation);
+        let result = match &mut self.port {
+            Some(port) => {
+                crate::pool_join::finish(port.as_mut(), &mut self.session, &binding, &confirmation)
+                    .map(|()| binding.placement)
+            }
+            None => self.finish_join(binding, confirmation),
+        };
         // File I/O is already confirmed; even an invalid receipt now leaves
         // an abandoned extent, not permission to retry or publish this root.
         if result.is_err() {

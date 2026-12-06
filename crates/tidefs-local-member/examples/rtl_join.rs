@@ -10,14 +10,25 @@ use tidefs_local_member::{
     VerifyOffer, WriteBinding, LABEL_AREA_BYTES,
 };
 
+#[path = "rtl_join/pool.rs"]
+mod pool;
+
 struct Rtl {
     published: u64,
     child: Child,
-    input: ChildStdin,
+    input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
     offer: VerifyOffer,
     request: Option<Read>,
     completion: Option<CompletionRecord>,
+}
+// A pool owns its private simulator. Close the pipe and reap it even when
+// transport loss fences the pool and it is dropped without a clean handover.
+impl Drop for Rtl {
+    fn drop(&mut self) {
+        drop(self.input.take());
+        let _ = self.child.wait();
+    }
 }
 fn ctl(offer: &VerifyOffer) -> u8 {
     (offer[48] >> 3) & 15
@@ -95,7 +106,7 @@ impl Rtl {
         idle[48] = 4 << 3;
         Ok(Self {
             published: 0,
-            input: child.stdin.take().unwrap(),
+            input: child.stdin.take(),
             output: BufReader::new(child.stdout.take().unwrap()),
             child,
             offer: idle,
@@ -149,8 +160,9 @@ impl Rtl {
     }
     fn edge(&mut self, mut line: Vec<u8>) -> io::Result<Edge> {
         line.push(b'\n');
-        self.input.write_all(&line)?;
-        self.input.flush()?;
+        let input = self.input.as_mut().expect("simulator input closed");
+        input.write_all(&line)?;
+        input.flush()?;
         let mut row = String::new();
         self.output.read_line(&mut row)?;
         let fields: Vec<_> = row.split_whitespace().collect();
@@ -418,7 +430,7 @@ impl Rtl {
         Ok(wire)
     }
     fn close(mut self) -> io::Result<()> {
-        drop(self.input);
+        drop(self.input.take());
         if self.child.wait()?.success() {
             Ok(())
         } else {
@@ -1539,6 +1551,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         b"same writer after clean release"
     );
     rtl.close()?;
+    pool::recovery(sim.clone(), id)?;
     let mut drain = Rtl::open(sim.clone())?;
     drain_retired_read(&mut drain, id, key)?;
     drain.close()?;
