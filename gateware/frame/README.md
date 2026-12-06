@@ -81,8 +81,23 @@ file backend's fence, not a physical power-loss qualification or a committed
 namespace update. This synchronous path permits one outstanding preparation
 and requires a fresh session ID from its caller. The session owns the locked
 writer. `try_finish` returns it only after every submitted command has been
-taken and neither the session nor the writer was fenced. Reset quarantines the
+taken, every completion was polled, and neither the session nor the writer was fenced. Reset quarantines the
 whole session; timeout or link loss must be reported through `quarantine`.
+
+**Completion delivery in the file transport.** The 64-entry queue reserves
+space before submission: unread records plus live commands cannot exceed 64.
+A matching terminal take publishes exactly one 64-byte record, then releases
+the staging page. Only polling releases the completion credit. Records arrive
+in take order, not submission order. A stopped consumer can prevent new writes
+but cannot displace a record. On reset, both unread records and live commands
+retain their bindings for reconciliation; neither can be delivered as success.
+
+The v1 file transport uses little-endian status codes 2 (verified-stable-local),
+3 (invalid size, length or refused command), 4 (header, padding or digest
+mismatch), and 5 (aborted). Code 1 is reserved for Verify-only; zero is not
+success. The digest is the one offered by the verifier, not a reconstruction
+from the expected digest. This queue uses exclusive Rust access, not PCIe DMA
+barriers or interrupts. A stable-local completion does not publish a pool root.
 
 The [receipt substep proof](../../proofs/frame-join/README.md) applies to the
 `ReceiptMatch.receipt_next` expression which writes `ReceiptSeen`. Its pins

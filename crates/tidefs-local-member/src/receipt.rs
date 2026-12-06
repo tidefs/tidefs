@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Synchronous storage adapter for the trusted receipt-ring producer. No DMA.
-use super::{command, Error, FramePlacement, FreshMember, JoinCommand};
+use super::{
+    command, completion::CompletionQueue, Error, FramePlacement, FreshMember, JoinCommand,
+    JoinCompletion, JoinStatus,
+};
 use std::{fs::File, io, num::NonZeroU64};
 use tidefs_canonical_frame::{FrameKey, Kind, FRAME_BYTES};
 
@@ -34,6 +37,7 @@ pub struct ReceiptSession {
     quarantined: bool,
     id: NonZeroU64,
     watermark: u64,
+    completions: CompletionQueue,
     slots: Vec<Slot>,
 }
 
@@ -54,26 +58,6 @@ pub struct WriteBinding {
 pub type VerifyInput = [u8; 216];
 /// 455 output bits of VerifyIO, least significant byte first. Bit 455 is padding.
 pub type VerifyOffer = [u8; 57];
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum JoinStatus {
-    StableLocal,
-    WrongSize,
-    BadLength,
-    BadHeader,
-    BadPadding,
-    DigestMismatch,
-    Refused,
-    Aborted,
-}
-
-/// The computed digest field as offered (zero when no digest was available).
-/// Even StableLocal is not a pool commit or a namespace acknowledgement.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct JoinResult {
-    pub status: JoinStatus,
-    pub digest: [u8; 32],
-}
 
 fn u64_field(word: &VerifyOffer, bit: usize) -> u64 {
     let byte = bit / 8;
@@ -176,6 +160,7 @@ impl FreshMember {
             quarantined: false,
             id: fresh_id,
             watermark: 0,
+            completions: CompletionQueue::new(),
             slots: Vec::with_capacity(RECEIPT_SLOTS),
         })
     }
@@ -208,16 +193,30 @@ impl ReceiptSession {
         self.live()
     }
 
-    /// Volatile reconciliation inventory, never a set of successful writes.
-    pub fn outstanding(&self) -> impl ExactSizeIterator<Item = &WriteBinding> {
-        self.slots.iter().map(|slot| &slot.submitted)
+    /// Live and retired-but-unpolled bindings, never a set of successful writes.
+    pub fn outstanding(&self) -> impl Iterator<Item = &WriteBinding> {
+        self.slots
+            .iter()
+            .map(|slot| &slot.submitted)
+            .chain(self.completions.bindings())
+    }
+
+    /// Consume the next published wire record, not a result inferred from
+    /// the verifier returning to idle. Reset blocks delivery from the old session.
+    pub fn poll_completion(&mut self) -> Result<Option<JoinCompletion>, Error> {
+        self.live()?;
+        self.completions.poll()
     }
 
     /// Return the locked writer only when all file-adapter entries have been
-    /// taken and neither the session nor the writer was fenced. On failure
+    /// taken and polled and neither the session nor the writer was fenced. On failure
     /// the caller retains the session, including its unresolved bindings.
     pub fn try_finish(self) -> Result<FreshMember, Box<Self>> {
-        if self.quarantined || !self.slots.is_empty() || self.writer.require_writer().is_err() {
+        if self.quarantined
+            || !self.slots.is_empty()
+            || !self.completions.is_empty()
+            || self.writer.require_writer().is_err()
+        {
             Err(Box::new(self))
         } else {
             Ok(self.writer)
@@ -229,6 +228,7 @@ impl ReceiptSession {
         if self.slots.len() == RECEIPT_SLOTS {
             return Err(Error::ReceiptSlotsFull);
         }
+        self.completions.reserve(self.slots.len())?;
         let mut image = Box::new([0; FRAME_BYTES]);
         let placement = self.writer.prepare_image(key, payload, &mut image)?;
         let operation = self
@@ -368,7 +368,7 @@ impl ReceiptSession {
         before: &VerifyOffer,
         sampled: &VerifyInput,
         after: &VerifyOffer,
-    ) -> Result<JoinResult, Error> {
+    ) -> Result<(), Error> {
         self.observe_control(sampled)?;
         let i = self.index(binding)?;
         let slot = &self.slots[i];
@@ -399,17 +399,19 @@ impl ReceiptSession {
             {
                 JoinStatus::StableLocal
             }
-            1 if admitted => JoinStatus::WrongSize,
-            2 if admitted => JoinStatus::BadLength,
-            3 if admitted => JoinStatus::BadHeader,
-            4 if admitted => JoinStatus::BadPadding,
-            5 if admitted && digest != binding.placement.frame.digest => JoinStatus::DigestMismatch,
-            6 if !admitted && digest == [0; 32] => JoinStatus::Refused,
+            1 if admitted && digest == [0; 32] => JoinStatus::Invalid,
+            2 if admitted => JoinStatus::Invalid,
+            3 | 4 if admitted => JoinStatus::IntegrityMismatch,
+            5 if admitted && digest != binding.placement.frame.digest => {
+                JoinStatus::IntegrityMismatch
+            }
+            6 if !admitted && digest == [0; 32] => JoinStatus::Invalid,
             7 if admitted && slot.abort_requested => JoinStatus::Aborted,
             _ => return Err(Error::InvalidJoinTransfer),
         };
+        self.completions.publish(slot.submitted, status, digest);
         self.slots.swap_remove(i);
-        Ok(JoinResult { status, digest })
+        Ok(())
     }
 }
 impl<'a> PreparedFrame<'a> {

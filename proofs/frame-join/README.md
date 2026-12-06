@@ -61,8 +61,9 @@ handed to the transport or make the entry reusable. Only `observe_take` frees
 the entry. The terminal offer must name the live session, operation and
 ticket; take must be high with reset low; and the next offer must be idle. Stable-local also requires
 a prior receipt handoff and the expected digest. Reset makes the slot idle
-but is not a take. A late event for the old operation cannot affect its
-replacement. These host checks do not prove board admission.
+but is not a take. Before releasing the staging page, the file adapter publishes
+the result to its reserved completion entry. Only a host poll consumes that
+record. A late event for the old operation cannot affect its replacement. These host checks do not prove board admission.
 
 On the internal single-slot port,
 `observe_start` checks start-ready before the tick, start with reset low on
@@ -75,7 +76,7 @@ consecutive observations from the same slot and session, retain handed-off
 bytes across backpressure, and report reset even on ticks with no start or
 take. A sampled reset or explicit `quarantine` permanently stops preparation,
 receipt handoff and retirement in that file session. `outstanding` lists the
-remaining bindings for reconciliation; it does not report durable outcomes.
+live and retired-but-unpolled bindings for reconciliation; it does not report durable outcomes.
 Dropping the session closes the writer instead of returning it. Reopening
 media is not a substitute for draining and isolating a real DMA device.
 

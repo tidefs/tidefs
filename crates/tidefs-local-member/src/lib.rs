@@ -7,7 +7,9 @@
 //! Writable reimport is limited to the validated local, append-only leaf profile.
 
 mod command;
+mod completion;
 pub use command::JoinCommand;
+pub use completion::{CompletionRecord, JoinCompletion, JoinStatus};
 mod import;
 mod leaf;
 mod pool;
@@ -17,8 +19,8 @@ pub use pool::{
     AttachedNamespace, AttachedVolume, FileHandle, LocalPool, PoolView, ReadOnlyNamespace,
 };
 pub use receipt::{
-    JoinResult, JoinStatus, LocalReceipt, PreparedFrame, ReceiptSession, ResolvedJoin,
-    SubmittedFrame, VerifyInput, VerifyOffer, WriteBinding,
+    LocalReceipt, PreparedFrame, ReceiptSession, ResolvedJoin, SubmittedFrame, VerifyInput,
+    VerifyOffer, WriteBinding,
 };
 pub use root::{PoolTree, RecoveredRoot, RootCopy, RootPair, RootSet, RootStamp};
 
@@ -71,6 +73,9 @@ pub enum Error {
     ReceiptUnavailable,
     InvalidJoinTransfer,
     InvalidJoinCommand,
+    CompletionQueueFull,
+    CompletionPositionExhausted,
+    InvalidJoinCompletion,
     ReadbackMismatch,
     MemberBusy,
     UnsupportedBacking,

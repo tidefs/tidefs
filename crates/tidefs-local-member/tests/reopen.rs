@@ -144,11 +144,9 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
             Err(Error::InvalidJoinTransfer)
         ));
     }
+    session.observe_take(&a, &stable, &take, &idle).unwrap();
     assert_eq!(
-        session
-            .observe_take(&a, &stable, &take, &idle)
-            .unwrap()
-            .status,
+        session.poll_completion().unwrap().unwrap().status,
         JoinStatus::StableLocal
     );
     assert!(matches!(
@@ -163,6 +161,7 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
     assert_ne!(first_record, second_record);
     let (other, take, idle) = terminal(&b, 0);
     session.observe_take(&b, &other, &take, &idle).unwrap();
+    assert_eq!(session.poll_completion().unwrap().unwrap().binding, b);
     let mut store = session.try_finish().ok().expect("drained session");
     assert!(matches!(
         store.persist_frame(KEY, b"full"),
@@ -250,6 +249,9 @@ fn join_record_must_name_the_registered_image_before_admission() {
         let (held, take, idle) = terminal(b, 0);
         session.observe_take(b, &held, &take, &idle).unwrap();
     }
+    for (b, _, _, _) in &entries {
+        assert_eq!(session.poll_completion().unwrap().unwrap().binding, *b);
+    }
     drop(session.try_finish().ok().expect("both commands taken"));
     let reopened = MemberReader::open(&path, ID).unwrap();
     for (b, _, _, payload) in entries {
@@ -308,11 +310,9 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
         session.observe_take(b, &aborted, &take, &idle),
         Err(Error::ReceiptBindingMismatch)
     ));
+    session.observe_take(a, &aborted, &take, &idle).unwrap();
     assert_eq!(
-        session
-            .observe_take(a, &aborted, &take, &idle)
-            .unwrap()
-            .status,
+        session.poll_completion().unwrap().unwrap().status,
         JoinStatus::Aborted
     );
     let next = session.prepare(KEY, b"same").unwrap();
@@ -360,12 +360,10 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
     // Admission may race the request. The terminal framing error wins, not
     // the requested abort, and no receipt is needed to consume the error.
     let (short, take, idle) = terminal(d, 1);
+    session.observe_take(d, &short, &take, &idle).unwrap();
     assert_eq!(
-        session
-            .observe_take(d, &short, &take, &idle)
-            .unwrap()
-            .status,
-        JoinStatus::WrongSize
+        session.poll_completion().unwrap().unwrap().status,
+        JoinStatus::Invalid
     );
 
     let (e, _, _) = &pending[4];
@@ -376,13 +374,123 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
         session.observe_take(e, &dirty, &take, &idle),
         Err(Error::InvalidJoinTransfer)
     ));
+    session.observe_take(e, &refused, &take, &idle).unwrap();
     assert_eq!(
-        session
-            .observe_take(e, &refused, &take, &idle)
-            .unwrap()
-            .status,
-        JoinStatus::Refused
+        session.poll_completion().unwrap().unwrap().status,
+        JoinStatus::Invalid
     );
+}
+
+#[test]
+fn stopped_completion_consumer_backpressures_writes_and_drains_in_take_order() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let writer = FreshMember::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 65 * BLOCK).unwrap();
+    let mut session = writer.receipt_session(NonZeroU64::MIN).unwrap();
+    let mut expected = Vec::new();
+    let mut live = Vec::new();
+    for i in 0..64u8 {
+        let prepared = session.prepare(KEY, &[i]).unwrap();
+        let b = prepared.binding();
+        let submitted = prepared.submit();
+        let command = submitted.command();
+        let receipt = submitted.persist().unwrap();
+        if i < 49 {
+            session
+                .observe_start(&command, 4, &b.join_start(), 2)
+                .unwrap();
+            session.take_receipt(&b, &receipt).unwrap();
+            let (held, take, idle) = terminal(&b, 0);
+            session.observe_take(&b, &held, &take, &idle).unwrap();
+            expected.push((b, JoinStatus::StableLocal, b.placement.frame.digest));
+        } else {
+            live.push((b, command));
+        }
+    }
+    // One staging page is free. Its would-be completion is already spoken for.
+    assert!(matches!(
+        session.prepare(KEY, b"no credit"),
+        Err(Error::CompletionQueueFull)
+    ));
+    for (b, command) in live.into_iter().rev() {
+        session
+            .observe_start(&command, 4, &b.join_start(), 2)
+            .unwrap();
+        let (held, take, idle) = terminal(&b, 5);
+        let mut bad = held;
+        bad[..32].copy_from_slice(&b.placement.frame.digest);
+        bad[0] ^= 1;
+        session.observe_take(&b, &bad, &take, &idle).unwrap();
+        expected.push((
+            b,
+            JoinStatus::IntegrityMismatch,
+            bad[..32].try_into().unwrap(),
+        ));
+    }
+    // All work is retired, but a full unread ring still owns its credits.
+    let mut session = session.try_finish().err().expect("unread completions");
+    assert!(matches!(
+        session.prepare(KEY, b"still full"),
+        Err(Error::CompletionQueueFull)
+    ));
+    let first = session.poll_completion().unwrap().unwrap();
+    assert_eq!((first.binding, first.status, *first.digest()), expected[0]);
+    let prepared = session.prepare(KEY, b"last").unwrap();
+    let b = prepared.binding();
+    let submitted = prepared.submit();
+    let command = submitted.command();
+    let receipt = submitted.persist().unwrap();
+    session
+        .observe_start(&command, 4, &b.join_start(), 2)
+        .unwrap();
+    session.take_receipt(&b, &receipt).unwrap();
+    let (held, take, idle) = terminal(&b, 0);
+    session.observe_take(&b, &held, &take, &idle).unwrap();
+    expected.push((b, JoinStatus::StableLocal, b.placement.frame.digest));
+    for &want in &expected[1..] {
+        let got = session.poll_completion().unwrap().unwrap();
+        assert_eq!((got.binding, got.status, *got.digest()), want);
+    }
+    assert!(session.poll_completion().unwrap().is_none());
+    drop(session.try_finish().ok().expect("clean drain"));
+    let member = MemberReader::open(&path, ID).unwrap();
+    assert_eq!(member.read_frame(&b.placement).unwrap(), b"last");
+}
+
+#[test]
+fn reset_before_poll_preserves_retired_and_live_bindings_for_reconciliation() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let writer = FreshMember::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 2 * BLOCK).unwrap();
+    let mut session = writer.receipt_session(NonZeroU64::MIN).unwrap();
+    let first = session.prepare(KEY, b"retired").unwrap();
+    let a = first.binding();
+    let submitted = first.submit();
+    let command = submitted.command();
+    let receipt = submitted.persist().unwrap();
+    session
+        .observe_start(&command, 4, &a.join_start(), 2)
+        .unwrap();
+    session.take_receipt(&a, &receipt).unwrap();
+    let (held, take, idle) = terminal(&a, 0);
+    session.observe_take(&a, &held, &take, &idle).unwrap();
+    let second = session.prepare(KEY, b"waiting").unwrap();
+    let b = second.binding();
+    second.submit().persist().unwrap();
+    let mut reset = [0; 216];
+    reset[32] = 8;
+    assert!(matches!(
+        session.observe_control(&reset),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    assert!(matches!(
+        session.poll_completion(),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    let remaining: Vec<_> = session.outstanding().copied().collect();
+    assert_eq!(remaining.len(), 2);
+    assert!(remaining.contains(&a) && remaining.contains(&b));
+    assert!(session.try_finish().is_err());
 }
 
 #[test]

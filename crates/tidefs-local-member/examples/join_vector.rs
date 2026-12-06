@@ -226,9 +226,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
     // An abort request cannot undo the prior handoff. Stable wins this race.
     session.request_abort(&b)?;
-    let completed = session.observe_take(&b, &taken.before, &taken.sampled, &taken.after)?;
-    assert_eq!(completed.status, JoinStatus::StableLocal);
-    assert_eq!(completed.digest, b.placement.frame.digest);
+    session.observe_take(&b, &taken.before, &taken.sampled, &taken.after)?;
+
     assert!(matches!(
         session.observe_take(&b, &taken.before, &taken.sampled, &taken.after),
         Err(Error::ReceiptBindingMismatch)
@@ -242,9 +241,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let other_record = session.take_receipt(&b2, &other)?;
     // This branch takes an addressed abort before the handed-off bytes arrive.
     session.request_abort(&b2)?;
-    let stopped = session.observe_take(&b2, &aborted.before, &aborted.sampled, &aborted.after)?;
-    assert_eq!(stopped.status, JoinStatus::Aborted);
-    assert_eq!(stopped.digest, [0; 32]);
+    session.observe_take(&b2, &aborted.before, &aborted.sampled, &aborted.after)?;
+    // The host did not poll between takes. Validate both actual wire records
+    // in order, and check that neither the held nor duplicate tick added one.
+    for (binding, code, digest, status) in [
+        (&b, 2u32, b.placement.frame.digest, JoinStatus::StableLocal),
+        (&b2, 5u32, [0; 32], JoinStatus::Aborted),
+    ] {
+        let completion = session
+            .poll_completion()?
+            .ok_or_else(|| io::Error::other("lost completion"))?;
+        assert_eq!(completion.binding, *binding);
+        assert_eq!(completion.status, status);
+        let mut expected = Vec::new();
+        for field in [binding.session, binding.operation, binding.ticket] {
+            expected.extend(field.get().to_le_bytes());
+        }
+        expected.extend(code.to_le_bytes());
+        expected.extend([0; 4]);
+        expected.extend(digest);
+        assert_eq!(completion.record().as_slice(), expected);
+    }
+    assert!(session.poll_completion()?.is_none());
     assert_eq!(b.placement.frame, b2.placement.frame);
     assert_ne!(b.placement.offset, b2.placement.offset);
     assert_ne!(record, other_record);
