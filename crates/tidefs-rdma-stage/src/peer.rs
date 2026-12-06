@@ -66,29 +66,23 @@ pub(super) trait Idle: Port + Sized + 'static {
     fn route(&self) -> Route;
     fn connect(&mut self, remote: Route) -> io::Result<()>;
 }
-fn hash(b: &[u8]) -> [u8; 32] {
-    digest::digest(&digest::SHA256, b)
-        .as_ref()
-        .try_into()
-        .unwrap()
-}
-fn context(pair: &ReadPair, f: &FrameUse<'_>) -> [u8; 32] {
-    let mut b = b"TideFS-RC/v1:source,sink,frame\0".to_vec();
-    for (o, c) in [pair.source(), pair.sink()] {
+fn context(pair: &ReadPair, r: tidefs_canonical_frame::FrameRef) -> [u8; 32] {
+    let mut h = digest::Context::new(&digest::SHA256);
+    h.update(b"TideFS-RC/v1:source,sink,frame\0");
+    for (o, leaf) in [pair.source(), pair.sink()] {
         let s = o.scope;
-        b.extend(s.pool);
-        b.extend(s.dataset);
-        b.extend(s.holder);
-        b.extend(s.incarnation.get().to_le_bytes());
-        b.extend(o.serial.get().to_le_bytes());
-        b.extend(o.view.applied_index.get().to_le_bytes());
-        b.extend(o.view.root_digest);
-        b.extend(hash(c))
+        h.update(&s.pool);
+        h.update(&s.dataset);
+        h.update(&s.holder);
+        h.update(&s.incarnation.get().to_le_bytes());
+        h.update(&o.serial.get().to_le_bytes());
+        h.update(&o.view.applied_index.get().to_le_bytes());
+        h.update(&o.view.root_digest);
+        h.update(digest::digest(&digest::SHA256, leaf).as_ref());
     }
-    let r = f.expected();
-    b.extend(r.key.ordinal.to_le_bytes());
-    b.extend(r.digest);
-    hash(&b)
+    h.update(&r.key.ordinal.to_le_bytes());
+    h.update(&r.digest);
+    h.finish().as_ref().try_into().unwrap()
 }
 fn header(kind: u8, ctx: [u8; 32], route: Route) -> [u8; 64] {
     let mut b = [0; 64];
@@ -303,7 +297,7 @@ impl<'a, P: Idle> Setup<'a, P> {
             return Err(denied());
         }
         let f = begin(o.serial).map_err(|e| fail(Error::Read(e)))?;
-        let ctx = context(pair, &f);
+        let ctx = context(pair, f.expected());
         let v = f.view();
         let pin = IdleUse(Some(f));
         if v != o.view {
