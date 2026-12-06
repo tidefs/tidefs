@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Synchronous storage adapter for the trusted receipt-ring producer. No DMA.
 use super::{
-    command, completion::CompletionQueue, receipt_queue::ReceiptQueue, Error, FramePlacement,
-    FreshMember, JoinCommand, JoinCompletion, JoinStatus, ReceiptOffer, ReceiptPositions,
+    command,
+    completion::{self, CompletionQueue, CompletionRecord},
+    receipt_queue::ReceiptQueue,
+    Error, FramePlacement, FreshMember, JoinCommand, JoinCompletion, JoinStatus, ReceiptOffer,
+    ReceiptPositions,
 };
 use std::{fs::File, io, num::NonZeroU64};
 use tidefs_canonical_frame::{FrameKey, Kind, FRAME_BYTES};
@@ -559,6 +562,36 @@ impl ReceiptSession {
         sampled: &VerifyInput,
         after: &VerifyOffer,
     ) -> Result<(), Error> {
+        self.finish_take(binding, before, sampled, after, None)
+    }
+
+    /// Consume the v1 completion bytes sampled on the same edge as a
+    /// terminal take. If the reported take cannot be reconciled, quarantine
+    /// the session: do not retry publication after the device released its
+    /// slot. A stalled observation (no take) does not lose the session.
+    pub fn observe_record_take(
+        &mut self,
+        binding: &WriteBinding,
+        before: &VerifyOffer,
+        sampled: &VerifyInput,
+        after: &VerifyOffer,
+        record: &CompletionRecord,
+    ) -> Result<(), Error> {
+        let result = self.finish_take(binding, before, sampled, after, Some(record));
+        if result.is_err() && sampled[32] & 9 == 1 {
+            self.quarantine()?;
+        }
+        result
+    }
+
+    fn finish_take(
+        &mut self,
+        binding: &WriteBinding,
+        before: &VerifyOffer,
+        sampled: &VerifyInput,
+        after: &VerifyOffer,
+        wire: Option<&CompletionRecord>,
+    ) -> Result<(), Error> {
         self.observe_control(sampled)?;
         let i = self.index(binding)?;
         let slot = &self.slots[i];
@@ -599,11 +632,17 @@ impl ReceiptSession {
             7 if admitted && slot.abort_requested => JoinStatus::Aborted,
             _ => return Err(Error::InvalidJoinTransfer),
         };
+        let expected = completion::encode(*binding, status, digest);
+        let record = wire.unwrap_or(&expected);
+        if *record != expected {
+            return Err(Error::InvalidJoinCompletion);
+        }
         if !admitted {
             self.require_head(slot, &command::encode(&slot.submitted, slot.page))?;
             self.commands.advance();
         }
-        self.retire(i, status, digest);
+        self.completions.publish_record(*binding, *record);
+        self.slots.swap_remove(i);
         Ok(())
     }
 

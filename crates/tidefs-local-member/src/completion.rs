@@ -30,6 +30,16 @@ impl JoinCompletion {
     }
 }
 
+pub(super) fn encode(b: WriteBinding, status: JoinStatus, digest: [u8; 32]) -> CompletionRecord {
+    let mut record = [0; 64];
+    record[..8].copy_from_slice(&b.session.get().to_le_bytes());
+    record[8..16].copy_from_slice(&b.operation.get().to_le_bytes());
+    record[16..24].copy_from_slice(&b.ticket.get().to_le_bytes());
+    record[24..28].copy_from_slice(&(status as u32).to_le_bytes());
+    record[32..].copy_from_slice(&digest);
+    record
+}
+
 struct Entry {
     binding: WriteBinding,
     record: CompletionRecord,
@@ -70,12 +80,10 @@ impl CompletionQueue {
     }
 
     pub(super) fn publish(&mut self, b: WriteBinding, status: JoinStatus, digest: [u8; 32]) {
-        let mut record = [0; 64];
-        record[..8].copy_from_slice(&b.session.get().to_le_bytes());
-        record[8..16].copy_from_slice(&b.operation.get().to_le_bytes());
-        record[16..24].copy_from_slice(&b.ticket.get().to_le_bytes());
-        record[24..28].copy_from_slice(&(status as u32).to_le_bytes());
-        record[32..].copy_from_slice(&digest);
+        self.publish_record(b, encode(b, status, digest));
+    }
+
+    pub(super) fn publish_record(&mut self, b: WriteBinding, record: CompletionRecord) {
         let slot = &mut self.entries[self.producer as usize % DEPTH];
         debug_assert!(slot.is_none());
         *slot = Some(Entry { binding: b, record });

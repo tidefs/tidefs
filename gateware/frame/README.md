@@ -93,8 +93,8 @@ dataset and logical payload length. The dispatcher checks the entire proposed
 record, its v1 Join fields, and the 16-page staging window. On an idle,
 non-reset edge with a valid record and registration, it either emits a verifier
 start or signals rejection without fetching a frame. A busy slot does neither.
-The auxiliary bus can carry data, receipts and addressed aborts, but cannot
-start an operation. This interface assumes a trusted registration for the
+The auxiliary bus can carry receipts and addressed aborts, but cannot
+start or retire an operation. This interface assumes a trusted registration for the
 current queue position; it does not fetch queue entries or implement DMA.
 
 [`rtl/tidefs_stage_reader.sv`](rtl/tidefs_stage_reader.sv) issues one 32-byte
@@ -114,6 +114,20 @@ an aborted operation's first response arrives after the same page address has
 been issued for a new operation in the same session. Its old tag prevents that
 beat from reaching the verifier.
 
+[`rtl/tidefs_join_completion.sv`](rtl/tidefs_join_completion.sv) formats the
+held Join result as the 64-byte v1 completion record. Bit 512 is valid; bits
+511:0 are the record, with byte 0 in the low bits. The verifier retains the
+record until the consumer asserts `completion_ready`. Valid and ready on a
+non-reset edge transfer the record and release the verifier slot together.
+Reset suppresses both valid and take, even if the consumer is ready.
+
+The file session compares the transferred bytes with the captured binding,
+status and computed digest before queuing those same bytes for polling. A
+corrupt transfer quarantines the session; returning to idle does not authorize
+a replacement completion. This port covers verifier results. A malformed
+queue head rejected **before** admission still gets its `Invalid` completion
+from the file adapter, using the registration at that queue position.
+
 From the repository root, run `gateware/frame/rtl/check-join.sh` with Icarus
 Verilog on `PATH` and `TMPDIR` on a filesystem admitted by the file member.
 The Rust `rtl_join` example writes, syncs and reads back real temporary file
@@ -125,8 +139,13 @@ exact descriptor of its predecessor. The dispatcher rejects it before any
 staging read; the host checks the stored head and delivers one `Invalid` to
 the original owner, not to the named predecessor. A bad copy of a valid head
 does not consume it. All seven file placements are reopened. The damaged data
-beat changes the wire bytes, not the stored bytes. `StableLocal` here denotes the file adapter's local fence,
-not a committed pool root. The handwritten RTL is not covered by the Kôika
+beat changes the wire bytes, not the stored bytes.
+
+Two further runs hold a `StableLocal` record while a second write is queued.
+One resets the slot on the ready edge; the other changes a reserved bit after
+transfer. Neither publishes a result. Both retain the two unresolved bindings,
+reject replay, and reopen the stored bytes without a committed pool root.
+`StableLocal` here denotes the file adapter's local fence, not a committed pool root. The handwritten RTL is not covered by the Kôika
 compiler proof; this test has no PCIe, DMA, or physical storage target.
 
 ## Single-frame verifier

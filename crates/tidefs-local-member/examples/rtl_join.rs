@@ -5,8 +5,9 @@ use std::num::NonZeroU64;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES};
 use tidefs_local_member::{
-    Error, FreshMember, JoinCommand, JoinRegistration, JoinStatus, MemberIdentity, MemberReader,
-    ReceiptOffer, ReceiptSession, VerifyInput, VerifyOffer, WriteBinding, LABEL_AREA_BYTES,
+    CompletionRecord, Error, FreshMember, JoinCommand, JoinRegistration, JoinStatus,
+    MemberIdentity, MemberReader, ReceiptOffer, ReceiptSession, VerifyInput, VerifyOffer,
+    WriteBinding, LABEL_AREA_BYTES,
 };
 
 struct Rtl {
@@ -15,6 +16,7 @@ struct Rtl {
     output: BufReader<ChildStdout>,
     offer: VerifyOffer,
     request: Option<Read>,
+    completion: Option<CompletionRecord>,
 }
 fn ctl(offer: &VerifyOffer) -> u8 {
     (offer[48] >> 3) & 15
@@ -54,10 +56,20 @@ impl Read {
         }))
     }
 }
+fn record(s: &str) -> io::Result<Option<CompletionRecord>> {
+    if s.len() == 129 && s.bytes().all(|b| b == b'0') {
+        return Ok(None);
+    }
+    let payload = s
+        .strip_prefix('1')
+        .ok_or_else(|| io::Error::other("invalid completion offer"))?;
+    Ok(Some(decode(payload)?))
+}
 struct Edge {
     before: VerifyOffer,
     sampled: VerifyInput,
     read: Option<Read>,
+    completion: Option<CompletionRecord>,
     disposition: u8, // 0: no transfer, 1: accepted, 2: rejected
 }
 fn hex(line: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
@@ -82,6 +94,7 @@ impl Rtl {
             child,
             offer: idle,
             request: None,
+            completion: None,
         })
     }
     fn tick(&mut self, input: &VerifyInput) -> io::Result<VerifyOffer> {
@@ -92,7 +105,7 @@ impl Rtl {
         // A caller cannot assert START by writing the auxiliary input bus.
         let mut expected = *input;
         expected[..32].fill(0);
-        expected[32] &= 9; // only take and reset pass through
+        expected[32] &= 8; // only reset passes through
         expected[33] &= 0xf8;
         assert_eq!(edge.sampled, expected);
         Ok(edge.before)
@@ -126,19 +139,58 @@ impl Rtl {
         let mut row = String::new();
         self.output.read_line(&mut row)?;
         let fields: Vec<_> = row.split_whitespace().collect();
-        let [pre, post, sample, status, read, next_read] = fields.as_slice() else {
+        let [pre, post, sample, status, read, next_read, completion, next_completion] =
+            fields.as_slice()
+        else {
             return Err(io::Error::other(format!("missing RTL samples: {row}")));
         };
         let before = decode(pre)?;
         assert_eq!(before, self.offer, "offer changed between clocks");
         self.offer = decode(post)?;
         self.request = Read::parse(next_read)?;
+        let incoming = record(completion)?;
+        let sampled: VerifyInput = decode(sample)?;
+        if sampled[32] & 8 == 0 {
+            assert_eq!(self.completion, incoming, "record changed between clocks");
+        }
+        self.completion = record(next_completion)?;
         Ok(Edge {
             before,
-            sampled: decode(sample)?,
+            sampled,
+            completion: incoming,
             read: Read::parse(read)?,
             disposition: status.parse().map_err(io::Error::other)?,
         })
+    }
+    fn ready(&mut self, aux: &VerifyInput) -> io::Result<Edge> {
+        let mut line = b"D ".to_vec();
+        hex(&mut line, aux)?;
+        self.edge(line)
+    }
+    fn receive(
+        &mut self,
+        session: &mut ReceiptSession,
+        b: &WriteBinding,
+    ) -> Result<CompletionRecord, Box<dyn std::error::Error>> {
+        let held = self.completion.expect("missing completion for held Join");
+        // Auxiliary TAKE and a different abort are not credit to consume the record.
+        let mut noise = [0; 216];
+        noise[32] = 7;
+        noise[215] = 32;
+        for _ in 0..3 {
+            self.tick(&noise)?;
+            assert_eq!(self.completion, Some(held));
+        }
+        assert!(session.poll_completion()?.is_none());
+        let edge = self.ready(&[0; 216])?;
+        let wire = edge.completion.expect("no completion on ready");
+        assert_eq!(wire, held);
+        session.observe_record_take(b, &edge.before, &edge.sampled, &self.offer, &wire)?;
+        assert_eq!(self.completion, None);
+        let empty = self.ready(&[0; 216])?;
+        assert!(empty.completion.is_none());
+        assert_eq!(empty.sampled[32] & 1, 0);
+        Ok(wire)
     }
     fn close(mut self) -> io::Result<()> {
         drop(self.input);
@@ -318,11 +370,9 @@ fn abort_outstanding_read(
     assert_eq!(ctl(&rtl.offer), 1);
     assert_eq!(rtl.offer[32] & 7, 7);
     assert_eq!(rtl.offer[..32], [0; 32]);
-    let mut take = [0; 216];
-    take[32] = 1;
-    let before = rtl.tick(&take)?;
-    session.observe_take(&b, &before, &take, &rtl.offer)?;
+    let record = rtl.receive(session, &b)?;
     let done = session.poll_completion()?.unwrap();
+    assert_eq!(done.record(), &record);
     assert_eq!(done.binding, b);
     assert_eq!(done.status, JoinStatus::Aborted);
     assert!(session.post_receipt(&b, &local).is_err());
@@ -331,6 +381,105 @@ fn abort_outstanding_read(
         Err(Error::ReceiptBindingMismatch)
     ));
     Ok((issued, bytes, b))
+}
+/// Exercise uncertain completion delivery without reusing the failed session.
+/// Both writes are already on disk. Neither may become a published result.
+fn lost_completion(
+    rtl: &mut Rtl,
+    id: MemberIdentity,
+    key: FrameKey,
+    reset: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("member");
+    let store = FreshMember::create_new(&path, id, 2 * LABEL_AREA_BYTES + 2 * FRAME_BYTES as u64)?;
+    let mut session =
+        store.receipt_session(NonZeroU64::new(if reset { 12 } else { 11 }).unwrap())?;
+    let first = session.prepare(key, b"fenced but not delivered")?;
+    let b = first.binding();
+    let write = first.submit();
+    let command = write.command();
+    let local = write.persist()?;
+    let second = session.prepare(key, b"still queued")?;
+    let pending = second.binding();
+    second.submit().persist()?;
+    let admitted = rtl.descriptor(
+        &command,
+        &session.head_registration()?.unwrap(),
+        true,
+        &[0; 216],
+    )?;
+    assert_eq!(admitted.disposition, 1);
+    session.observe_start(
+        &command,
+        ctl(&admitted.before),
+        &admitted.sampled,
+        ctl(&rtl.offer),
+    )?;
+    session.post_receipt(&b, &local)?;
+    let rx = session.receipt_head()?.unwrap();
+    let mut pins = [0; 216];
+    rx.drive(&mut pins);
+    let before = rtl.tick(&pins)?;
+    session.observe_receipt(&b, rx.position, &before, &pins)?;
+    let address = u64::from_le_bytes(command[24..32].try_into().unwrap());
+    rtl.frame(&session, &b, address, Case::Early, None)?;
+    assert_eq!(ctl(&rtl.offer), 9);
+    let held = rtl.completion.expect("missing stable record");
+    assert_eq!(held[24..28], 2u32.to_le_bytes());
+    let mut control = [0; 216];
+    if reset {
+        control[32] = 8;
+    }
+    let edge = rtl.ready(&control)?;
+    if reset {
+        assert_eq!(edge.completion, None, "reset transferred a held record");
+        assert_eq!(edge.sampled[32] & 9, 8);
+        assert!(matches!(
+            session.observe_control(&edge.sampled),
+            Err(Error::ReceiptSessionQuarantined)
+        ));
+    } else {
+        let mut damaged = edge.completion.expect("not transferred");
+        assert_eq!(damaged, held);
+        damaged[28] ^= 1; // corrupt a reserved wire bit *after* RTL took the slot
+        assert!(matches!(
+            session.observe_record_take(&b, &edge.before, &edge.sampled, &rtl.offer, &damaged),
+            Err(Error::InvalidJoinCompletion)
+        ));
+    }
+    assert_eq!(ctl(&rtl.offer), 4);
+    assert_eq!(rtl.completion, None);
+    assert!(matches!(
+        session.poll_completion(),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    // Even replay of the good bytes and otherwise correct take samples cannot revive it.
+    let mut take = [0; 216];
+    take[32] = 1;
+    assert!(matches!(
+        session.observe_record_take(&b, &edge.before, &take, &rtl.offer, &held),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    let session = session
+        .try_finish()
+        .err()
+        .ok_or_else(|| io::Error::other("unsettled session released writer"))?;
+    let unresolved = session.outstanding().collect::<Vec<_>>();
+    assert_eq!(unresolved.len(), 2);
+    assert!(unresolved.contains(&&b) && unresolved.contains(&&pending));
+    drop(session);
+    let reopened = MemberReader::open(&path, id)?;
+    assert_eq!(
+        reopened.read_frame(&b.placement)?,
+        b"fenced but not delivered"
+    );
+    assert_eq!(reopened.read_frame(&pending.placement)?, b"still queued");
+    assert!(matches!(
+        reopened.recover_root(0),
+        Err(Error::NoPublishedRoot)
+    ));
+    Ok(())
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sim = std::env::args_os()
@@ -543,15 +692,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let held = rtl.offer;
         rtl.tick(&pins)?;
         assert_eq!(rtl.offer, held, "late receipt changed held result");
-        let mut take = [0; 216];
-        take[32] = 1;
-        let before = rtl.tick(&take)?;
-        session.observe_take(&b, &before, &take, &rtl.offer)?;
+        let record = rtl.receive(&mut session, &b)?;
         assert!(matches!(
             session.read_staging_beat(tag(&b), base),
             Err(Error::ReceiptBindingMismatch)
         ));
         let completion = session.poll_completion()?.unwrap();
+        assert_eq!(completion.record(), &record);
         assert_eq!(completion.binding, b);
         assert_eq!(
             completion.status,
@@ -585,9 +732,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for p in placements {
         assert_eq!(reopened.read_frame(&p)?, data);
     }
+    lost_completion(&mut rtl, id, key, false)?;
+    lost_completion(&mut rtl, id, key, true)?;
     rtl.close()?;
     println!(
-        "Verified registered staging reads, including a delayed reply after abort and page reuse; reopened all seven placements"
+        "Retired six RTL completion records; corrupt delivery and reset at ready kept both file writes unresolved in each session"
     );
     Ok(())
 }

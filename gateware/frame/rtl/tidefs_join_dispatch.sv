@@ -38,9 +38,14 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid,
   input wire read_ready, response_valid, input wire [127:0] response_tag,
   input wire [63:0] response_address, input wire [5:0] response_bytes,
   input wire [255:0] response_data, output wire [192:0] read_offer,
+  input wire completion_ready, output wire [512:0] completion_offer,
   output wire accepted, rejected, output wire [1725:0] sample, output wire [454:0] offer);
   wire [1725:0] stream;
   tidefs_stage_reader reader(.beat_ready(offer[388]), .held(offer[387]), .*);
-  tidefs_join_dispatch dispatch(.slot_idle(offer[389]), .sideband(stream), .*);
+  wire completion_take;
+  tidefs_join_completion completion(.reset_slot(sideband[259]), .*);
+  // Raw auxiliary TAKE cannot bypass the completion consumer.
+  wire [1725:0] reply={stream[1725:257],completion_take,stream[255:0]};
+  tidefs_join_dispatch dispatch(.slot_idle(offer[389]), .sideband(reply), .*);
   tidefs_frame_verify verifier(.clk(clk), .sample(sample), .offer(offer));
 endmodule
