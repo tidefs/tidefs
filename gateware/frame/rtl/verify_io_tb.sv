@@ -33,13 +33,13 @@ module verify_io_test;
   tidefs_join_slot dut(.*);
   reg [8*1100-1:0] line;
   reg [1725:0] sampled;
-  reg [7:0] disposition;
-  reg receipt_valid, receipt_head_match; reg [511:0] receipt_record; wire receipt_take;
+  reg [8:0] disposition;
+  reg receipt_valid, receipt_head_match, receipt_discard_req; reg [511:0] receipt_record; wire receipt_take,receipt_discard; reg [63:0] receipt_position;
   integer rc;
   initial begin
-    receipt_valid=0; receipt_head_match=0; receipt_record=0; reg_read=0; reg_write=0; arm=0; close_req=0; release_req=0; completion_ready=0; read_ready=0; response_valid=0; command_valid=0; registration_valid=0; sideband=1726'd1 << 259; #1; clk=1; #1; clk=0;
+    receipt_discard_req=0; receipt_position=0; receipt_valid=0; receipt_head_match=0; receipt_record=0; reg_read=0; reg_write=0; arm=0; close_req=0; release_req=0; completion_ready=0; read_ready=0; response_valid=0; command_valid=0; registration_valid=0; sideband=1726'd1 << 259; #1; clk=1; #1; clk=0;
     forever begin
-      receipt_valid=0; receipt_head_match=0; receipt_record=0; reg_read=0; reg_write=0; arm=0; close_req=0; release_req=0; completion_ready=0; read_ready=0; response_valid=0;
+      receipt_discard_req=0; receipt_position=0; receipt_valid=0; receipt_head_match=0; receipt_record=0; reg_read=0; reg_write=0; arm=0; close_req=0; release_req=0; completion_ready=0; read_ready=0; response_valid=0;
       rc=$fgets(line,32'h80000000);
       if (rc==0) begin $finish; end
       else if (rc==433) begin
@@ -49,7 +49,7 @@ module verify_io_test;
         arm=1; command_valid=0; registration_valid=0;
       end else if ($sscanf(line,"G %h %h",control_session,command_reg_address)==2) begin
         reg_read=1; command_valid=0; registration_valid=0; sideband=0;
-      end else if ($sscanf(line,"I %h %h %h %h %h %h %h %h %h",reg_write,control_session,command_reg_address,reg_strobe,reg_data,receipt_valid,receipt_head_match,receipt_record,sideband)==9) begin
+      end else if ($sscanf(line,"I %h %h %h %h %h %h %h %h %h %h %h",reg_write,control_session,command_reg_address,reg_strobe,reg_data,receipt_valid,receipt_head_match,receipt_discard_req,receipt_position,receipt_record,sideband)==11) begin
         command_valid=0; registration_valid=0;
       end else if ($sscanf(line,"Q %h",control_session)==1) begin
         close_req=1; command_valid=0; registration_valid=0; sideband=0;
@@ -64,7 +64,7 @@ module verify_io_test;
         if ($sscanf(line,"C %h %h %h %h %h %h %h %h",registration_valid,stored_match,command_position,proposed,registered,dataset,payload_len,sideband)!=8)
           $fatal(1,"malformed command transaction");
       end
-      #1; before_edge=offer; sampled=sample; pre_read=read_offer; pre_completion=completion_offer; sampled_word=reg_read_data; disposition={receipt_take,reg_read_ok,reg_write_ok,released_now,closed_now,armed_now,rejected,accepted}; clk=1; #1; clk=0;
+      #1; before_edge=offer; sampled=sample; pre_read=read_offer; pre_completion=completion_offer; sampled_word=reg_read_data; disposition={receipt_discard,receipt_take,reg_read_ok,reg_write_ok,released_now,closed_now,armed_now,rejected,accepted}; clk=1; #1; clk=0;
       $display("%0114h %0114h %0432h %h %049h %049h %0129h %0129h %08h %016h",before_edge,offer,sampled,disposition,pre_read,read_offer,pre_completion,completion_offer,sampled_word,published_position); $fflush();
     end
   end

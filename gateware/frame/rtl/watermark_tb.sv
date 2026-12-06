@@ -17,7 +17,7 @@ module watermark_test;
   reg [3:0] reg_strobe=15; wire reg_write_ok;
   reg reg_read=0; wire reg_read_ok; wire [31:0] reg_read_data;
   reg [63:0] session=64'h8000000000000001;
-  tidefs_join_slot dut(.receipt_valid(1'b0),.receipt_head_match(1'b0),.receipt_record(512'd0),.receipt_take(),
+  tidefs_join_slot dut(.receipt_valid(1'b0),.receipt_discard_req(1'b0),.receipt_head_match(1'b0),.receipt_record(512'd0),.receipt_position(64'd0),.receipt_take(),.receipt_discard(),
     .proposed(registered),.control_session(session),.registration_valid(1'b1),
     .stored_match(1'b1),.dataset(128'd0),.payload_len(32'd0),.read_ready(1'b0),
     .response_valid(1'b0),.response_tag(128'd0),.response_address(64'd0),
@@ -122,7 +122,7 @@ module watermark_test;
     dut.command_consumer=64'h7fff_ffff_ffff_ffff;
     dut.doorbell.published_position=64'h7fff_ffff_ffff_ffff;
     publish(64'h8000_0000_0000_0000,1);
-    read_word(12'h059,0,0); read_word(12'h098,0,0);
+    read_word(12'h059,0,0); read_word(12'h099,0,0); read_word(12'h098,1,0);
     reg_write=1; read_word(12'h058,0,0); reg_write=0;
     read_word(12'h05c,1,32'h7fff_ffff);
     command_position=64'h7fff_ffff_ffff_ffff; registered[191:128]=1; command_valid=1; #1;

@@ -420,8 +420,14 @@ impl ReceiptSession {
         if self.drain == Drain::Released {
             return Err(Error::ReceiptSessionDraining);
         }
+        let (producer, consumer) = match position {
+            command::Position::ReceiptConsumer => (
+                self.receipts.positions.producer,
+                self.receipts.positions.consumer,
+            ),
+            _ => self.command_positions(),
+        };
         let observed = command::read_position(position, |address| word(self.id, address))?;
-        let (producer, consumer) = self.command_positions();
         if !(consumer..=producer).contains(&observed) {
             return Err(Error::InvalidJoinTransfer);
         }
@@ -654,6 +660,23 @@ impl ReceiptSession {
         self.receipts.positions
     }
 
+    /// Publish fenced receipts, including those for operations still draining
+    /// after command admission closed. No new storage work is authorized.
+    pub fn receipt_publication(&self) -> Result<(NonZeroU64, u64), Error> {
+        self.live()?;
+        if self.drain == Drain::Released {
+            return Err(Error::ReceiptSessionDraining);
+        }
+        Ok((self.id, self.receipts.positions.producer))
+    }
+
+    pub fn read_receipt_consumer(
+        &self,
+        word: impl FnMut(NonZeroU64, u16) -> io::Result<u32>,
+    ) -> Result<u64, Error> {
+        self.read_position(command::Position::ReceiptConsumer, word)
+    }
+
     /// Peek without consuming. The driver routes to the captured operation;
     /// its address is not present on the verifier's nonterminal output pins.
     pub fn receipt_head(&self) -> Result<Option<ReceiptOffer>, Error> {
@@ -719,22 +742,45 @@ impl ReceiptSession {
         Ok(())
     }
 
-    /// Drop only an obsolete FIFO head. An abort request alone cannot tell
-    /// us which outcome won; wait for its actual terminal transfer.
-    pub fn discard_stale_receipt(&mut self) -> Result<bool, Error> {
-        self.live()?;
-        let Some(head) = self.receipts.head() else {
-            return Ok(false);
+    /// Identify an obsolete FIFO head without spending it. Abort alone is
+    /// insufficient: a queued binding remains live until a terminal transfer.
+    pub fn stale_receipt_head(&self) -> Result<Option<ReceiptOffer>, Error> {
+        let Some(head) = self.receipt_head()? else {
+            return Ok(None);
         };
-        if self
+        Ok((!self
             .slots
             .iter()
-            .any(|slot| slot.state == ReceiptState::Queued && wire(slot.submitted) == head.record)
-        {
+            .any(|slot| slot.state == ReceiptState::Queued && wire(slot.submitted) == head.record))
+        .then_some(head))
+    }
+
+    /// Drop an obsolete head on the software-only transport.
+    pub fn discard_stale_receipt(&mut self) -> Result<bool, Error> {
+        if self.stale_receipt_head()?.is_none() {
             return Ok(false);
         }
         self.receipts.advance(true);
         Ok(true)
+    }
+
+    /// Reconcile an actual device discard with the current, already-retired
+    /// file head. A taken but irreconcilable discard is not retryable.
+    pub fn observe_rtl_discard(
+        &mut self,
+        receipt: &ReceiptOffer,
+        discarded: bool,
+    ) -> Result<(), Error> {
+        self.live()?;
+        if !discarded {
+            return Err(Error::InvalidReceiptTransfer);
+        }
+        if self.stale_receipt_head()?.as_ref() != Some(receipt) {
+            self.quarantine()?;
+            return Err(Error::InvalidReceiptTransfer);
+        }
+        self.receipts.advance(true);
+        Ok(())
     }
 
     /// Suppress any new handoff immediately; do not free the credit or infer

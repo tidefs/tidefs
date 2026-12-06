@@ -103,7 +103,7 @@ are not interchangeable.
 
 To publish submitted records, the host snapshots the session and one-past
 producer with `ReceiptSession::command_publication`. It writes two full
-32-bit words to the [command producer port](rtl/tidefs_command_producer.sv):
+32-bit words to the [command producer port](rtl/tidefs_ring_producer.sv):
 
 | Offset | Effect for the addressed open session |
 |---|---|
@@ -191,7 +191,8 @@ cancelling the current read, receipt, abort or held completion.
 Closing admission does not release the session. The host waits until all its
 slots and queues are empty, including unread completions and stale receipts.
 Only then does it send `release_req`. The closed slot acknowledges on a later
-idle edge, after every issued staging read has received its tagged response.
+idle edge, after the published receipt ring is empty and every issued staging
+read has received its tagged response.
 An idle verifier alone is not enough. After observing the acknowledgement, the
 host can return the locked writer and install a fresh ID. The slot refuses
 immediate reuse of the released ID; the controller remains responsible for
@@ -380,19 +381,27 @@ whole session; timeout or link loss must be reported through `quarantine`.
 **Receipt delivery in the file transport.** After admission, `post_receipt`
 puts the generated 64-byte record into an independent 64-entry FIFO. On full,
 the caller keeps the confirmation and can retry it. Reading the head does not
-consume it. The synchronous RTL adapter compares the proposed absolute
-position and all 64 bytes with that head. Only a confirmed head drives the
-receipt port; matching bytes on the auxiliary bus cannot settle a Join.
-The verifier checks its captured record and acknowledges the first matching
-receipt it latches. If abort wins that edge, the receipt remains queued.
+consume it. To publish, the driver writes the session's one-past receipt
+position (`receipt_publication`) to `0x090` (low) and `0x094` (high). Only a
+full high-word commit makes the new entries visible, starting on the next
+edge. This register pair remains writable after command admission closes so
+an in-flight Join can receive its receipt. It cannot move backwards or expose
+more than 64 entries beyond the device consumer.
 
-`observe_rtl_receipt` advances the file FIFO only after that acknowledgement
-and a check of the sampled pins, binding and position. A reported transfer
-that cannot be reconciled quarantines the session. A receipt transfer alone
-is not success: the adapter still needs the stable-local completion. Once an operation
-retires without receiving its queued bytes, the stale head can be discarded
-and counted. An abort request alone is not retirement. Clean finish waits
-for these records too. This is a synchronous software queue, not PCIe DMA.
+The file adapter confirms the head's absolute position and all 64 bytes. RTL
+also requires that position to equal its receipt consumer and lie below its
+committed producer. On a matching verifier acknowledgement, RTL advances its
+consumer and `observe_rtl_receipt` reconciles the file head. The driver reads
+the device cursor at `0x09c/0x098/0x09c` (high/low/high). A receipt transfer
+is not success: the adapter still needs the stable-local completion.
+
+If abort wins the receipt edge, the head remains queued. After terminal
+transfer the adapter may request a discard for the same head. RTL checks
+retirement before advancing the cursor; it neither presents discarded bytes
+to the verifier nor emits another completion. `observe_rtl_discard` spends
+the stale file head only on that acknowledgement. A reported transfer that
+does not reconcile quarantines the session. Release requires the published
+receipt ring to be empty. This is a synchronous transport, not PCIe DMA.
 
 **Completion delivery in the file transport.** The 64-entry queue reserves
 space before submission: unread records plus live commands cannot exceed 64.

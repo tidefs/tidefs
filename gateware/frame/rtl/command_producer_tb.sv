@@ -3,9 +3,9 @@
 module command_producer_test;
   reg clk=0, clear=1, open_session=1, addressed=1, producer_write=0;
   reg [11:0] producer_address; reg [31:0] producer_data; reg [3:0] producer_strobe;
-  reg [63:0] command_consumer=0;
+  reg [63:0] consumer=0;
   wire [63:0] published_position; wire producer_write_ok;
-  tidefs_command_producer dut(.*);
+  tidefs_ring_producer dut(.*);
   task tick; begin #1; clk=1; #1; clk=0; #1; end endtask
   task write_word(input [11:0] addr, input [31:0] data, input [3:0] mask,
                   input ok, input [63:0] expected); begin
@@ -29,12 +29,12 @@ module command_producer_test;
 
     // Seed an otherwise legal pre-edge window rather than simulate 2^32
     // submissions. All transitions under test go through the public port.
-    command_consumer=64'hffff_fffe; dut.published_position=64'hffff_ffff;
+    consumer=64'hffff_fffe; dut.published_position=64'hffff_ffff;
     write_word(LOW,0,15,1,64'hffff_ffff); write_word(HIGH,0,15,0,64'hffff_ffff);
     write_word(HIGH,1,15,0,64'hffff_ffff); // invalid commit consumed shadow
     write_word(LOW,0,15,1,64'hffff_ffff); write_word(HIGH,1,15,1,64'h1_0000_0000);
-    command_consumer=64'hffff_ffff_ffff_fffe; dut.published_position=command_consumer;
-    write_word(LOW,32'hffff_ffff,15,1,command_consumer); write_word(HIGH,32'hffff_ffff,15,1,64'hffff_ffff_ffff_ffff);
+    consumer=64'hffff_ffff_ffff_fffe; dut.published_position=consumer;
+    write_word(LOW,32'hffff_ffff,15,1,consumer); write_word(HIGH,32'hffff_ffff,15,1,64'hffff_ffff_ffff_ffff);
     write_word(LOW,0,15,1,64'hffff_ffff_ffff_ffff); write_word(HIGH,0,15,0,64'hffff_ffff_ffff_ffff);
     $display("Producer word pairs preserve publication across partial writes, carry and exhaustion"); $finish;
   end

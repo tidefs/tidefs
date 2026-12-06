@@ -74,6 +74,7 @@ struct Edge {
     completion: Option<CompletionRecord>,
     word: u32,
     receipt_taken: bool,
+    receipt_discarded: bool,
     disposition: u8, // bit 0/1: accept/reject, bit 2/3/4: arm/close/release, bit 5/6: write/read OK
 }
 fn hex(line: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
@@ -169,7 +170,7 @@ impl Rtl {
             assert_eq!(self.completion, incoming, "record changed between clocks");
         }
         self.completion = record(next_completion)?;
-        let flags = u8::from_str_radix(status, 16).map_err(io::Error::other)?;
+        let flags = u16::from_str_radix(status, 16).map_err(io::Error::other)?;
         Ok(Edge {
             before,
             after_control: ctl(&self.offer),
@@ -177,7 +178,8 @@ impl Rtl {
             completion: incoming,
             read: Read::parse(read)?,
             word: u32::from_str_radix(word, 16).map_err(io::Error::other)?,
-            disposition: flags & 127,
+            disposition: (flags & 127) as u8,
+            receipt_discarded: flags & 256 != 0,
             receipt_taken: flags & 128 != 0,
         })
     }
@@ -195,13 +197,19 @@ impl Rtl {
         strobe: u8,
         data: u32,
     ) -> io::Result<bool> {
-        let edge = self.control_receipt(Some((session, address, strobe, data)), None, &[0; 216])?;
+        let edge = self.control_receipt(
+            Some((session, address, strobe, data)),
+            None,
+            false,
+            &[0; 216],
+        )?;
         Ok(edge.disposition == 32)
     }
     fn control_receipt(
         &mut self,
         write: Option<(u64, u16, u8, u32)>,
         rx: Option<(ReceiptOffer, bool)>,
+        discard: bool,
         aux: &VerifyInput,
     ) -> io::Result<Edge> {
         let (id, addr, strobe, data) = write.unwrap_or_default();
@@ -212,6 +220,12 @@ impl Rtl {
             u8::from(rx.is_some_and(|(_, head)| head))
         )
         .into_bytes();
+        write!(
+            line,
+            "{} {:016x} ",
+            u8::from(discard),
+            rx.map_or(0, |(r, _)| r.position)
+        )?;
         hex(&mut line, &rx.map_or([0; 64], |(r, _)| r.record))?;
         line.push(b' ');
         hex(&mut line, aux)?;
@@ -225,7 +239,12 @@ impl Rtl {
         rx: ReceiptOffer,
         aux: &VerifyInput,
     ) -> Result<Edge, Error> {
-        Ok(self.control_receipt(None, Some((rx, session.matches_receipt_head(&rx)?)), aux)?)
+        Ok(self.control_receipt(
+            None,
+            Some((rx, session.matches_receipt_head(&rx)?)),
+            false,
+            aux,
+        )?)
     }
     fn abort(
         &mut self,
@@ -241,6 +260,7 @@ impl Rtl {
             let edge = self.control_receipt(
                 Some((owner.get(), addr, 15, data)),
                 if addr == 0x108 { head } else { None },
+                false,
                 &[0; 216],
             )?;
             if edge.disposition != 32 {
@@ -292,6 +312,18 @@ impl Rtl {
         assert!(self.register_word(session, 0x54, 15, (position >> 32) as u32)?);
         assert_eq!(self.published, position);
         Ok(())
+    }
+    fn publish_receipts(&mut self, session: &ReceiptSession) -> Result<(), Error> {
+        let (owner, pos) = session.receipt_publication()?;
+        for (addr, word) in [(0x90, pos as u32), (0x94, (pos >> 32) as u32)] {
+            if !self.register_word(owner.get(), addr, 15, word)? {
+                return Err(io::Error::other("receipt publication refused").into());
+            }
+        }
+        Ok(())
+    }
+    fn receipt_cursor(&mut self, session: &ReceiptSession) -> Result<u64, Error> {
+        session.read_receipt_consumer(|id, address| self.read_word(id, address))
     }
     fn close_admission(&mut self, id: u64) -> io::Result<bool> {
         let edge = self.edge(format!("Q {id:016x}").into_bytes())?;
@@ -705,6 +737,7 @@ fn finish_hash(
     local: &tidefs_local_member::LocalReceipt,
 ) -> Result<(), Box<dyn std::error::Error>> {
     session.post_receipt(b, local)?;
+    rtl.publish_receipts(session)?;
     let rx = session.receipt_head()?.unwrap();
     let edge = rtl.receipt(session, rx, &[0; 216])?;
     session.observe_rtl_receipt(
@@ -1107,6 +1140,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let rx = session.receipt_head()?.unwrap();
         let mut pins = [0; 216];
         rx.drive(&mut pins);
+        assert_eq!(rtl.receipt_cursor(&session)?, rx.position);
+        if case == Late {
+            let (owner, end) = session.receipt_publication()?;
+            let offer = Some((rx, session.matches_receipt_head(&rx)?));
+            // Genuine, admitted, and persisted: none of that commits its position.
+            let unseen = rtl.receipt(&session, rx, &pins)?;
+            assert!(!unseen.receipt_taken, "unpublished receipt taken");
+            assert!(rtl.register_word(owner.get(), 0x90, 15, end as u32)?);
+            let low = rtl.receipt(&session, rx, &pins)?;
+            assert!(!low.receipt_taken, "low alone published receipt");
+            assert!(!rtl.register_word(owner.get() ^ 1, 0x94, 15, 0)?);
+            let commit = rtl.control_receipt(
+                Some((owner.get(), 0x94, 15, (end >> 32) as u32)),
+                offer,
+                false,
+                &pins,
+            )?;
+            assert_eq!(commit.disposition, 32);
+            assert!(!commit.receipt_taken, "commit raced receipt delivery");
+        } else {
+            rtl.publish_receipts(&session)?;
+        }
         if matches!(case, Early | Damaged) {
             // No data-valid: an unrelated partial word and LAST must not count.
             let mut stalled = pins;
@@ -1116,7 +1171,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Keep the genuine file head asserted for a second clock before
             // accounting the first take. RTL may only acknowledge it once.
             let repeat = rtl.receipt(&session, rx, &[0; 216])?;
-            assert_ne!(repeat.sampled[151] & 16, 0);
+            assert_eq!(repeat.sampled[151] & 16, 0); // device already spent this position
             assert!(
                 !repeat.receipt_taken,
                 "duplicate early receipt acknowledged"
@@ -1145,6 +1200,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 let rejected = rtl.receipt(&session, alias, &pins)?;
                 assert!(!rejected.receipt_taken && rejected.sampled[151] & 16 == 0);
+                // Even a faulty positive file-head confirmation cannot spend a
+                // different ring lap. All receipt bytes here are authentic.
+                let other_lap = rtl.control_receipt(None, Some((alias, true)), false, &pins)?;
+                assert!(!other_lap.receipt_taken && !other_lap.receipt_discarded);
+                assert_eq!(rtl.receipt_cursor(&session)?, rx.position);
                 assert_eq!(session.receipt_head()?, Some(rx));
                 // Change only one bit in each wire field, retaining the same frame and command.
                 for bit in [0, 64, 128, 192, 256, 511] {
@@ -1156,8 +1216,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     assert!(!rejected.receipt_taken && rejected.sampled[151] & 16 == 0);
                     // Fault-inject the file-side confirmation. The verifier
                     // must still compare the complete captured record itself.
-                    let foreign = rtl.control_receipt(None, Some((other, true)), &[0; 216])?;
-                    assert_ne!(foreign.sampled[151] & 16, 0);
+                    let foreign =
+                        rtl.control_receipt(None, Some((other, true)), false, &[0; 216])?;
+                    // The receipt bank can reject a foreign session before
+                    // the verifier; ticket, binding and digest reach it.
+                    if bit >= 128 {
+                        assert_ne!(foreign.sampled[151] & 16, 0);
+                    }
+                    assert!(!foreign.receipt_discarded);
                     assert!(!foreign.receipt_taken);
                     assert_eq!(ctl(&rtl.offer), 0, "foreign receipt bit {bit}");
                 }
@@ -1208,6 +1274,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 assert_eq!(rtl.offer[..32], frame_hash);
             }
         }
+        if matches!(case, Abort | Short) {
+            assert!(session.stale_receipt_head()?.is_none());
+            let early_drop = rtl.control_receipt(None, Some((rx, true)), true, &[0; 216])?;
+            assert!(
+                !early_drop.receipt_taken && !early_drop.receipt_discarded,
+                "discard before terminal transfer"
+            );
+        }
         let held = rtl.offer;
         rtl.tick(&pins)?;
         assert_eq!(rtl.offer, held, "late receipt changed held result");
@@ -1250,10 +1324,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "queued receipt permitted release"
             );
         }
-        assert_eq!(
-            session.discard_stale_receipt()?,
-            matches!(case, Abort | Short)
-        );
+        if matches!(case, Abort | Short) {
+            if case == Abort {
+                assert!(
+                    !rtl.release(b.session.get())?,
+                    "published stale receipt allowed release"
+                );
+            }
+            assert_eq!(rtl.receipt_cursor(&session)?, rx.position);
+            let stale = session
+                .stale_receipt_head()?
+                .expect("expected retired receipt");
+            assert_eq!(rx, stale);
+            let edge = rtl.control_receipt(
+                None,
+                Some((stale, session.matches_receipt_head(&stale)?)),
+                true,
+                &[0; 216],
+            )?;
+            assert!(!edge.receipt_taken && edge.sampled[151] & 16 == 0 && rtl.completion.is_none());
+            session.observe_rtl_discard(&rx, edge.receipt_discarded)?;
+            let again = rtl.control_receipt(None, Some((rx, true)), true, &[0; 216])?;
+            assert!(!again.receipt_taken && !again.receipt_discarded);
+        }
+        assert_eq!(rtl.receipt_cursor(&session)?, rx.position + 1);
+        assert_eq!(session.receipt_positions().consumer, rx.position + 1);
         assert!(session.poll_completion()?.is_none());
         rtl.expect_stale(&head, &registration)?;
         if case != Late {

@@ -8,6 +8,7 @@ pub type JoinCommand = [u8; 128];
 // or spin forever if the transport cannot supply a coherent observation.
 pub(super) enum Position {
     Consumer,
+    ReceiptConsumer,
     Admission,
 }
 pub(super) fn read_position(
@@ -16,6 +17,7 @@ pub(super) fn read_position(
 ) -> std::io::Result<u64> {
     let low = match position {
         Position::Consumer => 0x058,
+        Position::ReceiptConsumer => 0x098,
         Position::Admission => 0x10c,
     };
     let high = low + 4;
