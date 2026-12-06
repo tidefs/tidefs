@@ -329,6 +329,27 @@ struct Retained {
     places: BTreeMap<u64, FramePlacement>,
     identities: BTreeMap<KeyTuple, ([u8; 32], u32)>,
 }
+// Only called with a checked, fixed-width catalog row. A retirement record
+// uses the capacity field for its generation and has no manifest reference.
+// This reader can recognize that shape but cannot verify retirement history.
+fn unsupported_catalog_row(tag: u64, dataset: DatasetId, row: &[u8], revision: u64) -> Error {
+    let kind = match tag {
+        3 => "filesystem",
+        4 => "volume",
+        _ => return Error::InvalidLeaf,
+    };
+    let generation = u64_at(row, 24);
+    if include!("retirement_record.inc") {
+        Error::UnsupportedRetirementRecord {
+            dataset,
+            kind,
+            generation,
+        }
+    } else {
+        Error::InvalidLeaf
+    }
+}
+
 struct Walk<'a> {
     reader: &'a MemberReader,
     frontier: u64,
@@ -439,7 +460,7 @@ impl Walk<'_> {
                     })?;
                     Dataset::Filesystem(self.filesystem(id, manifest)?)
                 }
-                _ => return Err(Error::InvalidLeaf),
+                _ => return Err(unsupported_catalog_row(tag, id, row, revision)),
             };
             datasets.insert(id.0, dataset);
         }
@@ -1280,6 +1301,23 @@ impl AttachedVolume {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_catalog_rows_are_not_retirement_evidence() {
+        let id = DatasetId([4; 16]);
+        for (tag, generation, reserved) in
+            [(3, 0u64, 0), (4, 1, 0), (3, 6, 0), (4, 5, 1), (5, 5, 0)]
+        {
+            let mut row = [0; 96];
+            row[24..32].copy_from_slice(&generation.to_le_bytes());
+            row[95] = reserved;
+            assert!(matches!(
+                unsupported_catalog_row(tag, id, &row, 5),
+                Error::InvalidLeaf
+            ));
+        }
+    }
+
     use crate::VIRGIN;
     use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
     #[test]

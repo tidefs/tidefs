@@ -102,6 +102,8 @@ Use `tidefsctl pool repair POOL_ID --canonical-member MEMBER_ID --devices FILE -
 
 This does not reconstruct data or a missing root, repair identity labels, import the pool, or publish a generation. If I/O fails during repair, an earlier copy may already have been restored; inspect the file and retry with the verified digest. A successful repeat reports zero repaired copies.
 
+The ordinary catalog reader refuses a recognized filesystem or volume retirement record, naming the recorded ID and generation. This is not a verified retirement history or a partial dataset inventory. Use a retirement-aware reader for that member. Malformed records do not receive this diagnostic, and neither case authorizes repair, takeover or ID reuse.
+
 ### Discover canonical file identities
 
 `tidefsctl pool scan --canonical --devices FILE... [--json]` reports the pool and member IDs on each named file, in argument order. It reads both identity sectors under a shared lock and requires both to match the canonical encoding for the actual file size. An unreadable, busy or mismatched member makes the command fail without printing a partial inventory. Each file is observed separately; this is not a simultaneous view of a pool. `--json` requires UTF-8 paths.
