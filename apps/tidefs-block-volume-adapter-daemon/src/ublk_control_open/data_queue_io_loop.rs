@@ -393,8 +393,10 @@ fn run_ublk_data_queue_io_loop_impl(
                             if let Some(bytes) = fixed {
                                 parameter_report.params.basic.max_sectors = bytes / 512;
                                 parameter_report.params.basic.chunk_sectors = 0;
-                                parameter_report.params.discard.max_write_zeroes_sectors =
-                                    bytes / 512;
+                                // A fixed transfer limit can cap, but not enable, zeroing.
+                                let zeroes =
+                                    &mut parameter_report.params.discard.max_write_zeroes_sectors;
+                                *zeroes = (*zeroes).min(bytes / 512);
                                 parameter_report.params.seg.max_segment_size = bytes;
                             }
                             set_params_block_size_bytes =
