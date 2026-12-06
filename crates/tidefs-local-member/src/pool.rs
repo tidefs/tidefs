@@ -317,12 +317,14 @@ impl MemberReader {
     /// Validate every retained root, including its transitive volume data. A
     /// later descriptor cannot declare the predecessor's allocations free.
     pub fn recover_pool(&self, minimum: u64) -> Result<PoolView<'_>, Error> {
+        self.verify_retained(&self.retained_roots(minimum)?)
+    }
+    fn verify_retained(&self, scanned: &crate::root::RetainedRoots) -> Result<PoolView<'_>, Error> {
         let mut retained = Retained::default();
         let mut frontier = LABEL_AREA_BYTES;
         let mut previous = BTreeSet::new();
         let mut view = None;
-        let scanned = self.retained_roots(minimum)?;
-        for root in scanned.roots {
+        for &root in &scanned.roots {
             let start = free_start(self, root)?;
             if start < frontier {
                 return Err(Error::InvalidAllocation);
@@ -391,12 +393,13 @@ impl LocalPool {
     ) -> Result<Self, Error> {
         let member = MemberReader::open_locked(path, id, true)?;
         member.file.sync_all()?;
+        let scanned = member.retained_roots(minimum)?;
         let PoolView {
             root,
             first_free,
             catalog,
             ..
-        } = member.recover_pool(minimum)?;
+        } = member.verify_retained(&scanned)?;
         admit(&catalog)?;
         let generation = root
             .stamp
@@ -408,7 +411,7 @@ impl LocalPool {
         if next != first_free && next == end {
             return Err(Error::NoSpace);
         }
-        member.stabilize_selected(root)?;
+        member.prepare_takeover(&scanned)?;
         let mut writer = JoinedMember::new(FreshMember {
             member,
             next,

@@ -175,3 +175,19 @@ Proof.
       reflexivity. }
   unfold select. now rewrite !Same.
 Qed.
+
+(* Takeover of tip g+1, with predecessor g available only from its backup.
+   A cut in the primary repair leaves selection unchanged; if the repair
+   completes, even tearing the very next backup write leaves g selectable
+   at its parity. Neither conclusion assumes the repair advanced the tip. *)
+Theorem predecessor_repair_then_rotate d g :
+  candidate (d (Nat.odd g)) = Some g -> d (Nat.odd g) Backup = Valid g ->
+  (forall o, select (repair d g Primary o) = select d) /\
+  candidate (publish (repair d g Primary Whole) (S (S g)) (AtBackup Torn)
+                     (Nat.odd (S (S g)))) = Some g.
+Proof.
+  intros Was Source. split.
+  - intro o. exact (interrupted_repair_preserves_selection d g Primary o Was Source).
+  - apply torn_backup_requires_prior_primary. unfold repair, replace.
+    destruct (Nat.odd g); reflexivity.
+Qed.

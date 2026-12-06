@@ -284,23 +284,72 @@ impl FreshMember {
 }
 
 impl MemberReader {
-    /// Before recycling the opposite parity, establish two durable witnesses
-    /// for the selected tip. Never write the only good witness to repair itself.
-    pub(super) fn stabilize_selected(&self, root: RecoveredRoot) -> Result<(), Error> {
-        let rel = slot_offset(root.stamp.generation.get());
-        let offsets = [self.layout.backup() + rel, rel];
+    /// Called only after graph verification and dataset / capacity admission,
+    /// with the exclusive lock still held. Repair the tip first, then protect
+    /// the predecessor's primary before rotating its backup. No generation
+    /// or graph is invented by either copy.
+    pub(super) fn prepare_takeover(&self, scan: &RetainedRoots) -> Result<(), Error> {
+        let mut roots = scan.roots.iter().rev();
+        let tip = roots.next().ok_or(Error::NoPublishedRoot)?;
+        self.ensure_witnesses(*tip, scan, false)?;
+        if let Some(prior) = roots.next() {
+            self.ensure_witnesses(*prior, scan, true)?;
+        }
+        Ok(())
+    }
+    fn ensure_witnesses(
+        &self,
+        root: RecoveredRoot,
+        scan: &RetainedRoots,
+        primary_only: bool,
+    ) -> Result<(), Error> {
+        let g = root.stamp.generation.get();
+        let parity = g % 2;
+        let rel = slot_offset(g);
+        let offsets = [rel, self.layout.backup() + rel];
+        let pair = scan.pairs[parity as usize];
+        let expected = [pair.primary, pair.backup];
         let mut copies = [[0; FRAME_BYTES]; 2];
-        let mut matches = [false; 2];
-        for (i, p) in offsets.iter().enumerate() {
-            self.file.read_exact_at(&mut copies[i], *p)?;
-            matches[i] = matches!(decode(&copies[i],self.identity,self.layout,root.stamp.generation.get()%2)?,Slot::Valid(r) if r.root==root);
+        let mut exact = [false; 2];
+        for (i, &offset) in offsets.iter().enumerate() {
+            self.file.read_exact_at(&mut copies[i], offset)?;
+            let slot = decode(&copies[i], self.identity, self.layout, parity)?;
+            if slot.observation() != expected[i] {
+                return Err(Error::AmbiguousRoots);
+            }
+            if let Slot::Valid(r) = slot {
+                exact[i] = r.root == root;
+                // A backup-first publication can leave its two-behind primary
+                // beside the newer backup. Only the exact previously verified
+                // record may be overwritten, and only while repairing the tip.
+                if !exact[i]
+                    && (primary_only
+                        || i != 0
+                        || r.root.stamp.generation.get().checked_add(2) != Some(g)
+                        || !scan.roots.contains(&r.root))
+                {
+                    return Err(Error::AmbiguousRoots);
+                }
+            }
         }
-        match matches {
-            [true, true] => Ok(()),
-            [true, false] => store_copy(&self.file, offsets[1], &copies[0]),
-            [false, true] => store_copy(&self.file, offsets[0], &copies[1]),
-            [false, false] => Err(Error::AmbiguousRoots),
+        let (dst, src) = match exact {
+            [true, true] => return Ok(()),
+            [true, false] if primary_only => return Ok(()),
+            [false, true] => (0, 1),
+            [true, false] => (1, 0),
+            [false, false] => return Err(Error::AmbiguousRoots),
+        };
+        store_copy(&self.file, offsets[dst], &copies[src])?;
+        // store_copy synced and read back the destination. Check the original
+        // witness still matches before authorizing a backup-slot write.
+        let mut observed = [0; FRAME_BYTES];
+        self.file.read_exact_at(&mut observed, offsets[src])?;
+        if observed != copies[src] {
+            return Err(Error::RootReadback {
+                offset: offsets[src],
+            });
         }
+        Ok(())
     }
 
     /// Requires a quiescent, exclusively held member file. Select and verify

@@ -191,7 +191,10 @@ fn acknowledged_block_write_survives_server_loss_and_torn_takeover() {
         .recover_root(baseline.generation.get() + 2)
         .unwrap()
         .stamp;
-    interrupt_takeover(&member, root);
+    let healthy = dir.path().join("healthy-control");
+    fs::copy(&member, &healthy).unwrap();
+    interrupt_takeover(&healthy, root, false);
+    interrupt_takeover(&member, root, true);
     let (mut srv, dev, _) = attach(&member, root.generation.get());
     let mut observed = [0; 8192];
     dev.read_exact_at(&mut observed, off).unwrap();
@@ -217,23 +220,10 @@ fn acknowledged_block_write_survives_server_loss_and_torn_takeover() {
     }
 }
 
-// Kill the second real CLI inside write_all_at of the backup root: no test
-// hook in the publisher, no time-based race, and no edits to the image by the test.
-fn interrupt_takeover(member: &Path, root: tidefs_local_member::RootStamp) {
-    const SECTOR: usize = 4096;
-    const PART: usize = 88; // cuts midway through the new parent digest
-    let before = fs::read(member).unwrap();
-    let g = root.generation.get();
-    let slot = |generation: u64| SECTOR * (1 + (generation % 2) as usize);
-    let pos = before.len() - LABEL_AREA_BYTES as usize + slot(g + 1);
-    // An uncontended clean takeover keeps the tree refs; build its expected
-    // prefix from the previous tip and the specified format-1 successor fields.
-    let mut prefix = before[slot(g)..slot(g) + PART].to_vec();
-    assert_eq!(&prefix[..8], b"TIDEROOT");
-    prefix[56..64].copy_from_slice(&(g + 1).to_le_bytes());
-    prefix[64..72].copy_from_slice(&g.to_le_bytes());
-    prefix[72..PART].copy_from_slice(&root.digest[..PART - 72]);
-    let mut cut = start_export(member, g, Some((pos + PART) as u64));
+// RLIMIT_FSIZE allows a prefix of one real pwrite. Linux kills the CLI on
+// the following write; no timing race or publisher hook selects the cut.
+fn cut_descriptor_write(member: &Path, g: u64, limit: usize) {
+    let mut cut = start_export(member, g, Some(limit as u64));
     let end = Instant::now() + Duration::from_secs(10);
     let status = loop {
         if let Some(status) = cut.0.try_wait().unwrap() {
@@ -245,18 +235,76 @@ fn interrupt_takeover(member: &Path, root: tidefs_local_member::RootStamp) {
     assert_eq!(
         status.signal(),
         Some(25),
-        "expected Linux SIGXFSZ during backup root publication, got {status}"
+        "expected Linux SIGXFSZ during descriptor write, got {status}"
     );
+}
+
+fn interrupt_takeover(member: &Path, root: tidefs_local_member::RootStamp, damage_primary: bool) {
+    const SECTOR: usize = 4096;
+    const PART: usize = 88; // cuts midway through the new parent digest
+    let before = fs::read(member).unwrap();
+    let g = root.generation.get();
+    let slot = |generation: u64| SECTOR * (1 + (generation % 2) as usize);
+    let pos = before.len() - LABEL_AREA_BYTES as usize + slot(g + 1);
+    if damage_primary {
+        let disk = OpenOptions::new().write(true).open(member).unwrap();
+        let primary = slot(g - 1);
+        assert_eq!(
+            &before[primary..primary + SECTOR],
+            &before[pos..pos + SECTOR]
+        );
+        // Damage a byte on each side of the repair cut. Seeing only the first
+        // restored distinguishes a torn primary repair from a skipped one.
+        let last = primary + SECTOR - 1;
+        disk.write_all_at(&[before[primary] ^ 1], primary as u64)
+            .unwrap();
+        disk.write_all_at(&[before[last] ^ 1], last as u64).unwrap();
+        disk.sync_all().unwrap();
+        drop(disk);
+        cut_descriptor_write(member, g, primary + PART);
+        let mut partial = before.clone();
+        partial[last] ^= 1;
+        assert!(
+            fs::read(member).unwrap() == partial,
+            "repair must not write the sole backup"
+        );
+        let status = offline_status(member, g);
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        assert_eq!(report["generation"], g);
+        assert_eq!(
+            report["root_digest"],
+            blake3::Hash::from_bytes(root.digest).to_hex().as_str()
+        );
+        let pair = &report["root_slots"][((g - 1) % 2) as usize];
+        assert_eq!(pair["primary"]["state"], "damaged");
+        assert_eq!(pair["backup"]["generation"], g - 1);
+    }
+    // An uncontended clean takeover keeps the tree refs; build its expected
+    // prefix from the previous tip and the specified format-1 successor fields.
+    let mut prefix = before[slot(g)..slot(g) + PART].to_vec();
+    assert_eq!(&prefix[..8], b"TIDEROOT");
+    prefix[56..64].copy_from_slice(&(g + 1).to_le_bytes());
+    prefix[64..72].copy_from_slice(&g.to_le_bytes());
+    prefix[72..PART].copy_from_slice(&root.digest[..PART - 72]);
+    cut_descriptor_write(member, g, pos + PART);
     let after = fs::read(member).unwrap();
     let mut expected = before;
     assert_ne!(&expected[pos..pos + PART], prefix.as_slice());
     expected[pos..pos + PART].copy_from_slice(&prefix);
-    assert!(after==expected,"interruption must change only the expected backup prefix, leaving both primary slots intact");
     let report = offline_status(member, g);
     assert!(
         report.status.success(),
         "{}",
         String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        after == expected,
+        "expected the intact predecessor primary and only a torn backup prefix"
     );
     let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
     let torn = ((g + 1) % 2) as usize;
@@ -281,11 +329,13 @@ fn interrupt_takeover(member: &Path, root: tidefs_local_member::RootStamp) {
         fs::read(member).unwrap() == after,
         "offline status modified the interrupted image"
     );
-    if let Some(path) = std::env::var_os("TIDEFS_TEST_CUT_IMAGE") {
-        use std::io::Write;
-        let mut image = File::create_new(path).unwrap();
-        image.write_all(&after).unwrap();
-        image.sync_all().unwrap();
+    if !damage_primary {
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_CUT_IMAGE") {
+            use std::io::Write;
+            let mut image = File::create_new(path).unwrap();
+            image.write_all(&after).unwrap();
+            image.sync_all().unwrap();
+        }
     }
 }
 
