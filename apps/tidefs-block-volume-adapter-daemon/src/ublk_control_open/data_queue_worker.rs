@@ -306,10 +306,14 @@ impl DataQueueWorker {
     ) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
         // Accept all kernel raw flags; FUA handled below for write durability.
         if desc.count_or_zones == 0 {
-            if desc.start_sector != 0 || raw_flags & UBLK_IO_F_FUA == 0 {
+            use crate::flush_receipt::{route, Route};
+            if !matches!(
+                route(true, raw_flags & UBLK_IO_F_FUA != 0, desc.start_sector == 0),
+                Route::Barrier
+            ) {
                 return Err(DataQueueWorkerError::ZeroLengthDataOperation);
             }
-            return match dispatcher.flush() {
+            return match dispatcher.flush_write_barrier() {
                 Ok(()) => {
                     self.barrier_audit
                         .record(BarrierType::FuaWrite, BarrierResult::Completed);

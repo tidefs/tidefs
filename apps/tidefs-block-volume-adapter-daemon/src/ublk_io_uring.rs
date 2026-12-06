@@ -224,6 +224,22 @@ impl UblkIoUringDispatcher {
         self.reap_one(tag)
     }
 
+    /// A data-free FUA write still requires write access. Append mode is fine:
+    /// the fsync does not issue a positioned write or change the file length.
+    pub(crate) fn flush_write_barrier(&mut self) -> Result<(), UblkIoUringDispatcherError> {
+        // SAFETY: F_GETFL takes only the backing fd and returns its current flags.
+        let flags = unsafe { libc::fcntl(self.backing_fd, libc::F_GETFL) };
+        if flags < 0 {
+            return Err(UblkIoUringDispatcherError::BackingStoreError(
+                crate::flush_receipt::raw_errno(&std::io::Error::last_os_error()),
+            ));
+        }
+        if !matches!(flags & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR) {
+            return Err(UblkIoUringDispatcherError::BackingStoreError(-libc::EBADF));
+        }
+        self.flush()
+    }
+
     pub fn flush(&mut self) -> Result<(), UblkIoUringDispatcherError> {
         let tag = self.alloc_tag();
         let fsync_sqe = opcode::Fsync::new(types::Fd(self.backing_fd))

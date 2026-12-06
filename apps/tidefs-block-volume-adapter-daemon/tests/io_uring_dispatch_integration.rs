@@ -98,6 +98,132 @@ fn write_then_read_single_block_roundtrip() {
 // ── 3. dispatch_ublk_io_descriptor read path ─────────────────────────
 
 #[test]
+fn direct_empty_fua_flushes_once_without_data_io() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_ublk_abi::{UBLK_IO_F_FUA, UBLK_IO_OP_WRITE};
+    let (file, fd) = create_tempfile_fd(BLOCK_SIZE);
+    file.write_all_at(b"kept", 0).unwrap();
+    let mut ring = UblkIoUringDispatcher::new(fd).unwrap();
+    let empty = |start, flags| io_desc(UBLK_IO_OP_WRITE, flags, start, 0, 0);
+    for (desc, err) in [
+        (empty(0, 0), UblkIoDispatchError::ZeroLengthDataOperation),
+        (
+            empty(1, UBLK_IO_F_FUA),
+            UblkIoDispatchError::ZeroLengthDataOperation,
+        ),
+        (
+            empty(0, UBLK_IO_F_FUA | (1 << 31)),
+            UblkIoDispatchError::UnsupportedFlags,
+        ),
+    ] {
+        assert_eq!(
+            dispatch_ublk_io_descriptor(&mut ring, desc, geometry(1), None),
+            Err(err)
+        );
+    }
+    assert_eq!((ring.completed_ops, ring.queue_processed()), (0, false));
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut ring, empty(0, UBLK_IO_F_FUA), geometry(1), None),
+        Ok(0)
+    );
+    assert_eq!(
+        (
+            ring.completed_ops,
+            ring.flush_ops,
+            ring.write_ops,
+            ring.bytes_written
+        ),
+        (1, 1, 0, 0)
+    );
+    let mut actual = [0; 4];
+    file.read_exact_at(&mut actual, 0).unwrap();
+    assert_eq!(&actual, b"kept");
+}
+
+#[test]
+fn direct_empty_fua_preserves_access_and_flush_errors() {
+    use std::os::unix::net::UnixStream;
+    use tidefs_ublk_abi::{UBLK_IO_F_FUA, UBLK_IO_OP_WRITE};
+    let desc = io_desc(UBLK_IO_OP_WRITE, UBLK_IO_F_FUA, 0, 0, 0);
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    let ro = std::fs::File::open(tmp.path()).unwrap();
+    let mut reader = UblkIoUringDispatcher::new(ro.as_raw_fd()).unwrap();
+    use tidefs_block_volume_adapter_daemon::ublk_io_uring::UblkIoUringDispatcherError::BackingStoreError;
+    let expected = UblkIoDispatchError::IoUring(BackingStoreError(-libc::EBADF));
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut reader, desc, geometry(1), None),
+        Err(expected)
+    );
+    assert!(!reader.queue_processed());
+    // Append mode cannot redirect a write that carries no data.
+    let append = std::fs::OpenOptions::new()
+        .append(true)
+        .open(tmp.path())
+        .unwrap();
+    let mut append_ring = UblkIoUringDispatcher::new(append.as_raw_fd()).unwrap();
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut append_ring, desc, geometry(1), None),
+        Ok(0)
+    );
+    assert_eq!(
+        (
+            append_ring.flush_ops,
+            append_ring.write_ops,
+            append.metadata().unwrap().len()
+        ),
+        (1, 0, 0)
+    );
+    let (a, _b) = UnixStream::pair().unwrap();
+    let mut failed = UblkIoUringDispatcher::new(a.as_raw_fd()).unwrap();
+    let flush_error = failed.flush().unwrap_err();
+    let mut scratch = [0xa7; 4];
+    assert_eq!(
+        dispatch_ublk_io_descriptor(&mut failed, desc, geometry(1), Some(&mut scratch)),
+        Err(UblkIoDispatchError::IoUring(flush_error))
+    );
+    assert_eq!(
+        (
+            failed.error_ops,
+            failed.write_ops,
+            failed.flush_ops,
+            scratch
+        ),
+        (2, 0, 0, [0xa7; 4])
+    );
+}
+
+#[test]
+fn queue_empty_fua_checks_write_access_before_issuing_flush() {
+    use tidefs_block_volume_adapter_daemon::{DataQueueWorker, DataQueueWorkerError};
+    use tidefs_ublk_abi::{UBLK_IO_F_FUA, UBLK_IO_OP_WRITE};
+    let temp = tempfile::NamedTempFile::new().unwrap();
+    let ro = std::fs::File::open(temp.path()).unwrap();
+    let mut ring = UblkIoUringDispatcher::new(ro.as_raw_fd()).unwrap();
+    let mut worker = DataQueueWorker::new(0, geometry(1));
+    let desc = io_desc(UBLK_IO_OP_WRITE, UBLK_IO_F_FUA, 0, 0, 0);
+    assert_eq!(
+        worker
+            .process_one_io_uring(&mut ring, 0, &desc, None, None)
+            .unwrap_err(),
+        DataQueueWorkerError::BackingStoreError(-libc::EBADF)
+    );
+    assert!(!ring.queue_processed());
+    assert_eq!(
+        (worker.write_ops, worker.error_ops, worker.completed_ops),
+        (0, 1, 0)
+    );
+    let mut rw_ring = UblkIoUringDispatcher::new(temp.as_file().as_raw_fd()).unwrap();
+    let entry = worker
+        .process_one_io_uring(&mut rw_ring, 1, &desc, None, None)
+        .unwrap();
+    assert_eq!((entry.io_cmd.result, entry.byte_count), (0, 0));
+    assert_eq!(
+        (rw_ring.write_ops, rw_ring.flush_ops, rw_ring.bytes_written),
+        (0, 1, 0)
+    );
+}
+
+#[test]
 fn descriptor_projection_refuses_partial_sectors_before_io() {
     use std::os::unix::fs::FileExt;
     use tidefs_ublk_abi::{

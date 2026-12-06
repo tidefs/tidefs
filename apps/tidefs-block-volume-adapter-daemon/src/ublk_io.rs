@@ -39,7 +39,7 @@ const fn descriptor_class(
     }
 }
 
-const fn classify_descriptor(
+fn classify_descriptor(
     descriptor: UblkSrvIoDesc,
 ) -> Result<UblkDescriptorClass, UblkIoDescriptorError> {
     match descriptor.op() {
@@ -51,7 +51,18 @@ const fn classify_descriptor(
             true,
         )),
         UBLK_IO_OP_WRITE => {
-            let durability_class = if descriptor.op_flags & UBLK_IO_F_FUA != 0 {
+            use crate::flush_receipt::{route, Route};
+            let fua = descriptor.op_flags & UBLK_IO_F_FUA != 0;
+            let data = match route(
+                descriptor.count_or_zones == 0,
+                fua,
+                descriptor.start_sector == 0,
+            ) {
+                Route::Barrier => false,
+                Route::Ordinary if descriptor.count_or_zones != 0 => true,
+                _ => return Err(UblkIoDescriptorError::ZeroLengthDataOperation),
+            };
+            let durability_class = if fua {
                 BlockVolumeDurabilityClass::FuaRequired
             } else {
                 BlockVolumeDurabilityClass::None
@@ -59,9 +70,9 @@ const fn classify_descriptor(
             Ok(descriptor_class(
                 BlockVolumeRequestClass::Write,
                 durability_class,
-                true,
-                true,
-                true,
+                data,
+                data,
+                data,
             ))
         }
         UBLK_IO_OP_FLUSH => Ok(descriptor_class(
@@ -213,6 +224,12 @@ pub fn dispatch_ublk_io_descriptor(
                 });
             }
             Ok(n)
+        }
+        BlockVolumeRequestClass::Write if !class.expects_range => {
+            dispatcher
+                .flush_write_barrier()
+                .map_err(UblkIoDispatchError::IoUring)?;
+            Ok(0)
         }
         BlockVolumeRequestClass::Write => {
             let span = range.ok_or(UblkIoDispatchError::MissingRange)?;
