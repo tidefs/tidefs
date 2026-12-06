@@ -14,6 +14,8 @@ mod import;
 mod leaf;
 mod pool;
 mod receipt;
+mod receipt_queue;
+pub use receipt_queue::{ReceiptOffer, ReceiptPositions};
 mod root;
 pub use pool::{
     AttachedNamespace, AttachedVolume, FileHandle, LocalPool, PoolView, ReadOnlyNamespace,
@@ -68,6 +70,8 @@ pub enum Error {
     ReceiptIdExhausted,
     ReceiptBindingMismatch,
     ReceiptSlotsFull,
+    ReceiptQueueFull,
+    InvalidReceiptTransfer,
     ReceiptNotAdmitted,
     ReceiptSessionQuarantined,
     ReceiptUnavailable,
@@ -391,7 +395,7 @@ mod tests {
         session
             .observe_start(&uncertain_command, 4, &uncertain.join_start(), 2)
             .unwrap();
-        session.take_receipt(&first, &confirmed).unwrap();
+        session.post_receipt(&first, &confirmed).unwrap();
         assert!(matches!(
             session.prepare(key, b"other"),
             Err(Error::WriterFenced)

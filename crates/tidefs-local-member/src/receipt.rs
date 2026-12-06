@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Synchronous storage adapter for the trusted receipt-ring producer. No DMA.
 use super::{
-    command, completion::CompletionQueue, Error, FramePlacement, FreshMember, JoinCommand,
-    JoinCompletion, JoinStatus,
+    command, completion::CompletionQueue, receipt_queue::ReceiptQueue, Error, FramePlacement,
+    FreshMember, JoinCommand, JoinCompletion, JoinStatus, ReceiptOffer, ReceiptPositions,
 };
 use std::{fs::File, io, num::NonZeroU64};
 use tidefs_canonical_frame::{FrameKey, Kind, FRAME_BYTES};
@@ -23,7 +23,8 @@ struct Slot {
 enum ReceiptState {
     AwaitingAdmission,
     Admitted,
-    HandedOff,
+    Queued,
+    Presented,
 }
 
 /// The session authority supplies a fresh nonzero ID *after* draining old I/O.
@@ -38,6 +39,7 @@ pub struct ReceiptSession {
     id: NonZeroU64,
     watermark: u64,
     commands: command::CommandQueue,
+    receipts: ReceiptQueue,
     completions: CompletionQueue,
     slots: Vec<Slot>,
 }
@@ -60,7 +62,11 @@ pub type VerifyInput = [u8; 216];
 /// 455 output bits of VerifyIO, least significant byte first. Bit 455 is padding.
 pub type VerifyOffer = [u8; 57];
 
-fn u64_field(word: &VerifyOffer, bit: usize) -> u64 {
+fn wire(b: WriteBinding) -> [u8; 64] {
+    include!("receipt_wire.inc")
+}
+
+fn u64_field(word: &[u8], bit: usize) -> u64 {
     let byte = bit / 8;
     let shift = bit % 8;
     let mut field = [0; 8];
@@ -165,6 +171,7 @@ impl FreshMember {
             id: fresh_id,
             watermark: 0,
             commands: command::CommandQueue::new(),
+            receipts: ReceiptQueue::new(),
             completions: CompletionQueue::new(),
             slots: Vec::with_capacity(RECEIPT_SLOTS),
         })
@@ -219,6 +226,7 @@ impl ReceiptSession {
     pub fn try_finish(self) -> Result<FreshMember, Box<Self>> {
         if self.quarantined
             || !self.slots.is_empty()
+            || self.receipts.head().is_some()
             || !self.completions.is_empty()
             || self.writer.require_writer().is_err()
         {
@@ -381,29 +389,91 @@ impl ReceiptSession {
         Ok(())
     }
 
-    /// Call only when the transport can take ownership of the 64 bytes. The
-    /// caller must retain them across backpressure; they cannot be taken twice.
-    pub fn take_receipt(
+    /// Publish once to the receipt FIFO. On full, the original confirmation
+    /// is still usable: no bytes or slot state have been transferred.
+    pub fn post_receipt(
         &mut self,
         binding: &WriteBinding,
         receipt: &LocalReceipt,
-    ) -> Result<[u8; 64], Error> {
-        let entry = self.entry(binding)?;
-        if receipt.0 != entry.submitted {
+    ) -> Result<(), Error> {
+        let i = self.index(binding)?;
+        let slot = &self.slots[i];
+        if receipt.0 != slot.submitted {
             return Err(Error::ReceiptBindingMismatch);
         }
-        if entry.abort_requested {
+        if slot.abort_requested {
             return Err(Error::ReceiptUnavailable);
         }
-        match entry.state {
+        match slot.state {
             ReceiptState::AwaitingAdmission => return Err(Error::ReceiptNotAdmitted),
-            ReceiptState::HandedOff => return Err(Error::ReceiptUnavailable),
+            ReceiptState::Queued | ReceiptState::Presented => {
+                return Err(Error::ReceiptUnavailable)
+            }
             ReceiptState::Admitted => (),
         }
-        let b = receipt.0;
-        let record = include!("receipt_wire.inc");
-        entry.state = ReceiptState::HandedOff;
-        Ok(record)
+        self.receipts.publish(wire(receipt.0))?;
+        self.slots[i].state = ReceiptState::Queued;
+        Ok(())
+    }
+
+    pub fn receipt_positions(&self) -> ReceiptPositions {
+        self.receipts.positions
+    }
+
+    /// Peek without consuming. The driver routes to the captured operation;
+    /// its address is not present on the verifier's nonterminal output pins.
+    pub fn receipt_head(&self) -> Result<Option<ReceiptOffer>, Error> {
+        self.live()?;
+        Ok(self.receipts.head())
+    }
+
+    /// Observe the actual receipt-valid and record pins at a pending slot.
+    /// This establishes presentation, not a proof of the internal latch or
+    /// of stable-local. Only a separate checked terminal transfer does that.
+    pub fn observe_receipt(
+        &mut self,
+        binding: &WriteBinding,
+        position: u64,
+        before: &VerifyOffer,
+        sampled: &VerifyInput,
+    ) -> Result<(), Error> {
+        self.observe_control(sampled)?;
+        let i = self.index(binding)?;
+        let head = self.receipts.head().ok_or(Error::InvalidReceiptTransfer)?;
+        let addressed_abort = sampled[215] & 32 != 0
+            && u64_field(sampled, 955) == binding.session.get()
+            && u64_field(sampled, 1019) == binding.operation.get();
+        // 0: computing/waiting; 2: ready for a beat. Never idle or held.
+        if !matches!((before[48] >> 3) & 15, 0 | 2)
+            || addressed_abort
+            || self.slots[i].state != ReceiptState::Queued
+            || head.position != position
+            || head.record != wire(*binding)
+            || !head.sampled(sampled)
+        {
+            return Err(Error::InvalidReceiptTransfer);
+        }
+        self.receipts.advance(false);
+        self.slots[i].state = ReceiptState::Presented;
+        Ok(())
+    }
+
+    /// Drop only an obsolete FIFO head. An abort request alone cannot tell
+    /// us which outcome won; wait for its actual terminal transfer.
+    pub fn discard_stale_receipt(&mut self) -> Result<bool, Error> {
+        self.live()?;
+        let Some(head) = self.receipts.head() else {
+            return Ok(false);
+        };
+        if self
+            .slots
+            .iter()
+            .any(|slot| slot.state == ReceiptState::Queued && wire(slot.submitted) == head.record)
+        {
+            return Ok(false);
+        }
+        self.receipts.advance(true);
+        Ok(true)
     }
 
     /// Suppress any new handoff immediately; do not free the credit or infer
@@ -449,7 +519,7 @@ impl ReceiptSession {
         digest.copy_from_slice(&before[..32]);
         let admitted = slot.state != ReceiptState::AwaitingAdmission;
         let status = match code {
-            0 if slot.state == ReceiptState::HandedOff
+            0 if slot.state == ReceiptState::Presented
                 && digest == binding.placement.frame.digest =>
             {
                 JoinStatus::StableLocal

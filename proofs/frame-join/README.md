@@ -50,7 +50,7 @@ The Rust member writer compiles the statement sequence emitted by
 `EmitFileProducer.v`. It retains the original image until it has checked the
 separate readback buffer. `PreparedFrame::submit` records the full binding in
 the file adapter's 16-entry session table. A completed file write returns a
-`LocalReceipt`, not transport bytes. `ReceiptSession::take_receipt` returns
+`LocalReceipt`, not transport bytes. `ReceiptSession::post_receipt` queues
 the 64 bytes only for an acknowledged entry whose pool, member, offset,
 generations, frame reference and operation identifiers match. An early
 receipt remains with the caller; a duplicate admission does not authorize a
@@ -61,7 +61,7 @@ handed to the transport or make the entry reusable. An admitted command
 releases its staging entry only on `observe_take`. A malformed queued
 descriptor instead receives `Invalid` before admission or frame fetch. The terminal offer must name the live session, operation and
 ticket; take must be high with reset low; and the next offer must be idle. Stable-local also requires
-a prior receipt handoff and the expected digest. Reset makes the slot idle
+prior presentation of the queued receipt and the expected digest. Reset makes the slot idle
 but is not a take. Before releasing the staging page, the file adapter publishes
 the result to its reserved completion entry. Only a host poll consumes that
 record. A late event for the old operation cannot affect its replacement. These host checks do not prove board admission.
@@ -74,9 +74,10 @@ and the original owner of the command queue head.
 The session then compares all 945
 command bits with the live binding. Beat-ready alone is not enough: a busy
 verifier can already be waiting for another word. The driver must deliver
-consecutive observations from the same slot and session, retain handed-off
-bytes across backpressure, and report reset even on ticks with no start or
-take. A sampled reset or explicit `quarantine` permanently stops preparation,
+consecutive observations from the same slot and session, route the FIFO head
+to that slot, and report reset even on ticks with no start or take. The file
+transport checks the sampled valid bit and record pins before consuming a live
+receipt; that check does not prove that the circuit latched it. A sampled reset or explicit `quarantine` permanently stops preparation,
 receipt handoff and retirement in that file session. `outstanding` lists the
 live and retired-but-unpolled bindings for reconciliation; it does not report durable outcomes.
 Dropping the session closes the writer instead of returning it. Reopening

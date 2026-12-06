@@ -179,7 +179,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             (true, Err(Error::ReceiptBindingMismatch)) | (false, Err(Error::ReceiptNotAdmitted))
         ));
         assert!(matches!(
-            session.take_receipt(binding, receipt),
+            session.post_receipt(binding, receipt),
             Err(Error::ReceiptNotAdmitted)
         ));
     }
@@ -189,7 +189,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &accepted.sampled,
         accepted.after_controls(),
     )?;
-    let record = session.take_receipt(&b, &receipt)?;
+    session.post_receipt(&b, &receipt)?;
+    let rx = session.receipt_head()?.expect("posted receipt");
+    let record = rx.record;
+    let mut receipt_pins = [0; 216];
+    rx.drive(&mut receipt_pins);
     let b_bus = checked(
         &b2,
         0x100_0000_1000,
@@ -201,12 +205,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &koika,
         "NextVector",
         &format!(
-            "List.firstn 5 (next_observation {manifest} [{words}] {tag:#x} {} {} {tag2:#x} {a} {b_bus} 0)",
+            "List.firstn 6 (next_observation {manifest} [{words}] {tag:#x} {} {} {} {tag2:#x} {a} {b_bus} 0)",
             b.ticket,
-            le(&record)
+            le(&record), le(&receipt_pins)
         ),
     )?;
-    let [busy, held, taken, next, aborted] = next.as_slice() else {
+    let [busy, presented, held, taken, next, aborted] = next.as_slice() else {
         return Err(io::Error::other("incomplete terminal trace").into());
     };
     assert!(matches!(
@@ -219,9 +223,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(Error::ReceiptNotAdmitted)
     ));
     assert!(matches!(
-        session.take_receipt(&b2, &other),
+        session.post_receipt(&b2, &other),
         Err(Error::ReceiptNotAdmitted)
     ));
+    session.observe_receipt(&b, rx.position, &presented.before, &presented.sampled)?;
     assert!(matches!(
         session.observe_take(&b, &held.before, &held.sampled, &held.after),
         Err(Error::InvalidJoinTransfer)
@@ -244,10 +249,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &next.sampled,
         next.after_controls(),
     )?;
-    let other_record = session.take_receipt(&b2, &other)?;
+    session.post_receipt(&b2, &other)?;
+    let other_record = session
+        .receipt_head()?
+        .expect("second posted receipt")
+        .record;
     // This branch takes an addressed abort before the handed-off bytes arrive.
     session.request_abort(&b2)?;
     session.observe_take(&b2, &aborted.before, &aborted.sampled, &aborted.after)?;
+    assert!(session.discard_stale_receipt()?);
+    assert!(session.receipt_head()?.is_none());
     // The host did not poll between takes. Validate both actual wire records
     // in order, and check that neither the held nor duplicate tick added one.
     for (binding, code, digest, status) in [
@@ -283,7 +294,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     // Replay the same scheduled prefix; the third page is not resolved before
     // the second command has actually advanced the host's queue head.
-    let last = trace(dir, &koika, "LastVector", &format!("List.skipn 5 (next_observation {manifest} [{words}] {tag:#x} {} {} {tag2:#x} {a} {b_bus} {c})", b.ticket, le(&record)))?;
+    let last = trace(dir, &koika, "LastVector", &format!("List.skipn 6 (next_observation {manifest} [{words}] {tag:#x} {} {} {} {tag2:#x} {a} {b_bus} {c})", b.ticket, le(&record), le(&receipt_pins)))?;
     let [third_start, reset, late] = last.as_slice() else {
         return Err(io::Error::other("incomplete third trace").into());
     };
@@ -300,7 +311,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The local file already contains the third image. Neither its receipt
     // nor a subsequently delivered terminal event can settle the old Join.
     assert!(matches!(
-        session.take_receipt(&b3, &delayed),
+        session.post_receipt(&b3, &delayed),
         Err(Error::ReceiptSessionQuarantined)
     ));
     assert!(matches!(

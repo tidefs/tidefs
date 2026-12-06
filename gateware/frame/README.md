@@ -94,6 +94,18 @@ taken or rejected, every completion was polled, and neither the session nor
 the writer was fenced. Reset quarantines the
 whole session; timeout or link loss must be reported through `quarantine`.
 
+**Receipt delivery in the file transport.** After admission, `post_receipt`
+puts the generated 64-byte record into an independent 64-entry FIFO. On full,
+the caller keeps the confirmation and can retry it. Reading the head does not
+consume it. The driver routes it to the captured operation and reports the
+sampled receipt-valid bit and all 512 record pins on the pending verifier port.
+`observe_receipt` checks those pins and the head position; a held or idle offer
+does not consume the record. Presentation is not success: the file adapter
+still requires the exact stable-local terminal transfer. Once an operation
+retires without receiving its queued bytes, the stale head can be discarded
+and counted. An abort request alone is not retirement. Clean finish waits
+for these records too. This is a synchronous software queue, not PCIe DMA.
+
 **Completion delivery in the file transport.** The 64-entry queue reserves
 space before submission: unread records plus live commands cannot exceed 64.
 A matching terminal take publishes exactly one 64-byte record, then releases

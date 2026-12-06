@@ -34,9 +34,16 @@ Definition start_observations a :=
 (* Resume the first slot with the receipt handed off by Rust. The third
    command starts after both takes. Its framing error offers a terminal word;
    reset competes with take. Only the final delayed callback is counterfactual. *)
-Definition next_observation m words t ticket record t2 a cmd cmd3 :=
+Definition next_observation m words t ticket record pins t2 a cmd cmd3 :=
   let slot := start_tick fresh a in
-  match joined_stream slot record words with
+  (* Check the actual queue-driven valid and record pins independently. If
+     they disagree, withhold the receipt; never substitute a passing one. *)
+  let rx := if N.eqb pins (join_input 0 0 0 0 1 record 0) then pins else 0 in
+  (* A simultaneous abort for a different operation in this session must
+     neither cancel this slot nor prevent consumption of its receipt. *)
+  let first := N.setbit (N.lor (sample (hd 0 words) 6 32 77 (N.lxor t (2^64))) rx) 1725 in
+  match words with [] => [] | _::ws =>
+  match drive_with send_beat 77 800 (start_tick slot first) ws with
   | None => []
   | Some result =>
     let stable := joined_output t ticket 0 (FrameReplay.digest m) 1 in
@@ -50,13 +57,14 @@ Definition next_observation m words t ticket record t2 a cmd cmd3 :=
     let third := start_tick drained cmd3 in
     let short := start_tick third (noise 0 18 32) in
     [observation slot cmd;                    (* busy: not another start *)
+     observation slot first;                  (* actual sampled receipt pins *)
      observation result 0;                    (* result held, not consumed *)
      observation held take;                   (* resume without reset *)
      observation taken cmd;
      observation aborted take2;
      observation drained cmd3;
      observation short (N.setbit take2 259);
-     observation short take2] end.
+     observation short take2] end end.
 
 (* Fixed-width hex avoids depending on Coq's decimal or list pretty printer.
    No expected admission decision is sent to the host. *)

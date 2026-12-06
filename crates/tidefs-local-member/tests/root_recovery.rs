@@ -119,7 +119,7 @@ fn reset_quarantines_candidate_but_reopen_selects_the_published_root() {
         Err(Error::ReceiptSessionQuarantined)
     ));
     assert!(matches!(
-        session.take_receipt(&b, &receipt),
+        session.post_receipt(&b, &receipt),
         Err(Error::ReceiptSessionQuarantined)
     ));
     assert!(matches!(

@@ -11,6 +11,23 @@ use tidefs_local_member::{
     WriteBinding, LABEL_AREA_BYTES,
 };
 
+// Host-side tests use sampled pins. The file Join replay below the same API
+// obtains them from a scheduled VerifyIO exchange, not this stand-in.
+fn deliver(
+    s: &mut tidefs_local_member::ReceiptSession,
+    b: &WriteBinding,
+    receipt: &tidefs_local_member::LocalReceipt,
+) -> [u8; 64] {
+    s.post_receipt(b, receipt).unwrap();
+    let head = s.receipt_head().unwrap().unwrap();
+    let mut bus = [0; 216];
+    head.drive(&mut bus);
+    let mut offer = [0; 57];
+    offer[48] = 2 << 3;
+    s.observe_receipt(b, head.position, &offer, &bus).unwrap();
+    head.record
+}
+
 const BLOCK: u64 = FRAME_BYTES as u64;
 const ID: MemberIdentity = MemberIdentity {
     pool: [0x19; 16],
@@ -73,7 +90,7 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
     assert_ne!(a.placement.offset, b.placement.offset);
     assert_eq!(a.placement.frame, b.placement.frame);
     assert!(matches!(
-        session.take_receipt(&a, &first),
+        session.post_receipt(&a, &first),
         Err(Error::ReceiptNotAdmitted)
     ));
     assert_eq!(session.command_positions(), (2, 0));
@@ -87,7 +104,7 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
         Err(Error::CommandNotAtHead)
     ));
     assert!(matches!(
-        session.take_receipt(&a, &first),
+        session.post_receipt(&a, &first),
         Err(Error::ReceiptNotAdmitted)
     ));
     session
@@ -98,7 +115,7 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
         .unwrap();
     let mut rejects = |wrong| {
         assert!(matches!(
-            session.take_receipt(&wrong, &first),
+            session.post_receipt(&wrong, &first),
             Err(Error::ReceiptBindingMismatch)
         ));
     };
@@ -127,13 +144,13 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
     let mut wrong = a;
     wrong.placement.frame.payload_len -= 1;
     rejects(wrong);
-    let first_record = session.take_receipt(&a, &first).unwrap();
+    let first_record = deliver(&mut session, &a, &first);
     assert!(matches!(
         session.observe_start(&command_a, 4, &a.join_start(), 2),
         Err(Error::CommandNotAtHead)
     ));
     assert!(matches!(
-        session.take_receipt(&a, &first),
+        session.post_receipt(&a, &first),
         Err(Error::ReceiptUnavailable)
     ));
     let (stable, take, idle) = terminal(&a, 0);
@@ -165,10 +182,10 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
         Err(Error::InvalidJoinCommand)
     ));
     assert!(matches!(
-        session.take_receipt(&a, &first),
+        session.post_receipt(&a, &first),
         Err(Error::ReceiptBindingMismatch)
     ));
-    let second_record = session.take_receipt(&b, &second).unwrap();
+    let second_record = deliver(&mut session, &b, &second);
     assert_ne!(first_record, second_record);
     let (other, take, idle) = terminal(&b, 0);
     session.observe_take(&b, &other, &take, &idle).unwrap();
@@ -241,7 +258,7 @@ fn join_record_must_name_the_registered_image_before_admission() {
         ));
     }
     assert!(matches!(
-        session.take_receipt(a, receipt),
+        session.post_receipt(a, receipt),
         Err(Error::ReceiptNotAdmitted)
     ));
     for (b, command, receipt, payload) in &entries {
@@ -256,7 +273,7 @@ fn join_record_must_name_the_registered_image_before_admission() {
             session.resolve_join(command),
             Err(Error::ReceiptUnavailable)
         ));
-        session.take_receipt(b, receipt).unwrap();
+        deliver(&mut session, b, receipt);
         let (held, take, idle) = terminal(b, 0);
         session.observe_take(b, &held, &take, &idle).unwrap();
     }
@@ -300,13 +317,13 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
         .observe_start(command_a, 4, &a.join_start(), 2)
         .unwrap();
     assert!(matches!(
-        session.take_receipt(a, first),
+        session.post_receipt(a, first),
         Err(Error::ReceiptUnavailable)
     ));
     session
         .observe_start(command_b, 4, &b.join_start(), 2)
         .unwrap();
-    session.take_receipt(b, second).unwrap();
+    deliver(&mut session, b, second);
     // Neither handoff nor the request to abort released a credit.
     assert!(matches!(
         session.prepare(KEY, b"same"),
@@ -353,7 +370,7 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
         .observe_start(command_d, 4, &d.join_start(), 2)
         .unwrap();
     assert!(matches!(
-        session.take_receipt(d, fourth),
+        session.post_receipt(d, fourth),
         Err(Error::ReceiptUnavailable)
     ));
     // Admission may race the request. The terminal framing error wins, not
@@ -395,10 +412,10 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
         Err(Error::ReceiptBindingMismatch)
     ));
     assert!(matches!(
-        session.take_receipt(&c, first),
+        session.post_receipt(&c, first),
         Err(Error::ReceiptBindingMismatch)
     ));
-    session.take_receipt(&c, &next).unwrap();
+    deliver(&mut session, &c, &next);
 }
 
 #[test]
@@ -436,20 +453,20 @@ fn malformed_head_completes_its_own_write_not_the_live_write_named_in_its_bytes(
         .observe_start(&alias, 4, &a.join_start(), 2)
         .is_err());
     assert!(session.resolve_join(&cmd_c).is_err());
-    assert!(session.take_receipt(&b, &receipt_b).is_err());
+    assert!(session.post_receipt(&b, &receipt_b).is_err());
     assert_eq!(session.command_positions(), (3, 1));
     assert!(session.reject_invalid_head().unwrap());
     assert_eq!(session.command_positions(), (3, 2));
     assert_eq!(session.command_head().unwrap(), Some(cmd_c));
     assert!(!session.reject_invalid_head().unwrap());
-    assert!(session.take_receipt(&b, &receipt_b).is_err());
+    assert!(session.post_receipt(&b, &receipt_b).is_err());
 
     // Delay polling across the next admission. The rejected operation must
     // neither release the first receipt nor poison the third command.
     let start = session.resolve_join(&cmd_c).unwrap().start;
     session.observe_start(&cmd_c, 4, &start, 2).unwrap();
     for (binding, receipt) in [(&a, &receipt_a), (&c, &receipt_c)] {
-        session.take_receipt(binding, receipt).unwrap();
+        deliver(&mut session, binding, receipt);
         let (held, take, idle) = terminal(binding, 0);
         session.observe_take(binding, &held, &take, &idle).unwrap();
     }
@@ -476,6 +493,116 @@ fn malformed_head_completes_its_own_write_not_the_live_write_named_in_its_bytes(
 }
 
 #[test]
+fn full_receipt_ring_retains_the_next_confirmation_until_stale_entries_drain() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let writer = FreshMember::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 65 * BLOCK).unwrap();
+    let mut session = writer.receipt_session(NonZeroU64::MIN).unwrap();
+    // Identical frames, all with distinct operations. Stop the receipt consumer
+    // while aborts and their host completions continue to drain independently.
+    for _ in 0..64 {
+        let prepared = session.prepare(KEY, b"same").unwrap();
+        let b = prepared.binding();
+        let submitted = prepared.submit();
+        let cmd = submitted.command();
+        let receipt = submitted.persist().unwrap();
+        session.observe_start(&cmd, 4, &b.join_start(), 2).unwrap();
+        session.post_receipt(&b, &receipt).unwrap();
+        session.request_abort(&b).unwrap();
+        let (held, take, idle) = terminal(&b, 7);
+        session.observe_take(&b, &held, &take, &idle).unwrap();
+        assert_eq!(session.poll_completion().unwrap().unwrap().binding, b);
+    }
+    let mut session = session
+        .try_finish()
+        .err()
+        .expect("unread receipts prevent clean drain");
+    let old = session.receipt_head().unwrap().unwrap();
+    let final_write = session.prepare(KEY, b"same").unwrap();
+    let b = final_write.binding();
+    let submitted = final_write.submit();
+    let cmd = submitted.command();
+    let confirmation = submitted.persist().unwrap();
+    session.observe_start(&cmd, 4, &b.join_start(), 2).unwrap();
+    assert!(matches!(
+        session.post_receipt(&b, &confirmation),
+        Err(Error::ReceiptQueueFull)
+    ));
+    assert_eq!(session.receipt_positions().producer, 64);
+    assert_eq!(session.receipt_head().unwrap(), Some(old));
+    assert!(session.discard_stale_receipt().unwrap());
+    session.post_receipt(&b, &confirmation).unwrap();
+    for _ in 1..64 {
+        assert!(session.discard_stale_receipt().unwrap());
+    }
+    assert!(!session.discard_stale_receipt().unwrap());
+    let head = session.receipt_head().unwrap().unwrap();
+    assert_eq!(head.position, 64);
+    assert_ne!(head.record, old.record);
+    let (held, take, idle) = terminal(&b, 0);
+    assert!(matches!(
+        session.observe_take(&b, &held, &take, &idle),
+        Err(Error::InvalidJoinTransfer)
+    ));
+    let mut ready = [0; 57];
+    ready[48] = 2 << 3;
+    let mut bus = [0xff; 216];
+    bus[32] = 0;
+    bus[215] &= !32;
+    let base = bus;
+    head.drive(&mut bus);
+    assert_eq!(bus[..151], base[..151]);
+    assert_eq!(bus[151] & 15, base[151] & 15);
+    assert_eq!(bus[215] & 0xe0, base[215] & 0xe0);
+    for bit in [1212, 1213, 1276, 1341, 1405, 1469, 1724] {
+        let mut bad = bus;
+        bad[bit / 8] ^= 1 << (bit % 8);
+        assert!(matches!(
+            session.observe_receipt(&b, head.position, &ready, &bad),
+            Err(Error::InvalidReceiptTransfer)
+        ));
+    }
+    assert!(session
+        .observe_receipt(&b, old.position, &ready, &bus)
+        .is_err());
+    assert!(session
+        .observe_receipt(&b, head.position, &held, &bus)
+        .is_err());
+    let mut addressed_abort = b.join_start();
+    addressed_abort[32] = 0;
+    addressed_abort[215] |= 32;
+    head.drive(&mut addressed_abort);
+    assert!(matches!(
+        session.observe_receipt(&b, head.position, &ready, &addressed_abort),
+        Err(Error::InvalidReceiptTransfer)
+    ));
+    assert_eq!(session.receipt_head().unwrap(), Some(head));
+    session
+        .observe_receipt(&b, head.position, &ready, &bus)
+        .unwrap();
+    assert!(session
+        .observe_receipt(&b, head.position, &ready, &bus)
+        .is_err());
+    assert!(session.receipt_head().unwrap().is_none());
+    assert_eq!(session.receipt_positions().discarded, 64);
+    assert_eq!(session.receipt_positions().consumer, 65);
+    session.observe_take(&b, &held, &take, &idle).unwrap();
+    let result = session.poll_completion().unwrap().unwrap();
+    assert_eq!(
+        (result.binding, result.status),
+        (b, JoinStatus::StableLocal)
+    );
+    drop(session.try_finish().ok().expect("all three queues drained"));
+    assert_eq!(
+        MemberReader::open(&path, ID)
+            .unwrap()
+            .read_frame(&b.placement)
+            .unwrap(),
+        b"same"
+    );
+}
+
+#[test]
 fn stopped_completion_consumer_backpressures_writes_and_drains_in_take_order() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
@@ -493,7 +620,7 @@ fn stopped_completion_consumer_backpressures_writes_and_drains_in_take_order() {
             .observe_start(&command, 4, &b.join_start(), 2)
             .unwrap();
         if i < 49 {
-            session.take_receipt(&b, &receipt).unwrap();
+            deliver(&mut session, &b, &receipt);
             let (held, take, idle) = terminal(&b, 0);
             session.observe_take(&b, &held, &take, &idle).unwrap();
             expected.push((b, JoinStatus::StableLocal, b.placement.frame.digest));
@@ -534,7 +661,7 @@ fn stopped_completion_consumer_backpressures_writes_and_drains_in_take_order() {
     session
         .observe_start(&command, 4, &b.join_start(), 2)
         .unwrap();
-    session.take_receipt(&b, &receipt).unwrap();
+    deliver(&mut session, &b, &receipt);
     let (held, take, idle) = terminal(&b, 0);
     session.observe_take(&b, &held, &take, &idle).unwrap();
     expected.push((b, JoinStatus::StableLocal, b.placement.frame.digest));
@@ -564,16 +691,22 @@ fn reset_before_poll_preserves_retired_and_live_bindings_for_reconciliation() {
     session
         .observe_start(&command, 4, &a.join_start(), 2)
         .unwrap();
-    session.take_receipt(&a, &receipt).unwrap();
+    deliver(&mut session, &a, &receipt);
     let (held, take, idle) = terminal(&a, 0);
     session.observe_take(&a, &held, &take, &idle).unwrap();
     let second = session.prepare(KEY, b"waiting").unwrap();
     let b = second.binding();
-    second.submit().persist().unwrap();
+    let second = second.submit();
+    let cmd = second.command();
+    let receipt = second.persist().unwrap();
+    session.observe_start(&cmd, 4, &b.join_start(), 2).unwrap();
+    session.post_receipt(&b, &receipt).unwrap();
+    let rx = session.receipt_head().unwrap().unwrap();
     let mut reset = [0; 216];
+    rx.drive(&mut reset);
     reset[32] = 8;
     assert!(matches!(
-        session.observe_control(&reset),
+        session.observe_receipt(&b, rx.position, &idle, &reset),
         Err(Error::ReceiptSessionQuarantined)
     ));
     assert!(matches!(
