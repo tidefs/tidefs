@@ -6,6 +6,12 @@ use std::sync::{Arc, Weak};
 #[path = "attachment.rs"]
 mod attachment;
 pub use attachment::AttachedNamespace;
+/// Region sought in a regular file. Zero bytes in a dense frame are data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileRegion {
+    Data,
+    Hole,
+}
 /// Rename semantics for two names in the same canonical directory.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RenameMode {

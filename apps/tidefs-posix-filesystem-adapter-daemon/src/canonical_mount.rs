@@ -69,7 +69,7 @@ mod linux {
         os::unix::ffi::OsStrExt,
         time::{Duration, UNIX_EPOCH},
     };
-    use tidefs_local_member::{AttachedNamespace, DirectoryEntries, Error, RenameMode};
+    use tidefs_local_member::{AttachedNamespace, DirectoryEntries, Error, FileRegion, RenameMode};
     use tidefs_types_vfs_core::{read_root_directory, PosixAttrs, ROOT_INODE_ID};
     const ROOT: u64 = ROOT_INODE_ID.get();
     struct Adapter {
@@ -411,6 +411,33 @@ mod linux {
                 Err(e) => return r.error(e),
             };
             r.opened(fh, fuser::consts::FOPEN_DIRECT_IO);
+        }
+        fn lseek(
+            &mut self,
+            _: &Request<'_>,
+            ino: u64,
+            fh: u64,
+            off: i64,
+            whence: i32,
+            r: fuser::ReplyLseek,
+        ) {
+            let (n, _) = match self.file(ino, fh) {
+                Ok(file) => file,
+                Err(e) => return r.error(e),
+            };
+            let region = match whence {
+                libc::SEEK_DATA => FileRegion::Data,
+                libc::SEEK_HOLE => FileRegion::Hole,
+                _ => return r.error(libc::EINVAL),
+            };
+            let Ok(off) = u64::try_from(off) else {
+                return r.error(libc::EINVAL);
+            };
+            match self.view.seek(n, off, region) {
+                Ok(Some(pos)) => r.offset(pos as i64),
+                Ok(None) => r.error(libc::ENXIO),
+                Err(e) => r.error(errno(e)),
+            }
         }
         fn read(
             &mut self,

@@ -187,7 +187,7 @@ allocation decision and both publication sequences with Rust. The map container
 itself is not formally verified. The shared-ring tests exercise table exhaustion,
 wrong-node and duplicate release, and release after the final forget.
 
-`LSEEK` accepts `SEEK_DATA` and `SEEK_HOLE` for an open regular file. It checks the guest owner and the handle's node, even after the guest forgets its lookup reference. Before EOF, `SEEK_DATA` returns the requested offset and `SEEK_HOLE` returns the pinned file size. Both return `ENXIO` at or beyond EOF. This dense-file view treats zero bytes as data; it does not report physical allocation. The [seek model](../virtiofs-dense-seek/Seek.v) checks the admission and position rules, and the conformance checker compares their output with the Rust handler.
+`LSEEK` accepts `SEEK_DATA` and `SEEK_HOLE` for an open regular file. It checks the guest owner and the handle's node, even after the guest forgets its lookup reference. Before EOF, `SEEK_DATA` returns the requested offset and `SEEK_HOLE` returns the pinned file size. Both return `ENXIO` at or beyond EOF. This dense-file view treats zero bytes as data; it does not report physical allocation. The [wire model](../virtiofs-dense-seek/Seek.v) checks owner, handle, padding, signed offset and whence before storage access. The [shared position model](../local-namespace/DenseSeek.v) supplies the rule compiled by the local member for both FUSE and virtiofs. Metadata failure returns `EIO`, not `ENXIO`.
 
 `READ` returns bytes from the immutable canonical file through a live handle.
 It checks the configured guest UID/GID and the `(node, handle)` pair; it does

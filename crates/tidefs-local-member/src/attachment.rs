@@ -180,6 +180,17 @@ impl AttachedNamespace {
             }
         }
     }
+    /// The caller owns its file offset. Verify the pinned inode length but do
+    /// not read its payload, mutate the file, or publish a root.
+    pub fn seek(
+        &mut self,
+        n: NonZeroU64,
+        offset: u64,
+        region: FileRegion,
+    ) -> Result<Option<u64>, Error> {
+        let size = u64::from(self.info(n)?.0);
+        Ok(include!("dense_seek.inc"))
+    }
     pub fn read(&mut self, n: NonZeroU64, offset: u64, size: u32) -> Result<Vec<u8>, Error> {
         match &mut self.0 {
             State::Read(v) => v.read_at(n, offset, size),

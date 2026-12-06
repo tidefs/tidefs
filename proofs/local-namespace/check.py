@@ -18,11 +18,11 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
     work = Path(tmp)
     for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'LastLink', 'EmitLastLink', 'PinSweep', 'HandleSerial',
                  'OpenIssue', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'VolumeRange', 'EmitVolumeRange', 'LiveDirectory', 'EmitLiveDirectory', 'LiveLookup', 'EmitLiveLookup',
-                 'PinBinding', 'EmitPinBinding', 'FileWindow', 'EmitFileWindow'):
+                 'PinBinding', 'EmitPinBinding', 'FileWindow', 'EmitFileWindow', 'DenseSeek'):
         src = unit + '.v'
         shutil.copyfile(here / src, work / src)
         subprocess.run(['rocq', 'c', '-q', '-output-directory', '.', src], cwd=work, check=True)
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'EmitVolumeRange', 'EmitLiveDirectory', 'EmitLiveLookup', 'EmitPinBinding', 'EmitFileWindow'], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'EmitVolumeRange', 'EmitLiveDirectory', 'EmitLiveLookup', 'EmitPinBinding', 'EmitFileWindow', 'DenseSeek'], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines',
@@ -32,8 +32,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                 'LiveDirectory.capture_exact', 'LiveDirectory.capture_local', 'LiveDirectory.directory_exact',
                 'LiveLookup.missing_exact', 'LiveLookup.found_exact', 'LiveLookup.hit_fault',
                 'PinBinding.linked_exact', 'PinBinding.detached_exact', 'PinBinding.fault_not_unlink', 'FileWindow.window_exact', 'FileWindow.slice_exact',
-                'FileWindow.unverified_fault', 'FileWindow.empty_exact', 'FileWindow.fetch_within']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding FileWindow.\n' + ''.join(
+                'FileWindow.unverified_fault', 'FileWindow.empty_exact', 'FileWindow.fetch_within', 'DenseSeek.program_exact',
+                'DenseSeek.dense_data', 'DenseSeek.only_hole', 'DenseSeek.past_end']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding FileWindow DenseSeek.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
@@ -48,6 +49,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                                ('live-lookup', destination / 'live_lookup.inc'),
                                ('pin-binding', destination / 'pin_binding.inc'),
                                ('pin-read', destination / 'pin_read.inc'),
+                               ('dense-seek', destination / 'dense_seek.inc'),
                                ('pin-sweep', destination / 'pin_sweep.inc'),
                                ('handle-serial', destination / 'handle_serial.inc'),
                                ('pin-external', adapter / 'pin_external.inc'),

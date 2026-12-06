@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use std::num::NonZeroU64;
+use tidefs_local_member::FileRegion;
 
 /// The guest owns its current offset. No seek changes a handle, lookup credit,
 /// file contents or placement. The pinned size is sufficient for a dense file.
@@ -17,11 +18,12 @@ pub(super) fn position(
     let whence = u32::from_le_bytes(raw[16..20].try_into().unwrap());
     let padding = u32::from_le_bytes(raw[20..].try_into().unwrap());
     let held = handles.holds(node, fh);
+    let region = include!("seek-region.inc");
     let denied: Option<i32> = include!("seek-gate.inc");
     if let Some(errno) = denied {
         return Err(errno);
     }
-    let (size, _) = view.info(NonZeroU64::new(node).ok_or(9)?).map_err(|_| 5)?;
-    let size = u64::from(size);
-    include!("seek-position.inc")
+    view.seek(NonZeroU64::new(node).ok_or(9)?, offset, region.ok_or(22)?)
+        .map_err(|_| 5)?
+        .ok_or(6)
 }

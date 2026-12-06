@@ -192,6 +192,8 @@ fn mounted_replace_preserves_open_inodes_and_reopens_through_read_only_mount() {
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_truncating_open_changes_the_pinned_inode_only_after_handle_admission() {
+    use rustix::fs::{seek, tell, SeekFrom};
+    use rustix::io::Errno;
     use std::os::unix::fs::{FileExt, OpenOptionsExt};
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member");
@@ -218,12 +220,22 @@ fn mounted_truncating_open_changes_the_pinned_inode_only_after_handle_admission(
     old.read_exact_at(&mut before, 0).unwrap();
     assert_eq!(&before, b"old secret tail");
     pins.clear();
+    assert_eq!(seek(&old, SeekFrom::Data(1)).unwrap(), 1);
     let writer = trunc().unwrap();
+    for origin in [SeekFrom::Hole(0), SeekFrom::Data(0)] {
+        assert_eq!(seek(&old, origin), Err(Errno::NXIO));
+        assert_eq!(tell(&old).unwrap(), 1);
+    }
     assert_eq!(writer.metadata().unwrap().ino(), ino);
     assert_eq!(old.metadata().unwrap().size(), 0);
     assert_eq!(old.read_at(&mut before, 0).unwrap(), 0);
     writer.write_all_at(b"x", 2).unwrap();
     writer.sync_all().unwrap();
+    // Extending a dense frame materializes zeros; it does not create an extent hole.
+    assert_eq!(seek(&old, SeekFrom::Data(0)).unwrap(), 0);
+    assert_eq!(seek(&old, SeekFrom::Hole(0)).unwrap(), 3);
+    assert_eq!(seek(&old, SeekFrom::Data(4)), Err(Errno::NXIO));
+    assert_eq!(tell(&old).unwrap(), 3);
     let mut bytes = [0; 4];
     assert_eq!(old.read_at(&mut bytes, 0).unwrap(), 3);
     assert_eq!(&bytes[..3], b"\0\0x");
@@ -1101,7 +1113,7 @@ fn lookup_distinguishes_absence_from_unreadable_directory_and_inode_tables() {
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
-fn descriptor_stat_and_reads_require_verified_metadata_even_after_the_last_unlink() {
+fn descriptor_stat_reads_and_seeks_require_verified_metadata_even_after_the_last_unlink() {
     use std::{
         io::Write,
         os::unix::fs::{FileExt, OpenOptionsExt},
@@ -1112,6 +1124,8 @@ fn descriptor_stat_and_reads_require_verified_metadata_even_after_the_last_unlin
         Stat,
         Read,
         Eof,
+        SeekData,
+        SeekHole,
     }
     let mut t = tempfile::tempdir().unwrap();
     let point = t.path().join("mounted");
@@ -1139,6 +1153,9 @@ fn descriptor_stat_and_reads_require_verified_metadata_even_after_the_last_unlin
             (7, Op::Eof),
             (0, Op::Read),
             (0, Op::Eof),
+            (7, Op::SeekData),
+            (7, Op::SeekHole),
+            (0, Op::SeekHole),
         ] {
             fs::copy(&template, &member).unwrap();
             let guard = mount(t, rw, birth);
@@ -1163,6 +1180,15 @@ fn descriptor_stat_and_reads_require_verified_metadata_even_after_the_last_unlin
                             (m.ino(), m.len(), m.nlink()),
                             (birth, marker.len() as u64, u64::from(!detached))
                         );
+                    }
+                    Op::SeekData | Op::SeekHole => {
+                        use rustix::fs::{seek, SeekFrom};
+                        let (origin, want) = if matches!(op, Op::SeekData) {
+                            (SeekFrom::Data(1), 1)
+                        } else {
+                            (SeekFrom::Hole(1), marker.len() as u64)
+                        };
+                        assert_eq!(seek(&fd, origin).map_err(|e| e.raw_os_error())?, want);
                     }
                     Op::Read | Op::Eof => {
                         let mut buf = [0xd3; 4];

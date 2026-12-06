@@ -294,6 +294,27 @@ fn dense_seek_uses_the_live_handle_and_pinned_size_not_lookup_credit_or_contents
                 check(&mut f, node, OWNER, seek(w, offset), Err(6));
             }
         }
+        // A missing extent and unreadable metadata are different wire replies.
+        // After repair, repeat with the same handle (and still no lookup credit).
+        let member = t.path().join("member");
+        let image = std::fs::read(&member).unwrap();
+        let at = last_leaf_payload(&image, 7);
+        let raw = std::fs::OpenOptions::new()
+            .write(true)
+            .open(member)
+            .unwrap();
+        use std::os::unix::fs::FileExt;
+        raw.write_all_at(&[image[at] ^ 1], at as u64).unwrap();
+        check(&mut f, node, OWNER, seek(3, size), Err(5));
+        check(&mut f, node, OWNER, seek(4, 0), Err(5));
+        raw.write_all_at(&image[at..=at], at as u64).unwrap();
+        check(
+            &mut f,
+            node,
+            OWNER,
+            seek(4, 0),
+            if size == 0 { Err(6) } else { Ok(size) },
+        );
         check(&mut f, node, (0, 0), seek(3, 0), Err(13));
         check(&mut f, node + 1, OWNER, seek(3, 0), Err(9));
         check(&mut f, node, OWNER, seek(1, 0), Err(22));
