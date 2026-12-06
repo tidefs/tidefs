@@ -84,9 +84,14 @@ Theorem consumer_detach_needs_both q phase obs : detached q=false ->
  phase=AwaitingConsumers /\ obs=ConsumersGone /\ pending q=0.
 Proof. intros D. destruct phase,obs; cbn [emit_close]; try congruence.
  intro E. apply (detach_requires_clean_close q CleanClose D) in E. tauto. Qed.
+Theorem stranded_after_any_observations es : fold_left observe es Stranded=Stranded.
+Proof. induction es as [|e es IH]; [reflexivity|]. simpl. destruct e; exact IH. Qed.
 Theorem refused_observer_stays_stranded es :
  fold_left observe es (observe AwaitingConsumers ConsumersRefuse)=Stranded.
-Proof. simpl. induction es as [|e es IH]; [reflexivity|]. simpl. destruct e; exact IH. Qed.
+Proof. apply stranded_after_any_observations. Qed.
+Theorem failed_kernel_drain_stays_stranded es :
+ fold_left observe es (observe Serving KernelFailed)=Stranded.
+Proof. apply stranded_after_any_observations. Qed.
 Theorem stranded_observer_never_emits q obs : emit_close q Stranded obs=q.
 Proof. destruct obs; reflexivity. Qed.
 

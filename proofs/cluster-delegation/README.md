@@ -285,8 +285,8 @@ soon the observer runs or the kernel finishes draining.
 
 The `DeviceDrain` close observer distinguishes the kernel's clean report from
 the external consumer's confirmation. Only the latter, after the former,
-can detach a drained queue. A refused confirmation consumes the observer and
-all later observations leave it stranded. The `delegated_ublk` guest test
+can detach a drained queue. A failed kernel drain or a refused confirmation
+leaves the observer stranded, even after later cleanup observations. The `delegated_ublk` guest test
 exercises both paths using process exit or a retained application copy; it
 does not model every Linux buffer or provide an external fencing mechanism.
 

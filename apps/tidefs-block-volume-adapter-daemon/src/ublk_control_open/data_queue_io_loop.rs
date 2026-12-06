@@ -1676,11 +1676,18 @@ mod tests {
         assert!(error.contains("ublk service loop did not start under daemon ownership"));
 
         report.start_dev_uring_cmd_completed = true;
-        report.io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopErrno;
-        let error = report
-            .clean_close_result(false)
-            .expect_err("I/O loop failure must refuse clean close");
-        assert!(error.contains("I/O loop failed with class io_loop_errno"));
+        // A later sweep may retire every tag, and STOP/DEL and the final
+        // flush may all succeed. None resolve a failed wait or submission.
+        for failure in [
+            UblkDataQueueIoLoopFailureClass::IoLoopErrno,
+            UblkDataQueueIoLoopFailureClass::CompletionSubmitFailed,
+        ] {
+            report.io_loop_failure_class = failure;
+            for read_only in [true, false] {
+                let error = report.clean_close_result(read_only).unwrap_err();
+                assert!(error.contains(failure.as_str()));
+            }
+        }
 
         report.io_loop_failure_class = UblkDataQueueIoLoopFailureClass::None;
         report.shutdown_graceful = false;
