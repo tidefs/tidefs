@@ -76,7 +76,9 @@ pub enum Error {
     Frame(FrameError),
     NotRegularFile,
     InvalidCapacity,
-    LabelMismatch { offset: u64 },
+    LabelMismatch {
+        offset: u64,
+    },
     WrongMember,
     UnsupportedAllocationGeneration,
     InvalidOffset,
@@ -99,6 +101,10 @@ pub enum Error {
     InvalidJoinCompletion,
     JoinFailed(JoinStatus),
     ReadbackMismatch,
+    CreationUnconfirmed {
+        published: RootStamp,
+        cause: Box<Error>,
+    },
     MemberBusy,
     UnsupportedBacking,
     NoPublishedRoot,
@@ -127,7 +133,9 @@ pub enum Error {
     RootDigestMismatch,
     RootStampMismatch,
     RootGenerationExhausted,
-    RootReadback { offset: u64 },
+    RootReadback {
+        offset: u64,
+    },
 }
 
 impl From<io::Error> for Error {
@@ -149,16 +157,17 @@ impl fmt::Display for Error {
             }
             Self::ExpectedVolume => f.write_str("requested dataset is a filesystem, not a volume"),
             Self::UnwitnessedRootPair { odd, observed } => write!(f,"member storage: AmbiguousRoots: {} root pair has no valid copy (primary: {}, backup: {})",if *odd {"odd"} else {"even"},observed.primary,observed.backup),
+            Self::CreationUnconfirmed { published, cause } => write!(f, "dataset creation published generation {} ({}), but readback failed: {cause}; inspect the member before retrying", published.generation, blake3::Hash::from_bytes(published.digest).to_hex()),
             other => write!(f, "member storage: {other:?}"),
         }
     }
 }
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        if let Self::Io(e) = self {
-            Some(e)
-        } else {
-            None
+        match self {
+            Self::Io(e) => Some(e),
+            Self::CreationUnconfirmed { cause, .. } => Some(cause.as_ref()),
+            _ => None,
         }
     }
 }

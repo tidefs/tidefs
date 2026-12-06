@@ -121,6 +121,8 @@ To create only against the state you inspected, pass `--expected-root-digest DIG
 
 Offline dataset creation holds one exclusive lock from recovery through publication. It checks the ID, catalogue capacity, generation floor and [takeover budget](../../../proofs/local-root/TakeoverBudget.v) before repairing slots or publishing a writer generation. A fresh filesystem needs five free frames, a volume three; an abandoned append also costs one allocator frame after the abandoned prefix. Ordinary admission refusals leave the file unchanged. Success publishes two generations: takeover, then dataset. This does not make the two publications atomic across an I/O failure. After interruption, check status and the recovered dataset before retrying.
 
+Before reporting success, the writer recovers its published root under the same lock. The requested ID must identify an empty filesystem or a volume of the requested capacity with no allocated chunks. If publication succeeded but this readback failed, the command reports the published generation and digest as an error. Inspect the member before retrying; failure to confirm does not undo the create.
+
 ### Linux attachment of the bounded filesystem
 
 For an already prepared canonical member file, use `tidefsctl pool mount POOL_ID MOUNTPOINT --canonical-member MEMBER_ID --filesystem DATASET_ID --devices MEMBER_FILE` with **exactly one** of `--read-only` and `--canonical-edit`. The three IDs are 32 hexadecimal digits each. `--minimum-generation N` enforces an independently known floor. The [command](../../../apps/tidefsctl/src/commands/pool.rs) admits one local file and no cluster, encryption or nondefault runtime options. It does not create media or fall back to experimental import.

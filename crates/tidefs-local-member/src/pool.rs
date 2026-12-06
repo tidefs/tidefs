@@ -28,7 +28,7 @@ const CHUNK: u64 = MAX_PAYLOAD as u64;
 const MAX_IO: usize = 128 * 1024;
 type Catalog = BTreeMap<[u8; 16], Dataset>;
 /// Dataset type and logical geometry. Volume capacity is not allocated space.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum DatasetSpec {
     Filesystem,
     Volume { capacity: u64 },
@@ -67,6 +67,23 @@ impl DatasetSpec {
 enum Dataset {
     Volume(Volume),
     Filesystem(Filesystem),
+}
+
+impl Dataset {
+    fn spec(&self) -> DatasetSpec {
+        match self {
+            Self::Filesystem(_) => DatasetSpec::Filesystem,
+            Self::Volume(v) => DatasetSpec::Volume {
+                capacity: v.capacity,
+            },
+        }
+    }
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Filesystem(fs) => fs.is_empty(),
+            Self::Volume(v) => v.chunks.is_empty(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -195,15 +212,9 @@ impl PoolView<'_> {
     }
     /// Dataset inventory at this verified root, in ascending raw ID order.
     pub fn datasets(&self) -> impl ExactSizeIterator<Item = (DatasetId, DatasetSpec)> + '_ {
-        self.catalog.iter().map(|(id, d)| {
-            let spec = match d {
-                Dataset::Filesystem(_) => DatasetSpec::Filesystem,
-                Dataset::Volume(v) => DatasetSpec::Volume {
-                    capacity: v.capacity,
-                },
-            };
-            (DatasetId(*id), spec)
-        })
+        self.catalog
+            .iter()
+            .map(|(id, d)| (DatasetId(*id), d.spec()))
     }
     /// Committed suffix size, not writable admission or post-crash reuse authority.
     pub fn remaining_append_bytes(&self) -> u64 {
@@ -544,10 +555,38 @@ impl LocalPool {
             new.creation_frames(),
             |catalog| new.admit(catalog, member.pool, id),
         )?;
-        match new {
+        let published = match new {
             DatasetSpec::Filesystem => writer.create_filesystem(id),
             DatasetSpec::Volume { capacity } => writer.create_volume(id, capacity),
-        }
+        }?;
+        writer.confirm_creation(published, id, new)
+    }
+
+    // Consume this offline writer even on failure. Publication already returned;
+    // this readback neither repairs nor advances the root, and cannot undo the edit.
+    fn confirm_creation(
+        self,
+        published: RootStamp,
+        id: DatasetId,
+        request: DatasetSpec,
+    ) -> Result<RootStamp, Error> {
+        let check = || {
+            let view = self.recover_held()?;
+            let observed = view
+                .catalog
+                .get(&id.0)
+                .filter(|row| row.is_empty())
+                .map(Dataset::spec);
+            if include!("creation_receipt.inc") {
+                Ok(view.stamp())
+            } else {
+                Err(Error::ReadbackMismatch)
+            }
+        };
+        check().map_err(|cause| Error::CreationUnconfirmed {
+            published,
+            cause: Box::new(cause),
+        })
     }
 
     // Carry the value admitted under the exclusive lock through publication.
@@ -1218,6 +1257,66 @@ mod tests {
         }
     }
 
+    #[test]
+    fn creation_receipt_requires_the_exact_published_stamp_and_empty_requested_row() {
+        let t = tempfile::tempdir().unwrap();
+        let identity = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([3; 16]);
+        let volume = DatasetSpec::Volume { capacity: BLOCK };
+        // Every case uses ordinary writer operations and a recoverable graph.
+        for case in ["stamp", "id", "kind", "capacity", "allocated", "populated"] {
+            let path = t.path().join(case);
+            let mut owner =
+                LocalPool::create_new(&path, identity, 2 * LABEL_AREA_BYTES + 48 * BLOCK).unwrap();
+            let (mut published, mut requested, mut row) = (
+                match case {
+                    "populated" => {
+                        owner.create_filesystem(id).unwrap();
+                        owner.create_file(id, b"entry", b"bytes").unwrap()
+                    }
+                    "allocated" => {
+                        owner.create_volume(id, BLOCK).unwrap();
+                        owner.write_volume(id, 0, b"bytes").unwrap()
+                    }
+                    _ => owner.create_volume(id, BLOCK).unwrap(),
+                },
+                volume,
+                id,
+            );
+            let actual = published;
+            match case {
+                "stamp" => published.digest[0] ^= 1,
+                "id" => row = DatasetId([4; 16]),
+                "kind" | "populated" => requested = DatasetSpec::Filesystem,
+                "capacity" => {
+                    requested = DatasetSpec::Volume {
+                        capacity: 2 * BLOCK,
+                    }
+                }
+                _ => {}
+            }
+            let before = std::fs::read(&path).unwrap();
+            let e = owner
+                .confirm_creation(published, row, requested)
+                .unwrap_err();
+            assert!(
+                matches!(e,Error::CreationUnconfirmed {published:p,ref cause} if p==published && matches!(**cause,Error::ReadbackMismatch)),
+                "{case}: {e}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{case}");
+            let reader = MemberReader::open(&path, identity).unwrap();
+            assert_eq!(
+                reader
+                    .recover_pool(actual.generation.get())
+                    .unwrap()
+                    .stamp(),
+                actual
+            );
+        }
+    }
     #[test]
     fn confirmed_frame_with_wrong_receipt_cannot_publish_through_attached_volume() {
         let t = tempfile::tempdir().unwrap();

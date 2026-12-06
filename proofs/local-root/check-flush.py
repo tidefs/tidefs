@@ -10,12 +10,12 @@ import tempfile
 here = Path(__file__).resolve().parent
 artifact = here.parents[1] / 'apps/tidefs-block-volume-adapter-daemon/src/flush_receipt.rs'
 with tempfile.TemporaryDirectory() as work:
-    for unit in ('TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'PairEvidence', 'EmitPairEvidence', 'EmitRotation', 'ExpectedRoot', 'FlushReceipt', 'EmitFlushReceipt'):
+    for unit in ('CreationReceipt', 'TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'PairEvidence', 'EmitPairEvidence', 'EmitRotation', 'ExpectedRoot', 'FlushReceipt', 'EmitFlushReceipt'):
         name = unit + '.v'
         shutil.copyfile(here / name, Path(work) / name)
         source = sp.check_output(['rocq', 'compile', '-q', name], cwd=work, text=True)
-    sp.run(['rocqchk', '-silent', 'EmitFlushReceipt', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'TakeoverReceipt', 'EmitPairEvidence'], cwd=work, check=True)
-    claims = ('failed_never_receipts', 'success_uses_current', 'flushed_floor',
+    sp.run(['rocqchk', '-silent', 'EmitFlushReceipt', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'CreationReceipt', 'TakeoverReceipt', 'EmitPairEvidence'], cwd=work, check=True)
+    claims = ('CreationReceipt.observation_exact', 'CreationReceipt.receipt_exact', 'failed_never_receipts', 'success_uses_current', 'flushed_floor',
               'raw_negative', 'raw_preserved', 'barrier_only_exact',
               'RootPublication.torn_backup_requires_prior_primary',
               'ExpectedRoot.matches_exact', 'ExpectedRoot.admits_only_selected', 'ExpectedRoot.stale_no_takeover',
@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as work:
               'PairEvidence.unwitnessed_exact', 'PairEvidence.mirror_exact', 'PairEvidence.rotation_exact',
               'PairEvidence.accepted_pair_refines', 'PairEvidence.first_pair_cut', 'PairEvidence.second_pair_cut')
     audit = Path(work) / 'Audit.v'
-    audit.write_text('Require Import ExpectedRoot FlushReceipt TakeoverBudget TakeoverReceipt PairEvidence.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
+    audit.write_text('Require Import ExpectedRoot FlushReceipt TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
     checked = sp.check_output(['rocq', 'compile', '-q', audit.name], cwd=work, text=True)
     if checked.splitlines() != ['Closed under the global context'] * len(claims):
         raise SystemExit(checked)
@@ -38,7 +38,8 @@ with tempfile.TemporaryDirectory() as work:
     if result != artifact.read_bytes():
         raise SystemExit('ublk receipt code differs from the checked rules')
     for name, unit in [('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('may-rotate','EmitRotation'), ('takeover-generation','TakeoverBudget'),
-                       ('takeover-pairs','TakeoverReceipt'), ('takeover-budget','TakeoverBudget'), ('takeover-fits','TakeoverBudget')]:
+                       ('takeover-pairs','TakeoverReceipt'), ('takeover-budget','TakeoverBudget'), ('takeover-fits','TakeoverBudget'),
+                       ('creation-receipt','CreationReceipt')]:
         output = Path(work, name + '.out').read_text()
         rendered = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', output)
         code = here.parents[1] / 'crates/tidefs-local-member/src' / (name.replace('-', '_') + '.inc')
