@@ -511,3 +511,21 @@ Token equality is modeled over binary naturals; the port compares all 192
 bits of tag and address. The proof does not verify the printer, pin wiring,
 response source, four-state simulation or synthesis. The separate
 `gateware/frame/rtl/check-join.sh` exercises the wired module.
+
+### Host-owned ring cursors
+
+`RingCursor.cursor_history` covers any finite sequence of decoded word writes,
+idle edges, closes and clears, for either cursor role. It compares all write
+acknowledgements, the committed position, and the optional staged low word
+with an independent protocol specification. A producer can publish at most
+64 entries ahead of the device; a consumer cannot return credit beyond the
+device producer. Neither can commit a smaller position. The upper bound in
+the spec uses unbounded addition. The implementation uses guarded subtraction
+so a window near the last 64-bit position does not wrap.
+
+`gateware/frame/rtl/check-ring-cursor.sh` checks the theorems and compares
+freshly emitted SystemVerilog with the register used by all three banks.
+`gateware/frame/rtl/check-join.sh` exercises the wired register. The proof
+assumes binary inputs, the correct decoded address, and unsigned 32-bit words
+and 64-bit positions. It does not verify the printer, surrounding session and
+readback logic, synthesis, or physical MMIO delivery.

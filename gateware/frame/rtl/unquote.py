@@ -4,12 +4,15 @@ import re
 import sys
 from pathlib import Path
 
+kind = sys.argv[2] if len(sys.argv) > 2 else 'frame'
 module, origin = {
     'frame': ('tidefs_frame_check', 'EmitFrameCheck.v from FrameCheck.v'),
+    'cursor': ('tidefs_ring_cursor', 'EmitRingCursor.v from RingCursor.v'),
     'credits': ('tidefs_read_credits', 'EmitReadCredits.v from ReadCredits.v'),
     'round': ('tidefs_hash_round', 'EmitHashRound.v from FrameHash.v'),
-}[sys.argv[2] if len(sys.argv) > 2 else 'frame']
-match = re.fullmatch(rf'\s*= "(module {module}\(\n[^"\r]+\nendmodule\n)"\s*: string\s*',
+}[kind]
+parameters = r" \#\(parameter \[11:0\] LOW=12'h050, parameter IS_CONSUMER=0\)" if kind == 'cursor' else ''
+match = re.fullmatch(rf'\s*= "(module {module}{parameters}\(\n[^"\r]+\nendmodule\n)"\s*: string\s*',
                      Path(sys.argv[1]).read_text(encoding='ascii'))
 if not match:
     sys.exit('incomplete or unexpected Coq module output')

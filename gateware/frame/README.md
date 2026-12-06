@@ -118,6 +118,13 @@ the staged word. A descriptor racing a commit sees the old producer until
 the next edge. These are synchronous write-port checks, not PCIe posting,
 DMA ordering, or a full MMIO register bank.
 
+The command and receipt producers and the completion consumer use the same
+[generated cursor](rtl/tidefs_ring_cursor.sv). Its [Rocq proof](../../proofs/frame-join/RingCursor.v)
+compares every write acknowledgement and the final cursor state with a
+specification that remembers only the published position and an optional low
+word. Run `gateware/frame/rtl/check-ring-cursor.sh` to check the proof and
+compare freshly emitted RTL with the module used by the dispatcher.
+
 Both positions start at zero in a fresh session. A valid admission advances
 the consumer on the start edge; a malformed stored head keeps its position
 until its error completion transfers. An out-of-order record spends neither

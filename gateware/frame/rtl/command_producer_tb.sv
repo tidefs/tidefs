@@ -27,6 +27,14 @@ module command_producer_test;
     write_word(LOW,3,15,1,2); clear=1; write_word(HIGH,0,15,0,0); clear=0;
     write_word(HIGH,0,15,0,0); // reset invalidated the staged low
 
+    // Unrelated transactions must not consume or replace a legitimate low.
+    write_word(LOW,5,15,1,0); addressed=0;
+    write_word(LOW,6,15,0,0); write_word(HIGH,0,15,0,0); addressed=1;
+    write_word(12'h094,0,15,0,0); write_word(HIGH,0,15,1,5);
+    // Disabling the bank discards a pending low but preserves the publication.
+    write_word(LOW,6,15,1,5); open_session=0;
+    write_word(HIGH,0,15,0,5); open_session=1; write_word(HIGH,0,15,0,5);
+
     // Seed an otherwise legal pre-edge window rather than simulate 2^32
     // submissions. All transitions under test go through the public port.
     consumer=64'hffff_fffe; dut.published_position=64'hffff_ffff;
