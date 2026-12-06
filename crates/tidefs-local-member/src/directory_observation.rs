@@ -29,6 +29,25 @@ pub(super) fn snapshot(view: &ReadOnlyNamespace) -> Result<Names, Error> {
         &view.fs.names,
     )
 }
+pub(super) fn inode(view: &ReadOnlyNamespace, n: NonZeroU64) -> Result<(&FileData, u32), Error> {
+    let (part, names, linked) = at_root(&view.reader, view.dataset, view.catalog_root)?;
+    if names != view.fs.names {
+        return Err(Error::InvalidNamespace);
+    }
+    let target = file_edit_receipt::target(&view.reader, view.dataset, n, &part, &linked)?;
+    match (target, view.fs.inodes.get(&n)) {
+        (Some(p), Some(file)) => {
+            if p != file.root {
+                Err(Error::InvalidNamespace)
+            } else {
+                Ok((file, names.values().filter(|v| **v == n).count() as u32))
+            }
+        }
+        (None, None) => Err(Error::NameNotFound),
+        (Some(_), None) => Err(Error::InvalidNamespace),
+        (None, Some(_)) => Err(Error::InvalidNamespace),
+    }
+}
 pub(super) fn held(writer: &FreshMember, id: DatasetId) -> Result<(RootStamp, Rows), Error> {
     let (stamp, roots) = writer.head.ok_or(Error::NoPublishedRoot)?;
     let reader = writer.reader();

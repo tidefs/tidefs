@@ -1256,6 +1256,7 @@ fn mounted_sparse_queries_cannot_use_an_invalidated_chunk_map() {
         let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
         raw.write_all_at(&[before[at as usize] ^ 1], at).unwrap();
         raw.sync_all().unwrap();
+        let stat_on_damaged_map = (!edit).then(|| file.metadata());
         let result = if read {
             file.read_at(&mut buf, 17).map(|_| ())
         } else {
@@ -1270,6 +1271,9 @@ fn mounted_sparse_queries_cannot_use_an_invalidated_chunk_map() {
                 .raw_os_error(),
             Some(5)
         );
+        if let Some(stat) = stat_on_damaged_map {
+            assert_eq!(stat.unwrap_err().raw_os_error(), Some(5));
+        }
         if edit {
             assert_eq!(file.sync_all().unwrap_err().raw_os_error(), Some(5));
         } else {
@@ -2034,7 +2038,7 @@ fn mounted_file_and_directory_queries_do_not_treat_an_unreadable_inode_table_as_
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
-fn read_only_mount_checks_names_at_its_original_root() {
+fn read_only_mount_checks_names_and_open_inodes_at_its_original_root() {
     use std::os::unix::fs::FileExt;
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member");
@@ -2049,11 +2053,21 @@ fn read_only_mount_checks_names_at_its_original_root() {
     // it later in this disposable image tests root selection without a second writer.
     let next_image = dir.path().join("successor");
     fs::copy(&member, &next_image).unwrap();
-    let mut next = LocalPool::import(&next_image, ID, stamp.generation.get()).unwrap();
-    let tip = next.create_file(FS, b"later", b"new").unwrap();
+    let mut next = tidefs_local_member::AttachedNamespace::writable(
+        &next_image,
+        ID,
+        FS,
+        stamp.generation.get(),
+    )
+    .unwrap();
+    let inode = next.lookup(b"present").unwrap();
+    next.write(inode, 7, b"-new").unwrap();
+    next.link(inode, b"later").unwrap();
+    let tip = next.barrier(None).unwrap();
     drop(next);
     let successor = fs::read(&next_image).unwrap();
     let guard = mount(dir, false, stamp.generation.get());
+    let open = fs::File::open(point.join("present")).unwrap();
     let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
     let at = newest_inode_table_payload(&before);
     raw.write_all_at(&[before[at] ^ 1], at as u64).unwrap();
@@ -2069,12 +2083,24 @@ fn read_only_mount_checks_names_at_its_original_root() {
         lookup("present"),
         lookup("not-present"),
         listing().map(drop),
+        open.metadata().map(drop),
+        open.read_at(&mut [0; 1], 0).map(drop),
+        rustix::fs::seek(&open, rustix::fs::SeekFrom::Hole(0))
+            .map(drop)
+            .map_err(io::Error::from),
     ];
     raw.write_all_at(&before[at..=at], at as u64).unwrap();
     raw.sync_all().unwrap();
-    for (query, result) in ["present name", "missing name", "directory listing"]
-        .into_iter()
-        .zip(observed)
+    for (query, result) in [
+        "present name",
+        "missing name",
+        "directory listing",
+        "fstat",
+        "pread",
+        "seek",
+    ]
+    .into_iter()
+    .zip(observed)
     {
         assert_eq!(
             result.err().and_then(|e| e.raw_os_error()),
@@ -2094,9 +2120,17 @@ fn read_only_mount_checks_names_at_its_original_root() {
     drop(raw);
     assert_eq!(lookup("later").unwrap_err().kind(), io::ErrorKind::NotFound);
     assert_eq!(listing().unwrap(), [std::ffi::OsString::from("present")]);
+    let attr = open.metadata().unwrap();
+    assert_eq!((attr.ino(), attr.nlink(), attr.len()), (inode.get(), 1, 7));
+    let mut buf = [0; 11];
+    assert_eq!(open.read_at(&mut buf, 0).unwrap(), 7);
+    assert_eq!(&buf[..7], b"initial");
+    drop(open);
     let dir = unmount(guard);
     let fresh = mount(dir, false, tip.generation.get());
-    lookup("later").unwrap();
+    let attr = fs::metadata(point.join("later")).unwrap();
+    assert_eq!((attr.ino(), attr.nlink(), attr.len()), (inode.get(), 2, 11));
+    assert_eq!(fs::read(point.join("later")).unwrap(), b"initial-new");
     let _dir = unmount(fresh);
     assert!(fs::read(&member).unwrap() == successor);
 }

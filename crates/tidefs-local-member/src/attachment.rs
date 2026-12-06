@@ -96,7 +96,7 @@ impl AttachedNamespace {
     /// Validate the open identity without loading attributes or file bytes.
     pub fn check_file(&mut self, n: NonZeroU64) -> Result<(), Error> {
         match &mut self.0 {
-            State::Read(v) => v.fs.inodes.get(&n).map(|_| ()).ok_or(Error::NameNotFound),
+            State::Read(v) => directory_observation::inode(v, n).map(drop),
             State::Edit { pool, id, pins } => {
                 let h = attached_pin(pool, *id, pins, n)?;
                 pool.handles.placement(h).map(|_| ())
@@ -127,10 +127,8 @@ impl AttachedNamespace {
     ) -> Result<Option<u64>, Error> {
         match &mut self.0 {
             State::Read(v) => {
-                v.fs.inodes
-                    .get(&n)
-                    .ok_or(Error::NameNotFound)?
-                    .seek(&v.reader, v.dataset, n, offset, region)
+                let (p, _) = directory_observation::inode(v, n)?;
+                p.seek(&v.reader, v.dataset, n, offset, region)
             }
             State::Edit { pool, id, pins } => {
                 let h = attached_pin(pool, *id, pins, n)?;
