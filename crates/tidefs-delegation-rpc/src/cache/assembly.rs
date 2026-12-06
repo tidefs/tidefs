@@ -84,6 +84,13 @@ impl<'a> InlineAssembly<'a> {
             .lock()
             .map_err(|_| CacheReadError::Poisoned)?;
         if !s.capture_slice(self.range, &mut self.staged.bytes, &r) {
+            // A miss alone is recoverable; a retired read must not be reported
+            // as cache pressure. Hits still check the gate at final publication.
+            self.staged
+                .pin
+                .as_ref()
+                .expect("pin until drop")
+                .publish_read(|| ())?;
             return Err(CacheReadError::NotCached);
         }
         self.missing.pop_front();

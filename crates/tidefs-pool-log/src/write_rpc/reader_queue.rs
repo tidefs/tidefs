@@ -74,19 +74,12 @@ impl ReaderQueue<'_> {
             InlineLookup::Miss(m) => {
                 let mut assembly = m.assemble().map_err(read::cache_err)?;
                 while let Some(r) = assembly.next_frame().map_err(read::cache_err)? {
-                    let availability = fetch(r)?;
-                    // Even when discovery supplied no route, an independent
-                    // fill may already have installed the verified frame.
+                    fetch(r)?;
+                    // A concurrent fill can install or evict this exact frame
+                    // before capture. The fetch outcome proves no residency.
                     match assembly.capture() {
                         Ok(()) => (),
-                        Err(CacheReadError::NotCached)
-                            if availability == FrameAvailability::Unavailable =>
-                        {
-                            return Ok(None)
-                        }
-                        Err(CacheReadError::NotCached) => {
-                            return Err(io::ErrorKind::NotFound.into())
-                        }
+                        Err(CacheReadError::NotCached) => return Ok(None),
                         Err(e) => return Err(read::cache_err(e)),
                     }
                 }
