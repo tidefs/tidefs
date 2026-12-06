@@ -4,8 +4,8 @@ use std::num::NonZeroU64;
 use std::{fmt::Write, fs, io, path::Path, process::Command};
 use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES};
 use tidefs_local_member::{
-    Error, FreshMember, JoinStatus, MemberIdentity, MemberReader, VerifyInput, VerifyOffer,
-    LABEL_AREA_BYTES,
+    Error, FreshMember, JoinCommand, JoinStatus, MemberIdentity, MemberReader, ResolvedJoin,
+    VerifyInput, VerifyOffer, WriteBinding, LABEL_AREA_BYTES,
 };
 
 fn le(bytes: &[u8]) -> String {
@@ -69,6 +69,9 @@ fn trace(dir: &Path, koika: &Path, module: &str, query: &str) -> io::Result<Vec<
         })
         .collect()
 }
+fn join_tag(b: &WriteBinding) -> u128 {
+    (u128::from(b.operation.get()) << 64) | u128::from(b.session.get())
+}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let [koika, compiled]: [std::ffi::OsString; 2] = std::env::args_os()
         .skip(1)
@@ -97,29 +100,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let b = prepared.binding();
     assert_eq!(b.placement.offset, discarded.placement.offset);
     assert_ne!(b.handle, discarded.handle);
-    let words = prepared
-        .image()
+    let submitted = prepared.submit();
+    let command = submitted.command();
+    let receipt = submitted.persist()?;
+    // Same digest, another destination. The preceding receipt cannot name it.
+    let prepared = session.prepare(key, data)?;
+    let b2 = prepared.binding();
+    let submitted = prepared.submit();
+    let command2 = submitted.command();
+    let other = submitted.persist()?;
+    let third = session.prepare(key, data)?;
+    let b3 = third.binding();
+    let submitted = third.submit();
+    let command3 = submitted.command();
+    let delayed = submitted.persist()?;
+    let fourth = session.prepare(key, data)?;
+    let b4 = fourth.binding();
+    let _waiting = fourth.submit().persist()?;
+    let registered = session.resolve_join(&command)?;
+    let words = registered
+        .image
         .chunks_exact(32)
         .map(le)
         .collect::<Vec<_>>()
         .join("; ");
-    let mut damaged = *prepared.image();
+    let mut damaged = *registered.image;
     damaged[64] ^= 1;
     let damaged_hash = blake3::hash(&damaged);
-    let receipt = prepared.submit().persist()?;
-    // Same digest, another destination. The preceding receipt cannot name it.
-    let prepared = session.prepare(key, data)?;
-    let b2 = prepared.binding();
-    let other = prepared.submit().persist()?;
-    let third = session.prepare(key, data)?;
-    let b3 = third.binding();
-    let delayed = third.submit().persist()?;
-    let fourth = session.prepare(key, data)?;
-    let b4 = fourth.binding();
-    let _waiting = fourth.submit().persist()?;
-    let tag3 = (u128::from(b3.operation.get()) << 64) | u128::from(b3.session.get());
-    let tag = (u128::from(b.operation.get()) << 64) | u128::from(b.session.get());
-    let tag2 = (u128::from(b2.operation.get()) << 64) | u128::from(b2.session.get());
+    let tag = join_tag(&b);
+    let tag2 = join_tag(&b2);
     let manifest = format!(
         "(Ref 1 {} {} {} {} {} {})",
         data.len(),
@@ -129,27 +138,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         le(&key.dataset.0),
         le(&b.placement.frame.digest)
     );
-    let args = format!(
-        "{manifest} {tag:#x} {} {} {tag2:#x} {} {}",
-        b.ticket, b.handle, b2.ticket, b2.handle
+    // These expected page addresses are independent of the encoder. The Coq
+    // oracle checks the raw record independently before driving the Rust pins.
+    let checked = |binding: &WriteBinding,
+                   address: u64,
+                   command: &JoinCommand,
+                   registered: ResolvedJoin<'_>| {
+        format!(
+            "(checked_start {manifest} {:#x} {} {} {address:#x} {} {})",
+            join_tag(binding),
+            binding.ticket,
+            binding.handle,
+            le(command),
+            le(&registered.start)
+        )
+    };
+    let a = checked(&b, 0x100_0000_0000, &command, registered);
+    let b_bus = checked(
+        &b2,
+        0x100_0000_1000,
+        &command2,
+        session.resolve_join(&command2)?,
+    );
+    let c = checked(
+        &b3,
+        0x100_0000_2000,
+        &command3,
+        session.resolve_join(&command3)?,
     );
     let dir = Path::new(&compiled);
     let starts = trace(
         dir,
         &koika,
         "StartVector",
-        &format!("start_observations {args}"),
+        &format!("start_observations {a} {b_bus}"),
     )?;
     let [refused, foreign, accepted, busy] = starts.as_slice() else {
         return Err(io::Error::other("expected four start observations").into());
     };
-    for (row, binding, receipt, mismatch) in [
-        (refused, &b, &receipt, false),
-        (foreign, &b, &receipt, true),
-        (busy, &b2, &other, false),
+    for (row, descriptor, binding, receipt, mismatch) in [
+        (refused, &command, &b, &receipt, false),
+        (foreign, &command, &b, &receipt, true),
+        (busy, &command2, &b2, &other, false),
     ] {
         let observed = session.observe_start(
-            binding,
+            descriptor,
             row.before_controls(),
             &row.sampled,
             row.after_controls(),
@@ -164,7 +197,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
     }
     session.observe_start(
-        &b,
+        &command,
         accepted.before_controls(),
         &accepted.sampled,
         accepted.after_controls(),
@@ -175,12 +208,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &koika,
         "NextVector",
         &format!(
-            "next_observation {manifest} [{words}] {tag:#x} {} {} {} {tag2:#x} {} {} {tag3:#x} {} {}",
+            "next_observation {manifest} [{words}] {tag:#x} {} {} {tag2:#x} {a} {b_bus} {c}",
             b.ticket,
-            b.handle,
-            le(&record),
-            b2.ticket,
-            b2.handle, b3.ticket, b3.handle
+            le(&record)
         ),
     )?;
     let [held, taken, next, aborted, third_start, reset, late] = next.as_slice() else {
@@ -204,7 +234,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(Error::ReceiptBindingMismatch)
     ));
     session.observe_start(
-        &b2,
+        &command2,
         next.before_controls(),
         &next.sampled,
         next.after_controls(),
@@ -222,7 +252,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_ne!(b.ticket, b2.ticket);
     assert_ne!(b.handle, b2.handle);
     session.observe_start(
-        &b3,
+        &command3,
         third_start.before_controls(),
         &third_start.sampled,
         third_start.after_controls(),

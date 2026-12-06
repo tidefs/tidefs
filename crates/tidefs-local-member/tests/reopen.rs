@@ -60,10 +60,14 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
     let abandoned = session.prepare(KEY, b"dropped").unwrap().binding();
     let first = session.prepare(KEY, b"same").unwrap();
     let a = first.binding();
-    let first = first.submit().persist().unwrap();
+    let submitted = first.submit();
+    let command_a = submitted.command();
+    let first = submitted.persist().unwrap();
     let second = session.prepare(KEY, b"same").unwrap();
     let b = second.binding();
-    let second = second.submit().persist().unwrap();
+    let submitted = second.submit();
+    let command_b = submitted.command();
+    let second = submitted.persist().unwrap();
     assert_eq!(a.placement.offset, abandoned.placement.offset);
     assert_ne!(a.handle, abandoned.handle);
     assert_ne!(a.placement.offset, b.placement.offset);
@@ -72,12 +76,16 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
         session.take_receipt(&a, &first),
         Err(Error::ReceiptNotAdmitted)
     ));
-    session.observe_start(&b, 4, &b.join_start(), 2).unwrap();
+    session
+        .observe_start(&command_b, 4, &b.join_start(), 2)
+        .unwrap();
     assert!(matches!(
         session.take_receipt(&a, &first),
         Err(Error::ReceiptNotAdmitted)
     ));
-    session.observe_start(&a, 4, &a.join_start(), 2).unwrap();
+    session
+        .observe_start(&command_a, 4, &a.join_start(), 2)
+        .unwrap();
     let mut rejects = |wrong| {
         assert!(matches!(
             session.take_receipt(&wrong, &first),
@@ -110,7 +118,9 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
     wrong.placement.frame.payload_len -= 1;
     rejects(wrong);
     let first_record = session.take_receipt(&a, &first).unwrap();
-    session.observe_start(&a, 4, &a.join_start(), 2).unwrap();
+    session
+        .observe_start(&command_a, 4, &a.join_start(), 2)
+        .unwrap();
     assert!(matches!(
         session.take_receipt(&a, &first),
         Err(Error::ReceiptUnavailable)
@@ -142,8 +152,8 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
         JoinStatus::StableLocal
     );
     assert!(matches!(
-        session.observe_start(&a, 4, &a.join_start(), 2),
-        Err(Error::ReceiptBindingMismatch)
+        session.observe_start(&command_a, 4, &a.join_start(), 2),
+        Err(Error::InvalidJoinCommand)
     ));
     assert!(matches!(
         session.take_receipt(&a, &first),
@@ -171,6 +181,83 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
 }
 
 #[test]
+fn join_record_must_name_the_registered_image_before_admission() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let store = FreshMember::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 2 * BLOCK).unwrap();
+    let mut session = store.receipt_session(NonZeroU64::MIN).unwrap();
+    let mut entries = Vec::new();
+    for (key, payload) in [
+        (KEY, b"alpha".as_slice()),
+        (
+            FrameKey {
+                kind: Kind::Metadata,
+                dataset: DatasetId([0xee; 16]),
+                ..KEY
+            },
+            b"metadata".as_slice(),
+        ),
+    ] {
+        let prepared = session.prepare(key, payload).unwrap();
+        let b = prepared.binding();
+        let submitted = prepared.submit();
+        let command = submitted.command();
+        entries.push((b, command, submitted.persist().unwrap(), payload));
+    }
+    let (a, command, receipt, _) = &entries[0];
+    let mut redirected = *command;
+    redirected[24..32].copy_from_slice(&entries[1].1[24..32]);
+    assert!(matches!(
+        session.resolve_join(&redirected),
+        Err(Error::InvalidJoinCommand)
+    ));
+    // Even genuine start pins can't turn a changed descriptor into admission.
+    for byte in 0..command.len() {
+        let mut changed = *command;
+        changed[byte] ^= 1;
+        assert!(
+            matches!(
+                session.observe_start(&changed, 4, &a.join_start(), 2),
+                Err(Error::InvalidJoinCommand)
+            ),
+            "byte {byte}"
+        );
+    }
+    for address in [0, u64::MAX, u64::MAX & !4095] {
+        redirected[24..32].copy_from_slice(&address.to_le_bytes());
+        assert!(matches!(
+            session.resolve_join(&redirected),
+            Err(Error::InvalidJoinCommand)
+        ));
+    }
+    assert!(matches!(
+        session.take_receipt(a, receipt),
+        Err(Error::ReceiptNotAdmitted)
+    ));
+    for (b, command, receipt, payload) in &entries {
+        let fetched = session.resolve_join(command).unwrap();
+        assert_eq!(
+            tidefs_canonical_frame::verify(&b.placement.frame, fetched.image).unwrap(),
+            *payload
+        );
+        let start = fetched.start;
+        session.observe_start(command, 4, &start, 2).unwrap();
+        assert!(matches!(
+            session.resolve_join(command),
+            Err(Error::ReceiptUnavailable)
+        ));
+        session.take_receipt(b, receipt).unwrap();
+        let (held, take, idle) = terminal(b, 0);
+        session.observe_take(b, &held, &take, &idle).unwrap();
+    }
+    drop(session.try_finish().ok().expect("both commands taken"));
+    let reopened = MemberReader::open(&path, ID).unwrap();
+    for (b, _, _, payload) in entries {
+        assert_eq!(reopened.read_frame(&b.placement).unwrap(), payload);
+    }
+}
+
+#[test]
 fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
@@ -180,20 +267,29 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
     for _ in 0..16 {
         let prepared = session.prepare(KEY, b"same").unwrap();
         let binding = prepared.binding();
-        pending.push((binding, prepared.submit().persist().unwrap()));
+        let submitted = prepared.submit();
+        pending.push((binding, submitted.command(), submitted.persist().unwrap()));
     }
-    let (a, first) = &pending[0];
-    let (b, second) = &pending[1];
-    session.observe_start(b, 4, &b.join_start(), 2).unwrap();
+    let (a, command_a, first) = &pending[0];
+    let (b, command_b, second) = &pending[1];
+    session
+        .observe_start(command_b, 4, &b.join_start(), 2)
+        .unwrap();
     session.take_receipt(b, second).unwrap();
     session.request_abort(a).unwrap();
+    assert!(matches!(
+        session.resolve_join(command_a),
+        Err(Error::ReceiptUnavailable)
+    ));
     session.request_abort(a).unwrap();
     let (aborted, take, idle) = terminal(a, 7);
     assert!(matches!(
         session.observe_take(a, &aborted, &take, &idle),
         Err(Error::InvalidJoinTransfer)
     ));
-    session.observe_start(a, 4, &a.join_start(), 2).unwrap();
+    session
+        .observe_start(command_a, 4, &a.join_start(), 2)
+        .unwrap();
     assert!(matches!(
         session.take_receipt(a, first),
         Err(Error::ReceiptUnavailable)
@@ -221,10 +317,24 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
     );
     let next = session.prepare(KEY, b"same").unwrap();
     let c = next.binding();
-    let next = next.submit().persist().unwrap();
+    let submitted = next.submit();
+    let command_c = submitted.command();
+    let next = submitted.persist().unwrap();
+    // The address and contents are reused, but the retired record cannot select them.
+    assert_eq!(command_a[24..32], command_c[24..32]);
+    assert!(matches!(
+        session.resolve_join(command_a),
+        Err(Error::InvalidJoinCommand)
+    ));
+    assert!(matches!(
+        session.observe_start(command_a, 4, &c.join_start(), 2),
+        Err(Error::InvalidJoinCommand)
+    ));
     assert_eq!(a.placement.frame, c.placement.frame);
     assert_ne!(a.operation, c.operation);
-    session.observe_start(&c, 4, &c.join_start(), 2).unwrap();
+    session
+        .observe_start(&command_c, 4, &c.join_start(), 2)
+        .unwrap();
     assert!(matches!(
         session.request_abort(a),
         Err(Error::ReceiptBindingMismatch)
@@ -238,9 +348,11 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
         Err(Error::ReceiptBindingMismatch)
     ));
     session.take_receipt(&c, &next).unwrap();
-    let (d, fourth) = &pending[3];
+    let (d, command_d, fourth) = &pending[3];
     session.request_abort(d).unwrap();
-    session.observe_start(d, 4, &d.join_start(), 2).unwrap();
+    session
+        .observe_start(command_d, 4, &d.join_start(), 2)
+        .unwrap();
     assert!(matches!(
         session.take_receipt(d, fourth),
         Err(Error::ReceiptUnavailable)
@@ -256,7 +368,7 @@ fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
         JoinStatus::WrongSize
     );
 
-    let (e, _) = &pending[4];
+    let (e, _, _) = &pending[4];
     let (refused, take, idle) = terminal(e, 6);
     let mut dirty = refused;
     dirty[0] = 1;

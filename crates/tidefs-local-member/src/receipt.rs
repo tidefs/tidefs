@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Synchronous storage adapter for the trusted receipt-ring producer. No DMA.
-use super::{Error, FramePlacement, FreshMember};
+use super::{command, Error, FramePlacement, FreshMember, JoinCommand};
 use std::{fs::File, io, num::NonZeroU64};
 use tidefs_canonical_frame::{FrameKey, Kind, FRAME_BYTES};
 
@@ -9,6 +9,8 @@ use tidefs_canonical_frame::{FrameKey, Kind, FRAME_BYTES};
 const RECEIPT_SLOTS: usize = 16;
 
 struct Slot {
+    page: usize,
+    image: Box<[u8; FRAME_BYTES]>,
     submitted: WriteBinding,
     state: ReceiptState,
     abort_requested: bool,
@@ -149,7 +151,17 @@ pub struct PreparedFrame<'a> {
 
 /// A submitted binding remains in the session even if this write is dropped
 /// or returns an error. Neither outcome is a terminal acknowledgement.
-pub struct SubmittedFrame<'a>(PreparedFrame<'a>);
+pub struct SubmittedFrame<'a> {
+    slot: &'a Slot,
+    writer: &'a mut FreshMember,
+}
+
+/// The verified command's immutable source frame and start pins. Neither
+/// the logical length nor dataset is taken from the proposed frame header.
+pub struct ResolvedJoin<'a> {
+    pub start: VerifyInput,
+    pub image: &'a [u8; FRAME_BYTES],
+}
 
 /// Constructed only after a successful write, covering sync and verified
 /// readback. The placement is still a candidate, not an acknowledged pool root.
@@ -243,6 +255,34 @@ impl ReceiptSession {
         })
     }
 
+    /// Look up the proposed staging page, then check every command byte
+    /// against its live registration (including ABI, reserved and identity).
+    /// A valid address alone never selects data or publishes a receipt.
+    pub fn resolve_join(&self, record: &JoinCommand) -> Result<ResolvedJoin<'_>, Error> {
+        let slot = &self.slots[self.command_index(record)?];
+        if slot.state != ReceiptState::AwaitingAdmission || slot.abort_requested {
+            return Err(Error::ReceiptUnavailable);
+        }
+        Ok(ResolvedJoin {
+            start: slot.submitted.join_start(),
+            image: &slot.image,
+        })
+    }
+
+    fn command_index(&self, record: &JoinCommand) -> Result<usize, Error> {
+        self.live()?;
+        let page = command::page(record, RECEIPT_SLOTS).ok_or(Error::InvalidJoinCommand)?;
+        let index = self
+            .slots
+            .iter()
+            .position(|s| s.page == page)
+            .ok_or(Error::InvalidJoinCommand)?;
+        if command::encode(&self.slots[index].submitted, page) != *record {
+            return Err(Error::InvalidJoinCommand);
+        }
+        Ok(index)
+    }
+
     fn index(&self, binding: &WriteBinding) -> Result<usize, Error> {
         // A forked process inherits a copy of the table, not a second credit.
         self.live()?;
@@ -262,13 +302,14 @@ impl ReceiptSession {
     /// reply to `before`. The source must preserve this ordering across reset.
     pub fn observe_start(
         &mut self,
-        binding: &WriteBinding,
+        record: &JoinCommand,
         before: u8,
         sampled: &VerifyInput,
         after: u8,
     ) -> Result<(), Error> {
         self.observe_control(sampled)?;
-        let entry = self.entry(binding)?;
+        let index = self.command_index(record)?;
+        let entry = &mut self.slots[index];
         // Start-ready alone -> beat-ready alone. A busy slot also asserts
         // beat-ready, so the second offer cannot establish a start by itself.
         if before != 4 || after != 2 || sampled[32] & 0x0c != 4 {
@@ -381,15 +422,28 @@ impl<'a> PreparedFrame<'a> {
     /// Retain the full binding before submitting the command to the transport.
     /// Dropping a preparation before this step consumes no publication credit.
     pub fn submit(self) -> SubmittedFrame<'a> {
+        // Preparation holds exclusive access and already reserved capacity.
+        let page = (0..RECEIPT_SLOTS)
+            .find(|p| !self.slots.iter().any(|s| s.page == *p))
+            .expect("reserved staging page");
         self.slots.push(Slot {
+            page,
+            image: self.image,
             submitted: self.binding,
             state: ReceiptState::AwaitingAdmission,
             abort_requested: false,
         });
-        SubmittedFrame(self)
+        SubmittedFrame {
+            slot: self.slots.last().unwrap(),
+            writer: self.writer,
+        }
     }
 }
 impl SubmittedFrame<'_> {
+    pub fn command(&self) -> JoinCommand {
+        command::encode(&self.slot.submitted, self.slot.page)
+    }
+
     pub fn persist(self) -> Result<LocalReceipt, Error> {
         self.persist_with(File::sync_all)
     }
@@ -397,14 +451,13 @@ impl SubmittedFrame<'_> {
         self,
         sync: impl FnOnce(&File) -> io::Result<()>,
     ) -> Result<LocalReceipt, Error> {
-        let prepared = self.0;
-        let placement =
-            prepared
-                .writer
-                .write_prepared(prepared.binding.placement, &prepared.image, sync)?;
+        let binding = self.slot.submitted;
+        let placement = self
+            .writer
+            .write_prepared(binding.placement, &self.slot.image, sync)?;
         Ok(LocalReceipt(WriteBinding {
             placement,
-            ..prepared.binding
+            ..binding
         }))
     }
 }

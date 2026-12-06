@@ -6,6 +6,8 @@
 //! file and its containing directory: the label checks identity, not ownership.
 //! Writable reimport is limited to the validated local, append-only leaf profile.
 
+mod command;
+pub use command::JoinCommand;
 mod import;
 mod leaf;
 mod pool;
@@ -15,8 +17,8 @@ pub use pool::{
     AttachedNamespace, AttachedVolume, FileHandle, LocalPool, PoolView, ReadOnlyNamespace,
 };
 pub use receipt::{
-    JoinResult, JoinStatus, LocalReceipt, PreparedFrame, ReceiptSession, SubmittedFrame,
-    VerifyInput, VerifyOffer, WriteBinding,
+    JoinResult, JoinStatus, LocalReceipt, PreparedFrame, ReceiptSession, ResolvedJoin,
+    SubmittedFrame, VerifyInput, VerifyOffer, WriteBinding,
 };
 pub use root::{PoolTree, RecoveredRoot, RootCopy, RootPair, RootSet, RootStamp};
 
@@ -68,6 +70,7 @@ pub enum Error {
     ReceiptSessionQuarantined,
     ReceiptUnavailable,
     InvalidJoinTransfer,
+    InvalidJoinCommand,
     ReadbackMismatch,
     MemberBusy,
     UnsupportedBacking,
@@ -361,10 +364,14 @@ mod tests {
         let mut session = writer.receipt_session(NonZeroU64::MIN).unwrap();
         let confirmed = session.prepare(key, b"known").unwrap();
         let first = confirmed.binding();
-        let confirmed = confirmed.submit().persist().unwrap();
+        let submitted = confirmed.submit();
+        let first_command = submitted.command();
+        let confirmed = submitted.persist().unwrap();
         let prepared = session.prepare(key, b"maybe").unwrap();
         let uncertain = prepared.binding();
-        let err = prepared.submit().persist_with(|file| {
+        let submitted = prepared.submit();
+        let uncertain_command = submitted.command();
+        let err = submitted.persist_with(|file| {
             file.sync_all()?;
             Err(io::Error::other("injected lost barrier outcome"))
         });
@@ -373,10 +380,10 @@ mod tests {
         // write, but allow an earlier independent confirmation to drain.
         session.request_abort(&uncertain).unwrap();
         session
-            .observe_start(&uncertain, 4, &uncertain.join_start(), 2)
+            .observe_start(&uncertain_command, 4, &uncertain.join_start(), 2)
             .unwrap();
         session
-            .observe_start(&first, 4, &first.join_start(), 2)
+            .observe_start(&first_command, 4, &first.join_start(), 2)
             .unwrap();
         session.take_receipt(&first, &confirmed).unwrap();
         assert!(matches!(

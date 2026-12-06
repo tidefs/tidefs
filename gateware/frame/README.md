@@ -66,8 +66,17 @@ provides a read-only view of the prepared bytes and an immutable binding to the
 member, pool, frame offset, fixed placement generation, allocation generation
 and expected reference. Dropping a preparation burns its operation number, not
 its extent. `submit()` records the binding; `persist()` returns a confirmation
-after write, `sync_all` and verified readback through the locked member. The
-session releases the 64-byte record only after observing admission. This is the
+after write, `sync_all` and verified readback through the locked member.
+
+The file transport emits the 128-byte little-endian v1 Join record from the
+submitted binding. Its 16 staging pages have simulated addresses; they are
+not file offsets, host pointers or DMA mappings. The session owns each 4096-byte
+image until terminal take. The file write and `resolve_join` use that same
+image. Both lookup and admission check every descriptor byte against the live
+registration. Dataset and logical length come from the binding, not the
+frame header. A stale record cannot select a new occupant of the same page.
+
+The session releases the 64-byte record only after observing admission. This is the
 file backend's fence, not a physical power-loss qualification or a committed
 namespace update. This synchronous path permits one outstanding preparation
 and requires a fresh session ID from its caller. The session owns the locked
@@ -145,8 +154,10 @@ tick. These results do not validate a physical device.
 
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
 and with a receipt for identical bytes written to a second extent. While the
-file session is still open, `StartReplay.v` runs scheduled start transactions
-and returns the input and both complete output offers of each tick to Rust. The
+file session is still open, `StartReplay.v` independently packs the expected
+command records and checks the resolved start pins before driving them. It
+runs scheduled start transactions and returns the input and both complete
+output offers of each tick to Rust. The
 host withholds receipts for a refused start, a busy slot, or a start with a
 different dataset. The host hands off the first receipt;
 the verifier must consume it with the frame, offer the exact stable result,

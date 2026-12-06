@@ -96,18 +96,26 @@ fn reset_quarantines_candidate_but_reopen_selects_the_published_root() {
     let key = PoolTree::Catalog.key(ID.pool, NonZeroU64::new(2).unwrap());
     let next = session.prepare(key, b"unpublished catalog").unwrap();
     let b = next.binding();
-    let receipt = next.submit().persist().unwrap();
-    session.observe_start(&b, 4, &b.join_start(), 2).unwrap();
+    let submitted = next.submit();
+    let command = submitted.command();
+    let receipt = submitted.persist().unwrap();
+    session
+        .observe_start(&command, 4, &b.join_start(), 2)
+        .unwrap();
     // Trying to finish early does not lose the outstanding binding or unlock
     // the file. The observer still has to handle the reset that follows.
     let mut session = session.try_finish().err().expect("pending operation");
     assert!(matches!(MemberReader::open(&p, ID), Err(Error::MemberBusy)));
     let mut bus = b.join_start();
     bus[32] |= 8;
-    let mut foreign = b;
-    foreign.operation = NonZeroU64::new(99).unwrap();
+    let mut foreign = command;
+    foreign[16] ^= 1;
     assert!(matches!(
         session.observe_start(&foreign, 2, &bus, 4),
+        Err(Error::ReceiptSessionQuarantined)
+    ));
+    assert!(matches!(
+        session.resolve_join(&command),
         Err(Error::ReceiptSessionQuarantined)
     ));
     assert!(matches!(

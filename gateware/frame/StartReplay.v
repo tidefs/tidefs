@@ -17,11 +17,18 @@ Definition observation (s:state) input :=
   octets 57 (offered_word s) ++ octets 216 input ++ octets 57 (offered_word (start_tick s input)).
 Definition join_start m t ticket binding :=
   join_input (sample 0 4 0 (manifest_word m) t) 1 ticket binding 0 0 0.
-Definition start_observations m t ticket binding t2 ticket2 binding2 :=
-  let a := join_start m t ticket binding in
-  let b := join_start m t2 ticket2 binding2 in
+(* Independent ABI oracle, not the transport implementation. On disagreement,
+   withhold start rather than constructing a passing input for the host. *)
+Definition checked_start m t ticket binding address command supplied :=
+  let expected := pack [(16,1);(8,2);(8,0);(32,0);(128,t);(64,address);(32,4096);
+    (16,FrameReplay.kind_id m);(16,1);(128,FrameReplay.object_id m);
+    (64,FrameReplay.version_id m);(64,FrameReplay.ordinal_id m);(256,FrameReplay.digest m);
+    (64,ticket);(64,binding);(64,0)] in
+  if N.eqb command expected && N.eqb supplied (join_start m t ticket binding)
+  then supplied else 0.
+Definition start_observations a b :=
   let active := start_tick fresh a in
-  [observation fresh (join_start m t 0 binding); (* refused, not merely captured *)
+  [observation fresh (N.ldiff a (N.shiftl (2^64-1) 1084)); (* refused, not merely captured *)
    observation fresh (N.lxor a (2^571));         (* different dataset, same tag *)
    observation fresh a;
    observation active b].                        (* busy: ready for a beat, not a start *)
@@ -29,8 +36,8 @@ Definition start_observations m t ticket binding t2 ticket2 binding2 :=
 (* Resume the first slot with the receipt handed off by Rust. The third
    command starts after both takes. Its framing error offers a terminal word;
    reset competes with take. Only the final delayed callback is counterfactual. *)
-Definition next_observation m words t ticket binding record t2 ticket2 binding2 t3 ticket3 binding3 :=
-  let slot := start_tick fresh (join_start m t ticket binding) in
+Definition next_observation m words t ticket record t2 a cmd cmd3 :=
+  let slot := start_tick fresh a in
   match joined_stream slot record words with
   | None => []
   | Some result =>
@@ -38,12 +45,10 @@ Definition next_observation m words t ticket binding record t2 ticket2 binding2 
     let take := if N.eqb (offered_word result) stable then noise 0 1 32 else 0 in
     let held := start_tick result 0 in
     let taken := start_tick held take in
-    let cmd := join_start m t2 ticket2 binding2 in
     let second := start_tick taken cmd in
     let aborted := start_tick second (abort_input t2) in
     let take2 := noise 0 1 32 in
     let drained := start_tick aborted take2 in
-    let cmd3 := join_start m t3 ticket3 binding3 in
     let third := start_tick drained cmd3 in
     let short := start_tick third (noise 0 18 32) in
     [observation result 0;                    (* result held, not consumed *)

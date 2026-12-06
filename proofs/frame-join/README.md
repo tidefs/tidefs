@@ -66,7 +66,9 @@ replacement. These host checks do not prove board admission.
 
 On the internal single-slot port,
 `observe_start` checks start-ready before the tick, start with reset low on
-the sampled input, and beat-ready on the next offer. It also compares all 945
+the sampled input, and beat-ready on the next offer. The file transport first
+checks the complete 128-byte command against the live staging registration.
+The session then compares all 945
 command bits with the live binding. Beat-ready alone is not enough: a busy
 verifier can already be waiting for another word. The driver must deliver
 consecutive observations from the same slot and session, retain handed-off
