@@ -19,6 +19,8 @@ mod file_edit_receipt;
 mod file_edit_scope;
 #[path = "hard_link.rs"]
 mod hard_link;
+#[path = "held_file_edit.rs"]
+mod held_file_edit;
 #[path = "move_receipt.rs"]
 mod move_receipt;
 #[path = "name_publication.rs"]

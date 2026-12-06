@@ -2,6 +2,8 @@
 //! Dataset-scoped facade for one attached namespace. Pins retain the last
 //! verified placement of a detached but still referenced inode.
 use super::*;
+#[path = "edit_extent.rs"]
+mod edit_extent;
 
 pub struct AttachedNamespace(State);
 enum State {
@@ -127,42 +129,42 @@ impl AttachedNamespace {
     fn linked_writer(
         &mut self,
         n: NonZeroU64,
-    ) -> Result<(&mut LocalPool, DatasetId, usize), Error> {
+    ) -> Result<(&mut LocalPool, DatasetId, FileData), Error> {
         let State::Edit { pool, id, pins } = &mut self.0 else {
             return Err(Error::ReadOnly);
         };
         pool.member.require_writer()?;
         let h = pins.get(&n).ok_or(Error::NameNotFound)?;
-        if !fs(&pool.catalog, *id)?.inodes.contains_key(&n) {
-            return Err(Error::DetachedWrite);
+        let linked = fs(&pool.catalog, *id)?
+            .inodes
+            .get(&n)
+            .ok_or(Error::DetachedWrite)?;
+        let pin = pool.handles.placement(h)?;
+        if h.dataset != *id || h.inode != n || pin != linked {
+            pool.member.fenced = true;
+            return Err(Error::InvalidNamespace);
         }
-        let len = pool.handles.placement(h)?.len();
-        Ok((pool, *id, len))
+        // A cheap pin clone; indirect descriptors remain shared and immutable.
+        let file = pin.clone();
+        Ok((pool, *id, file))
     }
     pub fn truncate(&mut self, n: NonZeroU64, size: u64) -> Result<(), Error> {
-        let (pool, id, old_len) = self.linked_writer(n)?;
-        if size > Self::MAX_FILE_BYTES as u64 {
-            return Err(Error::FileTooLarge);
-        }
-        if old_len != size as usize {
-            pool.edit_inode(id, n, FileEdit::write(size as usize, 0, &[]))?;
+        let (pool, id, file) = self.linked_writer(n)?;
+        if let Some(len) = edit_extent::resize(Self::MAX_FILE_BYTES, file.len(), size)? {
+            pool.edit_inode(id, n, FileEdit::write(len, 0, &[]))?;
+        } else {
+            held_file_edit::check(&mut pool.member, id, n, &file)?;
         }
         Ok(())
     }
     pub fn write(&mut self, n: NonZeroU64, offset: u64, data: &[u8]) -> Result<(), Error> {
-        let (pool, id, old_len) = self.linked_writer(n)?;
-        if data.is_empty() {
-            return Ok(());
+        let (pool, id, file) = self.linked_writer(n)?;
+        if let Some(len) = edit_extent::write(Self::MAX_FILE_BYTES, file.len(), offset, data.len())?
+        {
+            pool.edit_inode(id, n, FileEdit::write(len, offset as usize, data))?;
+        } else {
+            held_file_edit::check(&mut pool.member, id, n, &file)?;
         }
-        let end = offset
-            .checked_add(data.len() as u64)
-            .filter(|v| *v <= Self::MAX_FILE_BYTES as u64)
-            .ok_or(Error::FileTooLarge)? as usize;
-        pool.edit_inode(
-            id,
-            n,
-            FileEdit::write(old_len.max(end), offset as usize, data),
-        )?;
         Ok(())
     }
     /// Remove mapped chunks and clear partial edges without extending the file.
@@ -172,25 +174,15 @@ impl AttachedNamespace {
         offset: u64,
         length: NonZeroU64,
     ) -> Result<(), Error> {
-        let (pool, id, len) = self.linked_writer(n)?;
-        let end = offset.saturating_add(length.get()).min(len as u64);
-        if offset >= end {
-            return Ok(());
-        }
-        let file = fs(&pool.catalog, id)?
-            .inodes
-            .get(&n)
-            .ok_or(Error::DetachedWrite)?;
-        if file
-            .seek(pool.member.reader(), id, n, offset, crate::FileRegion::Data)
-            .inspect_err(|_| pool.member.fenced = true)?
-            .is_some_and(|p| p < end)
-        {
+        let (pool, id, file) = self.linked_writer(n)?;
+        if let Some(end) = file.punch_end(offset, length) {
             pool.edit_inode(
                 id,
                 n,
-                FileEdit::punch(len, offset as usize, (end - offset) as usize),
+                FileEdit::punch(file.len(), offset as usize, (end - offset) as usize),
             )?;
+        } else {
+            held_file_edit::check(&mut pool.member, id, n, &file)?;
         }
         Ok(())
     }
@@ -261,6 +253,52 @@ impl AttachedNamespace {
 #[cfg(test)]
 mod barrier_tests {
     use super::*;
+
+    #[test]
+    fn truncate_cannot_keep_a_stale_length_even_when_both_caches_agree() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let mut p = LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 64).unwrap();
+        p.create_filesystem(id).unwrap();
+        p.create_file(id, b"file", b"old").unwrap();
+        drop(p);
+        let mut ns = AttachedNamespace::writable(&path, owner, id, 0).unwrap();
+        let n = ns.lookup(b"file").unwrap();
+        let old = match &ns.0 {
+            State::Edit { pool, pins, .. } => pool
+                .handles
+                .placement(pins.get(&n).unwrap())
+                .unwrap()
+                .clone(),
+            _ => unreachable!(),
+        };
+        ns.write(n, 3, b"-longer").unwrap();
+        let stamp = ns.barrier(Some(n)).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        // Both in-memory rows describe the same real, shorter version. Merely
+        // comparing the two, or reading the old frames, cannot detect this.
+        let State::Edit { pool, pins, .. } = &mut ns.0 else {
+            unreachable!()
+        };
+        let Dataset::Filesystem(s) = pool.catalog.get_mut(&id.0).unwrap() else {
+            unreachable!()
+        };
+        s.inodes.insert(n, old.clone());
+        pool.handles.pins.insert(pins[&n].serial, old);
+        assert!(matches!(ns.truncate(n, 3), Err(Error::InvalidNamespace)));
+        assert!(matches!(ns.barrier(None), Err(Error::WriterFenced)));
+        drop(ns);
+        assert!(std::fs::read(&path).unwrap() == before);
+        let rd = MemberReader::open(&path, owner).unwrap();
+        let view = rd.recover_pool(stamp.generation.get()).unwrap();
+        assert_eq!(view.stamp(), stamp);
+        assert_eq!(view.read_named_file(id, b"file").unwrap(), b"old-longer");
+    }
 
     #[test]
     fn file_sync_does_not_certify_another_live_pin_in_a_misindexed_slot() {

@@ -115,6 +115,10 @@ impl FileData {
         self.verify_map(reader, id, n)?;
         Ok(self.seek_verified(offset, region))
     }
+    // A skip based on this cached map is only a plan; the caller checks the held file.
+    pub(super) fn punch_end(&self, offset: u64, length: NonZeroU64) -> Option<u64> {
+        include!("punch_end.inc")
+    }
     fn seek_verified(&self, offset: u64, region: crate::FileRegion) -> Option<u64> {
         include!("sparse_seek.inc")
     }

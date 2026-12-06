@@ -1848,3 +1848,118 @@ fn final_generation_refuses_only_renames_that_need_publication() {
     assert_eq!(ns.lookup(b"b").unwrap(), inode);
     assert!(matches!(ns.lookup(b"c"), Err(Error::NameNotFound)));
 }
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn unchanged_file_edits_require_the_linked_inode_without_publishing() {
+    use rustix::fs::{fallocate, FallocateFlags as F};
+    use std::{fs::File, os::unix::fs::FileExt};
+    use tidefs_canonical_frame::{FrameError, FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
+    use tidefs_local_member::{AttachedNamespace, Error, MemberReader};
+    let mut t = tempfile::tempdir().unwrap();
+    let member = t.path().join("member");
+    let point = t.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 80 * 4096).unwrap();
+    p.create_filesystem(FS).unwrap();
+    p.create_file(FS, b"file", b"").unwrap();
+    drop(p);
+    let mut ns = AttachedNamespace::writable(&member, ID, FS, 0).unwrap();
+    let n = ns.lookup(b"file").unwrap();
+    let data = 2 * MAX_PAYLOAD as u64;
+    ns.write(n, data, b"tail").unwrap();
+    ns.link(n, b"alias").unwrap();
+    let floor = ns.barrier(None).unwrap().generation.get();
+    drop(ns);
+    let eof = data + 4;
+    let punch = F::PUNCH_HOLE | F::KEEP_SIZE;
+    let disturb = |before: &[u8], data_child: bool| {
+        let at = before
+            .chunks_exact(FRAME_BYTES)
+            .enumerate()
+            .filter(|(_, b)| {
+                b.starts_with(b"TIDEFRM\0")
+                    && if data_child {
+                        b[10..12] == 1u16.to_le_bytes() && b[HEADER_BYTES..].starts_with(b"tail")
+                    } else {
+                        b[HEADER_BYTES..].starts_with(b"TIDELEAF")
+                            && b[HEADER_BYTES + 10..HEADER_BYTES + 12] == 7u16.to_le_bytes()
+                    }
+            })
+            .map(|(i, _)| i * FRAME_BYTES + HEADER_BYTES)
+            .next_back()
+            .unwrap();
+        let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+        raw.write_all_at(&[before[at] ^ 1], at as u64).unwrap();
+        raw.sync_all().unwrap();
+        (raw, at)
+    };
+    let restore = |raw: File, at: usize, before: &[u8]| {
+        raw.write_all_at(&before[at..=at], at as u64).unwrap();
+        raw.sync_all().unwrap();
+    };
+    let mut wrongly_accepted = Vec::new();
+    for op in ["same length", "past EOF", "hole ending at first data"] {
+        let guard = mount(t, true, floor);
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(point.join("alias"))
+            .unwrap();
+        let before = fs::read(&member).unwrap();
+        let unchanged = || match op {
+            "same length" => file.set_len(eof),
+            "past EOF" => fallocate(&file, punch, eof + 7, 2).map_err(io::Error::from),
+            _ => fallocate(&file, punch, 7, data - 7).map_err(io::Error::from),
+        };
+        unchanged().unwrap();
+        assert!(
+            fs::read(&member).unwrap() == before,
+            "healthy {op} published"
+        );
+        let (raw, at) = disturb(&before, op == "same length");
+        let result = unchanged();
+        restore(raw, at, &before);
+        if let Err(e) = result {
+            assert_eq!(e.raw_os_error(), Some(5), "{op}");
+            assert_eq!(
+                file.sync_all().unwrap_err().raw_os_error(),
+                Some(5),
+                "{op} left writer live"
+            );
+        } else {
+            wrongly_accepted.push(op);
+        }
+        drop(file);
+        t = unmount(guard);
+        assert!(fs::read(&member).unwrap() == before, "{op} changed member");
+    }
+    // Linux may short-circuit zero-byte writes; exercise the facade itself.
+    let mut ns = AttachedNamespace::writable(&member, ID, FS, floor).unwrap();
+    let before = fs::read(&member).unwrap();
+    ns.write(n, u64::MAX, &[]).unwrap();
+    assert!(fs::read(&member).unwrap() == before);
+    let (raw, at) = disturb(&before, true);
+    let result = ns.write(n, u64::MAX, &[]);
+    restore(raw, at, &before);
+    match result {
+        Ok(()) => wrongly_accepted.push("empty write"),
+        Err(Error::Frame(FrameError::DigestMismatch)) => {
+            assert!(matches!(ns.barrier(None), Err(Error::WriterFenced)))
+        }
+        other => panic!("unexpected empty-write reply: {other:?}"),
+    }
+    drop(ns);
+    assert!(fs::read(&member).unwrap() == before);
+    let reader = MemberReader::open(&member, ID).unwrap();
+    let view = reader.recover_pool(floor).unwrap();
+    let mut expected = vec![0; data as usize];
+    expected.extend_from_slice(b"tail");
+    for name in [b"file".as_slice(), b"alias".as_slice()] {
+        assert_eq!(view.read_named_file(FS, name).unwrap(), expected);
+    }
+    assert!(
+        wrongly_accepted.is_empty(),
+        "acknowledged despite damaged inode table or indirect data: {wrongly_accepted:?}"
+    );
+}
