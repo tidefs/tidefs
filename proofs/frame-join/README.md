@@ -352,15 +352,36 @@ The theorem starts from the saved subtree and the current parent message;
 it does not establish that they summarize the first and last 2048 accepted
 bytes, respectively.
 
-The returned digest is not yet proved to be the BLAKE3 hash of those same
-bytes. An arbitrary state with `ReceiptSeen` set is not proof of a fence.
+## From command capture to the digest of the accepted frame
+
+`CapturedDigest.captured_frame_digest` starts with a valid command capture.
+It proves that the compiled verifier reaches phase 4 holding the fixed-frame
+BLAKE3 digest of the 128 words it actually accepted. The conclusion reads
+both the input history and the digest from the same execution. It does not
+assume initial counters, intermediate hashes or the contents of `LeftTree`.
+
+`TreePreserve.chunk_tree_held` checks that all leaf-block writes leave the
+first parent intact while the verifier processes chunks 2 and 3.
+`FrameDigest.full_frame` then traces that saved value and the newly computed
+second parent through the root. `FrameWordsDigest.digest_words` takes only
+32-byte words in arrival order, rejects lengths other than 128, and computes
+the two-level tree from four 1024-byte chunks. It does not inspect timing,
+commands or registers.
+
+The theorem covers completed traces with the timing specified by
+`complete_block` and `completes`: the verifier accepts each block's low and
+high words on consecutive ticks and commits seven rounds per compression.
+Nonfiring ticks may occur in the six-round prefix. The proof does not cover
+arbitrary input stalls, establish liveness, or show a consumer accepted the
+digest. It ends at the hash register, not at a storage fence.
 
 **Open refinement obligations.** Relate the actual slot registers, accepted beats,
 command/binding map and outstanding storage effects to the abstract slot and
 trace. For each admitted concrete execution, each tick or software step must
 stutter or emit legal abstract events, including reset/abort and result transfer.
-The execution history must still establish tag freshness at admission and show
-that the hash was computed over exactly the accepted frame bytes.
+The execution history must still establish tag freshness at admission and
+connect arbitrary successful offers to the accepted-word digest, including
+traces with stalls between input words.
 Justify the mapping of successful file/device fences separately for
 each admitted backing profile. An unknown fence return need not mean the bytes
 are absent. The present projection allows conservative rejection and does not

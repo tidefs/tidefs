@@ -121,8 +121,11 @@ acceptances per block, `ChunkStream.accepted_pair` connects each parent's
 message to all 64 accepted words in its two chunks. `ParentHistory.parent_block`
 checks that the first completed parent is saved and the second starts the root.
 `final_parent_to_digest` follows the second parent through all seven root
-rounds to the 256-bit digest in `CV`. It does not yet link the subtrees to
-the original 4096 accepted bytes or establish digest transfer to a consumer.
+rounds to the 256-bit digest in `CV`. `CapturedDigest.captured_frame_digest`
+starts at valid command capture and proves that `CV` holds the fixed-frame
+BLAKE3 digest of the 4096 accepted bytes for the completed traces described
+above. It does not establish digest transfer to a consumer, liveness under
+stalls, or hardware validation.
 
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
 and with a receipt for identical bytes written to a second extent. It checks
