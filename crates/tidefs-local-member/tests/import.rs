@@ -276,3 +276,69 @@ fn refused_import_does_not_change_the_file() {
     let m = MemberReader::open(&path, ID).unwrap();
     assert_eq!(m.recover_pool(0).unwrap().stamp(), g);
 }
+
+#[test]
+fn dataset_creation_refuses_a_damaged_held_root_before_appending() {
+    let t = tempfile::tempdir().unwrap();
+    for (i, (genesis, filesystem)) in [(true, true), (true, false), (false, true), (false, false)]
+        .into_iter()
+        .enumerate()
+    {
+        let path = t.path().join(i.to_string());
+        let mut writer = LocalPool::create_new(&path, ID, size(32)).unwrap();
+        if !genesis {
+            writer.create_volume(V, B).unwrap();
+        }
+        // Remove one genesis copy: it is either the held tip or the held predecessor.
+        let raw = raw(&path);
+        let off = size(32) - LABEL_AREA_BYTES + 2 * B;
+        let original = sector(&raw, off);
+        raw.write_all_at(&[0; FRAME_BYTES], off).unwrap();
+        let before = fs::read(&path).unwrap();
+        let id = DatasetId([4; 16]);
+        let reply = if filesystem {
+            writer.create_filesystem(id)
+        } else {
+            writer.create_volume(id, B)
+        };
+        assert!(
+            matches!(reply, Err(Error::AmbiguousRoots)),
+            "genesis={genesis} filesystem={filesystem}: {reply:?}"
+        );
+        assert!(before == fs::read(&path).unwrap());
+        raw.write_all_at(&original, off).unwrap();
+        assert!(matches!(
+            writer.create_volume(id, B),
+            Err(Error::WriterFenced)
+        ));
+    }
+}
+
+#[test]
+fn dataset_creation_cannot_republish_an_unreadable_sibling() {
+    use tidefs_canonical_frame::FrameError;
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut writer = LocalPool::create_new(&path, ID, size(40)).unwrap();
+    writer.create_volume(V, B).unwrap();
+    let payload = b"sibling volume must remain reachable";
+    writer.write_volume(V, 0, payload).unwrap();
+    let image = fs::read(&path).unwrap();
+    let mut hits = image
+        .windows(payload.len())
+        .enumerate()
+        .filter(|(_, s)| *s == payload);
+    let (at, _) = hits.next().unwrap();
+    assert!(hits.next().is_none());
+    raw(&path).write_all_at(b"!", at as u64).unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        writer.create_filesystem(DatasetId([4; 16])),
+        Err(Error::Frame(FrameError::DigestMismatch))
+    ));
+    assert!(matches!(
+        writer.create_volume(DatasetId([5; 16]), B),
+        Err(Error::WriterFenced)
+    ));
+    assert!(before == fs::read(path).unwrap());
+}

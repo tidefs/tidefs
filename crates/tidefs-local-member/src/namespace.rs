@@ -348,24 +348,23 @@ impl LocalPool {
         self.commit_using(catalog, g, None, FreshMember::persist_frame, publish)
     }
     pub fn create_filesystem(&mut self, id: DatasetId) -> Result<RootStamp, Error> {
-        let g = self.revision()?;
-        DatasetSpec::Filesystem.admit(&self.catalog, self.member.member.identity.pool, id)?;
-        self.reserve(DatasetSpec::Filesystem.creation_frames())?;
+        self.create_dataset(id, DatasetSpec::Filesystem)
+    }
+    pub(super) fn stage_empty_filesystem(
+        &mut self,
+        id: DatasetId,
+        g: NonZeroU64,
+    ) -> Result<Filesystem, Error> {
         let dir = self.stage_fs(id, g, Tree::Names, &Tree::Names.encode(&[])?)?;
         let table = self.stage_fs(id, g, Tree::Inodes, &Tree::Inodes.encode(&[])?)?;
         let manifest = self.stage_manifest(id, g, dir, table)?;
-        let mut catalog = self.catalog.clone();
-        catalog.insert(
-            id.0,
-            Dataset::Filesystem(Filesystem {
-                manifest,
-                dir,
-                table,
-                names: Names::new(),
-                inodes: Inodes::new(),
-            }),
-        );
-        self.commit(catalog, g)
+        Ok(Filesystem {
+            manifest,
+            dir,
+            table,
+            names: Names::new(),
+            inodes: Inodes::new(),
+        })
     }
     /// Create a regular file. Names are raw bytes, not UTF-8 paths. One birth per transaction.
     pub fn create_file(

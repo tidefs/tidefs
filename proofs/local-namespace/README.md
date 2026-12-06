@@ -251,3 +251,11 @@ after publication. Early verification is not a promise that later I/O cannot fai
 The Rocq checker compares generated Rust with the checked operation expressions;
 Linux mount tests exercise dispatch and observable writes. Neither verifies the
 kernel, the Rust compiler, or the backing device's durability guarantees.
+
+Dataset creation republishes the whole catalog. A live `LocalPool` therefore
+uses its verified owner view, including the retained graphs and append cursor,
+before admitting a new ID. Offline creation uses the catalog admitted by the
+final takeover check under the same exclusive lock. `DatasetAdmission` proves
+that both paths supply the same staging input for the same verified catalog;
+the generated code checks capacity before writing either kind of dataset.
+This covers admission, not the durability of the subsequent writes.

@@ -13,6 +13,8 @@ use std::{
 };
 use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 
+#[path = "dataset_admission.rs"]
+mod dataset_admission;
 #[path = "held_view.rs"]
 mod held_view;
 
@@ -377,10 +379,11 @@ impl LocalPool {
             Self::import_checked(path, member, minimum, new.creation_frames(), |catalog| {
                 new.admit(catalog, member.pool, id)
             })?;
-        match new {
-            DatasetSpec::Filesystem => writer.create_filesystem(id),
-            DatasetSpec::Volume { capacity } => writer.create_volume(id, capacity),
-        }
+        // import_checked admitted this exact post-takeover catalog. Nothing else
+        // uses the writer before staging; a further full walk adds no evidence.
+        let g = writer.revision()?;
+        let catalog = std::mem::take(&mut writer.catalog);
+        writer.stage_dataset(id, new, g, catalog)
     }
 
     #[cfg(test)]
@@ -586,23 +589,22 @@ impl LocalPool {
         Ok(stamp)
     }
     pub fn create_volume(&mut self, id: DatasetId, capacity: u64) -> Result<RootStamp, Error> {
-        let g = self.revision()?;
-        let new = DatasetSpec::Volume { capacity };
-        new.admit(&self.catalog, self.member.member.identity.pool, id)?;
-        self.reserve(new.creation_frames())?;
+        self.create_dataset(id, DatasetSpec::Volume { capacity })
+    }
+    fn stage_empty_volume(
+        &mut self,
+        id: DatasetId,
+        g: NonZeroU64,
+        capacity: u64,
+    ) -> Result<Volume, Error> {
         let manifest = self
             .member
             .persist_frame(key(id, Kind::Metadata, 0, g), &Tree::Volume.encode(&[])?)?;
-        let mut catalog = self.catalog.clone();
-        catalog.insert(
-            id.0,
-            Dataset::Volume(Volume {
-                capacity,
-                manifest,
-                chunks: BTreeMap::new(),
-            }),
-        );
-        self.commit(catalog, g)
+        Ok(Volume {
+            capacity,
+            manifest,
+            chunks: BTreeMap::new(),
+        })
     }
     /// One bounded, all-or-none logical range update in this profile. Does not
     /// expose device-sector/FUA flags or implement a block frontend by itself.
