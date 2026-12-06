@@ -29,7 +29,7 @@ Candidate baseline: one writable attachment per dataset; no simultaneous host wr
 
 ### Implemented read-only virtiofs profile
 
-The Linux `tidefs-virtiofs-worker` takes one authorized QEMU connection and fixed guest RAM. It serves an `AttachedNamespace` opened read-only at the requested generation floor; there is no passthrough host directory or guest-specific on-disk namespace. The [mounted probe](../../../validation/guest-virtiofs/README.md) read two files, including 4,032 bytes with embedded NULs, checked `ENOENT` and read-only refusals, and verified the entire member image unchanged. An exclusive writer was refused while mounted and admitted after shutdown. The worker handoff is a trusted caller interface, not a general-purpose export manager. This result does not cover writable guest mounts, migration, DAX, or hardware durability.
+The Linux `tidefs-virtiofs-worker` takes one authorized QEMU connection and fixed guest RAM. It serves an `AttachedNamespace` opened read-only at the requested generation floor and optional supervisor-supplied root digest; there is no passthrough host directory or guest-specific on-disk namespace. The [mounted probe](../../../validation/guest-virtiofs/README.md) read two files, including 4,032 bytes with embedded NULs, checked `ENOENT` and read-only refusals, and verified the entire member image unchanged. An exclusive writer was refused while mounted and admitted after shutdown. The worker handoff is a trusted caller interface, not a general-purpose export manager. This result does not cover writable guest mounts, migration, DAX, or hardware durability.
 
 ### Implemented guest unlink profile
 

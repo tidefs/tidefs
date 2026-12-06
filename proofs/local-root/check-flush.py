@@ -17,12 +17,17 @@ with tempfile.TemporaryDirectory() as work:
         name = unit + '.v'
         shutil.copyfile(here / name, Path(work) / name)
         source = sp.check_output(['rocq', 'compile', '-q', name], cwd=work, text=True)
-    sp.run(['rocqchk', '-silent', 'EmitFlushReceipt', 'InspectedDataset', 'BlockAttach', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'CreationReceipt', 'TakeoverReceipt', 'EmitPairEvidence'], cwd=work, check=True)
+    for unit in ('FileGrants','InspectedGrants'):
+        name = unit + '.v'
+        shutil.copyfile(here.parent / 'virtiofs-grants' / name, Path(work) / name)
+        sp.run(['rocq','compile','-q',name],cwd=work,check=True)
+    sp.run(['rocqchk', '-silent', 'InspectedGrants', 'EmitFlushReceipt', 'InspectedDataset', 'BlockAttach', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'CreationReceipt', 'TakeoverReceipt', 'EmitPairEvidence'], cwd=work, check=True)
     claims = ('CreationReceipt.observation_exact', 'CreationReceipt.receipt_exact', 'failed_never_receipts', 'success_uses_current', 'flushed_floor',
               'raw_negative', 'raw_preserved', 'barrier_only_exact',
               'RootPublication.torn_backup_requires_prior_primary',
               'InspectedDataset.socket_attempt_exact', 'InspectedDataset.stale_no_socket',
-              'InspectedDataset.geometry_exact', 'InspectedDataset.reader_binding_exact', 'InspectedDataset.mount_exact',
+              'InspectedGrants.activation_exact', 'InspectedGrants.active_permits_exact', 'InspectedGrants.stale_inactive',
+              'InspectedDataset.file_activation_exact', 'InspectedDataset.geometry_exact', 'InspectedDataset.reader_binding_exact', 'InspectedDataset.mount_exact',
               'BlockAttach.stale_no_export', 'BlockAttach.visible_after_admitted_open',
               'ExpectedRoot.matches_exact', 'ExpectedRoot.admits_only_selected', 'ExpectedRoot.stale_no_takeover',
               'RootPublication.first_rotation', 'RootPublication.rotation_exact',
@@ -32,7 +37,7 @@ with tempfile.TemporaryDirectory() as work:
               'PairEvidence.unwitnessed_exact', 'PairEvidence.mirror_exact', 'PairEvidence.rotation_exact',
               'PairEvidence.accepted_pair_refines', 'PairEvidence.first_pair_cut', 'PairEvidence.second_pair_cut')
     audit = Path(work) / 'Audit.v'
-    audit.write_text('Require Import InspectedDataset BlockAttach ExpectedRoot FlushReceipt TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
+    audit.write_text('Require Import InspectedGrants InspectedDataset BlockAttach ExpectedRoot FlushReceipt TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
     checked = sp.check_output(['rocq', 'compile', '-q', audit.name], cwd=work, text=True)
     if checked.splitlines() != ['Closed under the global context'] * len(claims):
         raise SystemExit(checked)

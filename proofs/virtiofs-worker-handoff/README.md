@@ -5,8 +5,10 @@
 Build the executable with `cargo build --locked -p tidefs-guest-ring --features canonical-lookup --bin tidefs-virtiofs-worker`. Pass these arguments in order:
 
 ```text
-MEMBER_PATH POOL_ID MEMBER_ID DATASET_ID MIN_GENERATION VMM_PID GUEST_UID GUEST_GID GPA LENGTH FILE_OFFSET MAX_NODES
+MEMBER_PATH POOL_ID MEMBER_ID DATASET_ID MIN_GENERATION VMM_PID GUEST_UID GUEST_GID GPA LENGTH FILE_OFFSET MAX_NODES [--expected-root-digest DIGEST]
 ```
+
+To require the root you inspected, pass the 64-hex-digit `root_digest` from `pool status`. This checks the verified tip under the shared member lock, after queue setup but before the worker processes any posted filesystem request. On mismatch the worker exits without serving file data; a guest-side read-only mount marker alone does not establish that the worker accepted the root. Omitting the option keeps the generation floor alone.
 
 The three IDs are 16 bytes each, encoded as 32 hex digits. Use decimal integers for the other numeric fields. `GPA`, `LENGTH` and `FILE_OFFSET` describe the approved RAM window in bytes. `GUEST_UID` and `GUEST_GID` describe the guest file owner, not the host VMM credentials. Protect the member path and its parent directories against replacement by untrusted processes.
 

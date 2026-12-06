@@ -19,8 +19,8 @@ use std::{
     time::Duration,
 };
 use tidefs_guest_ring::{
-    serve_authorized_edits_peer, serve_authorized_file_peer, FileExportConfig, FileGrants,
-    FileQueueBases, FileRamWindow, GuestOpenAbi,
+    serve_with_access, FileAccess, FileExportConfig, FileGrants, FileQueueBases, FileRamWindow,
+    GuestOpenAbi,
 };
 use tidefs_local_member::{DatasetId, MemberIdentity};
 fn invalid(why: &'static str) -> io::Error {
@@ -45,7 +45,7 @@ fn number<T: std::str::FromStr>(v: &OsStr) -> io::Result<T> {
 }
 const USAGE: &str = concat!(
     "expected: MEMBER_PATH POOL_ID MEMBER_ID DATASET_ID MIN_GENERATION ",
-    "VMM_PID GUEST_UID GUEST_GID GPA LENGTH FILE_OFFSET MAX_NODES [--allow-unlink|--allow-rename|--allow-write|--allow-resize|--allow-link|--allow-create EXACT_ROOT_DIGEST | --allow-ops OP[,OP...] EXACT_ROOT_DIGEST]"
+    "VMM_PID GUEST_UID GUEST_GID GPA LENGTH FILE_OFFSET MAX_NODES [--expected-root-digest DIGEST | --allow-unlink|--allow-rename|--allow-write|--allow-resize|--allow-link|--allow-create EXACT_ROOT_DIGEST | --allow-ops OP[,OP...] EXACT_ROOT_DIGEST]"
 );
 /// Receives one datagram from the supervisor, never from the vhost frontend.
 fn handoff(input: impl AsFd, pid: i32, window: FileRamWindow) -> io::Result<(UnixStream, File)> {
@@ -87,16 +87,22 @@ fn handoff(input: impl AsFd, pid: i32, window: FileRamWindow) -> io::Result<(Uni
 }
 pub(super) fn run() -> io::Result<FileQueueBases> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let (args, edit) = match args.as_slice() {
-        [args @ .., flag, ops, d] if flag == "--allow-ops" => {
-            let g = ops
-                .to_str()
+    let [path, pool, member, dataset, minimum, pid, uid, gid, gpa, len, offset, nodes, tail @ ..] =
+        args.as_slice()
+    else {
+        return Err(invalid(USAGE));
+    };
+    let access = match tail {
+        [] => FileAccess::ReadOnly(None),
+        [flag, d] if flag == "--expected-root-digest" => FileAccess::ReadOnly(Some(hex(d)?)),
+        [flag, ops, d] if flag == "--allow-ops" => FileAccess::Edit(
+            ops.to_str()
                 .and_then(FileGrants::parse)
-                .ok_or_else(|| invalid(USAGE))?;
-            (args, Some((g, hex(d)?)))
-        }
-        [args @ .., flag, d] if args.len() == 12 => {
-            let g = match flag.to_str() {
+                .ok_or_else(|| invalid(USAGE))?,
+            hex(d)?,
+        ),
+        [flag, d] => {
+            let op = match flag.to_str() {
                 Some("--allow-create") => FileGrants::CREATE,
                 Some("--allow-write") => FileGrants::WRITE,
                 Some("--allow-resize") => FileGrants::RESIZE,
@@ -105,13 +111,9 @@ pub(super) fn run() -> io::Result<FileQueueBases> {
                 Some("--allow-unlink") => FileGrants::UNLINK,
                 _ => return Err(invalid(USAGE)),
             };
-            (args, Some((g, hex(d)?)))
+            FileAccess::Edit(op, hex(d)?)
         }
-        args => (args, None),
-    };
-    let [path, pool, member, dataset, minimum, pid, uid, gid, gpa, len, offset, nodes] = args
-    else {
-        return Err(invalid(USAGE));
+        _ => return Err(invalid(USAGE)),
     };
     let cfg = FileExportConfig {
         path: Path::new(path),
@@ -133,10 +135,7 @@ pub(super) fn run() -> io::Result<FileQueueBases> {
     let (peer, ram) = handoff(io::stdin(), number(pid)?, window)?;
     peer.set_read_timeout(Some(Duration::from_secs(10)))?;
     peer.set_write_timeout(Some(Duration::from_secs(10)))?;
-    let bases = match edit {
-        Some((g, d)) => serve_authorized_edits_peer(peer, &ram, window, cfg, g, d),
-        None => serve_authorized_file_peer(peer, &ram, window, cfg),
-    }?;
+    let bases = serve_with_access(peer, &ram, window, cfg, access)?;
     bases.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::UnexpectedEof,

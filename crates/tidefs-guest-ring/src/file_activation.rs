@@ -16,6 +16,12 @@ use std::{
 };
 use tidefs_local_member::{AttachedNamespace, DatasetId, MemberIdentity};
 
+/// A supervisor-selected read witness or nonempty edit set on one exact root.
+#[derive(Clone, Copy)]
+pub enum FileAccess {
+    ReadOnly(Option<[u8; 32]>),
+    Edit(crate::FileGrants, [u8; 32]),
+}
 /// Trusted local export selection. No field comes from a control message.
 pub struct FileExportConfig<'a> {
     pub path: &'a Path,
@@ -206,7 +212,13 @@ pub fn serve_authorized_file_peer(
     window: FileRamWindow,
     config: FileExportConfig<'_>,
 ) -> Result<Option<FileQueueBases>> {
-    serve_with_access(peer, approved_ram, window, config, None)
+    serve_with_access(
+        peer,
+        approved_ram,
+        window,
+        config,
+        FileAccess::ReadOnly(None),
+    )
 }
 /// Combine only the supervisor-selected operations on one exact root.
 /// No grant comes from the vhost peer, and empty grants never take writer custody.
@@ -218,10 +230,13 @@ pub fn serve_authorized_edits_peer(
     grants: crate::FileGrants,
     digest: [u8; 32],
 ) -> Result<Option<FileQueueBases>> {
-    if grants == Grant::READ_ONLY {
-        return Err(invalid("no file edit granted"));
-    }
-    serve_with_access(peer, approved_ram, window, config, Some((grants, digest)))
+    serve_with_access(
+        peer,
+        approved_ram,
+        window,
+        config,
+        FileAccess::Edit(grants, digest),
+    )
 }
 /// Clocked-file variant of supervisor-authorized edits. Negotiate the same
 /// memory window, rings and eventfds before opening the selected member.
@@ -249,7 +264,7 @@ pub fn serve_authorized_link_peer(
         approved_ram,
         window,
         config,
-        Some((Grant::LINK, digest)),
+        FileAccess::Edit(Grant::LINK, digest),
     )
 }
 /// Explicit supervisor authorization for unlink in the selected canonical root.
@@ -266,7 +281,7 @@ pub fn serve_authorized_unlink_peer(
         approved_ram,
         window,
         config,
-        Some((Grant::UNLINK, digest)),
+        FileAccess::Edit(Grant::UNLINK, digest),
     )
 }
 /// The supervisor grants rename, not unlink, create, or file writes.
@@ -282,7 +297,7 @@ pub fn serve_authorized_rename_peer(
         approved_ram,
         window,
         config,
-        Some((Grant::RENAME, digest)),
+        FileAccess::Edit(Grant::RENAME, digest),
     )
 }
 /// Bound regular-file writes, with no permission to edit directory entries.
@@ -298,7 +313,7 @@ pub fn serve_authorized_write_peer(
         approved_ram,
         window,
         config,
-        Some((Grant::WRITE, digest)),
+        FileAccess::Edit(Grant::WRITE, digest),
     )
 }
 /// Permit explicit size changes on live writable handles, not data writes.
@@ -314,37 +329,48 @@ pub fn serve_authorized_resize_peer(
         approved_ram,
         window,
         config,
-        Some((Grant::RESIZE, digest)),
+        FileAccess::Edit(Grant::RESIZE, digest),
     )
 }
-fn serve_with_access(
+pub fn serve_with_access(
     peer: UnixStream,
     approved_ram: &File,
     window: FileRamWindow,
     config: FileExportConfig<'_>,
-    edit: Option<(Grant, [u8; 32])>,
+    access: FileAccess,
 ) -> Result<Option<FileQueueBases>> {
+    if matches!(access, FileAccess::Edit(Grant::READ_ONLY, _)) {
+        return Err(invalid("no file edit granted"));
+    }
     activate_with(peer, approved_ram, window, |memory| {
-        let view = match edit {
-            Some((_, d)) => AttachedNamespace::writable_exact(
-                config.path,
-                config.member,
-                config.dataset,
-                config.minimum,
-                d,
+        let (view, grants) = match access {
+            FileAccess::ReadOnly(expected_digest) => (
+                AttachedNamespace::read_only(
+                    config.path,
+                    config.member,
+                    config.dataset,
+                    tidefs_local_member::RootExpectation {
+                        minimum_generation: config.minimum,
+                        expected_digest,
+                    },
+                ),
+                Grant::READ_ONLY,
             ),
-            None => AttachedNamespace::read_only(
-                config.path,
-                config.member,
-                config.dataset,
-                config.minimum,
+            FileAccess::Edit(grants, digest) => (
+                AttachedNamespace::writable_exact(
+                    config.path,
+                    config.member,
+                    config.dataset,
+                    config.minimum,
+                    digest,
+                ),
+                grants,
             ),
-        }
-        .map_err(io::Error::other)?;
+        };
         let export = FileExport::from_namespace(
-            view,
+            view.map_err(io::Error::other)?,
             config.guest_owner,
-            edit.map_or(Grant::READ_ONLY, |(g, _)| g),
+            grants,
             config.max_nodes,
             memory,
         );

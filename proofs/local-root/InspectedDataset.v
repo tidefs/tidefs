@@ -56,6 +56,16 @@ Theorem mount_exact floor want verified id m obj :
  Some([match m with View=>ExposeReader | Edit=>StartTakeover end],Allow obj) <->
  exists g d c, verified=Some((g,d),c) /\ floor<=g /\ (want=None \/ want=Some d) /\ c id=Some(Filesystem false obj).
 Proof. rewrite inspected_exact;split;intros (g & d & c & S & G & D & R);exists g,d,c;repeat split;auto;[exact (proj1 (fs_mode (c:=c) id m obj) R)|exact (proj2 (fs_mode (c:=c) id m obj) R)]. Qed.
+(* The supervisor supplies the expectation. Setup completion alone never
+   makes a posted virtiofs request eligible for a storage reply. *)
+Definition file_activation (ready:bool) floor want (verified:option view) id :=
+ if ready then inspected floor want verified (fun c=>mount View (option_map for_filesystem (c id))) else None.
+Theorem file_activation_exact ready floor want verified id obj :
+ file_activation ready floor want verified id=Some([ExposeReader],Allow obj) <-> ready=true /\
+ exists g d c, verified=Some((g,d),c) /\ floor<=g /\ (want=None \/ want=Some d) /\ c id=Some(Filesystem false obj).
+Proof. destruct ready;cbn [file_activation].
+ - rewrite (mount_exact floor want verified id View obj); intuition.
+ - split;[discriminate|intros [H _];discriminate]. Qed.
 (* Trace attempted socket publication, not just a socket left at return.
    A valid reader can still encounter an occupied name or another bind error. *)
 Definition socket_attempt floor want verified id :=
