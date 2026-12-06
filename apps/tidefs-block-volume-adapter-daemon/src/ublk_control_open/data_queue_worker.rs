@@ -776,7 +776,7 @@ impl DataQueueWorker {
         backend: &mut dyn BlockVolumeStorageBackend,
         kind: BarrierType,
     ) -> Result<(), DataQueueWorkerError> {
-        use crate::flush_receipt::{flush_with_root, raw_errno};
+        use crate::flush_receipt::flush_with_root;
         match flush_with_root(backend) {
             Ok(root) => {
                 self.barrier_audit
@@ -787,7 +787,9 @@ impl DataQueueWorker {
                 self.error_ops += 1;
                 self.barrier_audit.record(kind, BarrierResult::Failed);
                 Err(match error {
-                    BackendError::Io(e) => DataQueueWorkerError::BackingStoreError(raw_errno(&e)),
+                    BackendError::Io(e) => DataQueueWorkerError::BackingStoreError(
+                        crate::completion_errno::raw(e.raw_os_error()),
+                    ),
                     BackendError::NoSpace => DataQueueWorkerError::BackingStoreError(-libc::ENOSPC),
                     BackendError::ReadOnly => DataQueueWorkerError::ReadOnlyVolume,
                     _ => DataQueueWorkerError::BackingStoreError(-libc::EIO),

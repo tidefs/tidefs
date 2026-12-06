@@ -334,7 +334,7 @@ impl UblkIoHandler {
                 self.error_ops += 1;
                 self.barrier_audit.record(kind, BarrierResult::Failed);
                 Err(UblkIoHandlerResult::Refused {
-                    errno: crate::flush_receipt::raw_errno(&error),
+                    errno: crate::completion_errno::raw(error.raw_os_error()),
                 })
             }
         }

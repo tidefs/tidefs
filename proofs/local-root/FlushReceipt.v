@@ -35,16 +35,6 @@ Theorem flushed_floor d f x h selected (reply:option nat) : reachable d f ->
 Proof. intros R E L S;inversion E;subst;destruct (later_preserves _ _ _ _ L R) as [X F];
  pose proof (no_acknowledged_rollback _ _ _ X S);split;[reflexivity|lia]. Qed.
 
-(* A raw OS errno is positive; a failed ublk completion must be negative. *)
-Local Open Scope Z_scope.
-Definition maximum := 4095.
-Definition minimum := 1. Definition fallback := 5.
-Definition raw_error r := match r with Some n=>if (minimum<=?n) && (n<=?maximum) then -n else -fallback | None=> -fallback end.
-Lemma raw_negative r : -maximum<=raw_error r<0.
-Proof. destruct r;cbn [raw_error];[destruct (_ && _) eqn:T|];try (apply andb_true_iff in T as [A B];apply Z.leb_le in A,B);unfold minimum,maximum,fallback in *;lia. Qed.
-Lemma raw_preserved n : 1<=n<=maximum -> raw_error (Some n)= -n.
-Proof. intros [A B];apply Z.leb_le in A,B;change ((if (1<=?n) && (n<=?maximum) then -n else -fallback)= -n);now rewrite A,B. Qed.
-
 (* A zero-length FUA write at sector zero is a flush, not a byte write and
    not the successful empty non-FUA operation. Classify before checking for
    a data buffer; Linux need not supply one for a barrier. *)

@@ -11,7 +11,9 @@ mod batch;
 mod blocking;
 mod keep_size;
 mod positional_data;
+mod result;
 mod retirement;
+use crate::completion_errno;
 mod write_mode;
 
 use batch::Batch;
@@ -52,6 +54,16 @@ impl UblkIoCompletionResult {
     #[must_use]
     pub fn is_ok(self) -> bool {
         !matches!(self, Self::Error { .. })
+    }
+
+    fn into_bytes(self) -> Result<usize, UblkIoUringDispatcherError> {
+        match self {
+            Self::Read { bytes, .. } | Self::Write { bytes, .. } => Ok(bytes),
+            Self::Flush { .. } | Self::Discard { .. } | Self::WriteZeroes { .. } => Ok(0),
+            Self::Error { errno, .. } => Err(UblkIoUringDispatcherError::BackingStoreError(
+                completion_errno::raw(Some(errno)),
+            )),
+        }
     }
 }
 
@@ -99,8 +111,8 @@ pub struct UblkIoUringDispatcher {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum InflightOp {
-    Read,
-    Write,
+    Read(u32),
+    Write(u32),
     Fsync,
     Discard,
     WriteZeroes,
@@ -140,8 +152,10 @@ impl UblkIoUringDispatcherError {
     #[must_use]
     pub const fn linux_errno(self) -> i32 {
         match self {
-            Self::BackingStoreError(errno) => errno,
-            Self::IoUringSetupErrno(errno) | Self::IoUringSubmitErrno(errno) => -errno,
+            Self::BackingStoreError(errno) => completion_errno::signed(errno),
+            Self::IoUringSetupErrno(errno) | Self::IoUringSubmitErrno(errno) => {
+                completion_errno::raw(Some(errno))
+            }
             Self::IoUringSetupMissingErrno | Self::IoUringSubmitMissingErrno => -libc::EIO,
             Self::SubmissionQueueFull | Self::OutstandingRequests => -libc::EBUSY,
             Self::RingClosed => -libc::EIO,
@@ -155,7 +169,9 @@ impl UblkIoUringDispatcher {
     /// Retain the same open file description even after the caller drops its handle.
     pub fn new(backing: BorrowedFd<'_>) -> Result<Self, UblkIoUringDispatcherError> {
         let backing_fd = backing.try_clone_to_owned().map_err(|error| {
-            UblkIoUringDispatcherError::BackingStoreError(crate::flush_receipt::raw_errno(&error))
+            UblkIoUringDispatcherError::BackingStoreError(completion_errno::raw(
+                error.raw_os_error(),
+            ))
         })?;
         let ring = IoUring::<squeue::Entry, cqueue::Entry>::builder()
             .build(UBLK_IO_URING_DISPATCH_RING_ENTRIES)
@@ -205,7 +221,7 @@ impl UblkIoUringDispatcher {
         .offset(offset)
         .build();
         // SAFETY: dst is exclusively borrowed for the entire blocking call.
-        unsafe { self.run_blocking(InflightOp::Read, entry) }
+        unsafe { self.run_blocking(InflightOp::Read(len), entry) }
     }
 
     /// Keep the shared file status flags stable until the write completes.
@@ -220,7 +236,7 @@ impl UblkIoUringDispatcher {
             .offset(offset)
             .build();
         // SAFETY: src stays readable and immutably borrowed until retirement.
-        unsafe { self.run_blocking(InflightOp::Write, entry) }
+        unsafe { self.run_blocking(InflightOp::Write(len), entry) }
     }
 
     /// A data-free FUA write still requires write access. Append mode is fine:
@@ -235,7 +251,7 @@ impl UblkIoUringDispatcher {
         let flags = unsafe { libc::fcntl(self.backing_fd.as_raw_fd(), libc::F_GETFL) };
         if flags < 0 {
             return Err(UblkIoUringDispatcherError::BackingStoreError(
-                crate::flush_receipt::raw_errno(&std::io::Error::last_os_error()),
+                completion_errno::raw(std::io::Error::last_os_error().raw_os_error()),
             ));
         }
         write_mode::check(
@@ -340,22 +356,24 @@ impl UblkIoUringDispatcher {
 
     fn record_cqe(&mut self, tag: u64, result: i32) -> Option<UblkIoCompletionResult> {
         let op = self.inflight.remove(&tag)?;
-        if result < 0 {
-            self.error_ops += 1;
-            return Some(UblkIoCompletionResult::Error {
-                tag,
-                errno: -result,
-            });
-        }
+        let bytes = match result::decode(op, result) {
+            Ok(n) => n,
+            Err(signed) => {
+                self.error_ops += 1;
+                return Some(UblkIoCompletionResult::Error {
+                    tag,
+                    errno: -signed,
+                });
+            }
+        };
         self.completed_ops += 1;
-        let bytes = result as usize;
         Some(match op {
-            InflightOp::Read => {
+            InflightOp::Read(_) => {
                 self.read_ops += 1;
                 self.bytes_read += bytes as u64;
                 UblkIoCompletionResult::Read { tag, bytes }
             }
-            InflightOp::Write => {
+            InflightOp::Write(_) => {
                 self.write_ops += 1;
                 self.bytes_written += bytes as u64;
                 UblkIoCompletionResult::Write { tag, bytes }
@@ -429,7 +447,7 @@ impl UblkIoUringDispatcher {
             return Err(UblkIoUringDispatcherError::InvalidDescriptor);
         }
         let backing_error = |err: std::io::Error| {
-            UblkIoUringDispatcherError::BackingStoreError(crate::flush_receipt::raw_errno(&err))
+            UblkIoUringDispatcherError::BackingStoreError(completion_errno::raw(err.raw_os_error()))
         };
         let meta = self.backing_fd.metadata().map_err(backing_error)?;
         // KEEP_SIZE is relative to the held file, not its name. The owner must
@@ -461,7 +479,7 @@ impl UblkIoUringDispatcher {
         match op {
             InflightOp::Discard => self.discard_ops += 1,
             InflightOp::WriteZeroes => self.write_zeroes_ops += 1,
-            InflightOp::Read | InflightOp::Write | InflightOp::Fsync => {}
+            InflightOp::Read(_) | InflightOp::Write(_) | InflightOp::Fsync => {}
         }
         self.completed_ops += 1;
     }
@@ -848,6 +866,83 @@ mod tests {
         dispatcher.read_at(0, &mut buf).expect("read_at");
         assert_eq!(&buf[..8192], vec![0u8; 8192]);
         assert_eq!(&buf[8192..], vec![0x5au8; 4096]);
+    }
+
+    #[test]
+    fn backing_result_separates_short_data_from_impossible_counts() {
+        let file = tempfile::tempfile().unwrap();
+        let mut d = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+        let tag = u64::MAX;
+        for op in [InflightOp::Read(8), InflightOp::Write(8)] {
+            for (raw, bytes) in [
+                (0, Ok(0)),
+                (7, Ok(7)),
+                (8, Ok(8)),
+                (9, Err(-libc::EIO)),
+                (-libc::ENOSPC, Err(-libc::ENOSPC)),
+                (i32::MIN, Err(-libc::EIO)),
+            ] {
+                assert!(d.inflight.insert(tag, op).is_none());
+                let receipt = d.record_cqe(tag, raw).unwrap();
+                assert_eq!(receipt.tag(), tag);
+                assert_eq!(receipt.into_bytes().map_err(|e| e.linux_errno()), bytes);
+            }
+        }
+        assert_eq!(
+            (d.bytes_read, d.bytes_written, d.completed_ops, d.error_ops),
+            (15, 15, 6, 6)
+        );
+    }
+
+    #[test]
+    fn backing_result_preserves_wide_tag_when_kernel_reaps_flush() {
+        let file = tempfile::tempfile().unwrap();
+        let mut d = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+        d.next_tag = 0x1_0007;
+        let tag = d.submit_flush().unwrap();
+        assert_eq!(tag, 0x1_0007);
+        d.submit_and_wait(1).unwrap();
+        assert_eq!(
+            d.reap_completions(),
+            [UblkIoCompletionResult::Flush { tag }]
+        );
+    }
+
+    #[test]
+    fn backing_result_rejects_nonzero_control_without_counting_success() {
+        let file = tempfile::tempfile().unwrap();
+        let mut d = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+        let tag = 0x1_0007;
+        for op in [
+            InflightOp::Fsync,
+            InflightOp::Discard,
+            InflightOp::WriteZeroes,
+        ] {
+            assert!(d.inflight.insert(tag, op).is_none());
+            // Inject at the receipt decoder; no kernel SQE was issued here.
+            assert_eq!(d.record_cqe(7, 0), None);
+            let receipt = d.record_cqe(tag, 1).unwrap();
+            assert_eq!(
+                receipt,
+                UblkIoCompletionResult::Error {
+                    tag,
+                    errno: libc::EIO
+                }
+            );
+            assert_eq!(receipt.into_bytes().unwrap_err().linux_errno(), -libc::EIO);
+            assert!(d.record_cqe(tag, 0).is_none());
+        }
+        assert_eq!(
+            (
+                d.completed_ops,
+                d.flush_ops,
+                d.discard_ops,
+                d.write_zeroes_ops,
+                d.error_ops
+            ),
+            (0, 0, 0, 0, 3)
+        );
+        assert!(d.queue_processed());
     }
 
     #[test]

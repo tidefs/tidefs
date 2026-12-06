@@ -21,9 +21,3 @@ pub(crate) fn flush_with_root(
         Err(error) => Err(error),
     }
 }
-pub(crate) fn raw_errno(e: &std::io::Error) -> i32 {
-    match e.raw_os_error() {
-        Some(n @ 1..=4095) => -n,
-        _ => -5,
-    }
-}

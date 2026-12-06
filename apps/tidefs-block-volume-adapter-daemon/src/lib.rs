@@ -21,6 +21,7 @@ pub mod signal_shutdown;
 // Re-export modules for integration tests
 mod block_device_validation;
 mod block_projection;
+mod completion_errno;
 mod flush_receipt;
 pub mod shutdown;
 pub mod storage_backend;

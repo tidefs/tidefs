@@ -68,9 +68,10 @@ impl UblkIoUringDispatcher {
                 }
                 Action::Finish => {
                     borrow.retired();
-                    let result = receipt.unwrap().result();
-                    self.record_cqe(tag, result).expect("exclusive backing tag");
-                    return usize::try_from(result).map_err(|_| Error::BackingStoreError(result));
+                    return self
+                        .record_cqe(tag, receipt.unwrap().result())
+                        .expect("exclusive backing tag")
+                        .into_bytes();
                 }
             }
         }

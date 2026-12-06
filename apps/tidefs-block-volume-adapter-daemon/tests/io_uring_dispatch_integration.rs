@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Integration tests for the io_uring dispatch path: create a tempfile
 //! backing store, open a UblkIoUringDispatcher, submit read/write/flush ops,
-//! reap completions via reap_ublk_completions(), and assert byte-level
+//! reap backing completions, and assert byte-level
 //! correctness and accumulator counters.
 //!
 //! Gate: BLOCK_VOLUME_UBLK_IO_URING_DISPATCH_GATE_OW_301M
@@ -11,12 +11,13 @@ use std::os::fd::AsFd;
 use tempfile::tempfile;
 
 use tidefs_block_volume_adapter_core::{BlockVolumeGeometryRecord, BlockVolumeId};
-use tidefs_block_volume_adapter_daemon::ublk_completion::reap_ublk_completions;
 use tidefs_block_volume_adapter_daemon::ublk_io::{
     dispatch_ublk_io_descriptor, io_desc, UblkIoDispatchError,
 };
-use tidefs_block_volume_adapter_daemon::ublk_io_uring::UblkIoUringDispatcher;
-use tidefs_ublk_abi::{UblkSrvIoDesc, UBLK_IO_OP_FLUSH, UBLK_IO_OP_READ, UBLK_IO_RES_OK};
+use tidefs_block_volume_adapter_daemon::ublk_io_uring::{
+    UblkIoCompletionResult, UblkIoUringDispatcher,
+};
+use tidefs_ublk_abi::{UblkSrvIoDesc, UBLK_IO_OP_FLUSH, UBLK_IO_OP_READ};
 
 const BLOCK_SIZE: usize = 4096;
 const SECTORS_PER_BLOCK: u32 = (BLOCK_SIZE / 512) as u32;
@@ -409,7 +410,6 @@ fn dispatch_descriptor_read_returns_correct_data() {
 
 #[test]
 fn blocking_ops_leave_a_batch_completion_for_its_owner() {
-    use tidefs_block_volume_adapter_daemon::ublk_io_uring::UblkIoCompletionResult;
     let file = create_backing_file(BLOCK_SIZE);
     let mut ring = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
     let first = ring.submit_flush().unwrap();
@@ -450,7 +450,6 @@ fn blocking_ops_leave_a_batch_completion_for_its_owner() {
 
 #[test]
 fn buffer_free_batch_preserves_ranges_and_completion_tags() {
-    use tidefs_block_volume_adapter_daemon::ublk_io_uring::UblkIoCompletionResult;
     let file = create_backing_file(BLOCK_SIZE * 5);
     let mut ring = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
     let mut expected = vec![0x6a; BLOCK_SIZE * 5];
@@ -468,11 +467,9 @@ fn buffer_free_batch_preserves_ranges_and_completion_tags() {
     assert!(completions.contains(&UblkIoCompletionResult::WriteZeroes { tag: zero }));
     let flush = ring.submit_flush().unwrap();
     ring.submit_and_wait(1).unwrap();
-    let cmds = reap_ublk_completions(&mut ring, 7);
-    assert_eq!(cmds.len(), 1);
     assert_eq!(
-        (cmds[0].q_id, u64::from(cmds[0].tag), cmds[0].result),
-        (7, flush, UBLK_IO_RES_OK)
+        ring.reap_completions(),
+        [UblkIoCompletionResult::Flush { tag: flush }]
     );
     assert_eq!(ring.inflight_count(), 0);
     expected[BLOCK_SIZE..2 * BLOCK_SIZE].fill(0);
@@ -493,12 +490,13 @@ fn flush_only_reap_returns_ok() {
     let file = create_backing_file(BLOCK_SIZE * 16);
     let mut d = UblkIoUringDispatcher::new(file.as_fd()).expect("dispatcher");
 
-    d.submit_flush().expect("submit_flush");
+    let tag = d.submit_flush().expect("submit_flush");
     d.submit_and_wait(1).expect("submit_and_wait");
 
-    let cmds = reap_ublk_completions(&mut d, 0);
-    assert_eq!(cmds.len(), 1);
-    assert_eq!(cmds[0].result, UBLK_IO_RES_OK);
+    assert_eq!(
+        d.reap_completions(),
+        [UblkIoCompletionResult::Flush { tag }]
+    );
     assert_eq!(d.flush_ops, 1);
     assert_eq!(d.completed_ops, 1);
     assert_eq!(d.error_ops, 0);
