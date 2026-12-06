@@ -17,7 +17,7 @@ use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 #[path = "namespace.rs"]
 mod namespace;
 pub use namespace::{
-    AttachedNamespace, DirectoryEntries, FileHandle, NamedFile, ReadOnlyNamespace,
+    AttachedNamespace, DirectoryEntries, FileHandle, NamedFile, ReadOnlyNamespace, RenameMode,
 };
 use namespace::{Filesystem, OpenFiles};
 

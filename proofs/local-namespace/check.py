@@ -16,13 +16,13 @@ args = parser.parse_args()
 
 with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
     work = Path(tmp)
-    for unit in ('Rename', 'RenameRust', 'RenameEffects', 'LastLink', 'EmitLastLink', 'PinSweep', 'HandleSerial',
+    for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'LastLink', 'EmitLastLink', 'PinSweep', 'HandleSerial',
                  'OpenIssue', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'VolumeRange', 'EmitVolumeRange', 'LiveDirectory', 'EmitLiveDirectory', 'LiveLookup', 'EmitLiveLookup',
                  'PinBinding', 'EmitPinBinding', 'FileWindow', 'EmitFileWindow'):
         src = unit + '.v'
         shutil.copyfile(here / src, work / src)
         subprocess.run(['rocq', 'c', '-q', '-output-directory', '.', src], cwd=work, check=True)
-    subprocess.run(['rocqchk', '-silent', 'EmitLastLink', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'EmitVolumeRange', 'EmitLiveDirectory', 'EmitLiveLookup', 'EmitPinBinding', 'EmitFileWindow'], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'EmitVolumeRange', 'EmitLiveDirectory', 'EmitLiveLookup', 'EmitPinBinding', 'EmitFileWindow'], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines',
@@ -40,7 +40,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
         raise SystemExit('unexpected proof assumptions:\n' + audit)
     # Strip only Rocq's display wrapper. Never translate or repair the payload.
     adapter = here.parents[1] / 'apps/tidefs-posix-filesystem-adapter-daemon/src'
-    for rendered, artifact in [('last-link', destination / 'last_link.inc'),
+    for rendered, artifact in [('rename-policy', destination / 'rename_policy.inc'),
+                               ('rename-edits', destination / 'rename_edits.inc'),
+                               ('last-link', destination / 'last_link.inc'),
                                ('volume-range', destination / 'volume_range.inc'),
                                ('live-directory', destination / 'live_directory.inc'),
                                ('live-lookup', destination / 'live_lookup.inc'),

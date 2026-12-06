@@ -2,7 +2,9 @@
 #![cfg(unix)]
 use std::{fs::OpenOptions, os::unix::fs::FileExt};
 use tidefs_canonical_frame::{DatasetId, FrameError, FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
-use tidefs_local_member::{Error, LocalPool, MemberIdentity, MemberReader, LABEL_AREA_BYTES};
+use tidefs_local_member::{
+    Error, LocalPool, MemberIdentity, MemberReader, RenameMode, LABEL_AREA_BYTES,
+};
 const B: u64 = FRAME_BYTES as u64;
 const ID: MemberIdentity = MemberIdentity {
     pool: [7; 16],
@@ -59,57 +61,64 @@ fn replacing_an_open_destination_publishes_one_name_but_preserves_the_old_handle
 
 #[test]
 fn cut_between_the_two_root_copies_never_recovers_half_the_rename() {
-    let t = tempfile::tempdir().unwrap();
-    let path = t.path().join("member");
-    let sz = size(64);
-    let mut p = LocalPool::create_new(&path, ID, sz).unwrap();
-    p.create_filesystem(FS).unwrap();
-    p.create_file(FS, b"old", b"A").unwrap();
-    p.create_file(FS, b"tmp", b"B0").unwrap();
-    let before = p.set_file_contents(FS, b"tmp", b"B1").unwrap();
-    let tmp = p.open_file(FS, b"tmp").unwrap();
-    assert_eq!(p.sync_file(&tmp).unwrap(), before);
-    let raw = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&path)
-        .unwrap();
-    let rel = (1 + (before.generation.get() + 1) % 2) * B;
-    let back = sz - LABEL_AREA_BYTES + rel;
-    let mut earlier = [0; FRAME_BYTES];
-    raw.read_exact_at(&mut earlier, rel).unwrap();
-    let after = p.rename_file(FS, b"tmp", b"old").unwrap();
-    assert_eq!(p.sync_directory(FS).unwrap(), after);
-    drop(p);
-    let mut latest = [0; FRAME_BYTES];
-    raw.read_exact_at(&mut latest, rel).unwrap();
-    let mut torn = latest;
-    torn[FRAME_BYTES - 32..].copy_from_slice(&earlier[FRAME_BYTES - 32..]);
-    for (a, b, applied) in [
-        (&earlier, &earlier, false),
-        (&earlier, &torn, false),
-        (&earlier, &latest, true),
-        (&torn, &latest, true),
-        (&latest, &latest, true),
-    ] {
-        raw.write_all_at(a, rel).unwrap();
-        raw.write_all_at(b, back).unwrap();
-        raw.sync_all().unwrap();
-        for _ in 0..2 {
-            let m = MemberReader::open(&path, ID).unwrap();
-            let v = m.recover_pool(before.generation.get()).unwrap();
-            let name = v.read_named_file(FS, b"old").unwrap();
-            if applied {
-                assert_eq!(v.stamp(), after);
-                assert_eq!(name, b"B1");
-                assert!(matches!(
-                    v.read_named_file(FS, b"tmp"),
-                    Err(Error::NameNotFound)
-                ));
-            } else {
-                assert_eq!(v.stamp(), before);
-                assert_eq!(name, b"A");
-                assert_eq!(v.read_named_file(FS, b"tmp").unwrap(), b"B1");
+    for mode in [RenameMode::Replace, RenameMode::Exchange] {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let sz = size(64);
+        let mut p = LocalPool::create_new(&path, ID, sz).unwrap();
+        p.create_filesystem(FS).unwrap();
+        p.create_file(FS, b"old", b"A").unwrap();
+        p.create_file(FS, b"tmp", b"B0").unwrap();
+        let before = p.set_file_contents(FS, b"tmp", b"B1").unwrap();
+        let tmp = p.open_file(FS, b"tmp").unwrap();
+        assert_eq!(p.sync_file(&tmp).unwrap(), before);
+        let raw = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let rel = (1 + (before.generation.get() + 1) % 2) * B;
+        let back = sz - LABEL_AREA_BYTES + rel;
+        let mut earlier = [0; FRAME_BYTES];
+        raw.read_exact_at(&mut earlier, rel).unwrap();
+        let after = p.rename_file_with(FS, b"tmp", b"old", mode).unwrap();
+        assert_eq!(after.generation.get(), before.generation.get() + 1);
+        assert_eq!(p.sync_directory(FS).unwrap(), after);
+        drop(p);
+        let mut latest = [0; FRAME_BYTES];
+        raw.read_exact_at(&mut latest, rel).unwrap();
+        let mut torn = latest;
+        torn[FRAME_BYTES - 32..].copy_from_slice(&earlier[FRAME_BYTES - 32..]);
+        for (a, b, applied) in [
+            (&earlier, &earlier, false),
+            (&earlier, &torn, false),
+            (&earlier, &latest, true),
+            (&torn, &latest, true),
+            (&latest, &latest, true),
+        ] {
+            raw.write_all_at(a, rel).unwrap();
+            raw.write_all_at(b, back).unwrap();
+            raw.sync_all().unwrap();
+            for _ in 0..2 {
+                let m = MemberReader::open(&path, ID).unwrap();
+                let v = m.recover_pool(before.generation.get()).unwrap();
+                let name = v.read_named_file(FS, b"old").unwrap();
+                if applied {
+                    assert_eq!(v.stamp(), after);
+                    assert_eq!(name, b"B1");
+                    if mode == RenameMode::Exchange {
+                        assert_eq!(v.read_named_file(FS, b"tmp").unwrap(), b"A");
+                    } else {
+                        assert!(matches!(
+                            v.read_named_file(FS, b"tmp"),
+                            Err(Error::NameNotFound)
+                        ));
+                    }
+                } else {
+                    assert_eq!(v.stamp(), before);
+                    assert_eq!(name, b"A");
+                    assert_eq!(v.read_named_file(FS, b"tmp").unwrap(), b"B1");
+                }
             }
         }
     }
@@ -259,11 +268,14 @@ fn edit_session_binds_io_to_inodes_and_validates_before_taking_ownership() {
         w.write(b, u64::MAX, b"!"),
         Err(Error::FileTooLarge)
     ));
-    assert!(matches!(w.rename(b"b", b"a", true), Err(Error::NameExists)));
+    assert!(matches!(
+        w.rename(b"b", b"a", RenameMode::NoReplace),
+        Err(Error::NameExists)
+    ));
     assert_eq!(w.barrier(None).unwrap(), stamp);
     w.write(b, 3, b"!").unwrap();
     let file_floor = w.barrier(Some(b)).unwrap();
-    w.rename(b"b", b"a", false).unwrap();
+    w.rename(b"b", b"a", RenameMode::Replace).unwrap();
     let renamed = w.barrier(None).unwrap();
     assert!(renamed.generation > file_floor.generation);
     assert_eq!(w.info(a).unwrap(), (1, 0));

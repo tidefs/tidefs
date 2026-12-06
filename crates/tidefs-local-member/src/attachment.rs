@@ -253,11 +253,11 @@ impl AttachedNamespace {
         );
         Ok(stamp.generation)
     }
-    pub fn rename(&mut self, from: &[u8], to: &[u8], noreplace: bool) -> Result<(), Error> {
+    pub fn rename(&mut self, from: &[u8], to: &[u8], mode: RenameMode) -> Result<(), Error> {
         let State::Edit { pool, id, .. } = &mut self.0 else {
             return Err(Error::ReadOnly);
         };
-        pool.rename_with(*id, from, to, noreplace)?;
+        pool.rename_file_with(*id, from, to, mode)?;
         Ok(())
     }
     pub fn link(&mut self, n: NonZeroU64, name: &[u8]) -> Result<(), Error> {

@@ -6,7 +6,41 @@ use std::sync::{Arc, Weak};
 #[path = "attachment.rs"]
 mod attachment;
 pub use attachment::AttachedNamespace;
+/// Rename semantics for two names in the same canonical directory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenameMode {
+    Replace,
+    NoReplace,
+    Exchange,
+}
+// The pure selector comes from the Rocq rename model; see proofs/local-namespace.
+enum Action {
+    Missing,
+    Exists,
+    Keep,
+    Move,
+    Swap,
+}
+fn rename_action(mode: RenameMode, source: NonZeroU64, target: Option<NonZeroU64>) -> Action {
+    include!("rename_policy.inc")
+}
 type Names = BTreeMap<Vec<u8>, NonZeroU64>;
+enum RenameEffect {
+    Keep,
+    Publish(Option<NonZeroU64>),
+}
+// Only the private PoolEdit directory is mutable here. The emitted edit program
+// returns a last-link candidate, never permission to erase a still-linked inode.
+fn stage_rename(
+    names: &mut Names,
+    from: &[u8],
+    to: &[u8],
+    source: NonZeroU64,
+    mode: RenameMode,
+) -> Result<RenameEffect, Error> {
+    let target = names.get(to).copied();
+    include!("rename_edits.inc")
+}
 type Inodes = BTreeMap<NonZeroU64, FramePlacement>;
 fn prune_last_link(names: &Names, inodes: &mut Inodes, candidate: Option<NonZeroU64>) -> bool {
     include!("last_link.inc")
@@ -538,29 +572,24 @@ impl LocalPool {
         from: &[u8],
         to: &[u8],
     ) -> Result<RootStamp, Error> {
-        self.rename_with(id, from, to, false)
+        self.rename_file_with(id, from, to, RenameMode::Replace)
     }
-    fn rename_with(
+    pub fn rename_file_with(
         &mut self,
         id: DatasetId,
         from: &[u8],
         to: &[u8],
-        noreplace: bool,
+        mode: RenameMode,
     ) -> Result<RootStamp, Error> {
         valid_name(from)?;
         valid_name(to)?;
         let mut edit = self.begin_edit()?;
         let s = edit.filesystem(id)?;
         let (source, _) = s.lookup(from)?;
-        if noreplace && s.names.contains_key(to) {
-            return Err(Error::NameExists);
+        match stage_rename(&mut s.names, from, to, source, mode)? {
+            RenameEffect::Keep => Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0),
+            RenameEffect::Publish(displaced) => self.publish_names(id, edit, displaced),
         }
-        if s.names.get(to) == Some(&source) {
-            return Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0);
-        }
-        s.names.remove(from);
-        let old = s.names.insert(to.to_vec(), source);
-        self.publish_names(id, edit, old)
     }
     fn link_inode(
         &mut self,
