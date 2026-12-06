@@ -1442,9 +1442,6 @@ mod ublk_io_backend_tests {
     fn typed_barrier_file_access_is_checked_before_flushing() {
         let (dir, mut writable) = test_backend();
         let path = dir.path().join("ublk-backend-test.img");
-        let mut read_only = UblkIoFileImageBackend::new(
-            BlockVolumeFileImage::reopen_read_only(&path, writable.image.geometry).unwrap(),
-        );
         // A clean image syncs without creating a receipt. Write a real block
         // so the barrier must cover a specific outstanding dirty epoch.
         assert_eq!(writable.write(0, &[0x5a; 4096]).unwrap(), 4096);
@@ -1461,6 +1458,11 @@ mod ublk_io_backend_tests {
         assert_eq!(writable.image.flush_barriers.len(), 1);
         assert_eq!(writable.image.flush_barriers[0].covered_epoch_ids, [dirty]);
         assert!(writable.image.dirty_epochs[0].sealed_for_flush);
+        let geometry = writable.image.geometry;
+        drop(writable);
+        let mut read_only = UblkIoFileImageBackend::new(
+            BlockVolumeFileImage::reopen_read_only(&path, geometry).unwrap(),
+        );
         assert_eq!(
             dispatch_io(&mut read_only, &barrier, None, None)
                 .unwrap_err()

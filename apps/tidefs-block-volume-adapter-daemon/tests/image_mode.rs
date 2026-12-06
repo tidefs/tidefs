@@ -217,3 +217,153 @@ fn image_mode_live_disk_matches_open_mode() {
         assert!(disks().is_empty());
     }
 }
+
+#[test]
+fn image_lease_aliases_and_descriptor_duplicates_hold_until_last_close() {
+    use std::{io::ErrorKind, os::fd::AsFd};
+    use tidefs_block_volume_adapter_core::BlockVolumeFileImageError;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("data");
+    let alias = tmp.path().join("alias");
+    let busy = |r: Result<Image, BlockVolumeFileImageError>| {
+        assert!(
+            matches!(r,Err(BlockVolumeFileImageError::Io(e)) if e.kind()==ErrorKind::WouldBlock),
+            "conflicting open did not return WouldBlock"
+        )
+    };
+    let g = geometry();
+    let mut created = Image::create_zeroed(&path, g).unwrap();
+    fs::hard_link(&path, &alias).unwrap();
+    created.write_blocks_fua(0, &[0x5d; 4096]).unwrap();
+    busy(Image::reopen_existing(&alias, g));
+    busy(Image::reopen_read_only(&alias, g));
+    let duplicate = created.as_fd().try_clone_to_owned().unwrap();
+    drop(created);
+    busy(Image::reopen_read_only(&path, g));
+    drop(duplicate);
+    let left = Image::reopen_read_only(&alias, g).unwrap();
+    let right = Image::reopen_read_only(&path, g).unwrap();
+    busy(Image::reopen_existing(&path, g));
+    drop(left);
+    busy(Image::reopen_existing(&alias, g));
+    assert_eq!(
+        right
+            .read_blocks(BlockRangeRecord::new(0, 1))
+            .unwrap()
+            .1
+            .unwrap(),
+        [0x5d; 4096]
+    );
+    drop(right);
+    let writer = Image::reopen_existing(&alias, g).unwrap();
+    busy(Image::reopen_existing(&path, g));
+    drop(writer);
+}
+
+#[test]
+fn image_lease_cli_refuses_before_kernel_setup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("data");
+    let alias = tmp.path().join("alias");
+    let log = tmp.path().join("daemon.log");
+    let owner = Image::create_zeroed(&path, geometry()).unwrap();
+    fs::hard_link(&path, &alias).unwrap();
+    for reader in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"));
+        cmd.args([
+            "ublk-serve",
+            "--block-size",
+            "4096",
+            "--block-count",
+            "8",
+            "--backing-file",
+        ])
+        .arg(&alias);
+        if reader {
+            cmd.arg("--read-only");
+        }
+        let mut child = Server(
+            cmd.stdout(Stdio::null())
+                .stderr(fs::File::create(&log).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let status = loop {
+            if let Some(s) = child.0.try_wait().unwrap() {
+                break s;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "contending export did not terminate"
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        let message = fs::read_to_string(&log).unwrap();
+        assert!(
+            !status.success()
+                && message.contains("image is busy")
+                && !message.contains("starting live block device"),
+            "{message}"
+        );
+    }
+    drop(owner);
+    assert_eq!(fs::read(&path).unwrap(), vec![0; 32768]);
+}
+
+#[test]
+fn image_lease_holder_death_releases_the_inode() {
+    const CHILD: &str = "TIDEFS_TEST_IMAGE_HOLDER_DIR";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let dir = PathBuf::from(dir);
+        let _owner = Image::reopen_existing(dir.join("data"), geometry()).unwrap();
+        fs::write(dir.join("ready"), []).unwrap();
+        loop {
+            thread::park();
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("data");
+    let bytes = vec![0x71; 32768];
+    fs::write(&path, &bytes).unwrap();
+    let mut child = Server(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "image_lease_holder_death_releases_the_inode"])
+            .env(CHILD, tmp.path())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let until = Instant::now() + Duration::from_secs(5);
+    while !tmp.path().join("ready").exists() {
+        assert!(
+            child.0.try_wait().unwrap().is_none() && Instant::now() < until,
+            "holder did not acquire the file"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        matches!(Image::reopen_existing(&path,geometry()),Err(tidefs_block_volume_adapter_core::BlockVolumeFileImageError::Io(e)) if e.kind()==std::io::ErrorKind::WouldBlock)
+    );
+    child.0.kill().unwrap();
+    assert!(!child.0.wait().unwrap().success());
+    let wrong = BlockVolumeGeometryRecord {
+        block_count: 2,
+        ..geometry()
+    };
+    assert!(matches!(
+        Image::reopen_existing(&path, wrong),
+        Err(
+            tidefs_block_volume_adapter_core::BlockVolumeFileImageError::BackingLengthMismatch { .. }
+        )
+    ));
+    let image = Image::reopen_existing(&path, geometry()).unwrap();
+    assert_eq!(
+        image
+            .read_blocks(BlockRangeRecord::new(0, 8))
+            .unwrap()
+            .1
+            .unwrap(),
+        bytes
+    );
+}

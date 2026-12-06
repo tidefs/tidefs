@@ -3,6 +3,7 @@
 use std::{fs::File, io, path::Path};
 pub(super) fn publish(path: &Path, parent: &Path, capacity: u64) -> io::Result<File> {
     let staging = tempfile::NamedTempFile::new_in(parent)?;
+    super::image_lease::acquire(staging.as_file(), super::Mode::Writer)?;
     staging.as_file().set_len(capacity)?;
     staging.persist_noclobber(path).map_err(|error| error.error)
 }

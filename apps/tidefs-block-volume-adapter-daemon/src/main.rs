@@ -479,6 +479,7 @@ fn print_help() {
     println!("  ublk-enumerate-devices  enumerate ublk devices and query capacity");
     println!("  ublk-serve  serve a live block device backed by a regular file or block device (SIGINT to stop)");
     println!("    --create requires a new regular-file name; omit it to reopen an existing image");
+    println!("    regular files allow multiple read-only exports or one writer, including through hard links");
     println!("  ublk-live  alias for ublk-serve");
     println!("  ublk-serve-device  alias for ublk-serve");
     println!("  ublk-acceptance-harness  run the full ublk acceptance harness (ADD_DEV→IO→fio→DEL_DEV→durability re-verify)");
@@ -1245,11 +1246,17 @@ fn open_ublk_serve_backing(
     read_only: bool,
     geometry: BlockVolumeGeometryRecord,
 ) -> Result<BlockVolumeFileImage, AppError> {
+    let regular_open_error = |context, err| match &err {
+        BlockVolumeFileImageError::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            AppError::new(format!("{context}: image is busy: {err}"))
+        }
+        _ => file_image_error(context, err),
+    };
     match backing {
         UblkServeBacking::RegularFile(path) if read_only => {
             eprintln!("tidefs ublk-serve: opening regular-file backing read-only");
             BlockVolumeFileImage::reopen_read_only(path, geometry)
-                .map_err(|err| file_image_error("ublk-serve reopen regular-file read-only", err))
+                .map_err(|err| regular_open_error("ublk-serve reopen regular-file read-only", err))
         }
         UblkServeBacking::RegularFile(path) if create => {
             eprintln!("tidefs ublk-serve: creating a new zeroed regular-file backing");
@@ -1268,7 +1275,7 @@ fn open_ublk_serve_backing(
         UblkServeBacking::RegularFile(path) => {
             eprintln!("tidefs ublk-serve: reopening existing regular-file backing");
             BlockVolumeFileImage::reopen_existing(path, geometry)
-                .map_err(|err| file_image_error("ublk-serve reopen regular-file backing", err))
+                .map_err(|err| regular_open_error("ublk-serve reopen regular-file backing", err))
         }
         UblkServeBacking::BlockDevice(path) if read_only => {
             eprintln!("tidefs ublk-serve: opening block-device backing read-only");

@@ -4,7 +4,7 @@ Require Import ImageCreate.
 Import ListNotations.
 Local Open Scope string_scope.
 Definition effect op := match op with
- | Prepare=>"let staging=tempfile::NamedTempFile::new_in(parent)?;"
+ | Prepare=>"let staging=tempfile::NamedTempFile::new_in(parent)?;super::image_lease::acquire(staging.as_file(),super::Mode::Writer)?;"
  | Size=>"staging.as_file().set_len(capacity)?;"
  | PublishNoReplace=>"staging.persist_noclobber(path).map_err(|error| error.error)" end.
 Definition src := List.app ["// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note";

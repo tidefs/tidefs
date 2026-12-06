@@ -2021,6 +2021,7 @@ name = "tidefs-block-volume-adapter-core"
 version = "0.421.0"
 dependencies = [
  "libc",
+ "rustix",
  "tempfile",
  "tidefs-block-allocator",
  "tidefs-types-vfs-core",

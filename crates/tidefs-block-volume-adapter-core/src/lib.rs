@@ -44,6 +44,7 @@ mod epoch_remainder;
 mod file_resize_commit;
 mod image_barrier;
 mod image_create;
+mod image_lease;
 mod image_mode;
 use image_mode::Mode;
 mod image_resize;
@@ -4692,6 +4693,7 @@ impl BlockVolumeFileImage {
     }
 
     /// Publish a fresh, zero-filled regular file. An occupied name is never replaced.
+    /// Lock the new inode exclusively before publication, until its last descriptor closes.
     /// A failed size operation leaves no partial image at the requested path.
     /// This does not sync the image or its parent directory for crash durability.
     ///
@@ -4713,6 +4715,9 @@ impl BlockVolumeFileImage {
         Ok(Self::new(file, geometry, Mode::Writer))
     }
 
+    /// Reopen an existing image for writing. Regular files require an exclusive,
+    /// nonblocking advisory lock on the descriptor used for I/O.
+    ///
     /// # Errors
     ///
     /// Returns [`BlockVolumeFileImageError::InvalidGeometry`] if the geometry record is invalid,
@@ -4727,7 +4732,8 @@ impl BlockVolumeFileImage {
         Self::open(path.as_ref(), geometry, Mode::Writer)
     }
 
-    /// Reopen an existing backing file in read-only mode.
+    /// Reopen an existing backing file in read-only mode. For regular files,
+    /// readers share the inode lock and exclude writers until the last reader closes.
     ///
     /// Open with read-only permissions and refuse mutations before I/O or receipts.
     pub fn reopen_read_only(
@@ -4753,7 +4759,7 @@ impl BlockVolumeFileImage {
             .read(true)
             .write(mode.writable())
             .open(path)?;
-        let actual_bytes = existing_backing_capacity_bytes(path, &file)?;
+        let actual_bytes = acquire_backing_and_read_capacity(path, &file, mode)?;
         if actual_bytes != expected_bytes {
             return Err(BlockVolumeFileImageError::BackingLengthMismatch {
                 expected_bytes,
@@ -5611,15 +5617,25 @@ fn file_image_capacity_bytes(
     u64::try_from(capacity).map_err(|_| BlockVolumeFileImageError::CapacityTooLarge)
 }
 
-fn existing_backing_capacity_bytes(
+fn acquire_backing_and_read_capacity(
     path: &Path,
     file: &File,
+    mode: Mode,
 ) -> Result<u64, BlockVolumeFileImageError> {
     let metadata = file.metadata()?;
     if metadata.file_type().is_block_device() {
         return block_device_capacity_bytes(path, &metadata).map_err(BlockVolumeFileImageError::Io);
     }
-    Ok(metadata.len())
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "backing must be a regular file or block device",
+        )
+        .into());
+    }
+    image_lease::acquire(file, mode)?;
+    // A previous writer could resize between the type check and this grant.
+    Ok(file.metadata()?.len())
 }
 
 #[cfg(target_os = "linux")]

@@ -15,6 +15,7 @@ description = "TideFS block-volume adapter core: shared trait contracts and type
 [dependencies]
 libc = "0.2"
 tempfile = { workspace = true }
+rustix = { version = "1", features = ["fs"] }
 tidefs-block-allocator = { workspace = true }
 
 [dev-dependencies]
