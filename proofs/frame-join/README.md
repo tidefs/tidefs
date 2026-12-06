@@ -57,8 +57,9 @@ receipt remains with the caller; a duplicate admission does not authorize a
 second handoff. A full table refuses another preparation.
 
 An abort request prevents further handoff but does not revoke bytes already
-handed to the transport or make the entry reusable. Only `observe_take` frees
-the entry. The terminal offer must name the live session, operation and
+handed to the transport or make the entry reusable. An admitted command
+releases its staging entry only on `observe_take`. A malformed queued
+descriptor instead receives `Invalid` before admission or frame fetch. The terminal offer must name the live session, operation and
 ticket; take must be high with reset low; and the next offer must be idle. Stable-local also requires
 a prior receipt handoff and the expected digest. Reset makes the slot idle
 but is not a take. Before releasing the staging page, the file adapter publishes
@@ -68,7 +69,8 @@ record. A late event for the old operation cannot affect its replacement. These 
 On the internal single-slot port,
 `observe_start` checks start-ready before the tick, start with reset low on
 the sampled input, and beat-ready on the next offer. The file transport first
-checks the complete 128-byte command against the live staging registration.
+checks the complete 128-byte command against the live staging registration
+and the original owner of the command queue head.
 The session then compares all 945
 command bits with the live binding. Beat-ready alone is not enough: a busy
 verifier can already be waiting for another word. The driver must deliver

@@ -76,19 +76,29 @@ image. Both lookup and admission check every descriptor byte against the live
 registration. Dataset and logical length come from the binding, not the
 frame header. A stale record cannot select a new occupant of the same page.
 
+The 64-entry command queue publishes on submission, not preparation. Its
+positions count entries, not operation IDs. A dropped preparation consumes an
+operation ID but no entry. Only the head can supply start pins. A busy tick,
+a stale observation or a duplicate start cannot advance the consumer. A
+malformed head is rejected without fetching a frame: the file adapter posts
+one `Invalid` completion for the original registration, even when the bytes
+are identical to a different live command. A storage receipt alone cannot
+undo that rejection. Requesting an abort does not skip an earlier command.
+
 The session releases the 64-byte record only after observing admission. This is the
 file backend's fence, not a physical power-loss qualification or a committed
 namespace update. This synchronous path permits one outstanding preparation
 and requires a fresh session ID from its caller. The session owns the locked
 writer. `try_finish` returns it only after every submitted command has been
-taken, every completion was polled, and neither the session nor the writer was fenced. Reset quarantines the
+taken or rejected, every completion was polled, and neither the session nor
+the writer was fenced. Reset quarantines the
 whole session; timeout or link loss must be reported through `quarantine`.
 
 **Completion delivery in the file transport.** The 64-entry queue reserves
 space before submission: unread records plus live commands cannot exceed 64.
 A matching terminal take publishes exactly one 64-byte record, then releases
 the staging page. Only polling releases the completion credit. Records arrive
-in take order, not submission order. A stopped consumer can prevent new writes
+in terminal publication order, not necessarily submission order. A stopped consumer can prevent new writes
 but cannot displace a record. On reset, both unread records and live commands
 retain their bindings for reconciliation; neither can be delivered as success.
 

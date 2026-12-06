@@ -37,6 +37,7 @@ pub struct ReceiptSession {
     quarantined: bool,
     id: NonZeroU64,
     watermark: u64,
+    commands: command::CommandQueue,
     completions: CompletionQueue,
     slots: Vec<Slot>,
 }
@@ -127,6 +128,8 @@ impl WriteBinding {
 }
 
 pub struct PreparedFrame<'a> {
+    commands: &'a mut command::CommandQueue,
+    page: usize,
     slots: &'a mut Vec<Slot>,
     writer: &'a mut FreshMember,
     binding: WriteBinding,
@@ -136,6 +139,7 @@ pub struct PreparedFrame<'a> {
 /// A submitted binding remains in the session even if this write is dropped
 /// or returns an error. Neither outcome is a terminal acknowledgement.
 pub struct SubmittedFrame<'a> {
+    record: JoinCommand,
     slot: &'a Slot,
     writer: &'a mut FreshMember,
 }
@@ -160,6 +164,7 @@ impl FreshMember {
             quarantined: false,
             id: fresh_id,
             watermark: 0,
+            commands: command::CommandQueue::new(),
             completions: CompletionQueue::new(),
             slots: Vec::with_capacity(RECEIPT_SLOTS),
         })
@@ -247,7 +252,12 @@ impl ReceiptSession {
             placement,
             placement_generation: NonZeroU64::MIN,
         };
+        let page = (0..RECEIPT_SLOTS)
+            .find(|p| !self.slots.iter().any(|s| s.page == *p))
+            .expect("reserved staging page");
         Ok(PreparedFrame {
+            commands: &mut self.commands,
+            page,
             slots: &mut self.slots,
             writer: &mut self.writer,
             binding,
@@ -255,14 +265,59 @@ impl ReceiptSession {
         })
     }
 
+    /// One-past published and one-past consumed positions, not operation IDs.
+    pub fn command_positions(&self) -> (u64, u64) {
+        self.commands.positions()
+    }
+
+    /// Peek without consuming. Only the head can be dispatched or rejected.
+    pub fn command_head(&self) -> Result<Option<JoinCommand>, Error> {
+        self.live()?;
+        Ok(self.commands.head().map(|(_, record)| *record))
+    }
+
+    /// Reject a malformed record *stored at the head*. A caller's stale or
+    /// altered observation cannot consume a valid queue entry. Do not fetch
+    /// its proposed page; complete against the original host registration.
+    pub fn reject_invalid_head(&mut self) -> Result<bool, Error> {
+        self.live()?;
+        let Some((op, record)) = self.commands.head() else {
+            return Ok(false);
+        };
+        let i = self
+            .slots
+            .iter()
+            .position(|s| s.submitted.operation == *op)
+            .expect("queued binding");
+        let slot = &self.slots[i];
+        if *record == command::encode(&slot.submitted, slot.page) {
+            return Ok(false);
+        }
+        self.completions
+            .publish(slot.submitted, JoinStatus::Invalid, [0; 32]);
+        self.commands.advance();
+        self.slots.swap_remove(i);
+        Ok(true)
+    }
+
+    fn require_head(&self, slot: &Slot, record: &JoinCommand) -> Result<(), Error> {
+        match self.commands.head() {
+            Some((op, stored)) if *op == slot.submitted.operation && stored == record => Ok(()),
+            _ => Err(Error::CommandNotAtHead),
+        }
+    }
+
     /// Look up the proposed staging page, then check every command byte
     /// against its live registration (including ABI, reserved and identity).
     /// A valid address alone never selects data or publishes a receipt.
     pub fn resolve_join(&self, record: &JoinCommand) -> Result<ResolvedJoin<'_>, Error> {
         let slot = &self.slots[self.command_index(record)?];
-        if slot.state != ReceiptState::AwaitingAdmission || slot.abort_requested {
+        // An abort request suppresses receipt handoff, not ordered command
+        // service. The addressed abort still needs a captured operation.
+        if slot.state != ReceiptState::AwaitingAdmission {
             return Err(Error::ReceiptUnavailable);
         }
+        self.require_head(slot, record)?;
         Ok(ResolvedJoin {
             start: slot.submitted.join_start(),
             image: &slot.image,
@@ -309,6 +364,7 @@ impl ReceiptSession {
     ) -> Result<(), Error> {
         self.observe_control(sampled)?;
         let index = self.command_index(record)?;
+        self.require_head(&self.slots[index], record)?;
         let entry = &mut self.slots[index];
         // Start-ready alone -> beat-ready alone. A busy slot also asserts
         // beat-ready, so the second offer cannot establish a start by itself.
@@ -320,9 +376,8 @@ impl ReceiptSession {
         }
         // A request to abort suppresses publication, not observation. An error
         // that won the race with the abort still belongs to the admitted Join.
-        if entry.state == ReceiptState::AwaitingAdmission {
-            entry.state = ReceiptState::Admitted;
-        }
+        entry.state = ReceiptState::Admitted;
+        self.commands.advance();
         Ok(())
     }
 
@@ -409,6 +464,10 @@ impl ReceiptSession {
             7 if admitted && slot.abort_requested => JoinStatus::Aborted,
             _ => return Err(Error::InvalidJoinTransfer),
         };
+        if !admitted {
+            self.require_head(slot, &command::encode(&slot.submitted, slot.page))?;
+            self.commands.advance();
+        }
         self.completions.publish(slot.submitted, status, digest);
         self.slots.swap_remove(i);
         Ok(())
@@ -424,18 +483,26 @@ impl<'a> PreparedFrame<'a> {
     /// Retain the full binding before submitting the command to the transport.
     /// Dropping a preparation before this step consumes no publication credit.
     pub fn submit(self) -> SubmittedFrame<'a> {
-        // Preparation holds exclusive access and already reserved capacity.
-        let page = (0..RECEIPT_SLOTS)
-            .find(|p| !self.slots.iter().any(|s| s.page == *p))
-            .expect("reserved staging page");
+        let record = self.command();
+        self.submit_record(record)
+    }
+    pub fn command(&self) -> JoinCommand {
+        command::encode(&self.binding, self.page)
+    }
+
+    /// Publish wire bytes with this preparation's trusted sidecar identity.
+    /// Even a malformed descriptor owns its reserved error completion.
+    pub fn submit_record(self, record: JoinCommand) -> SubmittedFrame<'a> {
+        self.commands.publish(self.binding.operation, record);
         self.slots.push(Slot {
-            page,
+            page: self.page,
             image: self.image,
             submitted: self.binding,
             state: ReceiptState::AwaitingAdmission,
             abort_requested: false,
         });
         SubmittedFrame {
+            record,
             slot: self.slots.last().unwrap(),
             writer: self.writer,
         }
@@ -443,7 +510,7 @@ impl<'a> PreparedFrame<'a> {
 }
 impl SubmittedFrame<'_> {
     pub fn command(&self) -> JoinCommand {
-        command::encode(&self.slot.submitted, self.slot.page)
+        self.record
     }
 
     pub fn persist(self) -> Result<LocalReceipt, Error> {

@@ -26,12 +26,10 @@ Definition checked_start m t ticket binding address command supplied :=
     (64,ticket);(64,binding);(64,0)] in
   if N.eqb command expected && N.eqb supplied (join_start m t ticket binding)
   then supplied else 0.
-Definition start_observations a b :=
-  let active := start_tick fresh a in
+Definition start_observations a :=
   [observation fresh (N.ldiff a (N.shiftl (2^64-1) 1084)); (* refused, not merely captured *)
    observation fresh (N.lxor a (2^571));         (* different dataset, same tag *)
-   observation fresh a;
-   observation active b].                        (* busy: ready for a beat, not a start *)
+   observation fresh a].
 
 (* Resume the first slot with the receipt handed off by Rust. The third
    command starts after both takes. Its framing error offers a terminal word;
@@ -51,7 +49,8 @@ Definition next_observation m words t ticket record t2 a cmd cmd3 :=
     let drained := start_tick aborted take2 in
     let third := start_tick drained cmd3 in
     let short := start_tick third (noise 0 18 32) in
-    [observation result 0;                    (* result held, not consumed *)
+    [observation slot cmd;                    (* busy: not another start *)
+     observation result 0;                    (* result held, not consumed *)
      observation held take;                   (* resume without reset *)
      observation taken cmd;
      observation aborted take2;

@@ -73,6 +73,7 @@ pub enum Error {
     ReceiptUnavailable,
     InvalidJoinTransfer,
     InvalidJoinCommand,
+    CommandNotAtHead,
     CompletionQueueFull,
     CompletionPositionExhausted,
     InvalidJoinCompletion,
@@ -385,10 +386,10 @@ mod tests {
         // write, but allow an earlier independent confirmation to drain.
         session.request_abort(&uncertain).unwrap();
         session
-            .observe_start(&uncertain_command, 4, &uncertain.join_start(), 2)
+            .observe_start(&first_command, 4, &first.join_start(), 2)
             .unwrap();
         session
-            .observe_start(&first_command, 4, &first.join_start(), 2)
+            .observe_start(&uncertain_command, 4, &uncertain.join_start(), 2)
             .unwrap();
         session.take_receipt(&first, &confirmed).unwrap();
         assert!(matches!(

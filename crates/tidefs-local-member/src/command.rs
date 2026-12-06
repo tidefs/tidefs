@@ -43,3 +43,44 @@ pub(super) fn encode(binding: &WriteBinding, page: usize) -> JoinCommand {
     out[112..120].copy_from_slice(&binding.handle.get().to_le_bytes());
     out
 }
+
+// Single producer and single consumer under exclusive Rust access. The sidecar
+// operation comes from submit, never from bytes fetched from a queue entry.
+const COMMAND_DEPTH: usize = 64;
+pub(super) struct CommandQueue {
+    records: Box<[Option<(std::num::NonZeroU64, JoinCommand)>; COMMAND_DEPTH]>,
+    producer: u64,
+    consumer: u64,
+}
+impl CommandQueue {
+    pub(super) fn new() -> Self {
+        Self {
+            records: Box::new([None; COMMAND_DEPTH]),
+            producer: 0,
+            consumer: 0,
+        }
+    }
+    pub(super) fn positions(&self) -> (u64, u64) {
+        (self.producer, self.consumer)
+    }
+    pub(super) fn publish(&mut self, op: std::num::NonZeroU64, record: JoinCommand) {
+        // Every submitted operation consumed a fresh nonwrapping preparation
+        // number. At most 16 operations can be waiting in this 64-entry ring.
+        debug_assert!(
+            self.producer < op.get() && self.producer - self.consumer < COMMAND_DEPTH as u64
+        );
+        self.records[self.producer as usize % COMMAND_DEPTH] = Some((op, record));
+        self.producer += 1;
+    }
+    pub(super) fn head(&self) -> Option<&(std::num::NonZeroU64, JoinCommand)> {
+        if self.consumer == self.producer {
+            return None;
+        }
+        self.records[self.consumer as usize % COMMAND_DEPTH].as_ref()
+    }
+    pub(super) fn advance(&mut self) {
+        debug_assert!(self.consumer < self.producer);
+        self.records[self.consumer as usize % COMMAND_DEPTH] = None;
+        self.consumer += 1;
+    }
+}

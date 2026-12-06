@@ -154,32 +154,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     };
     let a = checked(&b, 0x100_0000_0000, &command, registered);
-    let b_bus = checked(
-        &b2,
-        0x100_0000_1000,
-        &command2,
-        session.resolve_join(&command2)?,
-    );
-    let c = checked(
-        &b3,
-        0x100_0000_2000,
-        &command3,
-        session.resolve_join(&command3)?,
-    );
     let dir = Path::new(&compiled);
     let starts = trace(
         dir,
         &koika,
         "StartVector",
-        &format!("start_observations {a} {b_bus}"),
+        &format!("start_observations {a}"),
     )?;
-    let [refused, foreign, accepted, busy] = starts.as_slice() else {
-        return Err(io::Error::other("expected four start observations").into());
+    let [refused, foreign, accepted] = starts.as_slice() else {
+        return Err(io::Error::other("expected three start observations").into());
     };
     for (row, descriptor, binding, receipt, mismatch) in [
         (refused, &command, &b, &receipt, false),
         (foreign, &command, &b, &receipt, true),
-        (busy, &command2, &b2, &other, false),
     ] {
         let observed = session.observe_start(
             descriptor,
@@ -203,19 +190,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         accepted.after_controls(),
     )?;
     let record = session.take_receipt(&b, &receipt)?;
+    let b_bus = checked(
+        &b2,
+        0x100_0000_1000,
+        &command2,
+        session.resolve_join(&command2)?,
+    );
     let next = trace(
         dir,
         &koika,
         "NextVector",
         &format!(
-            "next_observation {manifest} [{words}] {tag:#x} {} {} {tag2:#x} {a} {b_bus} {c}",
+            "List.firstn 5 (next_observation {manifest} [{words}] {tag:#x} {} {} {tag2:#x} {a} {b_bus} 0)",
             b.ticket,
             le(&record)
         ),
     )?;
-    let [held, taken, next, aborted, third_start, reset, late] = next.as_slice() else {
+    let [busy, held, taken, next, aborted] = next.as_slice() else {
         return Err(io::Error::other("incomplete terminal trace").into());
     };
+    assert!(matches!(
+        session.observe_start(
+            &command2,
+            busy.before_controls(),
+            &busy.sampled,
+            busy.after_controls()
+        ),
+        Err(Error::ReceiptNotAdmitted)
+    ));
+    assert!(matches!(
+        session.take_receipt(&b2, &other),
+        Err(Error::ReceiptNotAdmitted)
+    ));
     assert!(matches!(
         session.observe_take(&b, &held.before, &held.sampled, &held.after),
         Err(Error::InvalidJoinTransfer)
@@ -269,6 +275,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_ne!(b.operation, b2.operation);
     assert_ne!(b.ticket, b2.ticket);
     assert_ne!(b.handle, b2.handle);
+    let c = checked(
+        &b3,
+        0x100_0000_2000,
+        &command3,
+        session.resolve_join(&command3)?,
+    );
+    // Replay the same scheduled prefix; the third page is not resolved before
+    // the second command has actually advanced the host's queue head.
+    let last = trace(dir, &koika, "LastVector", &format!("List.skipn 5 (next_observation {manifest} [{words}] {tag:#x} {} {} {tag2:#x} {a} {b_bus} {c})", b.ticket, le(&record)))?;
+    let [third_start, reset, late] = last.as_slice() else {
+        return Err(io::Error::other("incomplete third trace").into());
+    };
     session.observe_start(
         &command3,
         third_start.before_controls(),

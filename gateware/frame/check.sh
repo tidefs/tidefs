@@ -23,7 +23,7 @@ for m in $modules FrameVectors; do coqc -q -R "$koika" Koika "$m.v"; done
 grep -qx 'Definition join_vector_complete := true.' JoinVector.v
 grep -q '^Definition from_file := histories ' JoinVector.v
 coqc -q -R "$koika" Koika JoinVector.v
-coqchk -silent -R "$koika" Koika HashCircuit VerifyCircuit BeatBoundary FrameVectors StartVector NextVector JoinVector
+coqchk -silent -R "$koika" Koika HashCircuit VerifyCircuit BeatBoundary FrameVectors StartVector NextVector LastVector JoinVector
 for thm in decide_success_iff padding_clean_iff hash_tick_compiles verify_tick_compiles; do
   printf 'Require Import FrameCheck HashCircuit VerifyCircuit.\nPrint Assumptions %s.\n' "$thm" > Assumptions.v
   coqc -q -R "$koika" Koika Assumptions.v > assumptions.txt
