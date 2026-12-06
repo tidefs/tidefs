@@ -392,11 +392,20 @@ finite wait without a committed reset, retirement or addressed abort, the
 compiled slot keeps its digest and command and accepts no further frame words.
 The receipt latch is *not* required to stay unchanged during this wait.
 
-`LateReceipt.late_edge_iff` starts with a completed hash, no valid result and a
-clear receipt latch. In the absence of reset or an addressed abort, the latch
-rises exactly when the rule commits, Join mode is set, receipt-valid is set,
-and all 512 reply bits match the captured record. A matching reply on a
-nonfiring tick does not count.
+`SlotProgress.slot_fires_iff` rules out a silent scheduler stall. The only
+reason this slot's atomic rule can fail is that a valid result is on the port
+and neither take nor reset is asserted. `WorkProgress.v` checks the lowered
+advance action for conflicting register writes on each path. It reserves the
+command register for capture and checks both sides of each branch.
+
+`ReceiptOffer.late_receipt_offer` starts with a completed hash and result-valid
+low. Without reset or an addressed abort, **both result-valid and stable-local
+on the next offer equal the receipt match on this tick**. The match requires
+receipt-valid and all 512 record bits. Premature take, start, data and an abort
+addressed to another command cannot delay a matching receipt. A missing or
+foreign receipt leaves both pins low. The proof derives the successful local
+verdict and the empty receipt latch from the starting pins; it does not assume
+that the rule fired or that a successful result was later observed.
 
 `CommandStream.captured_pins` identifies the entire 945-bit command with the
 reply sampled at the committed start. The verifier then accepts all 128 words

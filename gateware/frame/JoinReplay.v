@@ -81,7 +81,10 @@ Definition histories m words t ticket binding record t2 ticket2 binding2 foreign
        digest is ready but the result is not. Continue from that same slot. *)
     let still_waiting := clock waiting (not_valid 0)
       (join_input (sample 123 7 32 0 17) 0 0 0 1 foreign 0) in
-    let foreign_abort := clock still_waiting (not_valid 0) (abort_input (N.lxor t 1)) in
+    (* A matching record without receipt-valid must not offer a result.
+       Probe the full invalid word again before asserting receipt-valid. *)
+    let late_bus valid := join_input (sample 123 7 1 77 (N.lxor t 1)) 0 0 0 valid record 1 in
+    let foreign_abort := clock still_waiting (not_valid 0) (late_bus 0) in
     let aborted := clock foreign_abort (not_valid 0) (abort_input t) in
     let after_abort := rx_clock aborted abort_word record in
     let stopped := clock waiting (not_valid 0) (join_input (noise 0 15 32) 0 0 0 1 record 1) in
@@ -95,7 +98,7 @@ Definition histories m words t ticket binding record t2 ticket2 binding2 foreign
     Nat.eqb (phase still_waiting) 4 && negb (Bits.single still_waiting.[ReceiptSeen]) &&
     forallb (fun pos => keep_waiting waiting (N.lxor record (N.shiftl 1 pos)))
       [0;64;128;192;256;511] &&
-    take_then_reuse (rx_clock foreign_abort (not_valid 0) record) success m t ticket binding record &&
+    take_then_reuse (clock foreign_abort (not_valid 0) (late_bus 1)) success m t ticket binding record &&
     idle after_abort && result_is aborted abort_word && idle stopped &&
     let late := rx_clock next (not_valid 2) record in active late && negb (Bits.single late.[ReceiptSeen])
   | _, _, _ => false end.

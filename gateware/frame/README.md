@@ -127,6 +127,10 @@ starts at valid command capture and proves that `CV` holds the fixed-frame
 BLAKE3 digest of the 4096 accepted bytes for the completed traces described
 above. If the hash finishes first, the slot keeps the digest and command while
 waiting for a receipt; a premature take cannot consume a pending result.
+`ReceiptOffer.late_receipt_offer` proves the timing at this boundary. With
+result-valid low and no reset or addressed abort, a matching valid receipt
+raises both result-valid and stable-local on the very next offer. If the
+receipt is absent or mismatched, both stay low.
 `FrameTransfer.captured_frame_transfer` ties the transfer to the command
 sampled at start. The accepted bytes match its header and padding rules, and
 the computed digest, returned tag and returned ticket match its fields. The
@@ -142,8 +146,10 @@ consecutive ticks. A second case sends the receipt between block halves while
 data-valid is clear, the length is one byte and LAST is asserted. The receipt
 counts; the bogus word does not. The late-receipt case inserts a pause before
 every input word. After hashing,
-a foreign receipt arrives with take, start and data asserted. From that same
-pending slot, the matching receipt then allows a stable transfer. In both
+a foreign receipt arrives with take, start and data asserted. The driver then
+presents the matching record on two consecutive ticks, changing only
+receipt-valid from low to high. The first leaves the slot pending; the second
+makes the complete stable result available on the following tick. In both
 orders the consumer checks the entire offered word on take and verifies that
 the next command starts with no receipt. On a mismatch it withholds take and
 reset, so a reset cannot masquerade as retirement. The replay also checks
