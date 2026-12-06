@@ -110,3 +110,5 @@ In the [driver test](../../../apps/tidefsctl/tests/canonical_guest_block.rs), th
 4. Driver declines offered flush: a successful write must already survive the selected stable-write failure envelope. This separate negotiation history catches a backend that simply hides the flush command while retaining a volatile write cache.
 5. Reset while data copy, backend I/O or future accelerator DMA is pending; reuse the same ring index in a new generation. No old completion reaches new guest memory; no duplicate mutation is inferred. Failure to establish the fence prevents reattachment.
 6. Configure a read-only volume then issue trim, zero, write or resize through a second route. No route changes bytes or capacity. An unsupported optional request cannot silently succeed.
+
+The read-only guest service accepts a minimum generation and an optional root digest, using the same locked member reader as the host block export. The digest confirms the verified tip; it cannot select a retained predecessor. A mismatch refuses to open the service before it exposes a serial, capacity, or data.

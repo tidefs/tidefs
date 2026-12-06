@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory() as work:
     claims = ('CreationReceipt.observation_exact', 'CreationReceipt.receipt_exact', 'failed_never_receipts', 'success_uses_current', 'flushed_floor',
               'raw_negative', 'raw_preserved', 'barrier_only_exact',
               'RootPublication.torn_backup_requires_prior_primary',
-              'InspectedDataset.geometry_exact', 'InspectedDataset.mount_exact',
+              'InspectedDataset.geometry_exact', 'InspectedDataset.reader_binding_exact', 'InspectedDataset.mount_exact',
               'BlockAttach.stale_no_export', 'BlockAttach.visible_after_admitted_open',
               'ExpectedRoot.matches_exact', 'ExpectedRoot.admits_only_selected', 'ExpectedRoot.stale_no_takeover',
               'RootPublication.first_rotation', 'RootPublication.rotation_exact',

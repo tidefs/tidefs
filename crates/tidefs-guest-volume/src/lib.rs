@@ -4,7 +4,7 @@
 use std::{io, path::Path};
 use tidefs_guest_ring::{Binding, Reply, Request};
 use tidefs_local_member::{
-    AttachedVolume, DatasetId, Error, MemberIdentity, ReadOnlyVolume, RootStamp,
+    AttachedVolume, DatasetId, Error, MemberIdentity, ReadOnlyVolume, RootExpectation, RootStamp,
 };
 mod plan;
 use plan::{plan, Action};
@@ -28,16 +28,16 @@ pub struct ReadOnlyExport {
     flush: bool,
 }
 impl ReadOnlyExport {
-    /// Acquire shared custody, verify the member and recovery floor, and select
+    /// Acquire shared custody, verify the member against the floor and optional digest, and select
     /// exactly one volume before publishing any guest-visible identity.
     pub fn open(
         path: &Path,
         id: MemberIdentity,
         volume: DatasetId,
-        minimum_generation: u64,
+        expectation: impl Into<RootExpectation>,
         flush_negotiated: bool,
     ) -> Result<Self, Error> {
-        let attachment = ReadOnlyVolume::open(path, id, volume, minimum_generation)?;
+        let attachment = ReadOnlyVolume::open(path, id, volume, expectation)?;
         let serial = volume_serial(id.pool, volume);
         let sectors = linux_sectors(attachment.capacity())?;
         Ok(Self {
@@ -126,7 +126,7 @@ impl StableExport {
             path,
             id,
             volume,
-            tidefs_local_member::RootExpectation {
+            RootExpectation {
                 minimum_generation: minimum,
                 expected_digest: Some(digest),
             },
