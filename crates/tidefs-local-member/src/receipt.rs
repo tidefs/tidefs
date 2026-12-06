@@ -18,6 +18,16 @@ pub(super) use software::JoinedMember;
 // the driver observes a terminal event, even after handing the bytes to it.
 const RECEIPT_SLOTS: usize = 16;
 
+/// Destination, bus samples and bytes of one synchronous completion write.
+/// Preserve both edges before reading the producer registers.
+pub struct CompletionTransfer<'a> {
+    pub position: u64,
+    pub before: &'a VerifyOffer,
+    pub sampled: &'a VerifyInput,
+    pub after: &'a VerifyOffer,
+    pub record: &'a CompletionRecord,
+}
+
 struct Slot {
     page: usize,
     image: Box<[u8; FRAME_BYTES]>,
@@ -265,6 +275,31 @@ impl ReceiptSession {
     pub fn poll_completion(&mut self) -> Result<Option<JoinCompletion>, Error> {
         self.live()?;
         self.completions.poll()
+    }
+
+    /// Absolute file sink position for one live binding. Not a take or a poll.
+    pub fn completion_destination(
+        &self,
+        binding: &WriteBinding,
+    ) -> Result<(NonZeroU64, u64), Error> {
+        self.index(binding)?;
+        Ok((self.id, self.completions.positions().0))
+    }
+
+    /// Return polled credit to the device with low/high writes. A refused
+    /// commit leaves the record polled: retry this pair, not the delivery.
+    pub fn acknowledge_completions(
+        &self,
+        mut word: impl FnMut(NonZeroU64, u16, u32) -> io::Result<()>,
+    ) -> Result<(), Error> {
+        self.live()?;
+        if self.drain == Drain::Released {
+            return Err(Error::ReceiptSessionDraining);
+        }
+        let count = self.completions.positions().1;
+        word(self.id, 0x0d8, count as u32)?;
+        word(self.id, 0x0dc, (count >> 32) as u32)?;
+        Ok(())
     }
 
     /// Seal submission, not service: previously queued commands, receipts and
@@ -838,6 +873,45 @@ impl ReceiptSession {
     ) -> Result<(), Error> {
         let result = self.finish_take(binding, before, sampled, after, Some(record));
         if result.is_err() && sampled[32] & 9 == 1 {
+            self.quarantine()?;
+        }
+        result
+    }
+
+    /// Reconcile the destination and an ordered post-take producer read before
+    /// making a completion pollable. The synchronous sink dispatches no other
+    /// transfer during this check. Uncertainty after a take fences the session.
+    pub fn observe_rtl_completion(
+        &mut self,
+        binding: &WriteBinding,
+        transfer: CompletionTransfer<'_>,
+        mut word: impl FnMut(NonZeroU64, u16) -> io::Result<u32>,
+    ) -> Result<(), Error> {
+        let CompletionTransfer {
+            position,
+            before,
+            sampled,
+            after,
+            record,
+        } = transfer;
+        self.observe_control(sampled)?;
+        if sampled[32] & 1 == 0 {
+            return Err(Error::InvalidJoinTransfer);
+        }
+        let result = (|| {
+            let (id, expected) = self.completion_destination(binding)?;
+            if expected != position {
+                return Err(Error::InvalidJoinTransfer);
+            }
+            let producer = command::read_position(command::Position::CompletionProducer, |addr| {
+                word(id, addr)
+            })?;
+            if expected.checked_add(1) != Some(producer) {
+                return Err(Error::InvalidJoinTransfer);
+            }
+            self.finish_take(binding, before, sampled, after, Some(record))
+        })();
+        if result.is_err() {
             self.quarantine()?;
         }
         result

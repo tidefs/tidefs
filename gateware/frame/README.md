@@ -103,7 +103,7 @@ are not interchangeable.
 
 To publish submitted records, the host snapshots the session and one-past
 producer with `ReceiptSession::command_publication`. It writes two full
-32-bit words to the [command producer port](rtl/tidefs_ring_producer.sv):
+32-bit words to the [command producer port](rtl/tidefs_ring_cursor.sv):
 
 | Offset | Effect for the addressed open session |
 |---|---|
@@ -191,8 +191,8 @@ cancelling the current read, receipt, abort or held completion.
 Closing admission does not release the session. The host waits until all its
 slots and queues are empty, including unread completions and stale receipts.
 Only then does it send `release_req`. The closed slot acknowledges on a later
-idle edge, after the published receipt ring is empty and every issued staging
-read has received its tagged response.
+idle edge, after both published rings (receipts and completions) have drained
+and every issued staging read has received its tagged response.
 An idle verifier alone is not enough. After observing the acknowledgement, the
 host can return the locked writer and install a fresh ID. The slot refuses
 immediate reuse of the released ID; the controller remains responsible for
@@ -249,8 +249,10 @@ beat from reaching the verifier.
 [`rtl/tidefs_join_completion.sv`](rtl/tidefs_join_completion.sv) formats the
 held Join result as the 64-byte v1 completion record. Bit 512 is valid; bits
 511:0 are the record, with byte 0 in the low bits. The verifier retains the
-record until the consumer asserts `completion_ready`. Valid and ready on a
-non-reset edge transfer the record and release the verifier slot together.
+record until the sink asserts `completion_ready` for the installed session and
+the current absolute producer position. A response for another ring lap cannot
+take the slot. On a matching edge the sink gets the record, the producer
+advances, and the slot becomes idle.
 Reset suppresses both valid and take, even if the consumer is ready.
 
 The file session compares the transferred bytes with the captured binding,
@@ -403,13 +405,22 @@ the stale file head only on that acknowledgement. A reported transfer that
 does not reconcile quarantines the session. Release requires the published
 receipt ring to be empty. This is a synchronous transport, not PCIe DMA.
 
-**Completion delivery in the file transport.** The 64-entry queue reserves
-space before submission: unread records plus live commands cannot exceed 64.
-A matching terminal take publishes exactly one 64-byte record, then releases
-the staging page. Only polling releases the completion credit. Records arrive
-in terminal publication order, not necessarily submission order. A stopped consumer can prevent new writes
-but cannot displace a record. On reset, both unread records and live commands
-retain their bindings for reconciliation; neither can be delivered as success.
+**Completion delivery in the file transport.** Before submission the host
+reserves one of 64 entries for each live operation. The single RTL slot also
+checks for space before admission, including before taking responsibility for
+a malformed stored head. A full ring stalls admission without fetching data.
+
+After an addressed sink transfer, `observe_rtl_completion` reads the device
+producer (`0x0d4/0x0d0/0x0d4`, high/low/high). It must equal the expected
+destination plus one. Only then can the checked record enter the file queue.
+A lost or inconsistent read after take quarantines the session; do not retry
+the transfer. A record becoming pollable says nothing about a pool root.
+
+Polling frees a file entry. To return its device credit, the host commits the
+one-past polled position at `0x0d8/0x0dc` (low/high). The consumer cannot go
+backward or pass the producer. A partial write does not return credit. Clean
+release waits for the committed consumer to catch up; polling alone cannot
+release the device. These synchronous checks do not establish DMA ordering.
 
 The v1 file transport uses little-endian status codes 2 (verified-stable-local),
 3 (invalid size, length or refused command), 4 (header, padding or digest

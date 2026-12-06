@@ -63,6 +63,9 @@ impl CompletionQueue {
     pub(super) fn bindings(&self) -> impl Iterator<Item = &WriteBinding> {
         self.entries.iter().flatten().map(|e| &e.binding)
     }
+    pub(super) fn positions(&self) -> (u64, u64) {
+        (self.producer, self.consumer)
+    }
     pub(super) fn is_empty(&self) -> bool {
         self.producer == self.consumer
     }

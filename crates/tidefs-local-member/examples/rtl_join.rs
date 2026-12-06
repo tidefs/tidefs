@@ -5,9 +5,9 @@ use std::num::NonZeroU64;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES};
 use tidefs_local_member::{
-    CompletionRecord, Error, FreshMember, JoinCommand, JoinRegistration, JoinStatus,
-    MemberIdentity, MemberReader, ReceiptOffer, ReceiptSession, VerifyInput, VerifyOffer,
-    WriteBinding, LABEL_AREA_BYTES,
+    CompletionRecord, CompletionTransfer, Error, FreshMember, JoinCommand, JoinRegistration,
+    JoinStatus, MemberIdentity, MemberReader, ReceiptOffer, ReceiptSession, VerifyInput,
+    VerifyOffer, WriteBinding, LABEL_AREA_BYTES,
 };
 
 struct Rtl {
@@ -347,10 +347,40 @@ impl Rtl {
         );
         Ok(())
     }
-    fn ready(&mut self, aux: &VerifyInput) -> io::Result<Edge> {
-        let mut line = b"D ".to_vec();
+    fn ready(&mut self, id: u64, pos: u64, aux: &VerifyInput) -> io::Result<Edge> {
+        let mut line = format!("D {id:016x} {pos:016x} ").into_bytes();
         hex(&mut line, aux)?;
         self.edge(line)
+    }
+    fn return_completions(&mut self, session: &ReceiptSession) -> Result<(), Error> {
+        session.acknowledge_completions(|id, addr, word| {
+            if self.register_word(id.get(), addr, 15, word)? {
+                Ok(())
+            } else {
+                Err(io::Error::other("completion consumer commit refused"))
+            }
+        })
+    }
+    fn reconcile(
+        &mut self,
+        session: &mut ReceiptSession,
+        b: &WriteBinding,
+        pos: u64,
+        edge: &Edge,
+        wire: &CompletionRecord,
+    ) -> Result<(), Error> {
+        let after = self.offer;
+        session.observe_rtl_completion(
+            b,
+            CompletionTransfer {
+                position: pos,
+                before: &edge.before,
+                sampled: &edge.sampled,
+                after: &after,
+                record: wire,
+            },
+            |id, addr| self.read_word(id, addr),
+        )
     }
     fn receive(
         &mut self,
@@ -367,12 +397,22 @@ impl Rtl {
             assert_eq!(self.completion, Some(held));
         }
         assert!(session.poll_completion()?.is_none());
-        let edge = self.ready(&[0; 216])?;
+        let (owner, pos) = session.completion_destination(b)?;
+        for (id, wrong) in [(owner.get() ^ 1, pos), (owner.get(), pos ^ 64)] {
+            let stalled = self.ready(id, wrong, &[0; 216])?;
+            assert_eq!(
+                stalled.sampled[32] & 1,
+                0,
+                "wrong completion destination took slot"
+            );
+            assert_eq!(self.completion, Some(held));
+        }
+        let edge = self.ready(owner.get(), pos, &[0; 216])?;
         let wire = edge.completion.expect("no completion on ready");
         assert_eq!(wire, held);
-        session.observe_record_take(b, &edge.before, &edge.sampled, &self.offer, &wire)?;
+        self.reconcile(session, b, pos, &edge, &wire)?;
         assert_eq!(self.completion, None);
-        let empty = self.ready(&[0; 216])?;
+        let empty = self.ready(owner.get(), pos, &[0; 216])?;
         assert!(empty.completion.is_none());
         assert_eq!(empty.sampled[32] & 1, 0);
         Ok(wire)
@@ -647,6 +687,7 @@ fn abort_outstanding_read(
     assert_eq!(rtl.completion, Some(held));
     let record = rtl.receive(session, &b)?;
     let done = session.poll_completion()?.unwrap();
+    rtl.return_completions(session)?;
     assert_eq!(done.record(), &record);
     assert_eq!(done.binding, b);
     assert_eq!(done.status, JoinStatus::Aborted);
@@ -725,6 +766,8 @@ fn drain_retired_read(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Loss {
     CorruptStable,
+    LostProducerRead,
+    WrongProducer,
     ResetStable,
     ResetInvalid,
 }
@@ -763,12 +806,14 @@ fn lost_completion(
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("member");
     let store = FreshMember::create_new(&path, id, 2 * LABEL_AREA_BYTES + 2 * FRAME_BYTES as u64)?;
-    let reset = loss != Loss::CorruptStable;
+    let reset = matches!(loss, Loss::ResetStable | Loss::ResetInvalid);
     let mut session = store.receipt_session(
         NonZeroU64::new(match loss {
             Loss::CorruptStable => 11,
             Loss::ResetStable => 12,
             Loss::ResetInvalid => 13,
+            Loss::LostProducerRead => 14,
+            Loss::WrongProducer => 15,
         })
         .unwrap(),
     )?;
@@ -818,7 +863,8 @@ fn lost_completion(
     if reset {
         control[32] = 8;
     }
-    let edge = rtl.ready(&control)?;
+    let (owner, pos) = session.completion_destination(&b)?;
+    let edge = rtl.ready(owner.get(), pos, &control)?;
     if reset {
         assert_eq!(edge.completion, None, "reset transferred a held record");
         assert_eq!(edge.sampled[32] & 9, 8);
@@ -826,12 +872,44 @@ fn lost_completion(
             session.observe_control(&edge.sampled),
             Err(Error::ReceiptSessionQuarantined)
         ));
+    } else if matches!(loss, Loss::LostProducerRead | Loss::WrongProducer) {
+        // The correct bytes transferred. Only the subsequent low-word read
+        // is lost or stale. Neither failure permits polling or a second take.
+        let wire = edge.completion.expect("not transferred");
+        assert_eq!(wire, held);
+        let after = rtl.offer;
+        let result = session.observe_rtl_completion(
+            &b,
+            CompletionTransfer {
+                position: pos,
+                before: &edge.before,
+                sampled: &edge.sampled,
+                after: &after,
+                record: &wire,
+            },
+            |id, addr| {
+                let word = rtl.read_word(id, addr)?;
+                if addr != 0x0d0 {
+                    return Ok(word);
+                }
+                if loss == Loss::WrongProducer {
+                    Ok(pos as u32)
+                } else {
+                    Err(io::Error::from(io::ErrorKind::TimedOut))
+                }
+            },
+        );
+        if loss == Loss::WrongProducer {
+            assert!(matches!(result, Err(Error::InvalidJoinTransfer)));
+        } else {
+            assert!(matches!(result,Err(Error::Io(e)) if e.kind()==io::ErrorKind::TimedOut));
+        }
     } else {
         let mut damaged = edge.completion.expect("not transferred");
         assert_eq!(damaged, held);
         damaged[28] ^= 1; // corrupt a reserved wire bit *after* RTL took the slot
         assert!(matches!(
-            session.observe_record_take(&b, &edge.before, &edge.sampled, &rtl.offer, &damaged),
+            rtl.reconcile(&mut session, &b, pos, &edge, &damaged),
             Err(Error::InvalidJoinCompletion)
         ));
     }
@@ -1026,6 +1104,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Invalid take counted the decision twice"
             );
             let completion = session.poll_completion()?.unwrap();
+            rtl.return_completions(&session)?;
             assert_eq!(completion.record(), &wire);
             assert_eq!(completion.binding, b);
             assert_eq!(completion.status, JoinStatus::Invalid);
@@ -1306,6 +1385,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert!(!rtl.arm(11)?);
         }
         let completion = session.poll_completion()?.unwrap();
+        rtl.return_completions(&session)?;
         assert_eq!(completion.record(), &record);
         assert_eq!(completion.binding, b);
         assert_eq!(
@@ -1417,7 +1497,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None,
         "unpolled success released writer"
     );
+    assert!(
+        !rtl.release(closing.get())?,
+        "unread completion permitted release"
+    );
     let done = next.poll_completion()?.unwrap();
+    assert!(
+        !rtl.release(closing.get())?,
+        "poll alone returned device credit"
+    );
+    rtl.return_completions(&next)?;
     assert_eq!(done.binding, binding);
     assert_eq!(done.status, JoinStatus::StableLocal);
     assert_eq!(done.record(), &record);
@@ -1453,7 +1542,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut drain = Rtl::open(sim.clone())?;
     drain_retired_read(&mut drain, id, key)?;
     drain.close()?;
-    for loss in [Loss::CorruptStable, Loss::ResetStable, Loss::ResetInvalid] {
+    for loss in [
+        Loss::CorruptStable,
+        Loss::ResetStable,
+        Loss::ResetInvalid,
+        Loss::LostProducerRead,
+        Loss::WrongProducer,
+    ] {
         // Independent fixtures, not a claimed recovery of the quarantined session.
         let mut separate = Rtl::open(sim.clone())?;
         lost_completion(&mut separate, id, key, loss)?;

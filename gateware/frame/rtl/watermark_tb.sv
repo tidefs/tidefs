@@ -12,6 +12,7 @@ module watermark_test;
   reg close_req=0, release_req=0;
   wire accepted, rejected, armed_now, closed_now, released_now;
   wire [63:0] command_consumer;
+  reg [63:0] completion_position=0;
   reg [63:0] command_position=0; wire [63:0] published_position;
   reg reg_write=0; reg [11:0] command_reg_address; reg [31:0] reg_data;
   reg [3:0] reg_strobe=15; wire reg_write_ok;
@@ -46,7 +47,7 @@ module watermark_test;
       word_write(12'h100,op[31:0],1); word_write(12'h104,op[63:32],1);
       word_write(12'h108,1,1);
       if (completion_offer !== {1'b1,256'd0,32'd0,32'd5,64'd1,op,session}) $fatal(1,"wrong abort");
-      completion_ready=1; tick; completion_ready=0;
+      completion_ready=1; tick; completion_ready=0; completion_position=completion_position+1;
     end
     if ({offer[390:387],completion_offer[512],read_offer[192]} !== 6'b010000)
       $fatal(1,"not idle or extra offer for %h",op);
@@ -105,8 +106,18 @@ module watermark_test;
     if (command_consumer!==0 || published_position!==1) $fatal(1,"commit moved consumer");
     for (n=1;n<=64;n=n+1) submit(n,1);
     if (command_consumer!==64) $fatal(1,"wrong consumer after one ring lap");
+    // A real lap of unacknowledged terminal records: even an authentic
+    // head must stall without spending a command or starting a read.
+    publish(65,1); registered[191:128]=65; command_position=64; command_valid=1; #1;
+    if ({accepted,rejected}!==2'b00) $fatal(1,"full completion ring admitted command");
+    tick; command_valid=0;
+    if (command_consumer!==64 || read_offer!==0) $fatal(1,"full completion ring spent a command");
+    read_word(12'h0d0,1,64); word_write(12'h0d8,65,1); word_write(12'h0dc,0,0);
+    word_write(12'h0d8,64,1); command_valid=1; #1;
+    if ({accepted,rejected}!==2'b00) $fatal(1,"low consumer word returned completion credit");
+    command_valid=0; word_write(12'h0dc,0,1);
     // Position zero aliases the same physical entry but is not position 64.
-    publish(63,0); publish(129,0); refuse_position(64,65);
+    publish(63,0); publish(129,0); refuse_position(65,65); // one past the committed window
     publish(128,1); refuse_position(0,65);
     command_position=64; registered[191:128]=65;
     command_valid=1; #1; if (accepted!==1) $fatal(1,"legal full ring denied");
@@ -121,6 +132,10 @@ module watermark_test;
     sideband[259]=1; tick; sideband=0; arm=1; tick; arm=0;
     dut.command_consumer=64'h7fff_ffff_ffff_ffff;
     dut.doorbell.published_position=64'h7fff_ffff_ffff_ffff;
+    // Last free completion position in an otherwise empty legal window.
+    completion_position=64'hffff_ffff_ffff_fffe;
+    dut.completion_producer=completion_position;
+    dut.completion_ack.published_position=completion_position;
     publish(64'h8000_0000_0000_0000,1);
     read_word(12'h059,0,0); read_word(12'h099,0,0); read_word(12'h098,1,0);
     reg_write=1; read_word(12'h058,0,0); reg_write=0;
@@ -132,6 +147,16 @@ module watermark_test;
     read_word(12'h05c,1,32'h8000_0000); read_word(12'h058,1,0); read_word(12'h05c,1,32'h8000_0000);
     read_word(12'h110,1,32'h8000_0000); read_word(12'h10c,1,0);
     read_word(12'h10d,0,0); reg_write=1; read_word(12'h110,0,0); reg_write=0;
+    word_write(12'h100,1,1); word_write(12'h104,0,1); word_write(12'h108,1,1);
+    if (!completion_offer[512]) $fatal(1,"last completion did not become valid");
+    completion_ready=1; read_word(12'h0d0,1,32'hffff_fffe); completion_ready=0;
+    read_word(12'h0d4,1,32'hffff_ffff); read_word(12'h0d0,1,32'hffff_ffff);
+    word_write(12'h0d8,32'hffff_ffff,1); word_write(12'h0dc,32'hffff_ffff,1);
+    publish(64'h8000_0000_0000_0001,1);
+    command_position=command_consumer; registered[191:128]=2; command_valid=1; #1;
+    if ({accepted,rejected}!==2'b00) $fatal(1,"completion exhaustion admitted command");
+    tick; command_valid=0;
+    if (completion_offer!==0 || read_offer!==0) $fatal(1,"exhausted ring started work");
     $display("Unsigned admission order holds across bit 63 and does not wrap at MAX"); $finish;
   end
 endmodule

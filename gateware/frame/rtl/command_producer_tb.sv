@@ -5,7 +5,7 @@ module command_producer_test;
   reg [11:0] producer_address; reg [31:0] producer_data; reg [3:0] producer_strobe;
   reg [63:0] consumer=0;
   wire [63:0] published_position; wire producer_write_ok;
-  tidefs_ring_producer dut(.*);
+  tidefs_ring_cursor dut(.device_position(consumer),.*);
   task tick; begin #1; clk=1; #1; clk=0; #1; end endtask
   task write_word(input [11:0] addr, input [31:0] data, input [3:0] mask,
                   input ok, input [63:0] expected); begin

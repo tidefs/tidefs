@@ -26,7 +26,7 @@ module verify_io_test;
   reg [5:0] response_bytes;
   reg [255:0] response_data;
   reg [192:0] pre_read;
-  reg completion_ready;
+  reg completion_ready; reg [63:0] completion_position;
   wire [512:0] completion_offer;
   reg [512:0] pre_completion;
   reg [454:0] before_edge;
@@ -55,7 +55,7 @@ module verify_io_test;
         close_req=1; command_valid=0; registration_valid=0; sideband=0;
       end else if ($sscanf(line,"R %h",control_session)==1) begin
         release_req=1; command_valid=0; registration_valid=0; sideband=0;
-      end else if ($sscanf(line,"D %h",sideband)==1) begin
+      end else if ($sscanf(line,"D %h %h %h",control_session,completion_position,sideband)==3) begin
         command_valid=0; registration_valid=0; completion_ready=1;
       end else if ($sscanf(line,"M %h %h %h %h %h %h %h",read_ready,response_valid,response_tag,response_address,response_bytes,response_data,sideband)==7) begin
         command_valid=0; registration_valid=0;

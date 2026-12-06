@@ -9,6 +9,7 @@ pub type JoinCommand = [u8; 128];
 pub(super) enum Position {
     Consumer,
     ReceiptConsumer,
+    CompletionProducer,
     Admission,
 }
 pub(super) fn read_position(
@@ -18,6 +19,7 @@ pub(super) fn read_position(
     let low = match position {
         Position::Consumer => 0x058,
         Position::ReceiptConsumer => 0x098,
+        Position::CompletionProducer => 0x0d0,
         Position::Admission => 0x10c,
     };
     let high = low + 4;
