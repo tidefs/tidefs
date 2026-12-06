@@ -607,6 +607,14 @@ normal polling or retrieve its receipt. There is no persistently supervised
 daemon or restart of the holder's admission gate. An unreachable holder with
 an outstanding pin can still block a writer indefinitely.
 
+The Linux checkpoint-failure test puts a directory where the worker needs
+to rename its checkpoint file. After the worker discards two temporary
+files, the reader gate is closed but the writer still has its original
+waiting ticket. Once the directory is removed, the same worker saves and
+returns the permit. Replaying that checkpoint yields the same release index;
+only after the release can the queued writer acquire. This exercises a failed
+rename, not a disk-full condition or a directory-sync failure after rename.
+
 The loopback crash test runs the reader in a separate process with its own
 credential, alongside three voter processes and a writer in the test parent.
 The parent queues the writer, kills the serving voter and lets a staged read

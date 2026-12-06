@@ -34,6 +34,24 @@ Proof. simpl. destruct (_ && _) eqn:E; [|discriminate]. apply andb_true_iff in E
 Theorem worker_receipt_final cap hist p i es : fold_left (step cap hist) es (Reported p i)=Reported p i.
 Proof. induction es; simpl; auto. Qed.
 
+(* The first submission of one newly selected, drained permit. Results are
+   the completed checkpoint calls for that permit, not sightings of its file:
+   a failed directory sync is a failure even if the rename is already visible.
+   Cancellation/pacing contributes no result. Later network retries are outside
+   this prefix and can submit the same checkpointed permit again. *)
+Fixpoint first_submission (p:permit) (saves:list bool) : option permit :=
+ match saves with nil => None | true::_ => Some p | false::rest => first_submission p rest end.
+Lemma first_submission_exact p saves q : first_submission p saves = Some q <-> In true saves /\ q=p.
+Proof. induction saves as [|[|] rest IH]; simpl; intuition congruence. Qed.
+Definition reply_after_save cap hist p saves k i := match first_submission p saves with
+ | Some q => step cap hist (Holding q) (Ack k i) | None => Holding p end.
+Theorem report_requires_saved_permit_and_release cap hist p saves k i q j :
+ reply_after_save cap hist p saves k i=Reported q j ->
+ In true saves /\ q=p /\ k=key p /\ j=i /\ round p<i /\ In (Returned k i) hist.
+Proof. unfold reply_after_save. destruct (first_submission p saves) as [sent|] eqn:E; [|discriminate].
+ apply first_submission_exact in E as [S ->]. intro R. split; [exact S|].
+ exact (worker_ack_exact _ _ _ _ _ _ _ R). Qed.
+
 (* This flag describes the token held by one worker, not the current serial
    in the holder's registration slot. Reporting consumes that token. *)
 Definition owns_watch s := match s with Reported _ _=>false | _=>true end.

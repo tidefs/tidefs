@@ -310,3 +310,116 @@ async fn lost_return_reply_does_not_block_the_next_grants_watch() {
     assert!(second.index > next.view.applied_index);
     assert_eq!(current.run().await, second);
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_checkpoint_keeps_writer_waiting_until_same_worker_retries() {
+    use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
+    use std::mem::MaybeUninit;
+    use tidefs_delegation_rpc::ReturnPermit;
+
+    let _exclusive = ELECTION_EXPERIMENT.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (roots, c, ca) = credentials();
+    let trio = Trio::start(dir.path(), 1, &ca, &c);
+    let reader_dir = tempfile::tempdir().unwrap();
+    let h = Holder::start(
+        reader_dir.path(),
+        reader_scope(),
+        roots.clone(),
+        vec![c[7].cert.clone()],
+        c[7].key.clone_key(),
+    )
+    .unwrap();
+    let w = Holder::start(
+        dir.path(),
+        scope(),
+        roots.clone(),
+        vec![c[6].cert.clone()],
+        c[6].key.clone_key(),
+    )
+    .unwrap();
+    let reader = trio.client(&roots, &c[7]);
+    let writer = trio.client(&roots, &c[6]);
+    let (id, TryGrant::Granted(o)) =
+        retry(async |i| reader.try_acquire(i, &h, Access::Read, Nz::MIN).await).await
+    else {
+        panic!("reader not granted")
+    };
+    let mut worker = reader.recall_worker(&h, o, id).unwrap();
+    let queue = async || {
+        retry(async |i| writer.queue_writer(i, &w, Nz::MIN).await)
+            .await
+            .1
+    };
+    let QueueResult::Waiting(ticket) = queue().await else {
+        panic!("writer bypassed reader")
+    };
+
+    // Only the worker writes here. A regular checkpoint file cannot replace
+    // a directory, even when the guest runs as root. No permission or clock race.
+    let marker = fs::read_dir(reader_dir.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(marker.extension().unwrap(), "once");
+    let slot = marker.with_extension("returned");
+    fs::create_dir(&slot).unwrap();
+    let watch = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+    inotify::add_watch(&watch, reader_dir.path(), WatchFlags::DELETE).unwrap();
+    let failures = async {
+        let mut buf = [MaybeUninit::uninit(); 512];
+        let mut events = inotify::Reader::new(watch, &mut buf);
+        for _ in 0..2 {
+            loop {
+                match events.next() {
+                    Ok(event) => {
+                        assert_eq!(event.events(), ReadFlags::DELETE);
+                        break;
+                    }
+                    Err(rustix::io::Errno::AGAIN) => sleep(Duration::from_millis(10)).await,
+                    Err(e) => panic!("checkpoint directory watch failed: {e}"),
+                }
+            }
+        }
+    };
+    timeout(Duration::from_secs(8), async {
+        tokio::select! {
+            r = worker.run() => panic!("worker reported release with an unsaved permit: {r:?}"),
+            () = failures => (),
+        }
+    })
+    .await
+    .expect("worker did not retry the failed checkpoint");
+    assert!(slot.is_dir());
+    assert!(h.begin(o.serial, Access::Read).is_err());
+    assert_eq!(queue().await, QueueResult::Waiting(ticket));
+
+    // Resume the same worker, not a new holder or a manual release sender.
+    fs::remove_dir(&slot).unwrap();
+    let done = timeout(Duration::from_secs(12), worker.run())
+        .await
+        .unwrap();
+    let saved = ReturnPermit::recover(
+        reader_dir.path(),
+        reader_scope(),
+        o.serial,
+        roots,
+        vec![c[7].cert.clone()],
+        c[7].key.clone_key(),
+    )
+    .unwrap();
+    assert_eq!(saved.binding().0, &done.recall);
+    assert_eq!(
+        retry(async |i| reader.finish_return(i, &saved).await)
+            .await
+            .1,
+        done.index
+    );
+    let QueueResult::Granted(g) = queue().await else {
+        panic!("committed return did not unblock writer")
+    };
+    assert!(done.index > ticket && g.view.applied_index > done.index);
+}
