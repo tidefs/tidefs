@@ -8,8 +8,9 @@
 mod kernel_check;
 
 mod block_device_validation;
+mod block_projection;
+mod flush_receipt;
 mod shutdown;
-mod storage_backend;
 mod ublk_completion;
 mod ublk_control_open;
 mod ublk_io;
@@ -71,7 +72,8 @@ use tidefs_ublk_abi::{
 };
 
 use crate::block_device_validation::run_block_device_appearance_validation;
-use crate::storage_backend::BlockVolumeStorageBackend;
+// The daemon and tidefsctl use the library’s storage backends.
+use tidefs_block_volume_adapter_daemon::storage_backend::{self, BlockVolumeStorageBackend};
 use crate::ublk_control_open::{
     run_ublk_acceptance_harness, run_ublk_control_add_del_dev_boundary,
     run_ublk_control_add_dev_boundary, run_ublk_control_open_preflight,
@@ -2164,7 +2166,11 @@ mod tests {
         assert_eq!(report.params.discard.max_write_zeroes_sectors, 2048);
         assert_eq!(report.params.seg.max_segment_size, 1024 * 1024);
         assert_eq!(report.params.seg.max_segments, 1);
-        assert!((report.params.basic.attrs & UBLK_ATTR_FUA) != 0);
+        assert_ne!(
+            report.params.basic.attrs & tidefs_ublk_abi::UBLK_ATTR_VOLATILE_CACHE,
+            0
+        );
+        assert_eq!(report.params.basic.attrs & UBLK_ATTR_FUA, 0);
         assert!(!report.params_set_ioctl_issued);
     }
 

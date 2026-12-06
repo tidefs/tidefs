@@ -139,9 +139,6 @@ impl From<std::io::Error> for BackendError {
     }
 }
 
-#[path = "flush_receipt.rs"]
-pub(crate) mod flush_receipt;
-
 #[path = "canonical_volume.rs"]
 mod canonical_volume;
 pub use canonical_volume::CanonicalVolumeBackend;
@@ -1024,7 +1021,7 @@ mod ublk_io_backend_tests {
     use super::*;
     use tidefs_block_volume_adapter_core::{BlockVolumeGeometryRecord, BlockVolumeId};
     use tidefs_block_volume_adapter_ublk_control_runtime::ublk_io::{
-        dispatch_io, UblkIoDescriptor,
+        dispatch_io, UblkIoDescriptor, UblkIoOp,
     };
     use tidefs_ublk_abi::{
         UBLK_IO_OP_DISCARD, UBLK_IO_OP_FLUSH, UBLK_IO_OP_READ, UBLK_IO_OP_WRITE,
@@ -1046,7 +1043,11 @@ mod ublk_io_backend_tests {
             op_flags: op as u32,
             count_or_zones: sector_count,
             start_sector,
-            addr: 0x1000_0000,
+            addr: if UblkIoOp::from_opcode(op).expects_buffer() {
+                0x1000_0000
+            } else {
+                0
+            },
         };
         UblkIoDescriptor::from_desc(0, 0, &raw)
     }
