@@ -3,10 +3,17 @@
 pub(super) fn verified(
     receipt: bool,
     deleted: bool,
+    tail: bool,
     old: u64,
     target: u64,
     before: Option<u64>,
     after: Option<u64>,
 ) -> bool {
-    receipt && old > 0 && target > old && before == Some(old) && after == Some(target) && deleted
+    receipt
+        && old > 0
+        && target > old
+        && before == Some(old)
+        && after == Some(target)
+        && tail
+        && deleted
 }
