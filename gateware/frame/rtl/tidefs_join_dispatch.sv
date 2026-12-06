@@ -36,8 +36,8 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   input wire arm, close_req, release_req, input wire [63:0] control_session,
   output wire armed_now, closed_now, released_now,
   input wire [63:0] command_position, output reg [63:0] command_consumer,
-  input wire reg_write, consumer_read, input wire [11:0] command_reg_address,
-  output wire consumer_read_ok, output wire [31:0] consumer_read_data,
+  input wire reg_write, reg_read, input wire [11:0] command_reg_address,
+  output wire reg_read_ok, output wire [31:0] reg_read_data,
   input wire [31:0] reg_data, input wire [3:0] reg_strobe,
   output wire reg_write_ok, output wire [63:0] published_position,
   input wire [1023:0] proposed, registered, input wire [127:0] dataset,
@@ -78,14 +78,20 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
                       lifecycle==DRAINING && offer[389] && reads_drained && !command_valid;
   // Reads return a single pre-edge word; they never consume a descriptor.
   wire control_access=enabled && addressed && !arm && !close_req && !release_req;
-  wire read_low=command_reg_address==12'h058, read_high=command_reg_address==12'h05c;
-  assign consumer_read_ok=control_access && lifecycle!=DISARMED && consumer_read && !reg_write &&
-                          (read_low || read_high);
-  assign consumer_read_data=!consumer_read_ok ? 32'd0 :
-                            read_low ? command_consumer[31:0] : command_consumer[63:32];
+  // One-past the last ring decision, NOT the operation-ID watermark. Only
+  // a held pre-admission error has a decision ahead of its ring consumer.
+  reg invalid_pending;
+  wire [63:0] decided_position=invalid_pending ? command_consumer+64'd1 : command_consumer;
+  wire read_cursor=command_reg_address==12'h058 || command_reg_address==12'h05c;
+  wire read_decided=command_reg_address==12'h10c || command_reg_address==12'h110;
+  wire [63:0] position_data=read_decided ? decided_position : command_consumer;
+  wire read_high=command_reg_address==12'h05c || command_reg_address==12'h110;
+  assign reg_read_ok=control_access && lifecycle!=DISARMED && reg_read && !reg_write &&
+                     (read_cursor || read_decided);
+  assign reg_read_data=!reg_read_ok ? 32'd0 : read_high ? position_data[63:32] : position_data[31:0];
   wire producer_ok, abort_ok, abort_trigger;
   tidefs_abort_registers abort_regs(.clk(clk), .clear(!enabled || armed_now || lifecycle==DISARMED || released_now),
-    .write_enabled(control_access && lifecycle!=DISARMED && reg_write && !consumer_read),
+    .write_enabled(control_access && lifecycle!=DISARMED && reg_write && !reg_read),
     .address(command_reg_address), .strobe(reg_strobe), .data(reg_data),
     .write_ok(abort_ok), .trigger(abort_trigger), .operation(abort_operation));
   // Only an already pending Join owns the current watermark. A stale trigger
@@ -94,7 +100,7 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   assign reg_write_ok=producer_ok || abort_ok;
   // Dispatch uses the committed producer from before the edge.
   tidefs_command_producer doorbell(.clear(!enabled || armed_now),
-    .open_session(lifecycle==OPEN && !closed_now), .addressed(control_access && !consumer_read),
+    .open_session(lifecycle==OPEN && !closed_now), .addressed(control_access && !reg_read),
     .producer_address(command_reg_address), .producer_strobe(reg_strobe), .producer_data(reg_data),
     .producer_write(reg_write), .producer_write_ok(producer_ok), .*);
   wire at_head=command_position==command_consumer && command_consumer<published_position;
@@ -111,7 +117,6 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   tidefs_join_dispatch dispatch(.slot_idle(offer[389]), .sideband(reply), .*);
   // An unconfirmed proposal can be refused, but cannot occupy the slot or
   // retire a command. Only the stored entry owns a future error completion.
-  reg invalid_pending;
   reg [191:0] invalid_owner;
   always @(posedge clk) begin
     if (sideband[259] || completion_take) invalid_pending<=0;

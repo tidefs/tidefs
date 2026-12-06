@@ -138,6 +138,24 @@ a command completed. Those transitions still require the corresponding
 admission or completion transfer. The register checks assume ordered reads
 and a fresh ID for each session; they do not establish PCIe ordering.
 
+**Admission position (`0x10c` low, `0x110` high).** This is the one-past
+ring position of the last command the slot accepted or rejected as a stored
+malformed head. It is zero in a fresh session. It counts entries, not
+operation IDs; a dropped preparation can leave a gap in IDs without moving
+this position. Read it with the same high/low/high retry as the consumer.
+
+For example, if entry 7 is malformed, the admission position becomes 8
+while the consumer stays at 7. When the `Invalid` completion transfers,
+the consumer catches up to 8. The admission position does not move again.
+An altered copy of a queued descriptor does not move either register.
+
+For a successful start, `ReceiptSession::observe_rtl_start` requires both a
+matching start-edge sample and an admission position exactly one past the
+file head. A lost register read leaves the head and its receipt untouched.
+The single-slot adapter can retry with the saved edge in the same live
+session; it must not dispatch another command in between. Reading either
+position alone does not establish admission or durable storage.
+
 **Abort an admitted Join.** `ReceiptSession::write_abort` suppresses new
 storage receipts for that binding and sends three ordered, full 32-bit writes
 for the addressed session: operation low at `0x100`, operation high at `0x104`,

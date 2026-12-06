@@ -6,21 +6,29 @@ use tidefs_canonical_frame::{Kind, FRAME_BYTES};
 pub type JoinCommand = [u8; 128];
 // A racing carry invalidates the low sample. Never return a guessed value
 // or spin forever if the transport cannot supply a coherent observation.
-const CONSUMER_LOW: u16 = 0x058;
-const CONSUMER_HIGH: u16 = 0x05c;
-pub(super) fn read_consumer(
+pub(super) enum Position {
+    Consumer,
+    Admission,
+}
+pub(super) fn read_position(
+    position: Position,
     mut word: impl FnMut(u16) -> std::io::Result<u32>,
 ) -> std::io::Result<u64> {
+    let low = match position {
+        Position::Consumer => 0x058,
+        Position::Admission => 0x10c,
+    };
+    let high = low + 4;
     for _ in 0..3 {
-        let hi = word(CONSUMER_HIGH)?;
-        let lo = word(CONSUMER_LOW)?;
-        if word(CONSUMER_HIGH)? == hi {
+        let hi = word(high)?;
+        let lo = word(low)?;
+        if word(high)? == hi {
             return Ok((u64::from(hi) << 32) | u64::from(lo));
         }
     }
     Err(std::io::Error::new(
         std::io::ErrorKind::WouldBlock,
-        "unstable command consumer",
+        "unstable command ring position",
     ))
 }
 
@@ -114,7 +122,7 @@ impl CommandQueue {
 
 #[cfg(test)]
 mod consumer_tests {
-    use super::read_consumer;
+    use super::{read_position, Position};
     use std::io;
 
     #[test]
@@ -130,7 +138,7 @@ mod consumer_tests {
             (0x5c, 0x8000_0000),
         ]
         .into_iter();
-        let value = read_consumer(|address| {
+        let value = read_position(Position::Consumer, |address| {
             let (expected, word) = words.next().unwrap();
             assert_eq!(address, expected);
             Ok(word)
@@ -143,14 +151,14 @@ mod consumer_tests {
     #[test]
     fn failed_consumer_reads_return_no_partial_cursor() {
         let mut calls = 0;
-        let err = read_consumer(|_| {
+        let err = read_position(Position::Consumer, |_| {
             calls += 1;
             Ok(calls)
         })
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(calls, 9);
-        let err = read_consumer(|address| match address {
+        let err = read_position(Position::Consumer, |address| match address {
             0x5c => Ok(0),
             _ => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
         })

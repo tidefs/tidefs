@@ -397,13 +397,30 @@ impl ReceiptSession {
     /// on a refused or lost read. Do not mix sessions or synthesize zeroes.
     pub fn read_command_consumer(
         &self,
+        word: impl FnMut(NonZeroU64, u16) -> io::Result<u32>,
+    ) -> Result<u64, Error> {
+        self.read_position(command::Position::Consumer, word)
+    }
+
+    /// One-past the last decided ring entry. This includes malformed stored
+    /// heads whose Invalid completion has not transferred. Not an operation ID.
+    pub fn read_admission_position(
+        &self,
+        word: impl FnMut(NonZeroU64, u16) -> io::Result<u32>,
+    ) -> Result<u64, Error> {
+        self.read_position(command::Position::Admission, word)
+    }
+
+    fn read_position(
+        &self,
+        position: command::Position,
         mut word: impl FnMut(NonZeroU64, u16) -> io::Result<u32>,
     ) -> Result<u64, Error> {
         self.live()?;
         if self.drain == Drain::Released {
             return Err(Error::ReceiptSessionDraining);
         }
-        let observed = command::read_consumer(|address| word(self.id, address))?;
+        let observed = command::read_position(position, |address| word(self.id, address))?;
         let (producer, consumer) = self.command_positions();
         if !(consumer..=producer).contains(&observed) {
             return Err(Error::InvalidJoinTransfer);
@@ -575,6 +592,30 @@ impl ReceiptSession {
         // that won the race with the abort still belongs to the admitted Join.
         self.admit(index);
         Ok(())
+    }
+
+    /// Reconcile a captured successful RTL start with a later, addressed
+    /// register read. For this single-slot adapter no other command may be
+    /// dispatched between the edge and this check. A decision alone is not
+    /// admission: observe_start still checks the exact stored head and pins.
+    pub fn observe_rtl_start(
+        &mut self,
+        record: &JoinCommand,
+        before: u8,
+        sampled: &VerifyInput,
+        after: u8,
+        word: impl FnMut(NonZeroU64, u16) -> io::Result<u32>,
+    ) -> Result<(), Error> {
+        self.observe_control(sampled)?; // destructive reset wins even if reads fail
+        let head = self.commands.positions().1;
+        let decided = self.read_admission_position(word)?;
+        if decided == head {
+            return Err(Error::ReceiptNotAdmitted);
+        }
+        if head.checked_add(1) != Some(decided) {
+            return Err(Error::InvalidJoinTransfer);
+        }
+        self.observe_start(record, before, sampled, after)
     }
 
     fn admit(&mut self, index: usize) {

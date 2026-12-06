@@ -15,7 +15,7 @@ module watermark_test;
   reg [63:0] command_position=0; wire [63:0] published_position;
   reg reg_write=0; reg [11:0] command_reg_address; reg [31:0] reg_data;
   reg [3:0] reg_strobe=15; wire reg_write_ok;
-  reg consumer_read=0; wire consumer_read_ok; wire [31:0] consumer_read_data;
+  reg reg_read=0; wire reg_read_ok; wire [31:0] reg_read_data;
   reg [63:0] session=64'h8000000000000001;
   tidefs_join_slot dut(.proposed(registered),.control_session(session),.registration_valid(1'b1),
     .stored_match(1'b1),.dataset(128'd0),.payload_len(32'd0),.read_ready(1'b0),
@@ -60,9 +60,9 @@ module watermark_test;
       $fatal(1,"bad ring position spent credit");
   end endtask
   task read_word(input [11:0] addr,input ok,input [31:0] want); begin
-    command_reg_address=addr; consumer_read=1; #1;
-    if ({consumer_read_ok,consumer_read_data}!=={ok,want}) $fatal(1,"consumer register %h",addr);
-    tick; consumer_read=0;
+    command_reg_address=addr; reg_read=1; #1;
+    if ({reg_read_ok,reg_read_data}!=={ok,want}) $fatal(1,"position register %h",addr);
+    tick; reg_read=0;
   end endtask
   integer n;
   initial begin
@@ -113,6 +113,8 @@ module watermark_test;
     submit(0,0); submit(64'h7fffffffffffffff,1); submit(64'h8000000000000000,1);
     submit(64'h7fffffffffffffff,0); submit(64'hffffffffffffffff,1);
     submit(64'hffffffffffffffff,0); submit(0,0); submit(1,0);
+    // Operation ID is exhausted; only 67 ring entries were decided.
+    read_word(12'h10c,1,67); read_word(12'h110,1,0);
     // Seed a legal empty ring just before carry; use a genuine admission to
     // advance it. The read on the admission edge must sample the old low word.
     sideband[259]=1; tick; sideband=0; arm=1; tick; arm=0;
@@ -127,6 +129,8 @@ module watermark_test;
     read_word(12'h058,1,32'hffff_ffff); command_valid=0;
     read_word(12'h05c,1,32'h8000_0000); // high changed: discard entire sample
     read_word(12'h05c,1,32'h8000_0000); read_word(12'h058,1,0); read_word(12'h05c,1,32'h8000_0000);
+    read_word(12'h110,1,32'h8000_0000); read_word(12'h10c,1,0);
+    read_word(12'h10d,0,0); reg_write=1; read_word(12'h110,0,0); reg_write=0;
     $display("Unsigned admission order holds across bit 63 and does not wrap at MAX"); $finish;
   end
 endmodule

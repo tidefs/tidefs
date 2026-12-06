@@ -15,7 +15,7 @@ module verify_io_test;
   reg reg_write; reg [11:0] command_reg_address; reg [31:0] reg_data;
   reg [3:0] reg_strobe; wire reg_write_ok;
   wire [1725:0] sample;
-  reg consumer_read; wire consumer_read_ok; wire [31:0] consumer_read_data; reg [31:0] sampled_word;
+  reg reg_read; wire reg_read_ok; wire [31:0] reg_read_data; reg [31:0] sampled_word;
   wire accepted, rejected, armed_now, closed_now, released_now;
   reg arm, close_req, release_req; reg [63:0] control_session;
   wire [454:0] offer;
@@ -36,9 +36,9 @@ module verify_io_test;
   reg [6:0] disposition;
   integer rc;
   initial begin
-    consumer_read=0; reg_write=0; arm=0; close_req=0; release_req=0; completion_ready=0; read_ready=0; response_valid=0; command_valid=0; registration_valid=0; sideband=1726'd1 << 259; #1; clk=1; #1; clk=0;
+    reg_read=0; reg_write=0; arm=0; close_req=0; release_req=0; completion_ready=0; read_ready=0; response_valid=0; command_valid=0; registration_valid=0; sideband=1726'd1 << 259; #1; clk=1; #1; clk=0;
     forever begin
-      consumer_read=0; reg_write=0; arm=0; close_req=0; release_req=0; completion_ready=0; read_ready=0; response_valid=0;
+      reg_read=0; reg_write=0; arm=0; close_req=0; release_req=0; completion_ready=0; read_ready=0; response_valid=0;
       rc=$fgets(line,32'h80000000);
       if (rc==0) begin $finish; end
       else if (rc==433) begin
@@ -47,7 +47,7 @@ module verify_io_test;
       end else if ($sscanf(line,"A %h %h",control_session,sideband)==2) begin
         arm=1; command_valid=0; registration_valid=0;
       end else if ($sscanf(line,"G %h %h",control_session,command_reg_address)==2) begin
-        consumer_read=1; command_valid=0; registration_valid=0; sideband=0;
+        reg_read=1; command_valid=0; registration_valid=0; sideband=0;
       end else if ($sscanf(line,"W %h %h %h %h %h",control_session,command_reg_address,reg_strobe,reg_data,sideband)==5) begin
         reg_write=1; command_valid=0; registration_valid=0;
       end else if ($sscanf(line,"Q %h",control_session)==1) begin
@@ -63,7 +63,7 @@ module verify_io_test;
         if ($sscanf(line,"C %h %h %h %h %h %h %h %h",registration_valid,stored_match,command_position,proposed,registered,dataset,payload_len,sideband)!=8)
           $fatal(1,"malformed command transaction");
       end
-      #1; before_edge=offer; sampled=sample; pre_read=read_offer; pre_completion=completion_offer; sampled_word=consumer_read_data; disposition={consumer_read_ok,reg_write_ok,released_now,closed_now,armed_now,rejected,accepted}; clk=1; #1; clk=0;
+      #1; before_edge=offer; sampled=sample; pre_read=read_offer; pre_completion=completion_offer; sampled_word=reg_read_data; disposition={reg_read_ok,reg_write_ok,released_now,closed_now,armed_now,rejected,accepted}; clk=1; #1; clk=0;
       $display("%0114h %0114h %0432h %h %049h %049h %0129h %0129h %08h %016h",before_edge,offer,sampled,disposition,pre_read,read_offer,pre_completion,completion_offer,sampled_word,published_position); $fflush();
     end
   end

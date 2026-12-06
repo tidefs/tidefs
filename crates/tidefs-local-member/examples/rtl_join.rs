@@ -68,6 +68,7 @@ fn record(s: &str) -> io::Result<Option<CompletionRecord>> {
 }
 struct Edge {
     before: VerifyOffer,
+    after_control: u8,
     sampled: VerifyInput,
     read: Option<Read>,
     completion: Option<CompletionRecord>,
@@ -167,6 +168,7 @@ impl Rtl {
         self.completion = record(next_completion)?;
         Ok(Edge {
             before,
+            after_control: ctl(&self.offer),
             sampled,
             completion: incoming,
             read: Read::parse(read)?,
@@ -230,19 +232,36 @@ impl Rtl {
         })?;
         transfer.ok_or(Error::InvalidJoinTransfer)
     }
-    fn consumer_word(&mut self, owner: NonZeroU64, address: u16) -> io::Result<u32> {
+    fn read_word(&mut self, owner: NonZeroU64, address: u16) -> io::Result<u32> {
         let edge = self.edge(format!("G {:016x} {address:03x}", owner.get()).into_bytes())?;
         match edge.disposition {
             64 => Ok(edge.word),
             0 if edge.word == 0 => Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "consumer read refused",
+                "register read refused",
             )),
-            _ => Err(io::Error::other("bad consumer read response")),
+            _ => Err(io::Error::other("bad register read response")),
         }
     }
     fn consumer(&mut self, session: &ReceiptSession) -> Result<u64, Error> {
-        session.read_command_consumer(|id, address| self.consumer_word(id, address))
+        session.read_command_consumer(|id, address| self.read_word(id, address))
+    }
+    fn decided(&mut self, session: &ReceiptSession) -> Result<u64, Error> {
+        session.read_admission_position(|id, address| self.read_word(id, address))
+    }
+    fn observe_start(
+        &mut self,
+        session: &mut ReceiptSession,
+        record: &JoinCommand,
+        edge: &Edge,
+    ) -> Result<(), Error> {
+        session.observe_rtl_start(
+            record,
+            ctl(&edge.before),
+            &edge.sampled,
+            edge.after_control,
+            |id, address| self.read_word(id, address),
+        )
     }
     fn publish(&mut self, (owner, position): (NonZeroU64, u64)) -> io::Result<()> {
         let session = owner.get();
@@ -495,7 +514,27 @@ fn abort_outstanding_read(
         session.read_staging_beat(tag(&b), rtl.request.unwrap().address),
         Err(Error::ReceiptNotAdmitted)
     ));
-    session.observe_start(&cmd, ctl(&start.before), &start.sampled, ctl(&rtl.offer))?;
+    // The start snapshot is genuine. A lost read of the admission register
+    // is still not permission to hand off a receipt or consume the file head.
+    let unread = session.observe_rtl_start(
+        &cmd,
+        ctl(&start.before),
+        &start.sampled,
+        start.after_control,
+        |owner, address| {
+            if address == 0x10c {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            rtl.read_word(owner, address)
+        },
+    );
+    assert!(matches!(unread,Err(Error::Io(e)) if e.kind()==io::ErrorKind::Interrupted));
+    assert_eq!(session.command_positions(), (1, 0));
+    assert!(matches!(
+        session.post_receipt(&b, &local),
+        Err(Error::ReceiptNotAdmitted)
+    ));
+    rtl.observe_start(session, &cmd, &start)?;
     // Forge the correct tag and ABORT at the auxiliary input. Neither the
     // verifier nor the staging reader may obey it, even before read issue.
     let mut bypass = start.sampled;
@@ -706,12 +745,7 @@ fn lost_completion(
         ));
     } else {
         assert_eq!(admitted.disposition, 1);
-        session.observe_start(
-            &command,
-            ctl(&admitted.before),
-            &admitted.sampled,
-            ctl(&rtl.offer),
-        )?;
+        rtl.observe_start(&mut session, &command, &admitted)?;
         finish_hash(rtl, &mut session, &b, &command, &local)?;
     }
     let positions = session.command_positions();
@@ -888,9 +922,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // producer stored. A repaired copy must not start this write.
             let repaired = rtl.descriptor(&registration.expected, &registration, true, &aux)?;
             assert_eq!(repaired.disposition, 2);
+            assert_eq!(rtl.decided(&session)?, before.1);
             assert!(rtl.request.is_none() && rtl.completion.is_none());
             let edge = rtl.descriptor(&head, &registration, true, &aux)?;
             assert_eq!(edge.disposition, 2);
+            assert_eq!(
+                rtl.decided(&session)?,
+                before.1 + 1,
+                "stored Invalid missing from admission position"
+            );
+            assert_eq!(rtl.consumer(&session)?, before.1);
+            // Its stored bytes alias a retired command. Even with the correct
+            // position, a held rejection is not a start for this registration.
+            assert!(rtl
+                .observe_start(&mut session, &registration.expected, &edge)
+                .is_err());
             assert_eq!(edge.read, None);
             assert_eq!(rtl.request, None);
             assert_eq!(edge.sampled[32] & 4, 0);
@@ -916,6 +962,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let wire = rtl.receive(&mut session, &b)?;
             assert_eq!(rtl.consumer(&session)?, session.command_positions().1);
             assert_eq!(session.command_positions(), (before.0, before.1 + 1));
+            assert_eq!(
+                rtl.decided(&session)?,
+                before.1 + 1,
+                "Invalid take counted the decision twice"
+            );
             let completion = session.poll_completion()?.unwrap();
             assert_eq!(completion.record(), &wire);
             assert_eq!(completion.binding, b);
@@ -945,7 +996,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 assert_eq!(ctl(&rtl.offer), 4);
                 assert!(rtl.completion.is_none());
                 assert!(matches!(
-                    session.observe_start(&head, ctl(&edge.before), &edge.sampled, ctl(&rtl.offer)),
+                    rtl.observe_start(&mut session, &head, &edge),
                     Err(Error::ReceiptNotAdmitted)
                 ));
                 Ok(())
@@ -967,7 +1018,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let admitted = rtl.descriptor(&head, &registration, true, &aux)?;
         assert_eq!(admitted.disposition, 1);
-        let start = admitted.sampled;
         // RTL admission alone is insufficient: until the file session observes
         // that edge, even a correctly addressed read must fail.
         let base = u64::from_le_bytes(command[24..32].try_into().unwrap());
@@ -975,7 +1025,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             session.read_staging_beat(tag(&b), base),
             Err(Error::ReceiptNotAdmitted)
         ));
-        session.observe_start(&head, ctl(&admitted.before), &start, ctl(&rtl.offer))?;
+        if case == Late {
+            // Both are legal positions in the published window, but neither
+            // acknowledges exactly this start. Inject only the low read word.
+            for (wrong, expected_no_progress) in [(cursor, true), (cursor + 2, false)] {
+                let result = session.observe_rtl_start(
+                    &head,
+                    ctl(&admitted.before),
+                    &admitted.sampled,
+                    admitted.after_control,
+                    |owner, addr| {
+                        let word = rtl.read_word(owner, addr)?;
+                        Ok(if addr == 0x10c { wrong as u32 } else { word })
+                    },
+                );
+                if expected_no_progress {
+                    assert!(matches!(result, Err(Error::ReceiptNotAdmitted)));
+                } else {
+                    assert!(matches!(result, Err(Error::InvalidJoinTransfer)));
+                }
+                assert_eq!(session.command_positions().1, cursor);
+            }
+        }
+        rtl.observe_start(&mut session, &head, &admitted)?;
         assert_eq!(rtl.consumer(&session)?, session.command_positions().1);
         if case == Abort {
             // last submitted head is in flight, its image is still needed
@@ -1146,6 +1218,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     rtl.expect_stale(&earlier.expected, &earlier)?; // released, not yet armed
     assert!(rtl.arm(fresh.get())?);
     assert_eq!(rtl.published, 0);
+    assert_eq!(rtl.decided(&next)?, 0);
     rtl.publish(next.command_publication()?)?;
     rtl.expect_stale(&earlier.expected, &earlier)?;
     let admitted = rtl.descriptor(
@@ -1155,12 +1228,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &[0; 216],
     )?;
     assert_eq!(admitted.disposition, 1);
-    next.observe_start(
-        &command,
-        ctl(&admitted.before),
-        &admitted.sampled,
-        ctl(&rtl.offer),
-    )?;
+    rtl.observe_start(&mut next, &command, &admitted)?;
     finish_hash(&mut rtl, &mut next, &binding, &command, &local)?;
     // Close with a good result still held, and isolate the unread-completion
     // check: the matching receipt has already been consumed in this session.
@@ -1170,7 +1238,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     next.observe_close(closing)?;
     assert_eq!(rtl.consumer(&next)?, 1); // readable during drain; result still held
     assert_eq!(
-        rtl.consumer_word(release, 0x58).unwrap_err().kind(),
+        rtl.read_word(release, 0x58).unwrap_err().kind(),
         io::ErrorKind::PermissionDenied
     );
     assert!(matches!(
@@ -1191,7 +1259,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(rtl.release(id2.get())?);
     next.observe_release(id2)?;
     assert_eq!(
-        rtl.consumer_word(id2, 0x58).unwrap_err().kind(),
+        rtl.read_word(id2, 0x58).unwrap_err().kind(),
         io::ErrorKind::PermissionDenied
     );
     assert!(matches!(
