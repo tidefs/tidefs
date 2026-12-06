@@ -39,3 +39,25 @@ Proof. unfold deliver. rewrite andb_true_iff,witnessed_exact.
  assert (filter (touches 0 0) rows=[]).
  { induction rows as [|r rs IH]; simpl; auto. }
  rewrite H. simpl. tauto. Qed.
+
+(* The retained maximum is computed over every checked row, even on a
+   zero-length read. Row identities abstract full authenticated references;
+   version extracts the log index carried by such a reference. *)
+Definition map_index (version:row->nat) rows :=
+ fold_left (fun high r=>Nat.max high (version r)) rows 0.
+Lemma accumulated_index_exact version rows high applied :
+ fold_left (fun high (r:row)=>Nat.max high (version r)) rows high<=applied <->
+ high<=applied /\ Forall (fun r=>version r<=applied) rows.
+Proof. revert high. induction rows as [|r rs IH]; intro high; simpl.
+ - split; [intro B; split; [exact B|constructor]|tauto].
+ - rewrite IH, Nat.max_lub_iff, Forall_cons_iff. tauto. Qed.
+Theorem cached_map_covers_all_rows version rows applied :
+ (map_index version rows <=? applied)=true <-> Forall (fun r=>version r<=applied) rows.
+Proof. unfold map_index. rewrite Nat.leb_le, accumulated_index_exact.
+ split; [tauto|intro H; split; [apply Nat.le_0_l|exact H]]. Qed.
+Theorem uncovered_row_refuses_range version rows r applied h g root staged lo hi frames :
+ In r rows -> applied<version r ->
+ ((map_index version rows <=? applied) && deliver h g root staged lo hi rows frames)=false.
+Proof. intros I L. destruct (map_index version rows <=? applied) eqn:B; [|reflexivity].
+ apply cached_map_covers_all_rows in B. rewrite Forall_forall in B.
+ exfalso. exact (Nat.lt_irrefl _ (Nat.lt_le_trans _ _ _ L (B r I))). Qed.

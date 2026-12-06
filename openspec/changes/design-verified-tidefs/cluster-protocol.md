@@ -285,9 +285,13 @@ a frame or a map entry is not a request to zero-fill the range.
 
 The holder cache retains one verified inline map and at most 32 immutable frame
 payloads, shared with the file-backed cache path. A read pins the grant before
-lookup; an offline hit needs the matching pool, dataset and root, plus every
-allocated frame covering the range. On a miss, network work uses private bytes
-only. The final gate check, map and frame installation, and destination copy are
+lookup. To reuse the map, the pool, dataset and root must match, and the
+grant's applied index must cover the highest frame version in the **whole**
+map. The cache computes that maximum when it verifies the map (zero for an
+empty map). The same check applies to a hole, a map-only read and selection of
+a peer frame. Grants need not have identical indices. An offline data hit also
+needs every allocated frame covering the range. On a miss, network work uses
+private bytes only. The final gate check, map and frame installation, and destination copy are
 atomic with respect to recall. Discarding a private TCP read cannot leave a
 kernel or NIC writing into the caller's memory.
 

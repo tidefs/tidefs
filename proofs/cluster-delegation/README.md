@@ -120,6 +120,9 @@ This assumes authentic credentials and exact digest identities; it does not
 establish TLS or collision resistance.
 
 `SparseFill.v` checks frame selection against a complete, validated sparse map.
+`cached_map_covers_all_rows` proves that comparing the map's highest frame
+version to the grant's applied index is equivalent to checking each row.
+`uncovered_row_refuses_range` applies even if that row is outside the read.
 For the zero-length map lookup, `map_only_requires_no_payload_and_open_grant`
 requires an empty payload and an open, matching publication gate. It assumes
 a verified map and does not model the election or transport.

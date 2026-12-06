@@ -22,7 +22,7 @@ impl<'a> InlineFill<'a> {
         let m = s
             .map
             .as_ref()
-            .filter(|m| m.matches(q))
+            .filter(|m| m.matches(q.scope, q.view))
             .ok_or(CacheReadError::WrongView)?;
         self.staged.bytes.fill(0);
         let mut missing = VecDeque::new();

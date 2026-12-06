@@ -42,6 +42,8 @@ pub(super) struct Map {
     pool: [u8; 16],
     dataset: [u8; 16],
     root: [u8; 32],
+    // Highest version in the whole map, not the index of the grant that loaded it.
+    max_version: u64,
     refs: Vec<FrameRef>,
 }
 impl Map {
@@ -51,6 +53,7 @@ impl Map {
             return Err(bad);
         }
         let mut prev = None;
+        let mut max_version = 0;
         for r in &refs {
             let k = r.key;
             if k.ordinal >= INLINE_CHUNKS as u64
@@ -59,12 +62,12 @@ impl Map {
                 || k.dataset != DatasetId(q.scope.dataset)
                 || k.object != ObjectId(*b"TIDE:VOL:RAW:v1\0")
                 || k.version == 0
-                || k.version > q.view.applied_index.get()
                 || r.payload_len as u64
                     != (INLINE_BYTES - k.ordinal * MAX_PAYLOAD as u64).min(MAX_PAYLOAD as u64)
             {
                 return Err(bad);
             }
+            max_version = max_version.max(k.version);
             prev = Some(k.ordinal)
         }
         let root = volume_root(
@@ -76,18 +79,27 @@ impl Map {
         if root != q.view.root_digest {
             return Err(CacheReadError::WrongView);
         }
-        Ok(Self {
+        let map = Self {
             pool: q.scope.pool,
             dataset: q.scope.dataset,
             root,
+            max_version,
             refs,
-        })
+        };
+        if !map.covers_index(q.view.applied_index) {
+            return Err(bad);
+        }
+        Ok(map)
     }
     pub(super) fn touched(&self, q: InlineRange) -> impl Iterator<Item = &FrameRef> {
         self.refs.iter().filter(move |r| q.covers(r.key.ordinal))
     }
-    pub(super) fn matches(&self, q: InlineRange) -> bool {
-        (self.pool, self.dataset, self.root) == (q.scope.pool, q.scope.dataset, q.view.root_digest)
+    fn covers_index(&self, applied: NonZeroU64) -> bool {
+        self.max_version <= applied.get()
+    }
+    pub(super) fn matches(&self, scope: Scope, view: BoundView) -> bool {
+        self.covers_index(view.applied_index)
+            && (self.pool, self.dataset, self.root) == (scope.pool, scope.dataset, view.root_digest)
     }
     // Only called with a validated range and a checked map. Caller owns private bytes.
     fn render(
@@ -152,7 +164,11 @@ impl VolumeCache {
         }
         staged.bytes.resize(len, 0);
         let state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
-        if let Some(map) = state.map.as_ref().filter(|m| m.matches(range)) {
+        if let Some(map) = state
+            .map
+            .as_ref()
+            .filter(|m| m.matches(range.scope, range.view))
+        {
             if map.render(range, &mut staged.bytes, |r| {
                 state
                     .frames
@@ -183,7 +199,7 @@ impl<'a> InlineFill<'a> {
         let m = state
             .map
             .as_ref()
-            .filter(|m| m.matches(q))
+            .filter(|m| m.matches(q.scope, q.view))
             .ok_or(CacheReadError::WrongView)?;
         Ok(m.refs
             .iter()
@@ -248,13 +264,11 @@ impl VolumeCache {
         let map = state
             .map
             .as_ref()
-            .filter(|m| {
-                (m.pool, m.dataset, m.root) == (scope.pool, scope.dataset, view.root_digest)
-            })
+            .filter(|m| m.matches(scope, view))
             .ok_or(CacheReadError::WrongView)?;
         map.refs
             .iter()
-            .find(|r| r.key.ordinal == ordinal && r.key.version <= view.applied_index.get())
+            .find(|r| r.key.ordinal == ordinal)
             .copied()
             .ok_or(CacheReadError::Range)
     }
