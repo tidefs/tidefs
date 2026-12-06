@@ -39,6 +39,7 @@ pub const BLOCK_VOLUME_FILE_IMAGE_BACKING_GATE_OW_301N: &str =
     "OW-301N block-volume file-backed image surface binds block-volume image requests to durable userspace backing files without live ublk";
 
 pub mod boundary;
+mod image_barrier;
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct BlockVolumeId(pub u64);
 
@@ -4359,29 +4360,15 @@ impl BlockVolumeImage {
     }
 
     pub fn flush(&mut self) -> BlockVolumeRequestPlan {
-        let covered_epoch_ids: Vec<BlockVolumeReceiptId> = self
-            .dirty_epochs
-            .iter()
-            .filter(|epoch| !epoch.sealed_for_flush && !epoch.invalidated_by_discard)
-            .map(|epoch| epoch.epoch_id)
-            .collect();
+        let covered_epoch_ids = image_barrier::seal_pending(&mut self.dirty_epochs);
         if covered_epoch_ids.is_empty() {
             return self.completed_plan(BlockVolumeRequestClass::Flush, None, 0);
         }
 
-        for epoch in &mut self.dirty_epochs {
-            if covered_epoch_ids.contains(&epoch.epoch_id) {
-                epoch.sealed_for_flush = true;
-            }
-        }
-        let barrier_id = self.next_receipt();
-        let durability_receipt_ref = self.receipt_for(covered_epoch_ids.len() as u64, 0xF1A5);
-        self.flush_barriers.push(BlockVolumeFlushBarrierRecord {
-            barrier_id,
-            barrier_class: BlockVolumeFlushBarrierClass::Satisfied,
-            covered_epoch_ids,
-            durability_receipt_ref,
-        });
+        let barrier =
+            BlockVolumeFlushBarrierRecord::satisfied(covered_epoch_ids, || self.next_receipt());
+        let barrier_id = barrier.barrier_id;
+        self.flush_barriers.push(barrier);
 
         let mut plan = self.completed_plan(BlockVolumeRequestClass::Flush, None, 0);
         plan.flush_barrier_ref = Some(barrier_id);
@@ -4809,14 +4796,10 @@ impl BlockVolumeFileImage {
             }
         }
 
-        let barrier_id = self.next_receipt();
-        let durability_receipt_ref = self.receipt_for(epoch_id.0, 0xF0A5);
-        self.flush_barriers.push(BlockVolumeFlushBarrierRecord {
-            barrier_id,
-            barrier_class: BlockVolumeFlushBarrierClass::Satisfied,
-            covered_epoch_ids: vec![epoch_id],
-            durability_receipt_ref,
-        });
+        let barrier =
+            BlockVolumeFlushBarrierRecord::satisfied(vec![epoch_id], || self.next_receipt());
+        let barrier_id = barrier.barrier_id;
+        self.flush_barriers.push(barrier);
         plan.flush_barrier_ref = Some(barrier_id);
         Ok(plan)
     }
@@ -4826,29 +4809,15 @@ impl BlockVolumeFileImage {
     /// Returns [`BlockVolumeFileImageError::Io`] if `sync_all` on the backing file fails.
     pub fn flush(&mut self) -> Result<BlockVolumeRequestPlan, BlockVolumeFileImageError> {
         self.file.sync_all()?;
-        let covered_epoch_ids: Vec<BlockVolumeReceiptId> = self
-            .dirty_epochs
-            .iter()
-            .filter(|epoch| !epoch.sealed_for_flush && !epoch.invalidated_by_discard)
-            .map(|epoch| epoch.epoch_id)
-            .collect();
+        let covered_epoch_ids = image_barrier::seal_pending(&mut self.dirty_epochs);
         if covered_epoch_ids.is_empty() {
             return Ok(self.completed_plan(BlockVolumeRequestClass::Flush, None, 0));
         }
 
-        for epoch in &mut self.dirty_epochs {
-            if covered_epoch_ids.contains(&epoch.epoch_id) {
-                epoch.sealed_for_flush = true;
-            }
-        }
-        let barrier_id = self.next_receipt();
-        let durability_receipt_ref = self.receipt_for(covered_epoch_ids.len() as u64, 0xF1A5);
-        self.flush_barriers.push(BlockVolumeFlushBarrierRecord {
-            barrier_id,
-            barrier_class: BlockVolumeFlushBarrierClass::Satisfied,
-            covered_epoch_ids,
-            durability_receipt_ref,
-        });
+        let barrier =
+            BlockVolumeFlushBarrierRecord::satisfied(covered_epoch_ids, || self.next_receipt());
+        let barrier_id = barrier.barrier_id;
+        self.flush_barriers.push(barrier);
 
         let mut plan = self.completed_plan(BlockVolumeRequestClass::Flush, None, 0);
         plan.flush_barrier_ref = Some(barrier_id);
@@ -6462,6 +6431,107 @@ mod tests {
         assert!(flush.flush_barrier_ref.is_some());
         assert_eq!(read.completion_class, BlockVolumeCompletionClass::Completed);
         assert_eq!(bytes.as_deref(), Some(payload.as_slice()));
+    }
+
+    #[test]
+    fn image_flush_refs_distinguish_equal_size_batches_in_memory() {
+        let mut image = image();
+        let a = image.write_blocks(0, &[1; 4]).dirty_epoch_ref.unwrap();
+        let first = image.flush().flush_barrier_ref.unwrap();
+        assert!(image.flush().flush_barrier_ref.is_none());
+        let b = image.write_blocks(0, &[2; 4]).dirty_epoch_ref.unwrap();
+        let second = image.flush().flush_barrier_ref.unwrap();
+        assert_eq!(image.flush_barriers.len(), 2);
+        let records = &image.flush_barriers;
+        assert_eq!(
+            (records[0].barrier_id, records[1].barrier_id),
+            (first, second)
+        );
+        assert_eq!(records[0].covered_epoch_ids, [a]);
+        assert_eq!(records[1].covered_epoch_ids, [b]);
+        assert_unique_barrier_refs(records);
+    }
+
+    fn assert_unique_barrier_refs(barriers: &[BlockVolumeFlushBarrierRecord]) {
+        let mut seen = std::collections::HashSet::new();
+        for b in barriers {
+            for id in [b.barrier_id, b.durability_receipt_ref] {
+                assert!(seen.insert(id.0), "reused barrier reference: {id:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn image_flush_refs_distinguish_file_flushes_and_fua() {
+        let path = FileImagePath::new("distinct-barrier-refs");
+        let mut image = BlockVolumeFileImage::create_zeroed(&path.path, file_geometry()).unwrap();
+        let first = image
+            .write_blocks(0, &[1; 4])
+            .unwrap()
+            .dirty_epoch_ref
+            .unwrap();
+        image.flush().unwrap();
+        let second = image
+            .write_blocks_fua(0, &[2; 4])
+            .unwrap()
+            .dirty_epoch_ref
+            .unwrap();
+        assert!(image.flush().unwrap().flush_barrier_ref.is_none());
+        let third = image
+            .write_blocks(0, &[3; 4])
+            .unwrap()
+            .dirty_epoch_ref
+            .unwrap();
+        image.flush().unwrap();
+        assert_eq!(image.flush_barriers.len(), 3);
+        for (record, id) in image.flush_barriers.iter().zip([first, second, third]) {
+            assert_eq!(record.covered_epoch_ids, [id]);
+        }
+        assert_unique_barrier_refs(&image.flush_barriers);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn image_flush_refs_failed_sync_leaves_pending_epochs_for_retry() {
+        let path = FileImagePath::new("barrier-retry");
+        let mut image = BlockVolumeFileImage::create_zeroed(&path.path, file_geometry()).unwrap();
+        let old = image
+            .write_blocks(0, &[0x21; 4])
+            .unwrap()
+            .dirty_epoch_ref
+            .unwrap();
+        let zero = image
+            .write_zeroes(BlockRangeRecord::new(0, 1))
+            .unwrap()
+            .dirty_epoch_ref
+            .unwrap();
+        let write = image
+            .write_blocks(2, &[0x72; 4])
+            .unwrap()
+            .dirty_epoch_ref
+            .unwrap();
+        let before = image.dirty_epochs.clone();
+        let counter = image.next_receipt_counter;
+        // Linux rejects fsync on a socket. Restore the original image handle
+        // for the retry so only the sync outcome differs.
+        let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let socket = File::from(std::os::fd::OwnedFd::from(socket));
+        let original = std::mem::replace(&mut image.file, socket);
+        assert!(matches!(
+            image.flush(),
+            Err(BlockVolumeFileImageError::Io(_))
+        ));
+        assert_eq!(image.dirty_epochs, before);
+        assert_eq!(image.next_receipt_counter, counter);
+        assert!(image.flush_barriers.is_empty());
+        image.file = original;
+        let barrier = image.flush().unwrap().flush_barrier_ref.unwrap();
+        let record = &image.flush_barriers[0];
+        assert_eq!(record.barrier_id, barrier);
+        assert_eq!(record.covered_epoch_ids, [zero, write]);
+        assert!(!record.covered_epoch_ids.contains(&old));
+        assert!(image.flush().unwrap().flush_barrier_ref.is_none());
+        assert_eq!(image.flush_barriers.len(), 1);
     }
 
     #[test]
