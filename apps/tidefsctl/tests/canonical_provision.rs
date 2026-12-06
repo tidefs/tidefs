@@ -197,7 +197,7 @@ fn offline_dataset_creation_checks_admission_before_takeover() {
     assert_eq!(
         status["datasets"],
         serde_json::json!([
-            {"dataset_id":"dd".repeat(16), "type":"volume", "volume_capacity_bytes":8192},
+            {"dataset_id":"dd".repeat(16), "type":"volume", "volume_capacity_bytes":8192,"volume_mapped_bytes":0,"volume_hole_bytes":8192},
             {"dataset_id":"ff".repeat(16), "type":"filesystem"}
         ])
     );
@@ -883,4 +883,89 @@ fn status_distinguishes_blank_torn_and_whole_first_use_labels() {
     check(&one, &one, &blank, &two, "2", Ok(2));
     check(&one, &one, &torn2, &two, "2", Ok(2));
     check(&one, &one, &two, &two, "3", Err("RootBelowFloor"));
+}
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn offline_volume_status_counts_only_current_mapped_logical_bytes() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
+    use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let id = MemberIdentity {
+        pool: [0xaa; 16],
+        member: [0xbb; 16],
+    };
+    let vol = DatasetId([0xdd; 16]);
+    let cap = 12288;
+    let mut pool = LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
+    pool.create_volume(vol, cap).unwrap();
+    let chunk = MAX_PAYLOAD as u64;
+    pool.write_volume(vol, chunk, b"old").unwrap();
+    pool.write_volume(vol, chunk, b"new").unwrap();
+    pool.write_volume(vol, cap - 1, b"!").unwrap();
+    let huge = DatasetId([0xee; 16]);
+    let huge_cap = u64::MAX - 4095; // Largest 4 KiB aligned logical capacity.
+    pool.create_volume(huge, huge_cap).unwrap();
+    let last = pool.write_volume(huge, huge_cap - 1, b"z").unwrap();
+    drop(pool);
+    // One full 4032-byte chunk, one short 192-byte tail. Two chunks are holes.
+    // The superseded data frame remains on the member but not in this map.
+    let before = fs::read(&path).unwrap();
+    let args = [
+        "pool",
+        "status",
+        POOL,
+        "--devices",
+        "member",
+        "--canonical-member",
+        MEMBER,
+    ];
+    let json = report(cli(t.path(), &[&args[..], &["--json"]].concat()));
+    assert_eq!(json["generation"], last.generation.get());
+    let row = &json["datasets"][0];
+    assert_eq!(row["volume_capacity_bytes"], cap);
+    assert_eq!(
+        row["volume_mapped_bytes"], 4224,
+        "missing or incorrect mapped-byte report"
+    );
+    assert_eq!(row["volume_hole_bytes"], 8064);
+    let tail = huge_cap % chunk;
+    assert_ne!(tail, 0);
+    let huge_row = &json["datasets"][1];
+    assert_eq!(huge_row["volume_capacity_bytes"].as_u64(), Some(huge_cap));
+    assert_eq!(huge_row["volume_mapped_bytes"].as_u64(), Some(tail));
+    assert_eq!(
+        huge_row["volume_hole_bytes"].as_u64(),
+        Some(huge_cap - tail)
+    );
+    let plain = cli(t.path(), &args);
+    assert!(plain.status.success());
+    assert!(String::from_utf8(plain.stdout)
+        .unwrap()
+        .contains("12288 logical bytes (4224 mapped, 8064 holes)"));
+    assert!(before == fs::read(&path).unwrap());
+
+    // Counts describe authenticated contents, not merely map-row headers.
+    let hits: Vec<_> = before
+        .chunks_exact(FRAME_BYTES)
+        .enumerate()
+        .filter(|(_, f)| &f[..8] == b"TIDEFRM\0" && f[10..12] == [1, 0] && f[48..64] == huge.0)
+        .map(|(i, _)| i * FRAME_BYTES + HEADER_BYTES)
+        .collect();
+    let [at] = hits[..] else {
+        panic!("expected one huge-volume data frame")
+    };
+    let raw = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    raw.write_all_at(&[before[at] ^ 1], at as u64).unwrap();
+    raw.sync_all().unwrap();
+    drop(raw);
+    let damaged = fs::read(&path).unwrap();
+    for suffix in [&[][..], &["--json"][..]] {
+        let out = cli(t.path(), &[&args[..], suffix].concat());
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("DigestMismatch"));
+    }
+    assert!(damaged == fs::read(&path).unwrap());
 }
