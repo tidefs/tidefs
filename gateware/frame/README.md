@@ -97,17 +97,34 @@ The auxiliary bus can carry data, receipts and addressed aborts, but cannot
 start an operation. This interface assumes a trusted registration for the
 current queue position; it does not fetch queue entries or implement DMA.
 
+[`rtl/tidefs_stage_reader.sv`](rtl/tidefs_stage_reader.sv) issues one 32-byte
+read at a time from the admitted descriptor's page. The 193-bit offer consists
+of valid, the 128-bit operation/session tag, and the 64-bit byte address, high
+to low. A read issues on a valid/ready edge. A response on a later edge must
+echo both the tag and address. A nonmatching response is discarded; the read
+stays outstanding. The reader advances after a matching full beat and sets
+LAST on beat 127. A short response reports its actual byte count to the
+verifier and stops the reader. The auxiliary bus cannot inject data or LAST.
+
+The file adapter answers each request from the admitted operation's immutable
+staging image. It rejects reads before admission or after retirement, and
+unaligned or out-of-page addresses. While a read is outstanding, an addressed
+abort cancels the reader, **not** any external storage activity. In the replay,
+an aborted operation's first response arrives after the same page address has
+been issued for a new operation in the same session. Its old tag prevents that
+beat from reaching the verifier.
+
 From the repository root, run `gateware/frame/rtl/check-join.sh` with Icarus
 Verilog on `PATH` and `TMPDIR` on a filesystem admitted by the file member.
 The Rust `rtl_join` example writes, syncs and reads back real temporary file
 placements. It drives the simulated port and passes the actual sampled offers
 to the file session's admission and completion code. The run exercises early
 and late receipts, a receipt racing an abort, a damaged data beat despite an
-earlier valid receipt, and an early LAST. A sixth queue entry contains the
+earlier valid receipt, and a 17-byte response to a 32-byte read. Another queue entry contains the
 exact descriptor of its predecessor. The dispatcher rejects it before any
 staging read; the host checks the stored head and delivers one `Invalid` to
 the original owner, not to the named predecessor. A bad copy of a valid head
-does not consume it. All six file placements are reopened. The damaged data
+does not consume it. All seven file placements are reopened. The damaged data
 beat changes the wire bytes, not the stored bytes. `StableLocal` here denotes the file adapter's local fence,
 not a committed pool root. The handwritten RTL is not covered by the Kôika
 compiler proof; this test has no PCIe, DMA, or physical storage target.

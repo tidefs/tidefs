@@ -24,8 +24,8 @@ module tidefs_join_dispatch(
   // the head registration, never from the bytes about to be verified.
   wire [944:0] identity={binding,ticket,1'b1,tag,proposed[831:576],dataset,
                          proposed[575:320],payload_len,kind};
-  // The sideband can take, reset, stream data, deliver receipts and address
-  // aborts, but cannot start a second command or override a decoded identity.
+  // Preserve control and the staging reader's beat, but only the accepted
+  // descriptor can start a command and provide its captured identity.
   assign sample={sideband[1725:1212],accepted ? identity : sideband[1211:267],
                  sideband[266:259],accepted,sideband[257:0]};
 endmodule
@@ -35,7 +35,12 @@ endmodule
 module tidefs_join_slot(input wire clk, command_valid, registration_valid,
   input wire [1023:0] proposed, registered, input wire [127:0] dataset,
   input wire [31:0] payload_len, input wire [1725:0] sideband,
+  input wire read_ready, response_valid, input wire [127:0] response_tag,
+  input wire [63:0] response_address, input wire [5:0] response_bytes,
+  input wire [255:0] response_data, output wire [192:0] read_offer,
   output wire accepted, rejected, output wire [1725:0] sample, output wire [454:0] offer);
-  tidefs_join_dispatch dispatch(.slot_idle(offer[389]), .*);
+  wire [1725:0] stream;
+  tidefs_stage_reader reader(.beat_ready(offer[388]), .held(offer[387]), .*);
+  tidefs_join_dispatch dispatch(.slot_idle(offer[389]), .sideband(stream), .*);
   tidefs_frame_verify verifier(.clk(clk), .sample(sample), .offer(offer));
 endmodule

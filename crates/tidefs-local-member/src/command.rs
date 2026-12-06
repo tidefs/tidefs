@@ -7,6 +7,10 @@ pub type JoinCommand = [u8; 128];
 // A private, 4 KiB aligned address window per simulated transport session.
 const STAGING_BASE: u64 = 0x100_0000_0000;
 
+pub(super) fn page_address(page: usize) -> u64 {
+    STAGING_BASE + page as u64 * FRAME_BYTES as u64
+}
+
 pub(super) fn page(command: &JoinCommand, pages: usize) -> Option<usize> {
     let address = u64::from_le_bytes(command[24..32].try_into().unwrap());
     let offset = address.checked_sub(STAGING_BASE)?;
@@ -22,7 +26,7 @@ pub(super) fn encode(binding: &WriteBinding, page: usize) -> JoinCommand {
     let frame = &binding.placement.frame;
     let key = &frame.key;
     // page is allocated exclusively from the bounded file transport window.
-    let address = STAGING_BASE + page as u64 * FRAME_BYTES as u64;
+    let address = page_address(page);
     out[..2].copy_from_slice(&1u16.to_le_bytes());
     out[2] = 2; // Join; flags and reserved bytes stay zero
     out[8..16].copy_from_slice(&binding.session.get().to_le_bytes());

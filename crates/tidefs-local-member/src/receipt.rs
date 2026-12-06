@@ -365,6 +365,34 @@ impl ReceiptSession {
         })
     }
 
+    /// Service one 32-byte read of the immutable image registered for this
+    /// `(operation << 64 | session)` tag. The address is a staging token, not
+    /// a host pointer or member offset. No caller-supplied binding selects data.
+    pub fn read_staging_beat(&self, tag: u128, address: u64) -> Result<[u8; 32], Error> {
+        self.live()?;
+        if tag as u64 != self.id.get() {
+            return Err(Error::ReceiptBindingMismatch);
+        }
+        let slot = self
+            .slots
+            .iter()
+            .find(|s| s.submitted.operation.get() == (tag >> 64) as u64)
+            .ok_or(Error::ReceiptBindingMismatch)?;
+        if slot.state == ReceiptState::AwaitingAdmission {
+            return Err(Error::ReceiptNotAdmitted);
+        }
+        let offset = address
+            .checked_sub(command::page_address(slot.page))
+            .ok_or(Error::InvalidOffset)?;
+        if offset % 32 != 0 || offset > (FRAME_BYTES - 32) as u64 {
+            return Err(Error::InvalidOffset);
+        }
+        let offset = offset as usize;
+        Ok(slot.image[offset..offset + 32]
+            .try_into()
+            .expect("bounded staging beat"))
+    }
+
     fn command_index(&self, record: &JoinCommand) -> Result<usize, Error> {
         self.live()?;
         let page = command::page(record, RECEIPT_SLOTS).ok_or(Error::InvalidJoinCommand)?;

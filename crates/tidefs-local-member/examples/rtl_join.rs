@@ -6,7 +6,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES};
 use tidefs_local_member::{
     Error, FreshMember, JoinCommand, JoinRegistration, JoinStatus, MemberIdentity, MemberReader,
-    ReceiptOffer, VerifyInput, VerifyOffer, LABEL_AREA_BYTES,
+    ReceiptOffer, ReceiptSession, VerifyInput, VerifyOffer, WriteBinding, LABEL_AREA_BYTES,
 };
 
 struct Rtl {
@@ -14,6 +14,7 @@ struct Rtl {
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     offer: VerifyOffer,
+    request: Option<Read>,
 }
 fn ctl(offer: &VerifyOffer) -> u8 {
     (offer[48] >> 3) & 15
@@ -28,9 +29,35 @@ fn decode<const N: usize>(s: &str) -> io::Result<[u8; N]> {
     }
     Ok(dst)
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Read {
+    tag: u128,
+    address: u64,
+}
+fn tag(b: &WriteBinding) -> u128 {
+    u128::from(b.operation.get()) << 64 | u128::from(b.session.get())
+}
+impl Read {
+    fn parse(s: &str) -> io::Result<Option<Self>> {
+        if s.len() != 49 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(io::Error::other("bad read offer"));
+        }
+        if s.bytes().all(|b| b == b'0') {
+            return Ok(None);
+        }
+        if &s[..1] != "1" {
+            return Err(io::Error::other("invalid read offer"));
+        }
+        Ok(Some(Self {
+            tag: u128::from_str_radix(&s[1..33], 16).map_err(io::Error::other)?,
+            address: u64::from_str_radix(&s[33..], 16).map_err(io::Error::other)?,
+        }))
+    }
+}
 struct Edge {
     before: VerifyOffer,
     sampled: VerifyInput,
+    read: Option<Read>,
     disposition: u8, // 0: no transfer, 1: accepted, 2: rejected
 }
 fn hex(line: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
@@ -54,6 +81,7 @@ impl Rtl {
             output: BufReader::new(child.stdout.take().unwrap()),
             child,
             offer: idle,
+            request: None,
         })
     }
     fn tick(&mut self, input: &VerifyInput) -> io::Result<VerifyOffer> {
@@ -63,7 +91,9 @@ impl Rtl {
         assert_eq!(edge.disposition, 0);
         // A caller cannot assert START by writing the auxiliary input bus.
         let mut expected = *input;
-        expected[32] &= !4;
+        expected[..32].fill(0);
+        expected[32] &= 9; // only take and reset pass through
+        expected[33] &= 0xf8;
         assert_eq!(edge.sampled, expected);
         Ok(edge.before)
     }
@@ -96,15 +126,17 @@ impl Rtl {
         let mut row = String::new();
         self.output.read_line(&mut row)?;
         let fields: Vec<_> = row.split_whitespace().collect();
-        let [pre, post, sample, status] = fields.as_slice() else {
+        let [pre, post, sample, status, read, next_read] = fields.as_slice() else {
             return Err(io::Error::other(format!("missing RTL samples: {row}")));
         };
         let before = decode(pre)?;
         assert_eq!(before, self.offer, "offer changed between clocks");
         self.offer = decode(post)?;
+        self.request = Read::parse(next_read)?;
         Ok(Edge {
             before,
             sampled: decode(sample)?,
+            read: Read::parse(read)?,
             disposition: status.parse().map_err(io::Error::other)?,
         })
     }
@@ -116,31 +148,129 @@ impl Rtl {
             Err(io::Error::other("RTL simulator failed"))
         }
     }
-    fn frame(&mut self, image: &[u8; FRAME_BYTES]) -> io::Result<()> {
+    fn memory(
+        &mut self,
+        ready: bool,
+        response: Option<(Read, u8, [u8; 32])>,
+        aux: &VerifyInput,
+    ) -> io::Result<Edge> {
+        let (r, count, data) = response.unwrap_or((Read { address: 0, tag: 0 }, 0, [0; 32]));
+        let mut line = Vec::new();
+        write!(
+            line,
+            "M {} {} {:032x} {:016x} {:02x} ",
+            u8::from(ready),
+            u8::from(response.is_some()),
+            r.tag,
+            r.address,
+            count
+        )?;
+        hex(&mut line, &data)?;
+        line.push(b' ');
+        hex(&mut line, aux)?;
+        self.edge(line)
+    }
+    fn frame(
+        &mut self,
+        session: &ReceiptSession,
+        b: &WriteBinding,
+        base: u64,
+        case: Case,
+        mut delayed: Option<(Read, [u8; 32])>,
+    ) -> Result<[u8; 32], Box<dyn std::error::Error>> {
+        let tag = tag(b);
         let mut beats = 0;
-        for n in 0..800 {
-            let mut pins = [0; 216];
-            // Include stalls; out-of-window valid/start and malformed counts must not count.
-            if ctl(&self.offer) == 2 && n % 5 != 0 {
-                pins[..32].copy_from_slice(&image[beats * 32..(beats + 1) * 32]);
-                pins[32] = 6 | if beats == 127 { 16 } else { 0 };
-                pins[33] = 4;
-                self.tick(&pins)?;
-                beats += 1;
-                if beats == 128 {
-                    // final leaf, right parent, root: 21 rounds
-                    for _ in 0..21 {
-                        assert_eq!(ctl(&self.offer), 0);
-                        self.tick(&[0; 216])?;
-                    }
-                    return Ok(());
+        let mut hash = blake3::Hasher::new();
+        for _ in 0..800 {
+            let Some(r) = self.request else {
+                self.tick(&[0; 216])?;
+                continue;
+            };
+            // Address is observed from the DUT, not supplied by the Rust loop.
+            assert_eq!(
+                r,
+                Read {
+                    tag,
+                    address: base + beats * 32
+                },
+                "wrong staging read"
+            );
+            let poison = [0xff; 32];
+            let mut aux = [0; 216];
+            aux[..32].fill(0xaa);
+            aux[32] = 22;
+            aux[33] = 4;
+            // Leave each request unaccepted for one edge. Even an exact
+            // speculative response is not a beat until the request is issued.
+            let paused = self.memory(false, Some((r, 32, poison)), &aux)?;
+            assert_eq!(paused.read, Some(r));
+            assert_eq!(self.request, Some(r));
+            assert_eq!(paused.sampled[32] & 2, 0);
+            let issued = self.memory(true, None, &aux)?;
+            assert_eq!(issued.read, Some(r));
+            assert_eq!(self.request, None);
+            let mut data = session.read_staging_beat(r.tag, r.address)?;
+            if let Some((old, bytes)) = delayed.take() {
+                assert_eq!(old.address, r.address, "expected the same staging page");
+                assert_eq!(old.tag as u64, r.tag as u64);
+                assert_ne!(old.tag, r.tag);
+                assert_ne!(bytes, data);
+                let late = self.memory(true, Some((old, 32, bytes)), &aux)?;
+                assert_eq!(
+                    late.sampled[32] & 2,
+                    0,
+                    "retired operation supplied a beat for reused page"
+                );
+                assert_eq!(self.request, None);
+            }
+            if beats == 0 || beats == 127 {
+                for stale in [
+                    Read {
+                        tag: r.tag ^ 1,
+                        ..r
+                    },
+                    Read {
+                        address: r.address ^ 32,
+                        ..r
+                    },
+                ] {
+                    let ignored = self.memory(true, Some((stale, 32, poison)), &aux)?;
+                    assert_eq!(ignored.read, None);
+                    assert_eq!(ignored.sampled[32] & 2, 0, "foreign response became data");
+                    assert_eq!(self.request, None);
                 }
-            } else {
-                pins[32] = if ctl(&self.offer) == 2 { 20 } else { 22 };
-                self.tick(&pins)?;
+            }
+            if case == Case::Damaged && beats == 2 {
+                data[0] ^= 1;
+            }
+            let count = if case == Case::Short { 17 } else { 32 };
+            let got = self.memory(true, Some((r, count, data)), &aux)?;
+            assert_eq!(got.read, None);
+            assert_eq!(got.sampled[..32], data);
+            assert_eq!(
+                got.sampled[32] & 0x12,
+                2 | if beats == 127 { 16 } else { 0 }
+            );
+            assert_eq!(
+                (u16::from_le_bytes([got.sampled[32], got.sampled[33]]) >> 5) & 63,
+                u16::from(count)
+            );
+            hash.update(&data);
+            beats += 1;
+            if case == Case::Short {
+                assert!(self.request.is_none());
+                return Ok([0; 32]);
+            }
+            if beats == 128 {
+                for _ in 0..21 {
+                    assert_eq!(ctl(&self.offer), 0);
+                    assert!(self.request.is_none());
+                    self.tick(&[0; 216])?;
+                }
+                return Ok(*hash.finalize().as_bytes());
             }
         }
-        Err(io::Error::other("frame did not complete"))
+        Err(io::Error::other("staging stream did not complete").into())
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -153,6 +283,55 @@ enum Case {
     Aliased,
 }
 
+// Keep an actual response from an issued read across abort, take and page
+// reuse. Its bytes and token come from the old operation, not a crafted reply.
+fn abort_outstanding_read(
+    rtl: &mut Rtl,
+    session: &mut ReceiptSession,
+    key: FrameKey,
+) -> Result<(Read, [u8; 32], WriteBinding), Box<dyn std::error::Error>> {
+    let p = session.prepare(key, b"retired staging image")?;
+    let b = p.binding();
+    let submitted = p.submit();
+    let cmd = submitted.command();
+    let local = submitted.persist()?;
+    let start = rtl.descriptor(
+        &cmd,
+        &session.head_registration()?.unwrap(),
+        true,
+        &[0; 216],
+    )?;
+    assert_eq!(start.disposition, 1);
+    session.observe_start(&cmd, ctl(&start.before), &start.sampled, ctl(&rtl.offer))?;
+    let issued = rtl
+        .memory(true, None, &[0; 216])?
+        .read
+        .expect("missing first read");
+    let bytes = session.read_staging_beat(issued.tag, issued.address)?;
+    assert_eq!(rtl.request, None);
+    session.request_abort(&b)?;
+    let mut abort = start.sampled;
+    abort[215] |= 32;
+    abort[32] = 0;
+    let edge = rtl.memory(false, None, &abort)?;
+    assert_eq!(edge.sampled[32] & 2, 0);
+    assert_eq!(ctl(&rtl.offer), 1);
+    assert_eq!(rtl.offer[32] & 7, 7);
+    assert_eq!(rtl.offer[..32], [0; 32]);
+    let mut take = [0; 216];
+    take[32] = 1;
+    let before = rtl.tick(&take)?;
+    session.observe_take(&b, &before, &take, &rtl.offer)?;
+    let done = session.poll_completion()?.unwrap();
+    assert_eq!(done.binding, b);
+    assert_eq!(done.status, JoinStatus::Aborted);
+    assert!(session.post_receipt(&b, &local).is_err());
+    assert!(matches!(
+        session.read_staging_beat(issued.tag, issued.address),
+        Err(Error::ReceiptBindingMismatch)
+    ));
+    Ok((issued, bytes, b))
+}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sim = std::env::args_os()
         .nth(1)
@@ -177,9 +356,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store = FreshMember::create_new(
         &path,
         id,
-        2 * LABEL_AREA_BYTES + (cases.len() * FRAME_BYTES) as u64,
+        2 * LABEL_AREA_BYTES + ((1 + cases.len()) * FRAME_BYTES) as u64,
     )?;
     let mut session = store.receipt_session(NonZeroU64::new(0xabcd000123451234).unwrap())?;
+    let (old_read, old_bytes, retired) = abort_outstanding_read(&mut rtl, &mut session, key)?;
+    let mut delayed = Some((old_read, old_bytes));
     let mut entries = Vec::new();
     let mut stale = None;
     let mut placements = Vec::new();
@@ -222,6 +403,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert_ne!(registration.expected, head);
             let edge = rtl.descriptor(&head, &registration, true, &aux)?;
             assert_eq!(edge.disposition, 2);
+            assert_eq!(edge.read, None);
+            assert_eq!(rtl.request, None);
             assert_eq!(edge.sampled[32] & 4, 0);
             assert_eq!(ctl(&rtl.offer), 4);
             // Revalidate the stored head before consuming it. No staging page
@@ -250,6 +433,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut reject = |candidate: &JoinCommand| -> Result<(), Box<dyn std::error::Error>> {
                 let edge = rtl.descriptor(candidate, &registration, true, &bypass)?;
                 assert_eq!(edge.disposition, 2, "invalid descriptor accepted");
+                assert_eq!(edge.read, None);
+                assert_eq!(rtl.request, None);
                 assert_eq!(edge.sampled[32] & 4, 0);
                 assert_eq!(ctl(&rtl.offer), 4);
                 assert!(matches!(
@@ -276,10 +461,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let admitted = rtl.descriptor(&head, &registration, true, &aux)?;
         assert_eq!(admitted.disposition, 1);
         let start = admitted.sampled;
-        // Only fetch staging bytes after the RTL accepts. The file adapter
-        // independently checks every descriptor byte before exposing the image.
-        let mut image = *session.resolve_join(&head)?.image;
+        // RTL admission alone is insufficient: until the file session observes
+        // that edge, even a correctly addressed read must fail.
+        let base = u64::from_le_bytes(command[24..32].try_into().unwrap());
+        assert!(matches!(
+            session.read_staging_beat(tag(&b), base),
+            Err(Error::ReceiptNotAdmitted)
+        ));
         session.observe_start(&head, ctl(&admitted.before), &start, ctl(&rtl.offer))?;
+        for wrong in [base - 32, base + 1, base + 4096, u64::MAX] {
+            assert!(matches!(
+                session.read_staging_beat(tag(&b), wrong),
+                Err(Error::InvalidOffset)
+            ));
+        }
         if case == Late {
             let next = session.head_registration()?.unwrap();
             let busy = rtl.descriptor(&second, &next, true, &[0; 216])?;
@@ -289,9 +484,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         session.post_receipt(&b, &local)?;
         let rx = session.receipt_head()?.unwrap();
-        if case == Damaged {
-            image[64] ^= 1;
-        }
         let mut pins = [0; 216];
         rx.drive(&mut pins);
         if matches!(case, Early | Damaged) {
@@ -303,14 +495,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             session.observe_receipt(&b, rx.position, &before, &stalled)?;
             assert_eq!(ctl(&rtl.offer), 2);
         }
-        if case == Short {
-            let mut short = pins;
-            short[32] = 2 | 16; // valid + LAST on the first beat
-            short[33] = 4;
-            rtl.tick(&short)?;
-        } else {
-            rtl.frame(&image)?;
-        }
+        let frame_hash = rtl.frame(&session, &b, base, case, delayed.take())?;
         match case {
             Late | Abort => {
                 assert_eq!(ctl(&rtl.offer), 0, "digest alone must not settle Join");
@@ -352,7 +537,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Damaged => {
                 assert_eq!(ctl(&rtl.offer), 1);
                 assert_eq!(rtl.offer[32] & 7, 5);
-                assert_eq!(&rtl.offer[..32], blake3::hash(&image).as_bytes());
+                assert_eq!(rtl.offer[..32], frame_hash);
             }
         }
         let held = rtl.offer;
@@ -362,6 +547,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         take[32] = 1;
         let before = rtl.tick(&take)?;
         session.observe_take(&b, &before, &take, &rtl.offer)?;
+        assert!(matches!(
+            session.read_staging_beat(tag(&b), base),
+            Err(Error::ReceiptBindingMismatch)
+        ));
         let completion = session.poll_completion()?.unwrap();
         assert_eq!(completion.binding, b);
         assert_eq!(
@@ -389,12 +578,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or_else(|| io::Error::other("unsettled writes"))?,
     );
     let reopened = MemberReader::open(&path, id)?;
+    assert_eq!(
+        reopened.read_frame(&retired.placement)?,
+        b"retired staging image"
+    );
     for p in placements {
         assert_eq!(reopened.read_frame(&p)?, data);
     }
     rtl.close()?;
     println!(
-        "Dispatched five RTL joins, rejected one aliased queue head for its original owner, and reopened all six placements"
+        "Verified registered staging reads, including a delayed reply after abort and page reuse; reopened all seven placements"
     );
     Ok(())
 }
