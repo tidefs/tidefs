@@ -1101,6 +1101,9 @@ struct CanonicalCreate {
     /// Reject older recovered roots before taking ownership.
     #[arg(long, requires = "canonical_member")]
     minimum_generation: Option<u64>,
+    /// Require the root_digest from pool status to still match before taking ownership.
+    #[arg(long, requires = "canonical_member")]
+    expected_root_digest: Option<blake3::Hash>,
 }
 
 fn create_canonical_dataset(
@@ -1127,7 +1130,10 @@ fn create_canonical_dataset(
     let stamp = LocalPool::create_dataset_offline(
         path,
         identity,
-        args.canonical.minimum_generation.unwrap_or(0),
+        tidefs_local_member::RootExpectation {
+            minimum_generation: args.canonical.minimum_generation.unwrap_or(0),
+            expected_digest: args.canonical.expected_root_digest.map(|d| *d.as_bytes()),
+        },
         dataset,
         new,
     )
