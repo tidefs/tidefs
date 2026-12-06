@@ -56,4 +56,18 @@ Theorem mount_exact floor want verified id m obj :
  Some([match m with View=>ExposeReader | Edit=>StartTakeover end],Allow obj) <->
  exists g d c, verified=Some((g,d),c) /\ floor<=g /\ (want=None \/ want=Some d) /\ c id=Some(Filesystem false obj).
 Proof. rewrite inspected_exact;split;intros (g & d & c & S & G & D & R);exists g,d,c;repeat split;auto;[exact (proj1 (fs_mode (c:=c) id m obj) R)|exact (proj2 (fs_mode (c:=c) id m obj) R)]. Qed.
+(* Trace attempted socket publication, not just a socket left at return.
+   A valid reader can still encounter an occupied name or another bind error. *)
+Definition socket_attempt floor want verified id :=
+ match reader_binding floor want verified id with
+ | Some binding => [binding] | None=>[] end.
+Theorem socket_attempt_exact floor want verified id g d cap :
+ In ((g,d),cap) (socket_attempt floor want verified id) <-> exists c,
+ verified=Some((g,d),c) /\ floor<=g /\ (want=None \/ want=Some d) /\ c id=Some(Volume cap).
+Proof. rewrite <- reader_binding_exact; unfold socket_attempt.
+ destruct (reader_binding _ _ _ _) as [[[h e] v]|];cbn; intuition congruence. Qed.
+Theorem stale_no_socket floor want g d (c:catalog) id : want<>d ->
+ socket_attempt floor (Some want) (Some((g,d),c)) id=[].
+Proof. intros H;unfold socket_attempt;destruct (reader_binding _ _ _ _) as [[[h e] cap]|] eqn:E;auto.
+ apply reader_binding_exact in E as (c' & [= <- <- <-] & _ & D & _); intuition congruence. Qed.
 End Admission.
