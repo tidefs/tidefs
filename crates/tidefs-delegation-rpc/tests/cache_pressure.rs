@@ -12,7 +12,7 @@ use tidefs_delegation_rpc::{
 };
 const POOL: [u8; 16] = [3; 16];
 const DS: DatasetId = DatasetId([4; 16]);
-fn holder(dir: &Path, id: u8, r: &FrameRef) -> Holder {
+fn holder(dir: &Path, id: u8, applied: u64, refs: &[FrameRef]) -> Holder {
     let key = KeyPair::generate().unwrap();
     let cert = CertificateParams::new(vec!["localhost".into()])
         .unwrap()
@@ -37,22 +37,22 @@ fn holder(dir: &Path, id: u8, r: &FrameRef) -> Holder {
         serial: Nz::MIN,
         mode: Access::Read,
         view: BoundView {
-            applied_index: Nz::new(8).unwrap(),
-            root_digest: volume_root(POOL, DS, INLINE_BYTES, [r].into_iter()),
+            applied_index: Nz::new(applied).unwrap(),
+            root_digest: volume_root(POOL, DS, INLINE_BYTES, refs.iter()),
         },
     })
     .unwrap();
     h
 }
-fn frame(byte: u8) -> (FrameRef, [u8; FRAME_BYTES]) {
+fn frame(ordinal: u64, version: u64, byte: u8) -> (FrameRef, [u8; FRAME_BYTES]) {
     let mut b = [0; FRAME_BYTES];
     let r = encode_into(
         FrameKey {
             dataset: DS,
             object: ObjectId(*b"TIDE:VOL:RAW:v1\0"),
             kind: Kind::Data,
-            ordinal: 1,
-            version: 3,
+            ordinal,
+            version,
         },
         &[byte; MAX_PAYLOAD],
         &mut b,
@@ -69,12 +69,12 @@ fn miss<'a>(cache: &'a VolumeCache, h: &'a Holder, offset: u64, len: usize) -> I
 #[test]
 fn other_verified_view_at_same_ordinal_cannot_substitute_after_eviction() {
     let dir = tempfile::tempdir().unwrap();
-    let (ra, ba) = frame(0xaa);
-    let (rb, bb) = frame(0xbb);
+    let (ra, ba) = frame(1, 3, 0xaa);
+    let (rb, bb) = frame(1, 3, 0xbb);
     assert_eq!(ra.key, rb.key);
     assert_ne!(ra.digest, rb.digest);
-    let a = holder(dir.path(), 1, &ra);
-    let b = holder(dir.path(), 2, &rb);
+    let a = holder(dir.path(), 1, 8, &[ra]);
+    let b = holder(dir.path(), 2, 8, &[rb]);
     let cache = VolumeCache::default();
     cache.set_frame_limit(1).unwrap();
     for limit in [0, 33, usize::MAX] {
@@ -124,4 +124,61 @@ fn other_verified_view_at_same_ordinal_cannot_substitute_after_eviction() {
         cache.inline(&a, Nz::MIN, off, 1).unwrap(),
         InlineLookup::Miss(_)
     ));
+}
+
+#[test]
+fn reused_map_must_fit_the_whole_pinned_view() {
+    let dir = tempfile::tempdir().unwrap();
+    // The highest version is not the final row, nor the row we read.
+    let (newest, _) = frame(0, 7, 0x71);
+    let (older, bytes) = frame(1, 2, 0x21);
+    let rows = [newest, older];
+    let installed = holder(dir.path(), 1, 8, &rows);
+    let boundary = holder(dir.path(), 2, 7, &rows);
+    // Deliberately inconsistent local offer: don't assume a healthy quorum
+    // ever issues this combination of root and index.
+    let early = holder(dir.path(), 3, 6, &rows);
+    let cache = VolumeCache::default();
+    let offset = MAX_PAYLOAD as u64;
+    assert!(matches!(
+        miss(&cache, &early, offset, 1).stage(rows.to_vec(), &bytes),
+        Err(CacheReadError::InvalidFrame)
+    ));
+    miss(&cache, &installed, offset, 1)
+        .stage(rows.to_vec(), &bytes)
+        .unwrap()
+        .publish(&mut [0])
+        .unwrap();
+    let mut dst = [0x55];
+    if let InlineLookup::Hit(read) = cache.inline(&early, Nz::MIN, offset, 1).unwrap() {
+        read.publish(&mut dst).unwrap();
+    }
+    assert_eq!(
+        dst,
+        [0x55],
+        "cached map supplied bytes that a fresh fill rejects"
+    );
+    for (at, len) in [(0, 0), (0, 1), (offset, 1), (2 * offset, 1)] {
+        assert!(matches!(
+            miss(&cache, &early, at, len).missing_frames(),
+            Err(CacheReadError::WrongView)
+        ));
+        assert!(matches!(
+            miss(&cache, &early, at, len).assemble(),
+            Err(CacheReadError::WrongView)
+        ));
+    }
+    assert!(matches!(
+        tidefs_delegation_rpc::FrameUse::begin_inline(&early, Nz::MIN, &cache, older.key.ordinal),
+        Err(CacheReadError::WrongView)
+    ));
+    let InlineLookup::Hit(read) = cache.inline(&boundary, Nz::MIN, offset, 1).unwrap() else {
+        panic!("fully covered cached map not reused")
+    };
+    read.publish(&mut dst).unwrap();
+    assert_eq!(dst, [0x21]);
+    tidefs_delegation_rpc::FrameUse::begin_inline(&boundary, Nz::MIN, &cache, newest.key.ordinal)
+        .unwrap()
+        .finish()
+        .unwrap();
 }
