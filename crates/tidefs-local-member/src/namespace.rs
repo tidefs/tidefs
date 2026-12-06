@@ -410,11 +410,11 @@ impl ReadOnlyNamespace {
         path: &Path,
         identity: MemberIdentity,
         dataset: DatasetId,
-        minimum: u64,
+        expectation: impl Into<RootExpectation>,
         admit: impl FnOnce(&Catalog) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         let reader = MemberReader::open(path, identity)?;
-        let mut recovered = reader.recover_pool(minimum)?;
+        let mut recovered = reader.recover_pool(expectation)?;
         admit(&recovered.catalog)?;
         let Some(Dataset::Filesystem(fs)) = recovered.catalog.remove(&dataset.0) else {
             return Err(Error::FilesystemNotFound);

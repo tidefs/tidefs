@@ -52,12 +52,24 @@ const ID: MemberIdentity = MemberIdentity {
 };
 const FS: DatasetId = DatasetId([4; 16]);
 fn mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
-    mount_dataset(dir, edit, floor, FS)
+    mount_dataset(dir, edit, floor, FS, None)
 }
-fn mount_dataset(dir: tempfile::TempDir, edit: bool, floor: u64, dataset: DatasetId) -> MountGuard {
+fn mount_dataset(
+    dir: tempfile::TempDir,
+    edit: bool,
+    floor: u64,
+    dataset: DatasetId,
+    digest: Option<&str>,
+) -> MountGuard {
     let point = dir.path().join("mounted");
     let before_mount_dev = fs::metadata(&point).unwrap().dev();
-    let mut guard = start_mount(dir, edit, floor, dataset);
+    let child = mount_command(dir.path(), edit, floor, dataset, digest)
+        .spawn()
+        .unwrap();
+    let mut guard = MountGuard {
+        child,
+        dir: Some(dir),
+    };
     let wait = Instant::now() + Duration::from_secs(10);
     while fs::metadata(&point).unwrap().dev() == before_mount_dev {
         assert!(
@@ -69,12 +81,18 @@ fn mount_dataset(dir: tempfile::TempDir, edit: bool, floor: u64, dataset: Datase
     }
     guard
 }
-fn start_mount(dir: tempfile::TempDir, edit: bool, floor: u64, dataset: DatasetId) -> MountGuard {
+fn mount_command(
+    dir: &Path,
+    edit: bool,
+    floor: u64,
+    dataset: DatasetId,
+    digest: Option<&str>,
+) -> Command {
     let dataset = format!("{:032x}", u128::from_be_bytes(dataset.0));
-    let point = dir.path().join("mounted");
-    let member = dir.path().join("member");
-    let child = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
-        .args(["pool", "mount", &"07".repeat(16)])
+    let point = dir.join("mounted");
+    let member = dir.join("member");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+    cmd.args(["pool", "mount", &"07".repeat(16)])
         .arg(&point)
         .args([
             "--canonical-member",
@@ -90,13 +108,11 @@ fn start_mount(dir: tempfile::TempDir, edit: bool, floor: u64, dataset: DatasetI
             },
             "--devices",
         ])
-        .arg(&member)
-        .spawn()
-        .unwrap();
-    MountGuard {
-        child,
-        dir: Some(dir),
+        .arg(&member);
+    if let Some(digest) = digest {
+        cmd.arg("--expected-root-digest").arg(digest);
     }
+    cmd
 }
 fn unmount(mut guard: MountGuard) -> tempfile::TempDir {
     let point = guard.dir.as_ref().unwrap().path().join("mounted");
@@ -1486,7 +1502,7 @@ fn mount_selects_requested_filesystem_before_descriptor_repair() {
     use std::os::unix::fs::FileExt;
     use tidefs_canonical_frame::FRAME_BYTES;
     use tidefs_local_member::MemberReader;
-    let dir = tempfile::tempdir().unwrap();
+    let mut dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member");
     let point = dir.path().join("mounted");
     fs::create_dir(&point).unwrap();
@@ -1501,9 +1517,34 @@ fn mount_selects_requested_filesystem_before_descriptor_repair() {
         .unwrap();
     let tip = pool.create_volume(DatasetId([5; 16]), 8192).unwrap();
     drop(pool);
+    let inspect = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args([
+                "pool",
+                "status",
+                &"07".repeat(16),
+                "--canonical-member",
+                &"08".repeat(16),
+                "--json",
+                "--devices",
+            ])
+            .arg(&member)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let old = inspect();
+    let floor = tip.generation.get();
+    drop(LocalPool::import(&member, ID, floor).unwrap());
+    let selected = floor + 1;
     // Lose only the backup descriptor of the selected generation. Compare the
     // entire small file, not just its selected stamp: repair preserves a stamp.
-    let slot = (1 + tip.generation.get() % 2) * FRAME_BYTES as u64;
+    let slot = (1 + selected % 2) * FRAME_BYTES as u64;
     let backup = size - LABEL_AREA_BYTES + slot;
     let f = fs::OpenOptions::new()
         .read(true)
@@ -1517,34 +1558,31 @@ fn mount_selects_requested_filesystem_before_descriptor_repair() {
     f.sync_all().unwrap();
     drop(f);
     let image = fs::read(&member).unwrap();
-    for (id, reason) in [("06", "FilesystemNotFound"), ("05", "dataset is a volume")] {
-        for mode in ["--read-only", "--canonical-edit"] {
-            let out = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
-                .args(["pool", "mount", &"07".repeat(16)])
-                .arg(&point)
-                .args([
-                    "--canonical-member",
-                    &"08".repeat(16),
-                    "--filesystem",
-                    &id.repeat(16),
-                    "--minimum-generation",
-                    &tip.generation.to_string(),
-                    mode,
-                    "--devices",
-                ])
-                .arg(&member)
-                .output()
-                .unwrap();
-            assert!(!out.status.success());
-            let why = String::from_utf8_lossy(&out.stderr);
-            assert!(why.contains(reason), "{mode} {id}: {why}");
+    let current = inspect();
+    assert_eq!(current["generation"], selected);
+    assert_eq!(current["root_copies_match"], false);
+    let old = old["root_digest"].as_str().unwrap();
+    let current = current["root_digest"].as_str().unwrap();
+    assert_ne!(current, old);
+    for (id, digest, reason) in [
+        (other, old, "RootDigestMismatch"),
+        (DatasetId([6; 16]), current, "FilesystemNotFound"),
+        (DatasetId([5; 16]), current, "dataset is a volume"),
+    ] {
+        for edit in [false, true] {
+            let cmd = mount_command(dir.path(), edit, floor, id, Some(digest));
+            dir = expect_refused_mount(dir, cmd, Some(reason));
             assert!(
                 fs::read(&member).unwrap() == image,
-                "{mode} {id} changed media"
+                "refused mount changed the member: {reason}, edit={edit}"
             );
         }
     }
-    let view = mount_dataset(dir, false, tip.generation.get(), other);
+    let view = mount_dataset(dir, false, floor, other, Some(current));
+    assert!(
+        MemberReader::open(&member, ID).is_ok(),
+        "read-only mount must share the reader lock"
+    );
     assert_eq!(
         fs::read(point.join("marker")).unwrap(),
         b"different filesystem"
@@ -1554,7 +1592,11 @@ fn mount_selects_requested_filesystem_before_descriptor_repair() {
         fs::read(&member).unwrap() == image,
         "read-only mount repaired the descriptor"
     );
-    let writer = mount_dataset(dir, true, tip.generation.get(), other);
+    let writer = mount_dataset(dir, true, floor, other, Some(current));
+    assert!(matches!(
+        MemberReader::open(&member, ID),
+        Err(tidefs_local_member::Error::MemberBusy)
+    ));
     assert_eq!(
         fs::read(point.join("marker")).unwrap(),
         b"different filesystem"
@@ -1564,7 +1606,7 @@ fn mount_selects_requested_filesystem_before_descriptor_repair() {
     let reopened = MemberReader::open(&path, ID).unwrap();
     assert_eq!(
         reopened.recover_pool(0).unwrap().stamp().generation.get(),
-        tip.generation.get() + 1
+        selected + 1
     );
     let mut repaired = [0; FRAME_BYTES];
     fs::File::open(path)
@@ -1574,26 +1616,43 @@ fn mount_selects_requested_filesystem_before_descriptor_repair() {
     assert_eq!(repaired, original);
 }
 
-fn expect_refused_mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> tempfile::TempDir {
+fn expect_refused_mount(
+    dir: tempfile::TempDir,
+    mut cmd: Command,
+    reason: Option<&str>,
+) -> tempfile::TempDir {
     let point = dir.path().join("mounted");
     let dev = fs::metadata(&point).unwrap().dev();
-    let mut rejected = start_mount(dir, edit, floor, FS);
+    use std::{io::Read, process::Stdio};
+    let child = cmd.stderr(Stdio::piped()).spawn().unwrap();
+    let mut rejected = MountGuard {
+        child,
+        dir: Some(dir),
+    };
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         assert_eq!(
             fs::metadata(&point).unwrap().dev(),
             dev,
-            "mounted a damaged retained graph"
+            "refused mount exposed a namespace"
         );
         if let Some(exit) = rejected.child.try_wait().unwrap() {
             assert!(!exit.success());
             break;
         }
-        assert!(
-            Instant::now() < deadline,
-            "damaged retained graph did not refuse mount"
-        );
+        assert!(Instant::now() < deadline, "mount did not refuse admission");
         thread::sleep(Duration::from_millis(25));
+    }
+    if let Some(reason) = reason {
+        let mut err = String::new();
+        rejected
+            .child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut err)
+            .unwrap();
+        assert!(err.contains(reason), "expected {reason}: {err}");
     }
     // The failed helper exited without mounting, so no unmount is needed.
     rejected.dir.take().unwrap()
@@ -1624,7 +1683,8 @@ fn neither_mount_exposes_a_published_successor_with_corrupt_file_data() {
     drop(reader);
     let mut dir = dir;
     for edit in [false, true] {
-        dir = expect_refused_mount(dir, edit, 4);
+        let cmd = mount_command(dir.path(), edit, 4, FS, None);
+        dir = expect_refused_mount(dir, cmd, None);
         assert!(
             fs::read(&member).unwrap() == bytes,
             "refusal changed the captured image"

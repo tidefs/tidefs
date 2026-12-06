@@ -405,8 +405,22 @@ impl Walk<'_> {
 impl MemberReader {
     /// Validate every retained root, including its transitive volume data. A
     /// later descriptor cannot declare the predecessor's allocations free.
-    pub fn recover_pool(&self, minimum: u64) -> Result<PoolView<'_>, Error> {
-        self.verify_retained(&self.retained_roots(minimum)?)
+    pub fn recover_pool(
+        &self,
+        expectation: impl Into<RootExpectation>,
+    ) -> Result<PoolView<'_>, Error> {
+        self.inspect_pool(expectation.into()).map(|(_, view)| view)
+    }
+    // Return the same scan for the writer's repair plan. The optional digest
+    // confirms the tip of this verified view; it never chooses the tip.
+    fn inspect_pool(
+        &self,
+        expectation: RootExpectation,
+    ) -> Result<(crate::root::RetainedRoots, PoolView<'_>), Error> {
+        let scanned = self.retained_roots(expectation.minimum_generation)?;
+        let view = self.verify_retained(&scanned)?;
+        expectation.confirm(view.stamp())?;
+        Ok((scanned, view))
     }
     fn verify_retained(&self, scanned: &crate::root::RetainedRoots) -> Result<PoolView<'_>, Error> {
         let mut retained = Retained::default();
@@ -622,10 +636,7 @@ impl LocalPool {
     ) -> Result<(Self, T), Error> {
         let member = MemberReader::open_locked(path, id, true)?;
         member.file.sync_all()?;
-        let expectation = expectation.into();
-        let scanned = member.retained_roots(expectation.minimum_generation)?;
-        let view = member.verify_retained(&scanned)?;
-        expectation.confirm(view.stamp())?;
+        let (scanned, view) = member.inspect_pool(expectation.into())?;
         let selected = admit(&view)?;
         let root = view.root;
         let g = root.stamp.generation;

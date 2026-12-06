@@ -1,0 +1,38 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import List.
+Require Import ExpectedRoot DatasetSelection.
+Import ListNotations.
+Section Admission.
+Context {Digest Id F V:Type} (same:Digest->Digest->bool).
+Hypothesis equality : forall d e, same d e=true <-> d=e.
+(* The stamp and catalog come from one verified view under the attachment's
+   lock. A stale digest never selects an older catalog. *)
+Definition catalog := Id->option(row F V).
+Definition view := ((nat*Digest)*catalog)%type.
+Definition inspected {X} floor want (verified:option view) (use:catalog->X) :=
+ match verified with Some(stamp,c) => if admit same floor want (Some stamp)
+   then Some(use c) else None | None=>None end.
+Lemma inspected_exact {X} floor want verified (use:catalog->X) x :
+ inspected floor want verified use=Some x <-> exists g d c,
+ verified=Some((g,d),c) /\ floor<=g /\ (want=None \/ want=Some d) /\ use c=x.
+Proof. destruct verified as [[[g d] c]|];unfold inspected.
+ - destruct (admit _ _ _ _) eqn:E.
+   + apply (admits_only_selected same equality) in E as (g' & d' & [= <- <-] & G & D).
+     split;[intros [= H];exists g,d,c;auto|].
+     intros (g' & d' & c' & [= <- <- <-] & _ & _ & ->). reflexivity.
+   + split;[discriminate|intros (g' & d' & c' & [= <- <- <-] & G & D & _)].
+     assert (H:admit same floor want (Some(g,d))=true) by (apply (admits_only_selected same equality);exists g,d;auto). congruence.
+ - split;[discriminate|intros (? & ? & ? & H & _);discriminate]. Qed.
+Theorem geometry_exact floor want verified id cap :
+ inspected floor want verified (fun c=>mount Edit (option_map for_volume (c id)))=Some([StartTakeover],Allow cap) <->
+ exists g d c, verified=Some((g,d),c) /\ floor<=g /\ (want=None \/ want=Some d) /\ c id=Some(Volume cap).
+Proof. rewrite inspected_exact;split;intros (g & d & c & S & G & D & Vv);exists g,d,c;repeat split;auto;now apply export_exact. Qed.
+Lemma fs_mode {c:catalog} id m obj : mount m (option_map for_filesystem (c id))=
+ ([match m with View=>ExposeReader | Edit=>StartTakeover end],Allow obj) <-> c id=Some(Filesystem false obj).
+Proof. destruct m;destruct (c id) as [[[] a|v]|];cbn;intuition congruence. Qed.
+Theorem mount_exact floor want verified id m obj :
+ inspected floor want verified (fun c=>mount m (option_map for_filesystem (c id)))=
+ Some([match m with View=>ExposeReader | Edit=>StartTakeover end],Allow obj) <->
+ exists g d c, verified=Some((g,d),c) /\ floor<=g /\ (want=None \/ want=Some d) /\ c id=Some(Filesystem false obj).
+Proof. rewrite inspected_exact;split;intros (g & d & c & S & G & D & R);exists g,d,c;repeat split;auto;[exact (proj1 (fs_mode (c:=c) id m obj) R)|exact (proj2 (fs_mode (c:=c) id m obj) R)]. Qed.
+End Admission.
