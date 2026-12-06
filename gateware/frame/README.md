@@ -116,8 +116,11 @@ covers round 6 for blocks 0–14 of a chunk: the verifier writes the folded
 low-word input phase. For block 15, `ChunkHistory.chunk_ending_leaf_block`
 checks both destinations: chunks 0 and 2 save their chaining value; chunks
 1 and 3 start a parent with the saved child in the low half of its message
-and the new child in the high half. This proves parent setup, not parent
-completion or the final frame digest.
+and the new child in the high half. `ParentHistory.parent_block` checks
+that the first completed parent is saved and the second starts the root.
+`final_parent_to_digest` follows the second parent through all seven root
+rounds to the 256-bit digest in `CV`. It does not yet link the subtrees to
+the original 4096 accepted bytes or establish digest transfer to a consumer.
 
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
 and with a receipt for identical bytes written to a second extent. It checks

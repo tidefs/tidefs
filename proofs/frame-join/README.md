@@ -307,8 +307,26 @@ determines where the seven-round result goes:
 The proof checks that the saved child and chunk index survive the high-word
 load and any intervening nonfiring ticks. It does not assume that the saved
 child came from the preceding chunk: proving that relationship requires a
-history spanning both chunks. Parent completion and root output also remain
-open.
+history spanning both chunks.
+
+## From the final parent to the stored digest
+
+`ParentHistory.parent_block` follows a non-root parent from round 0 through
+all seven committed rounds. After the first pair of chunks, the verifier saves
+the folded result in `LeftTree`, sets the chunk index to 2 and requests the
+next low word. After the second pair, the verifier starts the root instead.
+The saved `LeftTree` goes in the first 32 message bytes and the new result
+in the last 32. The root seed uses counter zero, length 64 and flags 12
+(`PARENT | ROOT`), distinct from the ordinary parent's flags 4 (`PARENT`).
+
+`ParentHistory.final_parent_to_digest` composes that last parent with all
+seven root rounds in the compiled verifier. Neither compression accepts
+another frame word. Nonfiring ticks may intervene; a firing tick must not
+reset or abort the slot. The result is a 256-bit value in `CV`, with phase 4
+(holding the digest). This does not assert that a consumer has accepted it.
+The theorem starts from the saved subtree and the current parent message;
+it does not establish that they summarize the first and last 2048 accepted
+bytes, respectively.
 
 The returned digest is not yet proved to be the BLAKE3 hash of those same
 bytes. An arbitrary state with `ReceiptSeen` set is not proof of a fence.
