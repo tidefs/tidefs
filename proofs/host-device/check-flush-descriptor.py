@@ -60,7 +60,7 @@ check('RuntimeByteSpan', 'crates/tidefs-block-volume-adapter-ublk-control-runtim
       ('span_exact', 'exact_end', 'widened_fits', 'rejected_no_dispatch', 'projection_agrees',
        'empty_discard_exact', 'empty_discard_local', 'other_discard_delegates'), ('BlockProjection',))
 check('ImageRange', 'apps/tidefs-block-volume-adapter-daemon/src/image_range.rs',
-      ('applied_exactly', 'refusal_preserved', 'confirms_exact', 'only_new', 'confirmed'))
+      ('applied_exactly', 'refusal_preserved', 'confirms_exact', 'only_new', 'epoch_receipt_exact', 'confirmed'))
 check('ImageRead', 'apps/tidefs-block-volume-adapter-daemon/src/image_read.rs',
       ('valid_iff', 'complete_iff', 'refused_keeps', 'missing_is_not_zeros', 'exact_bytes',
        'bound_exact', 'no_partial', 'bound_refusal', 'bound_delivery'))
@@ -70,5 +70,7 @@ check('ImageWrite', 'apps/tidefs-block-volume-adapter-daemon/src/image_write.rs'
 check('ImageBarrier', 'crates/tidefs-block-volume-adapter-core/src/image_barrier.rs',
       ('distinct_fields', 'disjoint_barriers', 'collected_exact', 'failed_sync_unchanged',
        'coverage_exact', 'clean_no_record'))
+check('EpochRemainder', 'crates/tidefs-block-volume-adapter-core/src/epoch_remainder.rs',
+      ('unchanged_exact', 'remainders_exact', 'lengths_partition'))
 check('BackingHandle', None, ('capture_live', 'retained', 'release_only_private'))
 print('Checked descriptor shapes, backing ownership, byte ranges, and buffer-free batches, exclusive tags, blocking retirement, backing completion results, exact guest data counts, and guest error signs.')

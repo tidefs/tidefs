@@ -5,6 +5,24 @@ use tidefs_block_volume_adapter_core::{
     BlockVolumeDirtyRangeEpochRecord as Epoch, BlockVolumeDiscardIntentRecord as Intent,
     BlockVolumeRequestClass, BlockVolumeRequestPlan,
 };
+fn survivor(
+    e: &Epoch,
+    range: BlockRangeRecord,
+    block_size: usize,
+    replacement: tidefs_block_volume_adapter_core::BlockVolumeReceiptId,
+) -> bool {
+    let old = e.range;
+    e.epoch_id != replacement
+        && old.block_count != 0
+        && !e.sealed_for_flush
+        && !e.invalidated_by_discard
+        && old.block_count.checked_mul(block_size) == Some(e.dirty_bytes)
+        && old
+            .start_block
+            .checked_add(old.block_count)
+            .zip(range.start_block.checked_add(range.block_count))
+            .is_some_and(|(a, b)| a <= range.start_block || b <= old.start_block)
+}
 pub(super) fn check(
     op: BlockVolumeRequestClass,
     range: BlockRangeRecord,
@@ -18,7 +36,7 @@ pub(super) fn check(
             if plan.request_class == op
                 && plan.range == Some(range)
                 && matches!(intents,[i] if plan.discard_intent_ref==Some(i.intent_id) && i.range==range && i.zeroes_visible)
-                && matches!(epochs,[e] if plan.dirty_epoch_ref==Some(e.epoch_id) && e.range==range && !e.sealed_for_flush && !e.invalidated_by_discard && Some(e.dirty_bytes)==range.block_count.checked_mul(block_size)) =>
+                && matches!(epochs.split_last(), Some((e,rest)) if rest.iter().all(|s| survivor(s,range,block_size,e.epoch_id)) && plan.dirty_epoch_ref==Some(e.epoch_id) && e.range==range && !e.sealed_for_flush && !e.invalidated_by_discard && Some(e.dirty_bytes)==range.block_count.checked_mul(block_size)) =>
         {
             return Ok(())
         }

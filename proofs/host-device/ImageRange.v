@@ -37,11 +37,31 @@ Proof. destruct wanted as [k|],rows as [|[j q ok] tail];cbn;try (split;[discrimi
  rewrite !andb_true_iff,!Nat.eqb_eq;split;[intros [[-> ->] ->];eauto|intros [i [[= <-] [= -> -> ->]]];auto]. Qed.
 Lemma only_new previous wanted range rows : confirms wanted range (skipn (length previous) (previous++rows))=confirms wanted range rows.
 Proof. induction previous;cbn;auto. Qed.
-Definition observe same_op same_range want_i want_e range ins es c := match c with
- |SameOperation=>same_op|SameRange=>same_range|HasIntent=>confirms want_i range ins|HasDirtyEpoch=>confirms want_e range es end.
-Theorem confirmed s op matched wi we r ins es : changed s (observe op matched wi we r ins es)=true <->
- s=Done /\ op=true /\ matched=true /\ (exists i,wi=Some i /\ ins=[Row i r true]) /\ (exists e,we=Some e /\ es=[Row e r true]).
-Proof. unfold changed;remember (receipt s _) as d eqn:D;assert(H:d=Applied <-> s=Done /\ forall c,observe op matched wi we r ins es c=true) by (rewrite D;apply applied_exactly).
- assert(K:(forall c,observe op matched wi we r ins es c=true) <-> op=true /\ matched=true /\ (exists i,wi=Some i /\ ins=[Row i r true]) /\ (exists e,we=Some e /\ es=[Row e r true])).
- { rewrite <-!confirms_exact;split;[intro A;repeat split;[apply (A SameOperation)|apply (A SameRange)|apply (A HasIntent)|apply (A HasDirtyEpoch)]|intros [? [? [? ?]]] [];assumption]. }
+(* The core appends untouched pieces of older pending epochs first, then the
+   new epoch for the requested interval. Only that last row can acknowledge
+   the mutation. The adapter does not recompute the core's range partition. *)
+Definition epoch_receipt (survivor:entry->bool) wanted range rows :=
+ match rev rows with [] => false | last::rest =>
+   forallb survivor rest && confirms wanted range [last] end.
+Lemma epoch_receipt_exact survivor wanted range rows :
+ epoch_receipt survivor wanted range rows=true <-> exists prefix k,
+   rows=prefix++[Row k range true] /\ wanted=Some k /\ Forall (fun r=>survivor r=true) prefix.
+Proof.
+ unfold epoch_receipt; destruct (rev rows) as [|last rest] eqn:R.
+ - split;[discriminate|intros [p [k [-> _]]];rewrite rev_app_distr in R; discriminate].
+ - rewrite andb_true_iff,confirms_exact,forallb_forall. split.
+   + intros [All [k [W E]]]. inversion E;subst last. exists (rev rest),k.
+     split;[rewrite <-(rev_involutive rows),R;reflexivity|]. split;auto.
+     apply Forall_forall;intros x H;apply All;now apply (proj2 (in_rev rest x)).
+   + intros [p [k [-> [-> All]]]]. rewrite rev_app_distr in R;cbn in R;inversion R;subst.
+     split;[intros x H;apply (proj1 (Forall_forall _ _) All);now apply (proj2 (in_rev p x))|eauto].
+Qed.
+Definition observe survivor same_op same_range want_i want_e range ins es c := match c with
+ |SameOperation=>same_op|SameRange=>same_range|HasIntent=>confirms want_i range ins|HasDirtyEpoch=>epoch_receipt survivor want_e range es end.
+Theorem confirmed s survivor op matched wi we r ins es : changed s (observe survivor op matched wi we r ins es)=true <->
+ s=Done /\ op=true /\ matched=true /\ (exists i,wi=Some i /\ ins=[Row i r true]) /\
+ (exists p e,es=p++[Row e r true] /\ we=Some e /\ Forall (fun x=>survivor x=true) p).
+Proof. unfold changed;remember (receipt s _) as d eqn:D;assert(H:d=Applied <-> s=Done /\ forall c,observe survivor op matched wi we r ins es c=true) by (rewrite D;apply applied_exactly).
+ assert(K:(forall c,observe survivor op matched wi we r ins es c=true) <-> op=true /\ matched=true /\ (exists i,wi=Some i /\ ins=[Row i r true]) /\ (exists p e,es=p++[Row e r true] /\ we=Some e /\ Forall (fun x=>survivor x=true) p)).
+ { rewrite <-confirms_exact,<-epoch_receipt_exact;split;[intro A;repeat split;[apply (A SameOperation)|apply (A SameRange)|apply (A HasIntent)|apply (A HasDirtyEpoch)]|intros [? [? [? ?]]] [];assumption]. }
  rewrite K in H;destruct d;intuition congruence. Qed.
