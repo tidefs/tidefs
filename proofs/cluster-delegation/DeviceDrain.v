@@ -36,6 +36,19 @@ Proof. intros P N. unfold advance_gate. destruct (detached (step q e) && negb (d
  - apply andb_true_iff in E as [D B]. apply negb_true_iff in B. apply (detach_requires_clean_close q e B) in D. tauto.
  - destruct e; auto. apply (pin_survives h g pin (Holder.Recall g)); simpl; auto. Qed.
 
+(* An idle device samples the holder floor between bounded RPC attempts. A
+   route failure alone does not close an open grant. After actual local recall,
+   even a missing or delayed negative reply cannot reverse the stop request. *)
+Definition stop_observed h g (remote_recall:bool) := (g <=? stopped h) || remote_recall.
+Theorem route_failure_alone_does_not_stop h g : stopped h<g -> stop_observed h g false=false.
+Proof. intro O. unfold stop_observed. rewrite orb_false_r. now apply Nat.leb_gt. Qed.
+Theorem locally_recalled_device_stops_before_return h g pin answer : pinned h g pin ->
+ stop_observed (recall h g) g answer=true /\ can_return (recall h g) g=false.
+Proof. intro P. split.
+ - unfold stop_observed, recall. rewrite settled_floor. apply orb_true_iff; left.
+   apply Nat.leb_le, Nat.le_max_l.
+ - exact (cannot_return_undrained h g pin [Holder.Recall g] P ltac:(constructor; [simpl; tauto|constructor])). Qed.
+
 (* Refine CleanClose at the boundary exercised by the Linux carrier. The
    kernel's clean report and the consumer callback are distinct observations.
    Failure consumes the callback, not the attachment's lifetime pin. *)

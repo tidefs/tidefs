@@ -160,6 +160,13 @@ fn serve_observed(
         scope.spawn(move || {
             let mut id = first;
             while !done.load(Ordering::Acquire) {
+                // Another control path can observe recall on this same holder
+                // even if none of our RPC routes works. Stop on a poisoned
+                // gate too; only a clean teardown can discharge the pin.
+                if h.is_retired(o.serial).unwrap_or(true) {
+                    signal.store(true, Ordering::Release);
+                    break;
+                }
                 match observer.block_on(client.poll_recall(id, h, o.serial)) {
                     Ok(RecallPoll::NoRecall) => (),
                     Ok(_) => {

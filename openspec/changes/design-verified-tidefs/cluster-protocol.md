@@ -779,8 +779,11 @@ does not release the attachment or authorize a new write. The single queue
 has no write-back cache: flush reports the preceding committed write index,
 not a txg root pointer or a new storage barrier.
 
-A separate thread polls for recall even when the device is idle. Recall closes
-the gate and requests shutdown; it does not release the pin. Clean teardown
+A separate thread checks the holder's retirement floor between bounded voter
+polls, even when the device is idle. If another client has already applied a
+recall to the same holder, the device requests shutdown without a second
+successful RPC. An unreachable voter is not evidence of recall. Neither a
+local retirement observation nor a voter reply releases the pin. Clean teardown
 requires the existing carrier's successful drain, final check for unresolved
 or failed writes, STOP and DEL. The caller must **also** confirm quiescence
 of external consumers (including mounts, mappings and VM caches) before the
@@ -814,6 +817,14 @@ block and the adjacent hole through the successor's new device. That child
 closed its descriptor but stayed alive and supplied its cached bytes after
 device deletion. Refusing confirmation kept the next writer waiting, even
 after the second child exited.
+
+Run `cluster::idle_device_observes_local_recall` in the same disposable guest
+to isolate the local stop path. All three of the device's recall routes reject
+connections, but a child can still write, flush and close the descriptor. A
+separate control client then observes a committed recall on the same holder.
+With no further consumer I/O the device disappears; the waiting writer still
+needs consumer confirmation and a committed return. This does not test recall
+delivery when **no** client can reach the authority.
 
 To test a lost write reply on the same disposable guest, repeat the command
 above with `cluster::lost_ack::committed`, then `cluster::lost_ack::unseen`.

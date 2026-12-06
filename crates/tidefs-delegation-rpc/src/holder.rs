@@ -118,6 +118,13 @@ impl Holder {
         self.gate.lock().map_err(|_| GateError::Poisoned)
     }
 
+    /// Has this holder permanently closed admission for `serial`? An idle
+    /// attachment may use `true` to start teardown. `false` is not a grant,
+    /// and neither result proves that outstanding uses have drained.
+    pub fn is_retired(&self, serial: NonZeroU64) -> Result<bool, GateError> {
+        Ok(serial.get() <= self.lock()?.stopped)
+    }
+
     /// Apply an authenticated, committed offer from the pool control path.
     pub fn offer(&self, offer: GrantOffer) -> Result<(), GateError> {
         if offer.scope != self.scope {

@@ -221,6 +221,13 @@ replica catch-up. The clean-close event assumes both
 kernel drain and external-consumer quiescence. It does not prove either from
 a file descriptor, a callback, or a Raft receipt.
 
+`locally_recalled_device_stops_before_return` checks that once the holder has
+applied recall, a device observing its retirement floor requests shutdown even
+without another recall reply. The attachment pin still blocks return.
+`route_failure_alone_does_not_stop` distinguishes an unavailable route from a
+retired grant. These statements describe the decision, not a bound on how
+soon the observer runs or the kernel finishes draining.
+
 The `DeviceDrain` close observer distinguishes the kernel's clean report from
 the external consumer's confirmation. Only the latter, after the former,
 can detach a drained queue. A refused confirmation consumes the observer and
