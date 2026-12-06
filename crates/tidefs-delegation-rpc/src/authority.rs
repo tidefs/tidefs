@@ -19,6 +19,20 @@ pub struct LogPosition {
     pub config: Nz,
 }
 
+/// Ordered source and sink, captured from one applied reservation table. This
+/// is planning evidence; each participant must still pin its exact live grant.
+#[derive(Clone)]
+pub struct ReadPair {
+    members: [(GrantOffer, CertificateDer<'static>); 2],
+}
+impl ReadPair {
+    pub fn source(&self) -> &(GrantOffer, CertificateDer<'static>) {
+        &self.members[0]
+    }
+    pub fn sink(&self) -> &(GrantOffer, CertificateDer<'static>) {
+        &self.members[1]
+    }
+}
 /// Supplied by trusted enrollment, not extracted from an offer or return packet.
 #[derive(Clone, PartialEq, Eq)]
 pub struct EnrolledHolder {
@@ -159,6 +173,21 @@ impl Reservations {
             .iter()
             .find(|r| r.offer == offer && offer.mode == Access::Read && r.closing.is_none())
             .map(|r| &r.client.leaf)
+    }
+    pub fn read_pair(&self, source: GrantOffer, sink: GrantOffer) -> Option<ReadPair> {
+        if source.scope.holder == sink.scope.holder
+            || source.view.root_digest != sink.view.root_digest
+        {
+            return None;
+        }
+        let a = self.read_leaf(source)?;
+        let b = self.read_leaf(sink)?;
+        if a == b {
+            return None;
+        }
+        Some(ReadPair {
+            members: [(source, a.clone()), (sink, b.clone())],
+        })
     }
     /// Includes a recalling writer so that already dispatched writes can get a
     /// committed refusal. This check is for routing, never for applying data.

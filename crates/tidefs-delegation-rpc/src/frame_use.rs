@@ -33,6 +33,11 @@ impl<'a> FrameUse<'a> {
         }
         Ok(Self { pin, expected })
     }
+    pub fn view(&self) -> crate::BoundView {
+        self.pin
+            .read_view()
+            .expect("only a read-only grant admits frame use")
+    }
     pub fn expected(&self) -> FrameRef {
         self.expected
     }

@@ -163,6 +163,17 @@ impl Voter {
         }
         self.write(req).await
     }
+    /// Snapshot two compatible open readers after the authority barrier. The
+    /// RDMA peers independently recheck and pin their actual holder gates.
+    pub async fn read_pair(
+        &self,
+        source: tidefs_delegation_rpc::GrantOffer,
+        sink: tidefs_delegation_rpc::GrantOffer,
+    ) -> io::Result<tidefs_delegation_rpc::authority::ReadPair> {
+        self.barrier().await?;
+        self.inspect(|t| t.read_pair(source, sink))
+            .ok_or_else(|| io::ErrorKind::PermissionDenied.into())
+    }
     pub(crate) async fn peer_frames(
         &self,
         q: tidefs_delegation_rpc::InlineRange,

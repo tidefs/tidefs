@@ -838,6 +838,8 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
         panic!("second reader")
     };
     second.offer(second_offer).unwrap();
+    let pair = v.read_pair(ro, second_offer).await.unwrap();
+    assert_eq!((pair.source().0, pair.sink().0), (ro, second_offer));
     let socket = services.remove(&cold).unwrap();
     socket.abort();
     let _ = socket.await;
@@ -863,6 +865,9 @@ async fn inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result()
     assert_eq!(dst, expected);
     let close = v.inspect(|t| t.recall(ro).unwrap());
     assert_eq!(v.propose(&close).await.unwrap().1, Decision::Recalling);
+    assert!(
+        matches!(v.read_pair(ro,second_offer).await,Err(e) if e.kind()==std::io::ErrorKind::PermissionDenied)
+    );
     let p = v.inspect(|t| t.pending(ro.scope, ro.serial).unwrap());
     assert!(r.recall(&p.recall).unwrap().is_none());
     dst.fill(0x55);
