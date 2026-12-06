@@ -22,7 +22,11 @@ fn attached_pin<'a>(
     pins: &'a BTreeMap<NonZeroU64, FileHandle>,
     n: NonZeroU64,
 ) -> Result<&'a FileHandle, Error> {
-    include!("attachment_pin.inc")
+    pool.member.require_writer()?;
+    let h = pins.get(&n).ok_or(Error::NameNotFound)?;
+    h.check_scope(id, n)
+        .inspect_err(|_| pool.member.fenced = true)?;
+    Ok(h)
 }
 impl AttachedNamespace {
     pub const MAX_FILE_BYTES: usize = file_data::MAX_FILE_BYTES;
@@ -220,10 +224,9 @@ impl AttachedNamespace {
             // FileHandle is not Clone, and the maps stay exclusively borrowed.
             for (n, _) in &retire {
                 let h = &pins[n];
-                if h.dataset != *id || h.inode != *n {
-                    return Err(Error::InvalidNamespace);
-                }
-                handles.entry(h)?;
+                h.check_scope(*id, *n)?;
+                // This token came from our own index, not an external caller.
+                handles.entry(h).map_err(|_| Error::InvalidNamespace)?;
             }
             let count = handles
                 .pins
@@ -278,7 +281,10 @@ impl AttachedNamespace {
             }
             State::Edit { pool, id, pins } => match node {
                 None => pool.sync_directory(*id),
-                Some(n) => include!("attachment_barrier.inc"),
+                Some(n) => {
+                    let h = attached_pin(pool, *id, pins, n)?;
+                    pool.sync_file(h)
+                }
             },
         }
     }
@@ -288,27 +294,84 @@ impl AttachedNamespace {
 mod barrier_tests {
     use super::*;
 
-    #[test]
-    fn refused_create_keeps_both_pin_tables_until_a_birth_is_acknowledged() {
-        let t = tempfile::tempdir().unwrap();
-        let path = t.path().join("member");
+    fn full_attachment(path: &Path) -> (AttachedNamespace, Vec<NonZeroU64>) {
         let owner = MemberIdentity {
             pool: [7; 16],
             member: [8; 16],
         };
         let id = DatasetId([4; 16]);
         let mut p =
-            LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 2048).unwrap();
+            LocalPool::create_new(path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 2048).unwrap();
         p.create_filesystem(id).unwrap();
         p.create_file(id, b"named", b"initial").unwrap();
         drop(p);
-        let mut ns = AttachedNamespace::writable(&path, owner, id, 0).unwrap();
+        let mut ns = AttachedNamespace::writable(path, owner, id, 0).unwrap();
         let mut past = Vec::new();
         for _ in 1..OpenFiles::LIMIT {
             let n = ns.create(b"temporary", |_| true).unwrap();
             ns.unlink(b"temporary").unwrap();
             past.push(n);
         }
+        (ns, past)
+    }
+
+    fn tables(ns: &AttachedNamespace) -> (Vec<(NonZeroU64, u64)>, Vec<u64>) {
+        let State::Edit { pool, pins, .. } = &ns.0 else {
+            unreachable!()
+        };
+        (
+            pins.iter().map(|(n, h)| (*n, h.serial)).collect::<Vec<_>>(),
+            pool.handles.pins.keys().copied().collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn corrupt_retirement_candidate_fences_before_either_table_changes() {
+        let t = tempfile::tempdir().unwrap();
+        for bad_index in [true, false] {
+            let path = t.path().join(if bad_index {
+                "misindexed"
+            } else {
+                "unresolvable"
+            });
+            let (mut ns, past) = full_attachment(&path);
+            let State::Edit { pool, pins, .. } = &mut ns.0 else {
+                unreachable!()
+            };
+            // Corrupt a late idle row, after other candidates have been visited.
+            let n = *past.last().unwrap();
+            if bad_index {
+                let h = pins.remove(&n).unwrap();
+                pins.insert(NonZeroU64::MAX, h);
+            } else {
+                pool.handles.pins.remove(&pins[&n].serial).unwrap();
+            }
+            let last = pool.handles.last;
+            let old = tables(&ns);
+            let before = std::fs::read(&path).unwrap();
+            assert!(matches!(
+                ns.create(b"named", |_| panic!("collision must precede planning")),
+                Err(Error::NameExists)
+            ));
+            assert!(matches!(
+                ns.create(b"fresh", |_| false),
+                Err(Error::InvalidNamespace)
+            ));
+            assert!(matches!(ns.barrier(None), Err(Error::WriterFenced)));
+            assert_eq!(tables(&ns), old);
+            let State::Edit { pool, .. } = &ns.0 else {
+                unreachable!()
+            };
+            assert_eq!(pool.handles.last, last);
+            assert!(std::fs::read(&path).unwrap() == before);
+        }
+    }
+
+    #[test]
+    fn refused_create_keeps_both_pin_tables_until_a_birth_is_acknowledged() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let (mut ns, past) = full_attachment(&path);
         let stamp = ns.barrier(None).unwrap();
         let before = std::fs::read(&path).unwrap();
         assert!(matches!(
@@ -321,15 +384,6 @@ mod barrier_tests {
             ns.create(b"fresh", |_| true),
             Err(Error::ProfileLimit)
         ));
-        let tables = |ns: &AttachedNamespace| {
-            let State::Edit { pool, pins, .. } = &ns.0 else {
-                unreachable!()
-            };
-            (
-                pins.iter().map(|(n, h)| (*n, h.serial)).collect::<Vec<_>>(),
-                pool.handles.pins.keys().copied().collect::<Vec<_>>(),
-            )
-        };
         let old = tables(&ns);
         assert_eq!(old.0.len(), OpenFiles::LIMIT);
         assert_eq!(old.1.len(), OpenFiles::LIMIT);

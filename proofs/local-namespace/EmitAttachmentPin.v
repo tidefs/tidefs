@@ -1,16 +1,7 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Strings.String.
-Require AttachmentBarrier.
+Require AttachmentPin.
 Local Open Scope string_scope.
-Definition guard := AttachmentBarrier.pair_guard (fun l r=>l++" && "++r) "h.dataset == id" "h.inode == n".
-Definition expr := "{
-    pool.member.require_writer()?;
-    let h = pins.get(&n).ok_or(Error::NameNotFound)?;
-    if !(" ++ guard ++ ") {
-        pool.member.fenced = true;
-        return Err(Error::InvalidNamespace);
-    }
-    Ok(h)
-}".
+Definition guard := AttachmentPin.pair_guard (fun l r=>l++" && "++r) "self.dataset == id" "self.inode == n".
 Set Printing Width 2000.
-Redirect "attachment-pin" Eval vm_compute in expr.
+Redirect "handle-scope" Eval vm_compute in guard.

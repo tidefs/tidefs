@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Lists.List NArith.NArith Bool.Bool.
-Require AttachmentObserve FileBirth LiveFileMap VolumeCut TakeoverReceipt.
+Require AttachmentPin AttachmentObserve FileBirth LiveFileMap VolumeCut TakeoverReceipt.
 Import ListNotations.
 Inductive origin := Linked | Detached.
 Section Medium.
@@ -29,10 +29,10 @@ Proof. intros F R d I B;apply linked_names,LinkedRows.linked_exact in F as (_&Al
 Theorem unreadable_not_detached : current=None -> binding=None.
 Proof. intro F;unfold binding;destruct scan;auto;destruct (_ && _);auto;rewrite F;reflexivity. Qed.
 Variable eqr:forall r s:Row.row,{r=s}+{r<>s}.
-Variable cached:AttachmentBarrier.pin.
-Local Abbreviation e := (CrashFileView.E id n (RootHeader.generation (RootCatalog.head tip)) (AttachmentBarrier.root_bytes cached)).
+Variable cached:AttachmentPin.pin.
+Local Abbreviation e := (CrashFileView.E id n (RootHeader.generation (RootCatalog.head tip)) (AttachmentPin.root_bytes cached)).
 Local Abbreviation m := (RootCatalog.who ctx).
-Local Abbreviation file := (AttachmentBarrier.cached cached).
+Local Abbreviation file := (AttachmentPin.cached cached).
 Inductive request := Read (off count:nat) | Seek (off:nat) (data:bool).
 Inductive answer := Bytes (out:list N) | Offset (at_:option nat).
 (* The pin root, including its physical address, is the one checked above.

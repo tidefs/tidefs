@@ -149,6 +149,15 @@ pub struct FileHandle {
     session: Weak<()>,
     serial: u64,
 }
+impl FileHandle {
+    fn check_scope(&self, id: DatasetId, n: NonZeroU64) -> Result<(), Error> {
+        if include!("handle_scope.inc") {
+            Ok(())
+        } else {
+            Err(Error::InvalidNamespace)
+        }
+    }
+}
 // A seal is issued only from the confirmed last-link callback. Store it in
 // the serial's entry so close and sweep retire both pieces together.
 struct OpenPin {
@@ -373,7 +382,12 @@ impl LocalPool {
         fs(&self.catalog, id)?; // An unknown dataset is a caller error, not a damaged held filesystem.
         let names = directory_observation::read(self, id)?;
         file_birth::admit(&names, name)?;
-        let resources = plan(&self.handles, &names)?;
+        // Refusing a full table is normal. An inconsistent attachment index is not.
+        let resources = plan(&self.handles, &names).inspect_err(|e| {
+            if matches!(e, Error::InvalidNamespace) {
+                self.member.fenced = true;
+            }
+        })?;
         let s = fs(&self.catalog, id)?.clone();
         let p = self.stage_file_data(id, g, g, None, FileEdit::write(bytes.len(), 0, bytes))?;
         let (stamp, file) =
