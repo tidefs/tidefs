@@ -762,11 +762,22 @@ If it is still missing, the adapter returns `EIO` without copying a prefix or
 stopping the device. If it is present, the queue captures it and continues
 under the original read grant. Absence does not say which holder
 closed: the sink’s own recall observer and publication gate still apply. An
-incomplete lookup, invalid reply, or transfer failure is **not** this case;
-the adapter requests shutdown. If a receive was posted, the sink must drain
-it before the owner confirms consumer shutdown. Neither a failed drain nor a
+interrupted lookup gives no pair decision, but it can fail the current block
+without stopping the device if no peer connection has started. An invalid
+reply or peer transfer error still requests shutdown. If a receive was
+posted, the sink must drain it before the owner confirms consumer shutdown. Neither a failed drain nor a
 failed confirmation permits a clean return. There is no voter payload
 fallback, automatic source replacement, or CLI attachment in this profile.
+
+Two read-only devices on **one holder and grant** have separate lifetime
+pins. Confirming a clean close on either retires the shared serial, so its
+sibling stops even without a remote recall. Closing one device does not
+release the other's pin. Deleting both devices does not establish that their
+consumers are gone, and local quiescence is not a committed return.
+`cluster::shared_reader::closing_one_device_cannot_return_the_other` checks
+this with two fresh Linux devices, a retained application copy and a queued
+writer, all in one guest. This differs from two holders with independent
+grants sharing immutable cache bytes.
 
 See the [two-guest ublk check](two-guest-rxe.md#read-through-a-linux-block-device).
 

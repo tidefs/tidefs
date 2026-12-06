@@ -280,3 +280,6 @@ async fn idle_device_observes_local_recall() {
 
 #[path = "lost_ack.rs"]
 mod lost_ack;
+
+#[path = "shared_reader.rs"]
+mod shared_reader;

@@ -87,13 +87,15 @@ fn guest_roster(
 #[repr(align(4096))]
 struct Aligned([u8; 4096]);
 fn open_owned_direct(write: bool) -> (u32, fs::File) {
+    open_owned_direct_except(parent_pid(), write, None)
+}
+fn open_owned_direct_except(pid: u32, write: bool, exclude: Option<u32>) -> (u32, fs::File) {
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
-    let pid = parent_pid();
     let end = Instant::now() + WAIT;
     let (n, sys, dev) = loop {
         assert!(Instant::now() < end);
         if let Some(r) = possible().into_iter().find_map(|(n, sys)| {
-            if !owns(n, pid) {
+            if Some(n) == exclude || !owns(n, pid) {
                 return None;
             }
             let d = OpenOptions::new()

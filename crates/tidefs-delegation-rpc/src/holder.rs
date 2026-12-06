@@ -334,8 +334,9 @@ impl Use<'_> {
         dst.copy_from_slice(src);
         Ok(())
     }
-    /// Retire this serial before giving up its last attachment pin. The caller
-    /// must already have quiesced the device, including all later-visible work.
+    /// Retire the shared serial and release only this attachment's pin. All
+    /// other pins must still drain. Call only after the device and its consumers
+    /// are quiescent.
     pub fn retire_and_complete(self) -> Result<(), GateError> {
         let mut g = self.holder.lock()?;
         g.stopped = g.stopped.max(self.serial.get());

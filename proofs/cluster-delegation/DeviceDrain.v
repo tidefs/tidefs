@@ -49,6 +49,22 @@ Proof. intro P. split.
    apply Nat.leb_le, Nat.le_max_l.
  - exact (cannot_return_undrained h g pin [Holder.Recall g] P ltac:(constructor; [simpl; tauto|constructor])). Qed.
 
+(* Two read-only devices may pin one serial. A confirmed clean close stops
+   both, but can discharge only the closing attachment's use. *)
+Theorem sibling_close_stops_but_cannot_return h g first other applied closed answer es :
+ first<>other -> pinned h g other -> Forall (fun e=>~discharges e g other) es ->
+ let after := advance_gate h (Queue 0 applied closed false) CleanClose g first in
+ stop_observed after g answer=true /\ can_return (run es after) g=false.
+Proof. intros D P E. change (stop_observed (end_use (recall h g) g first) g answer=true /\
+ can_return (run es (end_use (recall h g) g first)) g=false). split.
+ - unfold stop_observed; apply orb_true_iff; left; apply Nat.leb_le.
+   assert (F:stopped (recall h g)=Nat.max g (stopped h)) by apply settled_floor.
+   unfold end_use. destruct (resident (recall h g)) as [s|];
+   [destruct (g =? serial (ticket s)); [rewrite settled_floor|]|]; rewrite F; apply Nat.le_max_l.
+ - apply (cannot_return_undrained _ g other es); [|exact E].
+   apply (pin_survives (recall h g) g other (EndUse g first)); [|simpl; tauto].
+   apply (pin_survives h g other (Holder.Recall g)); simpl; tauto. Qed.
+
 (* Refine CleanClose at the boundary exercised by the Linux carrier. The
    kernel's clean report and the consumer callback are distinct observations.
    Failure consumes the callback, not the attachment's lifetime pin. *)

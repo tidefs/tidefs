@@ -243,7 +243,12 @@ update. The cross-frame replay and readback test exercises that boundary.
 `DeviceDrain.v` models the exclusive block attachment from admission through
 clean teardown. An ambiguous write retains its operand and blocks flush. A
 matching successful write receipt is not a teardown; no ordinary queue event
-discharges the attachment's `Holder` pin. `replica_miss_preserves_queue` and
+discharges the attachment's `Holder` pin. For two readers on one serial,
+`sibling_close_stops_but_cannot_return` shows that closing one makes the
+other observe retirement, but return stays blocked until the other pin is
+released. This assumes distinct use tokens and confirmed consumer shutdown;
+it does not prove that the owner can stop every consumer.
+`replica_miss_preserves_queue` and
 `replica_hit_requires_applied_decision` connect this successful drain path to
 `WriteHistory.v`: a miss leaves the pending operand unchanged, and a successful
 hit identifies a written decision in that replica's applied history.
