@@ -5,7 +5,6 @@ use tidefs_delegation_rpc::{
     authority::pairing::{Lookup, Side},
     VolumeCache,
 };
-use tidefs_pool_log::write_rpc::FrameAvailability;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn missing_or_recalled_frame_never_publishes_partial_block() {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
@@ -124,12 +123,12 @@ async fn missing_or_recalled_frame_never_publishes_partial_block() {
                     ))
                     .unwrap()
                     .is_none());
-                Ok(FrameAvailability::Unavailable)
             };
             assert_eq!(
                 q.read_if_available(0, &mut dst, |f| {
                     assert_eq!(f.key.ordinal, 1);
-                    no_source()
+                    no_source();
+                    Ok(())
                 })
                 .unwrap(),
                 None
@@ -145,9 +144,9 @@ async fn missing_or_recalled_frame_never_publishes_partial_block() {
             let got = q
                 .read_if_available(0, &mut dst, |f| {
                     assert_eq!(f.key.ordinal, 1);
-                    let absent = no_source()?;
+                    no_source();
                     fill.take().unwrap().publish(&mut [0]).unwrap();
-                    Ok(absent)
+                    Ok(())
                 })
                 .unwrap();
             assert_eq!(
@@ -164,14 +163,14 @@ async fn missing_or_recalled_frame_never_publishes_partial_block() {
             assert!(q
                 .read_if_available(0, &mut dst, |f| {
                     assert_eq!(f.key.ordinal, 0);
-                    let absent = no_source()?;
+                    no_source();
                     rt.block_on(async {
                         rc.warm_inline_frame(id, &cache, &r, o.serial, f)
                             .await
                             .unwrap();
                         assert!(rc.prepare_return(id, &r, o.serial).await.unwrap().is_none());
                     });
-                    Ok(absent)
+                    Ok(())
                 })
                 .is_err());
             assert_eq!(dst, [0x55; 4096]);

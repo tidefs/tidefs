@@ -2,7 +2,7 @@
 use super::*;
 use tidefs_canonical_frame::FrameRef;
 use tidefs_delegation_rpc::VolumeCache;
-use tidefs_pool_log::write_rpc::{FrameAvailability, ReaderQueue};
+use tidefs_pool_log::write_rpc::ReaderQueue;
 /// Preload the complete map under `offer`. A fill must install an exact verified
 /// frame in this cache; its return value is not evidence that bytes arrived.
 pub struct ReaderDevice<'a> {
@@ -17,9 +17,7 @@ struct Backend<'a, F> {
     fetch: F,
     stop: Arc<AtomicBool>,
 }
-impl<F: Fn(FrameRef) -> io::Result<FrameAvailability>> BlockVolumeStorageBackend
-    for Backend<'_, F>
-{
+impl<F: Fn(FrameRef) -> io::Result<()>> BlockVolumeStorageBackend for Backend<'_, F> {
     fn is_read_only(&self) -> bool {
         true
     }
@@ -85,19 +83,6 @@ pub fn run_delegated_read_device(
     spec: ReaderDevice<'_>,
     stop: Arc<AtomicBool>,
     fetch: impl Fn(FrameRef) -> io::Result<()>,
-    confirm_consumers_gone: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
-    serve_reader(
-        spec,
-        stop,
-        |r| fetch(r).map(|()| FrameAvailability::CheckCache),
-        confirm_consumers_gone,
-    )
-}
-pub(super) fn serve_reader(
-    spec: ReaderDevice<'_>,
-    stop: Arc<AtomicBool>,
-    fetch: impl Fn(FrameRef) -> io::Result<FrameAvailability>,
     confirm_consumers_gone: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let ReaderDevice {

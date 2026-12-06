@@ -24,10 +24,10 @@ pub fn run_peer_read_device(
         source,
     ))?);
     let first = sink.borrow().preferred();
-    reader::serve_reader(
+    run_delegated_read_device(
         ReaderDevice { first, ..spec },
         stop,
-        |r| sink.borrow_mut().fetch(&rt, r),
+        |r| sink.borrow_mut().try_fill(&rt, r),
         || {
             sink.borrow_mut().drain()?;
             confirm()

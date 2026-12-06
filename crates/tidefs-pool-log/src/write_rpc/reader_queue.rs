@@ -6,13 +6,6 @@ use tidefs_delegation_rpc::{
     Access, CacheReadError, GrantOffer, Holder, InlineLookup, Use, VolumeCache,
     INLINE_BLOCK_BYTES as BLOCK,
 };
-/// A fetch never delivers application bytes. Only capture from the verified
-/// cache can satisfy it. Unavailable means this route supplied no frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FrameAvailability {
-    CheckCache,
-    Unavailable,
-}
 #[must_use = "dropping a live reader attachment strands its device pin"]
 pub struct ReaderQueue<'a> {
     pin: Use<'a>,
@@ -47,20 +40,19 @@ impl ReaderQueue<'_> {
         &self,
         block: usize,
         dst: &mut [u8],
-        mut fetch: impl FnMut(FrameRef) -> io::Result<()>,
+        fetch: impl FnMut(FrameRef) -> io::Result<()>,
     ) -> io::Result<()> {
-        self.read_if_available(block, dst, |r| {
-            fetch(r).map(|()| FrameAvailability::CheckCache)
-        })?
-        .ok_or_else(|| io::ErrorKind::NotFound.into())
+        self.read_if_available(block, dst, fetch)?
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
-    /// None means a selected frame was unavailable. Drop the private assembly
-    /// without touching dst. Every later request starts again at the grant gate.
+    /// After a nonfatal fill attempt, capture the exact frame from the cache.
+    /// `Ok(None)` leaves `dst` unchanged. An error from the callback aborts
+    /// the request even if another reader has filled the frame.
     pub fn read_if_available(
         &self,
         block: usize,
         dst: &mut [u8],
-        mut fetch: impl FnMut(FrameRef) -> io::Result<FrameAvailability>,
+        mut fetch: impl FnMut(FrameRef) -> io::Result<()>,
     ) -> io::Result<Option<()>> {
         if dst.len() != BLOCK || block >= crate::VOLUME_BYTES as usize / BLOCK {
             return Err(io::ErrorKind::InvalidInput.into());

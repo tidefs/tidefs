@@ -5,7 +5,7 @@ mod acquire;
 mod block_queue;
 mod reader_queue;
 pub use block_queue::BlockQueue;
-pub use reader_queue::{FrameAvailability, ReaderQueue};
+pub use reader_queue::ReaderQueue;
 #[cfg(feature = "delegated-frame-sink")]
 mod frame_sink;
 #[cfg(feature = "delegated-frame-sink")]

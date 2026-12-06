@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Sink side of quorum-routed peer reads. No device, application buffer, or
 //! implicit post retry. A routing hint and a discard observer are not grants.
-use super::{reader_queue::FrameAvailability, Client};
+use super::Client;
 use std::{
     io,
     net::{SocketAddr, TcpStream},
@@ -80,8 +80,9 @@ impl FrameSink<'_> {
         self.slot
     }
     /// Drive the owner runtime (including its I/O driver on current-thread
-    /// runtimes). Only a verified pair can start a peer connection.
-    pub fn fetch(&mut self, rt: &Runtime, r: FrameRef) -> io::Result<FrameAvailability> {
+    /// runtimes). Only a verified pair can start a peer connection. `Ok(())`
+    /// asks the caller to check the cache; it does not promise a resident frame.
+    pub fn try_fill(&mut self, rt: &Runtime, r: FrameRef) -> io::Result<()> {
         if self.pending.is_some() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -91,12 +92,12 @@ impl FrameSink<'_> {
         let (slot, pair) =
             match rt.block_on(self.client.locate_read_pair_outcome(self.slot, self.lookup)) {
                 Ok(answer) => answer,
-                Err(e) if super::interrupted(&e) => return Ok(FrameAvailability::Unavailable),
+                Err(e) if super::interrupted(&e) => return Ok(()),
                 Err(e) => return Err(e),
             };
         self.slot = slot;
         let Some(pair) = pair else {
-            return Ok(FrameAvailability::Unavailable);
+            return Ok(());
         };
         let sock = TcpStream::connect_timeout(&self.source.addr, WAIT)?;
         DemandPeer {
@@ -112,7 +113,7 @@ impl FrameSink<'_> {
             self.pending = drain;
             cause
         })?;
-        Ok(FrameAvailability::CheckCache)
+        Ok(())
     }
     /// Require a definite discard before an owner can confirm teardown. If
     /// the wait fails, the same observer remains; drop is not a completion.

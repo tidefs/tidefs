@@ -737,8 +737,8 @@ the grant table, cache map or block-assembly rules.
 
 | Layer | Responsibility on a peer-backed read |
 | --- | --- |
-| Pool log (`Client`, `FrameSink`, `FrameSource`) | Check the reader offer, look up the current pair at a voter, and use that pair for one transfer. The source checks the pair after authenticating the demand; the sink checks before dialing. |
-| Delegation and cache (`Holder`, `VolumeCache`) | Pin the local grant, verify the map and immutable frame identities, assemble the block privately, and check the gate before publication. `ReaderQueue` passes a missing reference to its callback, never the caller’s buffer. Callback success is not a cache hit. |
+| Pool log (`Client`, `FrameSink`, `FrameSource`) | Check the reader offer, look up the current pair at a voter, and use that pair for one transfer. The source checks the pair after authenticating the demand; the sink checks before dialing. `ReaderQueue` passes the fill callback only the missing reference. After a nonfatal attempt it asks the cache to capture the frame. |
+| Delegation and cache (`Holder`, `VolumeCache`) | Pin the local grant, verify the map and immutable frame identities, assemble the block privately, and check the gate before publication. |
 | RDMA stage (`DemandPeer`, `ReceiveDrain`) | Check the peer and fabric route, submit the operation, attribute completions, and retain an observer for an unresolved posted receive. A local completion does not prove remote publication or grant return. |
 | Linux block adapter | Translate the read result to bytes or a device error. On teardown, require receive drain and consumer quiescence. It does not choose voters, interpret TLS replies, or retry a verbs post. |
 
@@ -760,8 +760,9 @@ frame before the original read captures its slice, an open reader returns
 `EIO` for this request without copying any bytes, retrying in the queue, or
 stopping the device. A later request on the same descriptor starts at the
 grant gate. If recall has already closed that gate, the missing frame is
-not reported as an ordinary cache miss. Authentication and transport errors
-still propagate even if another reader has filled the cache.
+not reported as an ordinary cache miss. A peer transfer error still propagates even if another reader
+has filled the cache. An interrupted voter lookup before dialing the peer
+is a different case, described below.
 `cluster::shared_reader::eviction_after_fetch_refuses_one_read_not_the_device`
 checks the eviction between two Linux devices on a one-frame cache. It uses
 verified voter fills to schedule the race, not a simultaneous RDMA receive.
