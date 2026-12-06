@@ -136,3 +136,9 @@ a closing writer cannot stage bytes. Once the holder recalls the serial, later
 events cannot make even a previously staged response publishable. The model
 assumes the leader barrier, the authenticated reply and the frame reader; it
 does not prove consensus, TLS or device durability.
+
+`ReleaseReceipt.v` models the bounded FIFO of recent release decisions. An
+acknowledgement from it must name an exact committed return and its slot.
+Starting a recall cannot produce a receipt, and eviction cannot manufacture
+one. The model assumes correct committed apply events and treats the enrolled
+leaf and full recall as one exact identity; it does not prove TLS or quorum.
