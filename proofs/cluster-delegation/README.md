@@ -193,9 +193,13 @@ polls preserve its state. A newer drained permit cannot regress the recall
 index, term or configuration. A report names an exact committed return from
 `ReleaseReceipt.v`, and later inputs cannot change it. For a retained worker,
 `release_watch_needs_exact_ack` proves that only a matching acknowledgement
-ends its registration; `completed_worker_keeps_no_watch` proves that later
-inputs cannot restore it. Dropping an unfinished worker is outside these
-transitions and does not release its reservation. The model assumes the
+consumes its token during `run`; `completed_worker_keeps_no_watch` proves that
+later inputs cannot restore it. The holder separately records which grant is
+being watched. `unacknowledged_watch_cannot_exclude_successor` shows that an
+old token cannot block registering a newer installed grant, and that duplicates
+for the current grant are refused. `old_watch_drops_preserve_successor` shows
+that dropping any number of earlier tokens leaves the current registration
+intact. Dropping a worker does not release its reservation. The model assumes the
 holder's drain check and the pinned voter's authenticated receipt. It does not
 establish that a voter will reply or a worker will get CPU time.
 `recovered_return_requires_drain` traces a recovered checkpoint to an earlier

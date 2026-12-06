@@ -174,11 +174,12 @@ async fn reader_worker_drains_pinned_read_and_delivers_return_after_leader_death
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn retained_receipt_does_not_own_the_next_grants_watch() {
+async fn lost_return_reply_does_not_block_the_next_grants_watch() {
+    use tokio::io::AsyncReadExt;
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (roots, c, ca) = credentials();
-    let t = Trio::start(dir.path(), 1, &ca, &c);
+    let t = Trio::start_mode(dir.path(), 1, &ca, &c, true);
     let h = Holder::start(
         dir.path(),
         scope(),
@@ -193,14 +194,50 @@ async fn retained_receipt_does_not_own_the_next_grants_watch() {
     else {
         panic!("no initial grant")
     };
-    let mut old = client.recall_worker(&h, first, id).unwrap();
-    assert!(client
+    let slot = (id - 1) as usize;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut routes = t.recall.unwrap();
+    let original = routes[slot];
+    routes[slot] = listener.local_addr().unwrap();
+    let delayed = t
+        .client(&roots, &c[6])
+        .with_recall_addresses(routes)
+        .unwrap();
+    let mut old = delayed.recall_worker(&h, first, id).unwrap();
+    let permit = client
         .prepare_return(id, &h, first.serial)
         .await
         .unwrap()
-        .is_some());
-    let receipt = timeout(Duration::from_secs(8), old.run()).await.unwrap();
-    assert_eq!(receipt.recall.grant, first.serial);
+        .unwrap();
+    let binding = permit.binding().0;
+    let intercept = async {
+        // Forward the initial encrypted poll to the genuine service. Accept the
+        // subsequent return on the same slot, but withhold its committed ACK.
+        let mut poll = listener.accept().await.unwrap().0;
+        let mut peer = tokio::net::TcpStream::connect(original).await.unwrap();
+        tokio::io::copy_bidirectional(&mut poll, &mut peer)
+            .await
+            .unwrap();
+        let mut call = scripted_service(roots.clone(), &c[3 + slot], tidefs_delegation_rpc::ALPN)
+            .accept(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let mut raw = [0; tidefs_delegation_rpc::RECORD_BYTES];
+        call.read_exact(&mut raw).await.unwrap();
+        assert_eq!(call.read(&mut [0]).await.unwrap(), 0);
+        assert_eq!(raw, binding.return_record());
+        (client.finish_return(id, &permit).await.unwrap(), call)
+    };
+    let (release, held) = timeout(Duration::from_secs(8), async {
+        tokio::select! {
+            r = old.run() => panic!("worker reported a withheld ACK: {r:?}"),
+            committed = intercept => committed,
+        }
+    })
+    .await
+    .unwrap();
+    drop(held);
+    drop(listener);
     let TryGrant::Granted(next) = client
         .try_acquire(id, &h, Access::Read, inc(2))
         .await
@@ -208,10 +245,13 @@ async fn retained_receipt_does_not_own_the_next_grants_watch() {
     else {
         panic!("reader did not reacquire")
     };
-    assert!(next.serial > first.serial && next.view.applied_index > receipt.index);
+    assert!(next.serial > first.serial && next.view.applied_index > release);
     let mut current = client
         .recall_worker(&h, next, id)
-        .expect("completed worker kept the next grant's observer slot");
+        .expect("unacknowledged old return blocked the next observer");
+    assert!(client.recall_worker(&h, next, id).is_err());
+    let receipt = timeout(Duration::from_secs(8), old.run()).await.unwrap();
+    assert_eq!((&receipt.recall, receipt.index), (binding, release));
     assert_eq!(old.run().await, receipt);
     drop(old);
     assert!(

@@ -131,12 +131,13 @@ async fn cancelled_ack_resumes_exact_return_with_ordinary_admission_full() {
     drop(first);
     assert!(h.begin(offer.serial, Access::Read).is_err());
     // Script a subsequent local offer while the old sender's ACK is unknown.
-    // Cancelling run() must not release its registration or its saved permit.
+    // The old worker retains its saved permit, not the next grant's observer slot.
     let next = GrantOffer {
         serial: Nz::new(2).unwrap(),
         ..offer
     };
     h.offer(next).unwrap();
+    let current = client.recall_worker(&h, next, 1).unwrap();
     assert!(client.recall_worker(&h, next, 1).is_err());
     calls.abort_all();
     while calls.join_next().await.is_some() {}
@@ -178,6 +179,9 @@ async fn cancelled_ack_resumes_exact_return_with_ordinary_admission_full() {
     assert_eq!(receipt.recall, recall);
     assert_eq!(receipt.index.get(), 9);
     assert_eq!(w.run().await, receipt);
+    assert!(client.recall_worker(&h, next, 1).is_err());
+    drop(current);
+    assert!(client.recall_worker(&h, next, 1).is_ok());
 }
 
 #[tokio::test]

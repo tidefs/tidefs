@@ -34,8 +34,8 @@ Proof. simpl. destruct (_ && _) eqn:E; [|discriminate]. apply andb_true_iff in E
 Theorem worker_receipt_final cap hist p i es : fold_left (step cap hist) es (Reported p i)=Reported p i.
 Proof. induction es; simpl; auto. Qed.
 
-(* The observer registration belongs to the active worker, not to the receipt.
-   Keeping the worker after a successful ACK cannot reacquire its registration. *)
+(* This flag describes the token held by one worker, not the current serial
+   in the holder's registration slot. Reporting consumes that token. *)
 Definition owns_watch s := match s with Reported _ _=>false | _=>true end.
 Theorem release_watch_needs_exact_ack cap hist s e : owns_watch s=true ->
  owns_watch (step cap hist s e)=false -> exists p i, s=Holding p /\ e=Ack (key p) i /\
@@ -50,6 +50,26 @@ Proof. intros O N. destruct (step cap hist s e) as [|held|q i] eqn:E; try discri
 Theorem completed_worker_keeps_no_watch cap hist p i es :
  owns_watch (fold_left (step cap hist) es (Reported p i))=false.
 Proof. now rewrite worker_receipt_final. Qed.
+
+(* For one holder incarnation, the installed grant and its mode/view are
+   checked before registration. A serial is never reissued. A later offer
+   can be installed after commit but before the old worker receives the ACK. *)
+Definition may_watch (installed requested:nat) (owner:option nat) :=
+ (installed =? requested) && match owner with None=>true | Some g=>negb (g =? requested) end.
+Definition drop_watch (owner:option nat) (token:nat) := match owner with
+ | Some g=>if g =? token then None else owner | None=>None end.
+Theorem old_watch_drops_preserve_successor current tokens :
+ Forall (fun old => old < current) tokens ->
+ fold_left drop_watch tokens (Some current)=Some current.
+Proof. induction 1 as [|old tail L _ IH]; simpl; auto.
+ assert ((current =? old)=false) as D by (apply Nat.eqb_neq; lia).
+ now rewrite D. Qed.
+Theorem unacknowledged_watch_cannot_exclude_successor old current : old < current ->
+ may_watch current current (Some old)=true /\ may_watch current old (Some old)=false /\
+ may_watch current current (Some current)=false.
+Proof. intros L. unfold may_watch. assert ((old =? current)=false) as O by (apply Nat.eqb_neq; lia).
+ assert ((current =? old)=false) as C by (apply Nat.eqb_neq; lia).
+ now rewrite !Nat.eqb_refl,O,C. Qed.
 
 (* One burned scope/grant, newest event first. Disk represents a complete
    authenticated slot in a trusted directory. A crash may lose a pending save:
