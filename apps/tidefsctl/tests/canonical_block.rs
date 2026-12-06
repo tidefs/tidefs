@@ -1237,3 +1237,56 @@ fn offline_resize_changes_the_next_block_geometry() {
     drop(dev);
     drop(srv);
 }
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn read_only_volume_beside_retirement_returns_live_bytes_and_holes() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let image=zstd::bulk::decompress(include_bytes!("../../../crates/tidefs-local-member/tests/fixtures/live-volume-with-retirement.img.zst"),2293760).unwrap();
+    fs::write(&path, &image).unwrap();
+    let digest = "de6f38129e26eb8575e0cbe1a9f8776d399c2129ea4933184012abb8b605a50a";
+    let command = |id, ro, want: &str| {
+        let mut cmd = export_command(&path, id, 7, None);
+        if ro {
+            cmd.arg("--read-only");
+        }
+        cmd.arg("--expected-root-digest").arg(want);
+        cmd
+    };
+    let (server, dev, sys) =
+        wait_for_device(Server(command(VOL, true, digest).spawn().unwrap()), false);
+    assert_eq!(fs::read_to_string(sys.join("ro")).unwrap().trim(), "1");
+    assert_eq!(fs::read_to_string(sys.join("size")).unwrap().trim(), "32");
+    let mut bytes = [0xff; 16384];
+    dev.read_exact_at(&mut bytes, 0).unwrap();
+    let mut expected = [0; 16384];
+    expected[8192..8704].fill(0x5a);
+    assert!(bytes == expected, "unexpected mapped data or hole contents");
+    let node = Path::new("/dev").join(sys.file_name().unwrap());
+    let error = OpenOptions::new()
+        .write(true)
+        .open(node)
+        .and_then(|f| f.write_all_at(&[0x76; 512], 0).and_then(|()| f.sync_all()))
+        .unwrap_err();
+    assert!(
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+        ),
+        "{error}"
+    );
+    drop(dev);
+    drop(server);
+    expect_refused(
+        command(DatasetId([6; 16]), true, digest),
+        "has a retirement record",
+    );
+    expect_refused(command(VOL, true, &"ff".repeat(32)), "RootDigestMismatch");
+    expect_refused(command(VOL, false, digest), "has a retirement record");
+    assert!(fs::read(&path).unwrap() == image);
+}

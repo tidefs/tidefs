@@ -2738,7 +2738,7 @@ fn canonical_status(
         }
         if !view.retired.is_empty() {
             println!(
-                "Only live filesystems can be mounted read-only. Block attachment, repair and writable import refuse this catalog."
+                "Live filesystems and volumes can be attached read-only. Repair and writable import refuse this catalog."
             );
         }
         match missing {

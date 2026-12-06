@@ -11,10 +11,10 @@ pub(super) fn filesystem(c: &Catalog, id: DatasetId) -> Result<&Filesystem, Erro
         Some(Dataset::Filesystem(s)) => Ok(s),
     }
 }
-pub(super) fn volume_capacity(c: &Catalog, id: DatasetId) -> Result<u64, Error> {
+pub(super) fn volume(c: &Catalog, id: DatasetId) -> Result<&Volume, Error> {
     match c.get(&id.0) {
         None => Err(Error::VolumeNotFound),
         Some(Dataset::Filesystem(_)) => Err(Error::ExpectedVolume),
-        Some(Dataset::Volume(v)) => Ok(v.capacity),
+        Some(Dataset::Volume(v)) => Ok(v),
     }
 }
