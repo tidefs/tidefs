@@ -485,7 +485,10 @@ TLS checks, correlation and quorum barrier; an explicit local permission or
 decoding error ends the pass. The result is one voter's complete checked pair,
 not two grants assembled from different replies. This API never submits or
 retries a verbs operation. The [five-guest check](five-guest-rxe.md) exercises
-it during a single block read interrupted between frame transfers.
+it during a single block read interrupted between frame transfers. A second
+[ordering](five-guest-rxe.md#stop-the-leader-with-a-receive-outstanding) stops
+the leader after the sink posts a receive but before the matching source send.
+A definite late completion can retire that receive without installing its frame.
 
 ### RXE across two Linux kernels
 

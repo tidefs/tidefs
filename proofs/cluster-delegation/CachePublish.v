@@ -1,6 +1,7 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import List PeanoNat Bool Lia.
-Require Import Holder.
+Require Import Holder StageDrain.
+Import ListNotations.
 
 (* The recovered map and the pinned grant must agree; the cache only holds
    immutable content, not authority. Here a view is an opaque identity, not a
@@ -32,3 +33,15 @@ Theorem publish_requires_read_view h g a b : publishable h g a b = true ->
 Proof. unfold publishable. rewrite andb_true_iff. intros [_ B]. destruct (resident h) as [s|] eqn:S; [|discriminate].
  apply andb_true_iff in B as [G M]. apply Nat.eqb_eq in G. destruct (right (ticket s)) eqn:R; [|discriminate].
  apply Nat.eqb_eq in M. split; auto. exists s; auto. Qed.
+
+(* Local close and a later successful completion linearize separately. A
+   leader change itself provides neither event. Other pins may still exist
+   after this WR completes; no return or election liveness is implied. *)
+Theorem pending_then_late_completion h g id posted selected staged : pinned h g id ->
+ can_return (run (trace posted g id Pending [CloseGrant; Again]) h) g = false /\
+ publishable (run (trace posted g id Pending [CloseGrant; Successful posted]) h)
+   g selected staged = false.
+Proof. intro P. split.
+ - apply no_matching_completion_no_return; [exact P|simpl; intuition discriminate].
+ - change (publishable (run (trace posted g id Pending [Successful posted]) (recall h g))
+     g selected staged = false). apply recalled_fill_cannot_publish. lia. Qed.

@@ -9,30 +9,10 @@ async fn serve() {
     let src = input.node(dir.path(), second_scope());
     let block = input.last();
     assert_eq!(block.len(), 4096);
-    let (_, TryGrant::Granted(g)) = live(&ALL, async |id| {
-        w.c.try_acquire(id, &w.h, Access::Write, Nz::MIN).await
-    })
-    .await
-    else {
-        panic!("no writer")
-    };
-    let mut op = domain()
-        .prepare_write(&w.h, g.serial, Nz::MIN, g.view.root_digest, 0, &block)
-        .unwrap();
-    let (_, ack) = live(&ALL, async |id| w.c.write(id, op.request()).await).await;
-    let before = op.resolve(&ack).unwrap();
-    assert_eq!(before.status, WriteStatus::Written);
-    let (_, p) = live(&ALL, async |id| {
-        w.c.prepare_return(id, &w.h, g.serial).await
-    })
-    .await;
-    live(&ALL, async |id| {
-        w.c.finish_return(id, p.as_ref().unwrap()).await
-    })
-    .await;
+    let root = seed(&w, &block).await;
     let cache = VolumeCache::default();
     let o = prepare(&src, &cache).await;
-    assert_eq!(o.view.root_digest, before.root);
+    assert_eq!(o.view.root_digest, root);
     let data = TcpListener::bind(addr(4, DATA)).await.unwrap();
     let ctrl = TcpListener::bind(addr(4, CTRL)).await.unwrap();
     let (mut ctl, from) = timeout(Duration::from_secs(30), ctrl.accept())
@@ -151,7 +131,7 @@ async fn serve() {
             &w.h,
             g.serial,
             Nz::MIN,
-            before.root,
+            root,
             0,
             b"after peer read and recall",
         )

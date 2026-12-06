@@ -4,12 +4,19 @@ from collections import Counter
 
 
 class RxeLink:
-    def __init__(self):
+    def __init__(self, flight=False):
+        self.flight = flight
+        self.allowed = False
         self.returned = False
         self.packets = Counter()
         self.done = set()
         self.passed = set()
         self.exited = set()
+
+    def allow_send(self, stops):
+        if not self.flight or self.allowed or stops != 1 or self.packets:
+            raise RuntimeError('invalid late-send boundary')
+        self.allowed = True
 
     def observe(self, phase, src, dst, frame):
         if frame[12:14] == b'\x86\xdd' and len(frame) >= 62 and frame[20] == 17:
@@ -25,6 +32,8 @@ class RxeLink:
             return
         if {src, dst} != {4, 5}:
             raise RuntimeError('unexpected RDMA route')
+        if self.flight and (phase != 1 or not self.allowed):
+            raise RuntimeError('RDMA before leader stop and sink recall')
         self.packets[phase, src, dst] += 1
 
     def check(self, boot_ids, stopped, traffic):
@@ -32,7 +41,7 @@ class RxeLink:
             raise RuntimeError('both endpoints must pass after one leader stop')
         if len(set(boot_ids.values())) != 5:
             raise RuntimeError('missing a guest boot identity')
-        for phase in (0, 1):
+        for phase in ((1,) if self.flight else (0, 1)):
             if not (self.packets[phase, 4, 5] and self.packets[phase, 5, 4]):
                 raise RuntimeError('missing RDMA traffic on one side of the stop')
         x, y = sorted({1, 2, 3} - set(stopped))

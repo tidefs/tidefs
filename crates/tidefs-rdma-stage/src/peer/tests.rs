@@ -80,15 +80,19 @@ impl Port for Script {
 }
 #[test]
 fn one_frame_tls_binds_both_readers_route_and_session() {
-    exercise(false)
+    exercise(false, false)
 }
 #[cfg(feature = "verbs")]
 #[test]
 #[ignore = "requires active Ethernet verbs device; does not fall back to a script"]
 fn native_authenticated_queues_deliver_one_frame() {
-    exercise(true)
+    exercise(true, false)
 }
-fn exercise(native: bool) {
+#[test]
+fn prepared_send_cannot_post_after_source_observes_recall() {
+    exercise(false, true)
+}
+fn exercise(native: bool, close_prepared: bool) {
     let f = Fixture::new();
     let recovered = f.reader.recover_pool(0).unwrap();
     let map = recovered.volume_projection(DatasetId([2; 16])).unwrap();
@@ -157,6 +161,67 @@ fn exercise(native: bool) {
         config: nz(1),
         correlation: nz(9),
     };
+    if close_prepared {
+        let bus = Arc::new(Mutex::new(State::default()));
+        let idle = |role| Script {
+            role,
+            bus: bus.clone(),
+        };
+        let s = Setup::new(
+            idle(Role::Source),
+            &a,
+            &pair,
+            Role::Source,
+            route(2).gid,
+            &map,
+            0,
+        )
+        .unwrap();
+        let r = Setup::new(
+            idle(Role::Sink),
+            &b,
+            &pair,
+            Role::Sink,
+            route(1).gid,
+            &map,
+            0,
+        )
+        .unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let sock = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (accepted, _) = l.accept().unwrap();
+        std::thread::scope(|t| {
+            let tx = t.spawn(|| {
+                let mut link = aid.server(accepted, bid.leaf()).unwrap();
+                let call = link.read().unwrap();
+                let prepared = s.prepare_on(link, call, &f.bytes).unwrap();
+                let close = Recall {
+                    scope: ao.scope,
+                    grant: ao.serial,
+                    ..recall
+                };
+                assert!(a.recall(&close).unwrap().is_none());
+                assert!(prepared.post().is_err());
+                assert!(a.recall(&close).unwrap().is_some());
+            });
+            let mut rx = r.sink(&bid, sock, "localhost".try_into().unwrap()).unwrap();
+            tx.join().unwrap();
+            assert_eq!(
+                bus.lock().unwrap().posts,
+                1,
+                "only the receive reached the provider"
+            );
+            let mut dst = [0x55; 32];
+            assert_eq!(rx.poll(&mut dst).unwrap(), Progress::Pending);
+            assert_eq!(dst, [0x55; 32]);
+            drop(rx);
+            assert!(
+                b.recall(&recall).unwrap().is_none(),
+                "abandoning an unmatched receive released the grant"
+            );
+        });
+        return;
+    }
     if native {
         #[cfg(feature = "verbs")]
         {

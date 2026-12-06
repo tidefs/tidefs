@@ -210,6 +210,11 @@ prefix and that `Returned` represents qualified evidence; process exit and
 queue cancellation are not such evidence. It does not prove a dead holder
 can be recovered or fenced.
 
+`pending_then_late_completion` combines the staged work-request trace with
+cache publication: after local recall, a pending poll cannot permit return and
+a later matching completion cannot publish under the retired grant. It does
+not imply that other pins drained or the authority committed a return.
+
 `QuorumCut.v` models the three fixed voter slots during a two-way partition.
 Two distinct responses from the current round cannot both come from an
 isolated slot. After the cut moves, a fresh majority needs the restored slot.

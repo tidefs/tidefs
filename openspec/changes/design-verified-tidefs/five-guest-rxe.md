@@ -65,6 +65,39 @@ BOOT KERNEL IMAGE_DIR NEW_LOG_DIR`. Guests 4 and 5 use port 19302 for peer
 setup and 19301 for fixture sequencing. Only the peer connection authenticates
 frame setup; only the holder services can issue or return a grant.
 
-This is one physical host, a userspace block queue, and two separate completed
-frame transfers. It is not a ublk kernel read in this run, a physical NIC test,
-failover during outstanding DMA, or recovery after a peer or all voters die.
+## Stop the leader with a receive outstanding
+
+Use the same five-guest roster and credentials. Replace the guest 4 and 5 test
+names with `process_trio::four_guest::rxe::transfer::flight::source` and
+`process_trio::four_guest::rxe::transfer::flight::sink`. Pass `--rxe-flight`
+instead of `--rxe` to `private_link.py`.
+
+1. The source loads frame 0 under its read grant. The sink posts one receive
+   and polls it: pending. The source has the matching encrypted frame and the
+   sink's authenticated ready message, but has not posted its send. The host
+   stops the voter that answered the source's fresh pair lookup.
+2. The replacement majority queues a writer. The sink observes recall and
+   still sees a pending receive. It cannot return the grant. The switch checks
+   that it has forwarded no RDMA data before this point. The source has not
+   yet observed **its own** recall, so its local gate admits one send.
+3. The sender gets its completion and returns its grant. The writer still
+   waits. The sink matches the receive completion and verifies the frame, but
+   the closed grant prevents the cache insert and the copy. The output buffer
+   stays unchanged. The writer still waits after the sink obtains its local
+   return permit. Only the sink's committed return allows the writer grant.
+4. The writer returns without changing the root. The sink acquires a new
+   reader grant and checks the same cache, without a payload fetch: the exact
+   frame is still missing. A timeout, provider error or malformed frame would
+   not satisfy the test.
+
+Four fresh runs passed this ordering. A separate scripted-provider check
+covers the opposite delivery order: if the source observes its recall before
+`PreparedSend::post`, only the receive reaches the provider. Abandoning that
+unmatched receive does not release the sink's pin. The [model](../../../proofs/cluster-delegation/CachePublish.v)
+separates local completion from permission to publish; it assumes trusted
+completion attribution, not an election or a device implementation.
+
+Both profiles use software RDMA on one physical host. The second stops a
+voter while a receive is outstanding, **before** the matching send. Neither
+stops a data peer or a physical NIC during DMA, forces an ambiguous hardware
+completion, or qualifies a kernel block-device read across failover.

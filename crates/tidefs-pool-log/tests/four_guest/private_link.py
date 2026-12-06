@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Private guest Ethernet fixture; no host interface, NAT or packet capture.
 
-Usage: python3 private_link.py [--partition | --restart | --rxe] BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
+Usage: python3 private_link.py [--partition | --restart | --rxe | --rxe-flight] BOOT KERNEL IMAGE_DIR NEW_LOG_DIR
 BOOT takes kernel, initrd, inherited datagram FD, MAC. Its stdin/stdout are
 one VM's serial console. IMAGE_DIR contains guest1.gz through guest4.gz (guest5.gz for --rxe).
 """
@@ -161,6 +161,10 @@ def run(boot, kernel, images, out, partition=None, restart=None, rxe=None):
                     if line == f'S9-VOTER-LISTEN {i}'.encode() and i <= 3:
                         listening.add(i)
                     if rxe and i in (4, 5):
+                        if i == 4 and line == b'S9-FLIGHT-CLOSED':
+                            rxe.allow_send(len(stopped))
+                            procs[4].stdin.write(b'SEND-ALLOWED\n')
+                            procs[4].stdin.flush()
                         if i == 5 and line == b'S9-SINK-RETURNED':
                             require(len(stopped) == 1 and not rxe.returned, 'unexpected sink milestone')
                             rxe.returned = True
@@ -220,9 +224,9 @@ if __name__ == '__main__':
         from restart_disks import Restart
         restart = Restart()
         args = args[1:]
-    elif args[:1] == ['--rxe']:
+    elif args[:1] in (['--rxe'], ['--rxe-flight']):
         from rxe_link import RxeLink
-        rxe = RxeLink()
+        rxe = RxeLink(flight=args[0] == '--rxe-flight')
         args = args[1:]
     if len(args) != 4:
         sys.exit(__doc__)

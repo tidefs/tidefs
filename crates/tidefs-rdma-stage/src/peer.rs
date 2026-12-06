@@ -149,6 +149,28 @@ impl Drop for IdleUse<'_> {
         }
     }
 }
+/// The peer confirmed its receive post, but the local SEND has not been posted.
+/// Dropping this releases only the local idle use. It cannot cancel or drain the
+/// remote receive. Keep the negotiation and submission in one bounded operation.
+#[must_use = "the remote receive needs a matching SEND or independent evidence of quiescence"]
+pub struct PreparedSend<'a> {
+    lane: Lane<'a>,
+    pin: IdleUse<'a>,
+    sealed: [u8; FRAME_BYTES],
+}
+impl<'a> PreparedSend<'a> {
+    /// Consume this setup exactly once. Recall is checked again inside the
+    /// bounded provider post; no new work is admitted by the old negotiation.
+    pub fn post(mut self) -> io::Result<PeerFlight<'a>> {
+        self.lane
+            .post(self.pin.0.take().unwrap(), Some(&self.sealed))
+            .map_err(fail)?;
+        Ok(PeerFlight {
+            lane: self.lane,
+            open: None,
+        })
+    }
+}
 struct Setup<'a, P> {
     idle: P,
     pin: IdleUse<'a>,
@@ -257,14 +279,14 @@ impl<'a, P: Idle> Setup<'a, P> {
         }
         let mut s = id.server(socket, &self.remote)?;
         let call = s.read()?;
-        self.source_on(s, call, frame)
+        self.prepare_on(s, call, frame)?.post()
     }
-    fn source_on(
+    fn prepare_on(
         mut self,
         mut s: link::Link,
         call: [u8; 64],
         frame: &[u8; FRAME_BYTES],
-    ) -> io::Result<PeerFlight<'a>> {
+    ) -> io::Result<PreparedSend<'a>> {
         let local = self.idle.route();
         let remote = peer(call, 1, self.ctx, self.gid, local)?;
         let rep = header(2, self.ctx, local);
@@ -282,10 +304,11 @@ impl<'a, P: Idle> Setup<'a, P> {
             return Err(denied());
         }
         s.end()?;
-        let mut lane = Lane::new(Box::new(self.idle));
-        lane.post(self.pin.0.take().unwrap(), Some(&sealed))
-            .map_err(fail)?;
-        Ok(PeerFlight { lane, open: None })
+        Ok(PreparedSend {
+            lane: Lane::new(Box::new(self.idle)),
+            pin: self.pin,
+            sealed,
+        })
     }
 }
 

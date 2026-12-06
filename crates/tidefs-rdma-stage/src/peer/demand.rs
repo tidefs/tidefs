@@ -38,7 +38,7 @@ pub struct DemandPeer<'a> {
     pub cache: &'a tidefs_delegation_rpc::VolumeCache,
 }
 #[cfg(feature = "verbs")]
-impl DemandPeer<'_> {
+impl<'a> DemandPeer<'a> {
     fn check(&self, role: Role) -> io::Result<()> {
         let (o, leaf) = match role {
             Role::Source => self.pair.source(),
@@ -62,6 +62,18 @@ impl DemandPeer<'_> {
         socket: TcpStream,
         load: impl FnOnce(tidefs_canonical_frame::FrameRef) -> io::Result<()>,
     ) -> io::Result<u64> {
+        let (ord, prepared) = self.prepare_send_with(socket, load)?;
+        let mut sent = prepared.post()?;
+        complete(&mut sent, &mut [], Progress::Sent)?;
+        Ok(ord)
+    }
+    /// Prepare one encrypted SEND for a peer that has already posted its
+    /// receive. No application memory or reusable routing information is exposed.
+    pub fn prepare_send_with(
+        &self,
+        socket: TcpStream,
+        load: impl FnOnce(tidefs_canonical_frame::FrameRef) -> io::Result<()>,
+    ) -> io::Result<(u64, PreparedSend<'a>)> {
         self.check(Role::Source)?;
         let mut s = self.identity.server(socket, &self.pair.sink().1)?;
         let req = s.read()?;
@@ -89,9 +101,7 @@ impl DemandPeer<'_> {
             }
             Err(e) => return Err(fail(Error::Read(e))),
         };
-        let mut sent = ep.source_on(s, call, &bytes)?;
-        complete(&mut sent, &mut [], Progress::Sent)?;
-        Ok(ord)
+        Ok((ord, ep.prepare_on(s, call, &bytes)?))
     }
     /// Fill one allocated frame in the sink's verified cache. Never receives an
     /// application block or imports a map from the source. Ambiguity retains the pin.
@@ -101,6 +111,18 @@ impl DemandPeer<'_> {
         name: ServerName<'static>,
         ordinal: u64,
     ) -> io::Result<()> {
+        let (mut rx, len) = self.start_fetch(socket, name, ordinal)?;
+        let mut scratch = [0; tidefs_canonical_frame::MAX_PAYLOAD];
+        complete(&mut rx, &mut scratch[..len], Progress::Published)
+    }
+    /// Return the posted receive and expected payload length. The caller must
+    /// poll this same flight. Dropping it pending does not retire the holder pin.
+    pub fn start_fetch(
+        &self,
+        socket: TcpStream,
+        name: ServerName<'static>,
+        ordinal: u64,
+    ) -> io::Result<(PeerFlight<'a>, usize)> {
         self.check(Role::Sink)?;
         let req = selector(ordinal)?;
         let mut ep = Endpoint::open_inline(
@@ -116,9 +138,7 @@ impl DemandPeer<'_> {
         ep.ctx = binding(ep.ctx, req);
         let mut s = self.identity.client(socket, name, &self.pair.source().1)?;
         s.write(&req)?;
-        let mut rx = ep.sink_on(s)?;
-        let mut scratch = [0; tidefs_canonical_frame::MAX_PAYLOAD];
-        complete(&mut rx, &mut scratch[..len], Progress::Published)
+        Ok((ep.sink_on(s)?, len))
     }
 }
 #[cfg(feature = "verbs")]

@@ -21,3 +21,18 @@ class RxeLinkTest(unittest.TestCase):
         v4[21], v4[37] = 0, 0
         link.observe(1, 5, 4, v4)
         self.assertEqual(dict(link.packets), {(0, 4, 5): 1, (1, 5, 4): 1})
+
+    def test_inflight_profile_refuses_payload_before_stop_and_local_close(self):
+        link = RxeLink(flight=True)
+        msg = bytearray(62)
+        msg[12:14], msg[20], msg[56:58] = b'\x86\xdd', 17, (4791).to_bytes(2, 'big')
+        with self.assertRaises(RuntimeError):
+            link.allow_send(0)
+        for phase in (0, 1):
+            with self.assertRaises(RuntimeError):
+                link.observe(phase, 4, 5, msg)
+        link.allow_send(1)
+        with self.assertRaises(RuntimeError):
+            link.allow_send(1)
+        link.observe(1, 4, 5, msg)
+        self.assertEqual(dict(link.packets), {(1, 4, 5): 1})
