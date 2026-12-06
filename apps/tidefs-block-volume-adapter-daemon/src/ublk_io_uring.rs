@@ -8,6 +8,7 @@
 #![allow(unsafe_code)]
 
 mod keep_size;
+mod positional_data;
 mod write_mode;
 
 use std::collections::HashMap;
@@ -177,7 +178,7 @@ impl UblkIoUringDispatcher {
         offset: u64,
         dst: &mut [u8],
     ) -> Result<usize, UblkIoUringDispatcherError> {
-        let len = dst.len().min(u32::MAX as usize) as u32;
+        let len = positional_data::length(offset, dst.len())?;
         let tag = self.alloc_tag();
         let read_sqe = opcode::Read::new(
             types::Fd(self.backing_fd.as_raw_fd()),
@@ -213,7 +214,7 @@ impl UblkIoUringDispatcher {
         src: &[u8],
     ) -> Result<usize, UblkIoUringDispatcherError> {
         self.check_write_mode(true)?;
-        let len = src.len().min(u32::MAX as usize) as u32;
+        let len = positional_data::length(offset, src.len())?;
         let tag = self.alloc_tag();
         let write_sqe = opcode::Write::new(
             types::Fd(self.backing_fd.as_raw_fd()),
@@ -317,7 +318,7 @@ impl UblkIoUringDispatcher {
         offset: u64,
         dst: &mut [u8],
     ) -> Result<u64, UblkIoUringDispatcherError> {
-        let len = dst.len().min(u32::MAX as usize) as u32;
+        let len = positional_data::length(offset, dst.len())?;
         let tag = self.alloc_tag();
         let read_sqe = opcode::Read::new(
             types::Fd(self.backing_fd.as_raw_fd()),
@@ -348,7 +349,7 @@ impl UblkIoUringDispatcher {
         src: &[u8],
     ) -> Result<u64, UblkIoUringDispatcherError> {
         self.check_write_mode(true)?;
-        let len = src.len().min(u32::MAX as usize) as u32;
+        let len = positional_data::length(offset, src.len())?;
         let tag = self.alloc_tag();
         let write_sqe = opcode::Write::new(
             types::Fd(self.backing_fd.as_raw_fd()),
@@ -793,6 +794,75 @@ mod tests {
         assert_eq!(d.write_at(0, b"X"), Err(error));
         assert_eq!(d.submit_write(0, b"X"), Err(error));
         assert_eq!((d.next_tag, d.inflight_count(), d.error_ops), (0, 0, 0));
+    }
+
+    #[test]
+    fn positional_sqe_length_is_exact_or_refused() {
+        let last = i64::MAX as u64;
+        let limit = u32::MAX as usize;
+        let denied = Err(UblkIoUringDispatcherError::InvalidDescriptor);
+        assert_eq!(positional_data::length(last, 0), Ok(0));
+        assert_eq!(positional_data::length(last + 1, 0), denied);
+        assert_eq!(
+            positional_data::length(last - u64::from(u32::MAX), limit),
+            Ok(u32::MAX)
+        );
+        assert_eq!(
+            positional_data::length(last - u64::from(u32::MAX) + 1, limit),
+            denied
+        );
+        if let Some(too_long) = limit.checked_add(1) {
+            assert_eq!(positional_data::length(0, too_long), denied);
+        }
+    }
+
+    #[test]
+    fn positional_backing_never_uses_the_shared_file_cursor() {
+        use std::io::{Seek, SeekFrom};
+        use std::os::unix::fs::FileExt;
+        let mut file = create_tempfile_with_data(b"abcdef");
+        file.seek(SeekFrom::Start(2)).unwrap();
+        let mut d = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+        let denied = Err(UblkIoUringDispatcherError::InvalidDescriptor);
+        let mut dst = [0x5a];
+        let read = d.read_at(u64::MAX, &mut dst);
+        let write = d.write_at(u64::MAX, b"!");
+        let mut contents = [0; 6];
+        file.read_exact_at(&mut contents, 0).unwrap();
+        assert_eq!(
+            (read, write, dst, file.stream_position().unwrap(), contents),
+            (denied, denied, [0x5a], 2, *b"abcdef")
+        );
+        assert_eq!(
+            (d.next_tag, d.inflight_count(), d.queue_processed()),
+            (0, 0, false)
+        );
+        assert_eq!(d.read_at(i64::MAX as u64, &mut dst), denied);
+        assert_eq!(d.write_at(i64::MAX as u64, b"!"), denied);
+        assert_eq!(d.read_at(2, &mut []).unwrap(), 0);
+        assert_eq!(d.write_at(2, &[]).unwrap(), 0);
+        let mut tail = [0xa6; 2];
+        assert_eq!(d.read_at(5, &mut tail).unwrap(), 1);
+        assert_eq!(tail, [b'f', 0xa6]);
+        assert_eq!(d.write_at(0, b"AB").unwrap(), 2);
+        file.read_exact_at(&mut contents, 0).unwrap();
+        assert_eq!((file.stream_position().unwrap(), contents), (2, *b"ABcdef"));
+    }
+
+    #[test]
+    fn positional_batch_rejects_unrepresentable_extents_before_queueing() {
+        let file = create_tempfile_with_data(b"kept");
+        let mut d = UblkIoUringDispatcher::new(file.as_fd()).unwrap();
+        let mut dst = [0xa7];
+        let denied = Err(UblkIoUringDispatcherError::InvalidDescriptor);
+        for offset in [u64::MAX, i64::MAX as u64] {
+            assert_eq!(d.submit_read(offset, &mut dst), denied);
+            assert_eq!(d.submit_write(offset, b"!"), denied);
+        }
+        assert_eq!(
+            (d.next_tag, d.inflight_count(), d.queue_processed(), dst),
+            (0, 0, false, [0xa7])
+        );
     }
 
     #[test]
