@@ -834,7 +834,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                     );
                                                                 io_loop_commit_and_fetch_submitted += 1;
                                                             }
-                                                            Err(_) => {
+                                                            Err(error) => {
+                                                                io_loop_failure_class = UblkDataQueueIoLoopFailureClass::CompletionSubmitFailed;
+                                                                io_loop_errno = error.errno();
                                                                 completion_trace
                                                                     .record_completion_submit_failed(
                                                                         q_id, tag, result,
@@ -905,7 +907,11 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             Ok(_) => {
                                                                 drain_iterations += 1;
                                                             }
-                                                            Err(_) => {
+                                                            Err(error) => {
+                                                                io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopErrno;
+                                                                io_loop_errno =
+                                                                    error.raw_os_error();
+                                                                eprintln!("ublk shutdown drain wait failed: {error}");
                                                                 break 'drain;
                                                             }
                                                         }
@@ -1109,7 +1115,10 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                             q_id, tag, result,
                                                                         );
                                                                 }
-                                                                Err(_) => {
+                                                                Err(error) => {
+                                                                    io_loop_failure_class = UblkDataQueueIoLoopFailureClass::CompletionSubmitFailed;
+                                                                    io_loop_errno = error.errno();
+                                                                    eprintln!("ublk shutdown completion submission failed: {error:?}");
                                                                     completion_trace
                                                                         .record_completion_submit_failed(
                                                                             q_id, tag, result,
@@ -1151,7 +1160,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         eprintln!(
                                                             "tidefs ublk-serve: WARNING shutdown drain timed out, {drain_hung_io_count} hung I/O request(s) uncleared"
                                                         );
-                                                    } else {
+                                                    } else if io_loop_failure_class
+                                                        == UblkDataQueueIoLoopFailureClass::None
+                                                    {
                                                         eprintln!("tidefs ublk-serve: shutdown phase: drain complete ({drain_iterations} iterations, {drain_cqes_processed} CQEs processed, in-flight counter verified zero)");
                                                     }
 

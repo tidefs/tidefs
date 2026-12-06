@@ -938,6 +938,12 @@ pattern even though the two share a canonical frame. The writer advertises
 neither. Zeroing commits an ordinary all-zero block under the writer grant;
 it does not promise deallocation or physical erasure.
 
+The adapter distinguishes a zero in-flight count from a successful drain.
+If waiting for completions fails, or a request's completion cannot be submitted,
+cleanup still attempts to remove the device. Even if cleanup empties the ring
+and deletion succeeds, the device owner sees an error and does not invoke
+consumer confirmation or release the attachment pin.
+
 Closing the descriptor, joining the child and deleting the device did
 not admit the waiting writer. Only consumer confirmation followed by a
 committed return let it acquire a fresh grant. A second child read back the
