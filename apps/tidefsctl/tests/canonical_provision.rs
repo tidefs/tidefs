@@ -1105,3 +1105,128 @@ fn discover_labelled_members_without_claiming_recovery() {
     }
     refused();
 }
+
+#[test]
+#[ignore = "requires util-linux prlimit and TMPDIR on an admitted local filesystem"]
+fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::FRAME_BYTES as B;
+    use tidefs_local_member::{
+        DatasetId, LocalPool, MemberIdentity, MemberReader, LABEL_AREA_BYTES,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    let id = MemberIdentity {
+        pool: [0xaa; 16],
+        member: [0xbb; 16],
+    };
+    let size = 2 * LABEL_AREA_BYTES + 32 * B as u64;
+    let mut pool = LocalPool::create_new(&path, id, size).unwrap();
+    let mut genesis = [0; B];
+    let odd = 2 * B;
+    fs::File::open(&path)
+        .unwrap()
+        .read_exact_at(&mut genesis, odd as u64)
+        .unwrap();
+    let vol = DatasetId([0xcc; 16]);
+    pool.create_volume(vol, 8192).unwrap();
+    let tip = pool
+        .write_volume(vol, 0, b"persisted-before-repair")
+        .unwrap();
+    drop(pool);
+    let pristine = fs::read(&path).unwrap();
+    let backup_even = (size - LABEL_AREA_BYTES) as usize + B;
+    let digest = blake3::Hash::from_bytes(tip.digest).to_hex();
+    let repair_command = |digest: &str, limit: Option<usize>| {
+        let cli = env!("CARGO_BIN_EXE_tidefsctl");
+        let mut cmd = match limit {
+            Some(n) => {
+                let mut cmd = Command::new("prlimit");
+                cmd.arg(format!("--fsize={n}:{n}")).arg("--").arg(cli);
+                cmd
+            }
+            None => Command::new(cli),
+        };
+        cmd.current_dir(dir.path()).args([
+            "pool",
+            "repair",
+            POOL,
+            "--devices",
+            "member",
+            "--canonical-member",
+            MEMBER,
+            "--expected-root-digest",
+            digest,
+            "--json",
+        ]);
+        cmd
+    };
+    let repair = |digest: &str| repair_command(digest, None).output().unwrap();
+    let refused = |digest: &str, error: &str, expected: &[u8]| {
+        let output = repair(digest);
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(error),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            fs::read(&path).unwrap() == expected,
+            "refused repair modified media"
+        );
+    };
+    // Leave the predecessor's only good copy in primary and the tip's only good copy in backup.
+    let mut damaged = pristine.clone();
+    damaged[backup_even + 24] ^= 1;
+    damaged[odd..odd + B].fill(0);
+    fs::write(&path, &damaged).unwrap();
+    let reader = MemberReader::open(&path, id).unwrap();
+    refused(&digest, "MemberBusy", &damaged);
+    drop(reader);
+    refused(&"00".repeat(32), "RootDigestMismatch", &damaged);
+
+    // A valid older primary in the middle of rotation is not a missing copy.
+    let mut split = damaged.clone();
+    split[odd..odd + B].copy_from_slice(&genesis);
+    fs::write(&path, &split).unwrap();
+    refused(&digest, "RootRotationInProgress", &split);
+
+    // A surviving descriptor is not a repair source unless its data verifies.
+    let mut corrupt = damaged.clone();
+    let needle = b"persisted-before-repair";
+    let pos = corrupt
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .unwrap();
+    corrupt[pos] ^= 1;
+    fs::write(&path, &corrupt).unwrap();
+    refused(&digest, "DigestMismatch", &corrupt);
+
+    // First repair the tip's primary; Linux then refuses the predecessor's
+    // backup write at the file-size limit. The failed command owes no receipt.
+    fs::write(&path, &damaged).unwrap();
+    let cut = repair_command(&digest, Some(backup_even)).output().unwrap();
+    assert!(!cut.status.success() && cut.stdout.is_empty());
+    let mut partial = damaged.clone();
+    partial[odd..odd + B].copy_from_slice(&pristine[odd..odd + B]);
+    assert!(
+        fs::read(&path).unwrap() == partial,
+        "interruption must preserve both source witnesses"
+    );
+    let retry = report(repair(&digest));
+    assert_eq!(retry["repaired_root_copies"], 1);
+    assert_eq!(retry["root_digest"], digest.as_str());
+    assert!(fs::read(&path).unwrap() == pristine);
+
+    fs::write(&path, &damaged).unwrap();
+    for count in [2, 0] {
+        let repaired = report(repair(&digest));
+        assert_eq!(repaired["repaired_root_copies"], count);
+        assert_eq!(repaired["root_digest"], digest.as_str());
+        assert_eq!(repaired["generation"], tip.generation.get());
+        assert!(
+            fs::read(&path).unwrap() == pristine,
+            "only the two bad copies may change"
+        );
+    }
+}

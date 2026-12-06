@@ -236,6 +236,22 @@ fn captured_ublk_flush_and_torn_takeover_reopen_without_a_kernel_export() {
     assert!(matches!(reader.recover_pool(6), Err(Error::RootBelowFloor)));
     drop(v);
     drop(reader);
+    // Branch from the captured cut; don't pre-repair the image used for the
+    // independent takeover below. Only the torn predecessor copy may change.
+    let repaired_path = dir.path().join("repaired-member");
+    std::fs::write(&repaired_path, &image).unwrap();
+    assert_eq!(
+        LocalPool::repair_root_copies(&repaired_path, ID, tip.digest).unwrap(),
+        (tip, 1)
+    );
+    let mut repaired_image = image.clone();
+    let backup_even = size - LABEL_AREA_BYTES as usize + FRAME_BYTES;
+    repaired_image.copy_within(FRAME_BYTES..2 * FRAME_BYTES, backup_even);
+    assert!(std::fs::read(&repaired_path).unwrap() == repaired_image);
+    let repaired_reader = MemberReader::open(&repaired_path, ID).unwrap();
+    let repaired = repaired_reader.recover_pool(5).unwrap();
+    assert_eq!(repaired.stamp(), tip);
+    assert_eq!(repaired.read_volume(vol, 12288, 8192).unwrap(), expected);
     let mut next = AttachedVolume::open(&path, ID, vol, 5).unwrap();
     assert_eq!(next.flush().unwrap().generation.get(), 6);
     assert_eq!(next.read(12288, 8192).unwrap(), expected);

@@ -363,11 +363,23 @@ pub enum PoolCommand {
         json: bool,
     },
 
-    /// Repair one receipt-authorized corrupt replica through the live Pool owner
+    /// Repair a replica through its live owner, or root descriptor copies on an offline canonical member
     Repair {
-        /// Pool name. A reachable local-mounted owner is required.
+        /// Pool name, or its 32-digit hexadecimal ID for canonical descriptor repair
         #[arg(value_parser = parse_pool_name)]
         pool: String,
+
+        /// Repair root descriptors only, on one offline canonical member with this 32-hex ID.
+        #[arg(long, requires_all = ["devices", "expected_root_digest"])]
+        canonical_member: Option<String>,
+
+        /// Path of the regular file holding that member.
+        #[arg(short = 'd', long = "devices", requires = "canonical_member")]
+        devices: Option<PathBuf>,
+
+        /// Exact 64-hex digest of the root to preserve, as reported by pool status.
+        #[arg(long, requires = "canonical_member")]
+        expected_root_digest: Option<blake3::Hash>,
 
         /// Output the completed or refused repair report as JSON
         #[arg(long = "json")]
@@ -675,7 +687,31 @@ pub fn handle_pool(cmd: PoolCommand) {
             handle_pool_integrity_check(pool, backing_dir, json, max_records, max_bytes, devices);
         }
         PoolCommand::Scrub { pool, json } => handle_pool_scrub(pool, json),
-        PoolCommand::Repair { pool, json } => handle_pool_repair(pool, json),
+        PoolCommand::Repair {
+            pool,
+            canonical_member,
+            devices,
+            expected_root_digest,
+            json,
+        } => {
+            let _guard = super::authz::require_local_only("pool repair");
+            let result = match (canonical_member, devices, expected_root_digest) {
+                (Some(member), Some(path), Some(digest)) => {
+                    repair_canonical_roots(&pool, &member, &path, digest, json)
+                }
+                (None, None, None) => super::live_owner::route_unique_reachable_owner_with_format(
+                    "pool", "repair", &pool, json,
+                ),
+                _ => Err(
+                    "canonical repair requires a member ID, file path and expected root digest"
+                        .into(),
+                ),
+            };
+            if let Err(e) = result {
+                eprintln!("tidefsctl pool repair: {e}");
+                process::exit(1);
+            }
+        }
         PoolCommand::RotateKey(args) => super::dataset::handle_pool_rotate_key(args),
         PoolCommand::Get {
             property,
@@ -699,9 +735,29 @@ fn handle_pool_scrub(pool: String, json: bool) -> ! {
     super::live_owner::route_with_format("pool", "scrub", &pool, json)
 }
 
-fn handle_pool_repair(pool: String, json: bool) -> ! {
-    let _guard = super::authz::require_local_only("pool repair");
-    super::live_owner::route_unique_reachable_owner_with_format("pool", "repair", &pool, json)
+fn repair_canonical_roots(
+    pool: &str,
+    member: &str,
+    path: &std::path::Path,
+    digest: blake3::Hash,
+    json: bool,
+) -> Result<(), String> {
+    use tidefs_local_member::{LocalPool, MemberIdentity};
+    let id = MemberIdentity {
+        pool: canonical_id(pool)?,
+        member: canonical_id(member)?,
+    };
+    let (stamp, repaired) =
+        LocalPool::repair_root_copies(path, id, *digest.as_bytes()).map_err(|e| e.to_string())?;
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"format":"canonical-member-v1", "pool_id":canonical_hex(id.pool), "member_id":canonical_hex(id.member), "generation":stamp.generation.get(), "root_digest":digest.to_hex().as_str(), "repaired_root_copies":repaired})
+        );
+    } else {
+        println!("Repaired {repaired} root descriptor copies on member {member}; preserved generation {} ({digest})", stamp.generation);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -2531,7 +2587,7 @@ mod tests {
             .expect("parse pool repair");
         assert!(matches!(
             command,
-            PoolCommand::Repair { pool, json: true } if pool == "tank"
+            PoolCommand::Repair { pool, json: true, canonical_member: None, .. } if pool == "tank"
         ));
     }
 }

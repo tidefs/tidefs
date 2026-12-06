@@ -618,6 +618,25 @@ fn takeover_fits(post: Option<u64>, frames: u64) -> bool {
     include!("takeover_fits.inc")
 }
 impl LocalPool {
+    /// Repair only missing copies of retained, verified roots. Does not publish
+    /// a root, reserve append space, or take ownership of the pool.
+    pub fn repair_root_copies(
+        path: &Path,
+        id: MemberIdentity,
+        expected_digest: [u8; 32],
+    ) -> Result<(RootStamp, usize), Error> {
+        let expectation = RootExpectation {
+            minimum_generation: 0,
+            expected_digest: Some(expected_digest),
+        };
+        let (locked, ()) = PendingTakeover::inspect(path, id, expectation, |_| Ok(()))?;
+        let repaired = locked.member.repair_missing(&locked.scanned)?;
+        // Re-read every descriptor and verify the graph while still holding the
+        // same exclusive lock. A successful write is not itself a repair receipt.
+        let (after, view) = locked.member.inspect_pool(expectation)?;
+        after.check_repair(&locked.scanned)?;
+        Ok((view.stamp(), repaired))
+    }
     pub fn create_new(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
         Self::create_using(path, id, size, JoinedMember::new)
     }
@@ -1255,6 +1274,40 @@ mod tests {
     use super::*;
     use crate::VIRGIN;
     use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
+    #[test]
+    fn repair_receipt_refuses_a_lost_predecessor_copy_even_if_the_tip_still_recovers() {
+        use std::{fs::OpenOptions, os::unix::fs::FileExt};
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let size = 2 * LABEL_AREA_BYTES + 20 * BLOCK;
+        let mut pool = LocalPool::create_new(&path, id, size).unwrap();
+        let tip = pool.create_volume(DatasetId([4; 16]), BLOCK).unwrap();
+        drop(pool);
+        let raw = OpenOptions::new().write(true).open(&path).unwrap();
+        raw.write_all_at(&[0; FRAME_BYTES], BLOCK).unwrap();
+        raw.sync_all().unwrap();
+        let expectation = RootExpectation {
+            minimum_generation: tip.generation.get(),
+            expected_digest: Some(tip.digest),
+        };
+        let (locked, ()) = PendingTakeover::inspect(&path, id, expectation, |_| Ok(())).unwrap();
+        assert_eq!(locked.member.repair_missing(&locked.scanned).unwrap(), 1);
+        // Per-copy sync and readback have finished. Losing an unrelated copy
+        // still invalidates the operator's final repair receipt.
+        raw.write_all_at(&[0; FRAME_BYTES], size - LABEL_AREA_BYTES + 2 * BLOCK)
+            .unwrap();
+        raw.sync_all().unwrap();
+        let (after, view) = locked.member.inspect_pool(expectation).unwrap();
+        assert_eq!(view.stamp(), tip);
+        assert!(matches!(
+            after.check_repair(&locked.scanned),
+            Err(Error::ReadbackMismatch)
+        ));
+    }
     #[test]
     fn refused_port_drops_reservation_without_repairing_missing_descriptor() {
         use std::{fs, io, os::unix::fs::FileExt};
