@@ -710,6 +710,23 @@ missing map or frame, a failed fetch, or recall before publication fails the
 read without publishing partial data. Device errors request shutdown rather
 than silently falling back to voter payload reads. The read-only device uses
 the same recall observer and consumer-quiescence requirement as the writer.
+The optional `delegated-peer-reader` feature supplies `run_peer_read_device`,
+a blocking library entry point for the same queue. The owner provides the
+sink grant and identity, source scope, address, TLS name and local/remote
+GIDs. The adapter starts with a zero-length read to verify the map without
+fetching payload. For each missing frame it obtains a new quorum-checked
+read pair **before** dialing the source. It remembers the last voter slot,
+not the last pair. Local cache hits and holes need no peer lookup; the sink
+still checks its own grant before publishing. A pair lookup is not a lease:
+both peers check their local gates before posting. No peer lookup can fence
+an already posted receive.
+
+A failed peer fetch stops the device. If the receive error supplies a drain
+handle, the adapter waits for its local completion before asking the owner
+to confirm consumer shutdown. A failed drain or confirmation prevents clean
+return. The library does not choose a replacement source, enroll a holder,
+or attach a device through the CLI.
+
 See the [two-guest ublk check](two-guest-rxe.md#read-through-a-linux-block-device).
 
 ### Delegated writer at the Linux block queue

@@ -14,7 +14,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 use tidefs_block_volume_adapter_daemon::delegated_device::{
-    run_delegated_read_device, ReaderDevice,
+    run_delegated_read_device, run_peer_read_device, PeerSource, ReaderDevice,
 };
 use tidefs_delegation_rpc::{authority::pairing::Lookup, Scope, VolumeCache};
 use tidefs_pool_log::{transport::Peer, Domain};
@@ -38,7 +38,7 @@ fn direct_consumer() {
         std::env::var("TIDEFS_TEST_DIRECT_CONSUMER").as_deref(),
         Ok("1")
     );
-    let pid = std::env::var("OWNER_PID").unwrap().parse().unwrap();
+    let pid = parent_pid();
     let end = Instant::now() + WAIT;
     let (n, sys, dev) = loop {
         assert!(Instant::now() < end);
@@ -80,6 +80,23 @@ fn direct_consumer() {
         println!("owned read-only ublkb{n}: recalled direct read returned EIO and left all 4096 sentinel bytes unchanged");
         return;
     }
+    if std::env::var_os("TIDEFS_TEST_RETIRED_SOURCE").is_some() {
+        let expected = fs::read("expected").unwrap();
+        dev.read_exact_at(&mut b.0, 5 * 4096).unwrap();
+        assert_eq!(blake3::hash(&b.0).as_bytes(), expected.as_slice());
+        assert_eq!(control(2).unwrap(), 2); // Source return committed; this reader remains open.
+        b.0.fill(0x55);
+        dev.read_exact_at(&mut b.0, 5 * 4096).unwrap();
+        assert_eq!(blake3::hash(&b.0).as_bytes(), expected.as_slice());
+        b.0.fill(0x55);
+        assert_eq!(
+            dev.read_at(&mut b.0, 4096).unwrap_err().raw_os_error(),
+            Some(libc::EIO)
+        );
+        assert_eq!(b.0, [0x55; 4096]);
+        println!("owned ublkb{n}: cached direct read survived source return; cold read returned EIO without copying");
+        return;
+    }
     for (block, hashfile) in [(5, "expected"), (1, "earlier"), (5, "expected")] {
         dev.read_exact_at(&mut b.0, block * 4096).unwrap();
         assert_eq!(
@@ -95,18 +112,40 @@ fn direct_consumer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "two isolated guests, private RXE link and disposable Linux ublk"]
 async fn block_sink() {
-    run_block_sink(false).await
+    run_block_sink(Profile::Ordinary).await
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "private Linux block device: recall before the second frame fetch"]
 async fn mid_read_sink() {
-    run_block_sink(true).await
+    run_block_sink(Profile::MidRead).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "two private guests: read after only the source relinquishes its grant"]
+async fn retired_source_sink() {
+    run_block_sink(Profile::Retired).await
+}
+fn control(which: u8) -> io::Result<u8> {
+    let mut s =
+        TcpStream::connect_timeout(&"192.0.2.1:19102".parse().unwrap(), Duration::from_secs(3))?;
+    s.set_read_timeout(Some(WAIT))?;
+    s.write_all(&[which])?;
+    let mut ack = [0];
+    s.read_exact(&mut ack)?;
+    Ok(ack[0])
 }
 fn request_writer() -> io::Result<()> {
     TcpStream::connect_timeout(&"192.0.2.1:19102".parse().unwrap(), Duration::from_secs(3))?
         .write_all(&[1])
 }
-async fn run_block_sink(mid_read: bool) {
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Profile {
+    Ordinary,
+    MidRead,
+    Retired,
+}
+async fn run_block_sink(profile: Profile) {
+    let mid_read = profile == Profile::MidRead;
+    let retire = profile == Profile::Retired;
     assert_eq!(std::env::var(ISOLATED).as_deref(), Ok("1"));
     assert!(possible().is_empty());
     let tmp = tempfile::tempdir().unwrap();
@@ -154,17 +193,18 @@ async fn run_block_sink(mid_read: bool) {
         .unwrap(),
     );
     let addr: SocketAddr = SOURCE.parse().unwrap();
-    let first = timeout(WAIT, async {
+    // Wait on a sequencing port, not a preconnected data socket. A failed
+    // pair lookup must not even dial the configured data service.
+    timeout(WAIT, async {
         loop {
-            if let Ok(s) = tokio::net::TcpStream::connect(addr).await {
-                break s.into_std().unwrap();
+            if tokio::task::block_in_place(|| control(0)).is_ok_and(|v| v == 0) {
+                break;
             }
-            sleep(Duration::from_millis(30)).await
+            sleep(Duration::from_millis(30)).await;
         }
     })
     .await
     .unwrap();
-    first.set_nonblocking(false).unwrap();
     let (id, TryGrant::Granted(o)) =
         exact(async |id| c.try_acquire(id, &h, Access::Read, Nz::MIN).await).await
     else {
@@ -174,26 +214,35 @@ async fn run_block_sink(mid_read: bool) {
     if mid_read {
         cache.set_frame_limit(1).unwrap();
     }
-    c.prepare_read(id, &cache, &h, o.serial, 0, 0)
-        .await
-        .unwrap()
-        .publish(&mut [])
-        .unwrap();
-    let (_, pair) = exact(async |id| {
-        c.read_pair(
-            id,
-            Lookup {
-                own: o,
-                other: Scope {
-                    holder: [45; 16],
-                    ..scope
-                },
-                side: Role::Sink,
-            },
+    let src = Scope {
+        holder: [45; 16],
+        ..scope
+    };
+    // Only the cut-between-frames diagnostic supplies its own fetch callback.
+    let diagnostic_pair = if mid_read {
+        c.prepare_read(id, &cache, &h, o.serial, 0, 0)
+            .await
+            .unwrap()
+            .publish(&mut [])
+            .unwrap();
+        Some(
+            exact(async |id| {
+                c.read_pair(
+                    id,
+                    Lookup {
+                        own: o,
+                        other: src,
+                        side: Role::Sink,
+                    },
+                )
+                .await
+            })
+            .await
+            .1,
         )
-        .await
-    })
-    .await;
+    } else {
+        None
+    };
     let gids = ["TIDEFS_TEST_LOCAL_RC_GID", "TIDEFS_TEST_REMOTE_RC_GID"].map(|n| {
         std::env::var(n)
             .unwrap()
@@ -201,26 +250,43 @@ async fn run_block_sink(mid_read: bool) {
             .unwrap()
             .octets()
     });
-    let count = Arc::new(AtomicUsize::new(0));
     let armed_calls = Arc::new(AtomicUsize::new(0));
     let (deleted, teardown) = mpsc::channel();
     let (confirmed, permit) = mpsc::channel();
     let srv = {
-        let (c, h, count) = (c.clone(), h.clone(), count.clone());
+        let (c, h) = (c.clone(), h.clone());
         let arm = tmp.path().join("recall-on-next-frame");
         let armed_calls = armed_calls.clone();
         thread::spawn(move || {
-            let first = RefCell::new(Some(first));
-            let pending = RefCell::new(None);
             let stop = Arc::new(AtomicBool::new(false));
+            let spec = ReaderDevice {
+                client: &c,
+                holder: &h,
+                offer: o,
+                cache: &cache,
+                first: id,
+            };
+            let confirm = || {
+                deleted.send(()).unwrap();
+                permit.recv_timeout(WAIT).map_err(io::Error::other)
+            };
+            let Some(pair) = diagnostic_pair else {
+                return run_peer_read_device(
+                    spec,
+                    PeerSource {
+                        scope: src,
+                        local_identity: &idn,
+                        addr,
+                        name: "localhost",
+                        gids,
+                    },
+                    stop,
+                    confirm,
+                );
+            };
+            let pending = RefCell::new(None);
             run_delegated_read_device(
-                ReaderDevice {
-                    client: &c,
-                    holder: &h,
-                    offer: o,
-                    cache: &cache,
-                    first: id,
-                },
+                spec,
                 stop.clone(),
                 |r| {
                     if pending.borrow().is_some() {
@@ -236,10 +302,7 @@ async fn run_block_sink(mid_read: bool) {
                         assert_eq!(r.key.ordinal, 1);
                     }
 
-                    let sock = match first.borrow_mut().take() {
-                        Some(sock) => sock,
-                        None => TcpStream::connect_timeout(&addr, Duration::from_secs(3))?,
-                    };
+                    let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(3))?;
                     let demand = DemandPeer {
                         holder: &h,
                         pair: &pair,
@@ -255,7 +318,6 @@ async fn run_block_sink(mid_read: bool) {
                             *pending.borrow_mut() = drain;
                             cause
                         })?;
-                    count.fetch_add(1, Ordering::Relaxed);
                     if armed {
                         request_writer()?;
                         let end = Instant::now() + WAIT;
@@ -274,14 +336,18 @@ async fn run_block_sink(mid_read: bool) {
                     if let Some(drain) = pending.borrow_mut().as_mut() {
                         drain.wait_until(Instant::now() + WAIT)?;
                     }
-                    deleted.send(()).unwrap();
-                    permit.recv_timeout(WAIT).map_err(io::Error::other)
+                    confirm()
                 },
             )
         })
     };
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.env_remove("TIDEFS_TEST_RECALL_MID_BLOCK");
+    command
+        .env_remove("TIDEFS_TEST_RECALL_MID_BLOCK")
+        .env_remove("TIDEFS_TEST_RETIRED_SOURCE");
+    if retire {
+        command.env("TIDEFS_TEST_RETIRED_SOURCE", "1");
+    }
     if mid_read {
         command.env("TIDEFS_TEST_RECALL_MID_BLOCK", "1");
     }
@@ -295,7 +361,6 @@ async fn run_block_sink(mid_read: bool) {
             ])
             .current_dir(tmp.path())
             .env("TIDEFS_TEST_DIRECT_CONSUMER", "1")
-            .env("OWNER_PID", std::process::id().to_string())
             .spawn()
             .unwrap(),
     );
@@ -313,17 +378,24 @@ async fn run_block_sink(mid_read: bool) {
     if mid_read {
         assert_eq!(armed_calls.load(Ordering::Relaxed), 1)
     } else {
-        assert_eq!(count.load(Ordering::Relaxed), 4);
         request_writer().unwrap();
     }
     teardown.recv_timeout(WAIT).unwrap();
     assert!(possible().is_empty());
-    assert!(matches!(
-        exact(async |id| c.poll_recall(id, &h, o.serial).await)
-            .await
-            .1,
-        RecallPoll::Draining
-    ));
+    timeout(WAIT, async {
+        loop {
+            match exact(async |id| c.poll_recall(id, &h, o.serial).await)
+                .await
+                .1
+            {
+                RecallPoll::Draining => break,
+                RecallPoll::NoRecall => sleep(Duration::from_millis(10)).await,
+                RecallPoll::Ready(_) => panic!("reader bypassed external confirmation"),
+            }
+        }
+    })
+    .await
+    .unwrap();
     confirmed.send(()).unwrap();
     srv.join().unwrap().unwrap();
     let (_, RecallPoll::Ready(p)) = exact(async |id| c.poll_recall(id, &h, o.serial).await).await
@@ -331,6 +403,10 @@ async fn run_block_sink(mid_read: bool) {
         panic!("reader did not retire")
     };
     let (_, slot) = exact(async |id| c.finish_return(id, &p).await).await;
+    if retire {
+        println!("two kernels: retired source refused on a cold miss; cached direct read still worked; committed sink return {slot}");
+        return;
+    }
     if mid_read {
         println!("two kernels: one-slot ublk read refused after the first RXE fill; device and consumer drained before return {slot}");
         return;

@@ -96,19 +96,32 @@ was ordinal 1 during Linux's block-zero probe: a 4 KiB read also touches the
 next 4,032-byte frame. A then served ordinals 5, 6 and 2. B verified both
 block digests. The repeated read and the hole needed no additional transfers.
 The source records these ordinals **after** matching send completions; it is
-not told which block the consumer is reading. TCP port 19102 carries a fixture
-notification that the consumer exited, not a release or grant.
+not told which block the consumer is reading. TCP port 19102 schedules fixture
+events; those messages cannot issue or release a grant.
 
 When a writer queued on A, the sink remained `Draining` after device deletion
 until the owner confirmed consumer quiescence. It then returned the read grant
-and A committed a write. The caller still provisions the pair, fabric and
-listener.
+and A committed a write. The caller provisions the source scope, identity,
+fabric and listener. The block adapter obtains the current pair on each miss.
 
 In three fresh guest pairs the same block test began with **both reader
 caches empty**. Each reader first obtained just the complete map. A loads the
 four requested frames from a voter under its own grant and sends them over
 RXE. B still fetches no payload from a voter. This is a cold *reader cache*
 check, not a physical disk cache or storage power-cycle test.
+
+### Return the source while the sink is still reading
+
+With the same bundles and feature flags, run
+`process_trio::two_guest::transfer::retired_source` on A and
+`remote_reader::retired_source_sink` on B. The source keeps its listener
+open after its voluntary return commits. No writer has queued yet. On four
+fresh guest pairs, B could still reread cached block 5, but its direct read
+of block 1 needed a missing frame. The adapter could no longer discover an
+open source. Linux returned `EIO` and left all 4,096 destination bytes
+unchanged. A accepted no new data connection. The writer subsequently
+waited for the sink's own return before writing. This checks an orderly
+source return, not source death, timeout fencing, or an RDMA hardware fault.
 
 ### Recall during a direct block read
 

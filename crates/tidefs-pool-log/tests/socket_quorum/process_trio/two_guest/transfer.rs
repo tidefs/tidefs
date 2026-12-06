@@ -81,15 +81,21 @@ async fn cold_source() {
 async fn mid_read_source() {
     run_source(Mode::MidRead).await;
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "return the live source's reader grant before a cold device read"]
+async fn retired_source() {
+    run_source(Mode::Retire).await;
+}
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Mode {
     Scheduled,
     Block,
     MidRead,
+    Retire,
     Refuse,
 }
 async fn run_source(mode: Mode) {
-    let wait_for_block = matches!(mode, Mode::Block | Mode::MidRead);
+    let wait_for_block = matches!(mode, Mode::Block | Mode::MidRead | Mode::Retire);
     let dir = tempfile::tempdir().unwrap();
     let (mut f, ca, roots) = bundle();
     let creds: [Cred; 8] = std::array::from_fn(|_| key(&mut f));
@@ -175,28 +181,45 @@ async fn run_source(mode: Mode) {
     let l = TcpListener::bind(ADDR).await.unwrap();
     let mut observed = vec![];
     let mut scheduled = 0;
+    let mut retired = false;
     loop {
-        let accept = async {
+        let next = async {
             if let Some(done) = &done {
                 tokio::select! {
-                    r = l.accept() => Some(r.unwrap()),
-                    r = done.accept() => {
-                        use tokio::io::AsyncReadExt;
-                        let (mut control, from) = r.unwrap();
-                        assert_eq!(from.ip(), std::net::IpAddr::from([192,0,2,2]));
-                        assert_eq!(control.read_u8().await.unwrap(), 1);
-                        None
-                    }
+                    data=l.accept()=>Some((true,data.unwrap())),
+                    ctrl=done.accept()=>Some((false,ctrl.unwrap())),
                 }
             } else if scheduled < 2 {
-                Some(l.accept().await.unwrap())
+                Some((true, l.accept().await.unwrap()))
             } else {
                 None
             }
         };
-        let Some((sock, from)) = timeout(Duration::from_secs(30), accept).await.unwrap() else {
+        let Some((data, (sock, from))) = timeout(Duration::from_secs(30), next).await.unwrap()
+        else {
             break;
         };
+        if !data {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            assert_eq!(from.ip(), std::net::IpAddr::from([192, 0, 2, 2]));
+            let mut ctl = sock;
+            match ctl.read_u8().await.unwrap() {
+                0 => ctl.write_u8(0).await.unwrap(), // Fixture is ready; not a pair or a payload.
+                1 => break,
+                2 if mode == Mode::Retire && !retired => {
+                    assert!(observed.ends_with(&[5, 6]));
+                    let (_, p) = retry(async |id| c.prepare_return(id, &h, o.serial).await).await;
+                    let (_, idx) =
+                        retry(async |id| c.finish_return(id, p.as_ref().unwrap()).await).await;
+                    retired = true;
+                    println!("two kernels: source return committed at {idx}; listener still live");
+                    ctl.write_u8(2).await.unwrap();
+                }
+                _ => panic!("unexpected fixture control"),
+            }
+            continue;
+        }
+        assert!(!retired, "sink contacted a retired source on a new miss");
         assert_eq!(from.ip(), std::net::IpAddr::from([192, 0, 2, 2]));
         let sock = sock.into_std().unwrap();
         sock.set_nonblocking(false).unwrap();
@@ -287,8 +310,13 @@ async fn run_source(mode: Mode) {
         println!(
             "two kernels: source loaded {loads:?} from voter on demand and sent them over RXE"
         );
-        assert!(observed.windows(2).any(|w| w[0] > w[1]));
-        if mode == Mode::MidRead {
+        if !retired {
+            assert!(observed.windows(2).any(|w| w[0] > w[1]));
+        }
+        if mode == Mode::Retire {
+            assert!(retired);
+            assert!(!observed.contains(&2));
+        } else if mode == Mode::MidRead {
             assert!(observed.ends_with(&[5, 6, 1]));
             assert!(!observed.contains(&2));
         } else {
@@ -301,11 +329,14 @@ async fn run_source(mode: Mode) {
     else {
         panic!("missing ticket")
     };
-    let (_, RecallPoll::Ready(p)) = retry(async |id| c.poll_recall(id, &h, o.serial).await).await
-    else {
-        panic!("source did not drain")
-    };
-    retry(async |id| c.finish_return(id, &p).await).await;
+    if !retired {
+        let (_, RecallPoll::Ready(p)) =
+            retry(async |id| c.poll_recall(id, &h, o.serial).await).await
+        else {
+            panic!("source did not drain")
+        };
+        retry(async |id| c.finish_return(id, &p).await).await;
+    }
     let o = timeout(Duration::from_secs(20), async {
         loop {
             match retry(async |id| wc.queue_writer(id, &wh, inc(2)).await)

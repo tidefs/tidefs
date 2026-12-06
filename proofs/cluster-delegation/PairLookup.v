@@ -60,3 +60,17 @@ Theorem retired_located_pair_refuses attempts a b cert g idx digest p h es id :
  begin_use (run es h) (serial_no (snd (fst p))) Read id=None.
 Proof. intros L R. destruct (located_pair_single_snapshot _ _ _ _ _ _ _ _ _ L) as (t & _ & S).
  eapply retired_pair_endpoint_refuses; eauto. Qed.
+
+(* The adapter looks up the pair for this miss, not the previous one. Even
+   transport fallbacks cannot produce a plan if all their validated snapshots
+   lack an open source. A cache hit needs no such plan (see BlockCacheRead). *)
+Theorem no_open_source_no_miss_route attempts sink src cert g idx digest :
+ (forall t, In (Validated t) attempts ->
+    t src=None \/ exists y, t src=Some y /\ open_read y=false) ->
+ locate attempts sink src cert g idx digest Sink=None.
+Proof. intros H. destruct (locate _ _ _ _ _ _ _ _) as [p|] eqn:E; [|reflexivity].
+ apply located_pair_single_snapshot in E as (t & I & L).
+ destruct (H t I) as [N | (y & Y & C)].
+ - unfold lookup in L. rewrite N in L. destruct (t sink); discriminate.
+ - rewrite (closed_peer_not_discoverable t sink src cert g idx digest Sink y Y C) in L.
+   discriminate. Qed.
