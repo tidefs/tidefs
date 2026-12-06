@@ -101,6 +101,7 @@ pub enum Error {
     NameNotFound,
     DatasetExists,
     FilesystemNotFound,
+    ExpectedFilesystem,
     StaleHandle,
     ReadOnly,
     FileTooLarge,
@@ -128,6 +129,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) => write!(f, "member I/O: {e}"),
+            Self::ExpectedFilesystem => {
+                f.write_str("requested dataset is a volume, not a filesystem")
+            }
             other => write!(f, "member storage: {other:?}"),
         }
     }

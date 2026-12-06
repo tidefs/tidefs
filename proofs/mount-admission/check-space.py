@@ -45,4 +45,15 @@ with tempfile.TemporaryDirectory() as work:
     if closed.splitlines() != ['Closed under the global context'] * 5:
         raise ValueError(closed)
     compare(output, 'crates/tidefs-types-vfs-core/src/canonical_directory.rs')
-print('Checked canonical space, attributes and directory page rules.')
+    for name in ('DatasetSelection.v', 'EmitDataset.v'):
+        (w / name).write_bytes((root / 'proofs/mount-admission' / name).read_bytes())
+        output = sp.check_output(['rocq', 'compile', '-q', name], cwd=w, text=True)
+    sp.run(['rocqchk', '-silent', 'EmitDataset'], cwd=w, check=True)
+    claims = ('selected_exact', 'refusal_no_effect', 'takeover_exact', 'reasons_exact')
+    (w / 'SelectionAudit.v').write_text('Require Import DatasetSelection.\n' + ''.join(
+        'Print Assumptions ' + claim + '.\n' for claim in claims))
+    closed = sp.check_output(['rocq', 'compile', '-q', 'SelectionAudit.v'], cwd=w, text=True)
+    if closed.splitlines() != ['Closed under the global context'] * len(claims):
+        raise ValueError(closed)
+    compare(output, 'crates/tidefs-local-member/src/mount_selection.rs')
+print('Checked canonical space, attributes, directory page and dataset selection rules.')

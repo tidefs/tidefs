@@ -86,10 +86,9 @@ impl AttachedNamespace {
         id: DatasetId,
         minimum: u64,
     ) -> Result<Self, Error> {
-        let v = ReadOnlyNamespace::open(path, identity, id, minimum)?;
-        if v.fs.inodes.contains_key(&NonZeroU64::MIN) {
-            return Err(Error::InvalidNamespace);
-        }
+        let v = ReadOnlyNamespace::open_checked(path, identity, id, minimum, |catalog| {
+            mount_selection::select(catalog, id).map(|_| ())
+        })?;
         Ok(Self(State::Read(v)))
     }
     pub fn writable(
@@ -99,11 +98,7 @@ impl AttachedNamespace {
         minimum: u64,
     ) -> Result<Self, Error> {
         let mut pool = LocalPool::import_checked(path, identity, minimum, 0, |catalog| {
-            let s = fs(catalog, id)?;
-            if s.inodes.contains_key(&NonZeroU64::MIN) {
-                return Err(Error::InvalidNamespace);
-            }
-            Ok(())
+            mount_selection::select(catalog, id).map(|_| ())
         })?;
         let names = fs(&pool.catalog, id)?.names.clone();
         let mut pins = BTreeMap::new();

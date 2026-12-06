@@ -52,6 +52,10 @@ const ID: MemberIdentity = MemberIdentity {
 };
 const FS: DatasetId = DatasetId([4; 16]);
 fn mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
+    mount_dataset(dir, edit, floor, FS)
+}
+fn mount_dataset(dir: tempfile::TempDir, edit: bool, floor: u64, dataset: DatasetId) -> MountGuard {
+    let dataset = format!("{:032x}", u128::from_be_bytes(dataset.0));
     let point = dir.path().join("mounted");
     let member = dir.path().join("member");
     let before_mount_dev = fs::metadata(&point).unwrap().dev();
@@ -62,7 +66,7 @@ fn mount(dir: tempfile::TempDir, edit: bool, floor: u64) -> MountGuard {
             "--canonical-member",
             &"08".repeat(16),
             "--filesystem",
-            &"04".repeat(16),
+            &dataset,
             "--minimum-generation",
             &floor.to_string(),
             if edit {
@@ -1470,4 +1474,98 @@ fn mounted_exchange_publishes_both_names_without_retargeting_open_descriptors() 
     }
     assert!(!point.join("missing").exists());
     drop(unmount(guard));
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mount_selects_requested_filesystem_before_descriptor_repair() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_canonical_frame::FRAME_BYTES;
+    use tidefs_local_member::MemberReader;
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let size = 2 * LABEL_AREA_BYTES + 48 * FRAME_BYTES as u64;
+    let mut pool = LocalPool::create_new(&member, ID, size).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    pool.create_file(FS, b"marker", b"selected filesystem")
+        .unwrap();
+    let other = DatasetId([9; 16]);
+    pool.create_filesystem(other).unwrap();
+    pool.create_file(other, b"marker", b"different filesystem")
+        .unwrap();
+    let tip = pool.create_volume(DatasetId([5; 16]), 8192).unwrap();
+    drop(pool);
+    // Lose only the backup descriptor of the selected generation. Compare the
+    // entire small file, not just its selected stamp: repair preserves a stamp.
+    let slot = (1 + tip.generation.get() % 2) * FRAME_BYTES as u64;
+    let backup = size - LABEL_AREA_BYTES + slot;
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&member)
+        .unwrap();
+    let mut original = [0; FRAME_BYTES];
+    f.read_exact_at(&mut original, slot).unwrap();
+    assert_ne!(original, [0; FRAME_BYTES]);
+    f.write_all_at(&[0; FRAME_BYTES], backup).unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    let image = fs::read(&member).unwrap();
+    for (id, reason) in [("06", "FilesystemNotFound"), ("05", "dataset is a volume")] {
+        for mode in ["--read-only", "--canonical-edit"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+                .args(["pool", "mount", &"07".repeat(16)])
+                .arg(&point)
+                .args([
+                    "--canonical-member",
+                    &"08".repeat(16),
+                    "--filesystem",
+                    &id.repeat(16),
+                    "--minimum-generation",
+                    &tip.generation.to_string(),
+                    mode,
+                    "--devices",
+                ])
+                .arg(&member)
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            let why = String::from_utf8_lossy(&out.stderr);
+            assert!(why.contains(reason), "{mode} {id}: {why}");
+            assert!(
+                fs::read(&member).unwrap() == image,
+                "{mode} {id} changed media"
+            );
+        }
+    }
+    let view = mount_dataset(dir, false, tip.generation.get(), other);
+    assert_eq!(
+        fs::read(point.join("marker")).unwrap(),
+        b"different filesystem"
+    );
+    let dir = unmount(view);
+    assert!(
+        fs::read(&member).unwrap() == image,
+        "read-only mount repaired the descriptor"
+    );
+    let writer = mount_dataset(dir, true, tip.generation.get(), other);
+    assert_eq!(
+        fs::read(point.join("marker")).unwrap(),
+        b"different filesystem"
+    );
+    let dir = unmount(writer);
+    let path = dir.path().join("member");
+    let reopened = MemberReader::open(&path, ID).unwrap();
+    assert_eq!(
+        reopened.recover_pool(0).unwrap().stamp().generation.get(),
+        tip.generation.get() + 1
+    );
+    let mut repaired = [0; FRAME_BYTES];
+    fs::File::open(path)
+        .unwrap()
+        .read_exact_at(&mut repaired, backup)
+        .unwrap();
+    assert_eq!(repaired, original);
 }

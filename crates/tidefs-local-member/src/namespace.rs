@@ -5,6 +5,8 @@ use super::*;
 use std::sync::{Arc, Weak};
 #[path = "attachment.rs"]
 mod attachment;
+#[path = "mount_selection.rs"]
+mod mount_selection;
 pub use attachment::AttachedNamespace;
 /// Region sought in a regular file. Zero bytes in a dense frame are data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -397,8 +399,19 @@ impl ReadOnlyNamespace {
         dataset: DatasetId,
         minimum: u64,
     ) -> Result<Self, Error> {
+        Self::open_checked(path, identity, dataset, minimum, |_| Ok(()))
+    }
+
+    fn open_checked(
+        path: &Path,
+        identity: MemberIdentity,
+        dataset: DatasetId,
+        minimum: u64,
+        admit: impl FnOnce(&Catalog) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
         let reader = MemberReader::open(path, identity)?;
         let mut recovered = reader.recover_pool(minimum)?;
+        admit(&recovered.catalog)?;
         let Some(Dataset::Filesystem(fs)) = recovered.catalog.remove(&dataset.0) else {
             return Err(Error::FilesystemNotFound);
         };
