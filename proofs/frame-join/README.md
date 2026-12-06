@@ -48,12 +48,20 @@ this member only; it is not a pool commit.
 
 The Rust member writer compiles the statement sequence emitted by
 `EmitFileProducer.v`. It retains the original image until it has checked the
-separate readback buffer. Before encoding a receipt, the caller passes
-`LocalReceipt::wire_for` the `WriteBinding` retained at submission. The Rust
-adapter compares the entire binding, including the pool, member, offset,
-placement and allocation generations, and frame reference. A mismatch returns
-`ReceiptBindingMismatch` and no bytes, even if all 512 wire bits would match.
-This check does not establish that the caller selected a live submission.
+separate readback buffer. `PreparedFrame::submit` records the full binding in
+the file adapter's 16-entry session table. A completed file write returns a
+`LocalReceipt`, not transport bytes. `ReceiptSession::take_receipt` returns
+the 64 bytes only for an acknowledged entry whose pool, member, offset,
+generations, frame reference and operation identifiers match. An early
+receipt remains with the caller; a duplicate admission does not authorize a
+second handoff. A full table refuses another preparation.
+
+An abort request prevents further handoff but does not revoke bytes already
+handed to the transport or make the entry reusable. Only a terminal event
+reported through `retire` frees the entry. A late abort, admission, or receipt
+for the old operation cannot affect its replacement. These are host adapter
+checks, not a proof of board admission. The driver must report actual admission
+and terminal events, and retain handed-off bytes across transport backpressure.
 
 For a matching binding, the renderer emits the byte order from `ReceiptABI.v`.
 `FileDelivery.wire_exact` proves that those 64 bytes fill the gateware fields

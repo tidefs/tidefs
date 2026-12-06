@@ -31,17 +31,27 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
     let abandoned = session.prepare(KEY, b"dropped").unwrap().binding();
     let first = session.prepare(KEY, b"same").unwrap();
     let a = first.binding();
-    let first = first.persist().unwrap();
+    let first = first.submit().persist().unwrap();
     let second = session.prepare(KEY, b"same").unwrap();
     let b = second.binding();
-    let second = second.persist().unwrap();
+    let second = second.submit().persist().unwrap();
     assert_eq!(a.placement.offset, abandoned.placement.offset);
     assert_ne!(a.handle, abandoned.handle);
     assert_ne!(a.placement.offset, b.placement.offset);
     assert_eq!(a.placement.frame, b.placement.frame);
-    let rejects = |wrong| {
+    assert!(matches!(
+        session.take_receipt(&a, &first),
+        Err(Error::ReceiptNotAdmitted)
+    ));
+    session.acknowledge_admission(&b).unwrap();
+    assert!(matches!(
+        session.take_receipt(&a, &first),
+        Err(Error::ReceiptNotAdmitted)
+    ));
+    session.acknowledge_admission(&a).unwrap();
+    let mut rejects = |wrong| {
         assert!(matches!(
-            first.wire_for(&wrong),
+            session.take_receipt(&wrong, &first),
             Err(Error::ReceiptBindingMismatch)
         ));
     };
@@ -70,12 +80,26 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
     let mut wrong = a;
     wrong.placement.frame.payload_len -= 1;
     rejects(wrong);
-    let first = first.wire_for(&a).unwrap();
-    let second = second.wire_for(&b).unwrap();
-    assert_ne!(first, second);
+    let first_record = session.take_receipt(&a, &first).unwrap();
+    session.acknowledge_admission(&a).unwrap();
+    assert!(matches!(
+        session.take_receipt(&a, &first),
+        Err(Error::ReceiptUnavailable)
+    ));
+    session.retire(&a).unwrap();
+    assert!(matches!(
+        session.acknowledge_admission(&a),
+        Err(Error::ReceiptBindingMismatch)
+    ));
+    assert!(matches!(
+        session.take_receipt(&a, &first),
+        Err(Error::ReceiptBindingMismatch)
+    ));
+    let second_record = session.take_receipt(&b, &second).unwrap();
+    assert_ne!(first_record, second_record);
     drop(store);
     let reader = MemberReader::open(&path, ID).unwrap();
-    for (record, binding) in [(first, a), (second, b)] {
+    for (record, binding) in [(first_record, a), (second_record, b)] {
         assert_eq!(&record[..8], &epoch.get().to_le_bytes());
         assert_eq!(&record[8..16], &binding.operation.get().to_le_bytes());
         assert_eq!(&record[16..24], &binding.ticket.get().to_le_bytes());
@@ -83,6 +107,66 @@ fn receipts_distinguish_equal_frames_and_abandoned_preparations() {
         assert_eq!(record[32..], binding.placement.frame.digest);
         assert_eq!(reader.read_frame(&binding.placement).unwrap(), b"same");
     }
+}
+
+#[test]
+fn abort_keeps_receipt_credit_until_terminal_and_reuse_rejects_late_events() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut store = FreshMember::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 17 * BLOCK).unwrap();
+    let mut session = store.receipt_session(NonZeroU64::MIN).unwrap();
+    let mut pending = Vec::new();
+    for _ in 0..16 {
+        let prepared = session.prepare(KEY, b"same").unwrap();
+        let binding = prepared.binding();
+        pending.push((binding, prepared.submit().persist().unwrap()));
+    }
+    let (a, first) = &pending[0];
+    let (b, second) = &pending[1];
+    session.acknowledge_admission(b).unwrap();
+    session.take_receipt(b, second).unwrap();
+    session.request_abort(a).unwrap();
+    session.request_abort(a).unwrap();
+    assert!(matches!(
+        session.acknowledge_admission(a),
+        Err(Error::ReceiptUnavailable)
+    ));
+    assert!(matches!(
+        session.take_receipt(a, first),
+        Err(Error::ReceiptUnavailable)
+    ));
+    // Neither handoff nor the request to abort released a credit.
+    assert!(matches!(
+        session.prepare(KEY, b"same"),
+        Err(Error::ReceiptSlotsFull)
+    ));
+    session.retire(a).unwrap();
+    let next = session.prepare(KEY, b"same").unwrap();
+    let c = next.binding();
+    let next = next.submit().persist().unwrap();
+    assert_eq!(a.placement.frame, c.placement.frame);
+    assert_ne!(a.operation, c.operation);
+    session.acknowledge_admission(&c).unwrap();
+    assert!(matches!(
+        session.request_abort(a),
+        Err(Error::ReceiptBindingMismatch)
+    ));
+    assert!(matches!(
+        session.retire(a),
+        Err(Error::ReceiptBindingMismatch)
+    ));
+    assert!(matches!(
+        session.take_receipt(&c, first),
+        Err(Error::ReceiptBindingMismatch)
+    ));
+    session.take_receipt(&c, &next).unwrap();
+    let (d, fourth) = &pending[3];
+    session.acknowledge_admission(d).unwrap();
+    session.request_abort(d).unwrap();
+    assert!(matches!(
+        session.take_receipt(d, fourth),
+        Err(Error::ReceiptUnavailable)
+    ));
 }
 
 #[test]

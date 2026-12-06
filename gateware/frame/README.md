@@ -140,7 +140,9 @@ not eventual delivery. A take with reset clear leaves the slot idle on the next
 tick. These results do not validate a physical device.
 
 `JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
-and with a receipt for identical bytes written to a second extent. The early
+and with a receipt for identical bytes written to a second extent. The Rust
+replay driver supplies admission acknowledgements for the two submissions;
+they are test inputs, not observations from an FPGA board. The early
 receipt arrives with the first data word; block halves then arrive on
 consecutive ticks. A second case sends the receipt between block halves while
 data-valid is clear, the length is one byte and LAST is asserted. The receipt

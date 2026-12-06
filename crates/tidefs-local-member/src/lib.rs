@@ -14,7 +14,7 @@ mod root;
 pub use pool::{
     AttachedNamespace, AttachedVolume, FileHandle, LocalPool, PoolView, ReadOnlyNamespace,
 };
-pub use receipt::{LocalReceipt, PreparedFrame, ReceiptSession, WriteBinding};
+pub use receipt::{LocalReceipt, PreparedFrame, ReceiptSession, SubmittedFrame, WriteBinding};
 pub use root::{PoolTree, RecoveredRoot, RootCopy, RootPair, RootSet, RootStamp};
 
 use std::fmt;
@@ -60,6 +60,9 @@ pub enum Error {
     WriterFenced,
     ReceiptIdExhausted,
     ReceiptBindingMismatch,
+    ReceiptSlotsFull,
+    ReceiptNotAdmitted,
+    ReceiptUnavailable,
     ReadbackMismatch,
     MemberBusy,
     UnsupportedBacking,
@@ -227,8 +230,16 @@ pub struct FreshMember {
 }
 
 impl FreshMember {
+    fn require_owner(&self) -> Result<(), Error> {
+        if self.owner_pid != std::process::id() {
+            Err(Error::WriterFenced)
+        } else {
+            Ok(())
+        }
+    }
     fn require_writer(&self) -> Result<(), Error> {
-        if self.fenced || self.owner_pid != std::process::id() {
+        self.require_owner()?;
+        if self.fenced {
             Err(Error::WriterFenced)
         } else {
             Ok(())
@@ -344,12 +355,26 @@ mod tests {
         // Complete the real file sync but report an error to the writer. It
         // must not issue a receipt, retry the slot, or assume missing bytes.
         let mut session = writer.receipt_session(NonZeroU64::MIN).unwrap();
+        let confirmed = session.prepare(key, b"known").unwrap();
+        let first = confirmed.binding();
+        let confirmed = confirmed.submit().persist().unwrap();
         let prepared = session.prepare(key, b"maybe").unwrap();
-        let err = prepared.persist_with(|file| {
+        let uncertain = prepared.binding();
+        let err = prepared.submit().persist_with(|file| {
             file.sync_all()?;
             Err(io::Error::other("injected lost barrier outcome"))
         });
         assert!(matches!(err, Err(Error::Io(_))));
+        // Fencing writes doesn't discard the live table. Suppress the failed
+        // write, but allow an earlier independent confirmation to drain.
+        session.request_abort(&uncertain).unwrap();
+        assert!(matches!(
+            session.acknowledge_admission(&uncertain),
+            Err(Error::ReceiptUnavailable)
+        ));
+        session.retire(&uncertain).unwrap();
+        session.acknowledge_admission(&first).unwrap();
+        session.take_receipt(&first, &confirmed).unwrap();
         assert!(matches!(
             writer.persist_frame(key, b"other"),
             Err(Error::WriterFenced)
@@ -357,7 +382,7 @@ mod tests {
         let mut data = [0; 5];
         File::open(path)
             .unwrap()
-            .read_exact_at(&mut data, LABEL_AREA_BYTES + HEADER_BYTES as u64)
+            .read_exact_at(&mut data, uncertain.placement.offset + HEADER_BYTES as u64)
             .unwrap();
         assert_eq!(&data, b"maybe");
     }

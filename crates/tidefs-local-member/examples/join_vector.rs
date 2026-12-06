@@ -43,13 +43,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut damaged = *prepared.image();
     damaged[64] ^= 1;
     let damaged_hash = blake3::hash(&damaged);
-    let receipt = prepared.persist()?;
+    let receipt = prepared.submit().persist()?;
     // Same digest, another destination. The preceding receipt cannot name it.
     let prepared = session.prepare(key, data)?;
     let b2 = prepared.binding();
-    let other = prepared.persist()?;
-    let record = receipt.wire_for(&b)?;
-    let other_record = other.wire_for(&b2)?;
+    let other = prepared.submit().persist()?;
+    // The test driver supplies admission observations, not the file adapter.
+    session.acknowledge_admission(&b)?;
+    session.acknowledge_admission(&b2)?;
+    let record = session.take_receipt(&b, &receipt)?;
+    let other_record = session.take_receipt(&b2, &other)?;
     assert_eq!(b.placement.frame, b2.placement.frame);
     assert_ne!(b.placement.offset, b2.placement.offset);
     assert_ne!(record, other_record);

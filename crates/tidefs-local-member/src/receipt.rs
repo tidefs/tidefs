@@ -4,6 +4,23 @@ use super::{Error, FramePlacement, FreshMember};
 use std::{fs::File, io, num::NonZeroU64};
 use tidefs_canonical_frame::{FrameKey, FRAME_BYTES};
 
+// Host-side publication credits, not DMA or board slots. Keep a credit until
+// the driver observes a terminal event, even after handing the bytes to it.
+const RECEIPT_SLOTS: usize = 16;
+
+struct Slot {
+    submitted: WriteBinding,
+    state: ReceiptState,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ReceiptState {
+    AwaitingAdmission,
+    Admitted,
+    HandedOff,
+    Aborting,
+}
+
 /// The session authority supplies a fresh nonzero ID *after* draining old I/O.
 /// A caller may not start a second incarnation under the same ID. Operation
 /// numbers are local to this session and never wrap. Only one prepared write
@@ -12,6 +29,7 @@ pub struct ReceiptSession<'a> {
     writer: &'a mut FreshMember,
     id: NonZeroU64,
     watermark: u64,
+    slots: Vec<Slot>,
 }
 
 /// Trusted host binding. Not a media receipt. The file adapter admits one
@@ -27,10 +45,15 @@ pub struct WriteBinding {
 }
 
 pub struct PreparedFrame<'a> {
+    slots: &'a mut Vec<Slot>,
     writer: &'a mut FreshMember,
     binding: WriteBinding,
     image: Box<[u8; FRAME_BYTES]>,
 }
+
+/// A submitted binding remains in the session even if this write is dropped
+/// or returns an error. Neither outcome is a terminal acknowledgement.
+pub struct SubmittedFrame<'a>(PreparedFrame<'a>);
 
 /// Constructed only after a successful write, covering sync and verified
 /// readback. The placement is still a candidate, not an acknowledged pool root.
@@ -44,12 +67,16 @@ impl FreshMember {
             writer: self,
             id: fresh_id,
             watermark: 0,
+            slots: Vec::with_capacity(RECEIPT_SLOTS),
         })
     }
 }
 
 impl ReceiptSession<'_> {
     pub fn prepare(&mut self, key: FrameKey, payload: &[u8]) -> Result<PreparedFrame<'_>, Error> {
+        if self.slots.len() == RECEIPT_SLOTS {
+            return Err(Error::ReceiptSlotsFull);
+        }
         let mut image = Box::new([0; FRAME_BYTES]);
         let placement = self.writer.prepare_image(key, payload, &mut image)?;
         let operation = self
@@ -69,19 +96,95 @@ impl ReceiptSession<'_> {
             placement_generation: NonZeroU64::MIN,
         };
         Ok(PreparedFrame {
+            slots: &mut self.slots,
             writer: self.writer,
             binding,
             image,
         })
     }
+
+    fn index(&self, binding: &WriteBinding) -> Result<usize, Error> {
+        // A forked process inherits a copy of the table, not a second credit.
+        self.writer.require_owner()?;
+        self.slots
+            .iter()
+            .position(|s| s.submitted == *binding)
+            .ok_or(Error::ReceiptBindingMismatch)
+    }
+
+    fn entry(&mut self, binding: &WriteBinding) -> Result<&mut Slot, Error> {
+        let i = self.index(binding)?;
+        Ok(&mut self.slots[i])
+    }
+
+    /// Report positive admission of this exact command. An observed watermark
+    /// alone is not success: the board can also reject a submitted command.
+    pub fn acknowledge_admission(&mut self, binding: &WriteBinding) -> Result<(), Error> {
+        let entry = self.entry(binding)?;
+        match entry.state {
+            ReceiptState::AwaitingAdmission => entry.state = ReceiptState::Admitted,
+            ReceiptState::Admitted | ReceiptState::HandedOff => (),
+            ReceiptState::Aborting => return Err(Error::ReceiptUnavailable),
+        }
+        Ok(())
+    }
+
+    /// Call only when the transport can take ownership of the 64 bytes. The
+    /// caller must retain them across backpressure; they cannot be taken twice.
+    pub fn take_receipt(
+        &mut self,
+        binding: &WriteBinding,
+        receipt: &LocalReceipt,
+    ) -> Result<[u8; 64], Error> {
+        let entry = self.entry(binding)?;
+        if receipt.0 != entry.submitted {
+            return Err(Error::ReceiptBindingMismatch);
+        }
+        match entry.state {
+            ReceiptState::AwaitingAdmission => return Err(Error::ReceiptNotAdmitted),
+            ReceiptState::Aborting | ReceiptState::HandedOff => {
+                return Err(Error::ReceiptUnavailable)
+            }
+            ReceiptState::Admitted => (),
+        }
+        let b = receipt.0;
+        let record = include!("receipt_wire.inc");
+        entry.state = ReceiptState::HandedOff;
+        Ok(record)
+    }
+
+    /// Suppress any new handoff immediately; do not free the credit or infer
+    /// the fate of the storage write. Already handed-off bytes are not revoked.
+    pub fn request_abort(&mut self, binding: &WriteBinding) -> Result<(), Error> {
+        self.entry(binding)?.state = ReceiptState::Aborting;
+        Ok(())
+    }
+
+    /// Release the entry on terminal completion/rejection, not on timeout.
+    pub fn retire(&mut self, binding: &WriteBinding) -> Result<(), Error> {
+        let i = self.index(binding)?;
+        self.slots.swap_remove(i);
+        Ok(())
+    }
 }
-impl PreparedFrame<'_> {
+impl<'a> PreparedFrame<'a> {
     pub fn binding(&self) -> WriteBinding {
         self.binding
     }
     pub fn image(&self) -> &[u8; FRAME_BYTES] {
         &self.image
     }
+    /// Retain the full binding before submitting the command to the transport.
+    /// Dropping a preparation before this step consumes no publication credit.
+    pub fn submit(self) -> SubmittedFrame<'a> {
+        self.slots.push(Slot {
+            submitted: self.binding,
+            state: ReceiptState::AwaitingAdmission,
+        });
+        SubmittedFrame(self)
+    }
+}
+impl SubmittedFrame<'_> {
     pub fn persist(self) -> Result<LocalReceipt, Error> {
         self.persist_with(File::sync_all)
     }
@@ -89,24 +192,14 @@ impl PreparedFrame<'_> {
         self,
         sync: impl FnOnce(&File) -> io::Result<()>,
     ) -> Result<LocalReceipt, Error> {
-        let placement = self
-            .writer
-            .write_prepared(self.binding.placement, &self.image, sync)?;
+        let prepared = self.0;
+        let placement =
+            prepared
+                .writer
+                .write_prepared(prepared.binding.placement, &prepared.image, sync)?;
         Ok(LocalReceipt(WriteBinding {
             placement,
-            ..self.binding
+            ..prepared.binding
         }))
-    }
-}
-impl LocalReceipt {
-    /// Encode a receipt for the submission identified by its retained binding.
-    /// The caller must take `submitted` from the live operation, not reconstruct
-    /// it from a completion. The wire record omits the physical destination.
-    pub fn wire_for(&self, submitted: &WriteBinding) -> Result<[u8; 64], Error> {
-        if self.0 != *submitted {
-            return Err(Error::ReceiptBindingMismatch);
-        }
-        let b = self.0;
-        Ok(include!("receipt_wire.inc"))
     }
 }
