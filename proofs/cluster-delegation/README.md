@@ -230,7 +230,10 @@ accept loops. It does not model TLS, the kernel socket queues, CPU scheduling
 or eventual completion of an admitted call.
 
 `AlignedBlock.v` checks the eight logical 4 KiB blocks against the 4,032-byte
-canonical payload geometry. Each block needs exactly two adjacent frames;
+canonical payload geometry. `device_block_exact` relates the fixed queue's
+512-byte sector coordinates to one in-bounds 4 KiB block; it does not
+extend the device interface to the shorter ranges allowed by the RPC.
+Each block needs exactly two adjacent frames;
 every nonempty admitted byte range needs at most two. The abstract block
 update changes exactly the requested bytes and preserves its neighbours.
 `adjacent_commits_preserve_both` composes two such updates: if the second

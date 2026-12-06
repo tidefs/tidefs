@@ -185,12 +185,47 @@ fn raw_consumer() {
     let mut dst = [0x55; 4096];
     let bytes = pattern();
     if write {
+        assert_eq!(
+            fs::read_to_string(sys.join("queue/write_cache"))
+                .unwrap()
+                .trim(),
+            "write back"
+        );
+        assert_eq!(attr(&sys, "queue/fua"), 0, "native FUA advertised");
         let before = flushes(&sys);
         dev.write_all_at(&bytes, off).unwrap();
         dev.sync_all().unwrap();
         let after = flushes(&sys);
         assert!(after > before, "no completed kernel flush");
-        println!("owned ublkb{n}: 4096-byte write at {off}, kernel flushes {before}->{after}")
+        // Buffered writes may be split or coalesced by the kernel. Use direct
+        // I/O to check the advertised block size, with aligned buffer memory
+        // and both test ranges entirely within the last two blocks.
+        let (minor, direct) = open_owned_direct(true);
+        assert_eq!(minor, n);
+        let poison = Aligned([0xa5; 4096]);
+        let mut read = Aligned([0x55; 4096]);
+        for (start, len) in [(off - 4096 + 512, 4096), (off, 3584)] {
+            assert_eq!(
+                direct
+                    .write_at(&poison.0[..len], start)
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(libc::EINVAL)
+            );
+            assert_eq!(
+                direct
+                    .read_at(&mut read.0[..len], start)
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(libc::EINVAL)
+            );
+            assert_eq!(read.0, [0x55; 4096]);
+        }
+        for (start, expected) in [(off - 4096, [0; 4096]), (off, bytes)] {
+            assert_eq!(direct.read_at(&mut read.0, start).unwrap(), 4096);
+            assert_eq!(read.0, expected);
+        }
+        println!("owned ublkb{n}: 4096-byte write at {off}, kernel flushes {before}->{after}; write back, FUA=0, misaligned direct I/O refused; block and hole unchanged");
     }
     dev.read_exact_at(&mut dst, off).unwrap();
     assert_eq!(dst, bytes);

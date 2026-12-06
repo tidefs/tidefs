@@ -5,6 +5,22 @@ Open Scope Z_scope.
    exclusive; the ninth payload holds only the final 512 bytes. *)
 Definition allowed off len := 0<=off /\ 0<len /\ off+len<=32768 /\
  (len<=4032 \/ (len=4096 /\ exists k, off=4096*k)).
+(* The fixed ublk device accepts one logical block per data request.
+   Short byte ranges admitted by the cluster RPC are not sector I/O rights. *)
+Definition device_block sector count :=
+ if ((0<=?sector) && (sector<?64) && (sector mod 8=?0) && (count=?8))%bool
+ then Some (sector/8) else None.
+Theorem device_block_exact sector count k : device_block sector count=Some k <->
+ 0<=k<8 /\ 512*sector=4096*k /\ 512*count=4096.
+Proof. unfold device_block. split.
+ - destruct (_ && _)%bool eqn:B; [|discriminate]. intros [= <-].
+   repeat rewrite Bool.andb_true_iff in B. destruct B as [[[L U] R] C].
+   apply Z.leb_le in L. apply Z.ltb_lt in U. apply Z.eqb_eq in R,C.
+   pose proof (Z.div_mod sector 8 ltac:(lia)). lia.
+ - intros [K [S C]]. assert (sector=8*k) as -> by lia. assert (count=8) as -> by lia.
+   rewrite Z.mul_comm, Z.mod_mul, Z.div_mul by lia.
+   assert ((0<=?k*8)=true) as L by (apply Z.leb_le;lia).
+   assert ((k*8<?64)=true) as U by (apply Z.ltb_lt;lia). now rewrite L,U. Qed.
 Theorem aligned_block_frame_pair k : 0<=k<8 ->
  (4096*k)/4032=k /\ (4096*k+4095)/4032=k+1.
 Proof. intro H. split; symmetry.

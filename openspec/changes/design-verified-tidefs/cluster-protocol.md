@@ -864,7 +864,14 @@ TIDEFS_TEST_ISOLATED_UBLK=1 cargo test --locked -p tidefs-block-volume-adapter-d
 
 On ARM64 Linux, a child wrote the last 4 KiB block of the 32 KiB device and
 called `sync_all`; the kernel's completed flush count advanced from zero to
-one. Closing the descriptor, joining the child and deleting the device did
+one. The kernel reported a write-back cache and no native FUA. With an
+aligned `O_DIRECT` buffer, the child tried a 4 KiB transfer starting one
+sector into the adjacent hole and a seven-sector transfer starting at the
+last block. Reads and writes returned `EINVAL` in both cases. Direct
+readback still showed the hole and the original block. This checks the
+advertised interface, not persistence through hardware power loss.
+
+Closing the descriptor, joining the child and deleting the device did
 not admit the waiting writer. Only consumer confirmation followed by a
 committed return let it acquire a fresh grant. A second child read back the
 block and the adjacent hole through the successor's new device. That child
