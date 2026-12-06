@@ -96,7 +96,7 @@ or producing a completion. This also prevents a corrected copy from starting
 a write whose stored descriptor is malformed.
 
 Reset leaves the slot disarmed. A trusted controller installs a nonzero
-`arm_session` on a separate idle edge (`arm` and `armed_now`, no command or
+`control_session` on a separate idle edge (`arm` and `armed_now`, no command or
 reset). A descriptor cannot install a session. An armed slot refuses another
 installation, even while idle. For each confirmed head, the registered owner
 must name that session and have an unsigned operation ID strictly greater
@@ -106,11 +106,23 @@ ID. A replay, a foreign session, or an unconfirmed proposal gets no read or
 completion and does not change the stored ID. After the maximum ID, no
 further operation qualifies in that session.
 
-The controller must drain the old session before a planned reset and supply
-a fresh session identity afterward. Reset does not remember past session IDs,
-drain host queues, cancel DMA, or resolve interrupted operations. The file
-adapter quarantines live work on destructive reset. The replay changes IDs
-after clean drain; it does not demonstrate physical DMA containment.
+**Clean handover uses no reset.** `ReceiptSession::begin_drain` stops new
+preparations but leaves submitted commands in order. When the last queued
+head advances, the host requests `close_req` for that session. An acknowledged
+close wins over a simultaneous command: it prevents new admission without
+cancelling the current read, receipt, abort or held completion.
+
+Closing admission does not release the session. The host waits until all its
+slots and queues are empty, including unread completions and stale receipts.
+Only then does it send `release_req`. The slot acknowledges on a separate
+idle edge for the closed session. After observing the acknowledgement, the
+host can return the locked writer and install a fresh ID. The slot refuses
+immediate reuse of the released ID; the controller remains responsible for
+freshness across all incarnations.
+
+Reset is destructive: it forgets the session and does not drain queues,
+cancel DMA or resolve writes. The file adapter quarantines live work on
+reset. The clean release handshake does not establish physical DMA containment.
 
 For a fresh, confirmed owner, the dispatcher checks the entire descriptor against the
 registration, including the v1 fields and 16-page staging window. A valid
@@ -163,8 +175,11 @@ to the file session's admission and completion code. The run exercises early
 and late receipts, a receipt racing an abort, a damaged data beat despite an
 earlier valid receipt, and a 17-byte response to a 32-byte read. Another queue
 entry contains the exact descriptor of its predecessor. It completes once
-for its original owner without a staging read. All seven file placements are
-reopened. The damaged data beat changes the wire bytes, not the stored bytes.
+for its original owner without a staging read. The run closes admission while
+the final Join of the first session still needs its frame. After the abort,
+polling the completion and discarding the stale receipt allow release. The
+returned writer then completes a `StableLocal` Join in a fresh session on
+the same member, without resetting the slot. All eight placements reopen. The damaged data beat changes the wire bytes, not the stored bytes.
 
 Separate runs reset the slot as the consumer signals ready for a `StableLocal`
 or a pre-admission `Invalid`, or change a reserved bit after a `StableLocal`

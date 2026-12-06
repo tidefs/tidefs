@@ -80,6 +80,7 @@ pub enum Error {
     InvalidReceiptTransfer,
     ReceiptNotAdmitted,
     ReceiptSessionQuarantined,
+    ReceiptSessionDraining,
     ReceiptUnavailable,
     InvalidJoinTransfer,
     InvalidJoinCommand,

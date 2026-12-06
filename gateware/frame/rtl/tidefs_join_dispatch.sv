@@ -33,7 +33,8 @@ endmodule
 // Single-slot file transport participant. sample is the actual VerifyIO bus
 // on this edge so the host can check a transfer against its own registration.
 module tidefs_join_slot(input wire clk, command_valid, registration_valid, stored_match,
-  input wire arm, input wire [63:0] arm_session, output wire armed_now,
+  input wire arm, close_req, release_req, input wire [63:0] control_session,
+  output wire armed_now, closed_now, released_now,
   input wire [1023:0] proposed, registered, input wire [127:0] dataset,
   input wire [31:0] payload_len, input wire [1725:0] sideband,
   input wire read_ready, response_valid, input wire [127:0] response_tag,
@@ -49,15 +50,26 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   wire [1725:0] reply={stream[1725:257],completion_take,stream[255:0]};
   // Session installation is a separate trusted control transaction. Descriptor
   // traffic, idle time and terminal takes cannot open or replace a session.
+  localparam DISARMED=2'd0, OPEN=2'd1, DRAINING=2'd2;
+  reg [1:0] lifecycle;
   reg [63:0] session_id, watermark;
-  assign armed_now=arm && session_id==0 && arm_session!=0 && offer[389] &&
-                   !command_valid && !sideband[259];
+  wire enabled=!sideband[259];
+  wire addressed=session_id!=0 && control_session==session_id;
+  assign armed_now=enabled && arm && !close_req && !release_req && lifecycle==DISARMED &&
+                   control_session!=0 && control_session!=session_id && offer[389] && !command_valid;
+  assign closed_now=enabled && close_req && !arm && !release_req && addressed && lifecycle==OPEN;
+  // The host requests release only after its own queue and storage drain.
+  // Never infer that drain from slot idle. Local release is a separate edge.
+  assign released_now=enabled && release_req && !arm && !close_req && addressed &&
+                      lifecycle==DRAINING && offer[389] && !command_valid;
   wire [63:0] owner_op=registered[191:128];
-  wire owner_fresh=session_id!=0 && registered[127:64]==session_id && owner_op>watermark;
+  wire owner_fresh=lifecycle==OPEN && !closed_now && registered[127:64]==session_id && owner_op>watermark;
   wire reject_owned=rejected && stored_match && owner_fresh;
   always @(posedge clk) begin
-    if (sideband[259]) begin session_id<=0; watermark<=0; end
-    else if (armed_now) begin session_id<=arm_session; watermark<=0; end
+    if (!enabled) begin lifecycle<=DISARMED; session_id<=0; watermark<=0; end
+    else if (armed_now) begin lifecycle<=OPEN; session_id<=control_session; watermark<=0; end
+    else if (closed_now) lifecycle<=DRAINING;
+    else if (released_now) lifecycle<=DISARMED;
     else if (accepted || reject_owned) watermark<=owner_op;
   end
   tidefs_join_dispatch dispatch(.slot_idle(offer[389]), .sideband(reply), .*);

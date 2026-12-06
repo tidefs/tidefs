@@ -34,6 +34,14 @@ enum ReceiptState {
     Presented,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Drain {
+    Open,
+    Sealed,
+    Closed,
+    Released,
+}
+
 /// The session authority supplies a fresh nonzero ID *after* draining old I/O.
 /// A caller may not start a second incarnation under the same ID. Operation
 /// numbers are local to this session and never wrap. Only one prepared write
@@ -43,6 +51,7 @@ pub struct ReceiptSession {
     // return this capability to the caller. Only a clean finish does that.
     writer: FreshMember,
     quarantined: bool,
+    drain: Drain,
     id: NonZeroU64,
     watermark: u64,
     commands: command::CommandQueue,
@@ -192,6 +201,7 @@ impl FreshMember {
         Ok(ReceiptSession {
             writer: self,
             quarantined: false,
+            drain: Drain::Open,
             id: fresh_id,
             watermark: 0,
             commands: command::CommandQueue::new(),
@@ -244,11 +254,61 @@ impl ReceiptSession {
         self.completions.poll()
     }
 
+    /// Seal submission, not service: previously queued commands, receipts and
+    /// completions must still be driven. No preparation can outlive this borrow.
+    pub fn begin_drain(&mut self) -> Result<(), Error> {
+        self.live()?;
+        self.writer.require_writer()?;
+        if self.drain == Drain::Open {
+            self.drain = Drain::Sealed;
+        }
+        Ok(())
+    }
+
+    /// Once the last queued head has advanced, new RTL admission can close.
+    /// A captured operation can still need data, a receipt or a completion.
+    pub fn close_request(&self) -> Result<Option<NonZeroU64>, Error> {
+        self.live()?;
+        self.writer.require_writer()?;
+        Ok((self.drain == Drain::Sealed && self.commands.head().is_none()).then_some(self.id))
+    }
+
+    /// Sampled close acknowledgement for the request, not the idle bit.
+    pub fn observe_close(&mut self, session: NonZeroU64) -> Result<(), Error> {
+        if self.close_request()? != Some(session) {
+            return Err(Error::InvalidJoinTransfer);
+        }
+        self.drain = Drain::Closed;
+        Ok(())
+    }
+
+    /// File-side authorization only. The transport must also get the addressed
+    /// release handshake from the idle, admission-closed slot.
+    pub fn release_request(&self) -> Result<Option<NonZeroU64>, Error> {
+        self.live()?;
+        self.writer.require_writer()?;
+        Ok((self.drain == Drain::Closed && self.drained()).then_some(self.id))
+    }
+
+    /// Report the session tag from a successful release edge, not its request.
+    pub fn observe_release(&mut self, session: NonZeroU64) -> Result<(), Error> {
+        if self.release_request()? != Some(session) {
+            return Err(Error::InvalidJoinTransfer);
+        }
+        self.drain = Drain::Released;
+        Ok(())
+    }
+
     /// Return the locked writer only when all file-adapter entries have been
-    /// taken and polled and neither the session nor the writer was fenced. On failure
-    /// the caller retains the session, including its unresolved bindings.
+    /// taken and polled and neither the session nor the writer was fenced. If
+    /// `begin_drain` was called, the device must also have acknowledged release.
+    /// On failure the caller retains the session and its unresolved bindings.
     pub fn try_finish(self) -> Result<FreshMember, Box<Self>> {
-        if self.quarantined || !self.drained() || self.writer.require_writer().is_err() {
+        if self.quarantined
+            || matches!(self.drain, Drain::Sealed | Drain::Closed)
+            || !self.drained()
+            || self.writer.require_writer().is_err()
+        {
             Err(Box::new(self))
         } else {
             Ok(self.writer)
@@ -264,6 +324,9 @@ impl ReceiptSession {
 
     pub fn prepare(&mut self, key: FrameKey, payload: &[u8]) -> Result<PreparedFrame<'_>, Error> {
         self.live()?;
+        if self.drain != Drain::Open {
+            return Err(Error::ReceiptSessionDraining);
+        }
         if self.slots.len() == RECEIPT_SLOTS {
             return Err(Error::ReceiptSlotsFull);
         }

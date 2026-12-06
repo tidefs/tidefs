@@ -70,7 +70,7 @@ struct Edge {
     sampled: VerifyInput,
     read: Option<Read>,
     completion: Option<CompletionRecord>,
-    disposition: u8, // 0: no transfer, 1: accepted, 2: rejected, 4: session installed
+    disposition: u8, // bit 0/1: accept/reject, bit 2/3/4: arm/close/release
 }
 fn hex(line: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
     for b in bytes.iter().rev() {
@@ -164,7 +164,7 @@ impl Rtl {
             sampled,
             completion: incoming,
             read: Read::parse(read)?,
-            disposition: status.parse().map_err(io::Error::other)?,
+            disposition: u8::from_str_radix(status, 16).map_err(io::Error::other)?,
         })
     }
     fn arm(&mut self, session: u64) -> io::Result<bool> {
@@ -173,6 +173,16 @@ impl Rtl {
         let edge = self.edge(line)?;
         assert!(matches!(edge.disposition, 0 | 4));
         Ok(edge.disposition == 4)
+    }
+    fn close_admission(&mut self, id: u64) -> io::Result<bool> {
+        let edge = self.edge(format!("Q {id:016x}").into_bytes())?;
+        assert!(matches!(edge.disposition, 0 | 8));
+        Ok(edge.disposition == 8)
+    }
+    fn release(&mut self, id: u64) -> io::Result<bool> {
+        let edge = self.edge(format!("R {id:016x}").into_bytes())?;
+        assert!(matches!(edge.disposition, 0 | 16));
+        Ok(edge.disposition == 16)
     }
     fn expect_stale(&mut self, raw: &JoinCommand, reg: &JoinRegistration) -> io::Result<()> {
         assert!(reg.matches_stored(raw));
@@ -415,6 +425,25 @@ enum Loss {
     ResetStable,
     ResetInvalid,
 }
+// Drive an already-admitted frame to the held StableLocal result.
+fn finish_hash(
+    rtl: &mut Rtl,
+    session: &mut ReceiptSession,
+    b: &WriteBinding,
+    command: &JoinCommand,
+    local: &tidefs_local_member::LocalReceipt,
+) -> Result<(), Box<dyn std::error::Error>> {
+    session.post_receipt(b, local)?;
+    let rx = session.receipt_head()?.unwrap();
+    let mut pins = [0; 216];
+    rx.drive(&mut pins);
+    let before = rtl.tick(&pins)?;
+    session.observe_receipt(b, rx.position, &before, &pins)?;
+    let address = u64::from_le_bytes(command[24..32].try_into().unwrap());
+    rtl.frame(session, b, address, Case::Early, None)?;
+    assert_eq!(ctl(&rtl.offer), 9);
+    Ok(())
+}
 /// Exercise uncertain completion delivery without reusing the failed session.
 /// Both writes are already on disk. Neither may become a published result.
 fn lost_completion(
@@ -422,7 +451,6 @@ fn lost_completion(
     id: MemberIdentity,
     key: FrameKey,
     loss: Loss,
-    prior: Option<&JoinRegistration>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("member");
@@ -451,10 +479,6 @@ fn lost_completion(
     let pending = second.binding();
     second.submit().persist()?;
     assert!(rtl.arm(b.session.get())?);
-    if let Some(old) = prior {
-        rtl.expect_stale(&old.expected, old)?; // higher operation, wrong session
-        assert_eq!(b.operation.get(), 1);
-    }
     let admitted = rtl.descriptor(
         &command,
         &session.head_registration()?.unwrap(),
@@ -476,15 +500,7 @@ fn lost_completion(
             &admitted.sampled,
             ctl(&rtl.offer),
         )?;
-        session.post_receipt(&b, &local)?;
-        let rx = session.receipt_head()?.unwrap();
-        let mut pins = [0; 216];
-        rx.drive(&mut pins);
-        let before = rtl.tick(&pins)?;
-        session.observe_receipt(&b, rx.position, &before, &pins)?;
-        let address = u64::from_le_bytes(command[24..32].try_into().unwrap());
-        rtl.frame(&session, &b, address, Case::Early, None)?;
-        assert_eq!(ctl(&rtl.offer), 9);
+        finish_hash(rtl, &mut session, &b, &command, &local)?;
     }
     let positions = session.command_positions();
     let held = rtl.completion.expect("missing terminal record");
@@ -568,12 +584,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ordinal: 7,
     };
     use Case::{Abort, Aliased, Damaged, Early, Late, Short};
-    let cases = [Late, Abort, Aliased, Damaged, Early, Short];
+    let cases = [Late, Short, Aliased, Damaged, Early, Abort];
     let data = b"identical bytes at separate placements";
     let store = FreshMember::create_new(
         &path,
         id,
-        2 * LABEL_AREA_BYTES + ((1 + cases.len()) * FRAME_BYTES) as u64,
+        2 * LABEL_AREA_BYTES + ((2 + cases.len()) * FRAME_BYTES) as u64,
     )?;
     let mut session = store.receipt_session(NonZeroU64::new(0xabcd000123451234).unwrap())?;
     let (old_read, old_bytes, retired) = abort_outstanding_read(&mut rtl, &mut session, key)?;
@@ -610,6 +626,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         previous_command = Some(command);
         entries.push((case, b, command, local));
     }
+    session.begin_drain()?;
+    assert!(matches!(
+        session.prepare(key, b"must not enter queue"),
+        Err(Error::ReceiptSessionDraining)
+    ));
+    assert_eq!(session.close_request()?, None); // submitted heads must still run
     let earlier = session.head_registration()?.unwrap();
     let second = entries[1].2;
     for (case, b, command, local) in entries {
@@ -712,6 +734,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(Error::ReceiptNotAdmitted)
         ));
         session.observe_start(&head, ctl(&admitted.before), &start, ctl(&rtl.offer))?;
+        if case == Abort {
+            // last submitted head is in flight, its image is still needed
+            let id = session
+                .close_request()?
+                .expect("host did not flush command queue");
+            assert_eq!(id, b.session);
+            assert_eq!(session.release_request()?, None);
+            let read = rtl.request.expect("no outstanding read offer");
+            assert!(!rtl.close_admission(id.get() ^ 1)?);
+            assert!(!rtl.release(id.get())?);
+            assert!(rtl.close_admission(id.get())?);
+            session.observe_close(id)?;
+            assert_eq!(rtl.request, Some(read), "close cancelled the pending read");
+            assert!(!rtl.arm(11)?);
+            assert!(!rtl.release(id.get())?);
+        }
         for wrong in [base - 32, base + 1, base + 4096, u64::MAX] {
             assert!(matches!(
                 session.read_staging_beat(tag(&b), wrong),
@@ -786,11 +824,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let held = rtl.offer;
         rtl.tick(&pins)?;
         assert_eq!(rtl.offer, held, "late receipt changed held result");
+        if case == Abort {
+            assert!(
+                !rtl.release(b.session.get())?,
+                "held result was treated as drained"
+            );
+            assert_eq!(rtl.offer, held);
+        }
         let record = rtl.receive(&mut session, &b)?;
         assert!(matches!(
             session.read_staging_beat(tag(&b), base),
             Err(Error::ReceiptBindingMismatch)
         ));
+        if case == Abort {
+            assert_eq!(
+                session.release_request()?,
+                None,
+                "unread completion permitted release"
+            );
+            assert!(!rtl.arm(11)?);
+        }
         let completion = session.poll_completion()?.unwrap();
         assert_eq!(completion.record(), &record);
         assert_eq!(completion.binding, b);
@@ -803,6 +856,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Short | Aliased => JoinStatus::Invalid,
             }
         );
+        if case == Abort {
+            assert_eq!(
+                session.release_request()?,
+                None,
+                "queued receipt permitted release"
+            );
+        }
         assert_eq!(
             session.discard_stale_receipt()?,
             matches!(case, Abort | Short)
@@ -816,11 +876,69 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         placements.push(b.placement);
     }
     assert!(session.head_registration()?.is_none());
+    let mut session = *session
+        .try_finish()
+        .err()
+        .ok_or_else(|| io::Error::other("returned writer before release"))?;
+    let release = session.release_request()?.expect("queues did not drain");
+    assert!(!rtl.release(release.get() ^ 1)?);
+    assert!(!rtl.arm(11)?);
+    assert!(rtl.release(release.get())?);
+    session.observe_release(release)?;
+    assert!(!rtl.release(release.get())?);
+    assert!(!rtl.arm(release.get())?);
+    let writer = session
+        .try_finish()
+        .ok()
+        .ok_or_else(|| io::Error::other("released session kept writer"))?;
+    let fresh = NonZeroU64::new(11).unwrap();
+    let mut next = writer.receipt_session(fresh)?;
+    let p = next.prepare(key, b"same writer after clean release")?;
+    let binding = p.binding();
+    assert_eq!(binding.operation, NonZeroU64::MIN);
+    let write = p.submit();
+    let command = write.command();
+    let local = write.persist()?;
+    rtl.expect_stale(&earlier.expected, &earlier)?; // released, not yet armed
+    assert!(rtl.arm(fresh.get())?);
+    rtl.expect_stale(&earlier.expected, &earlier)?;
+    let admitted = rtl.descriptor(
+        &command,
+        &next.head_registration()?.unwrap(),
+        true,
+        &[0; 216],
+    )?;
+    assert_eq!(admitted.disposition, 1);
+    next.observe_start(
+        &command,
+        ctl(&admitted.before),
+        &admitted.sampled,
+        ctl(&rtl.offer),
+    )?;
+    finish_hash(&mut rtl, &mut next, &binding, &command, &local)?;
+    // Close with a good result still held, and isolate the unread-completion
+    // check: the matching receipt has already been consumed in this session.
+    next.begin_drain()?;
+    let closing = next.close_request()?.unwrap();
+    assert!(rtl.close_admission(closing.get())?);
+    next.observe_close(closing)?;
+    let record = rtl.receive(&mut next, &binding)?;
+    assert_eq!(
+        next.release_request()?,
+        None,
+        "unpolled success released writer"
+    );
+    let done = next.poll_completion()?.unwrap();
+    assert_eq!(done.binding, binding);
+    assert_eq!(done.status, JoinStatus::StableLocal);
+    assert_eq!(done.record(), &record);
+    let id2 = next.release_request()?.unwrap();
+    assert!(rtl.release(id2.get())?);
+    next.observe_release(id2)?;
     drop(
-        session
-            .try_finish()
+        next.try_finish()
             .ok()
-            .ok_or_else(|| io::Error::other("unsettled writes"))?,
+            .ok_or_else(|| io::Error::other("second writer not drained"))?,
     );
     let reopened = MemberReader::open(&path, id)?;
     assert_eq!(
@@ -830,23 +948,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for p in placements {
         assert_eq!(reopened.read_frame(&p)?, data);
     }
-    // Only after clean host drain, reset and install a different opaque ID.
-    // Operation numbers from the old session exceed the new zero watermark.
-    let mut reset = [0; 216];
-    reset[32] = 8;
-    rtl.tick(&reset)?;
-    rtl.expect_stale(&earlier.expected, &earlier)?;
-    // A real first Join in the new session follows the old-session probe.
-    lost_completion(&mut rtl, id, key, Loss::CorruptStable, Some(&earlier))?;
+    assert_eq!(
+        reopened.read_frame(&binding.placement)?,
+        b"same writer after clean release"
+    );
     rtl.close()?;
-    for loss in [Loss::ResetStable, Loss::ResetInvalid] {
+    for loss in [Loss::CorruptStable, Loss::ResetStable, Loss::ResetInvalid] {
         // Independent fixtures, not a claimed recovery of the quarantined session.
         let mut separate = Rtl::open(sim.clone())?;
-        lost_completion(&mut separate, id, key, loss, None)?;
+        lost_completion(&mut separate, id, key, loss)?;
         separate.close()?;
     }
     println!(
-        "Retired seven RTL completions; replay produced no extra reads or records, and a fresh session admitted operation one after clean drain and reset"
+        "Closed admission with a Join in flight; drained the old session, completed a new write on the same member without reset, and reopened all eight placements"
     );
     Ok(())
 }
