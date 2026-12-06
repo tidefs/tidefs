@@ -252,8 +252,70 @@ impl AttachedNamespace {
             }
             State::Edit { pool, id, pins } => match node {
                 None => pool.sync_directory(*id),
-                Some(n) => pool.sync_file(pins.get(&n).ok_or(Error::NameNotFound)?),
+                Some(n) => include!("attachment_barrier.inc"),
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod barrier_tests {
+    use super::*;
+
+    #[test]
+    fn file_sync_does_not_certify_another_live_pin_in_a_misindexed_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        let peer = DatasetId([5; 16]);
+        for wrong_dataset in [false, true] {
+            let path = dir
+                .path()
+                .join(if wrong_dataset { "dataset" } else { "inode" });
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 80).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_filesystem(peer).unwrap();
+            p.create_file(id, b"a", b"identical").unwrap();
+            p.create_file(id, b"b", b"identical").unwrap();
+            p.create_file(peer, b"b", b"identical").unwrap();
+            drop(p);
+            let mut ns = AttachedNamespace::writable(&path, owner, id, 0).unwrap();
+            let a = ns.lookup(b"a").unwrap();
+            let b = ns.lookup(b"b").unwrap();
+            assert!(matches!(
+                ns.barrier(Some(NonZeroU64::MIN)),
+                Err(Error::NameNotFound)
+            ));
+            let stamp = ns.barrier(Some(a)).unwrap();
+            let State::Edit { pool, pins, .. } = &mut ns.0 else {
+                unreachable!()
+            };
+            // Corrupt ONLY the attachment index. Both tokens are real, current
+            // and independently syncable. Neither the serial table nor the
+            // bytes on disk can distinguish which file the request intended.
+            let (request, h) = if wrong_dataset {
+                let h = pool.open_file(peer, b"b").unwrap();
+                (h.inode, h)
+            } else {
+                (a, pins.remove(&b).unwrap())
+            };
+            assert_eq!(pool.sync_file(&h).unwrap(), stamp);
+            pins.insert(request, h);
+            let before = std::fs::read(&path).unwrap();
+            let r = ns.barrier(Some(request));
+            assert!(matches!(r,Err(Error::InvalidNamespace)),"sync accepted the wrong pin or returned the wrong error (wrong_dataset={wrong_dataset}): {r:?}");
+            assert!(matches!(ns.barrier(None), Err(Error::WriterFenced)));
+            drop(ns);
+            assert!(std::fs::read(&path).unwrap() == before);
+            let reader = MemberReader::open(&path, owner).unwrap();
+            assert_eq!(
+                reader.recover_pool(stamp.generation.get()).unwrap().stamp(),
+                stamp
+            );
         }
     }
 }
