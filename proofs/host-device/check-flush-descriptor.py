@@ -42,5 +42,7 @@ check('BackingWriteMode', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_u
       ('positioned_exact', 'barrier_exact', 'target_exact'))
 check('KeepSize', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/keep_size.rs',
       ('visible_exact', 'past_eof_no_write', 'visible_write_preserves_size'))
+check('PositionalData', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/positional_data.rs',
+      ('positional_exact', 'positional_excludes_cursor'))
 check('BackingHandle', None, ('capture_live', 'retained', 'release_only_private'))
-print('Checked generated FLUSH, buffer, and projection rules; verified backing-handle identity, write mode, release, and keep-size zero spans.')
+print('Checked generated FLUSH, buffer, and projection rules; verified backing-handle identity, write mode, release, and keep-size zero spans and exact positional data requests.')
