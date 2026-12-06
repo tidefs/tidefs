@@ -168,8 +168,8 @@ mod linux {
                 && config
                     .add_capabilities(fuser::consts::FUSE_ATOMIC_O_TRUNC)
                     .is_ok();
-            // Without this capability Linux may ask for SETATTR separately.
-            // Leave that operation unsupported; never acknowledge a size change.
+            // A standalone size change must not be confused with the kernel
+            // splitting O_TRUNC from open. Admit both only with this handshake.
             Ok(())
         }
         fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, r: ReplyEntry) {
@@ -188,6 +188,67 @@ mod linux {
         }
         fn getattr(&mut self, _: &Request<'_>, ino: u64, r: ReplyAttr) {
             match self.attr(ino) {
+                Ok(a) => r.attr(&Duration::ZERO, &a),
+                Err(e) => r.error(e),
+            }
+        }
+        fn setattr(
+            &mut self,
+            _: &Request<'_>,
+            ino: u64,
+            mode: Option<u32>,
+            uid: Option<u32>,
+            gid: Option<u32>,
+            size: Option<u64>,
+            atime: Option<fuser::TimeOrNow>,
+            mtime: Option<fuser::TimeOrNow>,
+            ctime: Option<std::time::SystemTime>,
+            fh: Option<u64>,
+            crtime: Option<std::time::SystemTime>,
+            chgtime: Option<std::time::SystemTime>,
+            bkuptime: Option<std::time::SystemTime>,
+            flags: Option<u32>,
+            r: ReplyAttr,
+        ) {
+            if !self.view.is_writable() {
+                return r.error(libc::EROFS);
+            }
+            // This profile stores neither timestamps nor ownership/mode bits.
+            // Reject mixed requests before changing any bytes.
+            if !self.atomic_trunc
+                || mode.is_some()
+                || uid.is_some()
+                || gid.is_some()
+                || atime.is_some()
+                || mtime.is_some()
+                || ctime.is_some()
+                || crtime.is_some()
+                || chgtime.is_some()
+                || bkuptime.is_some()
+                || flags.is_some()
+            {
+                return r.error(libc::EOPNOTSUPP);
+            }
+            let Some(len) = size else {
+                return r.error(libc::EOPNOTSUPP);
+            };
+            if ino == ROOT {
+                return r.error(libc::EISDIR);
+            }
+            let target = match fh {
+                Some(fh) => self.file(ino, fh).and_then(|(n, mode)| {
+                    if mode == libc::O_RDONLY {
+                        Err(libc::EBADF)
+                    } else {
+                        Ok(n)
+                    }
+                }),
+                None => self.inode(ino),
+            };
+            match target
+                .and_then(|n| self.view.resize(n, len).map_err(errno))
+                .and_then(|_| self.attr(ino))
+            {
                 Ok(a) => r.attr(&Duration::ZERO, &a),
                 Err(e) => r.error(e),
             }
@@ -216,7 +277,7 @@ mod linux {
                 Err(e) => return r.error(e),
             };
             if truncate {
-                if let Err(e) = self.view.truncate_on_open(n) {
+                if let Err(e) = self.view.resize(n, 0) {
                     self.handles.remove(&fh);
                     return r.error(errno(e));
                 }

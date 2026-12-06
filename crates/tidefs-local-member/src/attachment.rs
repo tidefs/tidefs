@@ -120,9 +120,9 @@ impl AttachedNamespace {
         pool.replace_inode(*id, n, &bytes)?;
         Ok(())
     }
-    /// The mount has reserved a writable open handle, not a new inode. Never
-    /// use truncation to conceal a damaged source, even if its length is zero.
-    pub fn truncate_on_open(&mut self, n: NonZeroU64) -> Result<(), Error> {
+    /// Resize the linked inode, not a name or an open description's offset.
+    /// Verify the old frame even for a no-op; never publish discarded bytes.
+    pub fn resize(&mut self, n: NonZeroU64, size: u64) -> Result<(), Error> {
         let State::Edit { pool, id, pins } = &mut self.0 else {
             return Err(Error::ReadOnly);
         };
@@ -131,8 +131,13 @@ impl AttachedNamespace {
         if !fs(&pool.catalog, *id)?.inodes.contains_key(&n) {
             return Err(Error::DetachedWrite);
         }
-        if !pool.read_handle(h)?.is_empty() {
-            pool.replace_inode(*id, n, &[])?;
+        if size > MAX_PAYLOAD as u64 {
+            return Err(Error::FileTooLarge);
+        }
+        let mut bytes = pool.read_handle(h)?;
+        if bytes.len() != size as usize {
+            bytes.resize(size as usize, 0);
+            pool.replace_inode(*id, n, &bytes)?;
         }
         Ok(())
     }

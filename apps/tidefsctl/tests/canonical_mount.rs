@@ -247,6 +247,86 @@ fn mounted_truncating_open_changes_the_pinned_inode_only_after_handle_admission(
 
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn mounted_resize_keeps_the_inode_and_does_not_restore_discarded_bytes() {
+    use std::{
+        ffi::CString,
+        io::{Seek, SeekFrom},
+        os::unix::ffi::OsStrExt,
+    };
+    use tidefs_canonical_frame::MAX_PAYLOAD;
+    fn truncate(path: &Path, length: i64) -> io::Result<()> {
+        let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: name is a live NUL-terminated path. Call the path syscall,
+        // not an open(O_TRUNC) or an open followed by ftruncate.
+        if unsafe { libc::truncate(name.as_ptr(), length as libc::off_t) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 35 * 4096).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    pool.create_file(FS, b"old", b"replaced inode").unwrap();
+    let initial = pool.create_file(FS, b"source", b"abSECRET").unwrap();
+    drop(pool);
+    let guard = mount(dir, true, initial.generation.get());
+    let name = point.join("old");
+    let source = point.join("source");
+    let rw = |name| {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(name)
+            .unwrap()
+    };
+    let displaced = rw(&name);
+    let mut writer = rw(&source);
+    writer.seek(SeekFrom::Start(7)).unwrap();
+    truncate(&source, 2).unwrap();
+    assert_eq!(writer.metadata().unwrap().len(), 2);
+    fs::rename(&source, &name).unwrap();
+    assert_eq!(
+        displaced.set_len(1).unwrap_err().raw_os_error(),
+        Some(libc::EOPNOTSUPP)
+    );
+    assert_eq!(displaced.metadata().unwrap().len(), 14);
+    let mut expected = vec![0; MAX_PAYLOAD];
+    expected[..2].copy_from_slice(b"ab");
+    writer.set_len(MAX_PAYLOAD as u64).unwrap();
+    assert_eq!(writer.stream_position().unwrap(), 7);
+    assert_eq!(fs::read(&name).unwrap(), expected);
+    writer.set_len(MAX_PAYLOAD as u64).unwrap(); // no additional allocation
+    assert_eq!(
+        writer.set_len(1).unwrap_err().raw_os_error(),
+        Some(libc::ENOSPC)
+    );
+    assert_eq!(
+        truncate(&name, MAX_PAYLOAD as i64 + 1)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::EFBIG)
+    );
+    writer.sync_all().unwrap();
+    drop(writer);
+    drop(displaced);
+    let dir = unmount(guard);
+    let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    let recovered = reader.recover_pool(0).unwrap();
+    assert_eq!(
+        recovered.stamp().generation.get(),
+        initial.generation.get() + 4
+    );
+    assert_eq!(recovered.read_named_file(FS, b"old").unwrap(), expected);
+    drop(reader);
+    drop(dir);
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_corruption_returns_eio_and_fences_writable_barriers() {
     // Both paths must detect corruption independently. In particular, a
     // truncating open cannot rely on an earlier read having fenced the writer.

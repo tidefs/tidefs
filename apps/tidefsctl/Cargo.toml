@@ -89,6 +89,7 @@ tidefs-encryption = { workspace = true }
 tidefs-local-member = { path = "../../crates/tidefs-local-member" }
 
 [dev-dependencies]
+libc = "0.2"
 tidefs-canonical-frame = { path = "../../crates/tidefs-canonical-frame" }
 tempfile = { workspace = true }
 
