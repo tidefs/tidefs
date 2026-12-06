@@ -226,9 +226,6 @@ pub fn dispatch_ublk_io_descriptor(
             .ok_or(UblkIoDispatchError::RangeByteOverflow)?;
         Some((block_range, range_bytes))
     } else {
-        if descriptor.start_sector != 0 || descriptor.count_or_zones != 0 {
-            return Err(UblkIoDispatchError::RangeOnFlush);
-        }
         None
     };
 
@@ -271,6 +268,18 @@ pub fn dispatch_ublk_io_descriptor(
             Ok(n)
         }
         BlockVolumeRequestClass::Flush => {
+            use tidefs_block_volume_adapter_ublk_control_runtime::flush_descriptor::{
+                validate, Error,
+            };
+            validate(
+                descriptor.start_sector,
+                descriptor.count_or_zones,
+                descriptor.addr,
+            )
+            .map_err(|why| match why {
+                Error::Range => UblkIoDispatchError::RangeOnFlush,
+                Error::BufferAddress => UblkIoDispatchError::UnexpectedBufferAddress,
+            })?;
             dispatcher.flush().map_err(UblkIoDispatchError::IoUring)?;
             Ok(0)
         }
@@ -312,6 +321,7 @@ pub enum UblkIoDispatchError {
     RangeByteOverflow,
     OutOfRange,
     RangeOnFlush,
+    UnexpectedBufferAddress,
     MissingRange,
     MissingBuffer,
     ShortRead { expected: usize, got: usize },
@@ -334,6 +344,7 @@ impl UblkIoDispatchError {
             Self::RangeByteOverflow => "range_byte_overflow",
             Self::OutOfRange => "out_of_range",
             Self::RangeOnFlush => "range_on_flush",
+            Self::UnexpectedBufferAddress => "unexpected_buffer_address",
             Self::MissingRange => "missing_range",
             Self::MissingBuffer => "missing_buffer",
             Self::ShortRead { .. } => "short_read",
@@ -364,7 +375,7 @@ impl From<UblkIoDescriptorError> for UblkIoDispatchError {
             },
             UblkIoDescriptorError::UnexpectedPayload => Self::MissingBuffer,
             UblkIoDescriptorError::MissingBufferAddress => Self::MissingBuffer,
-            UblkIoDescriptorError::UnexpectedBufferAddress => Self::MissingBuffer,
+            UblkIoDescriptorError::UnexpectedBufferAddress => Self::UnexpectedBufferAddress,
             UblkIoDescriptorError::SubmissionContextRefused => Self::UnsupportedOperation,
             UblkIoDescriptorError::QueueRuntimeUnavailable => Self::UnsupportedOperation,
         }

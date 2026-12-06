@@ -310,6 +310,40 @@ fn dispatch_descriptor_rejects_unaligned() {
 }
 
 #[test]
+fn ordinary_flush_shape_direct_counts_only_valid_descriptors() {
+    let (_file, fd) = create_tempfile_fd(BLOCK_SIZE);
+    let mut ring = UblkIoUringDispatcher::new(fd).unwrap();
+    let mut results = Vec::new();
+    for (start, count, addr) in [
+        (0, 0, 0),
+        (u64::MAX, 0, 0),
+        (0, 0, 4096),
+        (u64::MAX, 0, 4096),
+        (1, 0, 0),
+        (u64::MAX, 1, 4096),
+    ] {
+        let d = io_desc(UBLK_IO_OP_FLUSH, 0, start, count, addr);
+        let result = dispatch_ublk_io_descriptor(&mut ring, d, geometry(1), None);
+        results.push((result, ring.flush_ops));
+    }
+    assert_eq!(
+        results,
+        [
+            (Ok(0), 1),
+            (Ok(0), 2),
+            (Err(UblkIoDispatchError::UnexpectedBufferAddress), 2),
+            (Err(UblkIoDispatchError::UnexpectedBufferAddress), 2),
+            (Err(UblkIoDispatchError::RangeOnFlush), 2),
+            (Err(UblkIoDispatchError::RangeOnFlush), 2)
+        ]
+    );
+    assert_eq!(
+        (ring.read_ops, ring.write_ops, ring.completed_ops),
+        (0, 0, 2)
+    );
+}
+
+#[test]
 fn dispatch_descriptor_rejects_flush_with_range() {
     let (_f, fd) = create_tempfile_fd(BLOCK_SIZE * 4);
     let mut d = UblkIoUringDispatcher::new(fd).expect("dispatcher");

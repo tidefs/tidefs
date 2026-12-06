@@ -1048,17 +1048,11 @@ impl DataQueueWorker {
 }
 
 fn validate_flush_descriptor(desc: &UblkSrvIoDesc) -> Result<(), DataQueueWorkerError> {
-    // Linux creates synthetic flush requests with blk_rq_init(), which leaves
-    // the otherwise irrelevant sector at (sector_t)-1. No other range is valid.
-    if !matches!(desc.start_sector, 0 | u64::MAX) || desc.count_or_zones != 0 {
-        return Err(DataQueueWorkerError::RangeOnFlush);
-    }
-    // TideFS uses UBLK_F_USER_COPY and submits FETCH/COMMIT commands with no
-    // mapped request buffer. A flush carries no payload and must retain addr=0.
-    if desc.addr != 0 {
-        return Err(DataQueueWorkerError::UnexpectedBufferAddress);
-    }
-    Ok(())
+    use tidefs_block_volume_adapter_ublk_control_runtime::flush_descriptor::{validate, Error};
+    validate(desc.start_sector, desc.count_or_zones, desc.addr).map_err(|why| match why {
+        Error::Range => DataQueueWorkerError::RangeOnFlush,
+        Error::BufferAddress => DataQueueWorkerError::UnexpectedBufferAddress,
+    })
 }
 
 fn data_queue_worker_smoke_payload(len: usize) -> Vec<u8> {
