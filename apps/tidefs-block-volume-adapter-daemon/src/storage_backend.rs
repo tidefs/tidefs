@@ -1267,6 +1267,61 @@ mod ublk_io_backend_tests {
     }
 
     #[test]
+    fn partial_replacement_accepts_only_disjoint_pending_survivors_before_the_new_epoch() {
+        let (_dir, mut b) = test_backend();
+        let range = BlockRangeRecord::new(1, 1);
+        b.image.write_blocks(0, &[0x52; 3 * 4096]).unwrap();
+        let start = b.image.dirty_epochs.len();
+        let plan = b.image.write_zeroes(range).unwrap();
+        let epochs = &b.image.dirty_epochs[start..];
+        let check = |rows: &[_]| {
+            image_range::check(
+                BlockVolumeRequestClass::WriteZeroes,
+                range,
+                &plan,
+                4096,
+                &b.image.discard_intents,
+                rows,
+            )
+        };
+        assert_eq!(epochs.len(), 3);
+        check(epochs).unwrap();
+        for fault in 0..8 {
+            let mut rows = epochs.to_vec();
+            match fault {
+                0 => rows[0].range = range,
+                1 => rows[0].sealed_for_flush = true,
+                2 => rows[0].invalidated_by_discard = true,
+                3 => rows[0].dirty_bytes -= 1,
+                4 => rows[0].epoch_id = rows[2].epoch_id,
+                5 => rows.swap(0, 2),
+                6 => {
+                    rows[0].range = BlockRangeRecord::new(usize::MAX, 1);
+                }
+                _ => {
+                    rows[0].range = BlockRangeRecord::new(0, 0);
+                    rows[0].dirty_bytes = 0;
+                }
+            }
+            assert_eq!(
+                check(&rows).unwrap_err().raw_os_error(),
+                Some(libc::EIO),
+                "fault {fault}"
+            );
+        }
+        // Both adapters must consume the same receipt: a partial replacement
+        // must not be reported as a failure after it has already changed data.
+        b.write(0, &[0x41; 3 * 4096]).unwrap();
+        b.discard(4096, 4096).unwrap();
+        b.flush().unwrap();
+        let mut got = [0; 3 * 4096];
+        assert_eq!(b.read(0, &mut got).unwrap(), got.len());
+        assert_eq!(got[..4096], [0x41; 4096]);
+        assert_eq!(got[4096..8192], [0; 4096]);
+        assert_eq!(got[8192..], [0x41; 4096]);
+    }
+
+    #[test]
     fn image_range_incomplete_or_unrelated_acknowledgements_are_io_errors() {
         let (_dir, mut backend) = test_backend();
         let range = BlockRangeRecord::new(1, 1);

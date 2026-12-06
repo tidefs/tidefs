@@ -39,6 +39,7 @@ pub const BLOCK_VOLUME_FILE_IMAGE_BACKING_GATE_OW_301N: &str =
     "OW-301N block-volume file-backed image surface binds block-volume image requests to durable userspace backing files without live ublk";
 
 pub mod boundary;
+mod epoch_remainder;
 mod image_barrier;
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct BlockVolumeId(pub u64);
@@ -4281,6 +4282,27 @@ pub fn resume_block_volume_adapter_export_after_fence_or_failover(
         is_durable: succeeded,
     }
 }
+// Keep the original receipt in history; only its portions outside the change
+// need new receipts. New rows must not participate in this scan.
+fn retire_replaced_epochs(
+    epochs: &mut [BlockVolumeDirtyRangeEpochRecord],
+    changed: BlockRangeRecord,
+) -> (Vec<BlockVolumeReceiptId>, Vec<BlockRangeRecord>) {
+    let mut invalidated = Vec::new();
+    let mut survivors = Vec::new();
+    for epoch in epochs {
+        if epoch.sealed_for_flush || epoch.invalidated_by_discard {
+            continue;
+        }
+        if let Some(parts) = epoch_remainder::split(epoch.range, changed) {
+            epoch.invalidated_by_discard = true;
+            invalidated.push(epoch.epoch_id);
+            survivors.extend(parts.into_iter().filter(|part| part.block_count != 0));
+        }
+    }
+    (invalidated, survivors)
+}
+
 impl BlockVolumeImage {
     #[must_use]
     pub fn open_zeroed(geometry: BlockVolumeGeometryRecord) -> Option<Self> {
@@ -4465,15 +4487,9 @@ impl BlockVolumeImage {
         &mut self,
         range: BlockRangeRecord,
     ) -> Vec<BlockVolumeReceiptId> {
-        let mut invalidated = Vec::new();
-        for epoch in &mut self.dirty_epochs {
-            if !epoch.sealed_for_flush
-                && !epoch.invalidated_by_discard
-                && block_ranges_overlap(epoch.range, range)
-            {
-                epoch.invalidated_by_discard = true;
-                invalidated.push(epoch.epoch_id);
-            }
+        let (invalidated, survivors) = retire_replaced_epochs(&mut self.dirty_epochs, range);
+        for part in survivors {
+            self.record_dirty_epoch(part, part.block_count * self.geometry.block_size_bytes);
         }
         invalidated
     }
@@ -5022,15 +5038,9 @@ impl BlockVolumeFileImage {
         &mut self,
         range: BlockRangeRecord,
     ) -> Vec<BlockVolumeReceiptId> {
-        let mut invalidated = Vec::new();
-        for epoch in &mut self.dirty_epochs {
-            if !epoch.sealed_for_flush
-                && !epoch.invalidated_by_discard
-                && block_ranges_overlap(epoch.range, range)
-            {
-                epoch.invalidated_by_discard = true;
-                invalidated.push(epoch.epoch_id);
-            }
+        let (invalidated, survivors) = retire_replaced_epochs(&mut self.dirty_epochs, range);
+        for part in survivors {
+            self.record_dirty_epoch(part, part.block_count * self.geometry.block_size_bytes);
         }
         invalidated
     }
@@ -6431,6 +6441,70 @@ mod tests {
         assert!(flush.flush_barrier_ref.is_some());
         assert_eq!(read.completion_class, BlockVolumeCompletionClass::Completed);
         assert_eq!(bytes.as_deref(), Some(payload.as_slice()));
+    }
+
+    #[test]
+    fn partial_replacement_dirty_epoch_remainders_cover_each_needed_block_once() {
+        let geometry = file_geometry();
+        let count = geometry.block_count;
+        for start in 0..count {
+            for end in start + 1..=count {
+                for cut in 0..count {
+                    for stop in cut + 1..=count {
+                        let mut image = BlockVolumeImage::open_zeroed(geometry).unwrap();
+                        let id = image
+                            .write_blocks(
+                                start,
+                                &vec![0xab; (end - start) * geometry.block_size_bytes],
+                            )
+                            .dirty_epoch_ref
+                            .unwrap();
+                        let replacement =
+                            image.write_zeroes(BlockRangeRecord::new(cut, stop - cut));
+                        let retired = &image.discard_intents[0].invalidated_epoch_ids;
+                        let overlap = (start..end).any(|b| (cut..stop).contains(&b));
+                        assert_eq!(
+                            retired.as_slice(),
+                            if overlap {
+                                std::slice::from_ref(&id)
+                            } else {
+                                &[]
+                            }
+                        );
+                        let zero_id = replacement.dirty_epoch_ref.unwrap();
+                        let mut counts = vec![0; count];
+                        for e in image
+                            .dirty_epochs
+                            .iter()
+                            .filter(|e| !e.invalidated_by_discard && !e.sealed_for_flush)
+                        {
+                            assert!(e.range.block_count > 0);
+                            assert_eq!(
+                                e.dirty_bytes,
+                                e.range.block_count * geometry.block_size_bytes
+                            );
+                            let start = e.range.start_block;
+                            for (offset, covered) in counts[start..start + e.range.block_count]
+                                .iter_mut()
+                                .enumerate()
+                            {
+                                let block = start + offset;
+                                *covered += 1;
+                                assert_eq!(e.epoch_id == zero_id, (cut..stop).contains(&block));
+                            }
+                        }
+                        for (block, covered) in counts.into_iter().enumerate() {
+                            assert_eq!(
+                                covered,
+                                usize::from(
+                                    (start..end).contains(&block) || (cut..stop).contains(&block)
+                                )
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
