@@ -20,6 +20,7 @@ pub mod signal_shutdown;
 
 // Re-export modules for integration tests
 mod temp_backing_file;
+mod queue_shape;
 mod block_device_validation;
 mod backing_access;
 mod backing_write_check;

@@ -89,6 +89,10 @@ enum UblkDataQueueIoLoopFailureClass {
     RequiredFeaturesMissing,
     AddDevFailed,
     AddDevDidNotReturnDeviceId,
+    QueueShapeMismatch {
+        requested: (u16, u16),
+        granted: (u16, u16),
+    },
     ParameterBuildFailed,
     SetParamsFailed,
     DataQueueOpenFailed,
@@ -108,6 +112,7 @@ impl UblkDataQueueIoLoopFailureClass {
             Self::RequiredFeaturesMissing => "required_features_missing",
             Self::AddDevFailed => "add_dev_failed",
             Self::AddDevDidNotReturnDeviceId => "add_dev_did_not_return_device_id",
+            Self::QueueShapeMismatch { .. } => "queue_shape_mismatch",
             Self::ParameterBuildFailed => "parameter_build_failed",
             Self::SetParamsFailed => "set_params_failed",
             Self::DataQueueOpenFailed => "data_queue_open_failed",
@@ -171,10 +176,12 @@ impl UblkDataQueueIoLoopReport {
             failures.push("ublk service loop did not start under daemon ownership".to_string());
         }
         if self.io_loop_failure_class != UblkDataQueueIoLoopFailureClass::None {
-            failures.push(format!(
-                "I/O loop failed with class {}",
-                self.io_loop_failure_class.as_str()
-            ));
+            failures.push(match self.io_loop_failure_class {
+                UblkDataQueueIoLoopFailureClass::QueueShapeMismatch {
+                    requested: (q, d), granted: (aq, ad),
+                } => format!("requested {q} queues of depth {d}, kernel granted {aq} queues of depth {ad}; refusing to start"),
+                other => format!("I/O loop failed with class {}", other.as_str()),
+            });
         }
         if !self.shutdown_graceful {
             failures.push("ublk service loop did not reach graceful shutdown".to_string());

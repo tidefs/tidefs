@@ -385,7 +385,20 @@ fn run_ublk_data_queue_io_loop_impl(
                         add_dev_dev_id = Some(add_outcome.dev_info.dev_id);
                         ublk_device_pair_created = true;
                         let geometry = backend.geometry();
-                        if let Ok(mut parameter_report) =
+                        let requested = (add_dev_input.nr_hw_queues, add_dev_input.queue_depth);
+                        let granted = (
+                            add_outcome.dev_info.nr_hw_queues,
+                            add_outcome.dev_info.queue_depth,
+                        );
+                        if !crate::queue_shape::exact(requested, granted) {
+                            io_loop_failure_class =
+                                UblkDataQueueIoLoopFailureClass::QueueShapeMismatch {
+                                    requested,
+                                    granted,
+                                };
+                            start_dev_refusal_class =
+                                Some(io_loop_failure_class.as_str().to_string());
+                        } else if let Ok(mut parameter_report) =
                             build_ublk_parameter_spec_report_with_geometry(
                                 geometry,
                                 add_dev_input.nr_hw_queues,

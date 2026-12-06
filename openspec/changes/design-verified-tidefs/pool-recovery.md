@@ -80,6 +80,8 @@ A failed ublk request returns a [negative Linux error](../../../proofs/host-devi
 
 The dispatcher [checks write access and append mode](../../../proofs/host-device/BackingWriteMode.v) before it queues a positioned write or falls back to writing zeroes. A writable append-mode file can still serve a data-free barrier. Callers must not change the shared status flags while a write is outstanding.
 
+`--nr-hw-queues N` requests exactly `N` queues. Without the option, the daemon uses the available parallelism, from one to four queues. It rejects counts outside 1–4096 before creating an image. If Linux returns a different queue count or depth, the daemon [refuses the grant](../../../proofs/host-device/QueueShape.v) before opening data queues and cleans up the device. This later refusal does not undo a successful image creation.
+
 Each `ublk-serve` option that takes a value may appear only once. The parser consumes the next word as that value: `--backing-file --io-uring` names a file, not a transport mode. Duplicate options fail before the daemon opens or creates a backing.
 
 `ublk-serve` [checks the Linux export parameters](../../../proofs/host-device/ServePreflight.v) before it creates an image or opens a regular file or raw block device. A refusal reports the parameter error without attempting the backing operation. Passing this check does not guarantee that the backing is available or that Linux will start the disk.

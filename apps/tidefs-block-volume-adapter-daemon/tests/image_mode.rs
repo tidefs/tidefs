@@ -112,18 +112,24 @@ fn disks() -> Vec<PathBuf> {
 #[test]
 #[ignore = "requires isolated Linux ublk with no competing allocations"]
 fn image_mode_live_disk_matches_open_mode() {
-    check_live_image_modes("disk");
+    check_live_image_modes("disk", Some(1));
 }
 
 #[test]
 #[ignore = "requires isolated Linux ublk with no competing allocations"]
 fn serve_option_flag_shaped_image_names_do_not_select_the_dispatcher() {
     for basename in ["--io-uring", "--block-count"] {
-        check_live_image_modes(basename);
+        check_live_image_modes(basename, Some(1));
     }
 }
 
-fn check_live_image_modes(basename: &str) {
+#[test]
+#[ignore = "requires isolated Linux ublk with no competing allocations"]
+fn queue_shape_default_matches_live_hardware_queues() {
+    check_live_image_modes("disk", None);
+}
+
+fn check_live_image_modes(basename: &str, requested_queues: Option<usize>) {
     assert_eq!(
         std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
         Ok("1")
@@ -147,9 +153,10 @@ fn check_live_image_modes(basename: &str) {
                 "4096",
                 "--drain-deadline",
                 "3",
-                "--nr-hw-queues",
-                "1",
             ]);
+        if let Some(n) = requested_queues {
+            cmd.arg("--nr-hw-queues").arg(n.to_string());
+        }
         if readonly {
             cmd.arg("--read-only");
         }
@@ -179,6 +186,21 @@ fn check_live_image_modes(basename: &str) {
             if readonly { "1" } else { "0" },
             "Linux disk mode differs from the backing open mode"
         );
+
+        let available = thread::available_parallelism().unwrap().get();
+        let expected = requested_queues.unwrap_or_else(|| available.min(4));
+        let queues = fs::read_dir(sys.join("mq"))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .len();
+        assert_eq!(
+            queues, expected,
+            "wrong number of live Linux hardware queues"
+        );
+        if requested_queues.is_none() {
+            eprintln!("automatic queues: available={available} kernel={queues}");
+        }
 
         if readonly {
             for field in ["queue/discard_max_bytes", "queue/write_zeroes_max_bytes"] {
@@ -559,4 +581,95 @@ fn serve_option_duplicate_backing_and_geometry_have_no_side_effects() {
         assert_eq!(fs::read(&existing).unwrap(), b"must survive");
         assert!(!fresh.exists() && !receipt.exists());
     }
+}
+
+#[test]
+fn queue_shape_invalid_queue_counts_never_create_the_backing() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("disk");
+    for (args, message) in [
+        (&["--nr-hw-queues", "0"][..], "must be in"),
+        (&["--nr-hw-queues", "4097"][..], "must be in"),
+        (
+            &["--nr-hw-queues", "1", "--nr-hw-queues", "2"][..],
+            "duplicate",
+        ),
+        (&["--nr-hw-queues"][..], "requires a value"),
+    ] {
+        let err = expect_refusal(
+            Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"))
+                .args([
+                    "ublk-serve",
+                    "--create",
+                    "--block-count",
+                    "8",
+                    "--backing-file",
+                ])
+                .arg(&target)
+                .args(args),
+            &dir.path().join("service.log"),
+        );
+        assert!(!target.exists());
+        assert!(err.contains(message));
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated ublk guest with every possible CPU online"]
+fn queue_shape_mismatched_queue_grant_refuses_before_setup_and_cleans_up() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    assert!(disks().is_empty());
+    // This fixture deliberately runs in a VM where every possible CPU is online.
+    let possible = fs::read_to_string("/sys/devices/system/cpu/possible").unwrap();
+    let cpus = possible
+        .trim()
+        .split_once('-')
+        .map_or(1, |(_, n)| n.parse::<usize>().unwrap() + 1);
+    assert_eq!(
+        possible,
+        fs::read_to_string("/sys/devices/system/cpu/online").unwrap()
+    );
+    assert!(cpus < 4096);
+    let want = cpus + 1;
+    let tmp = tempfile::tempdir().unwrap();
+    let disk = tmp.path().join("disk");
+    let receipt = tmp.path().join("receipt");
+    let bytes = vec![0xb2; 32768];
+    fs::write(&disk, &bytes).unwrap();
+    let err = expect_refusal(
+        Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"))
+            .args([
+                "ublk-serve",
+                "--read-only",
+                "--block-count",
+                "8",
+                "--block-size",
+                "4096",
+                "--backing-file",
+            ])
+            .arg(&disk)
+            .arg("--nr-hw-queues")
+            .arg(want.to_string())
+            .env("TIDEFS_UBLK_STARTED_EXPORT_ARTIFACT", &receipt),
+        &tmp.path().join("service.log"),
+    );
+    assert!(
+        err.contains(&format!(
+            "requested {want} queues of depth 64, kernel granted {cpus} queues of depth 64"
+        )),
+        "{err}"
+    );
+    let artifact = fs::read_to_string(receipt).unwrap();
+    for field in [
+        "\"refusal_class\": \"queue_shape_mismatch\"",
+        "\"data_queue\": {\n    \"open_attempted\": false",
+        "\"del_dev_succeeded\": true",
+    ] {
+        assert!(artifact.contains(field), "missing {field}: {artifact}");
+    }
+    assert!(disks().is_empty());
+    assert_eq!(fs::read(disk).unwrap(), bytes);
 }

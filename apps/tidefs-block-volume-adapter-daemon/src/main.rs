@@ -12,6 +12,7 @@ mod backing_access;
 mod backing_write_check;
 mod block_projection;
 mod flush_receipt;
+mod queue_shape;
 mod serve_preflight;
 mod shutdown;
 mod temp_backing_file;
@@ -229,20 +230,35 @@ fn main() {
     }
 }
 
-/// Parse --nr-hw-queues <N> from CLI args, returning the value or `default`.
-/// Values outside 1..UBLK_MAX_NR_QUEUES are clamped to `default`.
-fn parse_nr_hw_queues_from_args(default: u16) -> u16 {
-    let args: Vec<String> = env::args().collect();
-    for i in 1..args.len().saturating_sub(1) {
-        if args[i] == "--nr-hw-queues" {
-            let parsed: u16 = args[i + 1].parse().unwrap_or(default);
-            if parsed == 0 || parsed > UBLK_MAX_NR_QUEUES {
-                return default;
+fn host_queue_default() -> u16 {
+    queue_shape::automatic(std::thread::available_parallelism().map_or(1, |n| n.get()))
+}
+
+fn parse_queue_count(value: &str) -> Result<u16, AppError> {
+    let n = parse_serve_number(value, "--nr-hw-queues")?;
+    if !queue_shape::valid(n) {
+        return Err(AppError::new(format!(
+            "--nr-hw-queues must be in 1..={UBLK_MAX_NR_QUEUES}, got {n}"
+        )));
+    }
+    Ok(n)
+}
+
+fn diagnostic_queue_count(args: impl IntoIterator<Item = String>) -> Result<u16, AppError> {
+    let mut args = args.into_iter();
+    let mut queues = None;
+    while let Some(arg) = args.next() {
+        if arg == "--nr-hw-queues" {
+            let value = args
+                .next()
+                .ok_or_else(|| AppError::new("missing --nr-hw-queues value"))?;
+            if queues.is_some() {
+                return Err(AppError::new("duplicate --nr-hw-queues"));
             }
-            return parsed;
+            queues = Some(parse_queue_count(&value)?);
         }
     }
-    default
+    Ok(queues.unwrap_or_else(host_queue_default))
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
@@ -322,7 +338,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         Some("ublk-data-queue-io-loop" | "ublk-io-loop-boundary" | "ublk-data-io-loop") => {
             let io_uring_enabled = env::args().any(|arg| arg == "--io-uring");
-            let nr_hw_queues = parse_nr_hw_queues_from_args(4);
+            let nr_hw_queues = diagnostic_queue_count(env::args().skip(2))?;
             let geometry =
                 BlockVolumeGeometryRecord::new(BlockVolumeId::new(301_092), 4096, 1024, 1);
             let backing = TempBackingFile::new()?;
@@ -354,7 +370,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("ublk-serve" | "ublk-live" | "ublk-serve-device") => {
-            run_ublk_serve(4)?;
+            run_ublk_serve(host_queue_default())?;
             Ok(())
         }
         Some("backing-file-smoke") => {
@@ -480,6 +496,7 @@ fn print_help() {
     println!("  ublk-enumerate-devices  enumerate ublk devices and query capacity");
     println!("  ublk-serve  serve a live block device backed by a regular file or block device (SIGINT to stop)");
     println!("    --create requires a new regular-file name; omit it to reopen an existing image");
+    println!("    --nr-hw-queues N requests exactly N queues; the default uses available parallelism, up to 4");
     println!("    regular files allow multiple read-only exports or one writer, including through hard links");
     println!("  ublk-live  alias for ublk-serve");
     println!("  ublk-serve-device  alias for ublk-serve");
@@ -959,16 +976,6 @@ impl fmt::Display for AppError {
 
 impl Error for AppError {}
 
-#[allow(unsafe_code)]
-/// Clamp nr_hw_queues to the valid range [1, UBLK_MAX_NR_QUEUES].
-const fn validate_nr_hw_queues(n: u16) -> u16 {
-    if n == 0 || n > UBLK_MAX_NR_QUEUES {
-        4 // fallback to default
-    } else {
-        n
-    }
-}
-
 const SERVE_QUEUE_DEPTH: u16 = 64;
 const UBLK_SERVE_USAGE: &str = "usage: ublk-serve (--backing-file <PATH> | --backing-block-device <PATH>) [--create] [--read-only] [--block-size <N>] [--block-count <N>] [--discard-granularity <N>] [--nr-hw-queues <N>] [--drain-deadline <SECONDS>]";
 const UBLK_SERVE_OBJECT_STORE_REFUSAL: &str = "--object-store is not a valid ublk-serve backing; use --backing-file <PATH> for a regular-file dev image or --backing-block-device <PATH> for a real block device";
@@ -1085,9 +1092,10 @@ fn parse_ublk_serve_args(
     let block_count = serve_number_or(block_count, "--block-count", 262144)?;
     let discard_granularity = serve_number_or(discard_granularity, "--discard-granularity", 1)?;
     let drain_deadline_secs = serve_number_or(drain_deadline, "--drain-deadline", 30)?;
-    let nr_hw_queues = validate_nr_hw_queues(serve_number_or(
-        nr_hw_queues, "--nr-hw-queues", cli_nr_hw_queues,
-    )?);
+    let nr_hw_queues = nr_hw_queues
+        .map(parse_queue_count)
+        .transpose()?
+        .unwrap_or(cli_nr_hw_queues);
     if block_size == 0 || block_size % LINUX_SECTOR_SIZE_BYTES != 0 {
         return Err(AppError::new(format!(
             "block-size must be a positive multiple of 512, got {block_size}"
