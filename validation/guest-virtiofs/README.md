@@ -114,3 +114,14 @@ cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test moun
 ```
 
 The guest opens `records` for reading and writing, overwrites 97 bytes at offset 193, calls `fsync`, and reads the new bytes back through the same descriptor. It keeps the descriptor open and the filesystem mounted. Only after the success marker does the host kill the worker. A fresh host reader compares the entire 4,032-byte file, including its unchanged prefix and suffix, and checks the contents and name of its neighbor. This test does not simulate loss of host power or failure during an unacknowledged write.
+
+## File shrink, regrowth, and worker loss
+
+Use the same kernel, initramfs, and worker as the file-write test:
+
+```sh
+cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test mounted_virtiofs \
+  linux::synced_guest_regrowth_survives_worker_loss -- --exact --ignored --nocapture
+```
+
+The guest seeks to offset 311, shrinks the 4,032-byte `records` file to 157 bytes, and regrows it to 1,027. It checks the size at both steps, EOF after shrink, and the unchanged descriptor offset. After `fsync`, the guest checks the retained prefix and all 870 new bytes. The host then kills the worker without close or unmount and independently verifies the same file and its unchanged neighbor. The test also rejects path-based `truncate` and data writes under the resize grant. This is a worker-loss test, not a power-loss test.

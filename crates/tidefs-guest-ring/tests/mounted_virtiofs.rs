@@ -314,18 +314,27 @@ mod linux {
     fn synced_guest_file_write_survives_worker_loss() {
         mount_probe(Probe::WriteCut);
     }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn synced_guest_regrowth_survives_worker_loss() {
+        mount_probe(Probe::ResizeCut);
+    }
     #[derive(PartialEq, Eq, Clone, Copy)]
     enum Probe {
         ReadOnly,
         Unlink,
         RenameCut,
         WriteCut,
+        ResizeCut,
     }
     fn mount_probe(probe: Probe) {
         let edit = probe != Probe::ReadOnly;
         let write = probe == Probe::WriteCut;
-        let cut = write || probe == Probe::RenameCut;
-        let completed = if write {
+        let resize = probe == Probe::ResizeCut;
+        let cut = resize || write || probe == Probe::RenameCut;
+        let completed = if resize {
+            "TIDEFS-MOUNT:resize-synced"
+        } else if write {
             "TIDEFS-MOUNT:write-synced"
         } else {
             "TIDEFS-MOUNT:replace-synced"
@@ -419,7 +428,9 @@ mod linux {
         .arg(initrd)
         .args([
             "-append",
-            if write {
+            if resize {
+                "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4 tidefs_probe=resize"
+            } else if write {
                 "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4 tidefs_probe=write"
             } else if cut {
                 "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4 tidefs_probe=rename"
@@ -474,7 +485,9 @@ mod linux {
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>();
-                cmd.arg(if write {
+                cmd.arg(if resize {
+                    "--allow-resize"
+                } else if write {
                     "--allow-write"
                 } else if cut {
                     "--allow-rename"
@@ -564,7 +577,9 @@ mod linux {
                 .filter_map(|s| s.strip_prefix("TIDEFS-MOUNT:"));
             assert!(
                 matches!(backend, Ok(None))
-                    && marks.eq(if write {
+                    && marks.eq(if resize {
+                        ["resize-mounted", "resize-synced"]
+                    } else if write {
                         ["write-mounted", "write-synced"]
                     } else {
                         ["rename-mounted", "replace-synced"]
@@ -575,19 +590,28 @@ mod linux {
             let mut view =
                 AttachedNamespace::read_only(&member, id, dataset, stamp.generation.get() + 2)
                     .unwrap();
-            if write {
+            if write || resize {
                 let mut expected = (0..63)
                     .map(|i| format!("{i:04}\0{:059}", i + 1))
                     .collect::<String>()
                     .into_bytes();
-                for (i, b) in expected[193..290].iter_mut().enumerate() {
-                    *b = (i * 43) as u8;
+                if resize {
+                    expected.truncate(157);
+                    expected.resize(1027, 0);
+                } else {
+                    for (i, b) in expected[193..290].iter_mut().enumerate() {
+                        *b = (i * 43) as u8;
+                    }
                 }
                 let records = view.lookup(b"records").unwrap();
                 assert_eq!(view.read(records, 0, 4096).unwrap(), expected);
                 let other = view.lookup(b"other").unwrap();
                 assert_eq!(view.read(other, 0, 16).unwrap(), b"second");
                 assert_eq!(view.entries().unwrap().len(), 2);
+                if resize {
+                    eprintln!("mounted resize: killed worker with file open after fsync; recovered prefix and zero-filled regrowth");
+                    return;
+                }
                 eprintln!("mounted write: killed worker with file open after fsync; recovered exact 4032 bytes and neighbor");
                 return;
             }

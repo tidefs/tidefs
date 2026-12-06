@@ -257,6 +257,22 @@ pub fn serve_authorized_write_peer(
         Some((Grant::Write, digest)),
     )
 }
+/// Permit explicit size changes on live writable handles, not data writes.
+pub fn serve_authorized_resize_peer(
+    peer: UnixStream,
+    approved_ram: &File,
+    window: FileRamWindow,
+    config: FileExportConfig<'_>,
+    digest: [u8; 32],
+) -> Result<Option<FileQueueBases>> {
+    serve_with_access(
+        peer,
+        approved_ram,
+        window,
+        config,
+        Some((Grant::Resize, digest)),
+    )
+}
 fn serve_with_access(
     peer: UnixStream,
     approved_ram: &File,

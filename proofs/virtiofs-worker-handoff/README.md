@@ -37,3 +37,9 @@ Ordinary replacement, `RENAME_NOREPLACE`, and `RENAME_EXCHANGE` use the host nam
 Append `--allow-write HEX_ROOT_DIGEST` instead of either namespace grant. The worker takes exclusive custody of the selected filesystem. The configured guest owner can open existing regular files for reading, writing, or both. The root directory stays read-only. This grant does not allow creation, rename, or unlink. Opening a file for append or truncation is unsupported.
 
 Each write must match the inode and access mode of a live handle. The worker copies at most one page of input from the guest before calling the canonical file writer; it returns a byte count only after the writer succeeds. The current single-frame file format holds at most 4,032 bytes per file. A write ending beyond that limit returns `EFBIG`. `fsync` on a writable handle checks the storage backend; guest writeback caching is not negotiated.
+
+### Resize through an open file descriptor
+
+Use `--allow-resize HEX_ROOT_DIGEST` to permit `ftruncate` on existing regular files. This is a separate grant: a resize-only worker rejects `pwrite`, and a worker started with `--allow-write` rejects `ftruncate`. Path-based `truncate`, truncation on open, and changes to other attributes are not supported.
+
+The guest owner must supply a live writable handle for the named inode. The worker accepts only the size and file-handle fields, plus an optional lock-owner token that conveys no authority. The shared writer verifies the old file, preserves the retained prefix, and fills new bytes with zeros. The 4,032-byte limit applies even when extending from an empty file. After the resize, the worker reads inode metadata for the reply; the requested size alone is not proof of success.

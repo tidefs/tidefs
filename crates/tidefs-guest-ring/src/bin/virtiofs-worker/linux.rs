@@ -19,8 +19,9 @@ use std::{
     time::Duration,
 };
 use tidefs_guest_ring::{
-    serve_authorized_file_peer, serve_authorized_rename_peer, serve_authorized_unlink_peer,
-    serve_authorized_write_peer, FileExportConfig, FileQueueBases, FileRamWindow, GuestOpenAbi,
+    serve_authorized_file_peer, serve_authorized_rename_peer, serve_authorized_resize_peer,
+    serve_authorized_unlink_peer, serve_authorized_write_peer, FileExportConfig, FileQueueBases,
+    FileRamWindow, GuestOpenAbi,
 };
 use tidefs_local_member::{DatasetId, MemberIdentity};
 fn invalid(why: &'static str) -> io::Error {
@@ -45,7 +46,7 @@ fn number<T: std::str::FromStr>(v: &OsStr) -> io::Result<T> {
 }
 const USAGE: &str = concat!(
     "expected: MEMBER_PATH POOL_ID MEMBER_ID DATASET_ID MIN_GENERATION ",
-    "VMM_PID GUEST_UID GUEST_GID GPA LENGTH FILE_OFFSET MAX_NODES [--allow-unlink|--allow-rename|--allow-write EXACT_ROOT_DIGEST]"
+    "VMM_PID GUEST_UID GUEST_GID GPA LENGTH FILE_OFFSET MAX_NODES [--allow-unlink|--allow-rename|--allow-write|--allow-resize EXACT_ROOT_DIGEST]"
 );
 /// Receives one datagram from the supervisor, never from the vhost frontend.
 fn handoff(input: impl AsFd, pid: i32, window: FileRamWindow) -> io::Result<(UnixStream, File)> {
@@ -91,11 +92,13 @@ pub(super) fn run() -> io::Result<FileQueueBases> {
         Unlink([u8; 32]),
         Rename([u8; 32]),
         Write([u8; 32]),
+        Resize([u8; 32]),
     }
     let (args, edit) = match args.as_slice() {
         [args @ .., flag, d] if flag == "--allow-unlink" => (args, Some(Edit::Unlink(hex(d)?))),
         [args @ .., flag, d] if flag == "--allow-rename" => (args, Some(Edit::Rename(hex(d)?))),
         [args @ .., flag, d] if flag == "--allow-write" => (args, Some(Edit::Write(hex(d)?))),
+        [args @ .., flag, d] if flag == "--allow-resize" => (args, Some(Edit::Resize(hex(d)?))),
         a => (a, None),
     };
     let [path, pool, member, dataset, minimum, pid, uid, gid, gpa, len, offset, nodes] = args
@@ -126,6 +129,7 @@ pub(super) fn run() -> io::Result<FileQueueBases> {
         Some(Edit::Rename(d)) => serve_authorized_rename_peer(peer, &ram, window, cfg, d),
         Some(Edit::Unlink(d)) => serve_authorized_unlink_peer(peer, &ram, window, cfg, d),
         Some(Edit::Write(d)) => serve_authorized_write_peer(peer, &ram, window, cfg, d),
+        Some(Edit::Resize(d)) => serve_authorized_resize_peer(peer, &ram, window, cfg, d),
         None => serve_authorized_file_peer(peer, &ram, window, cfg),
     }?;
     bases.ok_or_else(|| {

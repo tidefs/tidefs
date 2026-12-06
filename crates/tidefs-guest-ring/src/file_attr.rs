@@ -15,7 +15,7 @@ pub(super) fn entry(id: u64, size: u32, links: u32, persona: Persona) -> [u8; 12
     outbuf[8..16].copy_from_slice(&1u64.to_le_bytes());
     let attr = encode(
         id,
-        PosixAttrs::canonical_file(persona.owner, persona.grant == Grant::Write, size, links),
+        PosixAttrs::canonical_file(persona.owner, persona.grant.writable_open(), size, links),
     );
     include!("file-stat-entry.inc");
     outbuf
@@ -38,10 +38,19 @@ pub(super) fn observe(
         return Err(errno);
     }
     let id = NonZeroU64::new(node).ok_or(116)?;
+    observed_file(view, persona, id)
+}
+/// Encode reauthenticated metadata, not the size requested by the caller.
+pub(super) fn observed_file(
+    view: &mut AttachedNamespace,
+    persona: Persona,
+    id: NonZeroU64,
+) -> std::result::Result<[u8; 104], i32> {
+    let node = id.get();
     let (size, links) = view.info(id).map_err(|_| 5)?;
     Ok(out(
         node,
-        PosixAttrs::canonical_file(persona.owner, persona.grant == Grant::Write, size, links),
+        PosixAttrs::canonical_file(persona.owner, persona.grant.writable_open(), size, links),
     ))
 }
 

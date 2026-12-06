@@ -1,0 +1,1 @@
+if request_owner != persona.owner { Some(13) } else if !view.is_writable() { Some(30) } else if persona.grant != Grant::Resize { Some(1) } else if !matches!(valid, 72 | 584) { Some(95) } else if !reserved_zero { Some(22) } else if !held { Some(9) } else { None }

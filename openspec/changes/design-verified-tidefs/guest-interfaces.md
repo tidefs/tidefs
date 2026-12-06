@@ -49,6 +49,10 @@ A separate `--allow-write` grant permits writes to existing regular files, not e
 
 The [mounted file-write test](../../../validation/guest-virtiofs/README.md#file-write-and-worker-loss) verifies exact recovery after a successful `fsync` and worker process loss, before close or unmount. The [Rocq policy](../../../proofs/virtiofs-write/FileWrite.v) checks the write admission conditions and supplies the guard compiled into the receiver. Neither result establishes hardware durability or a full writable POSIX mount.
 
+### Resize through a guest file handle
+
+A worker started with `--allow-resize` accepts changes to the size of an existing file through a live writable handle. It rejects data writes, namespace changes, path-only resize, and mixed attribute changes. The worker calls the same bounded resize operation as the host and returns the verified inode attributes. The [Rocq model](../../../proofs/virtiofs-resize/FileResize.v) supplies the admission guard and proves that shrinking then growing a byte list preserves the retained prefix and appends zeros. The [mounted Linux test](../../../validation/guest-virtiofs/README.md#file-shrink-regrowth-and-worker-loss) checks that behavior before and after worker loss. It does not establish a general writable POSIX profile.
+
 ## vhost-user-blk: sectors, not files
 
 Candidate baseline: one writable attachment and a single request queue. Use 512-byte protocol sector addressing; advertise the logical block size (reference 4 KiB) and fixed segment limits. Capacity is an integer count of protocol sectors. Validate complete range and capacity arithmetic. Online growth requires negotiated vhost-user `CONFIG` and `BACKEND_REQ`, a configured backend-request channel, and a frontend that can notify the guest and reread the capacity. Publish the larger storage size durably first, then signal configuration change. Without the complete path, require detach/reprobe. Baseline refuses online shrink. Offline shrink requires no protected references to truncated space and clear operator consent. Device ID identifies this export, not the physical backing path.

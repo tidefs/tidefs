@@ -40,7 +40,7 @@ impl Handles {
         let mode = flags & 3;
         // Reuse the read-only policy for the common flag and credit checks.
         // Never permit append, truncation or arbitrary bits as write access.
-        let flags = if persona.grant == super::Grant::Write && matches!(mode, 1 | 2) {
+        let flags = if persona.grant.writable_open() && matches!(mode, 1 | 2) {
             self.abi.normalize(flags & !3)
         } else {
             self.abi.normalize(flags)

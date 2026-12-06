@@ -141,6 +141,12 @@ pub(crate) enum Grant {
     Unlink,
     Rename,
     Write,
+    Resize,
+}
+impl Grant {
+    fn writable_open(self) -> bool {
+        matches!(self, Self::Write | Self::Resize)
+    }
 }
 #[derive(Clone, Copy)]
 struct Persona {
@@ -150,6 +156,8 @@ struct Persona {
 
 #[path = "file_rename.rs"]
 mod file_rename;
+#[path = "file_resize.rs"]
+mod file_resize;
 #[path = "file_write.rs"]
 mod file_write;
 
@@ -655,7 +663,7 @@ fn ordinary(
                 }
             } else if special != 0
                 || handles.access_flags(flags) > 2
-                || (persona.grant != Grant::Write && handles.abi.normalize(flags) != 0)
+                || (!persona.grant.writable_open() && handles.abi.normalize(flags) != 0)
             {
                 95
             } else if handles.mode(node, fh) != Some(handles.access_flags(flags)) {
@@ -664,6 +672,18 @@ fn ordinary(
                 handles.release(node, fh).err().unwrap_or(0)
             };
             return include!("lookup-negative.inc");
+        }
+        (4, 88, 104) => {
+            let mut raw = [0; 88];
+            mem.read_slice(&mut raw, input.start)
+                .map_err(io::Error::other)?;
+            return match file_resize::apply(view, handles, persona, request_owner, node, &raw) {
+                Ok(body) => {
+                    let errno = 0;
+                    include!("attr-positive.inc")
+                }
+                Err(errno) => include!("lookup-negative.inc"),
+            };
         }
         (3, 16, 104) => {
             let mut raw = [0; 16];

@@ -69,6 +69,8 @@ static int overwrite_and_wait(void)
 {
     int fd = open("/mnt/records", O_RDWR);
     if (fd < 0) { perror("open records O_RDWR"); return 1; }
+    errno = 0;
+    if (ftruncate(fd, 17) != -1 || errno != EPERM) { perror("write-only grant ftruncate"); return 1; }
     unsigned char patch[97], actual[97];
     for (unsigned i = 0; i < sizeof(patch); i++) patch[i] = (unsigned char)(i * 43);
     if (pwrite(fd, patch, sizeof(patch), 193) != sizeof(patch)) { perror("pwrite records"); return 1; }
@@ -80,9 +82,33 @@ static int overwrite_and_wait(void)
     for (;;) pause();
 }
 
+/* No close or unmount between fsync and the supervisor's worker cut. */
+static int resize_and_wait(void)
+{
+    int fd = open("/mnt/records", O_RDWR);
+    if (fd < 0) { perror("open records for resize"); return 1; }
+    unsigned char original[4032], grown[1027];
+    if (pread(fd, original, sizeof(original), 0) != sizeof(original)) return 1;
+    if (lseek(fd, 311, SEEK_SET) != 311) return 1;
+    errno = 0;
+    if (pwrite(fd, "X", 1, 0) != -1 || errno != EROFS) { perror("resize-only pwrite"); return 1; }
+    errno = 0;
+    if (truncate("/mnt/records", 5) != -1 || errno != EOPNOTSUPP) { perror("path resize"); return 1; }
+    if (ftruncate(fd, 157)) { perror("shrink records"); return 1; }
+    struct stat st;
+    if (fstat(fd, &st) || st.st_size != 157 || lseek(fd,0,SEEK_CUR) != 311 || pread(fd,grown,1,157) != 0) return 1;
+    if (ftruncate(fd, sizeof(grown))) { perror("regrow records"); return 1; }
+    if (fsync(fd) || fstat(fd,&st) || st.st_size != sizeof(grown) || lseek(fd,0,SEEK_CUR) != 311) return 1;
+    if (pread(fd,grown,sizeof(grown),0) != sizeof(grown) || memcmp(original,grown,157)) return 1;
+    for (size_t i=157;i<sizeof(grown);i++) if (grown[i] != 0) return 1;
+    puts("TIDEFS-MOUNT:resize-synced"); fflush(stdout);
+    for (;;) pause();
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
+    if (!strcmp(argv[1], "--resize-and-wait")) return resize_and_wait();
     if (!strcmp(argv[1], "--overwrite-and-wait")) return overwrite_and_wait();
     if (!strcmp(argv[1], "--replace-and-sync")) return replace_and_sync();
     if (!strcmp(argv[1], "--unlink-and-sync")) return unlink_and_sync();
