@@ -580,8 +580,9 @@ impl LocalPool {
     fn unlink_file(&mut self, id: DatasetId, name: &[u8]) -> Result<RootStamp, Error> {
         let g = self.revision()?;
         valid_name(name)?;
+        let old = unlink::admit(self, id, name)?.ok_or(Error::NameNotFound)?;
         let mut s = fs(&self.catalog, id)?.clone();
-        let old = s.names.remove(name).ok_or(Error::NameNotFound)?;
+        s.names.remove(name);
         self.finish_unlink(id, s, g, old, name, FreshMember::publish_root)
     }
     fn finish_unlink(
@@ -746,6 +747,56 @@ mod tests {
             assert!(std::fs::read(&path).unwrap() == before);
             let m = MemberReader::open(&path, owner).unwrap();
             assert_eq!(m.recover_pool(held.generation.get()).unwrap().stamp(), held);
+        }
+    }
+
+    #[test]
+    fn unlink_distinguishes_an_absent_name_from_an_unreadable_inode_table() {
+        use std::os::unix::fs::FileExt;
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for bad_table in [false, true] {
+            let path = t
+                .path()
+                .join(if bad_table { "table" } else { "unrelated-file" });
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 48).unwrap();
+            p.create_filesystem(id).unwrap();
+            let tip = p.create_file(id, b"other", b"keep me").unwrap();
+            let s = fs(&p.catalog, id).unwrap();
+            let target = if bad_table {
+                s.table
+            } else {
+                s.lookup(b"other").unwrap().1.root
+            };
+            let off = target.offset + tidefs_canonical_frame::HEADER_BYTES as u64;
+            let raw = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            let mut saved = [0];
+            raw.read_exact_at(&mut saved, off).unwrap();
+            raw.write_all_at(&[saved[0] ^ 1], off).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let answer = p.unlink_file(id, b"missing");
+            if bad_table {
+                assert!(matches!(answer, Err(Error::Frame(_))));
+            } else {
+                assert!(matches!(answer, Err(Error::NameNotFound)));
+            }
+            assert_eq!(p.member.fenced, bad_table);
+            assert!(std::fs::read(&path).unwrap() == before);
+            raw.write_all_at(&saved, off).unwrap();
+            drop(p);
+            let reader = MemberReader::open(&path, owner).unwrap();
+            let view = reader.recover_pool(tip.generation.get()).unwrap();
+            assert_eq!(view.stamp(), tip);
+            assert_eq!(view.read_named_file(id, b"other").unwrap(), b"keep me");
         }
     }
 

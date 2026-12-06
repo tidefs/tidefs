@@ -1192,6 +1192,9 @@ fn damaged_name_publication(change: NameChange) {
     if !matches!(change, NameChange::Create) {
         // An operation on existing files must verify the damaged operand before publishing.
         let after = fs::read(&member).unwrap();
+        if matches!(change, NameChange::Unlink) {
+            assert!(after == before, "rejected unlink changed the backing image");
+        }
         let labels = LABEL_AREA_BYTES as usize;
         assert!(after[..labels] == before[..labels]);
         assert!(after[after.len() - labels..] == before[before.len() - labels..]);
