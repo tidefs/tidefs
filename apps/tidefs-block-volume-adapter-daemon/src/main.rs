@@ -1278,11 +1278,12 @@ fn run_ublk_enumerate_devices() -> Result<(), AppError> {
     );
     for cap in &capacities {
         eprintln!(
-            "  ublkb{}: {} sectors x {}B = {} MiB",
+            "  ublkb{}: {} sectors x 512B = {} bytes ({} MiB); logical block {}B",
             cap.dev_id,
             cap.sector_count,
-            cap.sector_size,
+            cap.total_bytes(),
             cap.total_mib(),
+            cap.sector_size,
         );
     }
     if capacities.is_empty() {

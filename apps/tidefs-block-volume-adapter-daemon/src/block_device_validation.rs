@@ -17,7 +17,7 @@ use tidefs_block_volume_adapter_core::{
     BlockVolumeFileImage, BlockVolumeGeometryRecord, BlockVolumeId,
 };
 use tidefs_block_volume_adapter_ublk_control_runtime::{
-    fixed_receipt::FixedDeviceReceipt, ublk_block_device_path,
+    fixed_receipt::FixedDeviceReceipt, ublk_block_device_path, DeviceCapacity,
 };
 #[path = "appearance_rule.rs"]
 mod rule;
@@ -118,11 +118,14 @@ fn inspect(
     expected: &[u8; BLOCK],
 ) -> io::Result<LiveDisk> {
     let before = attr(sys, "diskseq")?;
-    // Linux sysfs size is counted in 512-byte sectors regardless of logical block size.
-    let sysbytes = attr::<u64>(sys, "size")?
-        .checked_mul(512)
-        .ok_or_else(|| io::Error::other("sysfs capacity exceeds u64"))?;
-    let logical = attr(sys, "queue/logical_block_size")?;
+    let capacity = DeviceCapacity {
+        dev_id: r.dev_id,
+        sector_count: attr(sys, "size")?,
+        sector_size: attr(sys, "queue/logical_block_size")?,
+    };
+    let sysbytes = u64::try_from(capacity.total_bytes())
+        .map_err(|_| io::Error::other("sysfs capacity exceeds u64"))?;
+    let logical = capacity.sector_size;
     let hw = attr(sys, "queue/hw_sector_size")?;
     let discard = attr::<u64>(sys, "queue/discard_max_bytes")? > 0;
     let ro = attr::<u8>(sys, "ro")? == 1;

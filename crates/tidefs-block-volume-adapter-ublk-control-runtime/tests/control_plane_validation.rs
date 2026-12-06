@@ -443,7 +443,7 @@ fn device_capacity_computations() {
             sector_size: 4096
         }
         .total_bytes(),
-        4_096_000
+        512_000
     );
 }
 

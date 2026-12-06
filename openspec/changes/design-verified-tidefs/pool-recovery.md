@@ -80,6 +80,8 @@ A failed ublk request returns a [negative Linux error](../../../proofs/host-devi
 
 The dispatcher [checks write access and append mode](../../../proofs/host-device/BackingWriteMode.v) before it queues a positioned write or falls back to writing zeroes. A writable append-mode file can still serve a data-free barrier. Callers must not change the shared status flags while a write is outstanding.
 
+`ublk-enumerate-devices` reports capacity from the Linux sector count in units of 512 bytes. The logical block size determines which requests are aligned; it does not change capacity. A data request must cover whole logical blocks, fit the device, and end within the signed file-offset limit. The [kernel capacity model](../../../proofs/host-device/KernelCapacity.v) specifies these checks independently of the read or write operation.
+
 `ublk-dev-appearance` reports its private read-only probe, not the first disk in `/dev`. After Linux starts the disk, the probe checks its owner, boot ID and disk sequence before reading its seeded block through the same file descriptor. It reports the observed geometry and permissions only after clean teardown. The [appearance model](../../../proofs/host-device/Appearance.v) states the evidence required for that report.
 
 A fresh image export asks Linux for a free device number. After the device starts, the daemon prints the assigned `/dev/ublkbN` path; zero is a valid assignment, not a fallback. Recovery instead requires the kernel reply to identify the named device. The [device-slot model](../../../proofs/host-device/DeviceSlot.v) checks which replies each path accepts. Linux owns allocation and reuse of device numbers.

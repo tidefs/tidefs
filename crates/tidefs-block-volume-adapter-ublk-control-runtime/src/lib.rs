@@ -120,6 +120,7 @@ pub mod fixed_receipt;
 pub mod boundary;
 pub mod queue;
 pub mod backend_receipt;
+mod kernel_capacity;
 pub mod runtime_byte_span;
 pub mod completion_errno;
 pub mod flush_descriptor;
@@ -6136,21 +6137,21 @@ pub struct DeviceCapacity {
     pub dev_id: u32,
     /// Number of 512-byte sectors reported by the device.
     pub sector_count: u64,
-    /// Logical block (sector) size in bytes (typically 512).
+    /// Logical block size in bytes. This is the alignment, not the unit of `sector_count`.
     pub sector_size: u32,
 }
 
 impl DeviceCapacity {
-    /// Total capacity in bytes.
+    /// Exact byte capacity for any `u64` Linux sector count.
     #[must_use]
-    pub const fn total_bytes(self) -> u64 {
-        self.sector_count * self.sector_size as u64
+    pub const fn total_bytes(self) -> u128 {
+        kernel_capacity::bytes(self.sector_count)
     }
 
     /// Capacity in MiB.
     #[must_use]
     pub const fn total_mib(self) -> u64 {
-        self.total_bytes() / (1024 * 1024)
+        kernel_capacity::mib(self.sector_count)
     }
 }
 
@@ -6185,15 +6186,15 @@ pub fn enumerate_ublk_devices() -> io::Result<Vec<(std::path::PathBuf, u32)>> {
 
 /// Query the capacity of a ublk block device from sysfs.
 ///
-/// Reads `/sys/block/ublkbN/size` (sector count) and
-/// `/sys/block/ublkbN/queue/hw_sector_size` (sector size).
+/// Reads `/sys/block/ublkbN/size` (512-byte sectors) and
+/// `/sys/block/ublkbN/queue/logical_block_size` (request alignment).
 ///
 /// # Errors
 ///
 /// Returns `io::Error` if the sysfs entries cannot be read.
 pub fn query_device_capacity(dev_id: u32) -> io::Result<DeviceCapacity> {
     let size_path = format!("/sys/block/ublkb{dev_id}/size");
-    let sector_size_path = format!("/sys/block/ublkb{dev_id}/queue/hw_sector_size");
+    let sector_size_path = format!("/sys/block/ublkb{dev_id}/queue/logical_block_size");
 
     let sector_count_raw = std::fs::read_to_string(&size_path)
         .map_err(|e| io::Error::new(e.kind(), format!("read {size_path}: {e}")))?;
@@ -11011,13 +11012,19 @@ fn device_capacity_large_device() {
 }
 
 #[test]
-fn device_capacity_non_standard_sector_size() {
+fn device_capacity_is_independent_of_logical_block_size() {
     let cap = DeviceCapacity {
         dev_id: 3,
         sector_count: 1000,
         sector_size: 4096,
     };
-    assert_eq!(cap.total_bytes(), 4_096_000);
+    assert_eq!(cap.total_bytes(), 512_000);
+    let max = DeviceCapacity {
+        sector_count: u64::MAX,
+        ..cap
+    };
+    assert_eq!(max.total_bytes(), u128::from(u64::MAX) * 512);
+    assert_eq!(max.total_mib(), u64::MAX / 2048);
 }
 
 #[test]

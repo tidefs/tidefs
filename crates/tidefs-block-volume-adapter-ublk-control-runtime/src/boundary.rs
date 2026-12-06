@@ -17,7 +17,7 @@ use crate::DeviceCapacity;
 pub enum UblkBoundaryError {
     /// Sector count is zero on a data operation.
     ZeroLength,
-    /// Non-512-byte sector size is unsupported.
+    /// Invalid logical block size or request not aligned to whole logical blocks.
     UnalignedSector,
     /// Start sector is at or beyond device capacity.
     StartPastEndOfDevice {
@@ -35,7 +35,7 @@ pub enum UblkBoundaryError {
         /// Total sectors in the device.
         device_sector_count: u64,
     },
-    /// start_sector + sector_count overflows u64.
+    /// The exclusive byte end exceeds the file-offset limit.
     SectorRangeOverflow {
         /// First sector of the request.
         start_sector: u64,
@@ -81,8 +81,8 @@ impl From<UblkBoundaryError> for UblkIoDispatchResult {
 ///
 /// Checks (in order):
 /// 1. Sector count must be non-zero.
-/// 2. Sector size must be 512 bytes (required by ublk kernel driver).
-/// 3. Overflow guard: `start_sector + sector_count` must not wrap `u64`.
+/// 2. Start and length in Linux sectors must align to the logical block size.
+/// 3. The exclusive byte end must fit a signed file offset.
 /// 4. Start sector must be within device bounds.
 /// 5. End sector (start + count) must not exceed device capacity.
 ///
@@ -98,16 +98,16 @@ pub fn validate_io_request(
         return Err(UblkBoundaryError::ZeroLength);
     }
 
-    if capacity.sector_size != 512 {
+    if !crate::kernel_capacity::aligned(capacity.sector_size, start_sector, sector_count) {
         return Err(UblkBoundaryError::UnalignedSector);
     }
 
-    let end_sector = start_sector.checked_add(sector_count as u64).ok_or(
-        UblkBoundaryError::SectorRangeOverflow {
+    let (offset, len) = crate::runtime_byte_span::span(start_sector, sector_count, u64::MAX)
+        .map_err(|_| UblkBoundaryError::SectorRangeOverflow {
             start_sector,
             sector_count,
-        },
-    )?;
+        })?;
+    let end_sector = (offset + len) / crate::runtime_byte_span::SECTOR_BYTES;
 
     if start_sector >= capacity.sector_count {
         return Err(UblkBoundaryError::StartPastEndOfDevice {
@@ -331,6 +331,63 @@ mod tests {
         assert_eq!(
             validate_io_request(0, 0, &cap),
             Err(UblkBoundaryError::ZeroLength)
+        );
+    }
+
+    #[test]
+    fn logical_alignment_and_byte_limit_apply_to_reads_and_writes() {
+        use crate::write::{validate_write_request, UblkWriteRequest};
+        let cap = DeviceCapacity {
+            dev_id: 1,
+            sector_count: 24,
+            sector_size: 4096,
+        };
+        for (start, count, valid) in [
+            (0, 8, true),
+            (16, 8, true),
+            (1, 8, false),
+            (8, 7, false),
+            (16, 16, false),
+            (24, 8, false),
+            (0, 0, false),
+        ] {
+            let request = UblkWriteRequest {
+                q_id: 0,
+                tag: 0,
+                start_sector: start,
+                sector_count: count,
+                fua: false,
+            };
+            assert_eq!(validate_io_request(start, count, &cap).is_ok(), valid);
+            assert_eq!(validate_write_request(&request, &cap).is_ok(), valid);
+        }
+        for invalid in [0, 256, 513] {
+            assert_eq!(
+                validate_io_request(
+                    0,
+                    8,
+                    &DeviceCapacity {
+                        sector_size: invalid,
+                        ..cap
+                    }
+                ),
+                Err(UblkBoundaryError::UnalignedSector)
+            );
+        }
+        let start = 1u64 << 54;
+        assert_eq!(
+            validate_io_request(
+                start,
+                8,
+                &DeviceCapacity {
+                    sector_count: u64::MAX,
+                    ..cap
+                }
+            ),
+            Err(UblkBoundaryError::SectorRangeOverflow {
+                start_sector: start,
+                sector_count: 8
+            })
         );
     }
 

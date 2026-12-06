@@ -926,3 +926,55 @@ fn appearance_reports_its_own_disk_while_a_peer_is_live() {
     assert_eq!(fs::read(image).unwrap(), bytes);
     assert!(disks().is_empty());
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk with no competing allocations"]
+fn inventory_capacity_matches_the_open_disk_instead_of_the_logical_block_unit() {
+    use std::io::{Seek, SeekFrom};
+    use tidefs_block_volume_adapter_ublk_control_runtime::{
+        boundary::validate_io_request, query_device_capacity,
+    };
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    assert!(disks().is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("disk");
+    fs::write(&path, vec![0x71; 1024 * 1024]).unwrap();
+    let live = LiveDisk::image(&path, &tmp.path().join("disk.log"), 256);
+    let id = live
+        .node
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix("ublkb")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let cap = query_device_capacity(id).unwrap();
+    let bytes = (&live.disk).seek(SeekFrom::End(0)).unwrap();
+    assert_eq!(
+        (bytes, cap.sector_count, cap.sector_size),
+        (1048576, 2048, 4096)
+    );
+    assert_eq!(
+        cap.total_bytes(),
+        u128::from(bytes),
+        "inventory capacity differs from open disk length"
+    );
+    assert_eq!(cap.total_mib(), 1);
+    let out = Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"))
+        .arg("ublk-enumerate-devices")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success() && text.lines().any(|line| line.trim() == format!("ublkb{id}: 2048 sectors x 512B = 1048576 bytes (1 MiB); logical block 4096B")), "{text}");
+    assert!(validate_io_request(2040, 8, &cap).is_ok());
+    for (start, count) in [(2041, 8), (2040, 7), (2048, 8)] {
+        assert!(validate_io_request(start, count, &cap).is_err());
+    }
+    live.stop("-TERM");
+    assert!(disks().is_empty());
+}

@@ -107,7 +107,7 @@ pub enum UblkWriteValidationError {
         /// Total sector count of the device.
         device_sector_count: u64,
     },
-    /// The start_sector + sector_count computation overflows u64.
+    /// The exclusive byte end exceeds the file-offset limit.
     SectorRangeOverflow {
         /// First sector of the write request.
         start_sector: u64,
@@ -145,7 +145,10 @@ impl fmt::Display for UblkWriteValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ZeroLength => write!(f, "zero-length write request"),
-            Self::UnalignedSector => write!(f, "sector size must be 512 bytes"),
+            Self::UnalignedSector => write!(
+                f,
+                "512-byte sector range is not aligned to the logical block size"
+            ),
             Self::StartPastEndOfDevice {
                 start_sector,
                 device_sector_count,
@@ -171,7 +174,7 @@ impl fmt::Display for UblkWriteValidationError {
             } => {
                 write!(
                     f,
-                    "sector range overflow: start={start_sector} + count={sector_count} wraps u64"
+                    "sector range overflow: start={start_sector}, count={sector_count} exceeds the file-offset limit"
                 )
             }
         }
@@ -188,13 +191,8 @@ impl From<UblkWriteValidationError> for UblkIoDispatchResult {
 
 /// Validate a write request against the device capacity.
 ///
-/// A barrier-only write has no data interval. Checks for data writes (in order):
-/// 1. Sector count must be non-zero.
-/// 2. Sector alignment: we assume 512-byte sectors; non-standard sizes are
-///    rejected (the ublk kernel driver uses 512-byte sectors).
-/// 3. Overflow guard: `start_sector + sector_count` must not wrap `u64`.
-/// 4. Start sector must be within the device capacity.
-/// 5. End sector (start + count) must not exceed the device capacity.
+/// A barrier-only write has no data interval. Other writes use the same
+/// whole-block, byte-offset, and capacity checks as reads and discards.
 ///
 /// # Errors
 ///
@@ -214,38 +212,36 @@ pub fn validate_write_request(
         };
     }
 
-    // Sector size must be 512; non-standard sizes are rejected.
-    if capacity.sector_size != 512 {
-        return Err(UblkWriteValidationError::UnalignedSector);
-    }
-
-    // Overflow guard: start + count must not wrap.
-    let end_sector = request
-        .start_sector
-        .checked_add(request.sector_count as u64)
-        .ok_or(UblkWriteValidationError::SectorRangeOverflow {
-            start_sector: request.start_sector,
-            sector_count: request.sector_count,
-        })?;
-
-    // Start must be within device bounds.
-    if request.start_sector >= capacity.sector_count {
-        return Err(UblkWriteValidationError::StartPastEndOfDevice {
-            start_sector: request.start_sector,
-            device_sector_count: capacity.sector_count,
-        });
-    }
-
-    // End must not exceed device capacity.
-    if end_sector > capacity.sector_count {
-        return Err(UblkWriteValidationError::WritePastEndOfDevice {
-            start_sector: request.start_sector,
-            sector_count: request.sector_count,
-            device_sector_count: capacity.sector_count,
-        });
-    }
-
-    Ok(())
+    use crate::boundary::{validate_io_request, UblkBoundaryError as B};
+    validate_io_request(request.start_sector, request.sector_count, capacity).map_err(|err| {
+        match err {
+            B::ZeroLength => UblkWriteValidationError::ZeroLength,
+            B::UnalignedSector => UblkWriteValidationError::UnalignedSector,
+            B::SectorRangeOverflow {
+                start_sector,
+                sector_count,
+            } => UblkWriteValidationError::SectorRangeOverflow {
+                start_sector,
+                sector_count,
+            },
+            B::StartPastEndOfDevice {
+                start_sector,
+                device_sector_count,
+            } => UblkWriteValidationError::StartPastEndOfDevice {
+                start_sector,
+                device_sector_count,
+            },
+            B::SpanPastEndOfDevice {
+                start_sector,
+                sector_count,
+                device_sector_count,
+            } => UblkWriteValidationError::WritePastEndOfDevice {
+                start_sector,
+                sector_count,
+                device_sector_count,
+            },
+        }
+    })
 }
 
 /// Dispatch a validated write request to the backend.
