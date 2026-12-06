@@ -43,6 +43,25 @@ pin tests cover all 32 padding boundaries and fault priority when several
 errors coexist. This tests the emitted block; it is not an equivalence proof
 for SystemVerilog, a synthesis result, or a board test.
 
+### BLAKE3 compression round
+
+[`rtl/tidefs_hash_round.sv`](rtl/tidefs_hash_round.sv) takes a 512-bit mix
+state and a 512-bit message. It returns the state after one column and one
+diagonal mixing step, and the permuted message for the next round. Word 0
+occupies bits 31:0 of each port. The module has no clock or command state.
+[`rtl/EmitHashRound.v`](rtl/EmitHashRound.v) emits the typed `one_round` and
+`permute` expressions that `FrameHash.mix` uses, retaining a wire for each
+local binding. To regenerate this module, use `rtl/emit.sh "$KOIKA_COQ_DIR" round`
+from the `gateware/frame` directory.
+
+The replay command above drives both modules. For every 4,096-byte frame,
+its testbench runs seven rounds per compression and
+combines the four chunks into the root. It compares all 256 digest bits
+with Rust BLAKE3 over the received bytes, then uses the **computed** digest
+for the frame verdict. Short and long frames are tested for size rejection;
+they are not hashed. The replay does not test the scheduled controller's
+admission, stalls, reset or receipt handling in RTL.
+
 ## Single-frame verifier
 
 `FrameVerify.v` captures the expected manifest and `(session, operation)` tag

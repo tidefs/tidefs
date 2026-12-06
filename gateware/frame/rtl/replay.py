@@ -25,7 +25,7 @@ def frame(out, fields, size, actual, done, words, code):
               version.to_bytes(8, 'little') + ordinal.to_bytes(8, 'little') + dataset.to_bytes(16, 'little'))
     ports = ('kind_id', 'payload_len', 'object_id', 'version_id', 'ordinal_id', 'dataset_id',
              'expected_hash', 'received', 'actual_hash', 'hash_done')
-    for port, width, value in zip(ports, (16,32,128,64,64,128,256,32,256,1), (*fields, size, actual, done)):
+    for port, width, value in zip(ports, (16,32,128,64,64,128,256,32,256,1), (*fields, size, 0, done)):
         print(f'{port} = {sv(width,value)};', file=out)
     print('seen_header = 0; seen_padding = 0;', file=out)
     h = p = False
@@ -39,11 +39,14 @@ def frame(out, fields, size, actual, done, words, code):
         stop = (64 + length) % 2**32
         p |= any(byte and 32*i+j >= stop for j,byte in enumerate(data))
         print(f'sample({i},{sv(256,word)},{int(h)},{int(p)});', file=out)
+    if size == 4096:
+        print(f'hash_frame({sv(256,actual)});', file=out)
     print(f'finish_case({sv(3,code)});', file=out)
 
 
 def run(vectors):
     names = set()
+    full_frames = 0
     if vectors.splitlines()[-1:] != ['Definition frame_vectors_complete := true.']:
         raise ValueError('incomplete circuit_vectors output')
     with tempfile.TemporaryDirectory(prefix='tidefs-rtl-sim.') as tmp:
@@ -61,6 +64,7 @@ def run(vectors):
                 size = int(m[3]); code = int(m[7])
                 if len(words) != (size+31)//32:
                     raise ValueError('incomplete frame beats')
+                full_frames += size == 4096
                 frame(out, fields, size, int(m[4],0), m[5]=='true', words, code)
             if not {'payload_4032','bad_first_padding','bad_last_padding','bad_expected_len_4294967295',
                     'wrong_digest_31','too_long','hash_not_finished'} <= names:
@@ -82,13 +86,15 @@ def run(vectors):
                       f'seen_header={header}; seen_padding={pad}; hash_done={1-pending}; '
                       f'expected_hash=0; actual_hash={mismatch}; finish_case({code});', file=out)
         subprocess.run(['iverilog','-g2012','-Wall','-s','checker_test','-o','sim',
-                        str(HERE/'tidefs_frame_check.sv'),str(HERE/'tb.sv')], cwd=work, check=True)
+                        str(HERE/'tidefs_frame_check.sv'),str(HERE/'tidefs_hash_round.sv'),str(HERE/'tb.sv')], cwd=work, check=True)
         sim = subprocess.run(['vvp','sim'], cwd=work, text=True, stdout=subprocess.PIPE)
         output = sim.stdout
         if sim.returncode:
             sys.exit(output or f'vvp failed with status {sim.returncode}')
         if not re.search(rf'^PASSED {len(names)+32+128} frame-check cases, \d+ sampled beats$', output, re.M):
             raise ValueError('simulator did not finish all cases')
+        if full_frames == 0 or f'PASSED {full_frames} complete frame hashes through round RTL' not in output.splitlines():
+            raise ValueError('simulator did not hash every complete frame')
         print(output, end='')
 
 
