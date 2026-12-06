@@ -11,10 +11,10 @@ here = Path(__file__).resolve().parent
 root = here.parents[1]
 
 
-def check(model, artifact, claims):
+def check(model, artifact, claims, dependencies=()):
     with tempfile.TemporaryDirectory() as work:
         units = [model] if artifact is None else [model, 'Emit' + model]
-        for unit in units:
+        for unit in [*dependencies, *units]:
             name = unit + '.v'
             shutil.copyfile(here / name, Path(work) / name)
             output = sp.check_output(['rocq', 'compile', '-q', name], cwd=work, text=True)
@@ -49,5 +49,9 @@ check('BackingBatch', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring
        'live_tag_refuses', 'failed_push_untouched', 'queued_exact', 'queued_reaps_its_owner'))
 check('BlockingRetirement', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/retirement.rs',
       ('finish_receipt', 'discard_exact', 'return_requires_retirement', 'returning_trace'))
+check('CompletionErrno', 'apps/tidefs-block-volume-adapter-daemon/src/completion_errno.rs',
+      ('raw_negative', 'raw_preserved', 'signed_bounds', 'signed_preserved'))
+check('BackingResult', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_io_uring/result.rs',
+      ('bytes_exact', 'zero_only', 'failed_bounds', 'receipt_identity'), ('CompletionErrno',))
 check('BackingHandle', None, ('capture_live', 'retained', 'release_only_private'))
-print('Checked descriptor shapes, backing ownership, byte ranges, and buffer-free batches, exclusive tags, and blocking retirement.')
+print('Checked descriptor shapes, backing ownership, byte ranges, and buffer-free batches, exclusive tags, blocking retirement, and backing completion results.')
