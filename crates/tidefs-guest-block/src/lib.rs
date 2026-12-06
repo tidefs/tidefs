@@ -68,7 +68,7 @@ pub fn serve_readonly(
     let _cleanup = Cleanup(socket);
     accept(listener, Disk::Pinned(disk))
 }
-/// Reserve the fresh name before any exclusive takeover can modify the member.
+/// Reserve a fresh name only after storage admission, before takeover can modify the member.
 pub fn serve_writable(
     socket: &Path,
     member: &Path,
@@ -78,7 +78,9 @@ pub fn serve_writable(
     digest: [u8; 32],
 ) -> Result<()> {
     serve_writer(socket, || {
-        StableExport::open(member, id, dataset, floor, digest)
+        StableExport::open_reserved(member, id, dataset, floor, digest, || {
+            reserve_socket(socket)
+        })
     })
 }
 /// Serve stable writes through a private file port using the same single-peer
@@ -92,17 +94,27 @@ pub fn serve_writable_with_file_port(
     port: Box<dyn tidefs_local_member::FileJoinPort>,
 ) -> Result<()> {
     serve_writer(socket, || {
-        StableExport::open_with_file_port(member, id, dataset, root, port)
+        StableExport::open_reserved_with_file_port(member, id, dataset, root, port, || {
+            reserve_socket(socket)
+        })
     })
 }
-fn serve_writer(
-    socket: &Path,
-    open: impl FnOnce() -> std::result::Result<StableExport, tidefs_local_member::Error>,
+type SocketReservation<'a> = (UnixListener, Cleanup<'a>);
+fn reserve_socket(socket: &Path) -> Result<SocketReservation<'_>> {
+    Ok((UnixListener::bind(socket)?, Cleanup(socket)))
+}
+fn serve_writer<'a>(
+    socket: &'a Path,
+    open: impl FnOnce() -> std::result::Result<
+        (StableExport, SocketReservation<'a>),
+        tidefs_local_member::Error,
+    >,
 ) -> Result<()> {
     private_dir(socket)?;
-    let listener = UnixListener::bind(socket)?;
-    let _cleanup = Cleanup(socket);
-    let disk = open().map_err(io::Error::other)?;
+    let (disk, (listener, _cleanup)) = open().map_err(|error| match error {
+        tidefs_local_member::Error::Io(e) => e,
+        other => io::Error::other(other),
+    })?;
     accept(listener, Disk::Writer(disk))
 }
 struct Cleanup<'a>(&'a Path);

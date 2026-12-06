@@ -521,6 +521,7 @@ impl LocalPool {
             minimum,
             0,
             |_| Ok(()),
+            Ok,
             |w| JoinedMember::with_port(w, port),
             JoinedMember::publish_root,
         )
@@ -561,17 +562,19 @@ impl LocalPool {
             minimum,
             mutation_frames,
             |view| admit(&view.catalog),
+            Ok,
             JoinedMember::new,
             JoinedMember::publish_root,
         )
     }
 
-    fn import_using<T>(
+    fn import_using<S, T>(
         path: &Path,
         id: MemberIdentity,
         minimum: u64,
         mutation_frames: u64,
-        admit: impl FnOnce(&PoolView<'_>) -> Result<T, Error>,
+        admit: impl FnOnce(&PoolView<'_>) -> Result<S, Error>,
+        reserve: impl FnOnce(S) -> Result<T, Error>,
         join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
         publish: impl FnOnce(&mut JoinedMember, RootSet) -> Result<RootStamp, Error>,
     ) -> Result<(Self, T), Error> {
@@ -590,6 +593,9 @@ impl LocalPool {
             return Err(Error::NoSpace);
         }
         drop(view);
+        // Finish caller preparation after storage admission but before the first
+        // possible repair. Keep its guard alive through publication and readback.
+        let prepared = reserve(selected)?;
         let mut writer = join(FreshMember {
             member,
             next,
@@ -624,7 +630,7 @@ impl LocalPool {
                 catalog,
                 handles: OpenFiles::default(),
             },
-            selected,
+            prepared,
         ))
     }
 
@@ -884,6 +890,7 @@ impl AttachedVolume {
             minimum,
             |_| Ok(()),
             |_| Ok(()),
+            Ok,
             |w| JoinedMember::with_port(w, port),
         )
         .map(|(disk, ())| disk)
@@ -898,6 +905,19 @@ impl AttachedVolume {
         digest: Option<[u8; 32]>,
         admit: impl FnOnce(u64) -> Result<T, Error>,
     ) -> Result<(Self, T), Error> {
+        Self::open_reserved(path, identity, id, minimum, digest, admit, Ok)
+    }
+    /// Reserve a caller-owned resource under the same lock, after all admission
+    /// checks but before repair or takeover. On later failure the resource drops.
+    pub fn open_reserved<S, T>(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        minimum: u64,
+        digest: Option<[u8; 32]>,
+        admit: impl FnOnce(u64) -> Result<S, Error>,
+        reserve: impl FnOnce(S) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
         Self::open_using(
             path,
             identity,
@@ -911,6 +931,7 @@ impl AttachedVolume {
                 }
             },
             admit,
+            reserve,
             JoinedMember::new,
         )
     }
@@ -924,29 +945,38 @@ impl AttachedVolume {
         port: Box<dyn crate::FileJoinPort>,
         admit: impl FnOnce(u64) -> Result<T, Error>,
     ) -> Result<(Self, T), Error> {
+        Self::open_reserved_with_file_port(path, identity, id, root, port, admit, Ok)
+    }
+    /// Reserve frontend resources only after the exact root, volume and space
+    /// have passed admission, and before the supplied port is armed.
+    pub fn open_reserved_with_file_port<S, T>(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        root: RootStamp,
+        port: Box<dyn crate::FileJoinPort>,
+        admit: impl FnOnce(u64) -> Result<S, Error>,
+        reserve: impl FnOnce(S) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
         Self::open_using(
             path,
             identity,
             id,
             root.generation.get(),
-            |stamp| {
-                if stamp == root {
-                    Ok(())
-                } else {
-                    Err(Error::RootStampMismatch)
-                }
-            },
+            |stamp| root.confirm_exact(stamp),
             admit,
+            reserve,
             |writer| JoinedMember::with_port(writer, port),
         )
     }
-    fn open_using<T>(
+    fn open_using<S, T>(
         path: &Path,
         identity: MemberIdentity,
         id: DatasetId,
         minimum: u64,
         check_root: impl FnOnce(RootStamp) -> Result<(), Error>,
-        admit: impl FnOnce(u64) -> Result<T, Error>,
+        admit: impl FnOnce(u64) -> Result<S, Error>,
+        reserve: impl FnOnce(S) -> Result<T, Error>,
         join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
     ) -> Result<(Self, T), Error> {
         let (owner, (capacity, geometry)) = LocalPool::import_using(
@@ -959,6 +989,7 @@ impl AttachedVolume {
                 let capacity = mount_selection::volume_capacity(&view.catalog, id)?;
                 Ok((capacity, admit(capacity)?))
             },
+            |(capacity, selected)| Ok((capacity, reserve(selected)?)),
             join,
             JoinedMember::publish_root,
         )?;
@@ -1009,6 +1040,59 @@ mod tests {
     use crate::VIRGIN;
     use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
     #[test]
+    fn refused_port_drops_reservation_without_repairing_missing_descriptor() {
+        use std::{fs, io, os::unix::fs::FileExt};
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let volume = DatasetId([4; 16]);
+        let mut p = LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 20 * BLOCK).unwrap();
+        let tip = p.create_volume(volume, BLOCK).unwrap();
+        drop(p);
+        let raw = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        raw.write_all_at(&[0; FRAME_BYTES], (1 + tip.generation.get() % 2) * BLOCK)
+            .unwrap();
+        raw.sync_all().unwrap();
+        drop(raw);
+        let damaged = fs::read(&path).unwrap();
+        let reservation = t.path().join("reserved");
+        // Inject refusal at the same constructor boundary as a failed port arm.
+        let refused = LocalPool::import_using(
+            &path,
+            id,
+            tip.generation.get(),
+            0,
+            |view| {
+                assert_eq!(view.stamp(), tip);
+                Ok(())
+            },
+            |()| {
+                let guard = tempfile::Builder::new()
+                    .prefix("reserved")
+                    .rand_bytes(0)
+                    .tempdir_in(t.path())?;
+                assert_eq!(guard.path(), reservation);
+                Ok(guard)
+            },
+            |_| {
+                assert!(reservation.is_dir());
+                Err(io::Error::other("port refused").into())
+            },
+            |_, _| panic!("published after port refusal"),
+        );
+        assert!(matches!(refused,Err(Error::Io(e)) if e.to_string()=="port refused"));
+        assert!(!reservation.exists());
+        assert!(
+            fs::read(&path).unwrap() == damaged,
+            "port refusal changed a descriptor"
+        );
+        let reader = MemberReader::open(&path, id).unwrap();
+        assert_eq!(reader.recover_pool(0).unwrap().stamp(), tip);
+    }
+    #[test]
     fn visible_takeover_is_not_authority_to_open_a_corrupt_filesystem() {
         use std::{fs, os::unix::fs::FileExt};
         let t = tempfile::tempdir().unwrap();
@@ -1037,6 +1121,7 @@ mod tests {
             prior.generation.get(),
             0,
             |_| Ok(()),
+            Ok,
             JoinedMember::new,
             |w, r| {
                 let stamp = w.publish_root(r)?;
@@ -1101,6 +1186,7 @@ mod tests {
                     prior.generation.get(),
                     0,
                     |_| Ok(()),
+                    Ok,
                     JoinedMember::new,
                     |w, r| {
                         let written = w.publish_root(r)?;

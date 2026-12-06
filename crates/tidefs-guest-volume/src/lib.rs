@@ -112,9 +112,29 @@ impl StableExport {
         minimum: u64,
         digest: [u8; 32],
     ) -> Result<Self, Error> {
-        let (bound, sectors) =
-            AttachedVolume::open_admitted(path, id, volume, minimum, Some(digest), linux_sectors)?;
-        Ok(Self::bound(bound, sectors, volume_serial(id.pool, volume)))
+        Self::open_reserved(path, id, volume, minimum, digest, || Ok(())).map(|(disk, ())| disk)
+    }
+    pub fn open_reserved<R>(
+        path: &Path,
+        id: MemberIdentity,
+        volume: DatasetId,
+        minimum: u64,
+        digest: [u8; 32],
+        reserve: impl FnOnce() -> io::Result<R>,
+    ) -> Result<(Self, R), Error> {
+        let (bound, (sectors, resource)) = AttachedVolume::open_reserved(
+            path,
+            id,
+            volume,
+            minimum,
+            Some(digest),
+            linux_sectors,
+            |sectors| Ok((sectors, reserve()?)),
+        )?;
+        Ok((
+            Self::bound(bound, sectors, volume_serial(id.pool, volume)),
+            resource,
+        ))
     }
     /// A supervisor-selected private file port, not a feature requested by the guest.
     pub fn open_with_file_port(
@@ -124,15 +144,30 @@ impl StableExport {
         root: RootStamp,
         port: Box<dyn tidefs_local_member::FileJoinPort>,
     ) -> Result<Self, Error> {
-        let (bound, sectors) = AttachedVolume::open_admitted_with_file_port(
+        Self::open_reserved_with_file_port(path, id, volume, root, port, || Ok(()))
+            .map(|(disk, ())| disk)
+    }
+    pub fn open_reserved_with_file_port<R>(
+        path: &Path,
+        id: MemberIdentity,
+        volume: DatasetId,
+        root: RootStamp,
+        port: Box<dyn tidefs_local_member::FileJoinPort>,
+        reserve: impl FnOnce() -> io::Result<R>,
+    ) -> Result<(Self, R), Error> {
+        let (bound, (sectors, resource)) = AttachedVolume::open_reserved_with_file_port(
             path,
             id,
             volume,
             root,
             port,
             linux_sectors,
+            |sectors| Ok((sectors, reserve()?)),
         )?;
-        Ok(Self::bound(bound, sectors, volume_serial(id.pool, volume)))
+        Ok((
+            Self::bound(bound, sectors, volume_serial(id.pool, volume)),
+            resource,
+        ))
     }
     fn bound(volume: AttachedVolume, sectors: u64, serial: [u8; 20]) -> Self {
         Self {

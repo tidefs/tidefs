@@ -57,6 +57,16 @@ pub struct RootStamp {
     pub generation: NonZeroU64,
     pub digest: [u8; 32],
 }
+impl RootStamp {
+    // Clocked namespace and block attachment require the same *whole* stamp.
+    pub(super) fn confirm_exact(self, selected: Self) -> Result<(), Error> {
+        if self == selected {
+            Ok(())
+        } else {
+            Err(Error::RootStampMismatch)
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RecoveredRoot {
     pub stamp: RootStamp,
