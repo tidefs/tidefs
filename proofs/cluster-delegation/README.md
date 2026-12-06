@@ -245,8 +245,11 @@ provider ran. The model assumes authenticated
 context equality; it does not prove TLS or digest collision resistance.
 
 `BlockCacheRead.v` models publication of a complete logical block from a
-checked sparse map. Success requires every touched allocation to be present
-and the final read gate to be open. An absent map is distinct from a block
+checked sparse map. Each selected frame must have been observed in a verified
+cache snapshot during the pinned read; the final read gate must still be open.
+`assembled_block_has_witness` traces each private slice back to a snapshot.
+`single_slot_snapshots_suffice` checks that the two frames can come from
+different snapshots. An absent map is distinct from a block
 with no allocated frames. Neither an unfilled allocation nor a delayed fill
 after recall can yield a successful block. The model covers frame identities
 and publication, not byte offsets, the Linux block queue or device fencing.

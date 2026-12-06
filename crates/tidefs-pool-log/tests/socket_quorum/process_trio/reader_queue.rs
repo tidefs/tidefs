@@ -64,7 +64,7 @@ async fn missing_or_recalled_frame_never_publishes_partial_block() {
         .kind(),
         std::io::ErrorKind::NotFound
     );
-    assert_eq!(ords, [0, 1]);
+    assert_eq!(ords, [0]); // No verified first frame: stop before requesting its neighbour.
     assert_eq!(dst, [0x55; 4096]);
     // The first cache fill really succeeded. Failure of its neighbour is not a
     // successful short block. The callback never owns the application's output.

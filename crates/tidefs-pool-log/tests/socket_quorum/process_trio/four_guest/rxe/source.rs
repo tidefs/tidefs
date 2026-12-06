@@ -11,6 +11,7 @@ async fn serve() {
     assert_eq!(block.len(), 4096);
     let root = seed(&w, &block).await;
     let cache = VolumeCache::default();
+    cache.set_frame_limit(1).unwrap();
     let o = prepare(&src, &cache).await;
     assert_eq!(o.view.root_digest, root);
     let data = TcpListener::bind(addr(4, DATA)).await.unwrap();
@@ -25,14 +26,14 @@ async fn serve() {
     let mut dead = None;
     let mut observed = vec![];
     let mut loads = vec![];
-    for phase in 0..2 {
+    for phase in 0..5 {
         let q = Lookup {
             own: o,
             other: reader_scope(),
             side: Role::Source,
         };
         let (id, pair) = src.c.locate_read_pair(preferred, q).await.unwrap();
-        if phase == 1 {
+        if phase != 0 {
             assert_ne!(Some(id), dead);
         }
         signal(&mut ctl, b'P').await;
@@ -65,7 +66,7 @@ async fn serve() {
             preferred = leader;
         }
     }
-    assert_eq!(observed, [0, 1]);
+    assert_eq!(observed, [0, 1, 0, 1, 0]);
     assert_eq!(loads, observed);
     expect(&mut ctl, b'V').await;
     let survivors: Vec<_> = ALL.into_iter().filter(|x| Some(*x) != dead).collect();
@@ -140,5 +141,5 @@ async fn serve() {
     let after = op.resolve(&ack).unwrap();
     assert_eq!(after.status, WriteStatus::Written);
     assert!(after.index > idx);
-    println!("five guests: two cold source fills {loads:?} across stop of {}; writer waited for both returns, then committed at {}",dead.unwrap(),after.index);
+    println!("five guests: one-frame source fills {loads:?} across stop of {}; writer waited for both returns, then committed at {}",dead.unwrap(),after.index);
 }

@@ -46,23 +46,24 @@ impl ReaderQueue<'_> {
         if dst.len() != BLOCK || block >= crate::VOLUME_BYTES as usize / BLOCK {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let lookup = || {
-            self.cache
-                .inline(self.h, self.o.serial, (block * BLOCK) as u64, BLOCK)
-                .map_err(read::cache_err)
-        };
-        let result = match lookup()? {
+        let result = match self
+            .cache
+            .inline(self.h, self.o.serial, (block * BLOCK) as u64, BLOCK)
+            .map_err(read::cache_err)?
+        {
             InlineLookup::Hit(r) => r,
             InlineLookup::Miss(m) => {
-                let frames = m.missing_frames().map_err(read::cache_err)?;
-                drop(m);
-                for r in frames {
+                let mut assembly = m.assemble().map_err(read::cache_err)?;
+                while let Some(r) = assembly.next_frame() {
                     fetch(r)?;
+                    assembly.capture().map_err(|e| match e {
+                        tidefs_delegation_rpc::CacheReadError::NotCached => {
+                            io::ErrorKind::NotFound.into()
+                        }
+                        other => read::cache_err(other),
+                    })?;
                 }
-                let InlineLookup::Hit(r) = lookup()? else {
-                    return Err(io::ErrorKind::NotFound.into());
-                };
-                r
+                assembly.finish().map_err(read::cache_err)?
             }
         };
         result.publish(dst).map_err(read::cache_err)

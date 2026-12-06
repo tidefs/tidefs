@@ -31,3 +31,22 @@ Theorem late_block_refuses h closed g root view need present es : g<=closed ->
  complete_block (run es (recall h closed)) g root view need present=None.
 Proof. intro C. unfold complete_block. destruct need as [rs|]; auto.
  now rewrite (recalled_fill_cannot_publish h closed g root view es C), andb_false_r. Qed.
+
+(* Each observation is a snapshot of verified frame identities in the cache,
+   including the initial snapshot before demand fetch. Only private captured
+   slices persist between snapshots; no resident-cache union is required. *)
+Definition captured (snapshots:list (list nat)) r :=
+ existsb (fun entries=>existsb (Nat.eqb r) entries) snapshots.
+Theorem assembled_block_has_witness h g root view need snapshots refs :
+ complete_block h g root view need (captured snapshots)=Some refs ->
+ need=Some refs /\ publishable h g root view=true /\
+ (forall r, In r refs -> exists entries, In entries snapshots /\ In r entries).
+Proof. rewrite complete_block_exact. intros [N [W P]]. repeat split; auto.
+ intros r I. rewrite Forall_forall in W. specialize (W _ I). unfold captured in W.
+ apply existsb_exists in W as [entries [E F]]. apply existsb_exists in F as [x [X Hx]].
+ apply Nat.eqb_eq in Hx; subst x. eauto. Qed.
+Theorem single_slot_snapshots_suffice h g root view a b : publishable h g root view=true ->
+ complete_block h g root view (Some [a;b]) (captured [[a];[b]])=Some [a;b].
+Proof. intro P. apply complete_block_exact. split; [reflexivity|]. split; [|exact P].
+ constructor; [|constructor;[|constructor]]; unfold captured; simpl;
+ rewrite Nat.eqb_refl; repeat rewrite orb_true_r; reflexivity. Qed.

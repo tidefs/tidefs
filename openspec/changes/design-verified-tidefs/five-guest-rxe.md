@@ -3,7 +3,8 @@
 A 4 KiB `ReaderQueue::read` needs two frames from a cold source. The first
 frame completes, the leader VM stops, and the second frame comes from the same
 source under grants checked against the surviving majority. The sink verifies
-the whole block against a provisioned digest. A repeat read uses only its cache.
+the whole block against a provisioned digest even when its cache retains only
+one frame.
 
 ## What the five guests check
 
@@ -20,8 +21,14 @@ the whole block against a provisioned digest. A repeat read uses only its cache.
   the stop. Each endpoint makes a fresh lookup for frame 1. The source starts
   with the stopped slot and obtains a complete answer from a survivor. No one
   retries an uncertain RDMA post or copies a block from the test channel.
-- A queued writer recalls both readers. The sink cannot publish a previously
-  staged cache hit: the destination remains unchanged. It cannot rediscover
+- With one frame slot each, source and sink evict frame 0 on arrival of frame
+  1. The sink repeats the read: it copies the resident tail first and fetches
+  only frame 0. After growing to two slots it fetches frame 1 once, then
+  verifies another whole block without calling the fetcher.
+- The sink holds that cached read, shrinks to one slot, checks that only frame
+  0 is missing, and fetches it for a second private read. A queued writer
+  recalls both readers before either read publishes. Neither changes the
+  destination's sentinel bytes. The sink cannot rediscover
   the recalled pair either. The writer still waits after the sink's committed
   return, and again after the source drains locally. It writes only after the
   source's return commits. The sink's serial milestone merely schedules the

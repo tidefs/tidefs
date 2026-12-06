@@ -21,8 +21,8 @@ pub use incoming::IncomingReturn;
 mod cache;
 pub mod control;
 pub use cache::{
-    inline_io_range, CacheReadError, InlineFill, InlineLookup, InlineRange, PreparedRead,
-    VolumeCache, INLINE_BLOCK_BYTES, INLINE_BYTES, INLINE_CHUNKS,
+    inline_io_range, CacheReadError, InlineAssembly, InlineFill, InlineLookup, InlineRange,
+    PreparedRead, VolumeCache, INLINE_BLOCK_BYTES, INLINE_BYTES, INLINE_CHUNKS,
 };
 mod frame_use;
 pub use frame_use::FrameUse;

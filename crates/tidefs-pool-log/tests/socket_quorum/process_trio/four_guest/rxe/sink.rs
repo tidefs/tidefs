@@ -18,49 +18,57 @@ async fn read() {
     .await
     .unwrap();
     let cache = VolumeCache::default();
+    cache.set_frame_limit(1).unwrap();
     let o = prepare(&sink, &cache).await;
     let queue = sink.c.attach_reader_queue(&sink.h, o, &cache).unwrap();
     signal(&mut ctl, b'M').await;
     let mut dst = [0x55; 4096];
     let mut slots = vec![];
     let mut ords = vec![];
-    tokio::task::block_in_place(|| {
-        queue.read(0, &mut dst, |r| {
-            tokio::runtime::Handle::current().block_on(async {
-                expect(&mut ctl, b'P').await;
-                let (id, pair) = sink
-                    .c
-                    .locate_read_pair(
-                        *slots.last().unwrap_or(&1),
-                        Lookup {
-                            own: o,
-                            other: second_scope(),
-                            side: Role::Sink,
-                        },
-                    )
-                    .await?;
-                slots.push(id);
-                ords.push(r.key.ordinal);
-                let peer = DemandPeer {
-                    holder: &sink.h,
-                    pair: &pair,
-                    identity: &sink.identity,
-                    gids: gates(),
-                    cache: &cache,
-                };
-                peer.fetch(
-                    socket(TcpStream::connect(addr(4, DATA)).await?),
-                    "localhost".try_into().unwrap(),
-                    r.key.ordinal,
-                )?;
-                signal(&mut ctl, b'F').await;
-                Ok(())
-            })
+    // Use the same on-demand peer path for the first reads and the last
+    // private read that will race recall. No client buffer reaches the peer.
+    let mut fetch = |r: tidefs_canonical_frame::FrameRef| -> std::io::Result<()> {
+        tokio::runtime::Handle::current().block_on(async {
+            expect(&mut ctl, b'P').await;
+            let (id, pair) = sink
+                .c
+                .locate_read_pair(
+                    *slots.last().unwrap_or(&1),
+                    Lookup {
+                        own: o,
+                        other: second_scope(),
+                        side: Role::Sink,
+                    },
+                )
+                .await?;
+            slots.push(id);
+            ords.push(r.key.ordinal);
+            let peer = DemandPeer {
+                holder: &sink.h,
+                pair: &pair,
+                identity: &sink.identity,
+                gids: gates(),
+                cache: &cache,
+            };
+            peer.fetch(
+                socket(TcpStream::connect(addr(4, DATA)).await?),
+                "localhost".try_into().unwrap(),
+                r.key.ordinal,
+            )?;
+            signal(&mut ctl, b'F').await;
+            Ok(())
         })
-    })
-    .unwrap();
-    assert_eq!(ords, [0, 1]);
-    assert_eq!(blake3::hash(&dst).as_bytes(), &expected);
+    };
+    // With one resident frame the first read requires two peer receives; the
+    // repeat snapshots its resident tail before fetching its evicted head.
+    for limit in [1, 1, 2] {
+        cache.set_frame_limit(limit).unwrap();
+        dst.fill(0x55);
+
+        tokio::task::block_in_place(|| queue.read(0, &mut dst, &mut fetch)).unwrap();
+
+        assert_eq!(blake3::hash(&dst).as_bytes(), &expected);
+    }
     dst.fill(0);
     queue
         .read(0, &mut dst, |_| panic!("repeat needed a frame"))
@@ -69,6 +77,25 @@ async fn read() {
     let InlineLookup::Hit(staged) = cache.inline(&sink.h, o.serial, 0, 4096).unwrap() else {
         panic!("no cached read")
     };
+    cache.set_frame_limit(1).unwrap();
+    let InlineLookup::Miss(m) = cache.inline(&sink.h, o.serial, 0, 4096).unwrap() else {
+        panic!("shrinking retained both frames")
+    };
+    assert_eq!(
+        m.missing_frames()
+            .unwrap()
+            .iter()
+            .map(|r| r.key.ordinal)
+            .collect::<Vec<_>>(),
+        [0]
+    );
+    let mut assembly = m.assemble().unwrap();
+    let need = assembly.next_frame().unwrap();
+    assert_eq!(need.key.ordinal, 0);
+    tokio::task::block_in_place(|| fetch(need)).unwrap();
+    assembly.capture().unwrap();
+    let assembled = assembly.finish().unwrap();
+    assert_eq!(ords, [0, 1, 0, 1, 0]);
     signal(&mut ctl, b'V').await;
     expect(&mut ctl, b'R').await;
     let id = slots[1];
@@ -84,6 +111,11 @@ async fn read() {
     dst.fill(0x55);
     assert!(matches!(
         staged.publish(&mut dst),
+        Err(CacheReadError::Gate(_))
+    ));
+    assert_eq!(dst, [0x55; 4096]);
+    assert!(matches!(
+        assembled.publish(&mut dst),
         Err(CacheReadError::Gate(_))
     ));
     assert_eq!(dst, [0x55; 4096]);
@@ -110,5 +142,5 @@ async fn read() {
     let (_, idx) = live(&ALL, async |id| sink.c.finish_return(id, &p).await).await;
     println!("S9-SINK-RETURNED");
     std::io::stdout().flush().unwrap();
-    println!("five guests: read and repeated full block, peer authorities {slots:?}, recalled cached read refused; sink returned at {idx}");
+    println!("five guests: verified full reads with one resident frame and after growth; fetched {ords:?}, peer authorities {slots:?}, recalled cached read refused; sink returned at {idx}");
 }

@@ -83,6 +83,12 @@ impl Map {
             refs,
         })
     }
+    pub(super) fn touched(&self, q: InlineRange) -> impl Iterator<Item = &FrameRef> {
+        self.refs.iter().filter(move |r| q.covers(r.key.ordinal))
+    }
+    pub(super) fn matches(&self, q: InlineRange) -> bool {
+        (self.pool, self.dataset, self.root) == (q.scope.pool, q.scope.dataset, q.view.root_digest)
+    }
     // Only called with a validated range and a checked map. Caller owns private bytes.
     fn render(
         &self,
@@ -92,14 +98,18 @@ impl Map {
     ) -> bool {
         for r in self.refs.iter().filter(|r| q.covers(r.key.ordinal)) {
             let Some(data) = get(r) else { return false };
-            let base = r.key.ordinal * MAX_PAYLOAD as u64;
-            let lo = base.max(q.offset);
-            let hi = (base + r.payload_len as u64).min(q.offset + q.len as u64);
-            bytes[(lo - q.offset) as usize..(hi - q.offset) as usize]
-                .copy_from_slice(&data[(lo - base) as usize..(hi - base) as usize]);
+            copy_overlap(q, bytes, r, &data);
         }
         true
     }
+}
+// `r` is selected by the checked map for this range; `data` is its verified payload.
+pub(super) fn copy_overlap(q: InlineRange, bytes: &mut [u8], r: &FrameRef, data: &[u8]) {
+    let base = r.key.ordinal * MAX_PAYLOAD as u64;
+    let lo = base.max(q.offset);
+    let hi = (base + r.payload_len as u64).min(q.offset + q.len as u64);
+    bytes[(lo - q.offset) as usize..(hi - q.offset) as usize]
+        .copy_from_slice(&data[(lo - base) as usize..(hi - base) as usize]);
 }
 pub enum InlineLookup<'a> {
     Hit(PreparedRead<'a>),
@@ -107,8 +117,8 @@ pub enum InlineLookup<'a> {
 }
 #[must_use = "keep the pin until publication or discard"]
 pub struct InlineFill<'a> {
-    staged: PreparedRead<'a>,
-    range: InlineRange,
+    pub(super) staged: PreparedRead<'a>,
+    pub(super) range: InlineRange,
 }
 impl VolumeCache {
     pub fn inline<'a>(
@@ -142,14 +152,7 @@ impl VolumeCache {
         }
         staged.bytes.resize(len, 0);
         let state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
-        if let Some(map) = state.map.as_ref().filter(|m| {
-            (m.pool, m.dataset, m.root)
-                == (
-                    range.scope.pool,
-                    range.scope.dataset,
-                    range.view.root_digest,
-                )
-        }) {
+        if let Some(map) = state.map.as_ref().filter(|m| m.matches(range)) {
             if map.render(range, &mut staged.bytes, |r| {
                 state
                     .frames
@@ -180,9 +183,7 @@ impl<'a> InlineFill<'a> {
         let m = state
             .map
             .as_ref()
-            .filter(|m| {
-                (m.pool, m.dataset, m.root) == (q.scope.pool, q.scope.dataset, q.view.root_digest)
-            })
+            .filter(|m| m.matches(q))
             .ok_or(CacheReadError::WrongView)?;
         Ok(m.refs
             .iter()

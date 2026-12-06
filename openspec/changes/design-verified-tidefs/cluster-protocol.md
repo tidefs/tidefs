@@ -291,6 +291,21 @@ only. The final gate check, map and frame installation, and destination copy are
 atomic with respect to recall. Discarding a private TCP read cannot leave a
 kernel or NIC writing into the caller's memory.
 
+`VolumeCache::set_frame_limit` sets a FIFO budget of 1–32 retained payloads
+(default 32). Shrinking drops the oldest entries immediately. It does not
+remove the verified map, cancel a read, flush a device, or bound memory used
+by private reads or posted RDMA buffers.
+
+A block queue does not need both frames resident at once. On a partial hit,
+`ReaderQueue::read` keeps its original read pin and copies every available
+slice into a private block. After each fetch it looks up the exact missing
+reference and copies its slice before requesting another frame. Evicting a
+frame after that copy is harmless. If eviction wins the race **before** the
+copy, the read fails without changing the caller's buffer. A successful fetch
+callback cannot certify bytes. The final gate check still rejects a complete
+block after recall. The [five-guest RXE test](five-guest-rxe.md) exercises
+this with a one-frame source and sink across a voter leader stop.
+
 The socket test reads across an allocation boundary after cold voter restart.
 With the holder data listener stopped, warm bytes and a verified hole remain
 readable but a fresh cache misses. The test holds another received reply until

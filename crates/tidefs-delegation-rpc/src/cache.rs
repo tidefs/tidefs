@@ -8,6 +8,8 @@ use std::{
 use tidefs_canonical_frame::{FrameRef, MAX_PAYLOAD};
 use tidefs_local_member::{AttachedVolume, Error, VolumeProjection};
 
+mod assembly;
+pub use assembly::InlineAssembly;
 mod inline;
 pub use inline::{
     inline_io_range, InlineFill, InlineLookup, InlineRange, INLINE_BLOCK_BYTES, INLINE_BYTES,
@@ -48,6 +50,7 @@ pub struct VolumeCache {
 }
 struct CacheState {
     frames: VecDeque<Entry>,
+    limit: usize,
     map: Option<inline::Map>,
 }
 impl CacheState {
@@ -59,7 +62,7 @@ impl CacheState {
         {
             return;
         }
-        if self.frames.len() == CACHE_FRAMES {
+        if self.frames.len() == self.limit {
             self.frames.pop_front();
         }
         self.frames.push_back(e);
@@ -70,12 +73,27 @@ impl Default for VolumeCache {
         Self {
             state: Mutex::new(CacheState {
                 frames: VecDeque::with_capacity(CACHE_FRAMES),
+                limit: CACHE_FRAMES,
                 map: None,
             }),
         }
     }
 }
 impl VolumeCache {
+    /// Set the retained payload budget (1..=32 frames). Shrinking drops the
+    /// oldest entries immediately. It never evicts the verified map or revokes
+    /// a grant, and does not bound private reads or device buffers in flight.
+    pub fn set_frame_limit(&self, limit: usize) -> Result<(), CacheReadError> {
+        if !(1..=CACHE_FRAMES).contains(&limit) {
+            return Err(CacheReadError::Range);
+        }
+        let mut state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
+        state.limit = limit;
+        while state.frames.len() > limit {
+            state.frames.pop_front();
+        }
+        Ok(())
+    }
     /// Stage a bounded synchronous range read. Hits, holes and empty requests
     /// go through the same admission gate as a member read. No implicit retries.
     pub fn prepare<'a>(
