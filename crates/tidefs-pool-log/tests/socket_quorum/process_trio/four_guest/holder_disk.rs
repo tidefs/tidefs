@@ -146,30 +146,34 @@ async fn reader() {
             .1,
         RecallPoll::Draining
     ));
+    if mode == b'P' {
+        mark("S9-READER-CUT PINNED");
+        std::future::pending::<()>().await;
+    }
+    let mut dst = [0x55; 4];
+    assert!(matches!(
+        staged.publish(&mut dst),
+        Err(CacheReadError::Gate(_))
+    ));
+    assert_eq!(dst, [0x55; 4]);
+    let (_, RecallPoll::Ready(p)) =
+        live(&ALL, async |i| n.c.poll_recall(i, &h, o.serial).await).await
+    else {
+        panic!("reader did not drain")
+    };
+    assert_eq!(p.binding().0.grant, o.serial);
     match mode {
-        1 => {
-            let mut dst = [0x55; 4];
-            assert!(matches!(
-                staged.publish(&mut dst),
-                Err(CacheReadError::Gate(_))
-            ));
-            assert_eq!(dst, [0x55; 4]);
-            let (_, RecallPoll::Ready(p)) =
-                live(&ALL, async |i| n.c.poll_recall(i, &h, o.serial).await).await
-            else {
-                panic!("reader did not drain")
-            };
+        b'D' => mark("S9-READER-CUT DRAINED"),
+        b'S' => {
             p.checkpoint().unwrap();
             mark("S9-READER-CUT SAVED");
         }
-        0 => {
-            mark("S9-READER-CUT PINNED");
-            std::future::pending::<()>().await;
-            drop(staged);
-        }
         _ => panic!("unknown cut"),
-    };
+    }
+    // Keep the exact permit in RAM until the host reaps this VM. Neither
+    // branch sends it; only SAVED has replaced the older checkpoint.
     std::future::pending::<()>().await;
+    drop(p);
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "delivery-only boot on the original reader disk"]
@@ -201,8 +205,9 @@ async fn writer() {
     let listener = TcpListener::bind(addr(4, CTRL)).await.unwrap();
     mark("S9-ASK-CUT");
     let mode = match console().as_str() {
-        "SAVED" => 1,
-        "PINNED" => 0,
+        "SAVED" => b'S',
+        "DRAINED" => b'D',
+        "PINNED" => b'P',
         _ => panic!("unknown cut"),
     };
     let mut ctl = accept(&listener).await;
@@ -233,12 +238,13 @@ async fn writer() {
     );
     assert_eq!(
         take(&mut reopened).await,
-        if mode == 0 { old } else { current }
+        if mode == b'S' { current } else { old },
+        "reboot must recover the last saved grant"
     );
     reopened.write_u8(b'R').await.unwrap();
     let idx = take(&mut reopened).await;
     let (_, decision) = live(&ALL, async |i| n.c.queue_writer(i, &h, Nz::MIN).await).await;
-    if mode == 0 {
+    if mode != b'S' {
         assert_eq!(idx, old_idx);
         assert_eq!(decision, QueueResult::Waiting(t));
         println!("five guests: older return at {idx} replayed, current reader {current} still holds writer ticket {t}");

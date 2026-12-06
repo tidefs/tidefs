@@ -94,6 +94,15 @@ Theorem burned_gate_only_replays es p suffix : disk (local_run es)=Some p ->
  fold_left local_step suffix (local_step (local_run es) Died)=Local false None (Some p).
 Proof. simpl. intros ->. induction suffix as [|e suffix IH]; simpl; auto. destruct e; exact IH. Qed.
 
+(* With no installation between the last drain and death, the new permit
+   disappears with RAM. The slot may contain a different, older permit or
+   nothing at all. No recovery event can turn that drain into a saved return. *)
+Theorem unsaved_drain_dies_with_reader es p suffix :
+ fold_left local_step suffix (local_step (local_step (local_run es) (Drained p)) Died)
+ = Local false None (disk (local_run es)).
+Proof. destruct (local_run es) as [[|] r d]; simpl;
+ induction suffix as [|e suffix IH]; simpl; auto; destruct e; exact IH. Qed.
+
 (* Scope-only recovery reads an authenticated record, not the latest grant.
    For one enrolled scope let serial_of decode its grant. A historical reply
    changes no rows; without it, allow even a committed release of the saved

@@ -5,7 +5,7 @@ from restart_disks import private_disk
 
 class HolderRestart:
     def __init__(self, mode):
-        if mode not in (b'SAVED', b'PINNED'):
+        if mode not in (b'SAVED', b'DRAINED', b'PINNED'):
             raise ValueError('unknown holder cut')
         self.mode = mode
         self.phase = 0

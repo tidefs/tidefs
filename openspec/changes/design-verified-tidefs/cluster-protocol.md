@@ -664,7 +664,9 @@ A superseded uncommitted round and an evicted historical receipt cannot be
 reconstructed from local evidence. These tests kill processes, not the kernel
 or the holder's storage device. They do not qualify power-loss persistence,
 RDMA drain, or fencing of a dead holder. The [holder VM restart test](four-guest-quorum.md#cold-restart-of-a-reader)
-checks the same distinction across a fresh guest kernel.
+also cuts after the read drains but before the holder saves its permit. The
+fresh kernel can replay only the previous grant's checkpoint, and its receipt
+does not unblock the current writer.
 
 ### Separate server admission for recalls
 

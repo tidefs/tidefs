@@ -203,7 +203,8 @@ filesystem or drive survives physical power loss.
 ## Cold restart of a reader
 
 A rebooted reader can deliver a saved return, but a reboot cannot drain a
-pinned read. These two profiles use five VMs. The three voters and the writer
+pinned read or recover a permit that existed only in RAM. These three profiles
+use five VMs. The three voters and the writer
 stay live while the host kills and reaps the reader. A fresh reader kernel
 mounts the same ext4 disk and refuses to start the burned holder incarnation.
 It reads its saved permit **before** connecting to the writer. It gets no
@@ -216,6 +217,7 @@ in when the reader stops:
 | Reader cut | What the writer observes |
 | --- | --- |
 | `--holder-saved`: the recalled read refuses publication without changing the destination, drains, and the reader checkpoints the second grant's return. | The writer keeps the same ticket while the reader is off and after it boots. Only delivery of the second return lets the writer acquire, commit random bytes and read them back. |
+| `--holder-drained`: the staged read refuses publication without changing the destination. The reader obtains the second grant's return permit but neither saves nor sends it. | The replacement twice receives only the first grant's release index. The writer keeps the same waiting ticket for the second grant. |
 | `--holder-pinned`: the staged read still has a pin; the disk contains only the first grant's return. | The replacement twice receives the original release index for the first grant. The writer still has its waiting ticket for the second. |
 
 To reproduce, provision a fresh roster using
@@ -230,12 +232,15 @@ same first-boot marker, size check and mount-only reopen procedure as the
 voter disk test, using slot 5. Run `private_link.py` once per profile with a
 new output directory for each run.
 
-Four fresh runs per profile checked six distinct kernel boots each. The
+The pinned and saved profiles each passed four initial runs. The drained-only
+profile passed two fresh runs, with pinned and saved controls. Each run
+checked six distinct kernel boots. The
 [return-replay model](../../../proofs/cluster-delegation/RecallWorker.v)
 proves that a receipt or release for another grant cannot remove the current
-reader or activate the writer. The experiment checks a VM process kill after a
-completed save, not a power cut during a disk flush, loss of a physical host,
-or DMA fencing. No RDMA device participates in this test.
+reader or activate the writer. The host killed the reader VM either before
+checkpointing or after a completed save. The test does not cover a power cut
+during a disk flush, physical host loss, or DMA fencing. No RDMA device
+participates.
 
 ## Scope
 
