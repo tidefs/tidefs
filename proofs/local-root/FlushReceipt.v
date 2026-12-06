@@ -34,25 +34,3 @@ Theorem flushed_floor d f x h selected (reply:option nat) : reachable d f ->
  select x=Some selected -> reply=Some f /\ f<=selected.
 Proof. intros R E L S;inversion E;subst;destruct (later_preserves _ _ _ _ L R) as [X F];
  pose proof (no_acknowledged_rollback _ _ _ X S);split;[reflexivity|lia]. Qed.
-
-(* A zero-length FUA write at sector zero is a flush, not a byte write and
-   not the successful empty non-FUA operation. Classify before checking for
-   a data buffer; Linux need not supply one for a barrier. *)
-Inductive route := OrdinaryWrite | BarrierOnly | InvalidAddress.
-Definition route_write (empty fua at_zero:bool) :=
- if empty && fua then if at_zero then BarrierOnly else InvalidAddress else OrdinaryWrite.
-Theorem barrier_only_exact empty fua z :
- (route_write empty fua z=BarrierOnly <-> empty=true /\ fua=true /\ z=true) /\
- (route_write empty fua z=InvalidAddress <-> empty=true /\ fua=true /\ z=false).
-Proof. destruct empty,fua,z;cbn;intuition discriminate. Qed.
-
-(* A barrier-only write does not transfer bytes. Access must permit writing
-   before a flush is submitted. The submitted result is returned unchanged. *)
-Definition barrier_result {E:Type} (writable empty fua zero:bool) (flushed:unit+E) :=
- match route_write empty fua zero with
- | BarrierOnly => if writable then Some flushed else None
- | _ => None end.
-Theorem barrier_result_exact {E} w e f z (flushed result:unit+E) :
- barrier_result w e f z flushed=Some result <->
- w=true /\ e=true /\ f=true /\ z=true /\ result=flushed.
-Proof. destruct w,e,f,z;cbn;intuition congruence. Qed.

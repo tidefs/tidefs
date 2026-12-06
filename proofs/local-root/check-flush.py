@@ -10,13 +10,18 @@ import tempfile
 here = Path(__file__).resolve().parent
 artifact = here.parents[1] / 'apps/tidefs-block-volume-adapter-daemon/src/flush_receipt.rs'
 with tempfile.TemporaryDirectory() as work:
-    for unit in ('TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'PairEvidence', 'EmitPairEvidence', 'EmitRotation', 'FlushReceipt', 'EmitFlushReceipt'):
+    for unit in ('TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'PairEvidence', 'EmitPairEvidence', 'EmitRotation', 'WriteRoute', 'EmitWriteRoute', 'FlushReceipt', 'EmitFlushReceipt'):
         name = unit + '.v'
         shutil.copyfile(here / name, Path(work) / name)
         source = sp.check_output(['rocq', 'compile', '-q', name], cwd=work, text=True)
-    sp.run(['rocqchk', '-silent', 'EmitFlushReceipt', 'EmitRotation', 'TakeoverBudget', 'TakeoverReceipt', 'EmitPairEvidence'], cwd=work, check=True)
+        if unit == 'EmitWriteRoute':
+            raw = ''.join(line[1:-1] + '\n' for line in source.splitlines()).encode()
+            rust = sp.check_output(['rustfmt', '--edition', '2021', '--emit', 'stdout'], input=raw, cwd=work)
+            if rust != (here.parents[1] / 'crates/tidefs-block-volume-adapter-ublk-control-runtime/src/write_route.rs').read_bytes():
+                raise SystemExit('write route differs from checked rules')
+    sp.run(['rocqchk', '-silent', 'EmitFlushReceipt', 'EmitWriteRoute', 'EmitRotation', 'TakeoverBudget', 'TakeoverReceipt', 'EmitPairEvidence'], cwd=work, check=True)
     claims = ('failed_never_receipts', 'success_uses_current', 'flushed_floor',
-              'barrier_only_exact', 'barrier_result_exact',
+              'barrier_only_exact', 'barrier_result_exact', 'barrier_trace', 'copy_only_for_data',
               'RootPublication.torn_backup_requires_prior_primary',
               'RootPublication.first_rotation', 'RootPublication.rotation_exact',
               'RootPublication.predecessor_repair_then_rotate', 'TakeoverBudget.generation_exact',
@@ -25,7 +30,7 @@ with tempfile.TemporaryDirectory() as work:
               'PairEvidence.unwitnessed_exact', 'PairEvidence.mirror_exact', 'PairEvidence.rotation_exact',
               'PairEvidence.accepted_pair_refines', 'PairEvidence.first_pair_cut', 'PairEvidence.second_pair_cut')
     audit = Path(work) / 'Audit.v'
-    audit.write_text('Require Import FlushReceipt TakeoverBudget TakeoverReceipt PairEvidence.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
+    audit.write_text('Require Import FlushReceipt WriteRoute TakeoverBudget TakeoverReceipt PairEvidence.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
     checked = sp.check_output(['rocq', 'compile', '-q', audit.name], cwd=work, text=True)
     if checked.splitlines() != ['Closed under the global context'] * len(claims):
         raise SystemExit(checked)
