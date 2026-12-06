@@ -94,6 +94,19 @@ Proof. intros A M T P. split.
  - exact (checked_decision_witness _ _ _ _ _ _ _ _ _ A).
  - split; [eapply missing_allocation_refuses; eauto | intros; apply complete_block_exact]. Qed.
 
+(* Losing all lookup routes is not a checked negative or a sparse hole. It
+   changes neither the resident frames nor the holder's publication gate. *)
+Theorem interrupted_lookup_separates_block_results n sink src cert g idx digest
+    h lo hi rows missing resident refs :
+ In missing rows -> touches lo hi missing=true -> resident (identity missing)=false ->
+ Forall (fun r=>resident r=true) refs -> publishable h g digest digest=true ->
+ observe_pair (repeat Interrupted n) sink src cert g idx digest Sink=None /\
+ complete_block h g digest digest (required lo hi (Some rows)) resident=None /\
+ complete_block h g digest digest (Some refs) resident=Some refs.
+Proof. intros M T A R P. split.
+ - induction n; simpl; auto.
+ - split; [eapply missing_allocation_refuses; eauto | apply complete_block_exact; auto]. Qed.
+
 (* One selected frame was still missing when a pair lookup started. A checked
    negative supplies no bytes; inspect one actual cache snapshot at capture.
    All earlier captured slices are private and need not remain resident. *)

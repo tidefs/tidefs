@@ -47,11 +47,13 @@ fn direct_consumer() {
         println!("owned read-only ublkb{n}: recalled direct read returned EIO and left all 4096 sentinel bytes unchanged");
         return;
     }
-    if std::env::var_os("TIDEFS_TEST_RETIRED_SOURCE").is_some() {
+    let minority = std::env::var_os("TIDEFS_TEST_MINORITY").is_some();
+    if minority || std::env::var_os("TIDEFS_TEST_RETIRED_SOURCE").is_some() {
         let expected = fs::read("expected").unwrap();
         dev.read_exact_at(&mut b.0, 5 * 4096).unwrap();
         assert_eq!(blake3::hash(&b.0).as_bytes(), expected.as_slice());
-        assert_eq!(control(2).unwrap(), 2); // Source return committed; this reader remains open.
+        let cut = if minority { 3 } else { 2 };
+        assert_eq!(control(cut).unwrap(), cut);
         b.0.fill(0x55);
         dev.read_exact_at(&mut b.0, 5 * 4096).unwrap();
         assert_eq!(blake3::hash(&b.0).as_bytes(), expected.as_slice());
@@ -61,16 +63,30 @@ fn direct_consumer() {
             Some(libc::EIO)
         );
         assert_eq!(b.0, [0x55; 4096]);
-        // A missing source is not revocation of this sink. Reuse the same fd
-        // only after the refused request, without a new attachment or grant.
+        // No cache fill and no new attachment after the refusal.
         assert_eq!(
             dev.read_at(&mut b.0, 5 * 4096)
-                .expect("cached block after checked-absent cold miss"),
+                .expect("verified block after refused cold miss"),
             4096
         );
         assert_eq!(blake3::hash(&b.0).as_bytes(), expected.as_slice());
         assert_eq!(dev.read_at(&mut b.0, 7 * 4096).unwrap(), 4096);
         assert_eq!(b.0, [0; 4096]);
+        if minority {
+            b.0.fill(0x55);
+            assert_eq!(
+                dev.read_at(&mut b.0, 4096).unwrap_err().raw_os_error(),
+                Some(libc::EIO)
+            );
+            assert_eq!(b.0, [0x55; 4096]);
+            assert_eq!(control(4).unwrap(), 4);
+            assert_eq!(dev.read_at(&mut b.0, 4096).unwrap(), 4096);
+            assert_eq!(
+                blake3::hash(&b.0).as_bytes(),
+                fs::read("earlier").unwrap().as_slice()
+            );
+            println!("owned ublkb{n}: two cold reads refused under minority; fresh RXE fill after quorum restored");
+        }
         println!("owned ublkb{n}: cold miss returned EIO without copying; same fd then served verified block and hole");
         return;
     }
@@ -101,6 +117,11 @@ async fn mid_read_sink() {
 async fn retired_source_sink() {
     run_block_sink(Profile::Retired).await
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "two private guests: read through temporary loss of the voter majority"]
+async fn minority_sink() {
+    run_block_sink(Profile::Minority).await
+}
 fn control(which: u8) -> io::Result<u8> {
     let mut s =
         TcpStream::connect_timeout(&"192.0.2.1:19102".parse().unwrap(), Duration::from_secs(3))?;
@@ -119,6 +140,7 @@ enum Profile {
     Ordinary,
     MidRead,
     Retired,
+    Minority,
 }
 async fn run_block_sink(profile: Profile) {
     let mid_read = profile == Profile::MidRead;
@@ -321,7 +343,11 @@ async fn run_block_sink(profile: Profile) {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .env_remove("TIDEFS_TEST_RECALL_MID_BLOCK")
-        .env_remove("TIDEFS_TEST_RETIRED_SOURCE");
+        .env_remove("TIDEFS_TEST_RETIRED_SOURCE")
+        .env_remove("TIDEFS_TEST_MINORITY");
+    if profile == Profile::Minority {
+        command.env("TIDEFS_TEST_MINORITY", "1");
+    }
     if retire {
         command.env("TIDEFS_TEST_RETIRED_SOURCE", "1");
     }
@@ -341,7 +367,13 @@ async fn run_block_sink(profile: Profile) {
             .spawn()
             .unwrap(),
     );
-    let status = timeout(WAIT, async {
+    // A minority pass can spend a full timeout at each of three slots.
+    let budget = if profile == Profile::Minority {
+        Duration::from_secs(40)
+    } else {
+        WAIT
+    };
+    let status = timeout(budget, async {
         loop {
             if let Some(s) = child.0.try_wait().unwrap() {
                 break s;
@@ -380,6 +412,10 @@ async fn run_block_sink(profile: Profile) {
         panic!("reader did not retire")
     };
     let (_, slot) = exact(async |id| c.finish_return(id, &p).await).await;
+    if profile == Profile::Minority {
+        println!("two kernels: original reader survived quorum loss, filled the cold block after recovery, and returned at {slot}");
+        return;
+    }
     if retire {
         println!("two kernels: retired source refused on a cold miss; cached direct read still worked; committed sink return {slot}");
         return;

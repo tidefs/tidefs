@@ -327,10 +327,12 @@ checked sparse map. Each selected frame must have been observed in a verified
 cache snapshot during the pinned read; the final read gate must still be open.
 `assembled_block_has_witness` traces each private slice back to a snapshot.
 `checked_miss_separates_block_results` connects this to the pair-lookup model:
-a checked absence has a voter snapshot as its witness; a missing allocated
-frame prevents publication of that block. A later block depends on its own
-verified frames and open grant, not on the earlier absence. The theorem does
-not promise that the device or grant remains live.
+a checked absence has a voter snapshot as its witness. In contrast,
+`interrupted_lookup_separates_block_results` gives no decision after any
+number of interrupted lookups. Under the same open gate, a fully resident
+block remains publishable, but a block missing an allocated frame does not.
+A later read depends on its own verified frames and open grant. Neither
+theorem promises that the device or grant remains live.
 `last_missing_capture_decides_block` covers a fill during lookup. If the read
 has already captured every other required frame, it can publish exactly when
 the final snapshot includes the missing frame and the publication gate is open.

@@ -29,6 +29,7 @@ serde_json.workspace = true
 tidefs-delegation-rpc = { path = "../tidefs-delegation-rpc" }
 
 [dev-dependencies]
+rustix = { version = "1", features = ["process"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

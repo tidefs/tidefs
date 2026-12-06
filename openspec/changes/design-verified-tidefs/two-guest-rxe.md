@@ -123,6 +123,21 @@ reads and verifies block 5 and a sparse block. A accepts no new data
 connection. The writer subsequently waits for B’s return before writing. This checks an orderly
 source return, not source death, timeout fencing, or an RDMA hardware fault.
 
+### Lose the majority while the reader stays attached
+
+Run `process_trio::two_guest::transfer::minority_source` on A and
+`remote_reader::minority_sink` on B with the same block-device setup. After
+B has verified block 5, A pauses two of its three voter processes and confirms
+both stops. The frame source remains live. Twice, B reads block 1, which
+still needs frame 2. Each read returns `EIO` and leaves all 4,096 destination
+bytes unchanged. Between failures the same `O_DIRECT` descriptor serves block
+5 and a sparse block. A accepts no frame request during the cut.
+
+A resumes the voters and checks that a majority answers for its open grant.
+B then reads block 1 over the same descriptor, this time receiving the missing
+frame over RXE. A writer can take over after both readers return. This tests
+loss of a majority of voter processes, not loss of two physical machines.
+
 ### Recall during a direct block read
 
 Use the block-device setup above, replacing `block_source` with `mid_read_source`

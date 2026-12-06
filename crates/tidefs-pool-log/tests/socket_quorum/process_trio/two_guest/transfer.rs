@@ -86,16 +86,25 @@ async fn mid_read_source() {
 async fn retired_source() {
     run_source(Mode::Retire).await;
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "two isolated guests: pause two owned voters while the frame source remains live"]
+async fn minority_source() {
+    run_source(Mode::Minority).await;
+}
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Mode {
     Scheduled,
     Block,
     MidRead,
     Retire,
+    Minority,
     Refuse,
 }
 async fn run_source(mode: Mode) {
-    let wait_for_block = matches!(mode, Mode::Block | Mode::MidRead | Mode::Retire);
+    let wait_for_block = matches!(
+        mode,
+        Mode::Block | Mode::MidRead | Mode::Retire | Mode::Minority
+    );
     let dir = tempfile::tempdir().unwrap();
     let (mut f, ca, roots) = bundle();
     let creds: [Cred; 8] = std::array::from_fn(|_| key(&mut f));
@@ -183,6 +192,8 @@ async fn run_source(mode: Mode) {
     let mut observed = vec![];
     let mut scheduled = 0;
     let mut retired = false;
+    let mut paused = Vec::new();
+    let mut restored = false;
     loop {
         let next = async {
             if let Some(done) = &done {
@@ -216,10 +227,43 @@ async fn run_source(mode: Mode) {
                     println!("two kernels: source return committed at {idx}; listener still live");
                     ctl.write_u8(2).await.unwrap();
                 }
+                3 if mode == Mode::Minority && paused.is_empty() && !restored => {
+                    use rustix::process::{kill_process, waitpid, Pid, Signal, WaitOptions};
+                    // Linux may probe block 0 when adding the disk, warming
+                    // frame 1. Frame 2 is still required for block 1.
+                    assert!(observed.ends_with(&[5, 6]) && !observed.contains(&2));
+                    for (i, worker) in trio.workers.iter().enumerate() {
+                        if i as u64 + 1 == preferred {
+                            continue;
+                        }
+                        let pid = Pid::from_child(worker.0.as_ref().unwrap());
+                        kill_process(pid, Signal::STOP).unwrap();
+                        let (_, status) =
+                            waitpid(Some(pid), WaitOptions::UNTRACED).unwrap().unwrap();
+                        assert_eq!(status.stopping_signal(), Some(Signal::STOP.as_raw()));
+                        paused.push(pid);
+                    }
+                    assert_eq!(paused.len(), 2);
+                    ctl.write_u8(3).await.unwrap();
+                }
+                4 if mode == Mode::Minority && paused.len() == 2 => {
+                    use rustix::process::{kill_process, Signal};
+                    for pid in paused.drain(..) {
+                        kill_process(pid, Signal::CONT).unwrap();
+                    }
+                    let (_, state) = retry(async |id| c.poll_recall(id, &h, o.serial).await).await;
+                    assert!(matches!(state, RecallPoll::NoRecall));
+                    restored = true;
+                    ctl.write_u8(4).await.unwrap();
+                }
                 _ => panic!("unexpected fixture control"),
             }
             continue;
         }
+        assert!(
+            paused.is_empty(),
+            "sink dialed the source without a majority"
+        );
         assert!(!retired, "sink contacted a retired source on a new miss");
         assert_eq!(from.ip(), std::net::IpAddr::from([192, 0, 2, 2]));
         let sock = sock.into_std().unwrap();
@@ -334,6 +378,9 @@ async fn run_source(mode: Mode) {
         if mode == Mode::Retire {
             assert!(retired);
             assert!(!observed.contains(&2));
+        } else if mode == Mode::Minority {
+            assert!(restored);
+            assert_eq!(observed.last(), Some(&2));
         } else if mode == Mode::MidRead {
             assert!(observed.ends_with(&[5, 6, 1]));
             assert!(!observed.contains(&2));
