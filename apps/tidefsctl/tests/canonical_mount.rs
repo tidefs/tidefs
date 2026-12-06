@@ -1964,12 +1964,26 @@ fn unchanged_file_edits_require_the_linked_inode_without_publishing() {
     );
 }
 
+fn newest_inode_table_payload(image: &[u8]) -> usize {
+    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+    image
+        .chunks_exact(FRAME_BYTES)
+        .enumerate()
+        .filter(|(_, r)| {
+            r.starts_with(b"TIDEFRM\0")
+                && r[HEADER_BYTES..].starts_with(b"TIDELEAF")
+                && r[HEADER_BYTES + 10..HEADER_BYTES + 12] == 7u16.to_le_bytes()
+        })
+        .map(|(i, _)| i * FRAME_BYTES + HEADER_BYTES)
+        .next_back()
+        .unwrap()
+}
+
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_file_and_directory_queries_do_not_treat_an_unreadable_inode_table_as_absence() {
     use rustix::fs::{seek, SeekFrom};
     use std::os::unix::fs::FileExt;
-    use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
     let mut dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member");
     let point = dir.path().join("mounted");
@@ -1990,17 +2004,7 @@ fn mounted_file_and_directory_queries_do_not_treat_an_unreadable_inode_table_as_
             .open(point.join("a"))
             .unwrap();
         let before = fs::read(&member).unwrap();
-        let at = before
-            .chunks_exact(FRAME_BYTES)
-            .enumerate()
-            .filter(|(_, r)| {
-                r.starts_with(b"TIDEFRM\0")
-                    && r[HEADER_BYTES..].starts_with(b"TIDELEAF")
-                    && r[HEADER_BYTES + 10..HEADER_BYTES + 12] == 7u16.to_le_bytes()
-            })
-            .map(|(i, _)| i * FRAME_BYTES + HEADER_BYTES)
-            .next_back()
-            .unwrap();
+        let at = newest_inode_table_payload(&before);
         let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
         raw.write_all_at(&[before[at] ^ 1], at as u64).unwrap();
         raw.sync_all().unwrap();
@@ -2026,4 +2030,73 @@ fn mounted_file_and_directory_queries_do_not_treat_an_unreadable_inode_table_as_
         dir = unmount(guard);
         assert!(fs::read(&member).unwrap() == before);
     }
+}
+
+#[test]
+#[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
+fn read_only_mount_checks_names_at_its_original_root() {
+    use std::os::unix::fs::FileExt;
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member");
+    let point = dir.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    let mut p = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 4096 * 64).unwrap();
+    p.create_filesystem(FS).unwrap();
+    let stamp = p.create_file(FS, b"present", b"initial").unwrap();
+    drop(p);
+    let before = fs::read(&member).unwrap();
+    // Build an alternative, completely valid successor before mounting. Installing
+    // it later in this disposable image tests root selection without a second writer.
+    let next_image = dir.path().join("successor");
+    fs::copy(&member, &next_image).unwrap();
+    let mut next = LocalPool::import(&next_image, ID, stamp.generation.get()).unwrap();
+    let tip = next.create_file(FS, b"later", b"new").unwrap();
+    drop(next);
+    let successor = fs::read(&next_image).unwrap();
+    let guard = mount(dir, false, stamp.generation.get());
+    let raw = fs::OpenOptions::new().write(true).open(&member).unwrap();
+    let at = newest_inode_table_payload(&before);
+    raw.write_all_at(&[before[at] ^ 1], at as u64).unwrap();
+    raw.sync_all().unwrap();
+    let lookup = |name| fs::metadata(point.join(name)).map(drop);
+    let listing = || {
+        fs::read_dir(&point).and_then(|it| {
+            it.map(|e| e.map(|e| e.file_name()))
+                .collect::<io::Result<Vec<_>>>()
+        })
+    };
+    let observed = [
+        lookup("present"),
+        lookup("not-present"),
+        listing().map(drop),
+    ];
+    raw.write_all_at(&before[at..=at], at as u64).unwrap();
+    raw.sync_all().unwrap();
+    for (query, result) in ["present name", "missing name", "directory listing"]
+        .into_iter()
+        .zip(observed)
+    {
+        assert_eq!(
+            result.err().and_then(|e| e.raw_os_error()),
+            Some(5),
+            "{query} did not report EIO"
+        );
+    }
+    lookup("present").unwrap();
+    assert_eq!(
+        lookup("not-present").unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(listing().unwrap(), [std::ffi::OsString::from("present")]);
+    assert!(fs::read(&member).unwrap() == before);
+    raw.write_all_at(&successor, 0).unwrap();
+    raw.sync_all().unwrap();
+    drop(raw);
+    assert_eq!(lookup("later").unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert_eq!(listing().unwrap(), [std::ffi::OsString::from("present")]);
+    let dir = unmount(guard);
+    let fresh = mount(dir, false, tip.generation.get());
+    lookup("later").unwrap();
+    let _dir = unmount(fresh);
+    assert!(fs::read(&member).unwrap() == successor);
 }

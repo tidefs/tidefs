@@ -12,7 +12,7 @@ pub(super) fn observe<T>(
     let file = &pin.file;
     let result = (|| {
         let reader = pool.member.reader();
-        let (stamp, part, names, linked) = directory_observation::held(&pool.member, id)?;
+        let (stamp, (part, names, linked)) = directory_observation::held(&pool.member, id)?;
         let is_linked = file_edit_receipt::binding(reader, id, n, &part, &linked, file)?;
         pin.check(is_linked, stamp)?;
         if !is_linked {

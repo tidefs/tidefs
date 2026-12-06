@@ -87,7 +87,7 @@ impl AttachedNamespace {
     }
     pub fn entries(&mut self) -> Result<Vec<(Vec<u8>, NonZeroU64)>, Error> {
         match &mut self.0 {
-            State::Read(v) => Ok(v.entries().map(|(k, n)| (k.to_vec(), n)).collect()),
+            State::Read(v) => v.entries(),
             State::Edit { pool, id, .. } => Ok(directory_observation::read(pool, *id)?
                 .into_iter()
                 .collect()),

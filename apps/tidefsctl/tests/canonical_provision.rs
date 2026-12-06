@@ -152,7 +152,7 @@ fn offline_dataset_creation_checks_admission_before_takeover() {
         fs["generation"].as_u64().unwrap(),
     )
     .unwrap();
-    assert_eq!(ns.entries().count(), 0);
+    assert!(ns.entries().unwrap().is_empty());
     refused(&create_volume, "MemberBusy");
     drop(ns);
     // A volume may not claim the ID of an existing filesystem.

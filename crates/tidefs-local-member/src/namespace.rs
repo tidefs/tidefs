@@ -231,6 +231,7 @@ pub struct ReadOnlyNamespace {
     reader: MemberReader,
     fs: Filesystem,
     stamp: RootStamp,
+    catalog_root: FramePlacement,
 }
 impl ReadOnlyNamespace {
     pub fn open(
@@ -244,22 +245,28 @@ impl ReadOnlyNamespace {
         let Some(Dataset::Filesystem(fs)) = recovered.catalog.remove(&dataset.0) else {
             return Err(Error::FilesystemNotFound);
         };
-        let stamp = recovered.stamp();
+        let root = recovered.root;
         Ok(Self {
             reader,
             fs,
-            stamp,
+            stamp: root.stamp,
+            catalog_root: root.roots.catalog,
             dataset,
         })
     }
     pub fn stamp(&self) -> RootStamp {
         self.stamp
     }
-    pub fn entries(&self) -> impl Iterator<Item = (&[u8], NonZeroU64)> {
-        self.fs.names.iter().map(|(k, n)| (k.as_slice(), *n))
+    /// A complete listing verified against the root selected by `open`.
+    pub fn entries(&self) -> Result<Vec<(Vec<u8>, NonZeroU64)>, Error> {
+        Ok(directory_observation::snapshot(self)?.into_iter().collect())
     }
     pub fn lookup(&self, name: &[u8]) -> Result<NonZeroU64, Error> {
-        self.fs.lookup(name).map(|(n, _)| n)
+        valid_name(name)?;
+        directory_observation::snapshot(self)?
+            .get(name)
+            .copied()
+            .ok_or(Error::NameNotFound)
     }
     /// Logical bytes, live name count, and reachable file-owned frame bytes.
     pub fn file_info(&self, n: NonZeroU64) -> Result<(u32, u32, u64), Error> {
