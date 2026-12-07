@@ -1314,6 +1314,21 @@ the original ublk attachment and check exact bytes after a separate cold
 reopen. This covers the named-volume graph and its handoff in Pool Runtime,
 not the raw allocator, queue geometry, or the shared commit barrier work.
 
+`125f48f2` protects exact open volume views during existing retirement. A
+removed volume stays readable through its original handle; retirement leaves
+the pinned keys pending, can advance an unrelated plan, and retries after the
+last handle closes. The old implementation lost that handle's data. The
+fault-enabled Pool Runtime suite and both ordinary named ublk guest crash cuts
+passed on the landed code. This does not yet retire keys released by writes.
+
+A separate nested Linux guest on `125f48f2` kept one `O_DIRECT` descriptor open
+on one mounted 8 MiB member, overwriting 32 fixed pages and syncing each write.
+Write 425 returned `ENOSPC` before `fdatasync`. All 32 last-acknowledged pages
+and an independent guard matched on that descriptor and after killing the
+guest and booting cold. The mounted owner then refused snapshot rollback with
+`ENOSPC` after releasing the export. This run establishes neither snapshot
+byte recovery under exhaustion nor physical reuse by the original attachment.
+
 `fac1194b` binds each ordinary Pool commit to the recovered per-member
 record sequence rather than a byte offset that could move backwards on reuse.
 Replay stops at a stale record or a PUT missing its matching footer on the
