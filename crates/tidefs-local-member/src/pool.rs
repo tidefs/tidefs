@@ -419,6 +419,15 @@ struct Walk<'a> {
     previous_frontier: u64,
     retained: &'a mut Retained,
 }
+// Only an exact full-placement hit can skip the verification of local data.
+fn reuse_retained_slot(
+    generation: NonZeroU64,
+    prior: &FramePlacement,
+    p: &FramePlacement,
+) -> Result<bool, Error> {
+    include!("read_shared_frame.inc")
+}
+
 impl Walk<'_> {
     fn live(&mut self, p: FramePlacement) -> Result<bool, Error> {
         if p.offset >= self.frontier || !self.reader.layout.accepts(&p) {
@@ -434,12 +443,16 @@ impl Walk<'_> {
         if !self.seen.insert(p.offset) {
             return Err(Error::InvalidAllocation);
         }
-        let prior = self.retained.places.insert(p.offset, p);
-        if prior.is_some_and(|prior| prior != p) {
-            return Err(Error::InvalidAllocation);
+        use std::collections::btree_map::Entry;
+        match self.retained.places.entry(p.offset) {
+            Entry::Occupied(prior) => return reuse_retained_slot(self.generation, prior.get(), &p),
+            Entry::Vacant(slot) => {
+                slot.insert(p);
+            }
         }
+        // Exact repeats already passed this check when the slot was first bound.
         self.logical(p)?;
-        Ok(include!("read_shared_frame.inc"))
+        Ok(true)
     }
     fn verify_local_data(&mut self, p: FramePlacement) -> Result<(), Error> {
         include!("verify_shared_data.inc")

@@ -1,6 +1,9 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import List Bool Arith Strings.String.
 Import ListNotations.
+Definition repeat_with {B A} (branch:B->A->A->A) (same:B) (reuse conflict:A) :=
+ branch same reuse conflict.
+
 Section Walk.
 Context {Placement : Type}.
 Variable equal : Placement -> Placement -> bool.
@@ -10,19 +13,41 @@ Variable authentic : Placement -> bool.
    after a read failure. Match full member, position, allocation identity,
    frame identity, size and digest, not only physical offset. *)
 Definition observation (seen : option Placement) p :=
-  match seen with None => authentic p | Some q => equal q p end.
+  match seen with None => authentic p
+  | Some q => repeat_with (fun yes a b=>if yes:bool then a else b) (equal q p) true false end.
 Theorem no_lost_authentication seen p :
   (forall q, seen = Some q -> authentic q = true) ->
   observation seen p = true -> authentic p = true.
 Proof.
   intros H; destruct seen as [q|]; simpl; auto.
-  intros E; apply reflects in E; subst; auto.
+  unfold repeat_with;destruct (equal q p) eqn:E;[|discriminate].
+  intros _;apply reflects in E;subst;auto.
 Qed.
 Theorem conflicting_binding_refused p q : p <> q -> observation (Some q) p = false.
 Proof.
-  intros N; simpl; destruct (equal q p) eqn:E; auto.
+  intros N; simpl; unfold repeat_with; destruct (equal q p) eqn:E; auto.
   apply reflects in E; subst; contradiction.
 Qed.
+(* Vacant inserts once. A repeat either uses that same binding or fails;
+   rejection does not replace the first observation. *)
+Inductive visit := First | Repeat | Conflict.
+Definition bind seen p := match seen with
+ | None=>(First,Some p)
+ | Some q=>repeat_with (fun yes a b=>if yes:bool then a else b)
+    (equal q p) (Repeat,seen) (Conflict,seen) end.
+Theorem occupied_exact q p : fst (bind (Some q) p)=Repeat <-> q=p.
+Proof.
+ cbn;unfold repeat_with;destruct (equal q p) eqn:E;split.
+ - intros _;now apply reflects in E.
+ - reflexivity.
+ - discriminate.
+ - intros ->;rewrite (proj2 (reflects p p) eq_refl) in E;discriminate.
+Qed.
+Theorem occupied_unchanged q p : snd (bind (Some q) p)=Some q.
+Proof. cbn;unfold repeat_with;destruct (equal q p);reflexivity. Qed.
+Theorem repeat_keeps_logical_binding {Id Bytes:Type} (key:Placement->Id) (contents:Placement->Bytes) q p :
+ fst (bind (Some q) p)=Repeat -> key q=key p /\ contents q=contents p.
+Proof. intro H;apply occupied_exact in H;now subst q. Qed.
 End Walk.
 (* The graph does not consume frame bytes. Both implementations take the
    same first-observation branch and propagate the same verifier failure. *)
@@ -44,7 +69,10 @@ Proof. reflexivity. Qed.
 End Projection.
 Local Open Scope string_scope.
 Set Printing Width 10000.
-Redirect "read-shared-frame" Eval compute in "match prior { None => true, Some(_) => false }".
+Definition binding_code := repeat_with
+ (fun b yes no=>"{ if "++b++" { "++yes++" } else { "++no++" } }")
+ "prior == p" "Ok(false)" "Err(Error::ConflictingRetainedSlot { generation, offset: p.offset })".
+Redirect "read-shared-frame" Eval vm_compute in binding_code.
 Definition verify_shared_code := first_with
  (fun b yes no=>"{ if "++b++" { "++yes++" } else { "++no++" } }")
  "self.shared_frame(p)?" "self.reader.verify_frame(&p)" "Ok(())".

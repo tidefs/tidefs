@@ -69,6 +69,7 @@ with tempfile.TemporaryDirectory() as work:
               'PairEvidence.unwitnessed_exact', 'PairEvidence.mirror_exact', 'PairEvidence.rotation_exact',
               'PairEvidence.accepted_pair_refines', 'PairEvidence.first_pair_cut', 'PairEvidence.second_pair_cut',
               'SharedFrame.no_lost_authentication', 'SharedFrame.conflicting_binding_refused',
+              'SharedFrame.occupied_exact', 'SharedFrame.occupied_unchanged', 'SharedFrame.repeat_keeps_logical_binding',
               'SharedFrame.verification_exact', 'SharedFrame.first_failure', 'SharedFrame.repeat_skips_verification',
               'IntentWindow.reserve_window', 'IntentWindow.write_preserves_live_slots',
               'IntentWindow.restart_exact', 'IntentWindow.ack_survives',

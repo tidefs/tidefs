@@ -152,6 +152,10 @@ pub enum Error {
         generation: u64,
     },
     InvalidAllocation,
+    ConflictingRetainedSlot {
+        generation: NonZeroU64,
+        offset: u64,
+    },
     UnretainedPrefixSlot {
         generation: NonZeroU64,
         offset: u64,
@@ -254,6 +258,8 @@ impl fmt::Display for Error {
             Self::Io(e) => write!(f, "member I/O: {e}"),
             Self::LiveDatasetDiscontinuity {dataset, previous, current} => write!(f,
                 "live dataset {:032x} disappeared or changed type between retained generations {previous} and {current}", u128::from_be_bytes(dataset.0)),
+            Self::ConflictingRetainedSlot { generation, offset } => write!(f,
+                "generation {generation} conflicts with the retained binding at byte {offset}"),
             Self::UnretainedPrefixSlot { generation, offset, previous } => write!(f,
                 "generation {generation} references unretained byte {offset} below the previous allocator frontier {previous}"),
             Self::InvalidAllocatorSuffix { generation, start, bytes } => write!(f,
