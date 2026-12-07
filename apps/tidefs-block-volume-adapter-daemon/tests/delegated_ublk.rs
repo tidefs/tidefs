@@ -26,6 +26,8 @@ use tidefs_pool_log::write_rpc::{Client, QueueResult, RecallPoll, TryGrant};
 use tokio::time::{sleep, timeout};
 #[path = "delegated_ublk/cluster.rs"]
 mod cluster;
+#[path = "delegated_ublk/managed.rs"]
+mod managed;
 const CONTROL: &str = "/dev/ublk-control";
 const ISOLATED: &str = "TIDEFS_TEST_ISOLATED_UBLK";
 const WAIT: Duration = Duration::from_secs(15);

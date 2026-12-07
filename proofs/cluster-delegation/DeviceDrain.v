@@ -175,3 +175,29 @@ Theorem recalled_origin_miss_blocks_clean_close who op k hist prior :
 Proof. intros H K; cbv zeta. rewrite (replica_miss_preserves_queue _ _ _ _ _ H).
  split; [now apply unknown_blocks_flush|]. cbn [step pending detached].
  apply Nat.eqb_neq in K. now rewrite K. Qed.
+
+(* The socket client gets values, not the retained backing descriptor. The
+   worker owns accepted requests and its device fd. An idle client or a
+   partial request supplies neither publication nor consumer-join evidence. *)
+Definition managed_publication h g (exact_active attachment_pinned : bool) :=
+  exact_active && attachment_pinned && (stopped h <? g).
+Definition managed_confirmation (joined : bool) :=
+  if joined then ConsumersGone else ConsumersRefuse.
+
+Theorem recalled_socket_cannot_publish h g a p :
+  managed_publication (recall h g) g a p = false.
+Proof.
+  unfold managed_publication, recall. rewrite settled_floor.
+  assert (F : (Nat.max g (stopped h) <? g) = false).
+  { apply Nat.ltb_ge, Nat.le_max_l. }
+  now rewrite F, andb_false_r.
+Qed.
+
+Theorem managed_close_requires_join_and_drain q phase joined :
+  detached q = false ->
+  detached (emit_close q phase (managed_confirmation joined)) = true ->
+  joined = true /\ phase = AwaitingConsumers /\ pending q = 0.
+Proof.
+  intros D E. apply (consumer_detach_needs_both q phase _ D) in E.
+  destruct E as [P [J N]]. destruct joined; simpl in J; [auto | discriminate].
+Qed.
