@@ -1760,7 +1760,7 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
         recovered += usize::from(refused);
     }
     let st = report("status", None);
-    assert!(recovered > 1 && sys.exists() && !held);
+    assert!(recovered >= 1 && sys.exists() && !held);
     assert!(st["dispatches"].as_u64().unwrap() > 1 && st["slots_examined"].as_u64().unwrap() > 16);
     assert_eq!(fs::metadata(&path).unwrap().len(), size);
     drop(direct);
@@ -1799,6 +1799,82 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
     );
     eprintln!("live capture at full member: prior generation {g}, page byte {last}, two-frame transaction after explicit reclaim retry; same writer served through generation {}",v.stamp().generation);
     eprintln!("same O_DIRECT fd: 64 acknowledged writes, {recovered} ENOSPC episodes followed by client retry; untouched page and captured snapshot bytes intact");
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk with O_DIRECT and local TMPDIR"]
+fn bounded_reclaim_keeps_an_indexed_ublk_volume_writable_without_retry() {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    use tidefs_local_member::MemberReader;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    const B: usize = 32768;
+    const N: usize = 320;
+    #[repr(align(4096))]
+    struct Page([u8; B]);
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut pool = LocalPool::create_reclaimable(&path, ID, 4 * 1024 * 1024).unwrap();
+    pool.create_volume(VOL, 8 * 1024 * 1024).unwrap();
+    // Eight writes of 32 KiB create a map too large to fit one leaf.
+    let seed = [0x73; B];
+    for i in 0..8 {
+        pool.write_volume(VOL, (i * B) as u64, &seed).unwrap();
+    }
+    let stamp = pool.view().unwrap().stamp();
+    drop(pool);
+    let snapshot = [0xad; 16];
+    let tip = LocalPool::snapshot_volume_offline(&path, ID, stamp.generation.get(), VOL, snapshot)
+        .unwrap();
+    let (server, dev, sys) = attach(&path, tip.generation.get());
+    let direct = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
+        .unwrap();
+    let before = flushes(&sys);
+    let mut source = Page([0; B]);
+    let mut expected = [0; 8];
+    for i in 0..N {
+        let slot = i % expected.len();
+        let byte = (i % 251 + 1) as u8;
+        source.0.fill(byte);
+        assert_eq!(
+            direct
+                .write_at(&source.0, (slot * B) as u64)
+                .unwrap_or_else(|e| panic!("write {i}: {e}")),
+            B
+        );
+        direct.sync_all().unwrap();
+        expected[slot] = byte;
+    }
+    assert!(flushes(&sys) >= before + N as u64);
+    for (i, byte) in expected.into_iter().enumerate() {
+        direct.read_exact_at(&mut source.0, (i * B) as u64).unwrap();
+        assert_eq!(source.0, [byte; B]);
+    }
+    drop(direct);
+    drop(dev);
+    stop_export(server);
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let generation = tip.generation.get() + 1 + N as u64;
+    let view = reader.recover_pool(generation).unwrap();
+    assert_eq!(view.stamp().generation.get(), generation);
+    for (i, byte) in expected.into_iter().enumerate() {
+        let offset = (i * B) as u64;
+        assert_eq!(view.read_volume(VOL, offset, B).unwrap(), [byte; B]);
+        assert_eq!(
+            view.read_volume_snapshot(VOL, snapshot, offset, B).unwrap(),
+            seed
+        );
+    }
+    assert_eq!(
+        view.read_volume(VOL, (8 * B) as u64, 4096).unwrap(),
+        [0; 4096]
+    );
 }
 
 #[path = "canonical_block/reuse_crash.rs"]

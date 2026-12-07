@@ -23,17 +23,21 @@ fn read_page(fd: &File, offset: u64, byte: u8) {
     assert_eq!(out.0, [byte; B]);
 }
 
-fn retry_refused(fd: &File, page: &Page) {
-    let deadline = Instant::now() + Duration::from_secs(8);
-    loop {
-        match fd.write_at(&page.0, 0) {
-            Ok(B) => break,
-            Err(e) if e.raw_os_error() == Some(libc::ENOSPC) && Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(5))
-            }
-            other => panic!("no same-fd reuse: {other:?}"),
-        }
-    }
+fn assert_no_inherited_grant(socket: &Path) {
+    let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["block", "reclaim", "status", "--json", "--socket"])
+        .arg(socket)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["available_frames"], 0);
+    assert_eq!(report["slots_examined"], 0);
+    assert_eq!(report["state"], "idle");
 }
 
 #[test]
@@ -44,6 +48,8 @@ fn torn_publication_after_live_slot_reuse_recovers_only_the_flushed_write() {
         Ok("1")
     );
     let t = tempfile::tempdir().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(t.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let path = t.path().join("member");
     let arena = LABEL_AREA_BYTES as usize;
     let end = arena + 46 * B;
@@ -66,18 +72,18 @@ fn torn_publication_after_live_slot_reuse_recovers_only_the_flushed_write() {
         .reference()
         .key;
     drop(p);
-    let (mut owner, dev, sys) = attach(&path, floor);
+    let socket = t.path().join("job.sock");
+    let mut cmd = export_command(&path, VOL, floor, None);
+    cmd.arg("--job-socket").arg(&socket);
+    let (mut owner, dev, sys) = ublk::wait_for_export(Server(cmd.spawn().unwrap()));
+    assert_no_inherited_grant(&socket);
     let fd = direct(&dev);
     drop(dev);
-    // This writer has no append suffix and no inherited grants. The same open
-    // block descriptor must first fail, then succeed by reusing the prefix.
+    // No append space or pre-existing grant. Only a fresh verified mark
+    // under this writer's lock may supply the first request.
     let page = Page([0x33; B]);
-    assert_eq!(
-        fd.write_at(&page.0, 0).unwrap_err().raw_os_error(),
-        Some(libc::ENOSPC)
-    );
     read_page(&fd, 0, 7);
-    retry_refused(&fd, &page);
+    assert_eq!(fd.write_at(&page.0, 0).unwrap(), B);
     let prev = flushes(&sys);
     fd.sync_all().unwrap();
     assert!(flushes(&sys) > prev);
@@ -186,22 +192,21 @@ fn torn_publication_after_live_slot_reuse_recovers_only_the_flushed_write() {
         fs::read(&path).unwrap() == after,
         "read-only recovery changed the member"
     );
+    let socket = t.path().join("next-job.sock");
     let mut cmd = export_command(&path, VOL, g, None);
     cmd.args([
         "--expected-root-digest",
         blake3::Hash::from_bytes(digest).to_hex().as_str(),
-    ]);
+    ])
+    .arg("--job-socket")
+    .arg(&socket);
     let (owner, dev, _) = ublk::wait_for_export(Server(cmd.spawn().unwrap()));
     let fd = direct(&dev);
     read_page(&fd, 0, 0x33);
     read_page(&fd, 2 * B as u64, 0x5a);
+    assert_no_inherited_grant(&socket);
     let replacement = Page([0x44; B]);
-    assert_eq!(
-        fd.write_at(&replacement.0, 0).unwrap_err().raw_os_error(),
-        Some(libc::ENOSPC),
-        "replacement inherited a dead writer's grants"
-    );
-    retry_refused(&fd, &replacement);
+    assert_eq!(fd.write_at(&replacement.0, 0).unwrap(), B);
     fd.sync_all().unwrap();
     drop(fd);
     drop(dev);
@@ -211,9 +216,9 @@ fn torn_publication_after_live_slot_reuse_recovers_only_the_flushed_write() {
     assert_eq!(
         next.stamp().generation.get(),
         g + 2,
-        "one takeover and one retried write"
+        "one takeover and one fresh-owner write"
     );
     assert_eq!(next.read_volume(VOL, 0, B).unwrap(), replacement.0);
     assert_eq!(next.read_volume(VOL, 2 * B as u64, B).unwrap(), [0x5a; B]);
-    eprintln!("{spent} occupied slots overwritten before SIGXFSZ; recovered acknowledged generation {g}, root {}, replacement refused then committed after a fresh scan",blake3::Hash::from_bytes(digest));
+    eprintln!("{spent} occupied slots overwritten before SIGXFSZ; recovered acknowledged generation {g}, root {}, replacement committed only after a fresh scan",blake3::Hash::from_bytes(digest));
 }
