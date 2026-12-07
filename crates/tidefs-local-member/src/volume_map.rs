@@ -95,8 +95,9 @@ fn encode_index(node: Node, pages: &Pages) -> Result<Vec<u8>, Error> {
 /// names the pending data frames (their old entries have already been removed).
 pub(super) struct MapEdit {
     top: Option<Node>,
-    pages: Vec<(Node, bool)>,
-    frames: usize,
+    writes: Vec<Node>,
+    removes: Vec<Node>,
+    trim_levels: bool,
 }
 impl MapEdit {
     pub(super) fn plan(
@@ -104,55 +105,62 @@ impl MapEdit {
         added: impl ExactSizeIterator<Item = u64> + Clone,
         dirty: RangeInclusive<u64>,
     ) -> Self {
+        let mut edit = Self {
+            top: None,
+            writes: Vec::new(),
+            removes: Vec::new(),
+            trim_levels: false,
+        };
         if v.chunks.len() + added.len() <= Tree::Volume.limit() {
-            return Self {
-                top: None,
-                pages: Vec::new(),
-                frames: 1,
-            };
+            return edit;
         }
         let max = v
             .chunks
-            .keys()
-            .copied()
+            .last_key_value()
+            .map(|(&q, _)| q)
+            .into_iter()
             .chain(added.clone())
             .max()
             .expect("nonempty map");
         let top = Node::for_tip(max);
-        let mut level: BTreeSet<_> = v
-            .chunks
-            .keys()
-            .copied()
-            .chain(added)
-            .map(|q| Node::containing(0, q))
-            .collect();
-        let mut pages = Vec::new();
-        let mut frames = 1;
-        for depth in 0..top.level {
-            let next = if depth + 1 < top.level {
-                level
-                    .iter()
-                    .map(|n| Node::containing(depth + 1, n.base))
-                    .collect()
-            } else {
-                BTreeSet::new()
-            };
-            for node in level {
-                let touched = node.end() > *dirty.start() && node.base <= *dirty.end();
-                let write = touched || !v.pages.contains_key(&node);
-                frames += usize::from(write);
-                pages.push((node, write));
+        edit.top = Some(top);
+        let Some((&last, _)) = v.pages.last_key_value() else {
+            // Promotion: every child of the former inline map must be staged,
+            // including leaves outside this request. There are no carried pages.
+            let mut pages = BTreeSet::new();
+            for q in v.chunks.keys().copied().chain(added) {
+                for level in 0..top.level {
+                    pages.insert(Node::containing(level, q));
+                }
             }
-            level = next;
+            edit.writes.extend(pages);
+            return edit;
+        };
+        let old_height = last.level + 1;
+        edit.trim_levels = top.level < old_height;
+        for level in 0..top.level {
+            let mut n = Node::containing(level, *dirty.start());
+            // If the root rises, the former root and any intervening zero-base
+            // ancestors now need child placements of their own.
+            if level >= old_height && n.base != 0 {
+                edit.writes.push(Node { level, base: 0 });
+            }
+            while n.base <= *dirty.end() {
+                let span = n.base..n.end();
+                if v.chunks.range(span.clone()).next().is_some()
+                    || added.clone().any(|q| span.contains(&q))
+                {
+                    edit.writes.push(n);
+                } else if v.pages.contains_key(&n) {
+                    edit.removes.push(n);
+                }
+                n.base = n.end();
+            }
         }
-        Self {
-            top: Some(top),
-            pages,
-            frames,
-        }
+        edit
     }
     pub(super) fn frames(&self) -> usize {
-        self.frames
+        1 + self.writes.len()
     }
 
     pub(super) fn persist(
@@ -162,26 +170,31 @@ impl MapEdit {
         g: NonZeroU64,
         mut stage: impl FnMut(FrameKey, &[u8]) -> Result<FramePlacement, Error>,
     ) -> Result<(), Error> {
-        let mut pages = Pages::new();
-        for (node, write) in self.pages {
-            let placement = if !write {
-                *v.pages.get(&node).ok_or(Error::InvalidVolume)?
+        // v is private to the transaction. A staging error discards it; carried
+        // pages never leave the map or acquire a new physical placement.
+        if self.trim_levels {
+            let top = self.top.expect("indexed map");
+            v.pages.split_off(&top);
+        }
+        for n in self.removes {
+            v.pages.remove(&n);
+        }
+        for n in self.writes {
+            let bytes = if n.level == 0 {
+                encode_leaf(v.chunks.range(n.base..n.end()))?
             } else {
-                let bytes = if node.level == 0 {
-                    encode_leaf(v.chunks.range(node.base..node.end()))?
-                } else {
-                    encode_index(node, &pages)?
-                };
-                stage(node.page_key(id, g), &bytes)?
+                encode_index(n, &v.pages)?
             };
-            pages.insert(node, placement);
+            v.pages.insert(n, stage(n.page_key(id, g), &bytes)?);
         }
         let root = match self.top {
-            Some(top) => encode_index(top, &pages)?,
-            None => encode_leaf(&v.chunks)?,
+            Some(top) => encode_index(top, &v.pages)?,
+            None => {
+                v.pages.clear();
+                encode_leaf(&v.chunks)?
+            }
         };
         v.manifest = stage(key(id, Kind::Metadata, 0, g), &root)?;
-        v.pages = pages;
         Ok(())
     }
 }
