@@ -1456,6 +1456,12 @@ out and committed withdrawal without a device. Console archive SHA-256:
 The focused Rocq checks passed; this is not the final packaged workload,
 ambiguous issuance fault coverage or physical RNIC qualification.
 
+**Taken — session nine (within #2735):** verify cold canonical RXE reads on
+an already attached ublk reader after cutting the elected voter. Use the
+existing VM carrier, require a surviving majority on the original disks and
+separate committed source/sink returns. No writer recovery, wire protocol,
+Pool format, or member allocation work in this slice.
+
 ### Unreleased cutover and removal of unused paths
 
 Removed the unused transport reorder buffer. The receive loop, flow control,
