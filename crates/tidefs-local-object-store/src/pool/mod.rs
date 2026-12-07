@@ -12655,11 +12655,7 @@ impl Pool {
     /// This is the preferred write handle for new code — it derefs to
     /// `&LocalObjectStore` and `&mut LocalObjectStore`.
     pub fn pool_store_mut(&mut self) -> PoolStoreMut<'_> {
-        assert!(
-            !self.read_only,
-            "read-only pool has no mutable store handle"
-        );
-        PoolStoreMut { pool: self }
+        self.primary_store_mut()
     }
     // ------------------------------------------------------------------
     // LOG_DEVICE: separate intent log device
