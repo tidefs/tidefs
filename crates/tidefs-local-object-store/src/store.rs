@@ -12885,20 +12885,29 @@ mod block_device_open_tests {
     fn block_device_open_refuses_corrupt_persisted_dead_object_queue() {
         let dir = tempdir().expect("tempdir");
         let image = create_block_image(&dir);
-        let queue_key = ObjectKey::from_name(DEAD_OBJECT_RECLAIM_QUEUE_OBJECT_NAME.as_bytes());
+        let entry = DeadObjectEntry::new(ReclaimObjectKey([0x61; 32]), [0x73; 16], 1, true, 1);
+        let queue_key = dead_object_reclaim_entry_state_key(entry.object_id);
         let queue_location = {
             let mut store = LocalObjectStore::open_block_device_writable_unbound(
                 &image,
                 StoreOptions::test_fast(),
             )
             .expect("open block image");
-            let encoded = DeadObjectReclaimQueue::new().encode();
             store
-                .put_direct(queue_key, &encoded)
-                .expect("persist valid empty dead-object queue");
+                .put_dead_object_reclaim_entry_state_local(entry)
+                .expect("persist current per-entry reclaim authority");
             store.sync_all().expect("sync valid dead-object queue");
             store.location_of(queue_key).expect("queue location")
         };
+
+        {
+            let healthy = LocalObjectStore::open_block_device(&image, StoreOptions::test_fast())
+                .expect("uncorrupted reclaim authority must reopen");
+            assert_eq!(
+                healthy.dead_object_reclaim_queue.entry(&entry.object_id),
+                Some(entry)
+            );
+        }
 
         let mut file = OpenOptions::new()
             .read(true)
@@ -12924,7 +12933,7 @@ mod block_device_open_tests {
             error,
             StoreError::ChecksumMismatch { .. }
                 | StoreError::InvalidDeadObjectReceipt {
-                    reason: "persisted dead-object reclaim queue is corrupt or unverifiable"
+                    reason: "persisted dead-object reclaim entry is corrupt or unverifiable"
                 }
         ));
     }
