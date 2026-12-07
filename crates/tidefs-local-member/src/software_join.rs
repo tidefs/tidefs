@@ -63,6 +63,10 @@ impl VerifiedJoin {
 }
 
 impl JoinedMember {
+    pub(crate) fn incarnation(&self) -> NonZeroU64 {
+        self.session.id
+    }
+
     pub(crate) fn new(writer: FreshMember) -> Result<Self, Error> {
         // IDs are scoped to private in-process queues. No other process or
         // previous incarnation can post here. This is not a board session ID.

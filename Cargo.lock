@@ -3088,6 +3088,7 @@ dependencies = [
  "libc",
  "rustix",
  "tempfile",
+ "tidefs-background-scheduler",
  "tidefs-canonical-frame",
  "zstd",
 ]

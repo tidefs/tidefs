@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
-use std::{cell::RefCell, path::Path};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
+};
 use tidefs_canonical_frame::DatasetId;
 use tidefs_local_member::{AttachedVolume, Error, MemberIdentity, ReadOnlyVolume, RootExpectation};
 const BLOCK: usize = 4096;
 enum Volume {
     Reader(Box<ReadOnlyVolume>),
-    Writer(Box<RefCell<AttachedVolume>>),
+    Writer(Arc<Mutex<AttachedVolume>>),
 }
 /// One serialized queue, with either shared read custody or exclusive writer ownership.
 pub struct CanonicalVolumeBackend {
@@ -31,7 +34,7 @@ impl CanonicalVolumeBackend {
             Ok,
         )
         .map_err(map)?;
-        Ok(Self::new(Volume::Writer(Box::new(RefCell::new(v))), count))
+        Ok(Self::new(Volume::Writer(Arc::new(Mutex::new(v))), count))
     }
     pub fn open_read_only(
         path: &Path,
@@ -66,11 +69,25 @@ impl CanonicalVolumeBackend {
             last: None,
         }
     }
-    fn writer(&mut self) -> Result<&mut AttachedVolume, BackendError> {
-        match &mut self.volume {
-            Volume::Writer(w) => Ok(w.get_mut()),
+    fn writer(&self) -> Result<MutexGuard<'_, AttachedVolume>, BackendError> {
+        match &self.volume {
+            Volume::Writer(w) => w.lock().map_err(|_| data_error(Error::WriterFenced)),
             Volume::Reader(_) => Err(BackendError::ReadOnly),
         }
+    }
+    pub fn start_pack_service(
+        &self,
+        dir: Arc<tidefs_local_member::PackDirectory>,
+        target: tidefs_local_member::PackTarget,
+        follow: bool,
+    ) -> Result<tidefs_local_member::PackWorker, BackendError> {
+        let Volume::Writer(owner) = &self.volume else {
+            return Err(BackendError::ReadOnly);
+        };
+        tidefs_local_member::PackWorker::start(owner, dir, target, follow).map_err(map)
+    }
+    pub fn pack_read_counts(&self) -> Result<(u64, u64), BackendError> {
+        Ok(self.writer()?.pack_read_counts())
     }
     fn offset(&self, start: usize, len: usize, size: usize) -> Result<u64, BackendError> {
         if size != BLOCK || len % BLOCK != 0 {
@@ -142,7 +159,7 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
         let off = self.offset(start, len, size)?;
         let bytes = match &self.volume {
             Volume::Reader(r) => r.read(off, len),
-            Volume::Writer(w) => w.borrow_mut().read(off, len),
+            Volume::Writer(_) => self.writer()?.read(off, len),
         }
         .map_err(data_error)?;
         Ok(BackendReadResult {

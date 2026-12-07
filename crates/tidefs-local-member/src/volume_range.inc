@@ -7,10 +7,9 @@
         let ord = pos / CHUNK;
         let within = (pos % CHUNK) as usize;
         let take = (end - pos).min(CHUNK - pos % CHUNK) as usize;
-        match v.chunks.get(&ord) {
+        match fetch(ord)? {
             None => out.resize(out.len() + take, 0),
-            Some(p) => {
-                let bytes = reader.read_frame(p)?;
+            Some(bytes) => {
                 out.extend_from_slice(bytes.get(within..within + take).ok_or(Error::InvalidVolume)?);
             }
         }

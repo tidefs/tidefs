@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Non-evicting local pack store. Pathnames are not indexes: only a trusted
+//! pack receipt and independently expected frame reference authorize a read.
+use super::{import, Error, FrameRef, BLOCK, FRAME_BYTES};
+use rustix::fs::{openat, Mode, OFlags};
+use std::{
+    fs::{File, OpenOptions},
+    io::{self, Read},
+    os::unix::fs::{FileExt, OpenOptionsExt},
+    path::Path,
+};
+use tidefs_canonical_frame::verify;
+
+#[path = "pack_retire.rs"]
+mod retire;
+pub use retire::Retirement;
+use retire::{PackPin, Pending};
+use std::sync::{Arc, Mutex};
+#[derive(Clone, Copy, Debug)]
+pub struct PackTarget(u32);
+impl PackTarget {
+    /// Total object bytes, including one header frame. This first profile is bounded to 16 MiB.
+    pub fn from_bytes(bytes: u64) -> Result<Self, Error> {
+        if !(2 * BLOCK..=16 * 1024 * 1024).contains(&bytes) || bytes % BLOCK != 0 {
+            return Err(Error::InvalidPackTarget);
+        }
+        Ok(Self((bytes / BLOCK - 1) as u32))
+    }
+    pub(crate) fn frames(self) -> usize {
+        self.0 as usize
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PackId([u8; 32]);
+impl PackId {
+    pub fn name(self) -> String {
+        format!("{}.tpack", blake3::Hash::from_bytes(self.0).to_hex())
+    }
+}
+#[derive(Clone, Debug)]
+pub struct PackedFrame {
+    pin: Arc<PackPin>,
+    pub(crate) id: PackId,
+    pub(crate) slot: u32,
+    pub(crate) frame: FrameRef,
+}
+impl PackedFrame {
+    pub fn pack(&self) -> PackId {
+        self.id
+    }
+    pub fn slot(&self) -> u32 {
+        self.slot
+    }
+    pub fn expected(&self) -> FrameRef {
+        self.frame
+    }
+}
+/// The operator retains exclusive custody of this directory and its ancestors.
+/// No discovery or adoption by filename. Whole or partial objects
+/// left by failure are not placements. Readers never infer trust from a name.
+pub struct PackDirectory {
+    dir: File,
+    pending: Arc<Pending>,
+    reaper: Mutex<()>,
+    pid: u32,
+}
+impl PackDirectory {
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        let f = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)?;
+        import::local_backing(&f)?;
+        use std::os::unix::fs::MetadataExt;
+        let meta = f.metadata()?;
+        if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o022 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "pack directory must be owned by this user and not writable by group or others",
+            )
+            .into());
+        }
+        import::lock(&f, true)?;
+        Ok(Self {
+            dir: f,
+            pending: Arc::default(),
+            reaper: Mutex::new(()),
+            pid: std::process::id(),
+        })
+    }
+    fn object(&self, id: PackId, flags: OFlags) -> Result<File, Error> {
+        let fd = openat(
+            &self.dir,
+            id.name(),
+            flags | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )
+        .map_err(io::Error::from)?;
+        let f = File::from(fd);
+        if !f.metadata()?.is_file() {
+            return Err(Error::NotRegularFile);
+        }
+        Ok(f)
+    }
+    pub(crate) fn seal(
+        &self,
+        pool: [u8; 16],
+        frames: &[(FrameRef, [u8; FRAME_BYTES])],
+        target: PackTarget,
+    ) -> Result<Vec<PackedFrame>, Error> {
+        if self.pid != std::process::id() {
+            return Err(Error::WriterFenced);
+        }
+        if frames.is_empty() || frames.len() > target.frames() {
+            return Err(Error::InvalidPackTarget);
+        }
+        let count = frames.len() as u32;
+        let mut body = blake3::Hasher::new();
+        for (r, b) in frames {
+            verify(r, b)?;
+            body.update(b);
+        }
+        let mut h = [0; FRAME_BYTES];
+        h[..8].copy_from_slice(b"TIDEPK01");
+        h[8..12].copy_from_slice(&count.to_le_bytes());
+        h[16..32].copy_from_slice(&pool);
+        File::open("/dev/urandom")?.read_exact(&mut h[32..48])?;
+        h[48..80].copy_from_slice(body.finalize().as_bytes());
+        let id = PackId(*blake3::hash(&h).as_bytes());
+        let f = self.object(id, OFlags::CREATE | OFlags::EXCL | OFlags::RDWR)?;
+        for (i, (_, b)) in frames.iter().enumerate() {
+            f.write_all_at(b, (i as u64 + 1) * BLOCK)?;
+        }
+        f.write_all_at(&h, 0)?;
+        f.sync_all()?;
+        self.dir.sync_all()?;
+        let original = f;
+        // Reopen the object by its final identity. A successful write is not a
+        // verified copy. No receipt is returned on partial or uncertain I/O.
+        let (f, actual) = self.checked(id)?;
+        if count != actual {
+            return Err(Error::InvalidPack);
+        }
+        use std::os::unix::fs::MetadataExt;
+        let a = original.metadata()?;
+        let b = f.metadata()?;
+        if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+            return Err(Error::InvalidPack);
+        }
+        let pin = self.pin(id, original, (u64::from(count) + 1) * BLOCK);
+        let mut receipts = Vec::with_capacity(frames.len());
+        let mut observed = blake3::Hasher::new();
+        for (index, (expected, _)) in frames.iter().enumerate() {
+            let slot = index as u32;
+            let place = PackedFrame {
+                pin: pin.clone(),
+                id,
+                slot,
+                frame: *expected,
+            };
+            let b = Self::raw(&f, count, &place)?;
+            observed.update(&b);
+            receipts.push(place);
+        }
+        if observed.finalize().as_bytes() != &h[48..80] {
+            return Err(Error::InvalidPack);
+        }
+        Ok(receipts)
+    }
+    fn checked(&self, id: PackId) -> Result<(File, u32), Error> {
+        let f = self.object(id, OFlags::RDONLY)?;
+        let mut h = [0; FRAME_BYTES];
+        f.read_exact_at(&mut h, 0)?;
+        if blake3::hash(&h).as_bytes() != &id.0
+            || &h[..8] != b"TIDEPK01"
+            || h[12..16] != [0; 4]
+            || h[80..].iter().any(|b| *b != 0)
+        {
+            return Err(Error::InvalidPack);
+        }
+        let count = u32::from_le_bytes(h[8..12].try_into().unwrap());
+        let size = (u64::from(count) + 1) * BLOCK;
+        PackTarget::from_bytes(size)?;
+        if size != f.metadata()?.len() {
+            return Err(Error::InvalidPack);
+        }
+        Ok((f, count))
+    }
+    fn raw(f: &File, count: u32, p: &PackedFrame) -> Result<[u8; FRAME_BYTES], Error> {
+        if p.slot >= count {
+            return Err(Error::InvalidPack);
+        }
+        let mut b = [0; FRAME_BYTES];
+        f.read_exact_at(&mut b, (u64::from(p.slot) + 1) * BLOCK)?;
+        verify(&p.frame, &b)?;
+        Ok(b)
+    }
+    pub(crate) fn read_raw(&self, p: &PackedFrame) -> Result<[u8; FRAME_BYTES], Error> {
+        if !self.owns_pin(&p.pin) {
+            return Err(Error::WriterFenced);
+        }
+        let (f, count) = self.checked(p.id)?;
+        Self::raw(&f, count, p)
+    }
+    pub fn read(&self, p: &PackedFrame) -> Result<Vec<u8>, Error> {
+        let b = self.read_raw(p)?;
+        Ok(b[tidefs_canonical_frame::HEADER_BYTES..][..p.frame.payload_len as usize].to_vec())
+    }
+}

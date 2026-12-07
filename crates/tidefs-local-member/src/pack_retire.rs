@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! No directory enumeration or pathname-based adoption. Only the last strong
+//! pin on an object created in this process can enqueue its original descriptor.
+use super::*;
+use rustix::fs::{statat, unlinkat, AtFlags};
+use std::{
+    collections::VecDeque,
+    os::unix::fs::MetadataExt,
+    sync::{Arc, Mutex, Weak},
+};
+#[derive(Debug)]
+pub(super) struct Candidate {
+    id: PackId,
+    file: File,
+    bytes: u64,
+    unlinked: bool,
+}
+#[derive(Debug, Default)]
+pub(super) struct Pending(Mutex<VecDeque<Candidate>>);
+#[derive(Debug)]
+pub(super) struct PackPin {
+    candidate: Option<Candidate>,
+    queue: Weak<Pending>,
+    pid: u32,
+}
+impl Drop for PackPin {
+    fn drop(&mut self) {
+        if self.pid != std::process::id() {
+            return;
+        }
+        if let (Some(q), Some(c)) = (self.queue.upgrade(), self.candidate.take()) {
+            if let Ok(mut pending) = q.0.lock() {
+                pending.push_back(c);
+            }
+        }
+    }
+}
+#[derive(Debug, Eq, PartialEq)]
+pub enum Retirement {
+    Idle,
+    Unlinked { bytes: u64 },
+    Missing,
+    Refused,
+}
+impl PackDirectory {
+    pub(super) fn pin(&self, id: PackId, file: File, bytes: u64) -> Arc<PackPin> {
+        Arc::new(PackPin {
+            candidate: Some(Candidate {
+                id,
+                file,
+                bytes,
+                unlinked: false,
+            }),
+            queue: Arc::downgrade(&self.pending),
+            pid: self.pid,
+        })
+    }
+    pub(super) fn owns_pin(&self, pin: &PackPin) -> bool {
+        self.pid == std::process::id() && pin.queue.ptr_eq(&Arc::downgrade(&self.pending))
+    }
+    /// Consider at most one object. No foreground lock is held for inspection,
+    /// unlink or directory sync. Retry after an uncertain sync never unlinks
+    /// again. A conflicting name is left intact and no free-space credit issued.
+    pub fn retire_one(&self) -> Result<Retirement, Error> {
+        if self.pid != std::process::id() {
+            return Err(Error::WriterFenced);
+        }
+        let _only = self.reaper.lock().map_err(|_| Error::WriterFenced)?;
+        let Some(mut c) = self
+            .pending
+            .0
+            .lock()
+            .map_err(|_| Error::WriterFenced)?
+            .pop_front()
+        else {
+            return Ok(Retirement::Idle);
+        };
+        let result = self.retire(&mut c);
+        if result.is_err() {
+            self.pending
+                .0
+                .lock()
+                .map_err(|_| Error::WriterFenced)?
+                .push_back(c)
+        }
+        result
+    }
+    fn retire(&self, c: &mut Candidate) -> Result<Retirement, Error> {
+        if !c.unlinked {
+            let name = c.id.name();
+            let found = match statat(&self.dir, &name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(m) => m,
+                Err(rustix::io::Errno::NOENT) => return Ok(Retirement::Missing),
+                Err(e) => return Err(io::Error::from(e).into()),
+            };
+            // Holding the create-time inode prevents reuse of its inode number.
+            // The exclusive directory lock serializes cooperating mutators;
+            // noncooperating directory mutation is outside local admission.
+            let own = c.file.metadata()?;
+            let same = own.dev() == found.st_dev as u64 && own.ino() == found.st_ino as u64;
+            let sole = own.nlink() == 1 && found.st_nlink == 1;
+            let exact = own.len() == c.bytes;
+            let header_ok = || -> Result<bool, Error> {
+                let mut h = [0; FRAME_BYTES];
+                c.file.read_exact_at(&mut h, 0)?;
+                Ok(blake3::hash(&h).as_bytes() == &c.id.0)
+            };
+            if !include!("pack_unlink.in") {
+                return Ok(Retirement::Refused);
+            }
+            unlinkat(&self.dir, name, AtFlags::empty()).map_err(io::Error::from)?;
+            c.unlinked = true;
+        }
+        self.dir.sync_all()?;
+        Ok(Retirement::Unlinked { bytes: c.bytes })
+    }
+}

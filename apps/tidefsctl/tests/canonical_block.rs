@@ -1290,3 +1290,160 @@ fn read_only_volume_beside_retirement_returns_live_bytes_and_holes() {
     expect_refused(command(VOL, false, digest), "has a retirement record");
     assert!(fs::read(&path).unwrap() == image);
 }
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn auxiliary_packs_refresh_retire_and_fall_back_on_the_same_block_fd() {
+    use std::{
+        io::Read,
+        os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+        process::Stdio,
+    };
+    #[repr(align(4096))]
+    struct Pages([u8; 12288]);
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let member = t.path().join("member");
+    let packs = t.path().join("packs");
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(&packs).unwrap();
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 160 * 4096).unwrap();
+    pool.create_volume(VOL, 4 * 4096).unwrap();
+    let mut data = Pages([0x19; 12288]);
+    let floor = pool.write_volume(VOL, 0, &data.0).unwrap().generation.get();
+    drop(pool);
+    let command = |bytes: &str| {
+        let mut c = export_command(&member, VOL, floor, None);
+        c.arg("--pack-copy-dir")
+            .arg(&packs)
+            .args(["--pack-bytes", bytes, "--pack-follow"]);
+        c
+    };
+    let before = fs::read(&member).unwrap();
+    expect_refused(command("4096"), "InvalidPackTarget");
+    assert_eq!(fs::read(&member).unwrap(), before);
+    let log = t.path().join("attach.log");
+    let server = Server(
+        command("12288")
+            .stderr(Stdio::from(File::create(&log).unwrap()))
+            .spawn()
+            .unwrap(),
+    );
+    let (server, dev, _) = ublk::wait_for_export(server);
+    let direct = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
+        .unwrap();
+    let objects = || {
+        fs::read_dir(&packs)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect::<Vec<_>>()
+    };
+    let wait_replacement = |old: &[PathBuf]| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let now = objects();
+            if now.len() == 2
+                && now
+                    .iter()
+                    .all(|p| fs::metadata(p).is_ok_and(|m| m.len() == 12288))
+                && old.iter().all(|p| !p.exists())
+            {
+                return now;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected two refreshed objects, got {now:?}: {}",
+                fs::read_to_string(&log).unwrap()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let mut old = wait_replacement(&[]);
+    let mut got = Pages([0; 12288]);
+    {
+        // A complete name is not an installed map. At most one open of this
+        // inode can still be the packer's own post-create readback. Observe
+        // repeated reads on the actual device reaching that pack before the
+        // first rewrite. Later, the installed map pins both old names until
+        // the successor is installed, so their removal witnesses the turnover.
+        use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+        let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+        inotify::add_watch(&fd, &old[0], WatchFlags::OPEN).unwrap();
+        let mut buf = [std::mem::MaybeUninit::uninit(); 512];
+        let mut events = inotify::Reader::new(&fd, &mut buf);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut opens = 0;
+        while opens < 2 {
+            direct.read_exact_at(&mut got.0, 0).unwrap();
+            assert_eq!(got.0, data.0);
+            match events.next() {
+                Ok(e) => {
+                    assert!(e.events().contains(inotify::ReadFlags::OPEN));
+                    opens += 1;
+                }
+                Err(rustix::io::Errno::WOULDBLOCK) => thread::sleep(Duration::from_millis(5)),
+                Err(e) => panic!("initial pack observation: {e}"),
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no verified device read reached initial pack"
+            );
+        }
+    }
+    for value in 1..=6 {
+        data.0.fill(value);
+        direct.write_all_at(&data.0, 0).unwrap();
+        direct.sync_all().unwrap();
+        old = wait_replacement(&old);
+        direct.read_exact_at(&mut got.0, 0).unwrap();
+        assert_eq!(got.0, data.0);
+    }
+    // Retirement of the previous generation requires installation of the new one.
+    for path in old {
+        fs::remove_file(path).unwrap();
+    }
+    got.0.fill(0);
+    direct.read_exact_at(&mut got.0, 0).unwrap();
+    assert_eq!(got.0, data.0);
+    data.0.fill(0x59);
+    direct.write_all_at(&data.0, 0).unwrap();
+    direct.sync_all().unwrap();
+    drop(direct);
+    drop(dev);
+    stop_export(server);
+    let mut text = String::new();
+    File::open(log).unwrap().read_to_string(&mut text).unwrap();
+    let counts = text
+        .lines()
+        .find(|line| line.starts_with("auxiliary pack reads="))
+        .expect(&text);
+    eprintln!("six same-fd overwrites: {counts}");
+    let count = |key: &str| {
+        counts
+            .split_whitespace()
+            .find_map(|s| s.strip_prefix(key))
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    assert!(
+        count("reads=") >= 24 && count("fallbacks=") >= 4 && count("retired=") >= 12,
+        "{counts}"
+    );
+    let reader = tidefs_local_member::MemberReader::open(&member, ID).unwrap();
+    assert_eq!(
+        reader
+            .recover_pool(floor)
+            .unwrap()
+            .read_volume(VOL, 0, 12288)
+            .unwrap(),
+        data.0
+    );
+}
