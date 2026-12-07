@@ -1549,9 +1549,9 @@ impl BackgroundService for MountedIdleReclaim {
             items_consumed: if slice.preparing {
                 slice.entries_checked.max(1) as u64
             } else {
-                drained
+                drained + u64::from(slice.checkpoint_bytes != 0)
             },
-            bytes_consumed: 0,
+            bytes_consumed: slice.checkpoint_bytes,
             has_more: owner.has_idle_reclaim_work(),
         })
     }

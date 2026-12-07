@@ -12315,6 +12315,30 @@ impl Pool {
     // Maintenance: compaction
     // ------------------------------------------------------------------
 
+    /// Raw checkpoints do not change Pool roots or placement receipts.
+    /// Keep a full local writer roster and process one member per idle slice.
+    pub fn has_raw_online_checkpoint_work(&self) -> bool {
+        !self.read_only
+            && self.allocation_fenced_device_guid.is_none()
+            && self
+                .devices
+                .iter()
+                .all(|device| device.status().state == DeviceState::Online)
+            && self.devices.iter().any(Device::raw_online_checkpoint_due)
+    }
+
+    pub fn checkpoint_one_raw_member_online(&mut self) -> Result<u64> {
+        if !self.has_raw_online_checkpoint_work() {
+            return Ok(0);
+        }
+        for device in &mut self.devices {
+            if device.raw_online_checkpoint_due() {
+                return device.checkpoint_raw_online();
+            }
+        }
+        Ok(0)
+    }
+
     /// Compact all devices, retaining only the given keys.
     pub fn compact_retaining(
         &mut self,

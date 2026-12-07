@@ -4477,6 +4477,24 @@ impl Device {
         }
     }
 
+    pub(crate) fn raw_online_checkpoint_due(&self) -> bool {
+        match self {
+            Self::Single(device) => device.store.raw_online_checkpoint_due(),
+            Self::Compressed(device) => device.inner.raw_online_checkpoint_due(),
+            Self::Encrypted(device) => device.inner.raw_online_checkpoint_due(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn checkpoint_raw_online(&mut self) -> Result<u64> {
+        match self {
+            Self::Single(device) => device.store.checkpoint_raw_online(),
+            Self::Compressed(device) => device.inner.checkpoint_raw_online(),
+            Self::Encrypted(device) => device.inner.checkpoint_raw_online(),
+            _ => Ok(0),
+        }
+    }
+
     /// Returns None when this carrier still requires the regular
     /// receipt-bound cleanup protocol.
     pub(crate) fn retire_deleted_raw_current(&mut self, key: ObjectKey) -> Result<Option<bool>> {

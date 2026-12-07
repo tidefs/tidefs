@@ -2071,6 +2071,7 @@ struct IdleReclaimPreparation {
 pub struct IdleReclaimSlice {
     pub entries_checked: usize,
     pub entries_drained: usize,
+    pub checkpoint_bytes: u64,
     pub preparing: bool,
 }
 
@@ -6579,7 +6580,8 @@ impl PoolDatasetOwner {
     pub fn has_idle_reclaim_work(&self) -> bool {
         self.idle_reclaim
             && self.filesystem.idle_reclaim_error.is_none()
-            && self.reclaim_queue_depth() != 0
+            && (self.reclaim_queue_depth() != 0
+                || self.store.pool().has_raw_online_checkpoint_work())
             && self
                 .store
                 .pool()
@@ -6611,6 +6613,28 @@ impl PoolDatasetOwner {
         if recovery::has_raw_recovery_slot_history(self.store.pool().raw_primary_store()) {
             self.filesystem.idle_reclaim_preparation = None;
             self.filesystem.idle_reclaim_protection = None;
+            return Ok(IdleReclaimSlice::default());
+        }
+        if self.store.pool().has_raw_online_checkpoint_work() {
+            match self.store.pool_mut().checkpoint_one_raw_member_online() {
+                Ok(checkpoint_bytes) if checkpoint_bytes != 0 => {
+                    return Ok(IdleReclaimSlice {
+                        checkpoint_bytes,
+                        ..IdleReclaimSlice::default()
+                    });
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("background-reclaim: mounted checkpoint requires reopen: {error}");
+                    self.filesystem.idle_reclaim_error = Some(error.into());
+                    self.arm_mutation_reopen_fence();
+                    return Err(FileSystemError::MutationRequiresReopen {
+                        operation: "checkpoint mounted raw member",
+                    });
+                }
+            }
+        }
+        if self.reclaim_queue_depth() == 0 {
             return Ok(IdleReclaimSlice::default());
         }
         let pool_generation = self.store.generation();

@@ -753,6 +753,7 @@ pub struct LocalObjectStore {
     pool_bound_block_member: bool,
     raw_span: Option<raw_span::Active>,
     raw_span_transition_uncertain: bool,
+    raw_checkpoint_attempt: Option<u64>,
 }
 pub trait ObjectStore {
     type Scan: Iterator<Item = ObjectKey>;
@@ -2555,6 +2556,7 @@ impl LocalObjectStore {
             pool_bound_block_member: expected_identity.is_some(),
             raw_span: expected_identity.map(|_| active),
             raw_span_transition_uncertain: false,
+            raw_checkpoint_attempt: None,
         };
 
         // Block/regular-file devices persist reclaim authority as named
@@ -2910,6 +2912,7 @@ impl LocalObjectStore {
             pool_bound_block_member: false,
             raw_span: None,
             raw_span_transition_uncertain: false,
+            raw_checkpoint_attempt: None,
         };
         if let Some(payload) = store.get(physical_lifetime_sequence_high_water_key())? {
             if payload.len() != 8 {
@@ -3560,9 +3563,12 @@ impl LocalObjectStore {
             let end = self
                 .raw_span
                 .map_or(self.capacity_bytes(), |active| active.end);
-            let remaining = end
-                .saturating_sub(self.current_offset)
-                .saturating_sub(RECORD_HEADER_LEN_U64);
+            let remaining = if self.raw_span_transition_uncertain {
+                0
+            } else {
+                end.saturating_sub(self.current_offset)
+                    .saturating_sub(RECORD_HEADER_LEN_U64)
+            };
             (
                 self.capacity_bytes()
                     .saturating_sub(Self::block_device_data_start()),
@@ -7687,7 +7693,7 @@ impl LocalObjectStore {
                 self.read_location(*location)?;
             }
             let (raw_checkpoint_bytes, raw_omitted_reclaim_rows) =
-                self.checkpoint_raw_inventory(protected_exact_locations)?;
+                self.checkpoint_raw_inventory(protected_exact_locations, false)?;
             return Ok(StoreRetentionCompactionReport {
                 raw_checkpoint_bytes,
                 raw_omitted_reclaim_rows,
@@ -8208,9 +8214,37 @@ impl LocalObjectStore {
         self.sync_all()
     }
 
+    /// Attempt early enough that the old layout can still carry new writes
+    /// when its largest disjoint gap cannot fit a useful successor.
+    pub(crate) fn raw_online_checkpoint_due(&self) -> bool {
+        !self.read_only
+            && !self.raw_span_transition_uncertain
+            && self.supports_raw_retirement()
+            && self.raw_checkpoint_attempt != Some(self.next_sequence)
+            && self
+                .raw_span
+                .is_some_and(|active| !active.has_empty_checkpoint(self.current_offset))
+            && self
+                .pool_member_append_capacity()
+                .is_some_and(|(capacity, left)| {
+                    left <= capacity / 2
+                        && (!self.retired_raw_births.is_empty() || left <= raw_span::TARGET)
+                })
+    }
+
+    pub(crate) fn checkpoint_raw_online(&mut self) -> Result<u64> {
+        if !self.raw_online_checkpoint_due() {
+            return Ok(0);
+        }
+        self.raw_checkpoint_attempt = Some(self.next_sequence);
+        self.checkpoint_raw_inventory(&[], true)
+            .map(|(bytes, _)| bytes)
+    }
+
     fn checkpoint_raw_inventory(
         &mut self,
         protected_exact_locations: &[ObjectLocation],
+        online: bool,
     ) -> Result<(u64, usize)> {
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
             return Ok((0, 0));
@@ -8259,8 +8293,9 @@ impl LocalObjectStore {
             });
             !versions.is_empty()
         });
+        let mut projected_index = self.index.clone();
         let Some(payload) = raw_inventory::encode(
-            &self.index,
+            &projected_index,
             &projected,
             &retained_retirements,
             self.next_sequence,
@@ -8268,26 +8303,84 @@ impl LocalObjectStore {
         else {
             return Ok((0, 0));
         };
-        let held = self
-            .history
-            .values()
-            .flatten()
-            .map(|record| {
-                let end = record
-                    .record_offset
-                    .checked_add(Self::checked_record_total_len_u64(record.payload_len))
-                    .filter(|&end| end <= self.capacity_bytes())
-                    .ok_or(StoreError::InvalidOptions {
-                        reason: "held raw record leaves member geometry",
-                    })?;
-                Ok(record.record_offset..end)
-            })
-            .collect::<Result<_>>()?;
-        let Some(transition) =
-            active.prepare_checkpoint(self.current_offset, self.capacity_bytes(), payload, held)?
+        let Some(staging) = active.checkpoint_staging_gap(
+            self.current_offset,
+            self.capacity_bytes(),
+            self.raw_checkpoint_locations(&self.history)?,
+        )?
         else {
             return Ok((0, 0));
         };
+        let Some(descriptor) =
+            raw_span::Active::checkpoint_metadata_start(&staging, payload.len() as u64)
+        else {
+            return Ok((0, 0));
+        };
+        let minimum = active.end.saturating_sub(self.current_offset);
+        let mut transition = active.prepare_checkpoint(
+            self.capacity_bytes(),
+            payload,
+            descriptor,
+            self.raw_checkpoint_locations(&projected)?,
+        )?;
+        let mut copies = Vec::new();
+        if online
+            && transition
+                .as_ref()
+                .is_none_or(|t| t.next.end - t.next.start < minimum)
+        {
+            // Pack retained PUTs immediately before the inventory. Start only
+            // if the complete copy fits in predecessor-free space. Preserve
+            // every held address and old record birth, including receipts.
+            let mut end = descriptor;
+            for (key, records) in &mut projected {
+                if self
+                    .snapshot_extent_pin_set
+                    .is_pinned(&ReclaimObjectKey(*key.as_bytes()))
+                {
+                    continue;
+                }
+                for record in records.iter_mut() {
+                    let original = *record;
+                    if exact.contains(&original) {
+                        continue;
+                    }
+                    let len = Self::checked_record_total_len_u64(original.payload_len);
+                    let Some(start) = end.checked_sub(len).filter(|&start| start >= staging.start)
+                    else {
+                        return Ok((0, 0));
+                    };
+                    end = start;
+                    record.record_offset = start;
+                    record.payload_offset = start + RECORD_HEADER_LEN_U64;
+                    if projected_index.get(key) == Some(&original) {
+                        projected_index.insert(*key, *record);
+                    }
+                    copies.push((original, *record));
+                }
+            }
+            let Some(payload) = raw_inventory::encode(
+                &projected_index,
+                &projected,
+                &retained_retirements,
+                self.next_sequence,
+            )?
+            else {
+                return Ok((0, 0));
+            };
+            transition = active.prepare_checkpoint(
+                self.capacity_bytes(),
+                payload,
+                descriptor,
+                self.raw_checkpoint_locations(&projected)?,
+            )?;
+        }
+        let Some(transition) = transition else {
+            return Ok((0, 0));
+        };
+        if online && transition.next.end - transition.next.start < minimum {
+            return Ok((0, 0));
+        }
         let lifetimes = build_receipt_bound_physical_lifetime_index(&projected)?;
         self.ensure_pool_raw_mutation_allowed()?;
         self.repair_raw_span_selector()?;
@@ -8323,15 +8416,84 @@ impl LocalObjectStore {
                 reason: "durable raw prefix does not match checkpoint inventory",
             });
         }
+        for &(from, to) in &copies {
+            self.copy_raw_checkpoint_put(from, to)?;
+        }
+        if !copies.is_empty() {
+            self.current_file.sync_data().map_err(|source| {
+                io_error("sync relocated checkpoint records", &self.root, source)
+            })?;
+            for &(from, to) in &copies {
+                let expected = self.read_location_stored_payload(from)?;
+                if self.read_location_stored_payload(to)? != expected {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "relocated checkpoint record differs after sync",
+                    });
+                }
+            }
+        }
         let checkpoint_bytes = transition.checkpoint_bytes();
         let path = self.root.clone();
         self.sync_with_raw_transition(&path, true, "sync raw member inventory", Some(transition))?;
         // The fallible work above leaves the live index alone. Install the
         // projection only after the two verified selector writes complete.
+        if !copies.is_empty() {
+            self.replace_index(projected_index);
+        }
         self.history = projected;
         self.retired_raw_births = retained_retirements;
         self.receipt_bound_physical_lifetimes = lifetimes;
         Ok((checkpoint_bytes, omitted))
+    }
+
+    fn raw_checkpoint_locations(
+        &self,
+        inventory: &StoreHistory,
+    ) -> Result<Vec<std::ops::Range<u64>>> {
+        inventory
+            .values()
+            .flatten()
+            .map(|record| {
+                let end = record
+                    .record_offset
+                    .checked_add(Self::checked_record_total_len_u64(record.payload_len))
+                    .filter(|&end| end <= self.capacity_bytes())
+                    .ok_or(StoreError::InvalidOptions {
+                        reason: "held raw record leaves member geometry",
+                    })?;
+                Ok(record.record_offset..end)
+            })
+            .collect()
+    }
+
+    fn copy_raw_checkpoint_put(&self, from: ObjectLocation, to: ObjectLocation) -> Result<()> {
+        let (payload, compression_algorithm) = self.read_location_stored_payload(from)?;
+        let record = RecordHeader {
+            format_version: RECORD_FORMAT_VERSION,
+            // A copied PUT is selected by the inventory, never tail replay.
+            raw_window_epoch: 0,
+            kind: RecordKind::Put,
+            sequence: from.sequence,
+            key: from.key,
+            payload_len: from.payload_len,
+            payload_checksum: from.payload_checksum,
+            compression_algorithm,
+        };
+        let mut header = [0; RECORD_HEADER_LEN];
+        encode_header(&mut header, record);
+        let footer = encode_footer(record);
+        let trailer = encode_integrity_trailer_v2(&build_integrity_trailer_v2(
+            record, &header, &payload, &footer,
+        ));
+        let mut bytes =
+            Vec::with_capacity(RECORD_HEADER_LEN + payload.len() + footer.len() + trailer.len());
+        bytes.extend_from_slice(&header);
+        bytes.extend_from_slice(&payload);
+        bytes.extend_from_slice(&footer);
+        bytes.extend_from_slice(&trailer);
+        self.current_file
+            .write_all_at(&bytes, to.record_offset)
+            .map_err(|source| io_error("stage relocated checkpoint record", &self.root, source))
     }
 
     fn repair_raw_span_selector(&mut self) -> Result<()> {

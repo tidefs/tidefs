@@ -124,7 +124,7 @@ pub(super) struct Active {
     selection: Selector,
     pub start: u64,
     pub end: u64,
-    checkpoint_offset: Option<u64>,
+    checkpoint_metadata_end: Option<u64>,
     repair_copy: Option<u64>,
 }
 
@@ -180,7 +180,7 @@ impl Active {
         let mut tip = selection.tip;
         let mut generation = selection.generation;
         let mut checkpoint = None;
-        let mut checkpoint_offset = None;
+        let mut checkpoint_metadata_end = None;
         let mut active_end = limit;
         let mut newer_start = None;
         while generation > 1 {
@@ -215,9 +215,12 @@ impl Active {
                 // A checkpoint ends the chain. Its descriptor owns both the
                 // inventory extent and the only writable interval, not a
                 // physical end inherited from the predecessor's append log.
+                let metadata_end = inventory_end(tip.offset, checkpoint_len)
+                    .filter(|&address| address <= limit)
+                    .ok_or_else(|| invalid("selected raw checkpoint metadata leaves member"))?;
                 if generation != selection.generation
                     || checkpoint_len > MAX_CHECKPOINT_BYTES as u64
-                    || inventory_end(tip.offset, checkpoint_len) != Some(start)
+                    || (tip.offset < end && start < metadata_end)
                     || !valid_window(start, end, limit)
                 {
                     return Err(invalid("selected raw checkpoint window has invalid bounds"));
@@ -230,10 +233,11 @@ impl Active {
                 }
                 active_start = start;
                 active_end = end;
-                checkpoint_offset = Some(tip.offset);
+                checkpoint_metadata_end = Some(metadata_end);
                 checkpoint = Some(Checkpoint {
                     device_end: limit,
-                    reserved: tip.offset..end,
+                    metadata: tip.offset..metadata_end,
+                    window: start..end,
                     payload,
                 });
                 break;
@@ -271,7 +275,7 @@ impl Active {
                 selection,
                 start: active_start,
                 end: active_end,
-                checkpoint_offset,
+                checkpoint_metadata_end,
                 repair_copy: copies
                     .iter()
                     .position(|copy| *copy != Some(selection))
@@ -295,16 +299,16 @@ impl Active {
     }
 
     pub(super) fn epoch(self) -> u64 {
-        self.checkpoint_offset
+        self.checkpoint_metadata_end
             .map_or(0, |_| self.selection.generation)
     }
 
     pub(super) fn has_empty_checkpoint(self, cursor: u64) -> bool {
-        self.checkpoint_offset.is_some() && self.start == cursor
+        self.checkpoint_metadata_end.is_some() && self.start == cursor
     }
 
     pub(super) fn prepare_seal(self, cursor: u64) -> Result<Option<Transition>> {
-        if self.checkpoint_offset.is_some() {
+        if self.checkpoint_metadata_end.is_some() {
             // The selected checkpoint already bounds replay to this window.
             return Ok(None);
         }
@@ -315,22 +319,47 @@ impl Active {
             .map(Some)
     }
 
-    pub(super) fn prepare_checkpoint(
+    pub(super) fn checkpoint_staging_gap(
         self,
         cursor: u64,
         limit: u64,
-        payload: Vec<u8>,
         mut held: Vec<Range<u64>>,
-    ) -> Result<Option<Transition>> {
+    ) -> Result<Option<Range<u64>>> {
         let stop = cursor
             .checked_add(RECORD_HEADER_LEN_U64)
             .filter(|&stop| self.start <= cursor && stop <= self.end)
             .ok_or_else(|| invalid("raw predecessor has no valid stop header address"))?;
-        // Before the first checkpoint all prior descriptors and stop headers
-        // are in the consumed prefix. Afterwards the predecessor needs just
-        // its inventory, tail, stop header, and the put locations above.
-        held.push(self.checkpoint_offset.unwrap_or(DATA_START)..stop);
-        let Some((descriptor, window)) = reserve_window(limit, payload.len() as u64, held) else {
+        if let Some(metadata_end) = self.checkpoint_metadata_end {
+            held.push(self.selection.tip.offset..metadata_end);
+            held.push(self.start..stop);
+        } else {
+            held.push(DATA_START..stop);
+        }
+        Ok(largest_gap(limit, held))
+    }
+
+    pub(super) fn checkpoint_metadata_start(staging: &Range<u64>, payload_len: u64) -> Option<u64> {
+        staging
+            .end
+            .checked_sub(inventory_end(0, payload_len)?)
+            .filter(|&start| start >= staging.start)
+    }
+
+    pub(super) fn prepare_checkpoint(
+        self,
+        limit: u64,
+        payload: Vec<u8>,
+        descriptor: u64,
+        mut retained: Vec<Range<u64>>,
+    ) -> Result<Option<Transition>> {
+        // Metadata and copied records are staged in predecessor-free
+        // space. The new append window is merely named, never written
+        // until both copies verify. Old bytes in it cannot match its epoch.
+        let Some(end) = inventory_end(descriptor, payload.len() as u64) else {
+            return Ok(None);
+        };
+        retained.push(descriptor..end);
+        let Some(window) = largest_gap(limit, retained) else {
             return Ok(None);
         };
         self.transition(descriptor, window.clone(), window, payload)
@@ -349,7 +378,14 @@ impl Active {
             .generation
             .checked_add(1)
             .ok_or_else(|| invalid("raw span generation exhausted"))?;
-        let checkpoint_offset = (!payload.is_empty()).then_some(offset);
+        let checkpoint_metadata_end = if payload.is_empty() {
+            None
+        } else {
+            Some(
+                inventory_end(offset, payload.len() as u64)
+                    .ok_or_else(|| invalid("raw checkpoint metadata end overflows"))?,
+            )
+        };
         let mut bytes = [0; DESCRIPTOR_LEN];
         bytes[..8].copy_from_slice(DESCRIPTOR_MAGIC);
         bytes[8..16].copy_from_slice(&generation.to_le_bytes());
@@ -371,7 +407,7 @@ impl Active {
                 selection: Selector { generation, tip },
                 start: window.start,
                 end: window.end,
-                checkpoint_offset,
+                checkpoint_metadata_end,
                 repair_copy: None,
             },
             payload,
@@ -405,24 +441,19 @@ fn valid_window(start: u64, end: u64, limit: u64) -> bool {
         && end.checked_sub(start).is_some_and(|len| len >= ALIGN)
 }
 
-fn reserve_window(
-    limit: u64,
-    inventory_len: u64,
-    mut held: Vec<Range<u64>>,
-) -> Option<(u64, Range<u64>)> {
-    let mut best: Option<(u64, Range<u64>)> = None;
+fn largest_gap(limit: u64, mut held: Vec<Range<u64>>) -> Option<Range<u64>> {
+    let mut best: Option<Range<u64>> = None;
     let mut cursor = DATA_START;
     held.sort_unstable_by_key(|range| range.start);
     for next in held.into_iter().chain([limit..limit]) {
+        let start = cursor.checked_next_multiple_of(ALIGN)?;
         let end = next.start.min(limit) / ALIGN * ALIGN;
-        let descriptor = cursor.checked_next_multiple_of(ALIGN)?;
-        let start = inventory_end(descriptor, inventory_len)?;
         if valid_window(start, end, limit)
             && best
                 .as_ref()
-                .is_none_or(|(_, window)| window.end - window.start < end - start)
+                .is_none_or(|window| window.end - window.start < end - start)
         {
-            best = Some((descriptor, start..end));
+            best = Some(start..end);
         }
         cursor = cursor.max(next.end);
     }
@@ -431,7 +462,8 @@ fn reserve_window(
 
 pub(super) struct Checkpoint {
     pub device_end: u64,
-    pub reserved: Range<u64>,
+    pub metadata: Range<u64>,
+    pub window: Range<u64>,
     pub payload: Vec<u8>,
 }
 
@@ -447,12 +479,15 @@ impl Transition {
     }
 
     pub(super) fn stage(&self, file: &File, path: &Path) -> Result<()> {
+        // A selected inventory can name a write range overlapping old
+        // records: only virgin serial seals may clear the successor early.
         if !self.payload.is_empty() {
             file.write_all_at(&self.payload, self.next.selection.tip.offset + ALIGN)
                 .map_err(|source| io_error("write raw checkpoint", path, source))?;
+        } else {
+            file.write_all_at(&[0; RECORD_HEADER_LEN_U64 as usize], self.next.start)
+                .map_err(|source| io_error("initialize raw span successor", path, source))?;
         }
-        file.write_all_at(&[0; RECORD_HEADER_LEN_U64 as usize], self.next.start)
-            .map_err(|source| io_error("initialize raw span successor", path, source))?;
         file.write_all_at(&self.bytes, self.next.selection.tip.offset)
             .map_err(|source| io_error("write raw span descriptor", path, source))
     }
@@ -466,11 +501,13 @@ impl Transition {
                 return Err(invalid("raw checkpoint changed after sync"));
             }
         }
-        let mut successor = [0; RECORD_HEADER_LEN_U64 as usize];
-        file.read_exact_at(&mut successor, self.next.start)
-            .map_err(|source| io_error("verify raw span successor", path, source))?;
-        if successor.iter().any(|byte| *byte != 0) {
-            return Err(invalid("raw span successor was not empty after sync"));
+        if self.payload.is_empty() {
+            let mut successor = [0; RECORD_HEADER_LEN_U64 as usize];
+            file.read_exact_at(&mut successor, self.next.start)
+                .map_err(|source| io_error("verify raw span successor", path, source))?;
+            if successor.iter().any(|byte| *byte != 0) {
+                return Err(invalid("raw span successor was not empty after sync"));
+            }
         }
         let mut observed = [0; DESCRIPTOR_LEN];
         file.read_exact_at(&mut observed, self.next.selection.tip.offset)
@@ -510,4 +547,62 @@ fn write_selector(
         return Err(invalid("raw span selector failed verification after sync"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod checkpoint_activation_tests {
+    use super::*;
+
+    #[test]
+    fn detached_checkpoint_never_clears_the_predecessors_records_before_selection() {
+        let file = tempfile::tempfile().unwrap();
+        let path = Path::new("checkpoint member");
+        let limit = DATA_START + 64 * ALIGN;
+        file.set_len(limit).unwrap();
+        let id = BlockStoreIdentity {
+            pool_guid: [1; 16],
+            device_guid: [2; 16],
+        };
+        Active::initialize(&file, path, id).unwrap();
+        let (old, _, _) = Active::recover(&file, path, id, limit).unwrap();
+        let cursor = DATA_START + 58 * ALIGN;
+        let original = [0x73; RECORD_HEADER_LEN_U64 as usize];
+        file.write_all_at(&original, DATA_START).unwrap();
+        let staging = old
+            .checkpoint_staging_gap(cursor, limit, Vec::new())
+            .unwrap()
+            .unwrap();
+        let payload = vec![0x31; ALIGN as usize];
+        let descriptor = Active::checkpoint_metadata_start(&staging, payload.len() as u64).unwrap();
+        let transition = old
+            .prepare_checkpoint(limit, payload.clone(), descriptor, Vec::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(transition.next.start, DATA_START);
+        assert!(descriptor > cursor);
+        transition.stage(&file, path).unwrap();
+        file.sync_data().unwrap();
+
+        let (still_old, _, inventory) = Active::recover(&file, path, id, limit).unwrap();
+        assert_eq!(still_old.selection, old.selection);
+        assert!(inventory.is_none());
+        let mut observed = [0; RECORD_HEADER_LEN_U64 as usize];
+        file.read_exact_at(&mut observed, DATA_START).unwrap();
+        assert_eq!(observed, original);
+
+        let selected = transition.next.selection;
+        write_selector(&file, path, selected, id, selected.first_copy_offset()).unwrap();
+        let (mut current, _, inventory) = Active::recover(&file, path, id, limit).unwrap();
+        assert_eq!(current.selection, selected);
+        assert_eq!(inventory.unwrap().payload, payload);
+        assert!(current.repair_copy.is_some());
+        file.read_exact_at(&mut observed, DATA_START).unwrap();
+        assert_eq!(observed, original);
+        current.repair_if_needed(&file, path).unwrap();
+        assert!(Active::recover(&file, path, id, limit)
+            .unwrap()
+            .0
+            .repair_copy
+            .is_none());
+    }
 }

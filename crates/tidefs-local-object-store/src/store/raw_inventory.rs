@@ -77,7 +77,9 @@ pub(super) fn decode(
             .ok_or_else(|| invalid("raw checkpoint record address overflows"))?;
         if record_offset < raw_span::DATA_START
             || end > checkpoint.device_end
-            || (record_offset < checkpoint.reserved.end && checkpoint.reserved.start < end)
+            || [&checkpoint.metadata, &checkpoint.window]
+                .into_iter()
+                .any(|range| record_offset < range.end && range.start < end)
             || sequence == 0
             || sequence >= next_sequence
             || !sequences.insert(sequence)
