@@ -4162,6 +4162,63 @@ mod tests {
     }
 
     #[test]
+    fn refused_entry_or_head_keeps_old_replay_prefix_and_fences_owner() {
+        use tidefs_local_object_store::{FaultInjectionConfig, StoreOptions};
+
+        for head_only in [false, true] {
+            let root = tempfile::tempdir().expect("directory member");
+            let open = || {
+                LocalObjectStore::open_with_options(root.path(), StoreOptions::test_fast())
+                    .expect("open member")
+            };
+            let mut store = open();
+            let mut log = IntentLog::new();
+            sync_write_entry(&mut log, &mut store, 0);
+            log.flush(&mut store).expect("seal old prefix");
+            sync_write_entry(&mut log, &mut store, 1);
+            let record = try_encode_intent_log_entry(&log.entries[1]).expect("encode entry");
+            let old = try_encode_intent_log_entry(&log.entries[0]).expect("encode old entry");
+            let mut fault = FaultInjectionConfig::off();
+            fault.enospc_after_bytes =
+                Some((old.len() + 8 + if head_only { record.len() } else { 0 }) as u64);
+            store.enable_fault_injection(fault);
+            assert!(matches!(
+                log.flush(&mut store),
+                Err(FileSystemError::Store(StoreError::NoSpace))
+            ));
+            assert!(log.requires_reopen());
+            assert_eq!(log.pending_flush_count(), 1);
+            assert!(matches!(
+                log.flush(&mut store),
+                Err(FileSystemError::MutationRequiresReopen { .. })
+            ));
+            assert!(matches!(
+                log.clear(&mut store),
+                Err(FileSystemError::MutationRequiresReopen { .. })
+            ));
+            drop(store);
+            let mut store = open();
+            assert_eq!(
+                store.get(intent_log_entry_object_key(1)).unwrap().is_some(),
+                head_only
+            );
+            let mut log = IntentLog::load(&store).expect("load old gap-free prefix");
+            assert_eq!(log.next_entry_id(), 1);
+            assert_eq!(log.len(), 1);
+            sync_write_entry(&mut log, &mut store, 17);
+            log.flush(&mut store)
+                .expect("publish a different entry under the reusable key");
+            drop(store);
+            let store = open();
+            let replay = IntentLog::load(&store).expect("load extended gap-free prefix");
+            assert_eq!(replay.len(), 2);
+            assert!(
+                matches!(replay.entries[1].entry_kind, IntentLogEntryKind::SyncWriteRange { inode_id, .. } if inode_id == InodeId::new(117))
+            );
+        }
+    }
+
+    #[test]
     fn auto_flush_on_batch_threshold() {
         let (mut store, _dir) = test_store();
         let mut log = IntentLog::with_config(IntentLogConfig {
