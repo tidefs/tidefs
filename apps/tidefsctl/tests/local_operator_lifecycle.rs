@@ -131,6 +131,168 @@ impl Drop for Pool<'_> {
 }
 
 #[test]
+#[ignore = "requires root, Linux device-mapper linear/error targets, and /dev/fuse"]
+fn mounted_read_only_recovers_with_one_unreadable_raw_selector() {
+    use std::os::unix::fs::FileExt;
+
+    const BYTES: u64 = 128 << 20;
+    struct LoopDevice(String);
+    impl Drop for LoopDevice {
+        fn drop(&mut self) {
+            success(
+                Command::new("losetup")
+                    .args(["-d", &self.0])
+                    .output()
+                    .unwrap(),
+            );
+        }
+    }
+    struct Mapping(String);
+    impl Mapping {
+        fn table(&self, action: &str, table: &str) {
+            success(
+                Command::new("dmsetup")
+                    .args([action, &self.0, "--table", table])
+                    .output()
+                    .unwrap(),
+            );
+            if action == "reload" {
+                success(
+                    Command::new("dmsetup")
+                        .args(["resume", &self.0])
+                        .output()
+                        .unwrap(),
+                );
+            }
+        }
+    }
+    impl Drop for Mapping {
+        fn drop(&mut self) {
+            success(
+                Command::new("dmsetup")
+                    .args(["remove", &self.0])
+                    .output()
+                    .unwrap(),
+            );
+        }
+    }
+
+    let work = tempfile::tempdir().unwrap();
+    let image = work.path().join("member.img");
+    File::create_new(&image).unwrap().set_len(BYTES).unwrap();
+    let device = LoopDevice(
+        String::from_utf8(success(
+            Command::new("losetup")
+                .args(["--find", "--show"])
+                .arg(&image)
+                .output()
+                .unwrap(),
+        ))
+        .unwrap()
+        .trim()
+        .to_owned(),
+    );
+    let name = format!(
+        "tidefs-selector-{}",
+        work.path().file_name().unwrap().to_string_lossy()
+    );
+    let path = PathBuf::from("/dev/mapper").join(&name);
+    let sectors = BYTES / 512;
+    let table = |first: u64, count: u64| format!("{first} {count} linear {} {first}", device.0);
+    success(
+        Command::new("dmsetup")
+            .args(["create", &name, "--table", &table(0, sectors)])
+            .output()
+            .unwrap(),
+    );
+    let mapping = Mapping(name);
+    success(
+        Command::new("blockdev")
+            .args(["--setra", "0"])
+            .arg(&path)
+            .output()
+            .unwrap(),
+    );
+    let mut pool = Pool::new(work.path(), "selector");
+    pool.member = path.clone();
+    let created = json(
+        ctl()
+            .args(["pool", "create", &pool.name, "--no-mount", "--devices"])
+            .arg(&path),
+    );
+    assert_eq!(created["state"], "EXPORTED");
+    pool.mount_again(&[]);
+
+    let guard = pool.mount.join("guard");
+    let mut data = vec![0_u8; 12 << 20];
+    let mut word = 0xb55a_a51e_b451_0eff_u64;
+    for chunk in data.chunks_exact_mut(8) {
+        word ^= word << 13;
+        word ^= word >> 7;
+        word ^= word << 17;
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+    fs::write(&guard, &data).unwrap();
+    File::open(&guard).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    let recent = pool.mount.join("after-selector");
+    fs::write(&recent, b"committed after span change").unwrap();
+    File::open(&recent).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+    // Find both sectors in the disposable image, then fault 4 KiB at a time.
+    let raw = File::open(&image).unwrap();
+    let mut prefix = vec![0; 1 << 20];
+    raw.read_exact_at(&mut prefix, 0).unwrap();
+    let copies = prefix
+        .chunks_exact(4096)
+        .enumerate()
+        .filter(|(_, block)| &block[..8] == b"TFRAWSEL")
+        .map(|(index, block)| (index as u64 * 8, &block[8..88]))
+        .collect::<Vec<_>>();
+    let [(first, left), (second, right)] = copies.as_slice() else {
+        panic!("expected two raw selector copies")
+    };
+    assert_eq!(second - first, 8);
+    assert_eq!(left, right);
+    assert!(
+        u64::from_le_bytes(left[..8].try_into().unwrap()) > 1,
+        "test did not seal a span"
+    );
+
+    for failed in [*first, *second] {
+        let next = failed + 8;
+        mapping.table(
+            "reload",
+            &format!(
+                "{}\n{failed} 8 error\n{}",
+                table(0, failed),
+                table(next, sectors - next)
+            ),
+        );
+        let dm = File::open(&path).unwrap();
+        let mut bytes = [0; 88];
+        assert_eq!(
+            dm.read_exact_at(&mut bytes, failed * 512)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EIO)
+        );
+        let good = if failed == *first { *second } else { *first };
+        dm.read_exact_at(&mut bytes, good * 512).unwrap();
+        assert_eq!(&bytes[..8], b"TFRAWSEL");
+        drop(dm);
+        pool.mount_again(&["--read-only"]);
+        assert_eq!(fs::read(&guard).unwrap(), data);
+        assert_eq!(fs::read(&recent).unwrap(), b"committed after span change");
+        pool.export();
+        assert!(pool.child.take().unwrap().wait().unwrap().success());
+    }
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn create_mounts_and_unqualified_inventory_follows_live_owners() {
     // Never recursively delete the contents of a stuck test mount on failure.
