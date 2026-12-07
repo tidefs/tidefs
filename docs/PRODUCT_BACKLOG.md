@@ -31,6 +31,12 @@ it does not establish kernel, media, carrier, or performance behavior.
 
 ### Local filesystem: repeat the source-tree gate
 
+**Taken — session five:** reduce repeated authenticated inode and directory
+object reads during cold ordinary FUSE reopen. Scope: the committed namespace
+load and validation in `recovery.rs`, with matched recovery timing and exact
+source-tree readback. This excludes the foreground `persistence.rs` commit
+path, idle reclaim, write admission, and member placement or reuse.
+
 **Taken — session eight:** keep ordinary FUSE reads responsive during idle
 filesystem reclaim after owner recovery. Scope: the mounted idle protection
 walk and its owner-lock lifetime, plus a mounted read/recovery comparison.
