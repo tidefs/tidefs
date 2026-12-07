@@ -773,6 +773,19 @@ base. No guest power cut or performance qualification was run. Connect
 semantic and placement retirement and schedule checkpoint work under ordinary
 load before claiming a stable-capacity operator path.
 
+`a6747713c` lets a committed filesystem deletion retire the exact raw
+payload and receipt records on supported Pool members. An ordinary DELETE
+still only hides the key. An exact hold survives a retirement and reopen;
+a later PUT of the same key is not retired. In `f35e8f4de`, ordinary FUSE
+created and synced a file, unlinked it, and exported. An explicit member
+checkpoint omitted that file's old payload. The read-only mount and snapshot
+extraction both returned the guard bytes unchanged. Six mounted and two
+ordinary named ublk regressions passed on the same VM build. The ublk
+exhaustion test still refused overwrite 60 and recovered the last flush.
+Next: run checkpoint turnover while mounted, with no export/remount to make
+progress. Named volume overwrites still need semantic retirement; the guest
+power-cut and matched performance gates are open.
+
 `fac1194b` binds each ordinary Pool commit to the recovered per-member
 record sequence rather than a byte offset that could move backwards on reuse.
 Replay stops at a stale record or a PUT missing its matching footer on the
