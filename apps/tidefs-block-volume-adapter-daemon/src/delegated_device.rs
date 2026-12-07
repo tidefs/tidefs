@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Fresh Linux ublk attachment for one exclusively mediated writer. Library
 //! entry point; no implicit certificate enrollment or reopening an old device.
-use crate::{storage_backend::*, ublk_control_open::run_ublk_live_device};
+use crate::{storage_backend::*, ublk_control_open::run_delegated_ublk_device};
 use std::{
     cell::Cell,
     io,
@@ -178,10 +178,9 @@ fn serve_observed(
                 thread::sleep(Duration::from_millis(100));
             }
         });
-        let result =
-            run_ublk_live_device(None, dev, shutdown, false, 1, 1, 30).map_err(io::Error::other);
+        let result = run_delegated_ublk_device(dev, shutdown).map_err(io::Error::other);
         drop(guard);
-        result.map(|_| ())
+        result
     })
 }
 struct Stop(Arc<AtomicBool>);

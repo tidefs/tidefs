@@ -23,6 +23,7 @@ pub const UBLK_CMD_GET_FEATURES: u8 = 0x13;
 pub const UBLK_CMD_DEL_DEV_ASYNC: u8 = 0x14;
 pub const UBLK_CMD_UPDATE_SIZE: u8 = 0x15;
 pub const UBLK_CMD_QUIESCE_DEV: u8 = 0x16;
+pub const UBLK_CMD_TRY_STOP_DEV: u8 = 0x17;
 
 pub const UBLK_IO_FETCH_REQ: u8 = 0x20;
 pub const UBLK_IO_COMMIT_AND_FETCH_REQ: u8 = 0x21;
@@ -621,6 +622,7 @@ impl UblkFeatureFlags {
     pub const QUIESCE: Self = Self(1_u64 << 12);
     pub const PER_IO_DAEMON: Self = Self(1_u64 << 13);
     pub const BUF_REG_OFF_DAEMON: Self = Self(1_u64 << 14);
+    pub const SAFE_STOP_DEV: Self = Self(1_u64 << 17);
 
     #[must_use]
     pub const fn bits(self) -> u64 {
@@ -744,6 +746,7 @@ pub enum UblkCtrlCommand {
     QuiesceDev,
     UpdateSize,
     StopDev,
+    TryStopDev,
     DelDev,
     StartUserRecovery,
     EndUserRecovery,
@@ -763,6 +766,7 @@ impl UblkCtrlCommand {
             Self::QuiesceDev => UBLK_CMD_QUIESCE_DEV,
             Self::UpdateSize => UBLK_CMD_UPDATE_SIZE,
             Self::StopDev => UBLK_CMD_STOP_DEV,
+            Self::TryStopDev => UBLK_CMD_TRY_STOP_DEV,
             Self::DelDev => UBLK_CMD_DEL_DEV,
             Self::StartUserRecovery => UBLK_CMD_START_USER_RECOVERY,
             Self::EndUserRecovery => UBLK_CMD_END_USER_RECOVERY,
@@ -782,6 +786,7 @@ impl UblkCtrlCommand {
             Self::QuiesceDev => "QUIESCE_DEV",
             Self::UpdateSize => "UPDATE_SIZE",
             Self::StopDev => "STOP_DEV",
+            Self::TryStopDev => "TRY_STOP_DEV",
             Self::DelDev => "DEL_DEV",
             Self::StartUserRecovery => "START_USER_RECOVERY",
             Self::EndUserRecovery => "END_USER_RECOVERY",
@@ -800,6 +805,7 @@ impl UblkCtrlCommand {
             | Self::QuiesceDev
             | Self::UpdateSize
             | Self::StopDev
+            | Self::TryStopDev
             | Self::StartUserRecovery
             | Self::EndUserRecovery
             | Self::DelDev => ioctl_read_write(self.number(), size_of::<UblkSrvCtrlCmd>()),
@@ -1221,6 +1227,8 @@ mod tests {
         assert_eq!(UblkCtrlCommand::QuiesceDev.number(), UBLK_CMD_QUIESCE_DEV);
         assert_eq!(UblkCtrlCommand::UpdateSize.number(), UBLK_CMD_UPDATE_SIZE);
         assert_eq!(UblkCtrlCommand::StopDev.number(), UBLK_CMD_STOP_DEV);
+        assert_eq!(UblkCtrlCommand::TryStopDev.request().raw(), 0xc020_7517);
+        assert_eq!(UblkFeatureFlags::SAFE_STOP_DEV.bits(), 1 << 17);
         assert_eq!(UblkCtrlCommand::DelDev.number(), UBLK_CMD_DEL_DEV);
     }
 

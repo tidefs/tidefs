@@ -104,6 +104,29 @@ Proof. apply stranded_after_any_observations. Qed.
 Theorem stranded_observer_never_emits q obs : emit_close q Stranded obs=q.
 Proof. destruct obs; reflexivity. Qed.
 
+(* Kernel TRY_STOP_DEV serializes against open. EBUSY and an expired
+   wait supply no KernelClean observation. This says nothing about bytes
+   copied out of a descriptor and kept by a different consumer. *)
+Definition stop_observation (openers : nat) (within_budget : bool) :=
+  match within_budget, openers with
+  | true, 0 => Some KernelClean
+  | true, S _ => None
+  | false, _ => Some KernelFailed
+  end.
+
+Theorem retained_opener_cannot_advance openers :
+  stop_observation (S openers) true = None.
+Proof. reflexivity. Qed.
+
+Theorem try_stop_needs_zero_openers openers budget :
+  stop_observation openers budget = Some KernelClean -> openers = 0 /\ budget = true.
+Proof. destruct budget, openers; simpl; try discriminate; auto. Qed.
+
+Theorem expired_opener_wait_strands openers es :
+  stop_observation openers false = Some KernelFailed /\
+  fold_left observe es (observe Serving KernelFailed) = Stranded.
+Proof. split; [reflexivity | apply failed_kernel_drain_stays_stranded]. Qed.
+
 (* The read-only RPC consults one replica's applied history. A successful
    Written result supplies ExactReply. Refused mutations cannot yield a clean
    successful device drain; this projection models only the success path. *)

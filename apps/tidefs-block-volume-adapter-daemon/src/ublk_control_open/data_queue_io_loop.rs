@@ -4,7 +4,12 @@ use super::*;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use tidefs_block_volume_adapter_ublk_control_runtime::{
+    issue_try_stop_dev, UblkControlStopDevError,
+};
+use tidefs_ublk_abi::UblkFeatureFlags;
 
 use crate::storage_backend::BlockVolumeStorageBackend;
 use crate::ublk_completion::{UblkCompletionOperationKind, UblkCompletionTrace};
@@ -37,6 +42,7 @@ type Notify<'a> = &'a mut dyn FnMut(FixedDeviceReceipt) -> io::Result<()>;
 struct UblkDataQueueIoLoopConfig<'a> {
     ready: Option<Notify<'a>>,
     publish_disk: Option<PublishUblkDisk<'a>>,
+    require_no_openers: bool,
     initial_probe_blocks: Option<usize>,
     reconnect_device: Option<&'a UblkDiskIncarnation>,
     max_iterations: Option<u32>,
@@ -119,19 +125,37 @@ fn poll_data_queue(
     }
 }
 
-// Opening a block device can wait on partition I/O. Stop the diagnostic or
-// private probe on a control task while its queue owner retires remaining requests
-// without touching the image. Keep the control fd alive until STOP returns.
+// Opening a block device can wait on partition I/O. Keep draining
+// driver tags without dispatching more storage work while the stop task runs.
 fn stop_and_retire_tags(
     control: std::os::fd::BorrowedFd<'_>,
     id: u32,
     runtime: &mut tidefs_block_volume_adapter_ublk_control_runtime::UblkDataQueueRuntime,
     queues: u16,
     depth: u16,
+    safe_stop_deadline: Option<Instant>,
 ) -> io::Result<()> {
     std::thread::scope(|scope| {
         let stop = scope.spawn(move || {
-            issue_stop_dev(control, UblkControlStopDevInput::from_kernel_dev_id(id))
+            let input = UblkControlStopDevInput::from_kernel_dev_id(id);
+            let Some(deadline) = safe_stop_deadline else {
+                return issue_stop_dev(control, input)
+                    .map(|_| ())
+                    .map_err(|e| io::Error::other(format!("STOP_DEV: {e:?}")));
+            };
+            while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                match issue_try_stop_dev(control, input) {
+                    Ok(_) => return Ok(()),
+                    Err(UblkControlStopDevError::UblkCommandErrno(libc::EBUSY)) => {
+                        std::thread::sleep(remaining.min(UBLK_DATA_QUEUE_SHUTDOWN_POLL));
+                    }
+                    Err(e) => return Err(io::Error::other(format!("TRY_STOP_DEV: {e:?}"))),
+                }
+            }
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Linux block openers prevented TRY_STOP_DEV",
+            ))
         });
         while !stop.is_finished() {
             poll_data_queue(runtime)?;
@@ -165,9 +189,7 @@ fn stop_and_retire_tags(
             }
         }
         stop.join()
-            .map_err(|_| io::Error::other("STOP_DEV task failed"))?
-            .map(|_| ())
-            .map_err(|e| io::Error::other(format!("STOP_DEV: {e:?}")))
+            .map_err(|_| io::Error::other("ublk stop task failed"))?
     })
 }
 
@@ -210,6 +232,7 @@ pub fn run_pool_ublk_live_device<'a>(
         UblkDataQueueIoLoopConfig {
             ready: None,
             publish_disk,
+            require_no_openers: false,
             initial_probe_blocks: None,
             reconnect_device,
             max_iterations: None,
@@ -224,6 +247,36 @@ pub fn run_pool_ublk_live_device<'a>(
         .clean_close_result(backend.is_read_only())
         .map_err(|error| AppError::new(format!("unclean ublk close: {error}")))?;
     Ok(report)
+}
+
+/// Serve a fresh delegated disk; a successful close requires no retained Linux openers.
+#[cfg(feature = "delegated-volume")]
+pub(crate) fn run_delegated_ublk_device(
+    backend: &mut dyn BlockVolumeStorageBackend,
+    shutdown: Arc<AtomicBool>,
+) -> Result<(), AppError> {
+    if backend.fresh_only_max_io().is_none() {
+        return Err(AppError::new("delegated block device must be fresh-only"));
+    }
+    let report = run_ublk_data_queue_io_loop_impl(
+        backend,
+        UblkDataQueueIoLoopConfig {
+            ready: None,
+            publish_disk: None,
+            require_no_openers: true,
+            initial_probe_blocks: None,
+            reconnect_device: None,
+            max_iterations: None,
+            shutdown: Some(shutdown),
+            io_uring_enabled: false,
+            nr_hw_queues: 1,
+            queue_depth: 1,
+            drain_deadline_secs: 30,
+        },
+    )?;
+    report
+        .clean_close_result(backend.is_read_only())
+        .map_err(AppError::new)
 }
 
 /// Run one private read-only probe; the observer opens the checked disk on a
@@ -280,6 +333,7 @@ pub(super) fn inspect_private_image<T: Send>(
             UblkDataQueueIoLoopConfig {
                 ready: Some(&mut notify),
                 publish_disk: None,
+                require_no_openers: false,
                 initial_probe_blocks,
                 reconnect_device: None,
                 max_iterations: None,
@@ -315,6 +369,7 @@ pub fn run_ublk_data_queue_io_loop_boundary(
         UblkDataQueueIoLoopConfig {
             ready: None,
             publish_disk: None,
+            require_no_openers: false,
             initial_probe_blocks: None,
             reconnect_device,
             max_iterations: Some(max_iterations),
@@ -334,6 +389,7 @@ fn run_ublk_data_queue_io_loop_impl(
     let UblkDataQueueIoLoopConfig {
         mut ready,
         mut publish_disk,
+        require_no_openers,
         initial_probe_blocks,
         reconnect_device,
         max_iterations,
@@ -554,6 +610,13 @@ fn run_ublk_data_queue_io_loop_impl(
                 match &current_probe_result {
                     Ok(outcome) => {
                         feature_probe_completed = true;
+                        if require_no_openers
+                            && !outcome.features.contains(UblkFeatureFlags::SAFE_STOP_DEV)
+                        {
+                            return Err(AppError::new(
+                                "delegated ublk requires kernel TRY_STOP_DEV support",
+                            ));
+                        }
                         feature_mask = Some(outcome.features.bits());
                         required_features_available =
                             outcome.features.contains(add_dev_input.flags);
@@ -1123,6 +1186,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         &mut data_queue_runtime,
                                                         add_dev_input.nr_hw_queues,
                                                         add_dev_input.queue_depth,
+                                                        None,
                                                     ) {
                                                         Ok(()) => {
                                                             stop_dev_uring_cmd_completed = true
@@ -1144,7 +1208,25 @@ fn run_ublk_data_queue_io_loop_impl(
                                                     // for *future* work, not an accepted backend mutation.
                                                     // Stop admission before waiting for idle tags to retire.
                                                     // This server dispatches synchronously on one queue.
-                                                    if probing {
+                                                    let drain_budget = Duration::from_secs(drain_deadline_secs);
+                                                    let mut drain_deadline = Instant::now() + drain_budget;
+                                                    if require_no_openers {
+                                                        stop_and_retire_tags(
+                                                            control_device.as_fd(),
+                                                            add_outcome.dev_info.dev_id,
+                                                            &mut data_queue_runtime,
+                                                            add_dev_input.nr_hw_queues,
+                                                            add_dev_input.queue_depth,
+                                                            Some(drain_deadline),
+                                                        )
+                                                        .map_err(|e| {
+                                                            AppError::new(format!(
+                                                                "delegated ublk close refused: {e}"
+                                                            ))
+                                                        })?;
+                                                        stop_dev_attempted = true;
+                                                        stop_dev_uring_cmd_completed = true;
+                                                    } else if probing {
                                                         stop_dev_attempted = true;
                                                         match stop_and_retire_tags(
                                                             control_device.as_fd(),
@@ -1152,6 +1234,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             &mut data_queue_runtime,
                                                             add_dev_input.nr_hw_queues,
                                                             add_dev_input.queue_depth,
+                                                            None,
                                                         ) {
                                                             Ok(()) => {
                                                                 stop_dev_uring_cmd_completed = true
@@ -1167,10 +1250,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             Err(e)=>eprintln!("fixed export STOP_DEV refused: {e:?}"),
                                                         }
                                                     }
-                                                    let drain_deadline = std::time::Instant::now()
-                                                        + std::time::Duration::from_secs(
-                                                            drain_deadline_secs,
-                                                        );
+                                                    if !require_no_openers {
+                                                        drain_deadline = Instant::now() + drain_budget;
+                                                    }
                                                     eprintln!("tidefs ublk-serve: shutdown phase: draining in-flight I/O (deadline {drain_deadline_secs}s)");
                                                     'drain: loop {
                                                         if stop_dev_uring_cmd_completed
@@ -1545,6 +1627,15 @@ fn run_ublk_data_queue_io_loop_impl(
                             start_dev_refusal_class = Some("parameter_build_failed".to_string());
                         }
 
+                        // Never let an unclean delegated exit force-stop a live disk.
+                        if require_no_openers
+                            && start_dev_uring_cmd_completed
+                            && !stop_dev_uring_cmd_completed
+                        {
+                            return Err(AppError::new(
+                                "delegated ublk service ended without a safe stop; grant retained",
+                            ));
+                        }
                         // A failed takeover has not acquired a started carrier to delete.
                         if !from_reconnect || start_dev_uring_cmd_completed {
                             // Cleanup: STOP_DEV then DEL_DEV after I/O loop or on error

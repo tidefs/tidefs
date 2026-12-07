@@ -4032,6 +4032,8 @@ impl UblkControlStartDevOutcome {
 pub enum UblkControlStopDevCommand {
     /// Stopdev.
     StopDev,
+    /// Stop only if Linux has no open block consumers.
+    TryStopDev,
 }
 
 impl UblkControlStopDevCommand {
@@ -4040,6 +4042,7 @@ impl UblkControlStopDevCommand {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::StopDev => "STOP_DEV",
+            Self::TryStopDev => "TRY_STOP_DEV",
         }
     }
 
@@ -4048,6 +4051,7 @@ impl UblkControlStopDevCommand {
     pub const fn ublk_command(self) -> UblkCtrlCommand {
         match self {
             Self::StopDev => UblkCtrlCommand::StopDev,
+            Self::TryStopDev => UblkCtrlCommand::TryStopDev,
         }
     }
 
@@ -4228,15 +4232,32 @@ pub fn issue_stop_dev(
     fd: BorrowedFd<'_>,
     input: UblkControlStopDevInput,
 ) -> Result<UblkControlStopDevOutcome, UblkControlStopDevError> {
+    issue_stop(fd, input, UblkControlStopDevCommand::StopDev)
+}
+
+/// Conditionally stop a disk with no current Linux block opener.
+/// A retained opener returns `UblkCommandErrno(EBUSY)`.
+pub fn issue_try_stop_dev(
+    fd: BorrowedFd<'_>,
+    input: UblkControlStopDevInput,
+) -> Result<UblkControlStopDevOutcome, UblkControlStopDevError> {
+    issue_stop(fd, input, UblkControlStopDevCommand::TryStopDev)
+}
+
+fn issue_stop(
+    fd: BorrowedFd<'_>,
+    input: UblkControlStopDevInput,
+    op: UblkControlStopDevCommand,
+) -> Result<UblkControlStopDevOutcome, UblkControlStopDevError> {
     if let Some(err) = apply_stop_dev_injection() {
         return Err(err);
     }
-    let spec = build_stop_dev_spec(input)?;
+    let command = build_stop_dev_ctrl_cmd(input)?;
+    let request_raw = op.request().raw();
     let mut ring = IoUring::<squeue::Entry128, cqueue::Entry>::builder()
         .build(UBLK_CONTROL_STOP_DEV_RING_ENTRIES)
         .map_err(map_stop_dev_io_uring_setup_error)?;
-    let command = build_stop_dev_ctrl_cmd(input)?;
-    let entry = opcode::UringCmd80::new(types::Fd(fd.as_raw_fd()), spec.request_raw)
+    let entry = opcode::UringCmd80::new(types::Fd(fd.as_raw_fd()), request_raw)
         .cmd(encode_stop_dev_cmd80(command))
         .build()
         .user_data(UBLK_CONTROL_STOP_DEV_USER_DATA);
@@ -4270,7 +4291,11 @@ pub fn issue_stop_dev(
         ));
     }
 
-    Ok(UblkControlStopDevOutcome::from_input(input))
+    Ok(UblkControlStopDevOutcome {
+        command: op,
+        request_raw,
+        dev_id: input.dev_id,
+    })
 }
 
 /// # Errors

@@ -397,13 +397,35 @@ async fn flush_and_recall_through_two_fresh_devices() {
     fs::create_dir(&dir).unwrap();
     let mut old = Consumer::start(&dir, "write");
     let minor = old.observed(&dir).await;
+    let (observed, retained_fd) = open_owned_direct_except(std::process::id(), true, None);
+    assert_eq!(minor, observed);
     let (_, QueueResult::Waiting(ticket)) =
         exact(async |id| nc.queue_writer(id, n, Nz::MIN).await).await
     else {
         panic!("writer bypassed live device")
     };
+    timeout(WAIT, async {
+        while !h.is_retired(o.serial).unwrap() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("device did not observe recall");
     fs::write(dir.join("exit"), b"release descriptor").unwrap();
     assert!(old.0.wait().unwrap().success());
+    // Queue service rejects new I/O after recall, but teardown cannot pass
+    // TRY_STOP_DEV with this opener. Do not rely on absence of a log line.
+    let mut read = Aligned([0x55; 4096]);
+    assert!(retained_fd.read_at(&mut read.0, 7 * 4096).is_err());
+    assert!(Path::new(&format!("/sys/class/block/ublkb{minor}")).exists());
+    assert!(matches!(wait.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert_eq!(
+        exact(async |id| nc.queue_writer(id, n, Nz::MIN).await)
+            .await
+            .1,
+        QueueResult::Waiting(ticket)
+    );
+    drop(retained_fd);
     wait.recv_timeout(WAIT).unwrap();
     assert!(
         !Path::new(&format!("/sys/class/block/ublkb{minor}")).exists()
