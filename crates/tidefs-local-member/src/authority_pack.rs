@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Pinned inode custody for the bounded one-frame external volume slots.
+//! Pinned inode custody for the bounded immutable external volume slots.
 use super::*;
 use rustix::fs::{openat, Mode, OFlags};
 use std::os::unix::fs::MetadataExt;
@@ -32,7 +32,7 @@ pub(super) struct AuthorityPack {
 }
 struct Entry {
     inode: File,
-    digest: [u8; 32],
+    pages: Vec<[u8; 32]>,
     // Never restored from media. Compact-one and imported packs stay permanent.
     may_retire: bool,
 }
@@ -48,7 +48,7 @@ impl AuthorityPack {
         for i in 0..count {
             entries.push(match Self::named(&dir, &name(count, i)) {
                 Ok(inode) => {
-                    let e = Self::inspect(inode, id)?;
+                    let e = Self::inspect(inode, id, count)?;
                     if writer {
                         e.inode.sync_all()?;
                     }
@@ -79,25 +79,49 @@ impl AuthorityPack {
         )?
         .into())
     }
-    fn inspect(inode: File, id: MemberIdentity) -> Result<Entry, Error> {
+    fn inspect(inode: File, id: MemberIdentity, slots: u8) -> Result<Entry, Error> {
         let m = inode.metadata()?;
-        if !m.is_file() || m.nlink() != 1 || m.len() != 2 * BLOCK || !enforced(&inode)? {
+        if !m.is_file() || m.nlink() != 1 || !enforced(&inode)? {
             return Err(Error::InvalidPack);
         }
         let mut h = [0; FRAME_BYTES];
         inode.read_exact_at(&mut h, 0)?;
-        if &h[..8] != b"TIDEPK01"
-            || h[8..16] != 1u64.to_le_bytes()
-            || h[16..32] != id.pool
-            || h[32..48] != id.member
-            || h[80..].iter().any(|b| *b != 0)
-        {
+        let count = crate::pack_header::count(
+            &h,
+            m.len(),
+            if slots == 1 {
+                1
+            } else {
+                crate::pack_header::BANK_FRAMES
+            },
+        )
+        .ok_or(Error::InvalidPack)?;
+        if h[16..32] != id.pool || h[32..48] != id.member {
             return Err(Error::InvalidPack);
         }
+        // A one-frame body digest is exactly its page digest. As before,
+        // read_entry verifies the selected frame (and reports frame corruption)
+        // rather than changing single-frame admission or its diagnostics.
+        let pages = if count == 1 {
+            vec![h[48..80].try_into().unwrap()]
+        } else {
+            let mut body = blake3::Hasher::new();
+            let mut pages = Vec::with_capacity(count);
+            let mut page = [0; FRAME_BYTES];
+            for n in 0..count {
+                inode.read_exact_at(&mut page, (n as u64 + 1) * BLOCK)?;
+                body.update(&page);
+                pages.push(*blake3::hash(&page).as_bytes());
+            }
+            if body.finalize().as_bytes() != &h[48..80] {
+                return Err(Error::InvalidPack);
+            }
+            pages
+        };
         Ok(Entry {
             inode,
             may_retire: false,
-            digest: h[48..80].try_into().unwrap(),
+            pages,
         })
     }
     pub(super) fn read(&self, ordinal: u64, r: &FrameRef) -> Result<[u8; FRAME_BYTES], Error> {
@@ -109,11 +133,10 @@ impl AuthorityPack {
         Self::read_entry(e, r)
     }
     fn read_entry(e: &Entry, r: &FrameRef) -> Result<[u8; FRAME_BYTES], Error> {
-        if e.digest != r.digest {
-            return Err(Error::InvalidPack);
-        }
+        let page = crate::pack_header::page(e.pages.iter(), &r.digest).ok_or(Error::InvalidPack)?;
         let mut bytes = [0; FRAME_BYTES];
-        e.inode.read_exact_at(&mut bytes, BLOCK)?;
+        e.inode
+            .read_exact_at(&mut bytes, (page as u64 + 1) * BLOCK)?;
         verify(r, &bytes)?;
         Ok(bytes)
     }
@@ -122,7 +145,7 @@ impl AuthorityPack {
     pub(super) fn persist(
         &self,
         p: &FramePlacement,
-        bytes: &[u8; FRAME_BYTES],
+        frames: &[(FrameRef, [u8; FRAME_BYTES])],
         recycle: bool,
         marks: Option<u16>,
     ) -> Result<Option<u8>, Error> {
@@ -130,12 +153,20 @@ impl AuthorityPack {
         if !self.writer {
             return Err(Error::WriterFenced);
         }
-        verify(r, bytes)?;
+        if frames.first().map(|(r, _)| r) != Some(r)
+            || frames.len() > crate::pack_header::BANK_FRAMES
+        {
+            return Err(Error::InvalidPackTarget);
+        }
+
         let mut entries = self.entries.lock().map_err(|_| Error::WriterFenced)?;
         let count = entries.len() as u8; // fixed by validated labels, at most 16
+        if count == 1 && frames.len() != 1 {
+            return Err(Error::InvalidPackTarget);
+        }
         let chosen = entries
             .iter()
-            .position(|v| v.as_ref().is_some_and(|e| e.digest == r.digest))
+            .position(|v| v.as_ref().is_some_and(|e| e.pages.contains(&r.digest)))
             .or_else(|| entries.iter().position(Option::is_none))
             .or_else(|| {
                 entries.iter().enumerate().position(|(i, v)| {
@@ -148,7 +179,7 @@ impl AuthorityPack {
         let unmarked = unmarked(marks, ordinal);
         let slot = &mut entries[i];
         if let Some(e) = slot.as_ref() {
-            if e.digest != r.digest {
+            if !e.pages.contains(&r.digest) {
                 // Root and both locks are still held by the caller. Even a
                 // clean mark does not grant custody of an inherited inode.
                 let session = recycle && self.writer && e.may_retire;
@@ -173,9 +204,8 @@ impl AuthorityPack {
             #[cfg(target_os = "linux")]
             {
                 let stage = stage_name(count, ordinal);
-                let (ro, created) =
-                    crate::pack_prepare::stage(&self.dir, &stage, self.id, r, bytes)?;
-                let mut e = Self::inspect(ro, self.id)?;
+                let (ro, created) = crate::pack_prepare::stage(&self.dir, &stage, self.id, frames)?;
+                let mut e = Self::inspect(ro, self.id, count)?;
                 // Recheck the stage name against the sealed, held inode. The
                 // directory must stay under exclusive operator custody.
                 let named = Self::named(&self.dir, &stage)?;
@@ -196,7 +226,7 @@ impl AuthorityPack {
             }
         }
         let entry = slot.as_ref().ok_or(Error::InvalidPack)?;
-        if entry.digest != r.digest {
+        if !entry.pages.contains(&r.digest) {
             return Ok(None);
         }
         if !same_inode(&entry.inode, &Self::named(&self.dir, &name)?)? {

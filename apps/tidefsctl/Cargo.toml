@@ -103,3 +103,6 @@ path = "src/main.rs"
 
 [target.'cfg(all(target_os="linux", target_endian="little"))'.dependencies]
 tidefs-guest-block = { path = "../../crates/tidefs-guest-block", optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tidefs-linux-fsverity = { path = "../../crates/tidefs-linux-fsverity" }

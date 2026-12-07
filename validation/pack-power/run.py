@@ -11,7 +11,7 @@ from pathlib import Path
 def run(kernel, initrd, scratch, accel):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
-    for point in ("prepared", "renamed", "published"):
+    for point in ("prepared", "renamed", "published", "group-prepared", "group-renamed", "group-published"):
         disks = [out / f"{point}.{role}" for role in ("member", "tier")]
         for disk in disks:
             with disk.open("xb") as f:

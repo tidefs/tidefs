@@ -152,8 +152,25 @@ impl NodeJobControl {
         self.with_writer(|v| v.owner.capture_attached(v.id, snapshot, expected))
     }
     pub fn apply(&self, action: NodeJobAction) -> Result<NodeReclaimStatus, Error> {
+        self.apply_with_frames(action, 1)
+    }
+    pub fn apply_with_frames(
+        &self,
+        action: NodeJobAction,
+        target: u8,
+    ) -> Result<NodeReclaimStatus, Error> {
         self.with_writer(|v| {
             let p = &mut v.owner;
+            if target == 0
+                || usize::from(target) > crate::pack_header::BANK_FRAMES
+                || (target > 1
+                    && (!matches!(
+                        action,
+                        NodeJobAction::CompactOne | NodeJobAction::RecycleOne
+                    ) || p.format() != crate::MemberFormat::PackBank))
+            {
+                return Err(Error::InvalidPackTarget);
+            }
             let cut = if matches!(
                 action,
                 NodeJobAction::CompactOne | NodeJobAction::RecycleOne
@@ -161,7 +178,11 @@ impl NodeJobControl {
                 if p.member.member.authority.is_none() {
                     return Err(Error::UnsupportedBacking);
                 }
-                Some((Cut::current(p)?, action == NodeJobAction::RecycleOne))
+                Some((
+                    Cut::current(p)?,
+                    action == NodeJobAction::RecycleOne,
+                    target,
+                ))
             } else {
                 None
             };
@@ -233,7 +254,7 @@ pub(super) struct Pressure {
     wake: Weak<SyncSender<()>>,
     last: Option<Cut>,
     pending: Option<SlotScan>,
-    compact: Option<(Cut, bool)>,
+    compact: Option<(Cut, bool, u8)>,
 }
 impl LocalPool {
     pub(super) fn request_reclaim(&mut self, retained: Retained) -> Result<(), Error> {
@@ -304,9 +325,9 @@ impl BackgroundService for Service {
                     return Ok(TickReport::default());
                 };
                 if !link.progress.paused {
-                    if let Some((cut, recycle)) = link.compact.take() {
+                    if let Some((cut, recycle, target)) = link.compact.take() {
                         link.progress.dispatches = link.progress.dispatches.saturating_add(1);
-                        let result = v.compact_one(cut.root, recycle);
+                        let result = v.compact_one(cut.root, recycle, target);
                         let link = v.owner.pressure.as_mut().expect("same owner");
                         link.progress.state = match result {
                             Ok(true) => NodeReclaimState::Complete,

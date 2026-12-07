@@ -5,6 +5,14 @@ use std::os::unix::fs::MetadataExt;
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
 fn snapshot_pins_first_slot_while_second_recycles_on_one_direct_fd() {
+    exercise(false)
+}
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn snapshot_only_page_pins_entire_group_while_other_pack_turns_over() {
+    exercise(true)
+}
+fn exercise(grouped: bool) {
     let (f, vol) = Fixture::with_slots(192, Some(2));
     let (mut srv, dev, fd) = f.attach(
         vol["generation"].as_u64().unwrap(),
@@ -13,7 +21,7 @@ fn snapshot_pins_first_slot_while_second_recycles_on_one_direct_fd() {
     let st = f.job("status", None);
     let token = st["instance"].as_str().unwrap();
     let job = |want| {
-        f.job("recycle-one", Some(token));
+        f.job_with_frames("recycle-one", Some(token), grouped.then_some(2));
         f.wait(want)["generation"].as_u64().unwrap()
     };
     let write = |v| fd.write_all_at(&Page([v; 4096]).0, 0).unwrap();
@@ -25,6 +33,21 @@ fn snapshot_pins_first_slot_while_second_recycles_on_one_direct_fd() {
     let first = fs::read(&zero).unwrap();
     let inode = fs::metadata(&zero).unwrap().ino();
     f.snap(&"09".repeat(16), token, captured);
+    assert_eq!(first.len(), if grouped { 12288 } else { 8192 });
+    if grouped {
+        let mut ords =
+            [4096, 8192].map(|i| u64::from_le_bytes(first[i + 40..i + 48].try_into().unwrap()));
+        ords.sort();
+        assert_eq!(ords, [0, 1]);
+        // The snapshot captured after just the first row moved. Publish the
+        // other row separately, without creating or replacing either pack.
+        assert_eq!(job("complete"), captured + 2);
+        assert!(!one.exists());
+        assert_eq!(fs::metadata(&zero).unwrap().ino(), inode);
+        let mut p = Page([0; 4096]);
+        fd.read_exact_at(&mut p.0, 0).unwrap();
+        assert_eq!(p.0, [0x11; 4096]);
+    }
     write(0x22);
     write(0x33);
     let prior = fs::read(&f.member).unwrap();
@@ -33,14 +56,14 @@ fn snapshot_pins_first_slot_while_second_recycles_on_one_direct_fd() {
     let sources: Vec<_> = prior
         .chunks_exact(4096)
         .enumerate()
-        .filter(|(_, b)| *b == &second[4096..])
+        .filter(|(_, b)| *b == &second[4096..8192])
         .map(|(i, _)| i * 4096)
         .collect();
     assert_eq!(sources.len(), 1);
     let source = sources[0];
     assert_eq!(
         &fs::read(&f.member).unwrap()[source..source + 4096],
-        &second[4096..]
+        &second[4096..8192]
     );
     for i in 0..8u8 {
         let held = File::open(&one).unwrap();
@@ -84,8 +107,8 @@ fn snapshot_pins_first_slot_while_second_recycles_on_one_direct_fd() {
     assert_eq!(tip, g + 96);
     let after = fs::read(&f.member).unwrap();
     assert_eq!(after.len(), f.size as usize);
-    assert_ne!(&after[source..source + 4096], &second[4096..]);
-    assert!(!after.chunks_exact(4096).any(|s| s == &second[4096..]));
+    assert_ne!(&after[source..source + 4096], &second[4096..8192]);
+    assert!(!after.chunks_exact(4096).any(|s| s == &second[4096..8192]));
     srv.0.kill().unwrap();
     assert_eq!(srv.0.wait().unwrap().signal(), Some(9));
     drop(fd);
@@ -102,6 +125,20 @@ fn snapshot_pins_first_slot_while_second_recycles_on_one_direct_fd() {
         assert!(fs::read(&f.member).unwrap() == after);
     };
     let held = f._dir.path().join("withheld");
+    if grouped {
+        // A correctly sealed pack with the right owner and one genuine page
+        // cannot substitute for the page referenced only by the snapshot.
+        fs::rename(&zero, &held).unwrap();
+        let mut single = first[..4096].to_vec();
+        single[8..12].copy_from_slice(&1u32.to_le_bytes());
+        single[48..80].copy_from_slice(blake3::hash(&first[8192..]).as_bytes());
+        single.extend_from_slice(&first[8192..]);
+        fs::write(&zero, &single).unwrap();
+        tidefs_linux_fsverity::enable(&File::open(&zero).unwrap()).unwrap();
+        refuse("InvalidPack");
+        fs::remove_file(&zero).unwrap();
+        fs::rename(&held, &zero).unwrap();
+    }
     for path in [&zero, &one] {
         fs::rename(path, &held).unwrap();
         refuse("No such file");
@@ -128,5 +165,5 @@ fn snapshot_pins_first_slot_while_second_recycles_on_one_direct_fd() {
     img.fill(0);
     img[..4096].fill(0x11);
     assert!(v.read_volume_snapshot(VOL, [9; 16], 0, img.len()).unwrap() == img);
-    eprintln!("bank: snapshot pinned slot 0, slot 1 replaced eight times, source offset {source} reused; 96 writes, {retries} refusals on same FD; cold live and snapshot exact at {tip}");
+    eprintln!("bank: grouped={grouped} snapshot pinned slot 0, slot 1 replaced eight times, source offset {source} reused; 96 writes, {retries} refusals on same FD; cold live and snapshot exact at {tip}");
 }

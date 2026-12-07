@@ -2,7 +2,12 @@
 //! One external placement edit under the same lock as foreground volume I/O.
 use super::*;
 impl AttachedVolume {
-    pub(super) fn compact_one(&mut self, cut: RootStamp, recycle: bool) -> Result<bool, Error> {
+    pub(super) fn compact_one(
+        &mut self,
+        cut: RootStamp,
+        recycle: bool,
+        target: u8,
+    ) -> Result<bool, Error> {
         let p = &mut self.owner;
         p.member.require_writer()?;
         if p.member.head.map(|h| h.0) != Some(cut) {
@@ -36,6 +41,22 @@ impl AttachedVolume {
             .reader()
             .read_raw_frame(&old)
             .inspect_err(|_| p.member.fence())?;
+        // A group is a bounded physical copy of current rows, not a bulk edit.
+        // Only q changes placement; no other source receives a reuse grant.
+        let mut frames = vec![(old.frame, bytes)];
+        for (_, place) in v
+            .chunks
+            .iter()
+            .filter(|(k, r)| **k != q && layout.contains_frame(r.offset))
+            .take(usize::from(target) - 1)
+        {
+            let raw = p
+                .member
+                .reader()
+                .read_raw_frame(place)
+                .inspect_err(|_| p.member.fence())?;
+            frames.push((place.frame, raw));
+        }
         let store = p
             .member
             .member
@@ -49,7 +70,7 @@ impl AttachedVolume {
             .as_ref()
             .filter(|_| p.member.head.map(|h| h.0) == Some(cut))
             .map(|r| r.external);
-        let destination = store.persist(&old, &bytes, recycle, marks)?;
+        let destination = store.persist(&old, &frames, recycle, marks)?;
         let durable = destination.is_some();
         let same_cut = p.member.head.map(|h| h.0) == Some(cut);
         let member_row = layout.contains_frame(old.offset);

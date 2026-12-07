@@ -10,6 +10,7 @@
 mod authority_pack;
 mod command;
 mod completion;
+mod pack_header;
 #[cfg(target_os = "linux")]
 mod pack_prepare;
 pub use command::JoinCommand;
