@@ -46,6 +46,11 @@ impl BlockVolumeStorageBackend for Device<'_> {
     fn fresh_only_max_io(&self) -> Option<u32> {
         Some(BLOCK as u32)
     }
+    fn writes_through(&self) -> bool {
+        // A write (including zeroing) succeeds only with its exact committed
+        // receipt. There is no dirty device state for Linux to flush later.
+        true
+    }
     fn geometry(&self) -> BlockDeviceGeometry {
         geometry()
     }

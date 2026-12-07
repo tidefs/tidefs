@@ -198,14 +198,14 @@ fn raw_consumer() {
             fs::read_to_string(sys.join("queue/write_cache"))
                 .unwrap()
                 .trim(),
-            "write back"
+            "write through"
         );
         assert_eq!(attr(&sys, "queue/fua"), 0, "native FUA advertised");
         let before = flushes(&sys);
         dev.write_all_at(&bytes, off).unwrap();
         dev.sync_all().unwrap();
         let after = flushes(&sys);
-        assert!(after > before, "no completed kernel flush");
+        assert_eq!(after, before, "write-through device issued a cache flush");
         // Buffered writes may be split or coalesced by the kernel. Use direct
         // I/O to check the advertised block size, with aligned buffer memory
         // and both test ranges entirely within the last two blocks.
@@ -234,7 +234,7 @@ fn raw_consumer() {
             assert_eq!(direct.read_at(&mut read.0, start).unwrap(), 4096);
             assert_eq!(read.0, expected);
         }
-        println!("owned ublkb{n}: 4096-byte write at {off}, kernel flushes {before}->{after}; write back, FUA=0, misaligned direct I/O refused; block and hole unchanged");
+        println!("owned ublkb{n}: 4096-byte write at {off}, kernel flushes {before}->{after}; write through, no native FUA, misaligned direct I/O refused; block and hole unchanged");
         // Make zeroing observable: the target must not still be a hole. Its
         // right neighbour shares a canonical frame with it.
         let target = off - 4096;

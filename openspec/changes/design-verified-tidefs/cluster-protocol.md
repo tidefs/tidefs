@@ -935,8 +935,10 @@ writer gate before attempting the saved operand at `id`. This does not recover
 a queue lost with its process. The adapter stops the device if the write cannot
 be settled. A receipt
 does not release the attachment or authorize a new write. The single queue
-has no write-back cache: flush reports the preceding committed write index,
-not a txg root pointer or a new storage barrier.
+has no write-back cache: it reports write-through to Linux so the kernel does
+not send redundant cache flushes. Explicit managed-socket flush still checks
+the preceding committed write index, not a txg root pointer or a new storage
+barrier. Shutdown still requires an exact drained receipt.
 
 A separate thread checks the holder's retirement floor between bounded voter
 polls, even when the device is idle. If another client has already applied a
@@ -974,13 +976,13 @@ TIDEFS_TEST_ISOLATED_UBLK=1 cargo test --locked -p tidefs-block-volume-adapter-d
   --ignored --exact flush_and_recall_through_two_fresh_devices --nocapture
 ```
 
-On ARM64 Linux, a child wrote the last 4 KiB block of the 32 KiB device and
-called `sync_all`; the kernel's completed flush count advanced from zero to
-one. The kernel reported a write-back cache and no native FUA. With an
-aligned `O_DIRECT` buffer, the child tried a 4 KiB transfer starting one
+The test checks that writing the last 4 KiB block of the 32 KiB device and
+calling `sync_all` do not increase the kernel's completed flush count. The
+kernel must report write-through and no native FUA. With an aligned
+`O_DIRECT` buffer, the child tries a 4 KiB transfer starting one
 sector into the adjacent hole and a seven-sector transfer starting at the
-last block. Reads and writes returned `EINVAL` in both cases. Direct
-readback still showed the hole and the original block. This checks the
+last block. Reads and writes must return `EINVAL` in both cases. Direct
+readback must still show the hole and the original block. This checks the
 advertised interface, not persistence through hardware power loss.
 
 The child then filled the adjacent block with nonzero bytes, verified them,
