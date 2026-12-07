@@ -3703,7 +3703,6 @@ dependencies = [
  "serde_json",
  "tidefs-membership-epoch",
  "tidefs-replication-model",
- "tokio",
 ]
 
 [[package]]

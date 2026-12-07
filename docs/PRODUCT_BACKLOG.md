@@ -1055,8 +1055,8 @@ Pool format, voter provisioning, writer attachment, or ordinary ublk reads.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused replica-health polling task.
-Keep the tracker’s staleness checks and health transitions.
+Removed the unused replica-health polling task and its Tokio dependency.
+The tracker's staleness checks and health transitions are unchanged.
 
 Removed the unused score-based liveness tracker from `tidefs-membership-live`.
 Heartbeat handling and the active failure detector are unchanged.

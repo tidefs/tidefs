@@ -17,7 +17,6 @@
 //!   preventing cascading data movement (unlike Ceph OSD flap amplification)
 
 pub mod adaptive_timeout;
-pub mod background;
 pub mod flap_detector;
 pub mod health_probe;
 pub mod health_quorum;
