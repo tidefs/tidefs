@@ -787,6 +787,7 @@ dependencies = [
  "tidefs-permission",
  "tidefs-posix-filesystem-adapter-reply",
  "tidefs-types-extent-map-core",
+ "tidefs-types-vfs-core",
  "tidefs-xattr-storage",
  "tracing",
  "zerocopy 0.7.35",

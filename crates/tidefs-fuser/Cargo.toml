@@ -88,6 +88,9 @@ path = "../tidefs-dir-index"
 
 [dependencies.tidefs-object-io]
 path = "../tidefs-object-io"
+[dependencies.tidefs-types-vfs-core]
+path = "../tidefs-types-vfs-core"
+
 [dependencies.tidefs-types-extent-map-core]
 path = "../tidefs-types-extent-map-core"
 [dependencies.tidefs-posix-filesystem-adapter-reply]
