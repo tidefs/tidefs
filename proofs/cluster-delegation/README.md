@@ -321,6 +321,15 @@ destination nor the installed frame identities. The model assumes correct
 root and frame verification and authenticated completions; it does not prove
 the provider, lock implementation, encryption or cache replacement policy.
 
+`CanonicalBlockWitness.v` specifies a bounded alternative to the fixture's
+complete frame map. A non-Byzantine voter reads one canonical 4 KiB block,
+then returns two ordered frame references, correlated to the exact holder,
+grant, applied index, root, and block. The peer does not choose the references.
+Publication requires both verified fragments and a still-open local read gate.
+The model assumes correct authentication and translation of the selected Pool
+block into frame references. It is not a cryptographic proof against a
+misbehaving voter, a check of the wire codec, or a hardware test.
+
 `CrashReplay.v` proves that replay of a well-formed stable log preserves an
 earlier holder reservation if none of the newly committed commands returns
 that exact holder and serial. A fresh write acquisition then fails, even

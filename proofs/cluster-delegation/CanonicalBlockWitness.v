@@ -1,0 +1,73 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import List PeanoNat Bool Lia.
+Require Import Holder CachePublish BlockCacheRead.
+Import ListNotations.
+
+(* One authenticated response correlates to one holder, its grant, and a
+   block at the exact applied Pool view. The non-Byzantine voter uses the
+   canonical reader at that view. In this model, [frames_at] names those two
+   exact encoded fragments; it is not a second map or root. The peer cannot
+   choose the reference for either fragment or substitute a payload reply. *)
+Record identity := BlockAt {
+ pool : nat; dataset : nat; capacity : nat; applied : nat; root : nat; block : nat
+}.
+Definition same_block a b := (pool a =? pool b) && (dataset a =? dataset b) &&
+ (capacity a =? capacity b) && (applied a =? applied b) && (root a =? root b) &&
+ (block a =? block b).
+Lemma same_block_exact a b : same_block a b=true <-> a=b.
+Proof. unfold same_block. rewrite !andb_true_iff,!Nat.eqb_eq.
+ destruct a,b; simpl; intuition congruence. Qed.
+Record request := Query {
+ requested : identity; holder_id : nat; incarnation : nat; grant_serial : nat; round : nat
+}.
+Definition same_request a b := same_block (requested a) (requested b) &&
+ (holder_id a =? holder_id b) && (incarnation a =? incarnation b) &&
+ (grant_serial a =? grant_serial b) && (round a =? round b).
+Lemma same_request_exact a b : same_request a b=true <-> a=b.
+Proof. unfold same_request. rewrite !andb_true_iff,!Nat.eqb_eq,same_block_exact.
+ destruct a,b; simpl; intuition congruence. Qed.
+Definition block_in_range q := block (requested q) <? capacity (requested q).
+Record witness := Witness { answered : request; first : nat; second : nat }.
+Definition mint (frames_at : identity -> nat * nat) q :=
+ let '(a,b) := frames_at (requested q) in Witness q a b.
+Definition admit trusted q (w : witness) :=
+ if trusted && block_in_range q && same_request q (answered w)
+ then Some [first w;second w] else None.
+Theorem canonical_witness_exact frames_at q sent trusted refs :
+ admit trusted q (mint frames_at sent)=Some refs ->
+ trusted=true /\ q=sent /\ block (requested q)<capacity (requested q) /\
+ refs=[fst (frames_at (requested q));snd (frames_at (requested q))].
+Proof.
+ unfold mint. destruct (frames_at (requested sent)) as [a b] eqn:F.
+ unfold admit; cbn [answered first second].
+ destruct (trusted && block_in_range q && same_request q sent) eqn:B; [|discriminate].
+ intros [= <-]. apply andb_true_iff in B as [B E]. apply same_request_exact in E.
+ apply andb_true_iff in B as [T R]. apply Nat.ltb_lt in R.
+ subst sent; rewrite F; simpl; auto.
+Qed.
+Theorem equal_block_gives_equal_fragments frames_at a b : requested a=requested b ->
+ (first (mint frames_at a),second (mint frames_at a)) =
+ (first (mint frames_at b),second (mint frames_at b)).
+Proof. intro E. unfold mint. rewrite E. now destruct (frames_at (requested b)). Qed.
+
+Definition publish_block h live q w trusted captured :=
+ complete_block h (grant_serial q) live (root (requested q)) (admit trusted q w) captured.
+Theorem published_block_has_exact_fragments frames_at h live q sent trusted captured refs :
+ publish_block h live q (mint frames_at sent) trusted captured=Some refs ->
+ q=sent /\ live=root (requested q) /\ Forall (fun n=>captured n=true) refs /\
+ refs=[fst (frames_at (requested q));snd (frames_at (requested q))].
+Proof.
+ unfold publish_block. rewrite complete_block_exact. intros [W [F P]].
+ apply canonical_witness_exact in W as [_ [Q [_ R]]].
+ apply publish_requires_read_view in P as [L _]. auto.
+Qed.
+Theorem recalled_block_witness_cannot_publish h q w live trusted captured closed events :
+ grant_serial q<=closed ->
+ publish_block (run events (recall h closed)) live q w trusted captured=None.
+Proof. intro L. unfold publish_block. now apply late_block_refuses. Qed.
+
+(* Fixed local fragment indices, not the fixture's volume-wide frame packing.
+   With u64 byte-bounded block capacity, the two frame IDs cannot overflow. *)
+Theorem block_fragment_bounds n b : b<n -> 4096*n<=18446744073709551615 ->
+ 2*b < 2*b+1 /\ 2*b+1<18446744073709551615.
+Proof. intros. split; lia. Qed.
