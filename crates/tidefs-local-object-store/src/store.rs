@@ -879,15 +879,17 @@ fn verify_readback_records<T: Sync>(
     if let Some(workers) = workers {
         if let Ok(_admitted) = workers.admission.try_lock() {
             return workers.pool.install(|| {
-                // Bound result allocation and preserve the first failure in
-                // physical order, regardless of worker completion order.
-                for wave in records.chunks(32) {
-                    let results: Vec<_> = wave.par_iter().map(&verify_record).collect();
-                    for result in results {
-                        result?;
-                    }
+                // The input is already bounded by the append batch. Find the
+                // first error in physical order without allocating a result
+                // per record or joining successive waves of work.
+                match records
+                    .par_iter()
+                    .with_min_len(8)
+                    .find_map_first(|record| verify_record(record).err())
+                {
+                    Some(error) => Err(error),
+                    None => Ok(()),
                 }
-                Ok(())
             });
         }
     }
