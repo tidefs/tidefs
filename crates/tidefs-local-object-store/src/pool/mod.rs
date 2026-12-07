@@ -11877,12 +11877,12 @@ impl Pool {
             });
         }
         let mut report = None;
-        let mut relocated_raw_bytes = 0u64;
+        let mut raw_checkpoint_bytes = 0u64;
         for idx in indices {
             match self.devices[idx].compact_retaining(protected_keys, protected_exact_locations) {
                 Ok(device_report) => {
-                    relocated_raw_bytes =
-                        relocated_raw_bytes.saturating_add(device_report.relocated_raw_bytes);
+                    raw_checkpoint_bytes =
+                        raw_checkpoint_bytes.saturating_add(device_report.raw_checkpoint_bytes);
                     report = Some(device_report);
                 }
                 Err(error) => {
@@ -11903,7 +11903,7 @@ impl Pool {
         let mut report = report.ok_or(StoreError::InvalidOptions {
             reason: "no devices available for compaction",
         })?;
-        report.relocated_raw_bytes = relocated_raw_bytes;
+        report.raw_checkpoint_bytes = raw_checkpoint_bytes;
         Ok(report)
     }
 

@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Exact member index and recovery history at one sealed append boundary.
+//! This inventory does not make an unlisted payload extent allocatable.
+
+use super::{
+    raw_span, IntegrityDigest64, LocalObjectStore, ObjectLocation, Result, StoreError,
+    StoreHistory, StoreIndex, RECORD_HEADER_LEN_U64,
+};
+use crate::ObjectKey;
+use std::collections::{BTreeMap, BTreeSet};
+
+const HEADER: usize = 8;
+const ENTRY: usize = 65;
+
+pub(super) fn encode(
+    index: &StoreIndex,
+    history: &StoreHistory,
+    next_sequence: u64,
+) -> Result<Option<Vec<u8>>> {
+    let capacity = history.values().try_fold(HEADER, |bytes, records| {
+        bytes.checked_add(records.len().checked_mul(ENTRY)?)
+    });
+    let Some(capacity) = capacity.filter(|size| *size <= raw_span::MAX_CHECKPOINT_BYTES) else {
+        return Ok(None);
+    };
+    if index
+        .iter()
+        .any(|(key, current)| history.get(key).and_then(|records| records.last()) != Some(current))
+    {
+        return Err(invalid("raw checkpoint index differs from its put history"));
+    }
+    let mut bytes = Vec::with_capacity(capacity);
+    bytes.extend_from_slice(&next_sequence.to_le_bytes());
+    for (key, records) in history {
+        for record in records {
+            bytes.extend_from_slice(key.as_bytes());
+            bytes.extend_from_slice(&record.record_offset.to_le_bytes());
+            bytes.extend_from_slice(&record.payload_len.to_le_bytes());
+            bytes.extend_from_slice(&record.sequence.to_le_bytes());
+            bytes.extend_from_slice(&record.payload_checksum.get().to_le_bytes());
+            bytes.push(u8::from(index.get(key) == Some(record)));
+        }
+    }
+    Ok(Some(bytes))
+}
+
+pub(super) fn decode(checkpoint: raw_span::Checkpoint) -> Result<(StoreIndex, StoreHistory, u64)> {
+    let Some((header, entries)) = checkpoint.payload.split_at_checked(HEADER) else {
+        return Err(invalid("truncated raw checkpoint header"));
+    };
+    let next_sequence = read_u64(header);
+    if entries.len() % ENTRY != 0 || next_sequence == 0 {
+        return Err(invalid("invalid raw checkpoint size or sequence"));
+    }
+    let mut index = BTreeMap::new();
+    let mut history: StoreHistory = BTreeMap::new();
+    let mut ranges = Vec::with_capacity(entries.len() / ENTRY);
+    let mut sequences = BTreeSet::new();
+    let mut previous = None;
+    for entry in entries.chunks_exact(ENTRY) {
+        let key = ObjectKey::from_bytes32(entry[..32].try_into().unwrap());
+        let record_offset = read_u64(&entry[32..40]);
+        let payload_len = read_u64(&entry[40..48]);
+        let sequence = read_u64(&entry[48..56]);
+        let checksum = read_u64(&entry[56..64]);
+        let kind = entry[64];
+        let end = record_offset
+            .checked_add(LocalObjectStore::checked_record_total_len_u64(payload_len))
+            .ok_or_else(|| invalid("raw checkpoint record address overflows"))?;
+        if record_offset < raw_span::DATA_START
+            || end > checkpoint.covered_end
+            || sequence == 0
+            || sequence >= next_sequence
+            || !sequences.insert(sequence)
+            || previous.is_some_and(|prior| prior >= (key, sequence))
+            || index.contains_key(&key)
+            || kind > 1
+        {
+            return Err(invalid("invalid raw checkpoint record"));
+        }
+        previous = Some((key, sequence));
+        ranges.push((record_offset, end));
+        let record = ObjectLocation {
+            key,
+            segment_id: 0,
+            record_offset,
+            payload_offset: record_offset + RECORD_HEADER_LEN_U64,
+            payload_len,
+            sequence,
+            payload_checksum: IntegrityDigest64(checksum),
+        };
+        history.entry(key).or_default().push(record);
+        if kind == 1 {
+            index.insert(key, record);
+        }
+    }
+    ranges.sort_unstable();
+    if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err(invalid("overlapping raw checkpoint record ranges"));
+    }
+    Ok((index, history, next_sequence))
+}
+
+fn read_u64(bytes: &[u8]) -> u64 {
+    u64::from_le_bytes(bytes.try_into().unwrap())
+}
+
+fn invalid(reason: &'static str) -> StoreError {
+    StoreError::InvalidOptions { reason }
+}

@@ -134,12 +134,13 @@ const BLOCK_DATA_FORMAT_HEADER_SIZE: u64 = 80;
 /// Block-device format version.
 const BLOCK_DATA_FORMAT_VERSION: u32 = 2;
 const BLOCK_DATA_FORMAT_CHECKSUM_OFFSET: usize = 48;
+mod raw_inventory;
 mod raw_span;
 
 fn block_format_digest(bytes: &[u8]) -> blake3::Hash {
     // Reject superseded development media before interpreting descriptors.
     let mut hash = blake3::Hasher::new();
-    hash.update(b"tidefs:raw-member:span-relocation");
+    hash.update(b"tidefs:raw-member:span-inventory");
     hash.update(bytes);
     hash.finalize()
 }
@@ -1242,10 +1243,12 @@ impl LocalObjectStore {
         sealed: Vec<std::ops::Range<u64>>,
         active: raw_span::Active,
         device_end: u64,
+        checkpoint: Option<raw_span::Checkpoint>,
     ) -> Result<BlockIndexScan> {
-        let mut index: StoreIndex = BTreeMap::new();
-        let mut history: StoreHistory = BTreeMap::new();
-        let mut next_sequence = 1u64;
+        let (mut index, mut history, mut next_sequence) = checkpoint
+            .map(raw_inventory::decode)
+            .transpose()?
+            .unwrap_or((BTreeMap::new(), BTreeMap::new(), 1));
         let sealed_count = sealed.len();
         let mut cursor = active.start;
         for (i, range) in sealed
@@ -1256,7 +1259,7 @@ impl LocalObjectStore {
             cursor = range.start;
             while range.end.saturating_sub(cursor) >= RECORD_HEADER_LEN_U64 {
                 let mut header = [0; RECORD_HEADER_LEN];
-                file.read_exact_at(&mut header, active.physical_offset(cursor))
+                file.read_exact_at(&mut header, cursor)
                     .map_err(|source| io_error("read raw member record header", path, source))?;
                 let Ok(record) = decode_header(&header, 0, cursor) else {
                     break;
@@ -1289,7 +1292,6 @@ impl LocalObjectStore {
                             record,
                             header,
                             record_range,
-                            active.physical_offset(record_range.footer_offset),
                         ) {
                             if i < sealed_count || matches!(error, StoreError::Io { .. }) {
                                 return Err(error);
@@ -1318,7 +1320,6 @@ impl LocalObjectStore {
         file: &mut File,
         device_path: &Path,
         device_end: u64,
-        active: raw_span::Active,
     ) -> Result<u64> {
         let Some(location) = index
             .get(&physical_lifetime_sequence_high_water_key())
@@ -1326,10 +1327,8 @@ impl LocalObjectStore {
         else {
             return Ok(1);
         };
-        file.seek(SeekFrom::Start(
-            active.physical_offset(location.record_offset),
-        ))
-        .map_err(|source| io_error("read sequence high-water seek", device_path, source))?;
+        file.seek(SeekFrom::Start(location.record_offset))
+            .map_err(|source| io_error("read sequence high-water seek", device_path, source))?;
         let mut header = [0_u8; RECORD_HEADER_LEN];
         file.read_exact(&mut header)
             .map_err(|source| io_error("read sequence high-water header", device_path, source))?;
@@ -1338,7 +1337,7 @@ impl LocalObjectStore {
             device_path,
             location.segment_id,
             location.record_offset,
-            active.record_limit(location.record_offset, device_end),
+            device_end,
             header,
         )?;
         let (payload, _) = validate_location_record(location, decoded)?;
@@ -2338,21 +2337,29 @@ impl LocalObjectStore {
         }
 
         let device_end = capacity.saturating_sub(POOL_LABEL_SIZE as u64);
-        let (active, sealed) =
+        let (active, sealed, checkpoint) =
             raw_span::Active::recover(&file, &device_path, header.identity, device_end)?;
-        if expected_identity.is_none() && mode.is_writable() && !sealed.is_empty() {
+        if expected_identity.is_none()
+            && mode.is_writable()
+            && (!sealed.is_empty() || checkpoint.is_some())
+        {
             return Err(StoreError::InvalidOptions {
                 reason: "unbound writer cannot open a Pool member with sealed spans",
             });
         }
-        let (index, history, next_sequence, current_offset) =
-            Self::scan_block_device_for_index(&file, &device_path, sealed, active, device_end)?;
+        let (index, history, next_sequence, current_offset) = Self::scan_block_device_for_index(
+            &file,
+            &device_path,
+            sealed,
+            active,
+            device_end,
+            checkpoint,
+        )?;
         let persisted_next_sequence = Self::load_physical_lifetime_sequence_high_water(
             &index,
             &mut file,
             &device_path,
             device_end,
-            active,
         )?;
         let next_sequence = next_sequence
             .max(next_put_sequence_after_history(&history)?)
@@ -2446,7 +2453,7 @@ impl LocalObjectStore {
             block_device_tail_terminator_verifications: 0,
             block_device_mode: true,
             pool_bound_block_member: expected_identity.is_some(),
-            raw_span: (expected_identity.is_some() || !mode.is_writable()).then_some(active),
+            raw_span: expected_identity.map(|_| active),
             raw_span_transition_uncertain: false,
         };
 
@@ -7473,7 +7480,7 @@ impl LocalObjectStore {
 
         let retained_segments = discover_segment_ids(&self.segments_dir)?;
         Ok(StoreRetentionCompactionReport {
-            relocated_raw_bytes: 0,
+            raw_checkpoint_bytes: 0,
             protected_key_count: protected_keys.len(),
             protected_exact_location_count: protected_exact_locations.len(),
             copied_protected_objects,
@@ -7500,14 +7507,14 @@ impl LocalObjectStore {
         let live_objects_before = stats_counted_index_len(&self.index);
         let protected_keys: BTreeSet<ObjectKey> = protected_keys.iter().copied().collect();
         // Retention does not authorize removing versions or in-place
-        // rewriting. The optional move preserves exactly the same stream.
+        // rewriting. Checkpoint the exact inventory without changing liveness.
         if self.requires_append_only_raw_member() || !protected_exact_locations.is_empty() {
             for location in protected_exact_locations {
                 self.read_location(*location)?;
             }
-            let relocated_raw_bytes = self.relocate_one_raw_span()?;
+            let raw_checkpoint_bytes = self.checkpoint_raw_inventory()?;
             return Ok(StoreRetentionCompactionReport {
-                relocated_raw_bytes,
+                raw_checkpoint_bytes,
                 protected_key_count: protected_keys.len(),
                 protected_exact_location_count: protected_exact_locations.len(),
                 live_objects_before,
@@ -7539,7 +7546,7 @@ impl LocalObjectStore {
         let live_objects_after = stats_counted_index_len(&self.index);
 
         Ok(StoreRetentionCompactionReport {
-            relocated_raw_bytes: 0,
+            raw_checkpoint_bytes: 0,
             protected_key_count: protected_keys.len(),
             protected_exact_location_count: 0,
             copied_protected_objects: live_objects_after,
@@ -8024,7 +8031,7 @@ impl LocalObjectStore {
         self.sync_all()
     }
 
-    fn relocate_one_raw_span(&mut self) -> Result<u64> {
+    fn checkpoint_raw_inventory(&mut self) -> Result<u64> {
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
             return Ok(0);
         };
@@ -8036,17 +8043,53 @@ impl LocalObjectStore {
         {
             return Ok(0);
         }
+        if active.checkpoint_start == Some(self.current_offset) {
+            return Ok(0);
+        }
+        let Some(payload) = raw_inventory::encode(&self.index, &self.history, self.next_sequence)?
+        else {
+            return Ok(0);
+        };
         let Some(transition) =
-            active.prepare_relocation(self.current_offset, self.capacity_bytes())?
+            active.prepare(self.current_offset, self.capacity_bytes(), payload)?
         else {
             return Ok(0);
         };
         self.ensure_pool_raw_mutation_allowed()?;
         self.repair_raw_span_selector()?;
-        let relocated = transition.relocated_bytes();
+        // A tombstone is no longer consulted after publication. Require
+        // the durable prefix to replay to this exact inventory first. The
+        // old selected checkpoint, if any, already witnessed its prefix.
+        self.current_file
+            .sync_data()
+            .map_err(|source| io_error("sync raw records before checkpoint", &self.root, source))?;
+        let (selected, sealed, previous) = raw_span::Active::recover(
+            &self.current_file,
+            &self.root,
+            active.identity(),
+            self.capacity_bytes(),
+        )?;
+        let (index, history, sequence, end) = Self::scan_block_device_for_index(
+            &self.current_file,
+            &self.root,
+            sealed,
+            selected,
+            self.current_offset,
+            previous,
+        )?;
+        if end != self.current_offset
+            || index != self.index
+            || history != self.history
+            || sequence > self.next_sequence
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "durable raw prefix does not match checkpoint inventory",
+            });
+        }
+        let checkpoint_bytes = transition.checkpoint_bytes();
         let path = self.root.clone();
-        self.sync_with_raw_transition(&path, true, "sync raw span relocation", Some(transition))?;
-        Ok(relocated)
+        self.sync_with_raw_transition(&path, true, "sync raw member inventory", Some(transition))?;
+        Ok(checkpoint_bytes)
     }
 
     fn repair_raw_span_selector(&mut self) -> Result<()> {
@@ -8068,7 +8111,7 @@ impl LocalObjectStore {
         self.repair_raw_span_selector()?;
         let transition = self
             .raw_span
-            .map(|active| active.prepare(self.current_offset, self.capacity_bytes()))
+            .map(|active| active.prepare(self.current_offset, self.capacity_bytes(), Vec::new()))
             .transpose()?
             .flatten();
         self.sync_with_raw_transition(path, data_only, operation, transition)
@@ -8855,7 +8898,6 @@ impl LocalObjectStore {
             record,
             header,
             range,
-            range.footer_offset,
         )
     }
 
@@ -8866,7 +8908,6 @@ impl LocalObjectStore {
         record: RecordHeader,
         header: [u8; RECORD_HEADER_LEN],
         range: CheckedRecordRange,
-        physical_footer: u64,
     ) -> Result<()> {
         let bad_delete = || StoreError::CorruptHeader {
             segment_id: location.segment_id,
@@ -8885,7 +8926,7 @@ impl LocalObjectStore {
         }
         let trailer_offset = range.integrity_trailer_offset.ok_or_else(bad_delete)?;
         let mut tail = [0; RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN];
-        file.read_exact_at(&mut tail, physical_footer)
+        file.read_exact_at(&mut tail, range.footer_offset)
             .map_err(|source| io_error("read raw delete footer and trailer", path, source))?;
         let (footer, trailer) = tail.split_at(RECORD_FOOTER_LEN);
         let footer = footer.try_into().unwrap();
@@ -9324,17 +9365,10 @@ impl LocalObjectStore {
 
         if self.block_device_mode {
             let path = &self.root;
-            let physical_offset = |offset| {
-                self.raw_span
-                    .map_or(offset, |raw| raw.physical_offset(offset))
-            };
             let data_end = self
                 .block_device_capacity
                 .unwrap_or(0)
                 .saturating_sub(POOL_LABEL_SIZE as u64);
-            let data_end = self.raw_span.map_or(data_end, |raw| {
-                raw.record_limit(location.record_offset, data_end)
-            });
             if let Some(record) = self.prepublication_readback_record(location) {
                 let payload = self
                     .prepublication_readback_bytes
@@ -9349,7 +9383,7 @@ impl LocalObjectStore {
             }
             let mut header = [0_u8; RECORD_HEADER_LEN];
             self.current_file
-                .read_exact_at(&mut header, physical_offset(location.record_offset))
+                .read_exact_at(&mut header, location.record_offset)
                 .map_err(|source| io_error("read_exact_at header", path, source))?;
 
             let record = decode_header(&header, location.segment_id, location.record_offset)?;
@@ -9370,7 +9404,7 @@ impl LocalObjectStore {
                 })?;
             let mut tail = vec![0_u8; tail_len];
             self.current_file
-                .read_exact_at(&mut tail, physical_offset(range.payload_offset))
+                .read_exact_at(&mut tail, range.payload_offset)
                 .map_err(|source| io_error("read_exact_at record", path, source))?;
             let mut tail = io::Cursor::new(tail);
             let decoded = decode_stored_record_after_header(
@@ -12363,7 +12397,7 @@ mod block_device_open_tests {
         owner.put(key, b"new").unwrap();
         owner.sync_data().unwrap();
         let mut report = owner.compact_retaining(&[key], &[old]).unwrap();
-        assert_eq!(report.relocated_raw_bytes, end - raw_span::DATA_START);
+        assert_eq!(report.raw_checkpoint_bytes, end - raw_span::DATA_START);
         assert!(report.retired_segments.is_empty());
         let mut selected = initial.clone();
         disk.read_exact_at(&mut selected, selector_start).unwrap();
@@ -12371,7 +12405,7 @@ mod block_device_open_tests {
         assert_ne!(mapped, old.record_offset);
         assert_eq!(owner.get_at_location(old).unwrap(), b"old");
         report = owner.compact_retaining(&[key], &[old]).unwrap();
-        assert_eq!(report.relocated_raw_bytes, 0);
+        assert_eq!(report.raw_checkpoint_bytes, 0);
         drop(owner);
 
         // Emulate a cut before either selector write, then after exactly one.

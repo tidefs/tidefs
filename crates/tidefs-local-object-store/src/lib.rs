@@ -892,8 +892,8 @@ impl ScrubStats {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct StoreRetentionCompactionReport {
-    /// Bytes moved out of place without returning any space to allocation.
-    pub relocated_raw_bytes: u64,
+    /// Exact raw member inventory bytes published; no space was freed.
+    pub raw_checkpoint_bytes: u64,
     pub protected_key_count: usize,
     pub protected_exact_location_count: usize,
     pub copied_protected_objects: usize,
