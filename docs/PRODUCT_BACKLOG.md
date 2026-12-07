@@ -394,6 +394,10 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused `PoolAddVdev` prototype and its
+dedicated tests in `tidefs-pool-scan`. Keep Pool device management and label
+handling unchanged.
+
 Removed the test-only ungated reclaim drain. Batching and free-error tests now
 exercise the gated drain. Production reclaim entry points are unchanged.
 
