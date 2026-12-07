@@ -286,6 +286,136 @@ fn units_are_global_and_live_human_reports_do_not_change_json() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn missing_mirror_rebuild_preserves_mounted_files_and_retained_snapshot() {
+    use std::io::Write;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "missing-mirror");
+    let survivor = work.path().join("survivor.img");
+    let replacement = work.path().join("replacement.img");
+    for path in [&survivor, &replacement] {
+        File::create(path).unwrap().set_len(256 << 20).unwrap();
+    }
+    let create =
+        json(
+            pool.create()
+                .arg(&survivor)
+                .args(["--redundancy", "replicated=2", "--no-mount"]),
+        );
+    assert_eq!(create["state"], "EXPORTED");
+    pool.mount_again_on(&[], &[&survivor]);
+    let file = pool.mount.join("file");
+    let saved = work.path().join("extracted");
+    let old = vec![0x4a; 8193];
+    let new = vec![0x7c; 8193];
+    let durable = |path: &Path, bytes: &[u8]| {
+        let mut f = File::create(path).unwrap();
+        f.write_all(bytes).unwrap();
+        f.sync_all().unwrap();
+        File::open(path.parent().unwrap())
+            .unwrap()
+            .sync_all()
+            .unwrap();
+    };
+    durable(&file, &old);
+    success(
+        ctl()
+            .args([
+                "snapshot",
+                "create",
+                &format!("{}/root@retained", pool.name),
+            ])
+            .output()
+            .unwrap(),
+    );
+    durable(&file, &new);
+    let devices = json(ctl().args(["device", "status", &pool.name]));
+    let mut guids = devices["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["device_guid"].as_str().unwrap());
+    let missing_guid = guids.next().unwrap();
+    let survivor_guid = guids.next().unwrap();
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+    fs::rename(&pool.member, work.path().join("detached.img")).unwrap();
+    pool.member = survivor;
+    pool.mount_again(&["--read-only", "--rebuild-only"]);
+    assert_eq!(fs::read(&file).unwrap(), new);
+    let denied = File::create(pool.mount.join("forbidden")).unwrap_err();
+    assert_eq!(denied.raw_os_error(), Some(libc::EROFS));
+    let rebuild = |guid: &str| {
+        let mut command = ctl();
+        command
+            .args(["device", "rebuild", &pool.name, guid])
+            .arg(&replacement);
+        command
+    };
+    let refused = rebuild(survivor_guid).arg("--json").output().unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let refusal: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(refusal["status"], "refused");
+    assert_eq!(refusal["topology_committed"], false);
+    let result = json(&mut rebuild(missing_guid));
+    assert_eq!(result["status"], "completed");
+    assert_eq!(result["topology_committed"], true);
+    assert_eq!(result["namespace_read_only"], true);
+    assert_eq!(result["objects_failed"], 0);
+    assert!(result["verified_receipt_count"].as_u64().unwrap() > 0);
+    assert_eq!(fs::read(&file).unwrap(), new);
+    let denied = File::create(pool.mount.join("forbidden")).unwrap_err();
+    assert_eq!(denied.raw_os_error(), Some(libc::EROFS));
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+    pool.mount_again_on(&[], &[&replacement]);
+    let devices = json(ctl().args(["device", "status", &pool.name]));
+    assert_eq!(devices["health"], "Online");
+    assert_eq!(devices["access"], "ReadWrite");
+    let guids: Vec<_> = devices["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["device_guid"].as_str().unwrap())
+        .collect();
+    assert_eq!(guids.len(), 2);
+    assert!(guids.contains(&survivor_guid));
+    assert!(guids.contains(&result["new_device_guid"].as_str().unwrap()));
+    assert!(!guids.contains(&missing_guid));
+    assert_eq!(fs::read(&file).unwrap(), new);
+    success(
+        ctl()
+            .args([
+                "snapshot",
+                "extract",
+                &format!("{}@retained", pool.name),
+                "file",
+                "-o",
+            ])
+            .arg(&saved)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fs::read(&saved).unwrap(), old);
+    durable(&pool.mount.join("after"), b"new mirrored write");
+    let scrub = json(ctl().args(["pool", "scrub", &pool.name]));
+    assert_eq!(scrub["pass"], true);
+    assert!(scrub["blocks_scanned"].as_u64().unwrap() > 0);
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+    pool.mount_again_on(&["--read-only"], &[&replacement]);
+    assert_eq!(fs::read(&file).unwrap(), new);
+    assert_eq!(
+        fs::read(pool.mount.join("after")).unwrap(),
+        b"new mirrored write"
+    );
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_reopen_reads_from_the_selected_raw_checkpoint() {
     use std::os::unix::fs::FileExt;
     use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
