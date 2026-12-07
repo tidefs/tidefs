@@ -202,6 +202,11 @@ pub enum Error {
         backup: NonZeroU64,
     },
     RootGenerationExhausted,
+    RootCopyUnconfirmed {
+        generation: NonZeroU64,
+        backup: bool,
+        cause: Box<Error>,
+    },
     RootReadback {
         offset: u64,
     },
@@ -217,6 +222,22 @@ impl From<FrameError> for Error {
         Self::Frame(e)
     }
 }
+impl Error {
+    /// Preserve the underlying errno when a transport only returns an I/O status.
+    pub fn into_io(self) -> io::Error {
+        match self {
+            Self::Io(error) => error,
+            Self::RootCopyUnconfirmed { ref cause, .. } => match cause.as_ref() {
+                Self::Io(error) => match error.raw_os_error() {
+                    Some(errno) => io::Error::from_raw_os_error(errno),
+                    None => io::Error::other(self),
+                },
+                _ => io::Error::other(self),
+            },
+            other => io::Error::other(other),
+        }
+    }
+}
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -230,6 +251,9 @@ impl fmt::Display for Error {
                 f.write_str("requested dataset is a volume, not a filesystem")
             }
             Self::ExpectedVolume => f.write_str("requested dataset is a filesystem, not a volume"),
+            Self::RootCopyUnconfirmed { generation, backup, cause } => write!(f,
+                "generation {generation} {} descriptor was not confirmed: {cause}; inspect the member before retrying",
+                if *backup { "backup" } else { "primary" }),
             Self::BrokenRootLink { previous, current } => write!(f,
                 "retained root generation {current} does not follow generation {previous}"),
             Self::UnwitnessedRootPair { odd, observed } => write!(f,"member storage: AmbiguousRoots: {} root pair has no valid copy (primary: {}, backup: {})",if *odd {"odd"} else {"even"},observed.primary,observed.backup),
@@ -254,7 +278,8 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(e) => Some(e),
-            Self::RepairUnconfirmed { cause, .. }
+            Self::RootCopyUnconfirmed { cause, .. }
+            | Self::RepairUnconfirmed { cause, .. }
             | Self::SnapshotUnconfirmed { cause, .. }
             | Self::CreationUnconfirmed { cause, .. }
             | Self::TakeoverUnverified { cause, .. }
