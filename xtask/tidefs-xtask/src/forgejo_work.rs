@@ -8,13 +8,6 @@
 //   - GitHub issue state: the corresponding issue is open on GitHub.
 //   - Abandoned worktrees: no stale worktree directories exist locally.
 //
-// Legacy Forgejo claim-tracker commands (check-stale-claims,
-// check-stale-forgejo-claims, check-duplicate-claims,
-// check-duplicate-forgejo-claims, coordination-health,
-// coordination-health-report, auto-release-stale-claims,
-// auto-release-stale, auto-release, acquire-claim, claim-issue)
-// fail closed with an explicit unsupported message.
-//
 // GitHub issue checks use the `gh` CLI; no hard-coded API credentials.
 
 use serde::Deserialize;
@@ -157,30 +150,6 @@ fn check_foreground_main_claim(repo_root: &Path) -> Result<(), ForgejoWorkError>
 }
 
 // ---------------------------------------------------------------------------
-// check-stale-claims -- legacy Forgejo command, now unsupported
-// ---------------------------------------------------------------------------
-
-pub fn check_stale_claims_command(command: &str) -> Result<(), ForgejoWorkError> {
-    Err(retired_forgejo_command_error(
-        command,
-        "Stale-work coordination is now managed through GitHub issues, pull requests, and the \
-         current Codex Nexus controller.",
-    ))
-}
-
-// ---------------------------------------------------------------------------
-// check-duplicate-claims -- legacy Forgejo command, now unsupported
-// ---------------------------------------------------------------------------
-
-pub fn check_duplicate_claims_command(command: &str) -> Result<(), ForgejoWorkError> {
-    Err(retired_forgejo_command_error(
-        command,
-        "Duplicate-work coordination is now managed through GitHub issues, pull requests, and the \
-         current Codex Nexus controller.",
-    ))
-}
-
-// ---------------------------------------------------------------------------
 // check-abandoned-worktrees -- local-only worktree directory scan
 // ---------------------------------------------------------------------------
 
@@ -255,42 +224,6 @@ pub fn check_abandoned_worktrees_current_workspace() -> Result<(), ForgejoWorkEr
 }
 
 // ---------------------------------------------------------------------------
-// auto-release-stale-claims -- legacy Forgejo command, now unsupported
-// ---------------------------------------------------------------------------
-
-pub fn auto_release_stale_claims(command: &str) -> Result<(), ForgejoWorkError> {
-    Err(retired_forgejo_command_error(
-        command,
-        "Stale-claim release is now managed through GitHub issue state and the current Codex Nexus \
-         controller.",
-    ))
-}
-
-// ---------------------------------------------------------------------------
-// coordination-health -- legacy Forgejo command, now unsupported
-// ---------------------------------------------------------------------------
-
-pub fn print_coordination_health_report(command: &str) -> Result<(), ForgejoWorkError> {
-    Err(retired_forgejo_command_error(
-        command,
-        "Coordination health is now reported through GitHub Actions CI posture, Codex Nexus \
-         dashboard state, and live GitHub issue/PR state.",
-    ))
-}
-
-// ---------------------------------------------------------------------------
-// acquire-claim/claim-issue -- legacy Forgejo command, now unsupported
-// ---------------------------------------------------------------------------
-
-pub fn acquire_claim_command(command: &str) -> Result<bool, String> {
-    Err(retired_forgejo_command_message(
-        command,
-        "Issue claim is now managed through GitHub issue assignment and the current Codex Nexus \
-         worker pool.",
-    ))
-}
-
-// ---------------------------------------------------------------------------
 // Private helpers
 // ---------------------------------------------------------------------------
 
@@ -300,19 +233,6 @@ fn home_dir() -> Result<PathBuf, ForgejoWorkError> {
         .map_err(|_| ForgejoWorkError {
             violations: vec!["cannot determine home directory ($HOME not set)".to_string()],
         })
-}
-
-fn retired_forgejo_command_error(command: &str, current_authority: &str) -> ForgejoWorkError {
-    ForgejoWorkError {
-        violations: vec![retired_forgejo_command_message(command, current_authority)],
-    }
-}
-
-fn retired_forgejo_command_message(command: &str, current_authority: &str) -> String {
-    format!(
-        "{command} is no longer supported: the legacy Forgejo claim tracker has been retired. \
-         {current_authority}"
-    )
 }
 
 fn detect_issue_number_from_path(cwd: &Path, worktree_root: &Path) -> Option<u64> {
@@ -585,109 +505,6 @@ fn check_github_issue_open(issue_num: u64) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn assert_retired_forgejo_command_error(result: Result<(), ForgejoWorkError>, command: &str) {
-        let message = format!(
-            "{}",
-            result.expect_err("retired command should fail closed")
-        );
-        assert!(
-            message.contains(command),
-            "retired diagnostic should name command: {message}"
-        );
-        assert!(
-            message.contains("no longer supported"),
-            "retired diagnostic should reject use: {message}"
-        );
-        assert!(
-            message.contains("legacy Forgejo claim tracker"),
-            "retired diagnostic should name retired tracker: {message}"
-        );
-        assert!(
-            message.contains("retired"),
-            "retired diagnostic should name retirement: {message}"
-        );
-        assert!(
-            message.contains("GitHub"),
-            "retired diagnostic should name current GitHub authority: {message}"
-        );
-        assert!(
-            message.contains("Codex Nexus"),
-            "retired diagnostic should name current Codex Nexus authority: {message}"
-        );
-    }
-
-    #[test]
-    fn retired_legacy_forgejo_commands_fail_closed() {
-        assert_retired_forgejo_command_error(
-            check_stale_claims_command("check-stale-claims"),
-            "check-stale-claims",
-        );
-        assert_retired_forgejo_command_error(
-            check_stale_claims_command("check-stale-forgejo-claims"),
-            "check-stale-forgejo-claims",
-        );
-        assert_retired_forgejo_command_error(
-            check_duplicate_claims_command("check-duplicate-claims"),
-            "check-duplicate-claims",
-        );
-        assert_retired_forgejo_command_error(
-            check_duplicate_claims_command("check-duplicate-forgejo-claims"),
-            "check-duplicate-forgejo-claims",
-        );
-        assert_retired_forgejo_command_error(
-            auto_release_stale_claims("auto-release-stale-claims"),
-            "auto-release-stale-claims",
-        );
-        assert_retired_forgejo_command_error(
-            auto_release_stale_claims("auto-release-stale"),
-            "auto-release-stale",
-        );
-        assert_retired_forgejo_command_error(
-            auto_release_stale_claims("auto-release"),
-            "auto-release",
-        );
-        assert_retired_forgejo_command_error(
-            print_coordination_health_report("coordination-health"),
-            "coordination-health",
-        );
-        assert_retired_forgejo_command_error(
-            print_coordination_health_report("coordination-health-report"),
-            "coordination-health-report",
-        );
-
-        let message = acquire_claim_command("acquire-claim")
-            .expect_err("retired acquire-claim should fail closed");
-        for fragment in [
-            "acquire-claim",
-            "no longer supported",
-            "legacy Forgejo claim tracker",
-            "retired",
-            "GitHub",
-            "Codex Nexus",
-        ] {
-            assert!(
-                message.contains(fragment),
-                "retired acquire-claim diagnostic should contain '{fragment}': {message}"
-            );
-        }
-
-        let message = acquire_claim_command("claim-issue")
-            .expect_err("retired claim-issue should fail closed");
-        for fragment in [
-            "claim-issue",
-            "no longer supported",
-            "legacy Forgejo claim tracker",
-            "retired",
-            "GitHub",
-            "Codex Nexus",
-        ] {
-            assert!(
-                message.contains(fragment),
-                "retired claim-issue diagnostic should contain '{fragment}': {message}"
-            );
-        }
-    }
 
     #[test]
     fn detect_issue_number_from_valid_path() {

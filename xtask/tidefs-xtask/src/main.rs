@@ -1033,18 +1033,6 @@ fn main() {
                 }
             }
         }
-        Some(command @ ("check-stale-claims" | "check-stale-forgejo-claims")) => {
-            if let Err(err) = forgejo_work::check_stale_claims_command(command) {
-                eprintln!("{err}");
-                process::exit(1);
-            }
-        }
-        Some(command @ ("check-duplicate-claims" | "check-duplicate-forgejo-claims")) => {
-            if let Err(err) = forgejo_work::check_duplicate_claims_command(command) {
-                eprintln!("{err}");
-                process::exit(1);
-            }
-        }
         Some("check-kernel-closure" | "check-kernel-portable-closure") => {
             if let Err(err) = kernel_closure::check_current_workspace() {
                 eprintln!("{err}");
@@ -1053,24 +1041,6 @@ fn main() {
         }
         Some("check-abandoned-worktrees" | "check-stale-worktrees") => {
             if let Err(err) = forgejo_work::check_abandoned_worktrees_current_workspace() {
-                eprintln!("{err}");
-                process::exit(1);
-            }
-        }
-        Some(command @ ("auto-release-stale-claims" | "auto-release-stale" | "auto-release")) => {
-            if let Err(err) = forgejo_work::auto_release_stale_claims(command) {
-                eprintln!("{err}");
-                process::exit(1);
-            }
-        }
-        Some(command @ ("coordination-health" | "coordination-health-report")) => {
-            if let Err(err) = forgejo_work::print_coordination_health_report(command) {
-                eprintln!("{err}");
-                process::exit(1);
-            }
-        }
-        Some(command @ ("acquire-claim" | "claim-issue")) => {
-            if let Err(err) = forgejo_work::acquire_claim_command(command) {
                 eprintln!("{err}");
                 process::exit(1);
             }
