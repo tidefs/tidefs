@@ -335,6 +335,25 @@ delegated Linux queue write-through. The Linux ublk test saw no redundant
 kernel flush and still verified exact handoff and refusal to release while a
 consumer could expose old data.
 
+The ordinary canonical Pool apply path at `30f660e5` adds a larger cost than
+the journal alone. A release-profile test drove serial 4 KiB writes through
+three authenticated voters in one Linux process, with each voter on its own
+96 MiB sparse ext4 member backing a 64 MiB volume. With no syscall tracing,
+the 16- and 32-write runs took 166 and 169 ms at the median. In the traced
+32-write run, the leader averaged 40.3 sync calls on the member and five on
+its journal per acknowledgement. The respective syscall durations summed to
+109 and 19 ms per write on that leader; this is not aggregate device service
+time. Each write stores a full 1 MiB volume chunk before publishing the root
+and receipt. After 32 writes (128 KiB of payload), each member had about
+32.4 MiB allocated and each voter journal was 268 KiB. After a clean voter
+reopen, all members independently verified every written block and the same
+root. The original fixture's dense file copy hit ENOSPC on the QA host; the
+profile used sparse copies without changing the product path. This measures
+the TLS holder and Pool apply path, not installed ublk, a kernel-stop test,
+or the matched OpenZFS gate. Journal-only tuning cannot remove the chunk
+rewrite or most of these syncs. Retained `pool-publish-profile-evidence.tgz`
+SHA-256 `24e72eeafcf9253e1d70a7bbbe9e3ba5b105494009e9efff47f12652f574f953`.
+
 Candidate `fcfa7a5d` used a 64 MiB volume on five separate Linux guest
 kernels. The writer returned cleanly after 1,024 distinct direct, synchronous
 4 KiB writes. All three voter kernels were then killed without shutdown. A
@@ -861,8 +880,9 @@ voter stop with the cut hit EIO on the cold read but failed before capturing
 the source drain, so it does not qualify the combined schedule. Retained
 `source-expireone-serial.tgz` SHA-256:
 `d9c6056cabd2499e05ed73755154edfa146c9479f4dc532233726d044712bbf2`.
-The installed voter now reopens canonical Pool data against the journal, but
-does not launch the holder service this command needs.
+The installed voter at `9e8f0c4f` serves enrolled canonical writers. It does
+not serve the canonical frame witness needed by the RDMA source and sink;
+the inline fixture is not a fallback for that volume.
 
 ### Unreleased cutover and removal of unused paths
 
