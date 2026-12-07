@@ -178,11 +178,20 @@ prefix for space. Immutable data batches check physical payload and receipt
 bytes by member before appending, leaving a small tail reserve. In four
 Linux 7.0.0-44 two-member FUSE runs, the mount returned `ENOSPC`, then exported
 and reopened read-only with each acknowledged file intact (93–107 MiB per
-run). Ordinary named ublk also passed two-pool identity and recovery. No
-blocks became reusable; the reserve is not shared admission across dirty
-FUSE pages and ublk requests. The checks are not a power-cut claim for this
-path. Next, exercise out-of-place placement, checkpoint publication, and
-subsequent allocation of a retired range on the same live ordinary owner.
+run). An independent run of the same revision on two 64 MiB Linux loop
+members preserved all 103 MiB acknowledged before exhaustion, but the next
+file `fsync` returned `EIO` and clean export was refused. Read-only reopen
+after killing the owner recovered all 103 files exactly. Keep honest
+refusal and clean export open: a fixed tail reserve does not reserve the
+complete pending commit, or bound work across FUSE and ublk.
+
+Ordinary named ublk passed two-pool identity and recovery. The same build
+also refused the 60th fsynced overwrite of a 4 KiB page on one 64 MiB loop
+member. It returned `ENOSPC` on FLUSH; after killing the owner and reattaching,
+the 59th flushed version and an unrelated guard page were exact, and clean
+detach/export succeeded. Neither test demonstrates reuse or power-cut safety.
+Require out-of-place placement, checkpoint publication, and reuse of a
+retired range on the same live ordinary owner.
 
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 

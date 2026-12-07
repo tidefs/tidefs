@@ -53,12 +53,13 @@ struct Member {
 }
 impl Member {
     fn new(dir: &Path, ordinal: u8) -> Self {
+        Self::with_capacity(dir, ordinal, 256 * 1024 * 1024)
+    }
+
+    fn with_capacity(dir: &Path, ordinal: u8, capacity: u64) -> Self {
         let pool = format!("test-ublk-recovery-{}-{ordinal}", std::process::id());
         let image = dir.join(format!("member-{ordinal}"));
-        File::create_new(&image)
-            .unwrap()
-            .set_len(256 * 1024 * 1024)
-            .unwrap();
+        File::create_new(&image).unwrap().set_len(capacity).unwrap();
         let path = checked(
             Command::new("losetup")
                 .args(["--find", "--show"])
@@ -355,4 +356,82 @@ fn recover_two_same_capacity_named_pools_without_crossing_disks() {
     assert!(!b.record().exists());
     a.assert_exported();
     b.assert_exported();
+}
+
+#[test]
+#[ignore = "requires an isolated root Linux QA guest with ublk and a disposable loop member"]
+fn full_pool_preserves_last_flushed_ublk_overwrite_after_owner_loss() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    assert!(
+        disks().is_empty(),
+        "run on a clean isolated guest, not a live system"
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let member = Member::with_capacity(scratch.path(), 1, 64 * 1024 * 1024);
+    let mut owner = Owner::attach(&member, scratch.path().join("before-full.log"));
+    let disk = owner.serving();
+    let fd = disk.open();
+    let guard = Page([0x95; 4096]);
+    assert_eq!(
+        fd.write_at(&guard.0, 4 * 1024 * 1024).unwrap(),
+        guard.0.len()
+    );
+    fd.sync_all().unwrap();
+
+    let mut last_flushed = None;
+    let mut first_refusal = None;
+    for ordinal in 1_u64..=96 {
+        // Every lap has a distinct page, while the logical working set stays fixed.
+        let mut next = Page([0; 4096]);
+        let mut state = ordinal;
+        for word in next.0.chunks_exact_mut(8) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            word.copy_from_slice(&state.to_le_bytes());
+        }
+        match fd.write_at(&next.0, 0) {
+            Ok(bytes) => assert_eq!(bytes, next.0.len()),
+            Err(error) => {
+                first_refusal = Some((ordinal, "write", error));
+                break;
+            }
+        }
+        match fd.sync_all() {
+            Ok(()) => last_flushed = Some(next),
+            Err(error) => {
+                first_refusal = Some((ordinal, "flush", error));
+                break;
+            }
+        }
+    }
+    let (ordinal, stage, error) =
+        first_refusal.expect("workload did not reach raw-member exhaustion");
+    eprintln!("failed at overwrite {ordinal} during {stage}: {error}");
+    let expected = last_flushed.expect("no acknowledged overwrites before exhaustion");
+    drop(fd);
+    owner.crash();
+    let mut reopened = Owner::attach(&member, scratch.path().join("after-full.log"));
+    assert_eq!(reopened.serving(), disk);
+    let fd = disk.open();
+    for (offset, expected) in [(0, expected), (4 * 1024 * 1024, guard)] {
+        let mut observed = Page([0; 4096]);
+        assert_eq!(
+            fd.read_at(&mut observed.0, offset).unwrap(),
+            observed.0.len()
+        );
+        assert!(observed.0 == expected.0, "wrong bytes at {offset}");
+    }
+    drop(fd);
+    reopened.close();
+    wait(|| disks().is_empty().then_some(()));
+    member.assert_exported();
+    assert_eq!(
+        error.raw_os_error(),
+        Some(libc::ENOSPC),
+        "{stage} after {ordinal} writes"
+    );
 }
