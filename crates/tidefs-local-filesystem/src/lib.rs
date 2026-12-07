@@ -9472,20 +9472,14 @@ impl PoolDatasetOwner {
     // ── Write-buffer management ───────────────────────────────
 
     fn coalesced_write_buffer_patches<'a>(
-        &self,
-        segments: &'a [(u64, Vec<u8>)],
-    ) -> Result<Vec<CoalescedBufferedWritePatch<'a>>> {
+        segments: impl ExactSizeIterator<Item = (u64, &'a [u8])>,
+    ) -> Vec<CoalescedBufferedWritePatch<'a>> {
         let mut patches = Vec::with_capacity(segments.len());
-        for (offset, data) in segments {
-            if data.is_empty() {
-                continue;
-            }
-            patches.push(CoalescedBufferedWritePatch {
-                offset: *offset,
-                bytes: data.as_slice(),
-            });
+        for (offset, bytes) in segments {
+            debug_assert!(!bytes.is_empty());
+            patches.push(CoalescedBufferedWritePatch { offset, bytes });
         }
-        Ok(patches)
+        patches
     }
 
     fn coalesce_byte_ranges(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
@@ -9570,25 +9564,8 @@ impl PoolDatasetOwner {
             .collect()
     }
 
-    fn restore_drained_write_segments(&mut self, inode_id: InodeId, segments: &[(u64, Vec<u8>)]) {
-        self.snapshot_write_buffers_for_rollback();
-        let write_buffer_config = self.filesystem.write_buffer_config.clone();
-        let wb = self
-            .filesystem
-            .write_buffers
-            .entry(inode_id)
-            .or_insert_with(|| WriteBuffer::new(write_buffer_config));
-        for (offset, data) in segments {
-            wb.ingest(data, *offset);
-        }
-    }
-
-    fn finalize_drained_write_segments(
-        &mut self,
-        inode_id: InodeId,
-        segments: Vec<(u64, Vec<u8>)>,
-    ) {
-        for (offset, data) in segments {
+    fn finalize_write_buffer(&mut self, inode_id: InodeId, buffer: &WriteBuffer) {
+        for (offset, data) in buffer.segments() {
             // Finalize PendingData extents with the real BLAKE3 content
             // checksum and current commit-group provenance.
             let data_len = data.len() as u64;
@@ -9614,19 +9591,17 @@ impl PoolDatasetOwner {
     fn rewrite_content_with_patch_batch(
         &mut self,
         inode_id: InodeId,
-        mut record: InodeRecord,
+        old_record: InodeRecord,
         patches: &[CoalescedBufferedWritePatch<'_>],
         new_size: u64,
-        allow_holes: bool,
         pending_record: Option<InodeRecord>,
     ) -> Result<InodeRecord> {
-        let old_record = record.clone();
         let uses_pending_version = pending_record.is_some();
         let planned_tick = pending_record.as_ref().map_or_else(
             || next_generation_after(self.filesystem.state.generation),
             |record| record.data_version,
         );
-        let mut planned_record = pending_record.unwrap_or_else(|| record.clone());
+        let mut planned_record = pending_record.unwrap_or_else(|| old_record.clone());
         planned_record.size = new_size;
         if !uses_pending_version {
             planned_record.data_version = planned_tick;
@@ -9644,7 +9619,7 @@ impl PoolDatasetOwner {
             &old_layout,
             &planned_record,
             &content_patches,
-            allow_holes,
+            true,
         )?;
         #[cfg(feature = "policy-observation")]
         let old_allocation_bytes = self.authenticated_live_content_allocation_bytes(&old_record)?;
@@ -9662,57 +9637,56 @@ impl PoolDatasetOwner {
         }
         self.ensure_content_capacity_with_planned_inode(Some(inode_id), planned_entries.clone())?;
 
-        self.begin_mutation("rewrite file content")?;
+        // An accepted buffered write already owns its inode version and
+        // commit-group charge. Preparing immutable content must not roll
+        // that group back on refusal. A direct write still owns its rollback.
+        if !uses_pending_version {
+            self.begin_mutation("rewrite file content")?;
+            Self::advance_subtree_revision(&mut planned_record);
+        }
+        let record = planned_record;
+        let prepared = (|| {
+            let content_write = {
+                let mut dedup = self.filesystem.dedup_index.borrow_mut();
+                let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
+                let pool_store = self.store.pool_mut().pool_store_mut();
+                let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
+                write_chunked_content_with_patch_batch(WriteChunkedContentPatchBatch {
+                    dedup_enabled: self.filesystem.dedup_enabled,
+                    store: &mut content_store,
+                    inode_id,
+                    old_record: &old_record,
+                    new_record: &record,
+                    patches: &content_patches,
+                    allow_holes: true,
+                    dedup_index: &mut dedup,
+                    #[cfg(feature = "quorum-write")]
+                    quorum_store: self.filesystem.quorum_store.as_mut(),
+                    compression_policy: &self.filesystem.content_compression_policy,
+                })?
+            };
+            self.rewrite_side_state_after_content_write(
+                inode_id,
+                &old_layout,
+                &record,
+                &content_write,
+            )
+        })();
+        let (mut rewrite_trim_plan, receipted_allocation_entries) = match prepared {
+            Ok(plan) => plan,
+            Err(err) => {
+                if !uses_pending_version {
+                    self.rollback_mutation_delta();
+                }
+                return Err(err);
+            }
+        };
         if uses_pending_version {
-            // The buffered write already acquired its visible content version,
-            // dirty accounting, and commit-group ownership at write acceptance.
-            // Writeback materializes exactly that version instead of inventing
-            // a later identity at flush time.
             self.filesystem.mutation_recorded_commit_group_write = true;
-            record = planned_record.clone();
         } else {
             let tick = self.bump_generation();
             debug_assert_eq!(tick, planned_tick);
-            record.size = new_size;
-            record.data_version = tick;
-            record.metadata_version = tick;
-            Self::advance_subtree_revision(&mut record);
         }
-        let result = {
-            let mut dedup = self.filesystem.dedup_index.borrow_mut();
-            let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
-            let pool_store = self.store.pool_mut().pool_store_mut();
-            let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
-            write_chunked_content_with_patch_batch(WriteChunkedContentPatchBatch {
-                dedup_enabled: self.filesystem.dedup_enabled,
-                store: &mut content_store,
-                inode_id,
-                old_record: &old_record,
-                new_record: &record,
-                patches: &content_patches,
-                allow_holes,
-                dedup_index: &mut dedup,
-                #[cfg(feature = "quorum-write")]
-                quorum_store: self.filesystem.quorum_store.as_mut(),
-                compression_policy: &self.filesystem.content_compression_policy,
-            })
-        };
-        let content_write = match result {
-            Ok(content_write) => content_write,
-            Err(err) => {
-                self.rollback_mutation_delta();
-                return Err(err);
-            }
-        };
-        let (mut rewrite_trim_plan, receipted_allocation_entries) = match self
-            .rewrite_side_state_after_content_write(inode_id, &old_layout, &record, &content_write)
-        {
-            Ok(side_state) => side_state,
-            Err(err) => {
-                self.rollback_mutation_delta();
-                return Err(err);
-            }
-        };
         rewrite_trim_plan.replaced_data_bytes = replaced_data_bytes;
         if dirty_allocation_bytes > 0 && !uses_pending_version {
             self.filesystem
@@ -9760,136 +9734,61 @@ impl PoolDatasetOwner {
         Ok(committed)
     }
 
-    fn flush_drained_write_segments(
-        &mut self,
-        inode_id: InodeId,
-        segments: Vec<(u64, Vec<u8>)>,
-    ) -> Result<()> {
-        let base_record = self.committed_inode_record(inode_id)?;
-        let pending_record = self
-            .buffered_write_base_records
-            .contains_key(&inode_id)
-            .then(|| self.filesystem.state.inodes.get(&inode_id).cloned())
-            .flatten()
-            .ok_or(FileSystemError::CorruptState {
-                reason: "buffered write is missing its live inode record",
-            })?;
-        let patches = match self.coalesced_write_buffer_patches(&segments) {
-            Ok(patches) => patches,
-            Err(err) => {
-                self.restore_drained_write_segments(inode_id, &segments);
-                return Err(err);
-            }
-        };
-        let batch_new_size =
-            patches
-                .iter()
-                .try_fold(pending_record.size, |size, patch| {
-                    let patch_len = u64::try_from(patch.bytes.len()).map_err(|_| {
-                        FileSystemError::SizeOverflow {
-                            requested: u64::MAX,
-                        }
-                    })?;
-                    let patch_end = patch.offset.checked_add(patch_len).ok_or(
-                        FileSystemError::SizeOverflow {
-                            requested: u64::MAX,
-                        },
-                    )?;
-                    Ok::<u64, FileSystemError>(size.max(patch_end))
-                })?;
-        if !patches.is_empty() || segments.is_empty() {
-            match self.rewrite_content_with_patch_batch(
-                inode_id,
-                base_record.clone(),
-                &patches,
-                batch_new_size,
-                true,
-                Some(pending_record),
-            ) {
-                Ok(_) => {
-                    drop(patches);
-                    self.finalize_drained_write_segments(inode_id, segments);
-                    return Ok(());
-                }
-                Err(err) => {
-                    self.restore_drained_write_segments(inode_id, &segments);
-                    return Err(err);
-                }
-            }
-        }
-        let batch_transaction =
-            self.filesystem.auto_commit && !self.filesystem.in_transaction && patches.len() > 1;
-        if batch_transaction {
-            self.filesystem.auto_commit = false;
-            if let Err(err) = self.begin_transaction() {
-                self.filesystem.auto_commit = true;
-                self.restore_drained_write_segments(inode_id, &segments);
-                return Err(err);
-            }
-        }
-        for patch in patches {
-            let record = self.committed_inode_record(inode_id)?;
-            let patch_len =
-                u64::try_from(patch.bytes.len()).map_err(|_| FileSystemError::SizeOverflow {
-                    requested: u64::MAX,
-                })?;
-            let patch_end =
-                patch
-                    .offset
-                    .checked_add(patch_len)
-                    .ok_or(FileSystemError::SizeOverflow {
-                        requested: u64::MAX,
-                    })?;
-            let new_size = record.size.max(patch_end);
-            if let Err(err) = self.rewrite_content_with_overlay(
-                inode_id,
-                record,
-                patch.offset,
-                patch.bytes,
-                new_size,
-                true,
-            ) {
-                if batch_transaction {
-                    let _ = self.rollback_transaction();
-                    self.filesystem.auto_commit = true;
-                }
-                self.restore_drained_write_segments(inode_id, &segments);
-                return Err(err);
-            }
-        }
-        if batch_transaction {
-            if let Err(err) = self.commit_transaction() {
-                self.filesystem.auto_commit = true;
-                self.restore_drained_write_segments(inode_id, &segments);
-                return Err(err);
-            }
-            self.filesystem.auto_commit = true;
-        }
-
-        self.finalize_drained_write_segments(inode_id, segments);
-        Ok(())
-    }
-
     fn materialize_write_buffer(&mut self, inode_id: InodeId) -> Result<bool> {
         self.ensure_mutation_allowed("flush inode write buffer")?;
         self.snapshot_write_buffers_for_rollback();
-        let has_pending_content = self
-            .filesystem
-            .buffered_write_base_records
-            .contains_key(&inode_id);
-        let segments = match self.filesystem.write_buffers.get_mut(&inode_id) {
-            Some(wb) if !wb.is_empty() => wb.drain(),
-            Some(_) if has_pending_content => Vec::new(),
-            Some(_) => {
-                self.filesystem.write_buffers.remove(&inode_id);
-                return Ok(false);
+        let buffer = self.filesystem.write_buffers.remove(&inode_id);
+        let result = (|| {
+            let Some(base) = self
+                .filesystem
+                .buffered_write_base_records
+                .get(&inode_id)
+                .cloned()
+            else {
+                return if buffer.as_ref().is_some_and(|buffer| !buffer.is_empty()) {
+                    Err(FileSystemError::CorruptState {
+                        reason: "buffered write is missing its base inode record",
+                    })
+                } else {
+                    Ok(false)
+                };
+            };
+            let pending = self.filesystem.state.inodes.get(&inode_id).cloned().ok_or(
+                FileSystemError::CorruptState {
+                    reason: "buffered write is missing its live inode record",
+                },
+            )?;
+            if buffer
+                .as_ref()
+                .and_then(WriteBuffer::max_offset)
+                .is_some_and(|end| end > pending.size)
+            {
+                return Err(FileSystemError::CorruptState {
+                    reason: "buffered write extends past the live inode size",
+                });
             }
-            None if has_pending_content => Vec::new(),
-            None => return Ok(false),
-        };
-        self.filesystem.write_buffers.remove(&inode_id);
-        self.flush_drained_write_segments(inode_id, segments)?;
-        Ok(true)
+            let patches = buffer.as_ref().map_or_else(Vec::new, |buffer| {
+                Self::coalesced_write_buffer_patches(buffer.segments())
+            });
+            self.rewrite_content_with_patch_batch(
+                inode_id,
+                base,
+                &patches,
+                pending.size,
+                Some(pending),
+            )?;
+            Ok(true)
+        })();
+        if let Some(buffer) = buffer {
+            match result {
+                Ok(true) => self.finalize_write_buffer(inode_id, &buffer),
+                Ok(false) => {}
+                Err(_) => {
+                    self.filesystem.write_buffers.insert(inode_id, buffer);
+                }
+            }
+        }
+        result
     }
 
     // A buffered shrink leaves the old immutable base readable internally.
@@ -11010,7 +10909,11 @@ impl PoolDatasetOwner {
         }
         self.materialize_shrink_before_growth(inode_id, effective_size, new_size)?;
         let written_ranges = self.coalesced_write_segment_ranges(&segments)?;
-        let patches = self.coalesced_write_buffer_patches(&segments)?;
+        let patches = Self::coalesced_write_buffer_patches(
+            segments
+                .iter()
+                .map(|(offset, bytes)| (*offset, bytes.as_slice())),
+        );
         let materialization_charge_ranges: Vec<(u64, u64)> = written_ranges
             .iter()
             .flat_map(|(offset, length)| {
@@ -11062,38 +10965,8 @@ impl PoolDatasetOwner {
         self.filesystem.auto_commit = false;
         self.filesystem.in_transaction = true;
         self.filesystem.max_uncommitted_mutations = u64::MAX;
-        let result = (|| match self.rewrite_content_with_patch_batch(
-            inode_id,
-            base_record.clone(),
-            &patches,
-            new_size,
-            true,
-            None,
-        ) {
-            Ok(record) => Ok(record),
-            Err(FileSystemError::Unsupported { .. }) => {
-                let mut result = Ok(base_record);
-                for patch in &patches {
-                    let record = match self.committed_inode_record(inode_id) {
-                        Ok(record) => record,
-                        Err(err) => return Err(err),
-                    };
-                    result = self.rewrite_content_with_overlay(
-                        inode_id,
-                        record,
-                        patch.offset,
-                        &patch.bytes,
-                        new_size,
-                        true,
-                    );
-                    if result.is_err() {
-                        break;
-                    }
-                }
-                result
-            }
-            Err(err) => Err(err),
-        })();
+        let result =
+            self.rewrite_content_with_patch_batch(inode_id, base_record, &patches, new_size, None);
         self.filesystem.max_uncommitted_mutations = was_max_uncommitted_mutations;
         self.filesystem.in_transaction = was_in_transaction;
         self.filesystem.auto_commit = was_auto_commit;

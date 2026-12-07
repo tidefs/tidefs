@@ -217,8 +217,15 @@ impl WriteBuffer {
             .max()
     }
 
+    pub(crate) fn segments(&self) -> impl ExactSizeIterator<Item = (u64, &[u8])> {
+        self.segments
+            .iter()
+            .map(|(&offset, bytes)| (offset, bytes.as_slice()))
+    }
+
     /// Drain all segments, returning `(offset, data)` pairs and resetting
     /// internal state.
+    #[cfg(test)]
     pub fn drain(&mut self) -> Vec<(u64, Vec<u8>)> {
         let result: Vec<_> = std::mem::take(&mut self.segments).into_iter().collect();
         self.total_bytes = 0;
