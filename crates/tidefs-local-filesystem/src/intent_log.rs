@@ -1022,6 +1022,9 @@ fn try_encoded_entry_len(entry: &IntentLogEntry) -> Result<usize> {
 pub struct IntentLog {
     keyspace: FilesystemObjectKeyspace,
     next_entry_id: u64,
+    // Once retirement starts, an error can leave partially written authority
+    // or a staged tombstone. No mounted caller may reuse these raw IDs.
+    retirement_requires_reopen: bool,
     /// All entries that have been appended (both flushed and unflushed).
     entries: Vec<IntentLogEntry>,
     /// Number of entries that have been written to durable storage.
@@ -1058,6 +1061,7 @@ impl IntentLog {
         Self {
             keyspace: FilesystemObjectKeyspace::new(dataset_id),
             next_entry_id: 0,
+            retirement_requires_reopen: false,
             entries: Vec::new(),
             flushed_entry_count: 0,
             config,
@@ -1182,6 +1186,7 @@ impl IntentLog {
         Ok(Self {
             keyspace,
             next_entry_id: entry_count as u64,
+            retirement_requires_reopen: false,
             entries,
             flushed_entry_count: entry_count,
             config,
@@ -1549,39 +1554,28 @@ impl IntentLog {
         #[cfg(test)]
         maybe_inject_intent_log_clear_failure_before_retire(store)?;
 
-        // Retire the replay authority before physical cleanup. A crash after
-        // the durable head deletion may leave unreachable entry/payload
-        // objects, but it cannot expose a partial prefix or require missing
-        // payloads after the new committed root already covers the log.
+        // The root already covers this log. Retire the replay authority on
+        // every copy before any append can remove a referenced entry/payload.
+        // Until the last tombstone is sealed, a failure requires reopen;
+        // otherwise the next generation could reuse a still-staged raw key.
+        self.retirement_requires_reopen = true;
         if let Some(ref mut log_device) = self.log_device {
             log_device.truncate()?;
         }
         IntentLogRawStateAuthority::delete_head(store, self.keyspace)?;
-        IntentLogRawStateAuthority::sync_all(store)?;
+        store.sync_all_replicated()?;
 
-        // A queued entry may never have reached the store. A data payload may
-        // have been stored before its entry, so inspect each object separately.
-        // contains_key checks the replicas as well: don't leave a live copy
-        // behind on a member that could supply a fallback read.
-        let mut attempted_cleanup = false;
-        for entry in &self.entries {
-            let entry_key = self.keyspace.intent_log_entry(entry.entry_id);
-            if store.contains_key(entry_key) {
-                attempted_cleanup = true;
-                let _ = store.delete(entry_key);
-            }
-            if entry.entry_kind.owns_data_payload() {
-                let payload_key = self.keyspace.intent_log_data(entry.entry_id);
-                if store.contains_key(payload_key) {
-                    attempted_cleanup = true;
-                    let _ = store.delete(payload_key);
-                }
-            }
-        }
-        if attempted_cleanup {
-            // Physical cleanup is best effort after the durable head retirement.
-            let _ = IntentLogRawStateAuthority::sync_all(store);
-        }
+        let keyspace = self.keyspace;
+        store.delete_unreachable_objects(self.entries.iter().flat_map(|entry| {
+            let id = entry.entry_id;
+            // A payload may exist even when its entry was not flushed.
+            let payload = entry
+                .entry_kind
+                .owns_data_payload()
+                .then(|| keyspace.intent_log_data(id));
+            std::iter::once(keyspace.intent_log_entry(id)).chain(payload)
+        }))?;
+        self.retirement_requires_reopen = false;
         self.entries.clear();
         self.flushed_entry_count = 0;
         self.next_entry_id = 0;
@@ -1592,6 +1586,11 @@ impl IntentLog {
         self.segments_trimmed = 0;
         Ok(())
     }
+
+    pub(crate) fn retirement_requires_reopen(&self) -> bool {
+        self.retirement_requires_reopen
+    }
+
     #[allow(dead_code)] // INTENT: intent-log types for planned log device fast path and crash recovery
     /// Remove all entries that reference `inode_id`, keeping flushed count
     /// consistent by treating removed entries as if they were never appended.

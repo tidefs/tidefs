@@ -16143,9 +16143,14 @@ impl PoolDatasetOwner {
         // Uncommitted entries survive until the next state commit or
         // replay on remount (#862).
         if had_intent_log_entries {
-            self.filesystem
+            let result = self
+                .filesystem
                 .intent_log
-                .clear(self.store.pool_mut().raw_primary_store_mut())?;
+                .clear(self.store.pool_mut().raw_primary_store_mut());
+            if self.filesystem.intent_log.retirement_requires_reopen() {
+                self.arm_mutation_reopen_fence();
+            }
+            result?;
         }
         // Rotate the current segment if rotation thresholds have been
         // exceeded. This provides flush-boundary rotation (#875).
@@ -16746,6 +16751,9 @@ impl PoolDatasetOwner {
                     .filesystem
                     .intent_log
                     .clear(self.store.pool_mut().raw_primary_store_mut());
+                if self.filesystem.intent_log.retirement_requires_reopen() {
+                    self.arm_mutation_reopen_fence();
+                }
             }
             // Clear the metadata intent-log buffer if present.
             self.filesystem.intent_log_buffer = None;

@@ -7485,6 +7485,47 @@ impl LocalObjectStore {
         self.delete_authorized(key)
     }
 
+    /// Remove raw objects which the caller has already made durably unreachable.
+    /// This is not a replacement for `delete` on live objects or authority
+    /// markers. The caller must exclusively own the keys through this call and
+    /// require reopen if it fails: an incomplete append may still be staged.
+    pub fn delete_unreachable_objects(
+        &mut self,
+        keys: impl IntoIterator<Item = ObjectKey>,
+    ) -> Result<()> {
+        // Bound the coalesced append on each member, independent of how many
+        // objects the retired authority referenced. Finishing each slice closes
+        // its on-media tail; one strict barrier then seals the whole deletion.
+        const MAX_BATCH_KEYS: usize = 1024;
+        let mut count = 0;
+        let mut appended = false;
+        for key in keys {
+            Self::ensure_public_pool_key_mutation_allowed(key)?;
+            if !self.contains_key(key) {
+                continue;
+            }
+            if count == 0 {
+                self.ensure_pool_raw_mutation_allowed()?;
+                self.ensure_writable("delete unreachable objects")?;
+                self.begin_prepublication_append_batch();
+            }
+            self.delete(key)?;
+            appended = true;
+            count += 1;
+            if count == MAX_BATCH_KEYS {
+                self.finish_prepublication_append_batch()?;
+                count = 0;
+            }
+        }
+        if count != 0 {
+            self.finish_prepublication_append_batch()?;
+        }
+        if appended {
+            self.sync_all_replicated()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn delete_pool_internal(&mut self, key: ObjectKey) -> Result<bool> {
         self.delete_authorized(key)
     }
@@ -7952,8 +7993,23 @@ impl LocalObjectStore {
     }
 
     pub fn sync_all(&mut self) -> Result<()> {
+        self.sync_all_with_replica_policy(false)
+    }
+
+    /// Unlike routine raw-store sync, require every configured copy to cross
+    /// the barrier. A replica fallback must not resurrect retired authority.
+    pub fn sync_all_replicated(&mut self) -> Result<()> {
+        self.sync_all_with_replica_policy(true)
+    }
+
+    fn sync_all_with_replica_policy(&mut self, require_all_replicas: bool) -> Result<()> {
         self.ensure_pool_raw_mutation_allowed()?;
         self.ensure_writable("sync_all")?;
+        if require_all_replicas && self.options.replica_count() != self.replicas.len() {
+            return Err(StoreError::InvalidOptions {
+                reason: "replicated store sync is missing a configured replica",
+            });
+        }
         self.verify_deferred_prepublication_tail_before_barrier()?;
         // Pool-internal reclaim changes join this existing store commit
         // boundary instead of crossing a separate fsync per queue transition.
@@ -7999,12 +8055,20 @@ impl LocalObjectStore {
         write_scrub_cursor(&self.segments_dir, &self.scrub_cursor)?;
         write_suspect_log(&self.segments_dir, &self.suspect_log)?;
 
-        // Sync all replica stores to durable media.
-        // Individual replica sync failures degrade but do not
-        // invalidate the primary write.
+        // Routine sync degrades a failed replica; strict sync also reports
+        // the error after giving every available replica its barrier.
+        let mut first_replica_error = None;
         for (i, replica) in self.replicas.iter_mut().enumerate() {
-            if replica.sync_all().is_err() && i < self.replica_healthy.len() {
-                self.replica_healthy[i] = false;
+            if let Err(error) = replica.sync_all_with_replica_policy(require_all_replicas) {
+                if i < self.replica_healthy.len() {
+                    self.replica_healthy[i] = false;
+                }
+                first_replica_error.get_or_insert(error);
+            }
+        }
+        if require_all_replicas {
+            if let Some(error) = first_replica_error {
+                return Err(error);
             }
         }
 
