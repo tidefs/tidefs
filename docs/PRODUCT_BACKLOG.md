@@ -1572,6 +1572,9 @@ ownership in this run.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused segment cleaner ledger codec.
+Keep the cleanup queue, its recovery, and receipt-bound reclaim.
+
 Removed the unused segment cleaner pressure model. The design thresholds
 remain documented, and current reclaim behavior is unchanged.
 
