@@ -10,7 +10,7 @@ exec </dev/null >/dev/ttyAMA0 2>&1
 /bin/busybox mount -t sysfs sys /sys
 . /load-virtio
 case ${tidefs_probe:-ro} in
-unlink|rename|write|resize|link|stage|install|create|handoff)
+unlink|rename|write|resize|link|stage|install|create|handoff|pressure|room|aliasroom|aliaswrite|headroom)
     /bin/busybox mount -t virtiofs -o rw tidefs-edit /mnt
     /bin/busybox awk '$1 == "tidefs-edit" && $2 == "/mnt" && $3 == "virtiofs" && $4 ~ /(^|,)rw(,|$)/ {found=1} END {exit !found}' /proc/mounts
     echo "TIDEFS-MOUNT:$tidefs_probe-mounted"
@@ -24,7 +24,7 @@ unlink|rename|write|resize|link|stage|install|create|handoff)
         echo TIDEFS-MOUNT:unmounted
         exit 0
     fi
-    case $tidefs_probe in stage|install|create) /bin/check-dirsync "--$tidefs_probe-and-wait"; exit 1 ;; esac
+    case $tidefs_probe in stage|install|create|pressure|room|aliasroom|aliaswrite|headroom) /bin/check-dirsync "--$tidefs_probe-and-wait"; exit 1 ;; esac
     if [ "$tidefs_probe" = link ]; then /bin/check-dirsync --link-and-wait; exit 1; fi
     if [ "$tidefs_probe" = resize ]; then /bin/check-dirsync --resize-and-wait; exit 1; fi
     if [ "$tidefs_probe" = write ]; then /bin/check-dirsync --overwrite-and-wait; exit 1; fi

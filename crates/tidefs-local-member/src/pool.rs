@@ -688,7 +688,7 @@ impl PendingTakeover {
             takeover_generation(g, mutation_frames).ok_or(Error::RootGenerationExhausted)?;
         let end = member.layout.backup();
         let (next, space) = append_frontier(&member, first_free)?;
-        if !takeover_fits(space.post_takeover_append_bytes, mutation_frames) {
+        if !append_fits(space.post_takeover_append_bytes, mutation_frames) {
             return Err(Error::NoSpace);
         }
         // Finish caller preparation after storage admission but before the first
@@ -753,8 +753,8 @@ fn append_frontier(reader: &MemberReader, first: u64) -> Result<(u64, AppendReco
     let budget = takeover_budget(first, next, end).ok_or(Error::InvalidAllocation)?;
     Ok((next, budget))
 }
-fn takeover_fits(post: Option<u64>, frames: u64) -> bool {
-    include!("takeover_fits.inc")
+fn append_fits(remaining: Option<u64>, frames: u64) -> bool {
+    include!("append_fits.inc")
 }
 impl LocalPool {
     /// Repair only missing copies of retained, verified roots. Does not publish
@@ -1089,9 +1089,16 @@ impl LocalPool {
     }
     fn reserve(&self, frames: u64) -> Result<(), Error> {
         self.member.require_writer()?;
-        if frames.saturating_sub(self.member.recycled.len() as u64)
-            > (self.member.member.layout.backup() - self.member.next) / BLOCK
-        {
+        let available = self
+            .member
+            .member
+            .layout
+            .backup()
+            .checked_sub(self.member.next)
+            .ok_or(Error::InvalidAllocation)?;
+        let recycled = self.member.recycled.len() as u64;
+        let demand = include!("append_demand.inc");
+        if !append_fits(Some(available), demand) {
             Err(Error::NoSpace)
         } else {
             Ok(())

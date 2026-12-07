@@ -26,3 +26,9 @@ for one read-only profile. Batched forgets, independent hiprio scheduling,
 other file requests and a Linux guest mount are separate work.
 The ARM64 Linux tests use a shared-memory test frontend, not the Linux virtiofs
 driver.
+
+A single `FORGET` may return several lookup references **to the same inode**.
+This is not `BATCH_FORGET`, whose records can name different inodes. The
+mounted pin-pressure test repeats pathname lookups before closing and
+unlinking each file. It checks continued creation and inode identity without
+requiring Linux to group or schedule its forgets in a particular way.

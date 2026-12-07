@@ -585,13 +585,7 @@ impl LocalPool {
         let p = self.member.persist_frame(data_key(id, n, g), bytes)?;
         s.inodes.insert(n, p);
         s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
-        let stamp = self.finish_fs(id, edit)?;
-        for pin in self.handles.pins.values_mut() {
-            if *pin == old {
-                *pin = p;
-            }
-        }
-        Ok(stamp)
+        include!("pin_advance.inc")
     }
     pub fn rename_file(
         &mut self,
@@ -627,17 +621,8 @@ impl LocalPool {
         valid_name(name)?;
         let mut edit = self.begin_edit()?;
         let s = edit.filesystem(id)?;
-        // A detached inode may still have an open pin, but not a nameable link.
-        if !s.inodes.contains_key(&n) {
-            return Err(Error::NameNotFound);
-        }
-        if s.names.contains_key(name) {
-            return Err(Error::NameExists);
-        }
-        if s.names.len() >= Tree::Names.limit() {
-            return Err(Error::NoSpace);
-        }
-        s.names.insert(name.to_vec(), n);
+        // A detached pin cannot supply a new directory binding.
+        include!("hard_link.inc");
         self.publish_names(id, edit, None)
     }
     fn unlink_file(&mut self, id: DatasetId, name: &[u8]) -> Result<RootStamp, Error> {

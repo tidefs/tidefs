@@ -16,21 +16,24 @@ args = parser.parse_args()
 
 with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
     work = Path(tmp)
-    for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'LastLink', 'EmitLastLink', 'PinSweep', 'HandleSerial',
+    for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'LastLink', 'EmitLastLink', 'HardLink', 'PinSweep', 'HandleSerial',
                  'OpenIssue', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'VolumeRange', 'EmitVolumeRange', 'LiveDirectory', 'EmitLiveDirectory', 'LiveLookup', 'EmitLiveLookup',
-                 'PinBinding', 'EmitPinBinding', 'FileWindow', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero', 'VolumeResize'):
+                 'PinBinding', 'EmitPinBinding', 'PinAdvance', 'FileWindow', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero', 'VolumeResize'):
         src = unit + '.v'
         shutil.copyfile(here / src, work / src)
         subprocess.run(['rocq', 'c', '-q', '-output-directory', '.', src], cwd=work, check=True)
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'EmitVolumeRange', 'EmitLiveDirectory', 'EmitLiveLookup', 'EmitPinBinding', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero', 'VolumeResize'], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'HardLink', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'EmitVolumeRange', 'EmitLiveDirectory', 'EmitLiveLookup', 'EmitPinBinding', 'PinAdvance', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero', 'VolumeResize'], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines',
+                'HardLink.admission_exact', 'HardLink.refused_unchanged', 'HardLink.alias_exact', 'HardLink.no_displaced_inode',
                 'live_pin_preserved', 'idle_detached_released', 'file_ref_exact', 'serial_exact', 'strictly_fresh',
                 'no_room_no_prepare', 'failed_prepare_no_issue', 'success_installs_once', 'preserves_session',
                 'VolumeRange.range_exact', 'VolumeRange.range_fault', 'VolumeRange.hole_bytes',
                 'LiveDirectory.resolve_exact', 'LiveDirectory.resolve_local', 'LiveDirectory.capture_exact', 'LiveDirectory.capture_local', 'LiveDirectory.directory_exact',
                 'LiveLookup.missing_exact', 'LiveLookup.found_exact', 'LiveLookup.hit_fault',
+                'PinAdvance.refused_preserves_pins', 'PinAdvance.each_serial_exact',
+                'PinAdvance.matching_serial_follows', 'PinAdvance.other_serial_stays',
                 'PinBinding.linked_exact', 'PinBinding.detached_exact', 'PinBinding.fault_not_unlink', 'FileWindow.window_exact', 'FileWindow.slice_exact',
                 'FileWindow.unverified_fault', 'FileWindow.empty_exact', 'FileWindow.fetch_within', 'DenseSeek.program_exact',
                 'DenseResize.keep_exact', 'DenseResize.plan_bytes', 'DenseResize.resize_length', 'DenseResize.regrow_prefix',
@@ -42,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                 'VolumeResize.last_sufficient', 'VolumeResize.noop_no_mutation', 'VolumeResize.protected_no_mutation',
                 'VolumeResize.changed_budget', 'VolumeResize.growth_preserves',
                 'VolumeResize.observe_exact', 'VolumeResize.mixed_no_writer', 'VolumeResize.change_requires_clean']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding FileWindow DenseSeek DenseResize SparseWrite CarryWrite TrimWrite MappedZero VolumeResize.\n' + ''.join(
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink HardLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding PinAdvance FileWindow DenseSeek DenseResize SparseWrite CarryWrite TrimWrite MappedZero VolumeResize.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):
@@ -52,11 +55,13 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
     for rendered, artifact in [('rename-policy', destination / 'rename_policy.inc'),
                                ('rename-edits', destination / 'rename_edits.inc'),
                                ('last-link', destination / 'last_link.inc'),
+                               ('hard-link', destination / 'hard_link.inc'),
                                ('volume-range', destination / 'volume_range.inc'),
                                ('live-directory', destination / 'live_directory.inc'),
                                ('held-filesystem', destination / 'held_filesystem.inc'),
                                ('live-lookup', destination / 'live_lookup.inc'),
                                ('pin-binding', destination / 'pin_binding.inc'),
+                               ('pin-advance', destination / 'pin_advance.inc'),
                                ('pin-read', destination / 'pin_read.inc'),
                                ('dense-seek', destination / 'dense_seek.inc'),
                                ('resize-verified', destination / 'resize_verified.inc'),
@@ -69,6 +74,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                                ('pin-sweep', destination / 'pin_sweep.inc'),
                                ('handle-serial', destination / 'handle_serial.inc'),
                                ('pin-external', adapter / 'pin_external.inc'),
+                               ('pin-guest-external', here.parents[1] / 'crates/tidefs-guest-ring/src/pin_external.inc'),
                                ('open-issue', adapter / 'canonical_mount/open_issue.inc')]:
         output = (work / (rendered + '.out')).read_text(encoding='ascii')
         expr = re.fullmatch(r'\s*=\s*"([^"]+)"\s*:\s*string\s*', output)

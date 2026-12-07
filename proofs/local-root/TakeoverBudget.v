@@ -62,6 +62,22 @@ Definition fits_program {O B V:Type} (test:O->(V->B)->B) (le:V->V->B) (div:V->V-
 Lemma fits_program_exact w post frames : fits_program (fun o k=>match o with Some v=>k v|None=>false end)
  Nat.leb Nat.div post w frames=fits frames (available w post).
 Proof. destruct post;reflexivity. Qed.
+(* An already-held writer has no takeover charge. The same whole-frame test
+   applies to its remaining bytes; a partial frame cannot fund an append. *)
+Theorem live_fits_exact w cursor stop frames : 0<w -> cursor<=stop ->
+ fits frames (available w (Some (stop-cursor)))=true <-> cursor+frames*w<=stop.
+Proof. intros W C;unfold available,fits;simpl;rewrite Nat.leb_le; split.
+ - intro F. pose proof (Nat.mul_le_mono_r _ _ w F).
+   pose proof (Nat.div_mod (stop-cursor) w ltac:(lia));nia.
+ - intro B;apply Nat.div_le_lower_bound;nia.
+Qed.
+(* Reclaimed slots are already whole frames. Charge the append frontier only
+   for demand they cannot meet; do not sum two capacities in machine words. *)
+Definition append_demand {V:Type} (minus:V->V->V) (frames recycled:V) := minus frames recycled.
+Theorem recycled_room_exact w bytes frames recycled :
+ fits (append_demand Nat.sub frames recycled) (available w (Some bytes))=true <->
+ frames <= recycled + bytes / w.
+Proof. unfold fits,available,append_demand; cbn [option_map]; rewrite Nat.leb_le; lia. Qed.
 From Stdlib Require Import Strings.String.
 Local Open Scope string_scope.
 Definition clock_program {V O:Type} (bind:O->O->O) (add:V->V->O) g required one := bind (add g required) (add g one).
@@ -78,8 +94,10 @@ Definition budget_code := "{ "++budget_program (bind_checked "prefix") (bind_che
  (fun prefix post=>"Some(AppendRecovery { abandoned_prefix_bytes: "++prefix++", post_takeover_append_bytes: "++post++" })")
  "first" "next" "end" "BLOCK" "0"++" }".
 Definition room_code := fits_program (fun o k=>o++".is_some_and(|bytes| "++k "bytes"++")")
- (fun a b=>a++" <= "++b) (fun bytes w=>bytes++" / "++w) "post" "BLOCK" "frames".
+ (fun a b=>a++" <= "++b) (fun bytes w=>bytes++" / "++w) "remaining" "BLOCK" "frames".
+Definition demand_code := append_demand (fun f r=>f++".saturating_sub("++r++")") "frames" "recycled".
 Set Printing Width 1000.
+Redirect "append-demand" Eval vm_compute in demand_code.
 Redirect "takeover-generation" Eval vm_compute in clock_code.
-Redirect "takeover-fits" Eval vm_compute in room_code.
+Redirect "append-fits" Eval vm_compute in room_code.
 Redirect "takeover-budget" Eval vm_compute in budget_code.

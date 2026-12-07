@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as work:
               'RootPublication.first_rotation', 'RootPublication.rotation_exact',
               'RootPublication.predecessor_repair_then_rotate', 'TakeoverBudget.generation_exact',
               'TakeoverBudget.clock_program_exact', 'TakeoverBudget.room_exact', 'TakeoverBudget.budget_program_exact',
-              'TakeoverBudget.fits_program_exact', 'TakeoverReceipt.pairs_exact',
+              'TakeoverBudget.fits_program_exact', 'TakeoverBudget.live_fits_exact', 'TakeoverBudget.recycled_room_exact', 'TakeoverReceipt.pairs_exact',
               'TakeoverReceipt.unverified_exact', 'TakeoverReceipt.opened_exact',
               'PairEvidence.unwitnessed_exact', 'PairEvidence.mirror_exact', 'PairEvidence.rotation_exact',
               'PairEvidence.accepted_pair_refines', 'PairEvidence.first_pair_cut', 'PairEvidence.second_pair_cut')
@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as work:
     if result != artifact.read_bytes():
         raise SystemExit('ublk receipt code differs from the checked rules')
     for name, unit in [('volume-read-binding','RetiredVolumeRead'), ('retired-inventory','RetiredInventory'), ('live-catalog','LiveCatalog'), ('retirement-record','RetirementRecord'), ('repair-status','RepairStatus'), ('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('may-rotate','EmitRotation'), ('takeover-generation','TakeoverBudget'),
-                       ('takeover-pairs','TakeoverReceipt'), ('takeover-budget','TakeoverBudget'), ('takeover-fits','TakeoverBudget'),
+                       ('takeover-pairs','TakeoverReceipt'), ('takeover-budget','TakeoverBudget'), ('append-fits','TakeoverBudget'), ('append-demand','TakeoverBudget'),
                        ('creation-receipt','CreationReceipt')]:
         output = Path(work, name + '.out').read_text()
         rendered = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', output)

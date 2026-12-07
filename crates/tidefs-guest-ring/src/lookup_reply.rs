@@ -541,21 +541,14 @@ fn ordinary(
             return include!("lookup-negative.inc");
         }
         (17, 0, 80) => {
-            let error: Option<i32> = include!("statfs-gate.inc");
-            if let Some(errno) = error {
-                return include!("lookup-negative.inc");
-            }
-            return match view.space() {
+            return match include!("statfs-query.inc") {
                 Ok(space) => {
                     let bytes = include!("statfs-body.inc");
                     let written = 96;
                     let errno = 0;
                     include!("read-data.inc")
                 }
-                Err(_) => {
-                    let errno = 5;
-                    include!("lookup-negative.inc")
-                }
+                Err(errno) => include!("lookup-negative.inc"),
             };
         }
         (22, 9..=264, capacity) | (23, 8, capacity) => {
@@ -807,7 +800,7 @@ fn ordinary(
         let entry = file_attr::entry(id, file.size, file.links, persona);
         Ok((id, entry))
     })();
-    match resolved.and_then(|(id, entry)| include!("lookup-prepare.inc")) {
+    match include!("lookup-prepare.inc") {
         Ok(entry) => {
             let errno = 0;
             include!("lookup-positive.inc")

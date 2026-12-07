@@ -29,3 +29,10 @@ Proof. unfold report; simpl; lia. Qed.
 Theorem files_partition v w: v Inodes<=v InodeLimit ->
  report v w Files = 1 + v Inodes + report v w FilesFree.
 Proof. unfold report; simpl; lia. Qed.
+
+(* Writing data and adding a hard link may consume frames without allocating
+   an inode. Only adding a newly reachable inode consumes an inode slot. *)
+Theorem inode_slot_delta a b w : a InodeLimit=b InodeLimit ->
+ a Inodes <= b Inodes <= b InodeLimit ->
+ report a w FilesFree = (b Inodes-a Inodes) + report b w FilesFree.
+Proof. unfold report; simpl; lia. Qed.

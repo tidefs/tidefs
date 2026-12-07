@@ -72,3 +72,20 @@ Proof.
    assert (0 < count xs id) as C by lia; apply discard_releases_slot in C.
    unfold put; destruct (_ =? 0); cbn [length]; lia.
 Qed.
+
+(* One inode's entire count may be returned before the same inode is looked up
+   again. No debit is possible in the gap. A previously full but bounded
+   ledger has room for a fresh grant rather than resurrecting the old count. *)
+Theorem regrant_after_full_debit limit xs id ys :
+  id <> 0 -> N.of_nat (length xs) <= limit ->
+  step limit (Live xs) id (Forget (count xs id)) = (Live ys,true) ->
+  step limit (Live ys) id (Forget 1) = (Live ys,false) /\
+  exists zs, step limit (Live ys) id Grant = (Live zs,true) /\ count zs id = 1.
+Proof.
+  intros I B F. pose proof (exact_debit _ _ _ _ _ F) as [_ [_ D]].
+  pose proof (full_debit_releases_slot _ _ _ _ F) as S.
+  assert (Z:count ys id=0) by lia.
+  assert (R:(N.of_nat (length ys) <? limit)=true) by (apply N.ltb_lt;lia).
+  unfold step,next; rewrite (proj2 (N.eqb_neq _ _) I), Z, R.
+  split; [reflexivity|]. exists (put ys id 1); split; [reflexivity|apply count_put].
+Qed.

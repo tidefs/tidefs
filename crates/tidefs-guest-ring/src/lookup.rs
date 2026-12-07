@@ -63,10 +63,7 @@ impl Ledger {
         &mut self,
         create: impl FnOnce(&Self) -> std::result::Result<(std::num::NonZeroU64, T), i32>,
     ) -> std::result::Result<(u64, T), i32> {
-        if self.rows.len() >= self.limit {
-            return Err(12);
-        }
-        let (id, body) = create(self)?;
+        let (id, body) = include!("create-credit.inc")?;
         let Entry::Vacant(slot) = self.rows.entry(id.get()) else {
             return Err(5);
         };

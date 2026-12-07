@@ -40,9 +40,7 @@ pub(super) fn apply(
     let (fh, entry) = handles.create_open(access, |held| {
         credits.with_new_lookup(|ledger| {
             let id = view
-                .create(name, |n| {
-                    ledger.count(n.get()) != 0 || held.references(n.get())
-                })
+                .create(name, |n| include!("pin_external.inc"))
                 .map_err(|e| match e {
                     Error::InvalidName => 22,
                     Error::NameExists => 17,

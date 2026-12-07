@@ -41,21 +41,23 @@ fn full_member_check_rejects_a_changed_byte_or_length() {
     assert!(!same_member(5, before, before));
     assert!(!same_member(3, before, before));
 }
-fn space_matches(serial: &str, free: u64) -> bool {
-    let expected = format!("TIDEFS-SPACE:free={free}");
+fn space_matches(serial: &str, free: &[u64]) -> bool {
     serial
         .lines()
-        .filter(|line| line.starts_with("TIDEFS-SPACE:"))
-        .eq([expected.as_str()])
+        .filter_map(|line| line.strip_prefix("TIDEFS-SPACE:"))
+        .eq(free.iter().map(|n| format!("free={n}")))
 }
 
 #[test]
-fn free_count_must_match_once() {
+fn free_counts_must_match_in_order() {
     let report = "TIDEFS-SPACE:free=42\r\n";
-    assert!(space_matches(report, 42));
-    assert!(!space_matches(report, 41));
-    assert!(!space_matches("", 42));
-    assert!(!space_matches(&report.repeat(2), 42));
+    assert!(space_matches(report, &[42]));
+    assert!(!space_matches(report, &[41]));
+    assert!(!space_matches("", &[42]));
+    assert!(!space_matches(&report.repeat(2), &[42]));
+    let successive = format!("{report}TIDEFS-SPACE:free=39\r\n");
+    assert!(space_matches(&successive, &[42, 39]));
+    assert!(!space_matches(&successive, &[39, 42]));
 }
 fn accepted(serial: &str, backend: bool, qemu: bool, quiet: bool) -> bool {
     let marks = serial
@@ -182,7 +184,13 @@ mod linux {
         }
         Ok(rx)
     }
-    fn worker_command(input: OwnedFd, path: &Path, pid: u32, len: u64) -> Command {
+    fn worker_command(
+        input: OwnedFd,
+        path: &Path,
+        pid: u32,
+        len: u64,
+        lookup_rows: u16,
+    ) -> Command {
         // The override is only for a test binary copied into another Linux VM.
         let mut cmd = Command::new(
             env::var_os("TIDEFS_PROBE_WORKER")
@@ -199,7 +207,7 @@ mod linux {
                 "1073741824",
                 &len.to_string(),
                 "0",
-                "8",
+                &lookup_rows.to_string(),
             ]);
         cmd
     }
@@ -287,6 +295,7 @@ mod linux {
                 Path::new("/unused-by-worker"),
                 if case == WrongPid { pid + 1 } else { pid },
                 if case == OutsideRam { 8192 } else { 4096 },
+                8,
             )
             .output()
             .unwrap();
@@ -388,6 +397,31 @@ mod linux {
     fn refuse_retained_root_before_guest_save_and_install() {
         mount_probe(Probe::InstallCut, true);
     }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn detached_inode_survives_guest_pin_table_pressure() {
+        mount_probe(Probe::Pressure, false);
+    }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn full_lookup_table_refuses_create_before_publishing_the_name() {
+        mount_probe(Probe::Room, false);
+    }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn hard_links_share_a_lookup_row_but_need_directory_space() {
+        mount_probe(Probe::AliasRoom, false);
+    }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn alias_write_reaches_the_old_descriptor_but_not_an_equal_content_neighbor() {
+        mount_probe(Probe::AliasWrite, false);
+    }
+    #[test]
+    #[ignore = "requires QEMU and a trusted ARM64 kernel and probe initramfs"]
+    fn refused_overwrite_leaves_four_frames_for_a_hard_link() {
+        mount_probe(Probe::Headroom, false);
+    }
     #[derive(PartialEq, Eq, Clone, Copy)]
     enum Probe {
         ReadOnly,
@@ -400,6 +434,11 @@ mod linux {
         InstallCut,
         CreateCut,
         HostHandoff,
+        Pressure,
+        Room,
+        AliasRoom,
+        AliasWrite,
+        Headroom,
     }
     fn mount_probe(probe: Probe, stale: bool) {
         let edit = probe != Probe::ReadOnly;
@@ -412,14 +451,26 @@ mod linux {
             Probe::WriteCut => ("write", Some("write-synced")),
             Probe::ResizeCut => ("resize", Some("resize-synced")),
             Probe::LinkCut => ("link", Some("link-synced")),
+            Probe::AliasRoom => ("aliasroom", Some("aliasroom-synced")),
+            Probe::AliasWrite => ("aliaswrite", Some("aliaswrite-synced")),
+            Probe::Headroom => ("headroom", Some("headroom-synced")),
             Probe::HostHandoff => ("handoff", None),
             Probe::CreateCut => ("create", Some("create-synced")),
+            Probe::Pressure => ("pressure", Some("pressure-synced")),
+            Probe::Room => ("room", Some("room-synced")),
             Probe::StageCut => ("stage", Some("stage-synced")),
             Probe::InstallCut => ("install", Some("install-synced")),
         };
         let save = matches!(probe, Probe::StageCut | Probe::InstallCut);
         let cut = completed.is_some();
-        const FIXTURE_BYTES: u64 = 2 * LABEL_AREA_BYTES + 1024 * 1024;
+        let fixture_bytes = 2 * LABEL_AREA_BYTES
+            + if probe == Probe::Pressure {
+                16 * 1024 * 1024 // append space for over 260 namespace publications
+            } else if probe == Probe::Headroom {
+                29 * 4096
+            } else {
+                1024 * 1024
+            };
         let kernel = asset("TIDEFS_PROBE_KERNEL");
         let initrd = asset("TIDEFS_PROBE_INITRD");
         let t = tempfile::tempdir().unwrap();
@@ -430,9 +481,12 @@ mod linux {
         };
         let dataset = DatasetId([19; 16]);
         let previous = {
-            let mut p = LocalPool::create_new(&member, id, FIXTURE_BYTES).unwrap();
+            let mut p = LocalPool::create_new(&member, id, fixture_bytes).unwrap();
             p.create_filesystem(dataset).unwrap();
             let prior = p.create_file(dataset, b"other", b"second").unwrap();
+            if probe == Probe::AliasWrite {
+                p.create_file(dataset, b"twin", b"second").unwrap();
+            }
             // 63 distinct 64-byte records, including embedded NULs.
             let records: String = (0..63).map(|i| format!("{i:04}\0{:059}", i + 1)).collect();
             assert_eq!(records.len(), 4032);
@@ -441,7 +495,7 @@ mod linux {
             prior
         };
         // The writer is closed; no probe process or reader has opened the member yet.
-        let size_bytes = usize::try_from(FIXTURE_BYTES).unwrap();
+        let size_bytes = usize::try_from(fixture_bytes).unwrap();
         let snapshot = || File::open(&member).and_then(|f| capture(f, size_bytes));
         let before = snapshot().expect("read baseline fixture");
         assert_eq!(
@@ -556,10 +610,19 @@ mod linux {
             drop(peer);
             let worker_out = t.path().join("worker.stdout");
             let worker_err = t.path().join("worker.stderr");
-            let mut cmd = worker_command(input, &member, pid, size);
+            let rows = if probe == Probe::AliasRoom { 1 } else { 8 };
+            let mut cmd = worker_command(input, &member, pid, size, rows);
             let selected = if stale { previous } else { stamp };
             if matches!(probe, Probe::CreateCut | Probe::HostHandoff) {
                 cmd.args(["--allow-ops", "create,write"]);
+            } else if matches!(probe, Probe::Pressure | Probe::Room) {
+                cmd.args(["--allow-ops", "create,unlink"]);
+            } else if probe == Probe::AliasRoom {
+                cmd.args(["--allow-ops", "link,unlink"]);
+            } else if probe == Probe::AliasWrite {
+                cmd.args(["--allow-ops", "link,unlink,write"]);
+            } else if probe == Probe::Headroom {
+                cmd.args(["--allow-ops", "write,link,resize"]);
             } else if save {
                 cmd.args(["--allow-ops", "resize,write,rename"]);
             } else if edit {
@@ -697,9 +760,71 @@ mod linux {
                     && lock_trace.eq(["waiting", "continued"]),
                 "{mode} cut: {backend:?}; QEMU {status:?} {diag}; guest {serial}"
             );
+            if matches!(
+                probe,
+                Probe::WriteCut | Probe::LinkCut | Probe::CreateCut | Probe::AliasRoom
+            ) {
+                let reader = tidefs_local_member::MemberReader::open(&member, id).unwrap();
+                let recovered = reader.recover_pool(stamp.generation.get() + 2).unwrap();
+                let after = recovered.remaining_append_bytes() / 4096;
+                assert!(after < free, "{mode} did not consume append frames");
+                if probe == Probe::AliasRoom {
+                    // Each of the twelve name-only links costs four frames on this fixture.
+                    let full = free.checked_sub(12 * 4).unwrap();
+                    assert!(full > 0);
+                    assert_eq!(after + 2 * 4, full); // unlink one alias, then link again
+                    assert!(space_matches(&serial, &[free, full, full, after]),
+                        "directory ENOSPC must not consume frames: {free} -> {full} -> {full} -> {after}; guest {serial}");
+                    eprintln!("directory ENOSPC left {full} frames and 53 inode slots free");
+                } else {
+                    assert!(
+                        space_matches(&serial, &[free, after]),
+                        "{mode}: expected free frames {free} -> {after}; guest {serial}"
+                    );
+                }
+                eprintln!("mounted {mode} statfs: free frames {free} -> {after}, matched recovered allocator");
+            }
             let mut view =
                 AttachedNamespace::read_only(&member, id, dataset, stamp.generation.get() + 2)
                     .unwrap();
+            if probe == Probe::Room {
+                assert_eq!(view.entries().unwrap().len(), 9);
+                for name in (0..6).map(|i| format!("held{i}")).chain(["retry".into()]) {
+                    let file = view.lookup_entry(name.as_bytes()).unwrap();
+                    assert_eq!((file.size, file.links), (0, 1));
+                }
+                assert!(matches!(view.lookup(b"held6"), Err(Error::NameNotFound)));
+                assert!(matches!(view.lookup(b"held7"), Err(Error::NameNotFound)));
+                let other = view.lookup(b"other").unwrap();
+                assert_eq!(view.read(other, 0, 6).unwrap(), b"second");
+                assert_eq!(view.lookup_entry(b"records").unwrap().size, 4032);
+                eprintln!("mounted lookup limit: held hit, missing ENOENT, new hit ENOMEM; exclusive retry recovered and refused neighbor read");
+                return;
+            }
+            if probe == Probe::Pressure {
+                let other = view.lookup_entry(b"other").unwrap();
+                assert_eq!((other.size, other.links), (0, 1));
+                let records = view.lookup(b"records").unwrap();
+                let expected: String = (0..63).map(|i| format!("{i:04}\0{:059}", i + 1)).collect();
+                assert_eq!(view.read(records, 0, 4096).unwrap(), expected.as_bytes());
+                assert!(matches!(view.lookup(b"scratch"), Err(Error::NameNotFound)));
+                assert_eq!(view.entries().unwrap().len(), 2);
+                eprintln!("mounted pin pressure: 130 creates and unlinks, detached six bytes survived, replacement and neighbor recovered");
+                return;
+            }
+            if probe == Probe::AliasWrite {
+                let a = view.lookup_entry(b"alias").unwrap();
+                let twin = view.lookup_entry(b"twin").unwrap();
+                assert_ne!(a.inode, twin.inode);
+                assert_eq!((a.links, twin.links), (1, 1));
+                assert_eq!(view.read(a.inode, 0, 8).unwrap(), b"secoX\0Z");
+                assert_eq!(view.read(twin.inode, 0, 8).unwrap(), b"second");
+                assert!(matches!(view.lookup(b"other"), Err(Error::NameNotFound)));
+                assert_eq!(view.lookup_entry(b"records").unwrap().size, 4032);
+                assert_eq!(view.entries().unwrap().len(), 3);
+                eprintln!("mounted alias write: old descriptor and alias have new bytes; independent twin preserved after worker loss");
+                return;
+            }
             if probe == Probe::CreateCut {
                 let fresh = view.lookup_entry(b"fresh").unwrap();
                 assert_eq!((fresh.size, fresh.links), (811, 1));
@@ -733,6 +858,40 @@ mod linux {
                     assert_eq!(view.entries().unwrap().len(), 1);
                     eprintln!("mounted install: recovered replacement after directory sync; old guest reader preserved");
                 }
+                return;
+            }
+            if probe == Probe::AliasRoom {
+                let file = view.lookup_entry(b"retry").unwrap();
+                assert_eq!((file.size, file.links), (6, 13));
+                for i in 0..12 {
+                    let alias = view
+                        .lookup_entry(format!("alias{i:02}").as_bytes())
+                        .unwrap();
+                    assert_eq!((alias.inode, alias.links), (file.inode, 13));
+                }
+                assert_eq!(view.read(file.inode, 0, 7).unwrap(), b"second");
+                assert!(matches!(view.lookup(b"other"), Err(Error::NameNotFound)));
+                assert_eq!(view.lookup_entry(b"records").unwrap().size, 4032);
+                assert_eq!(view.entries().unwrap().len(), 14);
+                eprintln!("mounted alias limits: one lookup row, fourteen names; refused name absent, thirteen links recovered after retry");
+                return;
+            }
+            if probe == Probe::Headroom {
+                let other = view.lookup_entry(b"other").unwrap();
+                let alias = view.lookup_entry(b"alias").unwrap();
+                assert_eq!((alias.inode, alias.links, other.links), (other.inode, 2, 2));
+                assert_eq!(view.read(alias.inode, 0, 7).unwrap(), b"first!");
+                assert_eq!(view.entries().unwrap().len(), 3);
+                assert_eq!(view.lookup_entry(b"records").unwrap().size, 4032);
+                let reader = tidefs_local_member::MemberReader::open(&member, id).unwrap();
+                assert_eq!(
+                    reader
+                        .recover_pool(stamp.generation.get() + 2)
+                        .unwrap()
+                        .remaining_append_bytes(),
+                    0
+                );
+                eprintln!("mounted headroom: exact-fit link consumed final frames; same-length resize succeeded, shrink and grow refused, six bytes recovered");
                 return;
             }
             if probe == Probe::LinkCut {
@@ -835,7 +994,7 @@ mod linux {
             return;
         }
         let prior = lock_trace.eq(["waiting", "continued"])
-            && space_matches(&serial, free)
+            && space_matches(&serial, &[free])
             && accepted(
                 &serial,
                 backend.is_ok(),

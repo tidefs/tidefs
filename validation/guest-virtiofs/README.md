@@ -70,6 +70,13 @@ count with the committed append frontier. It rejects missing, duplicate, or
 incorrect counts even if QEMU exits successfully. These figures describe the
 fixture, not the host filesystem or a per-dataset quota.
 
+On the writable fixture, the overwrite, hard-link, and exclusive-create probes
+sample space before changing the filesystem and again after `fsync`. Both
+free-frame reports must match independent allocator recoveries: the fixture
+before mount and the member after worker loss. Available frames equal free
+frames on this writable fixture. An overwrite or hard link leaves the free
+inode count unchanged; creating a file consumes one inode slot.
+
 The `access(2)` probe runs first as the mount owner (UID and GID 0). It checks
 read and search on the root, existence and read access on the file, and the
 exact errors for execute (`EACCES`), write (`EROFS`), and a missing name
@@ -121,6 +128,17 @@ cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test moun
 
 The guest opens `records` for reading and writing, overwrites 97 bytes at offset 193, calls `fsync`, and reads the new bytes back through the same descriptor. It keeps the descriptor open and the filesystem mounted. Only after the success marker does the host kill the worker. A fresh host reader compares the entire 4,032-byte file, including its unchanged prefix and suffix, and checks the contents and name of its neighbor. This test does not simulate loss of host power or failure during an unacknowledged write.
 
+`linux::alias_write_reaches_the_old_descriptor_but_not_an_equal_content_neighbor` opens two independent files with the same initial bytes, adds a hard link to one, and removes its original name. It writes through the surviving alias. The original descriptor must read the updated bytes, and the independent file must remain unchanged. After `fsync` on the original descriptor and the directory, a fresh reader checks the namespace and contents following worker loss.
+
+`linux::refused_overwrite_leaves_four_frames_for_a_hard_link` starts with nine
+free frames. An overwrite uses five. A second overwrite must return `ENOSPC`
+without changing the readable bytes or the four remaining frames. A hard link
+must then use those four frames successfully. With no frames left, `ftruncate`
+to the current size succeeds; shrink and grow both return `ENOSPC`. The open
+file still reads the six committed bytes and can be synced. After directory `fsync` and
+worker loss, the reader checks both names, the last successful file contents,
+and the exhausted append frontier. The frame counts apply to this fixture.
+
 ## File shrink, regrowth, and worker loss
 
 `linux::refuse_retained_root_before_guest_resize` supplies a valid but superseded root to the resize worker. It requires `RootDigestMismatch`, no final queue positions, and an unchanged member. FUSE and virtiofs use the same verified file contents for resize; authorization and the live-handle checks belong to each adapter.
@@ -145,6 +163,8 @@ cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test moun
 
 The guest links `records` as `alias` and checks both open descriptors for the same inode, a link count of two, and identical contents. Linking over `other` returns `EEXIST`, and unlinking `alias` is refused. After the guest calls `fsync` on the parent directory, the host kills the worker without unmounting. A new host reader checks all three names, the shared inode and its 4,032 bytes, and the unchanged neighboring file.
 
+`linux::hard_links_share_a_lookup_row_but_need_directory_space` uses the `link,unlink` grant and a one-inode lookup budget. Looking up the second file must return `ENOMEM`, but adding twelve names for the existing inode must succeed. With all fourteen directory names occupied, the next link must return `ENOSPC` and leave the name absent and the link count unchanged. The guest removes the original name, retries through an alias, and reads the six original bytes through both the original descriptor and the new name. After directory `fsync` and worker loss a fresh reader checks the thirteen aliases and the neighboring file. Guest `fstatvfs` must still report unused frames and 53 free inode slots at this directory limit; the refused link consumes neither. The host checks the frame counts against recovery before and after the probe. The fourteen-name bound is specific to the format-1 names leaf.
+
 ## Staged replacement at two worker-loss boundaries
 
 Run both tests with the same kernel, initramfs, and worker:
@@ -168,6 +188,16 @@ cargo test --locked -p tidefs-guest-ring --features canonical-lookup --test moun
 ```
 
 The guest creates `fresh` with `O_CREAT|O_EXCL|O_RDWR` on a `create,write` export. It checks the empty file's mode and link count, writes 811 bytes using the returned descriptor, and verifies that repeating the exclusive open fails with `EEXIST`. A separate open sees the same inode and all 811 bytes. After the guest syncs the file and parent directory, the host kills the worker without close or unmount. An independent host reader verifies the new name and contents and both original files.
+
+## Create with a full lookup table
+
+`linux::full_lookup_table_refuses_create_before_publishing_the_name` fills the worker's eight lookup slots, then unlinks one file while keeping its descriptor open. An exclusive create must return `ENOMEM`. After closing the detached descriptor, the guest checks that the refused name is absent and retries. The retry must succeed and survive directory `fsync` and worker loss. At capacity, a repeat lookup of a held inode must succeed, a missing name must return `ENOENT`, and a live name without a lookup row must return `ENOMEM`. After another slot is freed, the guest must read the previously refused file's original bytes. This checks the lookup limit, not a full handle table or a full disk.
+
+## Detached file under pin-table pressure
+
+With the `create,unlink` grant, `linux::detached_inode_survives_guest_pin_table_pressure` holds an unlinked file open while the guest creates, closes, and unlinks 130 other inodes. This exceeds the 128-slot pin table without requiring 130 simultaneous descriptors. The guest then reuses the original name and checks that the old descriptor still reads the original bytes with a link count of zero. After file and directory `fsync` and worker loss, the reader must find the empty replacement and the unchanged neighbor, but no temporary name.
+
+This exercises reuse of **in-memory pin slots** under pressure. It does not require immediate reclamation on close or demonstrate reuse of on-disk frames.
 
 ## Guest-to-host FUSE handoff
 

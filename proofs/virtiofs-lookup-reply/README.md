@@ -8,8 +8,10 @@ pair can look up a name. The pair is an export policy, not host authentication.
 The local member returns `ENOENT` only after verifying the names table. A hit also verifies the inode table; a failed check returns `EIO` without granting a reference.
 
 A successful lookup reserves one reference before writing the 128-byte entry,
-then the 16-byte FUSE header, used element and release index. A missing name,
-denied credential pair or full credit table returns only an error header. If a
+then the 16-byte FUSE header, used element and release index. At the limit for distinct inodes, a repeat lookup can still grant a reference
+on an existing row unless its count has reached the maximum. A hit requiring
+a new row returns `ENOMEM`; a missing name still returns `ENOENT`. Resolution
+and credit errors return only the error header. If a
 bound queue fails, the export cannot process another lookup or forget; the
 caller must fence the attachment instead of replaying an uncertain request.
 

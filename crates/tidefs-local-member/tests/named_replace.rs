@@ -17,6 +17,46 @@ fn size(slots: u64) -> u64 {
 }
 
 #[test]
+fn a_published_write_advances_all_matching_pins_and_no_other_inode() {
+    let t = tempfile::tempdir().unwrap();
+    let mut p = LocalPool::create_new(&t.path().join("member"), ID, size(100)).unwrap();
+    p.create_filesystem(FS).unwrap();
+    p.create_file(FS, b"source", b"second").unwrap();
+    p.create_file(FS, b"twin", b"second").unwrap();
+    let first = p.open_file(FS, b"source").unwrap();
+    let second = p.open_file(FS, b"source").unwrap();
+    let twin = p.open_file(FS, b"twin").unwrap();
+    let stamp = p.set_file_contents(FS, b"source", b"next").unwrap();
+    for handle in [&first, &second] {
+        assert_eq!(p.read_handle(handle).unwrap(), b"next");
+        assert_eq!(p.sync_file(handle).unwrap(), stamp);
+    }
+    assert_eq!(p.read_handle(&twin).unwrap(), b"second");
+}
+
+#[test]
+fn a_refused_overwrite_does_not_stage_even_one_frame() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut p = LocalPool::create_new(&path, ID, size(29)).unwrap();
+    p.create_filesystem(FS).unwrap();
+    p.create_file(FS, b"other", b"second").unwrap();
+    p.create_file(FS, b"records", b"neighbor").unwrap();
+    let stamp = p.set_file_contents(FS, b"other", b"first!").unwrap();
+    assert_eq!(p.view().unwrap().remaining_append_bytes(), 4 * B);
+    let before = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        p.set_file_contents(FS, b"other", b"wrong!"),
+        Err(Error::NoSpace)
+    ));
+    assert!(
+        std::fs::read(&path).unwrap() == before,
+        "refused overwrite changed member bytes"
+    );
+    assert_eq!(p.sync_directory(FS).unwrap(), stamp);
+}
+
+#[test]
 fn replacing_an_open_destination_publishes_one_name_but_preserves_the_old_handle() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
@@ -195,6 +235,45 @@ fn filesystem_recovery_walks_from_the_inode_to_verified_file_bytes() {
         m.recover_pool(0),
         Err(Error::Frame(FrameError::DigestMismatch))
     ));
+}
+
+#[test]
+fn full_member_resize_verifies_even_the_noop() {
+    use tidefs_local_member::AttachedNamespace;
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut p = LocalPool::create_new(&path, ID, size(14)).unwrap();
+    p.create_filesystem(FS).unwrap();
+    let tip = p.create_file(FS, b"file", b"six!!!").unwrap();
+    assert_eq!(p.view().unwrap().remaining_append_bytes(), 0);
+    drop(p);
+    let mut view = AttachedNamespace::writable_exact(&path, ID, FS, 0, tip.digest).unwrap();
+    let n = view.lookup(b"file").unwrap();
+    let stamp = view.barrier(Some(n)).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    view.resize(n, 6)
+        .expect("same-length resize needs no append");
+    for size in [0, 7] {
+        assert!(matches!(view.resize(n, size), Err(Error::NoSpace)));
+    }
+    assert_eq!(view.read(n, 0, 7).unwrap(), b"six!!!");
+    assert_eq!(view.barrier(Some(n)).unwrap(), stamp);
+    assert!(std::fs::read(&path).unwrap() == before);
+
+    // Only this fixture's payload is changed, after attachment. The cached
+    // size still agrees, but a same-size request cannot certify these bytes.
+    let offset = before.windows(6).position(|s| s == b"six!!!").unwrap();
+    assert_eq!(before.windows(6).filter(|s| *s == b"six!!!").count(), 1);
+    let f = OpenOptions::new().write(true).open(&path).unwrap();
+    f.write_all_at(b"?", offset as u64).unwrap();
+    f.sync_all().unwrap();
+    let damaged = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        view.resize(n, 6),
+        Err(Error::Frame(FrameError::DigestMismatch))
+    ));
+    assert!(matches!(view.barrier(None), Err(Error::WriterFenced)));
+    assert!(std::fs::read(&path).unwrap() == damaged);
 }
 
 #[test]
