@@ -20,8 +20,20 @@ baseline or public product policy.
 
 ## Ownership And Workspaces
 
-- Pick an observable operator outcome from the backlog and inspect current
-  code and active worktrees before editing overlapping paths.
+- Before implementation, fetch `origin/master` and check the product backlog
+  for work marked **Taken**. Check current code and active worktrees too. Do
+  not start a parallel implementation or validation run for a taken slice;
+  coordinate with its owner or choose work that does not overlap.
+- Mark your slice **Taken** in the backlog before starting substantive work.
+  Name the owner, the observable outcome, and the paths or carrier it covers.
+  Keep the claim narrow enough for adjacent work to continue. Commit and
+  push the claim to `master` before relying on it; a local note is not visible
+  to other sessions. If concurrent work claims the same slice first, do not
+  overwrite it.
+- Commit and push each coherent, verified slice as soon as it is ready. Do
+  not hold it locally for unrelated work. Update or clear the backlog claim
+  when the scope changes, the work lands, or you release it. Record what
+  landed and what remains; do not mark unfinished behavior complete.
 - Work on a dedicated branch and worktree off current `origin/master`, not the
   shared master checkout. Respect the host's configured push safeguards.
 

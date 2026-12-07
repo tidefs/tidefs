@@ -175,6 +175,13 @@ Each row names a concrete concern to check against current `master` before doing
 
 The [Pool writeback and reuse design](design/pool-writeback-and-reuse.md) orders changes to the common path. A narrower writeback win cannot qualify stable physical space or shared admission.
 
+**Taken — live-packs delivery agent:** close the durable 4 KiB write gap on
+ordinary named `tidefsctl block attach` (Linux ublk). This covers the named
+volume flush and immutable map staging in `tidefs-pool-runtime`, the named
+ublk recovery checks, and the paired OpenZFS run. Keep the existing durability
+contract and verify exact recovery. This does not claim FUSE-only work, cluster
+quorum recovery, the native kernel path, or S3 integration.
+
 `e2f12871` prevents Pool-bound raw members from rewriting the existing append
 prefix for space. Immutable data batches check physical payload and receipt
 bytes by member before appending, leaving a small tail reserve. In four
