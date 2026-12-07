@@ -173,5 +173,14 @@ failed foreground request stays failed. After resume, retry it explicitly.
 A busy writer refuses a control request rather than delaying I/O. Status on
 a format-1 writer reports `disabled`; its append-only behavior is unchanged.
 These controls do not manage auxiliary pack copies or cluster jobs. Snapshots,
-native-kernel reuse and cluster handoff remain separate integration steps. Recovery at torn descriptor boundaries is
-tested separately from live churn.
+native-kernel reuse and cluster handoff remain separate integration steps.
+
+The Linux `canonical_block` test
+`reuse_crash::torn_publication_after_live_slot_reuse_recovers_only_the_flushed_write`
+checks recovery separately from live cleaning. It first flushes a reused-slot
+write on a full member. On the next write, a file-size limit lets the new frames
+reach disk but cuts the backup root descriptor after 88 bytes. The exporter
+dies with `SIGXFSZ`. A fresh reader must recover the exact previously flushed
+root and data from the resulting image, without repairing it. The next writer
+must get `ENOSPC` before cleaning again. This tests abrupt process death and a
+torn descriptor, not loss of VM power or storage-controller caches.

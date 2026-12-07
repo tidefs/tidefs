@@ -1603,3 +1603,6 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
     assert_eq!(v.read_volume(VOL, 0, 4096).unwrap(), [64; 4096]);
     eprintln!("same O_DIRECT fd: 64 acknowledged writes, {recovered} ENOSPC episodes followed by client retry; untouched page intact");
 }
+
+#[path = "canonical_block/reuse_crash.rs"]
+mod reuse_crash;
