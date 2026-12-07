@@ -205,6 +205,24 @@ impl PoolRuntime {
         self.publish_root(next)
     }
 
+    /// Reopen only an already-bound canonical volume, and verify its selected closure.
+    pub fn verify_replicated_volume(
+        &self,
+        path: &str,
+        dataset: [u8; 16],
+        genesis: [u8; 32],
+    ) -> Result<()> {
+        let binding = self.root.replicated_volume.ok_or_else(bad)?;
+        let volume = self.open_volume(path)?;
+        if binding.dataset.as_bytes() != &dataset
+            || binding.genesis != genesis
+            || binding.dataset != volume.dataset_id
+        {
+            return Err(bad());
+        }
+        visit_volume_root_object_keys(&self.pool, &volume.root, &mut |_| ())
+    }
+
     /// Successful write stamps in increasing Raft order. No old data roots
     /// need to stay alive; the entries name their exact digests only.
     pub fn replicated_volume_history(&self) -> Result<Vec<PublishedVolumeWrite>> {

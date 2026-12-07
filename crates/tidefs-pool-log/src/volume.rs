@@ -46,7 +46,7 @@ impl<'a> Entry<'a> {
         let num = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
         let at = num(144);
         let data = &b[152..];
-        if &b[..8] != tag(data.len()) || data.is_empty() || !range(at, data.len()) {
+        if &b[..8] != tag(data.len()) || data.is_empty() || !d.io_range(at, data.len()) {
             return None;
         }
         Some(Self {
@@ -93,7 +93,11 @@ impl WriteRequest {
         at: u64,
         data: &[u8],
     ) -> io::Result<Self> {
-        if data.is_empty() || !range(at, data.len()) {
+        if data.is_empty()
+            || !(data.len() <= MAX_PAYLOAD
+                || (data.len() == INLINE_BLOCK_BYTES
+                    && at.is_multiple_of(INLINE_BLOCK_BYTES as u64)))
+        {
             return Err(invalid());
         }
         let mut b = tag(data.len()).to_vec();
@@ -148,10 +152,25 @@ impl Domain {
             pool,
             dataset,
             root,
+            volume_bytes: VOLUME_BYTES,
         }
     }
+    pub(super) fn inline_volume(&self) -> bool {
+        self.volume_bytes == VOLUME_BYTES
+            && self.root == Self::empty_volume(self.pool, self.dataset).root
+    }
     pub(super) fn has_volume(&self) -> bool {
-        self.root == Self::empty_volume(self.pool, self.dataset).root
+        self.volume_bytes != 0
+    }
+    pub(super) fn io_range(&self, at: u64, len: usize) -> bool {
+        if self.inline_volume() {
+            return range(at, len);
+        }
+        len == INLINE_BLOCK_BYTES
+            && at.is_multiple_of(INLINE_BLOCK_BYTES as u64)
+            && at
+                .checked_add(len as u64)
+                .is_some_and(|end| end <= self.volume_bytes)
     }
     pub(super) fn contains_scope(&self, scope: Scope) -> bool {
         (scope.pool, scope.dataset) == (self.pool, self.dataset)
@@ -169,11 +188,7 @@ impl Domain {
         data: &[u8],
     ) -> io::Result<PendingWrite<'a>> {
         let (s, leaf) = h.principal();
-        if !self.contains_scope(s)
-            || data.is_empty()
-            || !range(at, data.len())
-            || !self.has_volume()
-        {
+        if !self.contains_scope(s) || data.is_empty() || !self.io_range(at, data.len()) {
             return Err(invalid());
         }
         let pin = h
@@ -193,10 +208,28 @@ struct Chunk {
 #[derive(Default)]
 pub(super) struct Volume {
     chunks: BTreeMap<u64, Chunk>,
+    canonical: Option<Box<crate::canonical::Canonical>>,
     results: BTreeMap<Key, ([u8; 32], WriteOutcome)>,
 }
 impl Volume {
+    pub(super) fn canonical(canonical: crate::canonical::Canonical) -> Self {
+        Self {
+            canonical: Some(Box::new(canonical)),
+            ..Self::default()
+        }
+    }
+    pub(super) fn after_apply(&self, index: u64) -> io::Result<()> {
+        self.canonical
+            .as_ref()
+            .map_or(Ok(()), |c| c.after_apply(index))
+    }
+    pub(super) fn after_replay(&self) -> io::Result<()> {
+        self.canonical.as_ref().map_or(Ok(()), |c| c.after_replay())
+    }
     pub(super) fn root(&self, d: &Domain) -> [u8; 32] {
+        if let Some(c) = &self.canonical {
+            return c.root();
+        }
         volume_root(
             d.pool,
             DatasetId(d.dataset),
@@ -205,6 +238,9 @@ impl Volume {
         )
     }
     pub(super) fn read(&self, at: u64, n: usize) -> io::Result<Vec<u8>> {
+        if let Some(c) = &self.canonical {
+            return c.read(at, n);
+        }
         if !range(at, n) {
             return Err(invalid());
         }
@@ -227,7 +263,10 @@ impl Volume {
     pub(super) fn witness(
         &self,
         q: tidefs_delegation_rpc::InlineRange,
-    ) -> (Vec<FrameRef>, Vec<u8>) {
+    ) -> io::Result<(Vec<FrameRef>, Vec<u8>)> {
+        if self.canonical.is_some() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         let mut refs = Vec::with_capacity(self.chunks.len());
         let mut bytes = Vec::new();
         for (&ord, c) in &self.chunks {
@@ -236,7 +275,7 @@ impl Volume {
                 bytes.extend(c.frame.as_slice());
             }
         }
-        (refs, bytes)
+        Ok((refs, bytes))
     }
     pub(super) fn receipt(
         &self,
@@ -291,6 +330,7 @@ impl Volume {
         d: &Domain,
         t: &Reservations,
         index: Nz,
+        term: u64,
         raw: &[u8],
     ) -> io::Result<Decision> {
         let e = Entry::decode(d, raw).ok_or_else(invalid)?;
@@ -320,6 +360,10 @@ impl Volume {
         {
             if e.before != root {
                 out.status = WriteStatus::WrongRoot
+            } else if let Some(c) = &mut self.canonical {
+                out.root = c.apply(index.get(), term, digest, e.before, e.at, e.data)?;
+                out.count = e.data.len() as u32;
+                out.status = WriteStatus::Written;
             } else {
                 let mut changes = Vec::new();
                 let mut done = 0;

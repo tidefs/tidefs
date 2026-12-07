@@ -244,6 +244,18 @@ and the installed writer attachment for the 1,024-block successor readback.
 This does not claim journal write-cost work, RDMA frame serving, or physical
 extent reuse.
 
+The voter now owns the labelled Pool in data mode. Its journal and authenticated
+peer stream bind the seed and volume geometry; control-only peers cannot join
+that domain. Reopen verifies the selected Pool data and compares the applied
+records against the committed log before starting Raft. Over TLS, two voters
+recovered the same 64 MiB volume and exact historical write result from opposite
+Pool publication cuts. A third, with identical data and a different operation
+digest in the same slot, was refused without changing its journal. The Linux
+CLI likewise refused both corrupt data and a Pool record ahead of its journal.
+These checks use private file members. Replay scans the retained history, and
+the fixed-roster CLI still lacks the holder service and installed quorum-backed
+ublk attachment; the 1,024-block machine-restart gate remains open.
+
 At `c6c14dd10`, the release-profile binaries built with the
 `flake.nix` `tidefsUblkRuntime` Cargo flags had no quorum launch or attach
 command and no `tidefs-pool-log` or `tidefs-delegation-rpc` in the dependency

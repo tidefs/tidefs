@@ -22,9 +22,13 @@ struct Applied {
 pub struct Machine(Arc<Mutex<Applied>>);
 impl Machine {
     pub fn from_genesis(domain: Domain) -> Self {
+        let volume = domain.inline_volume().then(volume::Volume::default);
+        Self::new(domain, volume)
+    }
+    pub(super) fn new(domain: Domain, volume: Option<volume::Volume>) -> Self {
         let table = Reservations::from_genesis(domain.pool, domain.dataset);
         Self(Arc::new(Mutex::new(Applied {
-            volume: domain.has_volume().then(volume::Volume::default),
+            volume,
             domain,
             last: None,
             members: Members::default(),
@@ -51,7 +55,7 @@ impl Machine {
         {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
-        Ok(vol.witness(q))
+        vol.witness(q)
     }
     pub(super) fn write_receipt(
         &self,
@@ -120,6 +124,14 @@ impl Machine {
         }
         let volume = s.volume.as_ref().ok_or(std::io::ErrorKind::Unsupported)?;
         Ok((volume.root(&s.domain), volume.read(at, n)?))
+    }
+    pub(super) fn after_replay(&self) -> std::io::Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .volume
+            .as_ref()
+            .map_or(Ok(()), volume::Volume::after_replay)
     }
     /// Local applied projection for planning proposals / diagnostics only. A
     /// former leader's view is not read authority, nor a successful acquire.
@@ -201,7 +213,7 @@ impl RaftStateMachine<Types> for Machine {
                     volume
                         .as_mut()
                         .ok_or_else(|| failure(ErrorVerb::Write, "no volume genesis"))?
-                        .apply(domain, table, pos.index, &record.payload)
+                        .apply(domain, table, pos.index, pos.term.get(), &record.payload)
                         .map_err(|e| failure(ErrorVerb::Write, e))?
                 } else {
                     match rec {
@@ -216,6 +228,11 @@ impl RaftStateMachine<Types> for Machine {
                     })?
                 }
             };
+            if let Some(volume) = &s.volume {
+                volume
+                    .after_apply(id.index)
+                    .map_err(|e| failure(ErrorVerb::Write, e))?;
+            }
             s.last = Some(id);
             out.push(d);
         }

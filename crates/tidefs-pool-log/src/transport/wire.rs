@@ -62,7 +62,7 @@ pub(super) async fn write(
     let h = header(d, from, s, 48 + payload.len())?;
     stream.write_all(&h).await?;
     stream.write_all(&d.dataset).await?;
-    stream.write_all(&d.root).await?;
+    stream.write_all(&d.wire_root()).await?;
     stream.write_all(payload).await?;
     stream.write_all(&END).await?;
     stream.flush().await
@@ -91,7 +91,7 @@ pub(super) async fn read(
     }
     let mut view = [0; 48];
     stream.read_exact(&mut view).await?;
-    if view[..16] != d.dataset || view[16..] != d.root {
+    if view[..16] != d.dataset || view[16..] != d.wire_root() {
         return Err(bad());
     }
     let mut b = vec![0; n - 48];
@@ -370,6 +370,7 @@ mod tests {
             pool: [1; 16],
             dataset: [2; 16],
             root: [3; 32],
+            volume_bytes: 0,
         };
         let sender = Sender {
             id: 2,
@@ -395,6 +396,13 @@ mod tests {
         .unwrap();
         let (_, ack) = read(&mut &bytes[..], &d, sender, Some(st)).await.unwrap();
         assert_eq!(ack, [0]);
+        let different_geometry = Domain {
+            volume_bytes: 64 << 20,
+            ..d.clone()
+        };
+        assert!(read(&mut &bytes[..], &different_geometry, sender, Some(st))
+            .await
+            .is_err());
         for offset in [
             0,
             4,

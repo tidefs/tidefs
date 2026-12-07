@@ -112,6 +112,7 @@ async fn only_enrolled_socket_peers_can_elect_and_preserve_a_reservation() {
         pool: [1; 16],
         dataset: [2; 16],
         root: [3; 32],
+        volume_bytes: 0,
     };
     let (roots, c, _) = credentials();
     let mut listeners = vec![];
@@ -407,6 +408,7 @@ async fn follower_stream_reuses_only_complete_correlated_append_replies() {
         pool: [7; 16],
         dataset: [8; 16],
         root: [9; 32],
+        volume_bytes: 0,
     };
     let mut n = VoterNet::new(
         d,
@@ -417,7 +419,7 @@ async fn follower_stream_reuses_only_complete_correlated_append_replies() {
         creds[0].key.clone_key(),
     )
     .unwrap();
-    let accept = scripted_service(roots, &creds[1], b"tidefs-voter/2");
+    let accept = scripted_service(roots, &creds[1], tidefs_pool_log::transport::ALPN);
     // A reachable, authenticated follower that consumes a complete request
     // but does not answer before the deadline is not a failed route.
     let delay = Duration::from_millis(150);
@@ -1261,3 +1263,6 @@ async fn cancelling_writer_read_drains_only_its_pin_and_late_reply_cannot_publis
 
 #[path = "socket_quorum/worker_io.rs"]
 mod worker_io;
+
+#[path = "socket_quorum/canonical.rs"]
+mod canonical;

@@ -269,4 +269,42 @@ fn voter_checks_existing_pool_volume_before_opening_journal() {
     );
     assert_eq!(fs::read(image).unwrap(), journal);
     eprintln!("voter rejected a reachable corrupted volume chunk before reopen: {refusal}");
+
+    // Restore the exact Pool, then advance only its applied projection.
+    // There is no matching committed write in this isolated voter's journal.
+    f.write_all_at(&bytes, 0).unwrap();
+    f.sync_all().unwrap();
+    let mut runtime = PoolRuntime::open_block_devices(
+        dir.path(),
+        std::slice::from_ref(&member),
+        "tank",
+        PoolRedundancyPolicy::default(),
+        &StoreOptions::default(),
+    )
+    .unwrap();
+    let before = *digest.parse::<blake3::Hash>().unwrap().as_bytes();
+    let write = tidefs_pool_runtime::CommittedVolumeWrite {
+        index: 20,
+        term: 1,
+        entry: [8; 32],
+        before,
+    };
+    assert_eq!(
+        runtime
+            .apply_replicated_volume_write("test", write, 1025, &[0; 4096])
+            .unwrap(),
+        before
+    );
+    drop(runtime);
+    let ahead = launch(&digest, false).output().unwrap();
+    let refusal = String::from_utf8_lossy(&ahead.stderr);
+    assert!(
+        !ahead.status.success() && !refusal.contains("listening on"),
+        "{refusal}"
+    );
+    assert!(
+        refusal.contains("history differs from the committed journal"),
+        "{refusal}"
+    );
+    assert_eq!(fs::read(dir.path().join("state-1/image")).unwrap(), journal);
 }

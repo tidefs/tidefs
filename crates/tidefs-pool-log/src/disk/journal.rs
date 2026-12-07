@@ -61,7 +61,7 @@ impl Boundary {
         h.update(b"TIDEFS:voter-entries\0");
         h.update(&self.domain.pool);
         h.update(&self.domain.dataset);
-        h.update(&self.domain.root);
+        h.update(&self.domain.wire_root());
         h.update(&self.node.to_le_bytes());
         h
     }

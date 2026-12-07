@@ -3,7 +3,8 @@ use super::*;
 use openraft::{
     network::RaftNetworkFactory,
     raft::{AppendEntriesRequest, AppendEntriesResponse, VoteRequest, VoteResponse},
-    BasicNode, Config, Raft, RaftMetrics, SnapshotPolicy,
+    storage::{RaftLogStorage, RaftStateMachine},
+    BasicNode, Config, Raft, RaftLogReader, RaftMetrics, SnapshotPolicy,
 };
 use std::num::NonZeroU64 as Nz;
 use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
@@ -61,8 +62,19 @@ impl Voter {
         node: u64,
         network: impl RaftNetworkFactory<Types>,
     ) -> io::Result<Self> {
+        if domain.canonical_volume() || !domain.valid_mode() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let store = LogStore::create_node(dir, domain.clone(), node)?;
-        Self::start(domain, node, network, store, true).await
+        Self::start(
+            domain.clone(),
+            node,
+            network,
+            store,
+            Machine::from_genesis(domain),
+            true,
+        )
+        .await
     }
     pub async fn reopen(
         dir: &Path,
@@ -70,17 +82,61 @@ impl Voter {
         node: u64,
         network: impl RaftNetworkFactory<Types>,
     ) -> io::Result<Self> {
+        if domain.canonical_volume() || !domain.valid_mode() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let store = LogStore::reopen_node(dir, &domain, node)?;
-        Self::start(domain, node, network, store, false).await
+        Self::start(
+            domain.clone(),
+            node,
+            network,
+            store,
+            Machine::from_genesis(domain),
+            false,
+        )
+        .await
+    }
+    /// Open a named canonical member. Compare the selected Pool history to the
+    /// committed Raft prefix before a voter can receive RPCs or campaign.
+    pub async fn open_canonical(
+        dir: &Path,
+        domain: Domain,
+        node: u64,
+        network: impl RaftNetworkFactory<Types>,
+        owner: tidefs_pool_runtime::PoolRuntime,
+        path: String,
+        create: bool,
+    ) -> io::Result<Self> {
+        if !(1..=3).contains(&node) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let existing = if create {
+            match std::fs::symlink_metadata(dir) {
+                Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            }
+        } else {
+            Some(LogStore::reopen_node(dir, &domain, node)?)
+        };
+        let canonical = canonical::Canonical::open(owner, path, &domain, create)?;
+        let mut applied = Machine::new(domain.clone(), Some(volume::Volume::canonical(canonical)));
+        let store = if let Some(mut store) = existing {
+            replay_canonical(&mut store, &mut applied).await?;
+            store
+        } else {
+            LogStore::create_node(dir, domain.clone(), node)?
+        };
+        Self::start(domain, node, network, store, applied, create).await
     }
     async fn start(
         domain: Domain,
         node: u64,
         network: impl RaftNetworkFactory<Types>,
         store: LogStore,
+        applied: Machine,
         fresh: bool,
     ) -> io::Result<Self> {
-        let applied = Machine::from_genesis(domain.clone());
         let config = Config {
             // OpenRaft 0.9 also uses this interval as the deadline for a
             // complete TLS AppendEntries, including the follower's durable sync.
@@ -269,11 +325,11 @@ impl Voter {
         if !self.domain.contains_scope(h.principal().0) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        if !tidefs_delegation_rpc::inline_io_range(at, dst.len()) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
         if !self.domain.has_volume() {
             return Err(io::ErrorKind::Unsupported.into());
+        }
+        if !self.domain.io_range(at, dst.len()) {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
         let pin = h
             .begin(grant, tidefs_delegation_rpc::Access::Read)
@@ -329,4 +385,24 @@ impl Voter {
     pub async fn stop(&self) -> io::Result<()> {
         self.core.shutdown().await.map_err(io::Error::other)
     }
+}
+
+async fn replay_canonical(store: &mut LogStore, applied: &mut Machine) -> io::Result<()> {
+    if let Some(committed) = store.read_committed().await.map_err(io::Error::other)? {
+        let mut start = 0;
+        let end = committed.index + 1;
+        while start < end {
+            let stop = end.min(start + crate::MAX_BATCH as u64);
+            let entries = store
+                .try_get_log_entries(start..stop)
+                .await
+                .map_err(io::Error::other)?;
+            if entries.len() as u64 != stop - start {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            applied.apply(entries).await.map_err(io::Error::other)?;
+            start = stop;
+        }
+    }
+    applied.after_replay()
 }

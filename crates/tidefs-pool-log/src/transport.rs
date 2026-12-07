@@ -36,7 +36,7 @@ use tokio_rustls::{
 };
 use wire::{Sender, Stamp};
 // Different connection framing from the unreleased one-call transport.
-pub const ALPN: &[u8] = b"tidefs-voter/2";
+pub const ALPN: &[u8] = b"tidefs-voter/3";
 const CALL_LIMIT: Duration = Duration::from_secs(2);
 const INGRESS: usize = 24;
 // Cache for less than the server's idle deadline. Idle expiry grants no

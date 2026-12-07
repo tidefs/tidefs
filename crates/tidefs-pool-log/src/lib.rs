@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use tidefs_delegation_rpc::authority::{Decision, ReservationCommand};
+mod canonical;
 mod tls;
 pub mod transport;
 mod volume;
@@ -21,7 +22,10 @@ pub use voter::Voter;
 pub struct Domain {
     pub pool: [u8; 16],
     pub dataset: [u8; 16],
+    /// Genesis root, never the current volume root.
     pub root: [u8; 32],
+    /// Zero for control-only. A data voter must match its verified seed geometry.
+    pub volume_bytes: u64,
 }
 /// A control record binds its projection independently of voter-local paths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +34,22 @@ pub struct Record {
     payload: Vec<u8>,
 }
 impl Domain {
+    pub(crate) fn canonical_volume(&self) -> bool {
+        self.volume_bytes != 0 && !self.inline_volume()
+    }
+
+    fn valid_mode(&self) -> bool {
+        self.volume_bytes
+            .is_multiple_of(tidefs_delegation_rpc::INLINE_BLOCK_BYTES as u64)
+    }
+
+    fn wire_root(&self) -> [u8; 32] {
+        let mut h = blake3::Hasher::new_derive_key("TideFS authenticated voter volume domain");
+        h.update(&self.root);
+        h.update(&self.volume_bytes.to_le_bytes());
+        *h.finalize().as_bytes()
+    }
+
     fn valid_entry(&self, e: &E) -> bool {
         if e.log_id.index == u64::MAX {
             return false;
