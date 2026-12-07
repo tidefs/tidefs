@@ -448,7 +448,7 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 | --- | --- |
 | #2710 | `tidefsctl cluster voter` starts and reopens the fixed-roster control quorum. Three Linux CLI processes confirmed a majority, were killed, and reopened the same journals. One reopened voter did not confirm a majority; it returned with its peers. Canonical Pool replication and holder enrollment/attach are not wired. |
 | #2713 | Opener-aware delegated stop landed in `d31538c7`; real ublk refused new I/O and held the successor until a separate opener closed. |
-| #2719 | Run the quorum-authorized RDMA frame source from tidefsctl |
+| #2719 | **Taken — session nine:** wire the quorum-authorized RDMA frame source from tidefsctl. Own source demand handling and drain, including the distinction between refusal before SEND and uncertainty after SEND. Coordinate launcher integration with the installed canonical attach owner; this does not cover voter provisioning, writer attachment, or voter transport scheduling. |
 | #2724 | Managed descriptor custody landed in `098ef91e`/`89937a32`; real ublk recalled a partial client before the successor read exact data. |
 | #2728 | Switch clustered block attach to quorum and remove Pool-lease export |
 | #2729 | Avoid rescanning all receipts on a monotonic Pool generation reservation |
