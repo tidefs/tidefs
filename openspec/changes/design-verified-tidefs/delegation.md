@@ -348,6 +348,14 @@ a second deadline leaves the same completion queue available for a later
 poll. The discard cannot publish bytes or resubmit work. An error without
 an observer is not evidence that the grant drained. See the [five-guest source-loss check](five-guest-rxe.md#stop-the-source-before-its-send).
 
+To check a Linux RXE memory-registration refusal, run the prebuilt `tidefs-rdma-stage`
+verbs unit-test binary in a disposable guest with an active port. Set the test
+process's locked-memory limit to zero and remove `CAP_IPC_LOCK`; do not change
+the host limit. Run `--ignored --exact tests::rxe_reports_memory_registration_denial_without_consuming_slots`.
+The caller must see `EPERM` on all 17 opens, not `EIO` or exhaustion of the 16
+local slots. This is a failure before any work request, not permission to retry
+an ambiguous post. Providers that supply no registration errno still report `EIO`.
+
 `cargo test --locked -p tidefs-rdma-stage --features verbs` exercises actual
 holder gates and recovered frames with **scripted** completions. The separate
 native provider check is opt-in and fails, rather than passing on a missing
