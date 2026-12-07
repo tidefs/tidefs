@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as work:
               'IntentWindow.reserve_window', 'IntentWindow.write_preserves_live_slots',
               'IntentWindow.restart_exact', 'IntentWindow.ack_survives',
               'IntentWindow.restart_after_checkpoint', 'IntentWindow.eligible_exact',
-              'RedoSeal.restore_erased_bit', 'RedoSeal.acknowledged_single_fault', 'RedoSeal.next_slot_disjoint', 'RedoSeal.exact_successor', 'RedoSeal.incomplete_keeps_prior',
+              'RedoSeal.restore_erased_bit', 'RedoSeal.acknowledged_single_fault', 'RedoSeal.next_slot_disjoint', 'RedoSeal.exact_successor', 'RedoSeal.incomplete_refuses', 'RedoSeal.absent_seals_keep_prior',
               'RedoSeal.confirmed_survives', 'RedoSeal.either_matching_seal_suffices',
               'IntentWindow.may_ack_exact')
     audit = Path(work) / 'Audit.v'

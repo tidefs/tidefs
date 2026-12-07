@@ -24,16 +24,23 @@ Qed.
 Definition eligible_with {A:Type} (both any:A->A->A) primary backup closure :=
   both (any primary backup) closure.
 Definition eligible := eligible_with andb orb.
-Definition select g p b closure := if eligible p b closure then S g else g.
-Theorem exact_successor g p b closure : select g p b closure = S g <->
+Definition select (g:nat) (p b closure:bool) :=
+  if orb p b then (if closure then Some (S g) else None) else Some g.
+Theorem exact_successor g p b closure : select g p b closure = Some (S g) <->
   (p = true \/ b = true) /\ closure = true.
-Proof. unfold select,eligible,eligible_with; destruct p,b,closure; simpl; intuition (try discriminate; lia). Qed.
-Theorem incomplete_keeps_prior g p b : select g p b false = g.
-Proof. destruct p,b;reflexivity. Qed.
-Theorem confirmed_survives g : select g true true true = S g.
+Proof.
+  assert (H : Some g <> Some (S g)). { intros E. injection E as E. lia. }
+  unfold select; destruct p,b,closure; simpl; intuition congruence.
+Qed.
+Theorem incomplete_refuses g p b :
+  (p = true \/ b = true) -> select g p b false = None.
+Proof. destruct p,b; simpl; intuition discriminate. Qed.
+Theorem absent_seals_keep_prior g closure : select g false false closure = Some g.
+Proof. reflexivity. Qed.
+Theorem confirmed_survives g : select g true true true = Some (S g).
 Proof. reflexivity. Qed.
 Theorem either_matching_seal_suffices g :
-  select g true false true = S g /\ select g false true true = S g.
+  select g true false true = Some (S g) /\ select g false true true = Some (S g).
 Proof. split; reflexivity. Qed.
 
 (* Pointwise over the sealed sector. Fold the *other* exact bytes into
@@ -49,7 +56,7 @@ Definition available all one witness := orb all (andb one witness).
 Theorem acknowledged_single_fault g p b all one witness :
   (p = true \/ b = true) ->
   (all = true \/ (one = true /\ witness = true)) ->
-  select g p b (available all one witness) = S g.
+  select g p b (available all one witness) = Some (S g).
 Proof.
   intros H Hdata. apply exact_successor. split; [exact H|].
   unfold available. destruct Hdata as [->|[-> ->]].

@@ -4,8 +4,9 @@
 //! the outer seal binds it to every frame written by the same barrier.
 //! Each side also stores one XOR sector for the complete batch. A damaged
 //! arena sector is recoverable while this record is retained, independently
-//! of either seal/parity side. A crash may leave an unrecoverable _unacknowledged_
-//! batch. Multiple independent losses of committed evidence require an external floor.
+//! of either seal/parity side. A valid descriptor with an incomplete batch
+//! is ambiguous: an interrupted publication can have the same image as
+//! damage to acknowledged data. Refuse it instead of serving older bytes.
 use super::*;
 use std::io;
 
@@ -277,22 +278,12 @@ pub(super) struct Scan {
     /// Youngest complete redo and its predecessor. Two older slots ensure
     /// neither of these copies is overwritten by the next commit attempt.
     kept: Vec<Copy>,
-    unsettled: Option<[u64; 2]>,
     frames: Vec<RepairFrame>,
 }
 impl Scan {
-    pub(super) fn clean_held(&self) -> bool {
-        self.frames.is_empty() && self.unsettled.is_none()
-    }
     pub(super) fn repair(&self, reader: &MemberReader) -> Result<usize, Error> {
         let mut n = 0;
-        // Exclusive writer admission only. A shared reader uses exact parity
-        // fallback but cannot write to the member. Never clear a repair source.
-        for r in &self.frames {
-            store_copy(&reader.file, r.at, &r.bytes)?;
-        }
         for copy in &self.kept {
-            copy.repair_parity(reader)?;
             for (off, present) in copy.offsets.into_iter().zip(copy.present) {
                 if !present {
                     store_copy(&reader.file, off, &copy.image)?;
@@ -303,14 +294,15 @@ impl Scan {
         Ok(n)
     }
     pub(super) fn prepare(&self, reader: &MemberReader) -> Result<(), Error> {
-        self.repair(reader)?;
-        // Before reusing a revision, erase an abandoned seal on both sides.
-        // A crash here cannot affect either of the two retained roots.
-        if let Some(offsets) = self.unsettled {
-            for off in offsets {
-                store_copy(&reader.file, off, &[0; FRAME_BYTES])?;
-            }
+        // A shared reader uses exact parity without modifying the member.
+        // Exclusive takeover repairs data before consuming the old witnesses.
+        for r in &self.frames {
+            store_copy(&reader.file, r.at, &r.bytes)?;
         }
+        for copy in &self.kept {
+            copy.repair_parity(reader)?;
+        }
+        self.repair(reader)?;
         Ok(())
     }
 }
@@ -361,25 +353,15 @@ pub(super) fn scan(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, E
         }
     }
     copies.sort_unstable_by_key(|c| c.record.root.stamp.generation);
-    let mut top = copies.pop().ok_or(Error::NoPublishedRoot)?;
-    let mut frames = Vec::new();
-    let mut unsettled = None;
-    if reader.replay_frames {
-        match top.verify(reader)? {
-            Some(found) => frames.extend(found),
-            None => {
-                let pending = top;
-                top = copies.pop().ok_or(Error::NoPublishedRoot)?;
-                top.record.confirm_successor(pending.record)?;
-                frames.extend(top.verify(reader)?.ok_or(Error::InvalidRoot)?);
-                unsettled = Some(pending.offsets);
-            }
-        }
-    }
+    let top = copies.pop().ok_or(Error::NoPublishedRoot)?;
     let tip = top.record;
     let generation = tip.root.stamp.generation;
     if generation.get() < floor {
         return Err(Error::RootBelowFloor);
+    }
+    let mut frames = Vec::new();
+    if reader.replay_frames {
+        frames.extend(top.verify(reader)?.ok_or(Error::InvalidRoot)?);
     }
     let mut kept = vec![top];
     if generation.get() > 1 {
@@ -424,11 +406,7 @@ pub(super) fn scan(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, E
         mirrors,
         pairs,
         roots: kept.iter().rev().map(|c| c.record.root).collect(),
-        redo: Some(Scan {
-            kept,
-            unsettled,
-            frames,
-        }),
+        redo: Some(Scan { kept, frames }),
     })
 }
 
@@ -493,8 +471,25 @@ mod tests {
             }
             file.sync_all().unwrap();
             drop(file);
-            let installed = copies.contains(&2) && mask == (1 << count) - 1;
+            let complete = mask == (1 << count) - 1;
             let reader = MemberReader::open(&path, id).unwrap();
+            // An authentic new seal with an unrecoverable batch could also
+            // be a damaged acknowledged transaction. Never roll it back.
+            if copies.contains(&2) && !complete {
+                assert!(
+                    matches!(reader.recover_pool(0), Err(Error::InvalidRoot)),
+                    "{case}/{mask}"
+                );
+                drop(reader);
+                let unchanged = fs::read(&path).unwrap();
+                assert!(matches!(
+                    LocalPool::import(&path, id, 0),
+                    Err(Error::InvalidRoot)
+                ));
+                assert_eq!(fs::read(&path).unwrap(), unchanged);
+                continue;
+            }
+            let installed = copies.contains(&2);
             let view = reader.recover_pool(previous.generation.get()).unwrap();
             assert_eq!(
                 view.stamp(),
@@ -513,9 +508,8 @@ mod tests {
                 ));
             }
             drop(reader);
-            if case == 8 && (mask == 0 || installed) {
-                // Repair or erase the redo before an imported writer spends
-                // another generation, then check exact bytes on cold reopen.
+            if (case == 0 && mask == 0) || (case == 8 && installed) {
+                // A new writer can continue from either complete state.
                 let mut next = LocalPool::import(&path, id, previous.generation.get()).unwrap();
                 let written = next.write_volume(volume, 4096, &[45; 4096]).unwrap();
                 drop(next);
@@ -528,6 +522,24 @@ mod tests {
         // Recreate a post-acknowledgment single-sector fault at each arena
         // location in the exact batch. Open shared without writing, then
         // take exclusive custody, repair and commit through the same owner.
+        let multi = t.path().join("ack-double-damage");
+        fs::write(&multi, &final_image).unwrap();
+        let file = OpenOptions::new().write(true).open(&multi).unwrap();
+        for target in rows.iter().take(2) {
+            let pos = target + BLOCK - 1;
+            file.write_all_at(&[final_image[pos as usize] ^ 0x80], pos)
+                .unwrap();
+        }
+        file.sync_all().unwrap();
+        drop(file);
+        assert!(matches!(
+            MemberReader::open(&multi, id).unwrap().recover_pool(0),
+            Err(Error::InvalidRoot)
+        ));
+        assert!(matches!(
+            LocalPool::import(&multi, id, 0),
+            Err(Error::InvalidRoot)
+        ));
         for target in rows {
             let path = t.path().join(format!("ack-damage-{target}"));
             fs::write(&path, &final_image).unwrap();
@@ -545,6 +557,14 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), damaged);
             drop(view);
             drop(reader);
+            // A descriptor-only repair is not permission to repair arena data.
+            assert_eq!(
+                LocalPool::repair_root_copies(&path, id, attempt.digest)
+                    .unwrap()
+                    .1,
+                0
+            );
+            assert_eq!(fs::read(&path).unwrap(), damaged);
             let mut writer = LocalPool::import(&path, id, attempt.generation.get()).unwrap();
             assert_eq!(
                 fs::read(&path).unwrap()[pos as usize],

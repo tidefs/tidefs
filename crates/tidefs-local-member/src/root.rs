@@ -220,11 +220,6 @@ impl RetainedRoots {
         self.mirrors[(root.stamp.generation.get() % 2) as usize].map(|r| r.root) == Some(*root)
     }
     pub(super) fn held_tip(&self, held: RecoveredRoot) -> Result<(), Error> {
-        // Do not advance past a damaged retained frame. A shared read may
-        // reconstruct it, but only cold exclusive admission repairs it.
-        if self.redo.as_ref().is_some_and(|redo| !redo.clean_held()) {
-            return Err(Error::ReadbackMismatch);
-        }
         if include!("held_tip.inc") {
             Ok(())
         } else {
