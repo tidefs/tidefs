@@ -166,6 +166,12 @@ pub enum Error {
     DetachedWrite,
     VolumeExists,
     VolumeNotFound,
+    SnapshotExists,
+    SnapshotNotFound,
+    SnapshotUnconfirmed {
+        published: RootStamp,
+        cause: Box<Error>,
+    },
     ProfileLimit,
     AmbiguousRoots,
     UnwitnessedRootPair {
@@ -225,6 +231,7 @@ impl fmt::Display for Error {
                 "writer takeover confirmed at generation {} ({}); dataset change not confirmed: {cause}; inspect the member before retrying",
                 takeover.generation, blake3::Hash::from_bytes(takeover.digest).to_hex()),
             Self::ResizeUnconfirmed { published,cause } => write!(f,"volume resize published generation {} ({}), but readback failed: {cause}; inspect the member before retrying",published.generation,blake3::Hash::from_bytes(published.digest).to_hex()),
+            Self::SnapshotUnconfirmed { published,cause }=>write!(f,"snapshot operation published generation {} ({}), but readback failed: {cause}; inspect the member before retrying",published.generation,blake3::Hash::from_bytes(published.digest).to_hex()),
             Self::CreationUnconfirmed { published, cause } => write!(f, "dataset creation published generation {} ({}), but readback failed: {cause}; inspect the member before retrying", published.generation, blake3::Hash::from_bytes(published.digest).to_hex()),
             other => write!(f, "member storage: {other:?}"),
         }

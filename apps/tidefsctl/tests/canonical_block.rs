@@ -1474,8 +1474,14 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
     let size = 2 * LABEL_AREA_BYTES + 48 * 4096;
     let mut pool = LocalPool::create_reclaimable(&path, ID, size).unwrap();
     pool.create_volume(VOL, 8192).unwrap();
-    let tip = pool.write_volume(VOL, 4096, &[0x5a; 4096]).unwrap();
+    pool.write_volume(VOL, 0, &[0xc7; 4096]).unwrap();
+    let source = pool.write_volume(VOL, 4096, &[0x5a; 4096]).unwrap();
     drop(pool);
+    // Capture before the export. No file description points at the old first
+    // page during churn: only the lifecycle edge protects those payloads.
+    let snap = [0xdd; 16];
+    let tip =
+        LocalPool::snapshot_volume_offline(&path, ID, source.generation.get(), VOL, snap).unwrap();
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(t.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let socket = t.path().join("job.sock");
@@ -1570,7 +1576,7 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
                     }
                     refused = true;
                     direct.read_exact_at(&mut seen.0, 0).unwrap();
-                    assert_eq!(seen.0, [value - 1; 4096]);
+                    assert_eq!(seen.0, [if value == 1 { 0xc7 } else { value - 1 }; 4096]);
                     assert!(Instant::now() < until, "no reclaim progress");
                     thread::sleep(Duration::from_millis(5));
                 }
@@ -1601,7 +1607,15 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
         "two takeovers, no extra publication for reclaim or failed requests"
     );
     assert_eq!(v.read_volume(VOL, 0, 4096).unwrap(), [64; 4096]);
-    eprintln!("same O_DIRECT fd: 64 acknowledged writes, {recovered} ENOSPC episodes followed by client retry; untouched page intact");
+    assert_eq!(
+        v.read_volume_snapshot(VOL, snap, 0, 4096).unwrap(),
+        [0xc7; 4096]
+    );
+    assert_eq!(
+        v.read_volume_snapshot(VOL, snap, 4096, 4096).unwrap(),
+        [0x5a; 4096]
+    );
+    eprintln!("same O_DIRECT fd: 64 acknowledged writes, {recovered} ENOSPC episodes followed by client retry; untouched page and captured snapshot bytes intact");
 }
 
 #[path = "canonical_block/reuse_crash.rs"]

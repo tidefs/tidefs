@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Single-member, bounded leaf profile. Format 1 appends; format 2 can reuse
-//! verified unreferenced slots. No snapshots or intent replay in this carrier.
+//! verified unreferenced slots. Immutable volume snapshots are lifecycle roots, not intents.
 use crate::leaf::{decode_ref, push_ref, u64_at, Tree};
 use crate::receipt::JoinedMember;
 use crate::{
@@ -35,6 +35,9 @@ enum CatalogUse {
     Ordinary,
     VerifyRetirements,
 }
+#[path = "volume_snapshot.rs"]
+mod volume_snapshot;
+use volume_snapshot::Snapshots;
 #[path = "volume_projection.rs"]
 mod volume_projection;
 pub use volume_projection::{VolumeChunk, VolumeProjection};
@@ -243,6 +246,7 @@ pub enum DatasetInventory {
 /// The verified live view is tied to the reader that supplied it. Do not mix
 /// a recovered map with a file opened for another member or generation.
 pub struct PoolView<'a> {
+    snapshots: Snapshots,
     missing_root_copies: Option<u8>,
     pairs: [crate::RootPair; 2],
     reader: &'a MemberReader,
@@ -460,7 +464,7 @@ impl Walk<'_> {
         capacity: u64,
         manifest: FramePlacement,
     ) -> Result<Volume, Error> {
-        self.live(manifest)?;
+        self.volume_frame(manifest)?;
         let bytes = self.reader.read_frame(&manifest)?;
         let mut chunks = BTreeMap::new();
         for row in Tree::Volume.rows(&bytes)? {
@@ -477,8 +481,9 @@ impl Walk<'_> {
             if p.frame.payload_len as usize != chunk_len(capacity, ordinal)? {
                 return Err(Error::InvalidVolume);
             }
-            self.live(p)?;
-            self.reader.read_frame(&p)?;
+            if self.volume_frame(p)? {
+                self.reader.read_frame(&p)?;
+            }
             chunks.insert(ordinal, p);
         }
         Ok(Volume {
@@ -494,10 +499,6 @@ impl Walk<'_> {
     ) -> Result<(Catalog, Retirements), Error> {
         for p in root.roots.refs() {
             self.live(p)?;
-        }
-        let lifecycle = self.reader.read_frame(&root.roots.lifecycle)?;
-        if Tree::Lifecycle.rows(&lifecycle)?.next().is_some() {
-            return Err(Error::InvalidLeaf);
         }
         let bytes = self.reader.read_frame(&root.roots.catalog)?;
         let mut datasets = Catalog::new();
@@ -614,10 +615,12 @@ impl MemberReader {
                     start,
                 )?;
             }
+            let snapshots = walk.snapshots(root, &catalog, view.as_ref())?;
             retired = records;
             previous = walk.seen;
             frontier = start;
             view = Some(PoolView {
+                snapshots,
                 missing_root_copies: scanned.missing_copies(),
                 pairs: scanned.pairs,
                 reader: self,
@@ -1145,6 +1148,17 @@ impl LocalPool {
                 &Tree::Lifecycle.encode(&[])?,
             )?,
         };
+        let stamp = self.publish_trees(catalog_ref, lifecycle, g)?;
+        self.catalog = catalog;
+        Ok(stamp)
+    }
+    fn publish_trees(
+        &mut self,
+        catalog: FramePlacement,
+        lifecycle: FramePlacement,
+        g: NonZeroU64,
+    ) -> Result<RootStamp, Error> {
+        let pool = self.member.member.identity.pool;
         let after = self.member.next
             + if self.member.recycled.is_empty() {
                 BLOCK
@@ -1155,13 +1169,11 @@ impl LocalPool {
         let allocator = self
             .member
             .persist_frame(PoolTree::Allocator.key(pool, g), &free)?;
-        let stamp = self.member.publish_root(RootSet {
-            catalog: catalog_ref,
+        self.member.publish_root(RootSet {
+            catalog,
             allocator,
             lifecycle,
-        })?;
-        self.catalog = catalog;
-        Ok(stamp)
+        })
     }
     pub fn create_volume(&mut self, id: DatasetId, capacity: u64) -> Result<RootStamp, Error> {
         let mut edit = self.begin_edit()?;

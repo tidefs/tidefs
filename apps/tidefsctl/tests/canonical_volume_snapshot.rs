@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#![cfg(target_os = "linux")]
+use std::{
+    fs,
+    os::unix::fs::FileExt,
+    path::Path,
+    process::{Command, Output},
+};
+use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
+use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, MemberReader, LABEL_AREA_BYTES};
+
+const ID: MemberIdentity = MemberIdentity {
+    pool: [0xaa; 16],
+    member: [0xbb; 16],
+};
+const VOL: DatasetId = DatasetId([0xcc; 16]);
+const SNAP: [u8; 16] = [0xdd; 16];
+const B: u64 = FRAME_BYTES as u64;
+fn command(path: &Path, op: &str, snap: &str) -> Output {
+    let target = format!("{}/{}@{snap}", "aa".repeat(16), "cc".repeat(16));
+    Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args([
+            "snapshot",
+            op,
+            &target,
+            "--canonical-member",
+            &"bb".repeat(16),
+            "--devices",
+        ])
+        .arg(path)
+        .output()
+        .unwrap()
+}
+fn status(path: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args([
+            "pool",
+            "status",
+            &"aa".repeat(16),
+            "--json",
+            "--canonical-member",
+            &"bb".repeat(16),
+            "--devices",
+        ])
+        .arg(path)
+        .output()
+        .unwrap()
+}
+fn success(out: Output) -> Vec<u8> {
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+}
+fn refused(out: Output, err: &str) {
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(err),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn capture_overwrite_reopen_and_rollback_preserve_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    let size = 2 * LABEL_AREA_BYTES + 80 * B;
+    let mut p = LocalPool::create_new(&path, ID, size).unwrap();
+    p.create_volume(VOL, 4 * B).unwrap();
+    let offset = size - LABEL_AREA_BYTES - p.view().unwrap().remaining_append_bytes();
+    let first = p.write_volume(VOL, 0, b"snapshot-A").unwrap();
+    let snap = "dd".repeat(16);
+    refused(command(&path, "create", &snap), "MemberBusy");
+    drop(p);
+    success(command(&path, "create", &snap));
+    let s: serde_json::Value = serde_json::from_slice(&success(status(&path))).unwrap();
+    assert_eq!(
+        s["volume_snapshots"],
+        serde_json::json!([{"source_volume_id":"cc".repeat(16),"snapshot_id":snap,"captured_generation":first.generation.get()+1,"volume_capacity_bytes":4*B}])
+    );
+    let image = fs::read(&path).unwrap();
+    refused(command(&path, "create", &snap), "SnapshotExists");
+    refused(
+        command(&path, "rollback", &"ee".repeat(16)),
+        "SnapshotNotFound",
+    );
+    assert_eq!(fs::read(&path).unwrap(), image);
+    let mut p = LocalPool::import(&path, ID, 0).unwrap();
+    p.write_volume(VOL, 0, b"current--B").unwrap();
+    let b = p.write_volume(VOL, 2 * B, b"now mapped").unwrap();
+    drop(p);
+    {
+        let reader = MemberReader::open(&path, ID).unwrap();
+        let v = reader.recover_pool(b.generation.get()).unwrap();
+        assert_eq!(v.read_volume(VOL, 0, 10).unwrap(), b"current--B");
+        assert_eq!(
+            v.read_volume_snapshot(VOL, SNAP, 0, 10).unwrap(),
+            b"snapshot-A"
+        );
+        assert_eq!(
+            v.read_volume_snapshot(VOL, SNAP, 2 * B, 10).unwrap(),
+            [0; 10]
+        );
+        refused(command(&path, "rollback", &snap), "MemberBusy");
+    }
+    let damaged = dir.path().join("damaged");
+    fs::copy(&path, &damaged).unwrap();
+    let f = fs::OpenOptions::new().write(true).open(&damaged).unwrap();
+    f.write_all_at(b"!", offset + HEADER_BYTES as u64).unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    refused(status(&damaged), "DigestMismatch");
+    let bad_bytes = fs::read(&damaged).unwrap();
+    refused(command(&damaged, "rollback", &snap), "DigestMismatch");
+    assert_eq!(fs::read(&damaged).unwrap(), bad_bytes);
+    success(command(&path, "rollback", &snap));
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let v = reader.recover_pool(b.generation.get() + 1).unwrap();
+    assert_eq!(v.read_volume(VOL, 0, 10).unwrap(), b"snapshot-A");
+    assert_eq!(v.read_volume(VOL, 2 * B, 10).unwrap(), [0; 10]);
+    assert_eq!(
+        v.read_volume_snapshot(VOL, SNAP, 0, 10).unwrap(),
+        b"snapshot-A"
+    );
+}

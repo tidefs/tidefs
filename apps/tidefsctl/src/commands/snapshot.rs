@@ -253,6 +253,19 @@ pub enum SnapshotCommand {
     Extract(SnapshotExtractArgs),
 }
 
+#[derive(Args, Debug, Default)]
+struct CanonicalSnapshotMember {
+    /// Use one offline canonical member file; pool, volume and snapshot IDs are 32 hex digits.
+    #[arg(long, requires = "devices")]
+    canonical_member: Option<String>,
+    /// Refuse a recovered root below this independently known generation.
+    #[arg(long, requires = "canonical_member")]
+    minimum_generation: Option<u64>,
+    /// Require the recovered root digest to match before takeover.
+    #[arg(long, requires = "canonical_member")]
+    expected_root_digest: Option<blake3::Hash>,
+}
+
 /// `snapshot create <pool>/<filesystem-or-volume>@<snapshot> [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotCreateArgs {
@@ -263,6 +276,8 @@ pub struct SnapshotCreateArgs {
     /// Block devices for offline/not-yet-imported snapshot access
     #[arg(short = 'd', long = "devices", num_args = 1..)]
     pub devices: Option<Vec<PathBuf>>,
+    #[command(flatten)]
+    canonical: CanonicalSnapshotMember,
 }
 
 /// `snapshot list <pool> [--devices <dev>...]`
@@ -772,6 +787,8 @@ pub struct SnapshotRollbackArgs {
     /// Block devices for offline/not-yet-imported rollback
     #[arg(short = 'd', long = "devices", num_args = 1..)]
     pub devices: Option<Vec<PathBuf>>,
+    #[command(flatten)]
+    canonical: CanonicalSnapshotMember,
 }
 
 /// `snapshot export <snapshot-name> <export-path> [--store <path>]`
@@ -1563,8 +1580,70 @@ fn parse_incremental_from_root(
         .ok_or_else(|| format!("from_root not found: tid={tid} gen={gen} csum={csum:#016x}"))
 }
 
+enum CanonicalSnapshotOp {
+    Create,
+    Rollback,
+}
+fn canonical_snapshot(
+    op: CanonicalSnapshotOp,
+    target: &NamedSnapshotTarget,
+    devices: Option<&[PathBuf]>,
+    member: &str,
+    options: &CanonicalSnapshotMember,
+) -> Result<tidefs_local_member::RootStamp, String> {
+    use super::pool::canonical_id;
+    use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity};
+    let Some([path]) = devices else {
+        return Err("canonical snapshot requires exactly one member path".into());
+    };
+    let (src, snap) = target
+        .target
+        .split_once('@')
+        .ok_or("expected VOLUME_ID@SNAPSHOT_ID")?;
+    let id = MemberIdentity {
+        pool: canonical_id(&target.pool)?,
+        member: canonical_id(member)?,
+    };
+    let expectation = tidefs_local_member::RootExpectation {
+        minimum_generation: options.minimum_generation.unwrap_or(0),
+        expected_digest: options.expected_root_digest.map(|d| *d.as_bytes()),
+    };
+    let run = match op {
+        CanonicalSnapshotOp::Create => LocalPool::snapshot_volume_offline,
+        CanonicalSnapshotOp::Rollback => LocalPool::rollback_volume_offline,
+    };
+    run(
+        path,
+        id,
+        expectation,
+        DatasetId(canonical_id(src)?),
+        canonical_id(snap)?,
+    )
+    .map_err(|e| e.to_string())
+}
+
 fn handle_create(args: SnapshotCreateArgs) {
     let _guard = super::authz::require_local_only("snapshot create");
+    if let Some(member) = &args.canonical.canonical_member {
+        let result = canonical_snapshot(
+            CanonicalSnapshotOp::Create,
+            &args.target,
+            args.devices.as_deref(),
+            member,
+            &args.canonical,
+        );
+        match result {
+            Ok(stamp) => println!(
+                "Volume snapshot create: verified generation {}",
+                stamp.generation
+            ),
+            Err(e) => {
+                eprintln!("tidefsctl snapshot create: {e}");
+                process::exit(1);
+            }
+        }
+        return;
+    }
     handle_snapshot_create(args.target, args.devices.as_deref());
 }
 
@@ -2265,6 +2344,26 @@ fn handle_destroy(args: SnapshotDestroyArgs) {
 
 fn handle_rollback(args: SnapshotRollbackArgs) {
     let _guard = super::authz::require_local_only("snapshot rollback");
+    if let Some(member) = &args.canonical.canonical_member {
+        let result = canonical_snapshot(
+            CanonicalSnapshotOp::Rollback,
+            &args.target,
+            args.devices.as_deref(),
+            member,
+            &args.canonical,
+        );
+        match result {
+            Ok(stamp) => println!(
+                "Volume snapshot rollback: verified generation {}",
+                stamp.generation
+            ),
+            Err(e) => {
+                eprintln!("tidefsctl snapshot rollback: {e}");
+                process::exit(1);
+            }
+        }
+        return;
+    }
     handle_snapshot_restore(args.target, args.devices.as_deref());
 }
 
@@ -2677,6 +2776,7 @@ mod tests {
     #[test]
     fn snapshot_create_args_bindings() {
         let args = SnapshotCreateArgs {
+            canonical: Default::default(),
             target: "tank/root@before-upgrade".parse().unwrap(),
             devices: None,
         };
@@ -2707,6 +2807,7 @@ mod tests {
     #[test]
     fn snapshot_create_pool_args_bindings() {
         let args = SnapshotCreateArgs {
+            canonical: Default::default(),
             target: "mypool/root@before-upgrade".parse().unwrap(),
             devices: Some(vec![PathBuf::from("/dev/sdb"), PathBuf::from("/dev/sdc")]),
         };

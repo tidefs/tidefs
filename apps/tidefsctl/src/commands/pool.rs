@@ -2745,6 +2745,7 @@ fn canonical_status(
             }),
             DatasetInventory::Volume { capacity, mapped_bytes, hole_bytes } => serde_json::json!({"dataset_id":id,"type":"volume","volume_capacity_bytes":capacity,"volume_mapped_bytes":mapped_bytes,"volume_hole_bytes":hole_bytes}),
         }).collect();
+        let snapshots:Vec<_>=view.volume_snapshots.iter().map(|(src,snap,g,size)|serde_json::json!({"source_volume_id":canonical_hex(src.0),"snapshot_id":canonical_hex(*snap),"captured_generation":g.get(),"volume_capacity_bytes":size})).collect();
         let retired:Vec<_>=view.retired.iter().map(|(id,r)|serde_json::json!({"dataset_id":canonical_hex(id.0),"type":r.kind.name(),"generation":r.generation.get(),"transition_observed":r.transition_observed})).collect();
         let slots: Vec<_> = pairs.into_iter().enumerate().map(|(parity,p)| {
             serde_json::json!({"parity":parity, "primary":slot(p.primary), "backup":slot(p.backup)})
@@ -2759,7 +2760,7 @@ fn canonical_status(
             "pool_id":pool.to_ascii_lowercase(), "member_id":member.to_ascii_lowercase(),
             "generation":stamp.generation.get(), "root_digest":digest.as_str(),
             "root_copies_match":missing == Some(0), "root_slots":slots, "root_copy_repair":repair,
-            "member_bytes":view.member_bytes, "committed_append_bytes":view.remaining_append_bytes, "datasets":rows,"retired_datasets":retired
+            "member_bytes":view.member_bytes, "committed_append_bytes":view.remaining_append_bytes, "datasets":rows,"retired_datasets":retired,"volume_snapshots":snapshots
         });
         if let Some(space) = recovery {
             report["append_recovery"] = serde_json::json!({
@@ -2795,6 +2796,13 @@ fn canonical_status(
                     println!("  volume {id}: {capacity} logical bytes ({mapped_bytes} mapped, {hole_bytes} holes)")
                 }
             }
+        }
+        for (src, snap, g, size) in &view.volume_snapshots {
+            println!(
+                "  volume snapshot {}@{}: generation {g}, {size} logical bytes",
+                canonical_hex(src.0),
+                canonical_hex(*snap)
+            );
         }
         for (id, r) in &view.retired {
             println!(
