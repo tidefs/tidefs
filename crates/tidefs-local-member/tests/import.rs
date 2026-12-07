@@ -229,3 +229,49 @@ fn refused_import_does_not_change_the_file() {
     let m = MemberReader::open(&path, ID).unwrap();
     assert_eq!(m.recover_pool(0).unwrap().stamp(), g);
 }
+
+#[test]
+fn bank_width_requires_two_valid_agreeing_labels_before_import() {
+    use tidefs_local_member::MemberFormat;
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("bank");
+    let len = size(16);
+    for count in [0, 1, 17, 255] {
+        assert!(matches!(
+            LocalPool::create_pack_bank(&path, ID, len, count),
+            Err(Error::InvalidCapacity)
+        ));
+        assert!(!path.exists());
+    }
+    drop(LocalPool::create_pack_bank(&path, ID, len, 16).unwrap());
+    assert_eq!(
+        MemberReader::scan_labels(&path).unwrap().1,
+        MemberFormat::PackBank
+    );
+    let f = raw(&path);
+    let backup = len - LABEL_AREA_BYTES;
+    let original = sector(&f, 0);
+    assert_eq!(original[10], 16);
+    assert_eq!(sector(&f, backup), original);
+    let label = |fmt: u16, n: u8| {
+        let mut bytes = original;
+        bytes[8..10].copy_from_slice(&fmt.to_le_bytes());
+        bytes[10] = n;
+        let h = blake3::hash(&bytes[..FRAME_BYTES - 32]);
+        bytes[FRAME_BYTES - 32..].copy_from_slice(h.as_bytes());
+        bytes
+    };
+    for (a, b) in [
+        (label(5, 2), original),
+        (label(5, 1), label(5, 1)),
+        (label(5, 17), label(5, 17)),
+        (label(4, 2), label(4, 2)),
+    ] {
+        f.write_all_at(&a, 0).unwrap();
+        f.write_all_at(&b, backup).unwrap();
+        assert!(matches!(
+            MemberReader::scan_labels(&path),
+            Err(Error::LabelMismatch { .. })
+        ));
+    }
+}

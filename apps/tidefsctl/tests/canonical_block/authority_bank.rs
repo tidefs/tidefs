@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::*;
+use std::os::unix::fs::MetadataExt;
+
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn snapshot_pins_first_slot_while_second_recycles_on_one_direct_fd() {
+    let (f, vol) = Fixture::with_slots(192, Some(2));
+    let (mut srv, dev, fd) = f.attach(
+        vol["generation"].as_u64().unwrap(),
+        vol["root_digest"].as_str().unwrap(),
+    );
+    let st = f.job("status", None);
+    let token = st["instance"].as_str().unwrap();
+    let job = |want| {
+        f.job("recycle-one", Some(token));
+        f.wait(want)["generation"].as_u64().unwrap()
+    };
+    let write = |v| fd.write_all_at(&Page([v; 4096]).0, 0).unwrap();
+    let zero = f.tier.join("tidefs-bank-0.tpack");
+    let one = f.tier.join("tidefs-bank-1.tpack");
+    write(0x11);
+    let captured = job("complete");
+    assert!(!one.exists());
+    let first = fs::read(&zero).unwrap();
+    let inode = fs::metadata(&zero).unwrap().ino();
+    f.snap(&"09".repeat(16), token, captured);
+    write(0x22);
+    write(0x33);
+    let prior = fs::read(&f.member).unwrap();
+    let mut g = job("complete");
+    let second = fs::read(&one).unwrap();
+    let sources: Vec<_> = prior
+        .chunks_exact(4096)
+        .enumerate()
+        .filter(|(_, b)| *b == &second[4096..])
+        .map(|(i, _)| i * 4096)
+        .collect();
+    assert_eq!(sources.len(), 1);
+    let source = sources[0];
+    assert_eq!(
+        &fs::read(&f.member).unwrap()[source..source + 4096],
+        &second[4096..]
+    );
+    for i in 0..8u8 {
+        let held = File::open(&one).unwrap();
+        write(0x50 + i);
+        assert_eq!(job("blocked"), g + 1);
+        assert_eq!(
+            held.metadata().unwrap().ino(),
+            fs::metadata(&one).unwrap().ino()
+        );
+        write(0x60 + i);
+        assert_eq!(job("complete"), g + 3);
+        g += 3;
+        assert_eq!(held.metadata().unwrap().nlink(), 0);
+        assert_ne!(
+            held.metadata().unwrap().ino(),
+            fs::metadata(&one).unwrap().ino()
+        );
+        assert_eq!(fs::metadata(&zero).unwrap().ino(), inode);
+        assert_eq!(fs::read(&zero).unwrap(), first);
+        assert_eq!(fs::read_dir(&f.tier).unwrap().count(), 2);
+    }
+    let mut retries = 0;
+    let mut page = Page([0; 4096]);
+    for i in 1..=96u8 {
+        let end = Instant::now() + Duration::from_secs(8);
+        loop {
+            match fd.write_at(&Page([i; 4096]).0, 16384) {
+                Ok(4096) => break,
+                Err(e) if e.raw_os_error() == Some(libc::ENOSPC) && Instant::now() < end => {
+                    retries += 1;
+                    thread::sleep(Duration::from_millis(10));
+                }
+                other => panic!("churn: {other:?}"),
+            }
+        }
+        fd.read_exact_at(&mut page.0, 0).unwrap();
+        assert_eq!(page.0, [0x67; 4096]);
+    }
+    assert!(retries > 0);
+    let tip = f.job("status", None)["generation"].as_u64().unwrap();
+    assert_eq!(tip, g + 96);
+    let after = fs::read(&f.member).unwrap();
+    assert_eq!(after.len(), f.size as usize);
+    assert_ne!(&after[source..source + 4096], &second[4096..]);
+    assert!(!after.chunks_exact(4096).any(|s| s == &second[4096..]));
+    srv.0.kill().unwrap();
+    assert_eq!(srv.0.wait().unwrap().signal(), Some(9));
+    drop(fd);
+    drop(dev);
+    let slot = ((tip % 2 + 1) * 4096 + 4064) as usize;
+    let digest = blake3::Hash::from_bytes(after[slot..slot + 32].try_into().unwrap());
+    let refuse = |why| {
+        let mut cmd = export_command(&f.member, VOL, tip, None);
+        cmd.arg("--expected-root-digest")
+            .arg(digest.to_hex().as_str())
+            .arg("--authoritative-pack-dir")
+            .arg(&f.tier);
+        expect_refused(cmd, why);
+        assert!(fs::read(&f.member).unwrap() == after);
+    };
+    let held = f._dir.path().join("withheld");
+    for path in [&zero, &one] {
+        fs::rename(path, &held).unwrap();
+        refuse("No such file");
+        fs::rename(&held, path).unwrap();
+    }
+    fs::rename(&zero, &held).unwrap();
+    fs::rename(&one, &zero).unwrap();
+    fs::rename(&held, &one).unwrap();
+    refuse("InvalidPack");
+    fs::rename(&zero, &held).unwrap();
+    fs::rename(&one, &zero).unwrap();
+    fs::rename(&held, &one).unwrap();
+    let r = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+    let v = r
+        .recover_pool(tidefs_local_member::RootExpectation {
+            minimum_generation: tip,
+            expected_digest: Some(*digest.as_bytes()),
+        })
+        .unwrap();
+    let mut img = vec![0; 20480];
+    img[..4096].fill(0x67);
+    img[16384..].fill(96);
+    assert!(v.read_volume(VOL, 0, img.len()).unwrap() == img);
+    img.fill(0);
+    img[..4096].fill(0x11);
+    assert!(v.read_volume_snapshot(VOL, [9; 16], 0, img.len()).unwrap() == img);
+    eprintln!("bank: snapshot pinned slot 0, slot 1 replaced eight times, source offset {source} reused; 96 writes, {retries} refusals on same FD; cold live and snapshot exact at {tip}");
+}

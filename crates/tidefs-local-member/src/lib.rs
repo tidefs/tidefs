@@ -4,7 +4,8 @@
 
 //! Local member I/O on regular files. Requires exclusive operator custody of the
 //! file and its containing directory: the label checks identity, not ownership.
-//! Formats 2 and 4 permit verified live slot reuse; format 4 can name a sealed pack.
+//! Formats 2, 4 and 5 permit verified member-slot reuse. Format 4 names one sealed
+//! volume pack; format 5 declares a bounded number of independently pinned slots.
 
 mod authority_pack;
 mod command;
@@ -264,6 +265,7 @@ pub enum MemberFormat {
     AppendOnly = 1,
     Reclaimable = 2,
     ExternalVolume = 4,
+    PackBank = 5,
 }
 impl MemberFormat {
     pub fn name(self) -> &'static str {
@@ -271,10 +273,14 @@ impl MemberFormat {
             Self::AppendOnly => "canonical-member-v1",
             Self::Reclaimable => "canonical-member-v2",
             Self::ExternalVolume => "canonical-member-v4",
+            Self::PackBank => "canonical-member-v5",
         }
     }
     pub fn supports_reuse(self) -> bool {
-        matches!(self, Self::Reclaimable | Self::ExternalVolume)
+        matches!(
+            self,
+            Self::Reclaimable | Self::ExternalVolume | Self::PackBank
+        )
     }
 }
 /// A root operation and its member format, observed under the same lock.
@@ -286,6 +292,7 @@ pub struct LabeledRoot {
 
 #[derive(Clone, Copy)]
 struct Layout {
+    bank_slots: u8,
     size: u64,
     format: MemberFormat,
 }
@@ -298,15 +305,26 @@ impl Layout {
         Ok(Self {
             size,
             format: MemberFormat::AppendOnly,
+            bank_slots: 0,
         })
     }
 
+    fn pack_slots(self) -> u8 {
+        match self.format {
+            MemberFormat::PackBank => self.bank_slots,
+            MemberFormat::ExternalVolume => 1,
+            _ => 0,
+        }
+    }
     fn external(self, p: &FramePlacement) -> bool {
         self.external_key(p.offset, &p.frame.key)
     }
     fn external_key(self, offset: u64, key: &FrameKey) -> bool {
-        let v4 = self.format == MemberFormat::ExternalVolume;
-        let external = offset == 0;
+        let pack_format = matches!(
+            self.format,
+            MemberFormat::ExternalVolume | MemberFormat::PackBank
+        );
+        let external = offset < u64::from(self.pack_slots());
         let volume_data =
             key.kind == tidefs_canonical_frame::Kind::Data && key.object.0 == *b"TIDE:VOL:RAW:v1\0";
         include!("external_read.in")
@@ -338,6 +356,7 @@ fn identity_label(id: MemberIdentity, layout: Layout) -> [u8; FRAME_BYTES] {
     let mut label = [0; FRAME_BYTES];
     label[..8].copy_from_slice(b"TIDEMEM\0");
     label[8..10].copy_from_slice(&(layout.format as u16).to_le_bytes());
+    label[10] = layout.bank_slots;
     label[16..32].copy_from_slice(&id.pool);
     label[32..48].copy_from_slice(&id.member);
     label[48..56].copy_from_slice(&layout.size.to_le_bytes());
@@ -363,6 +382,10 @@ fn read_labels(
         1 => MemberFormat::AppendOnly,
         2 => MemberFormat::Reclaimable,
         4 => MemberFormat::ExternalVolume,
+        5 if (2..=authority_pack::MAX_SLOTS).contains(&bytes[10]) => {
+            layout.bank_slots = bytes[10];
+            MemberFormat::PackBank
+        }
         _ => return Err(Error::LabelMismatch { offset: 0 }),
     };
     let expected = identity_label(id, layout);
@@ -429,14 +452,12 @@ impl MemberReader {
     ) -> Result<Self, Error> {
         let (file, layout) = Self::lock_file(path, writer)?;
         let (_, layout) = read_labels(&file, layout, Some(expected))?;
-        let authority = match (layout.format, pack) {
-            (MemberFormat::ExternalVolume, Some(dir)) => {
-                Some(authority_pack::AuthorityPack::open(dir, expected, writer)?)
-            }
-            (MemberFormat::ExternalVolume, _) | (_, Some(_)) => {
-                return Err(Error::UnsupportedBacking)
-            }
-            (_, None) => None,
+        let authority = match (layout.pack_slots(), pack) {
+            (slots, Some(dir)) if slots > 0 => Some(authority_pack::AuthorityPack::open(
+                dir, expected, writer, slots,
+            )?),
+            (0, None) => None,
+            _ => return Err(Error::UnsupportedBacking),
         };
         Ok(Self {
             file,
@@ -503,7 +524,7 @@ impl MemberReader {
                 .authority
                 .as_ref()
                 .ok_or(Error::InvalidPack)?
-                .read(&reference.frame);
+                .read(reference.offset, &reference.frame);
         }
         let mut bytes = [0; FRAME_BYTES];
         self.file.read_exact_at(&mut bytes, reference.offset)?;

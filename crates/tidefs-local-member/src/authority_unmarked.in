@@ -1,0 +1,2 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+marks.is_some_and(|bits| bits & (1u16 << slot) == 0)

@@ -5,8 +5,6 @@ use super::*;
 use rustix::fs::{linkat, openat, AtFlags, Mode, OFlags, CWD};
 use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
 
-pub(super) const STAGE: &str = ".tidefs-authority-stage";
-
 // Order checked against every crash prefix in AuthorityPlacement.v.
 enum Part {
     Body,
@@ -17,6 +15,7 @@ enum Part {
 
 pub(super) fn stage(
     dir: &File,
+    stage_name: &str,
     id: MemberIdentity,
     expected: &FrameRef,
     bytes: &[u8; FRAME_BYTES],
@@ -31,7 +30,7 @@ pub(super) fn stage(
     let open = || {
         openat(
             dir,
-            STAGE,
+            stage_name,
             OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
             Mode::empty(),
         )
@@ -61,7 +60,7 @@ pub(super) fn stage(
                         CWD,
                         format!("/proc/self/fd/{}", w.as_raw_fd()),
                         dir,
-                        STAGE,
+                        stage_name,
                         AtFlags::SYMLINK_FOLLOW,
                     )
                     .map_err(io::Error::from)?,

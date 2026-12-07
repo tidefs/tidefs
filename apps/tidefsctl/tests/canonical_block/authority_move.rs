@@ -39,6 +39,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new(arena: u64) -> (Self, serde_json::Value) {
+        Self::with_slots(arena, None)
+    }
+    fn with_slots(arena: u64, slots: Option<u8>) -> (Self, serde_json::Value) {
         assert_eq!(
             std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
             Ok("1")
@@ -58,30 +61,48 @@ impl Fixture {
             sock,
             size: 2 * LABEL_AREA_BYTES + arena * 4096,
         };
-        let volume = this.provision();
+        let volume = this.provision_with_slots(slots);
         (this, volume)
     }
     fn provision(&self) -> serde_json::Value {
+        self.provision_with_slots(None)
+    }
+    fn provision_with_slots(&self, slots: Option<u8>) -> serde_json::Value {
         let member = &self.member;
         let tier = &self.tier;
         let size = self.size;
         let pool = "07".repeat(16);
         let mem = "08".repeat(16);
         let target = format!("{}/{}", pool, "04".repeat(16));
-        let created = cli(&[
+        let size_text = size.to_string();
+        let mut args = vec![
             "pool",
             "create",
             &pool,
             "--file-devices",
             "--canonical-member",
             &mem,
-            "--external-volume",
             "--member-bytes",
-            &size.to_string(),
+            &size_text,
             "--devices",
             member.to_str().unwrap(),
             "--json",
-        ]);
+        ];
+        let count = slots.unwrap_or(1).to_string();
+        if slots.is_some() {
+            args.extend(["--external-pack-slots", &count]);
+        } else {
+            args.push("--external-volume");
+        }
+        let created = cli(&args);
+        assert_eq!(
+            created["format"],
+            if slots.is_some() {
+                "canonical-member-v5"
+            } else {
+                "canonical-member-v4"
+            }
+        );
         let args = [
             "volume",
             "create",
@@ -484,3 +505,6 @@ fn partial_anonymous_write_leaves_no_name_or_member_edit() {
 
 #[path = "authority_power.rs"]
 mod power;
+
+#[path = "authority_bank.rs"]
+mod bank;

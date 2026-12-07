@@ -348,3 +348,27 @@ can prove that neither retained root needs it. Queuing another request does
 not override either restriction. There is still only one frame per pack and
 one pack name per directory; this is not multi-frame coalescing, remote
 placement authority, or a physical-media power-loss guarantee.
+
+### Keep one volume pack pinned while replacing another
+
+For a new pool, use `pool create --external-pack-slots N` **instead of**
+`--external-volume`. Choose 2 through 16 slots. Both format-5 member labels
+record the count; it cannot be changed by adding or renaming files. Format 4
+keeps its existing name and single-slot behavior. Use the same private
+`--authoritative-pack-dir`, pinned volume creation and writable ublk attachment
+described above. Do not share that directory with another member or member copy.
+
+Each slot holds one 4 KiB frame in an 8 KiB sealed file named
+`tidefs-bank-0.tpack`, `tidefs-bank-1.tpack`, and so on. The writer uses the
+matching slot if it already holds the selected frame, otherwise an empty slot.
+Only `recycle-one` can replace an occupied slot, and only if that operation
+created the inode during this attachment and no retained root or snapshot
+references the slot. A snapshot can therefore keep one slot pinned without
+preventing the live writer from reusing another. A full bank with no eligible
+slot leaves the request `blocked`; it does not evict snapshot data.
+
+A missing unused slot is normal. A missing referenced slot or two packs
+exchanged between referenced slots fails retained-root verification, even if
+the correct bytes are elsewhere in the directory. Copy the member and all
+referenced slots together for recovery. This format adds independently reusable
+slots, not multiple frames per pack or remote placement authority.
