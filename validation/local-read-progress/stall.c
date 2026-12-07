@@ -38,16 +38,25 @@ static void stall_member(int fd) {
     if (result != 1 || read(gate, &byte, 1) != 1 || byte != 'g' || close(gate)) _exit(192);
 }
 
+/* A normal manifested chunk is 128 KiB. Ignore the header, receipt and
+ * manifest reads, and hold the first sizeable payload pread instead. */
+ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
+    ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+    if (!real) _exit(195);
+    if (getenv("TIDEFS_TEST_STALL_READ") && count >= 128 * 1024) stall_member(fd);
+    return real(fd, buf, count, offset);
+}
+
 int fsync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(193);
-    stall_member(fd);
+    if (!getenv("TIDEFS_TEST_STALL_READ")) stall_member(fd);
     return real(fd);
 }
 
 int fdatasync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(194);
-    stall_member(fd);
+    if (!getenv("TIDEFS_TEST_STALL_READ")) stall_member(fd);
     return real(fd);
 }

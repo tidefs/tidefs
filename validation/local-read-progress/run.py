@@ -34,9 +34,10 @@ def actor(kind, path):
             assert sys.stdin.buffer.read(1) == b"g"
             assert f.write(UPDATE) == len(UPDATE)
             os.fsync(f.fileno())
+            print("verified", flush=True)
 
 
-def scenario(cli, work, mode, require_overlap):
+def scenario(cli, work, mode, require_overlap, read_first):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
@@ -103,6 +104,8 @@ def scenario(cli, work, mode, require_overlap):
         child_env = dict(env, LD_PRELOAD=str(interposer), TIDEFS_TEST_STALL_MEMBER=str(member),
                          TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(ready),
                          TIDEFS_TEST_STALL_RELEASE=str(release))
+        if read_first:
+            child_env["TIDEFS_TEST_STALL_READ"] = "1"
         owner = mount("cold", child_env)
         wait_ready(owner)
         # Open handles in advance so only READ, not LOOKUP or OPEN, is probed.
@@ -110,29 +113,31 @@ def scenario(cli, work, mode, require_overlap):
         for process in (writer, reader):
             assert select([process.stdout], [], [], 5)[0]
             assert process.stdout.readline() == b"open\n"
+        first, second = (reader, writer) if read_first else (writer, reader)
         arm.touch(exist_ok=False)
-        writer.stdin.write(b"g")
-        writer.stdin.flush()
+        first.stdin.write(b"g")
+        first.stdin.flush()
         deadline = time.monotonic() + 8
-        while not ready.exists() and time.monotonic() < deadline and writer.poll() is None:
+        while not ready.exists() and time.monotonic() < deadline and first.poll() is None:
             time.sleep(.01)
-        assert ready.exists() and writer.poll() is None, "no held member barrier"
-        reader.stdin.write(b"g")
-        reader.stdin.flush()
-        completed = bool(select([reader.stdout], [], [], 1.5)[0])
+        assert ready.exists() and first.poll() is None, "no held member operation"
+        second.stdin.write(b"g")
+        second.stdin.flush()
+        completed = bool(select([second.stdout], [], [], 1.5)[0])
         if completed:
-            assert reader.stdout.readline() == b"verified\n"
-        assert writer.poll() is None, "write was acknowledged before release"
+            assert second.stdout.readline() == b"verified\n"
+        assert first.poll() is None, "held operation returned before release"
         os.write(gate, b"g")
         assert writer.wait(timeout=15) == 0 and reader.wait(timeout=15) == 0
         if not completed:
-            assert reader.stdout.readline() == b"verified\n"
+            assert second.stdout.readline() == b"verified\n"
         assert (mnt / "writer").read_bytes() == UPDATE
         ok("pool", "export", name)
         assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
-        print(f"{mode}: {'read completed during stall' if completed else 'read blocked until release'}")
+        observer = "write" if read_first else "read"
+        print(f"{mode}: {observer} {'completed during stall' if completed else 'blocked until release'}")
         if require_overlap:
-            assert completed, "independent cold read did not complete before member release"
+            assert completed, f"independent {observer} did not complete before member release"
     finally:
         os.close(gate)
         for process in (reader, writer, owner):
@@ -140,7 +145,7 @@ def scenario(cli, work, mode, require_overlap):
                 process.kill()
                 process.wait(timeout=10)
         for point in (read_dir, mnt) if mode == "child" else (mnt,):
-            if os.path.ismount(point):
+            if sp.run(["findmnt", "-rn", "-M", point], stdout=sp.DEVNULL, timeout=6).returncode == 0:
                 sp.run(["umount", point], check=True, timeout=10)
         mnt.rmdir()
         for path in row.iterdir():
@@ -157,5 +162,6 @@ if __name__ == "__main__":
         parser.add_argument("scratch", type=Path, help="existing disposable scratch directory")
         parser.add_argument("mode", choices=("same", "child"))
         parser.add_argument("--require-overlap", action="store_true")
+        parser.add_argument("--read-first", action="store_true", help="stall the payload read, not the write barrier")
         args = parser.parse_args()
-        scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode, args.require_overlap)
+        scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode, args.require_overlap, args.read_first)
