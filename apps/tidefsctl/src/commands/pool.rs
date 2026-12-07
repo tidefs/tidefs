@@ -890,6 +890,16 @@ fn handle_pool_create(
         }
     };
 
+    if automatic_mount.is_some() {
+        if let Err(err) = PoolRedundancyPolicy::from_label_policy(policy).ensure_available() {
+            eprintln!(
+                "tidefsctl pool create: cannot automatically mount this redundancy policy: {err}; \
+                 use --no-mount to prepare exported members for another build"
+            );
+            process::exit(1);
+        }
+    }
+
     if let Err(err) = validate_pool_create_device_paths(&devices, file_devices) {
         eprintln!("tidefsctl: {err}");
         process::exit(1);

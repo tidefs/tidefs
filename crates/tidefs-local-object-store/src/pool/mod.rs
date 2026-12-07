@@ -194,7 +194,9 @@ impl PoolRedundancyPolicy {
         }
     }
 
-    fn ensure_available(self) -> Result<()> {
+    /// Check whether this build can operate a local pool using this policy.
+    /// A valid label can still name a policy this build cannot mount.
+    pub fn ensure_available(self) -> Result<()> {
         #[cfg(all(not(feature = "distributed-repair"), not(test)))]
         if matches!(self, Self::Erasure { .. }) {
             return Err(StoreError::InvalidOptions {
