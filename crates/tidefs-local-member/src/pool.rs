@@ -14,7 +14,7 @@ use std::{
     path::Path,
     sync::Arc,
 };
-use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES, MAX_PAYLOAD};
+use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, FRAME_BYTES, MAX_PAYLOAD};
 
 #[path = "slot_pressure.rs"]
 mod slot_pressure;
@@ -65,7 +65,7 @@ use namespace::{Filesystem, OpenFiles};
 
 // Catalog, lifecycle and allocator each occupy one frame on initial publication.
 const GENESIS_FRAMES: u64 = 3;
-const CHUNK: u64 = MAX_PAYLOAD as u64;
+use tidefs_canonical_frame::volume_wire::{self, key, CHUNK};
 const MAX_IO: usize = 128 * 1024;
 type Catalog = BTreeMap<[u8; 16], Dataset>;
 /// Dataset type and logical geometry. Volume capacity is not allocated space.
@@ -152,19 +152,6 @@ impl VolumeUpdate<'_> {
     }
 }
 
-fn key(id: DatasetId, kind: Kind, ordinal: u64, ver: NonZeroU64) -> FrameKey {
-    let tag = match kind {
-        Kind::Metadata => *b"TIDE:VOL:MAP:v1\0",
-        Kind::Data => *b"TIDE:VOL:RAW:v1\0",
-    };
-    FrameKey {
-        dataset: id,
-        object: ObjectId(tag),
-        kind,
-        version: ver.get(),
-        ordinal,
-    }
-}
 fn valid_capacity(n: u64) -> Result<(), Error> {
     if n == 0 || n % BLOCK != 0 {
         Err(Error::InvalidVolume)
@@ -173,11 +160,7 @@ fn valid_capacity(n: u64) -> Result<(), Error> {
     }
 }
 fn chunk_len(capacity: u64, ordinal: u64) -> Result<usize, Error> {
-    let start = ordinal
-        .checked_mul(CHUNK)
-        .filter(|n| *n < capacity)
-        .ok_or(Error::InvalidVolume)?;
-    Ok((capacity - start).min(CHUNK) as usize)
+    volume_wire::chunk_len(capacity, ordinal).ok_or(Error::InvalidVolume)
 }
 fn range(capacity: u64, offset: u64, len: usize) -> Result<u64, Error> {
     if len > MAX_IO {

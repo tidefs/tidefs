@@ -13,6 +13,7 @@ mod pack_count;
 pub use pack_count::pack_frame_count;
 pub mod root_history;
 pub mod root_wire;
+pub mod volume_wire;
 mod wire;
 pub use wire::{
     DatasetId, FrameError, FrameKey, FrameRef, Kind, ObjectId, FRAME_BYTES, HEADER_BYTES,

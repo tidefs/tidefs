@@ -557,6 +557,22 @@ export. Keep that refusal for unbound requests: the underlying member
 contains metadata and may carry several datasets. The verification target
 is the named volume, including holes and bounds, never the member bytes.
 
+Linux `7.0.0-44-generic` reproduced the gap after real ublk writes, a
+consumer flush and exact readback on the 128 KiB named volume, followed by
+a clean detach. The native module explicitly refused the canonical member
+and did not publish `/dev/tidefs`. Serial SHA-256:
+`6719d7f1207e84e2162b76511dbb9c83e975dccde533a1d3dabab5bebddbaa15`.
+
+Shared canonical volume geometry and range decoding now serve the existing
+userspace reader and are available without `std` for native admission. With
+that refactor, Linux ublk wrote 80 aligned 4 KiB blocks at 16 KiB strides on
+a 2 MiB sparse volume, flushed, detached, then read all patterns and their
+neighboring holes correctly through a fresh attachment. This exercises the
+indexed map rather than only a single leaf. Serial SHA-256:
+`b64c381c7ea0150e4c0da2266f8ff8f341e0e26639ae8850fa0d36186e8bca1f`.
+The native module does not consume that decoder yet, and M3 still requires
+native writes and subsequent ublk reopen on the same canonical volume.
+
 ### Clustered block: durable recovery and write cost
 
 The voter now owns the labelled Pool in data mode. Its journal and authenticated

@@ -4,59 +4,7 @@
 use super::*;
 use std::ops::RangeInclusive;
 
-const BITS: u32 = 5;
-const MAX_LEVEL: u8 = 10;
-const LEVEL_SHIFT: u32 = 56;
-const BASE_MASK: u64 = (1 << LEVEL_SHIFT) - 1;
-const _: () = assert!(u64::MAX / CHUNK < 1u64 << ((MAX_LEVEL as u32 + 1) * BITS));
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Node {
-    level: u8,
-    base: u64,
-}
-impl Node {
-    fn containing(level: u8, ordinal: u64) -> Self {
-        let mask = Self::span(level) - 1;
-        Self {
-            level,
-            base: ordinal & !mask,
-        }
-    }
-    fn span(level: u8) -> u64 {
-        1 << ((u32::from(level) + 1) * BITS)
-    }
-    fn end(self) -> u64 {
-        self.base + Self::span(self.level)
-    }
-    fn for_tip(max: u64) -> Self {
-        let level = (1..=MAX_LEVEL)
-            .find(|&level| max < Self::span(level))
-            .expect("admitted ordinal");
-        Self { level, base: 0 }
-    }
-    fn from_wire(raw: u64) -> Result<Self, Error> {
-        let level = (raw >> LEVEL_SHIFT) as u8;
-        let base = raw & BASE_MASK;
-        if level >= MAX_LEVEL || base >= Self::span(MAX_LEVEL) {
-            return Err(Error::InvalidVolume);
-        }
-        let node = Self::containing(level, base);
-        if node.base != base {
-            return Err(Error::InvalidVolume);
-        }
-        Ok(node)
-    }
-    fn wire(self) -> u64 {
-        (u64::from(self.level) << LEVEL_SHIFT) | self.base
-    }
-    fn page_key(self, id: DatasetId, g: NonZeroU64) -> FrameKey {
-        FrameKey {
-            object: ObjectId(*b"TIDE:VOL:IDX:v1\0"),
-            ..key(id, Kind::Metadata, self.wire(), g)
-        }
-    }
-}
+use tidefs_canonical_frame::volume_wire::{Node, MAX_LEVEL, RADIX};
 
 pub(super) type Pages = BTreeMap<Node, FramePlacement>;
 
@@ -256,7 +204,7 @@ impl Walk<'_> {
         if bytes.get(10..12) == Some(&(Tree::VolumeIndex as u16).to_le_bytes()) {
             let rows = Tree::VolumeIndex.rows(&bytes)?;
             let head = rows.clone().next().ok_or(Error::InvalidVolume)?;
-            let level = Node::from_wire(u64_at(head, 0))?.level + 1;
+            let level = Node::from_wire(u64_at(head, 0)).ok_or(Error::InvalidVolume)?.level + 1;
             self.index(id, &mut v, Node { level, base: 0 }, manifest, rows)?;
             let (&max, _) = v.chunks.last_key_value().ok_or(Error::InvalidVolume)?;
             if v.chunks.len() <= Tree::Volume.limit() || Node::for_tip(max).level != level {
@@ -276,19 +224,12 @@ impl Walk<'_> {
         bound: FramePlacement,
         rows: std::slice::ChunksExact<'_, u8>,
     ) -> Result<(), Error> {
-        if rows.len() == 0 || rows.len() > (1 << BITS) {
+        if rows.len() == 0 || rows.len() > RADIX {
             return Err(Error::InvalidVolume);
         }
         let mut last = None;
         for row in rows {
-            let node = Node::from_wire(u64_at(row, 0))?;
-            if node.level + 1 != parent.level
-                || node.base < parent.base
-                || node.end() > parent.end()
-                || last.is_some_and(|p| p >= node.base)
-            {
-                return Err(Error::InvalidVolume);
-            }
+            let node = parent.child(u64_at(row, 0), last).ok_or(Error::InvalidVolume)?;
             last = Some(node.base);
             let p = decode_ref(
                 &row[8..],
@@ -322,7 +263,7 @@ impl Walk<'_> {
         }
         for row in rows {
             let ordinal = u64_at(row, 0);
-            if page.is_some_and(|n| !(n.base..n.end()).contains(&ordinal))
+            if page.is_some_and(|n| !n.contains(ordinal))
                 || v.chunks
                     .last_key_value()
                     .is_some_and(|(k, _)| *k >= ordinal)
