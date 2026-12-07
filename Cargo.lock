@@ -4413,6 +4413,7 @@ dependencies = [
  "tidefs-block-volume-adapter-ublk-control-runtime",
  "tidefs-canonical-frame",
  "tidefs-cluster",
+ "tidefs-dataset-catalog",
  "tidefs-dataset-feature-flags",
  "tidefs-dataset-lifecycle",
  "tidefs-dataset-properties",

@@ -138,6 +138,14 @@ real quorum first; bind holder attachment to a replicated canonical Pool
 volume before running the gate. Do not package the inline fixture or count a
 Pool-lease run as quorum recovery.
 
+A voter can now check an existing ordinary Pool volume before opening its
+journal. The CLI test accepted a populated 64 MiB volume at the expected
+root, refused a wrong root before creating a journal, then refused restart
+after corruption of a reachable chunk without rewriting the voter image.
+This is local seed verification, not replication. Next, bind acknowledged
+write operands and ordered apply to that same durable volume map, then route
+the installed holder through the resulting quorum.
+
 **Taken — session nine:** reduce durable clustered 4 KiB write cost in the
 canonical voter journal. Preserve the committed prefix and exact acknowledged
 data across interruption. This does not cover voter network scheduling,

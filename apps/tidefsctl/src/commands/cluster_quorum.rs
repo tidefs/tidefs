@@ -32,6 +32,15 @@ pub struct Args {
     /// Provisioned canonical root digest (64 hexadecimal digits)
     #[arg(long)]
     root: blake3::Hash,
+    /// Run control consensus without checking Pool data (no holder service)
+    #[arg(long, required_unless_present = "volume", conflicts_with = "volume")]
+    control_only: bool,
+    /// Named Pool volume whose committed root and data must be present on this voter
+    #[arg(long, requires = "devices")]
+    volume: Option<String>,
+    /// Existing local Pool members containing that volume (never formatted)
+    #[arg(long, requires = "volume", num_args = 1..)]
+    devices: Vec<PathBuf>,
     /// Local voter slot (1, 2 or 3)
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3))]
     slot: u64,
@@ -177,20 +186,88 @@ pub(super) fn run(args: Args) -> io::Result<()> {
     rt.block_on(async {
         // Catch a conflicting listener before touching the durable journal.
         let listener = TcpListener::bind(addr).await?;
-        let v = if args.create {
-            Voter::create(&args.state_dir, domain, args.slot, net.clone()).await?
-        } else {
-            Voter::reopen(&args.state_dir, domain, args.slot, net.clone()).await?
-        };
-        if args.create && args.slot == 1 {
-            v.bootstrap().await?;
+        if let Some(volume) = args.volume.as_deref() {
+            let owner = tidefs_pool_import::pool_import_owned(
+                &args.devices,
+                Path::new("/run/tidefs/import"),
+                true,
+                None,
+            )
+            .map_err(|e| io::Error::other(format!("import voter seed: {e}")))?;
+            // Evaluate export on success or failure, but never let a failed
+            // verification fall through to a control-only voter.
+            let result = async {
+                let pool = verify_seed(&args, volume, &domain, &owner)?;
+                eprintln!(
+                    "cluster voter {}: verified canonical volume {volume}",
+                    args.slot
+                );
+                let result = serve(&args, domain, net, listener).await;
+                drop(pool);
+                result
+            }
+            .await;
+            return result.and(
+                owner
+                    .export()
+                    .map_err(|e| io::Error::other(format!("export voter seed: {e}"))),
+            );
         }
-        eprintln!("cluster voter {}: listening on {addr}", args.slot);
-        tokio::select! {
-            result = net.serve(listener, v.clone()) => result,
-            result = monitor(&v, args.slot) => result,
-        }
+        serve(&args, domain, net, listener).await
     })
+}
+
+fn verify_seed(
+    args: &Args,
+    volume: &str,
+    domain: &Domain,
+    owner: &tidefs_pool_import::PoolImportOwner,
+) -> io::Result<tidefs_pool_runtime::PoolRuntime> {
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    let config = &owner.imported().config;
+    if config.pool_uuid != domain.pool || !config.is_complete() {
+        return Err(bad(
+            "voter seed requires the exact complete Pool member roster",
+        ));
+    }
+    let pool = tidefs_pool_runtime::PoolRuntime::open_block_devices_read_only(
+        args.state_dir
+            .parent()
+            .ok_or_else(|| bad("missing voter state parent"))?,
+        &args.devices,
+        &config.pool_name,
+        PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
+        &StoreOptions::default(),
+    )
+    .map_err(io::Error::other)?;
+    if pool.pool().pool_guid() != domain.pool {
+        return Err(bad("recovered seed Pool identity differs from admission"));
+    }
+    pool.verify_volume_commit(volume, domain.dataset, domain.root)
+        .map_err(io::Error::other)?;
+    Ok(pool)
+}
+
+async fn serve(
+    args: &Args,
+    domain: Domain,
+    net: VoterNet,
+    listener: TcpListener,
+) -> io::Result<()> {
+    let addr = listener.local_addr()?;
+    let v = if args.create {
+        Voter::create(&args.state_dir, domain, args.slot, net.clone()).await?
+    } else {
+        Voter::reopen(&args.state_dir, domain, args.slot, net.clone()).await?
+    };
+    if args.create && args.slot == 1 {
+        v.bootstrap().await?;
+    }
+    eprintln!("cluster voter {}: listening on {addr}", args.slot);
+    tokio::select! {
+        result = net.serve(listener, v.clone()) => result,
+        result = monitor(&v, args.slot) => result,
+    }
 }
 
 // A readiness report is one observation, not a read lease. Remain coupled to

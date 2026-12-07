@@ -320,9 +320,15 @@ separate local journal under a private directory on each voter. Initial
 Restart with the same configuration and without `--create`. Never clone a
 live voter's journal or use creation to recover a missing voter. The leader's
 startup message records one fresh majority confirmation, not a read lease.
-The root digest is an identity binding, not evidence that the voters hold
-its bytes. This command does not enroll block holders, copy volume data or
-replace the Pool-lease attachment above.
+With explicit `--control-only`, a root digest binds identity but does not
+establish data custody. With `--volume DATASET_PATH --devices DEVICE...`,
+the voter takes the ordinary local Pool import lock, opens the complete
+labelled member roster read-only, and checks the named volume's identity,
+root, map nodes and reachable chunks before opening its journal. Supply the
+same volume and devices on restart. A missing or corrupt object refuses
+startup rather than falling back to control-only operation. This verifies
+the local starting data only. It does not enroll holders, replicate writes
+or replace the Pool-lease attachment above.
 
 Numeric `tidefsctl block detach DEVICE_ID` does not stop a quorum-delegated
 ublk attachment. Its slot is tagged from allocation until removal. This

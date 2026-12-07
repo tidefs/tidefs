@@ -1644,6 +1644,26 @@ impl PoolRuntime {
         })
     }
 
+    /// Authenticate a committed named volume and all objects reachable from
+    /// its map. Merely validating the root object cannot establish data custody.
+    pub fn verify_volume_commit(
+        &self,
+        path: &str,
+        dataset: [u8; 16],
+        digest: [u8; 32],
+    ) -> Result<VolumeGeometry> {
+        let volume = self.open_volume(path)?;
+        if volume.dataset_id != DatasetId::from_bytes(dataset)
+            || volume.committed_reference.digest != digest
+        {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "recovered volume does not match the expected identity and root",
+            ));
+        }
+        visit_volume_root_object_keys(&self.pool, &volume.root, &mut |_| ())?;
+        Ok(volume.geometry())
+    }
+
     /// Open one named volume for an exclusive real block export.
     ///
     /// The returned handle owns a process-local pin. Dropping it releases the
@@ -2808,19 +2828,27 @@ fn collect_volume_root_object_keys(
     root: &VolumeRoot,
     keys: &mut Vec<ObjectKey>,
 ) -> Result<()> {
+    visit_volume_root_object_keys(pool, root, &mut |key| keys.push(key))
+}
+
+fn visit_volume_root_object_keys(
+    pool: &Pool,
+    root: &VolumeRoot,
+    visit: &mut impl FnMut(ObjectKey),
+) -> Result<()> {
     let Some(reference) = root.map_root else {
         return Ok(());
     };
-    collect_volume_map_object_keys(pool, reference, VOLUME_MAP_ROOT_LEVEL, keys)
+    visit_volume_map_object_keys(pool, reference, VOLUME_MAP_ROOT_LEVEL, visit)
 }
 
-fn collect_volume_map_object_keys(
+fn visit_volume_map_object_keys(
     pool: &Pool,
     reference: ImmutableObjectRef,
     expected_level: u8,
-    keys: &mut Vec<ObjectKey>,
+    visit: &mut impl FnMut(ObjectKey),
 ) -> Result<()> {
-    keys.push(reference.object_key);
+    visit(reference.object_key);
     let node = load_volume_map_node(
         pool,
         DatasetId::from_bytes([0_u8; 16]),
@@ -2835,9 +2863,9 @@ fn collect_volume_map_object_keys(
                     "volume chunk has the wrong length",
                 ));
             }
-            keys.push(child.object_key);
+            visit(child.object_key);
         } else {
-            collect_volume_map_object_keys(pool, child, expected_level - 1, keys)?;
+            visit_volume_map_object_keys(pool, child, expected_level - 1, visit)?;
         }
     }
     Ok(())

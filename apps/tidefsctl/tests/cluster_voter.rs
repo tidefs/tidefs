@@ -60,9 +60,14 @@ impl Config {
         }
     }
     fn command(&self, slot: u64, create: bool) -> Command {
+        let mut command = self.command_with_root(slot, create, &"12".repeat(16), &"56".repeat(32));
+        command.arg("--control-only");
+        command
+    }
+    fn command_with_root(&self, slot: u64, create: bool, pool: &str, root: &str) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
-        cmd.args(["cluster", "voter", "--pool-id", &"12".repeat(16)])
-            .args(["--dataset-id", &"34".repeat(16), "--root", &"56".repeat(32)])
+        cmd.args(["cluster", "voter", "--pool-id", pool])
+            .args(["--dataset-id", &"34".repeat(16), "--root", root])
             .args(["--slot", &slot.to_string()])
             .arg("--state-dir")
             .arg(self.dir.join(format!("state-{slot}")))
@@ -148,4 +153,120 @@ fn operator_voters_reopen_without_bootstrap_and_need_the_majority() {
             .map(|id| config.start(id, false)),
     );
     assert!(confirmed(&mut reopened, Duration::from_secs(12)).is_some());
+}
+
+#[test]
+#[ignore = "requires an isolated guest with a writable /run/tidefs/import"]
+fn voter_checks_existing_pool_volume_before_opening_journal() {
+    assert_eq!(std::env::var("TIDEFS_TEST_ISOLATED").as_deref(), Ok("1"));
+    use std::os::unix::fs::{FileExt, PermissionsExt};
+    use tidefs_dataset_catalog::{DatasetFlags, DatasetId, SyncGuarantee};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let config = Config::setup(dir.path());
+    let member = dir.path().join("member.img");
+    let f = OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(&member)
+        .unwrap();
+    f.set_len(96 << 20).unwrap();
+    let mut runtime = PoolRuntime::open_block_devices(
+        dir.path(),
+        std::slice::from_ref(&member),
+        "tank",
+        PoolRedundancyPolicy::default(),
+        &StoreOptions::default(),
+    )
+    .unwrap();
+    let dataset = DatasetId::from_bytes([0x34; 16]);
+    runtime
+        .create_volume(
+            "test",
+            dataset,
+            64 << 20,
+            vec![],
+            DatasetFlags::default(),
+            SyncGuarantee::Local,
+        )
+        .unwrap();
+    let mut volume = runtime.open_volume("test").unwrap();
+    let data: [u8; 4096] = std::array::from_fn(|i| (i as u8).wrapping_mul(47).wrapping_add(17));
+    volume.write_blocks(&runtime, 17, &data).unwrap();
+    volume.flush(&mut runtime).unwrap();
+    let pool: String = runtime
+        .pool()
+        .pool_guid()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let digest = blake3::Hash::from_bytes(runtime.dataset_root(dataset).unwrap().digest)
+        .to_hex()
+        .to_string();
+    drop(runtime);
+    let launch = |root: &str, create| {
+        let mut cmd = config.command_with_root(1, create, &pool, root);
+        cmd.args(["--volume", "test", "--devices"]).arg(&member);
+        cmd
+    };
+    let no_storage = config
+        .command_with_root(1, true, &pool, &digest)
+        .output()
+        .unwrap();
+    assert!(!no_storage.status.success());
+    assert!(String::from_utf8_lossy(&no_storage.stderr).contains("--control-only"));
+    assert!(!dir.path().join("state-1").exists());
+    let wrong = launch(&"90".repeat(32), true).output().unwrap();
+    assert!(!wrong.status.success());
+    assert!(
+        String::from_utf8_lossy(&wrong.stderr).contains("recovered volume does not match"),
+        "{}",
+        String::from_utf8_lossy(&wrong.stderr)
+    );
+    assert!(!dir.path().join("state-1").exists());
+
+    let log = dir.path().join("seed.log");
+    let child = launch(&digest, true)
+        .stderr(File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let mut process = VoterProcess { child, log };
+    let timeout = Instant::now() + Duration::from_secs(8);
+    loop {
+        let log = fs::read_to_string(&process.log).unwrap();
+        assert!(
+            process.child.try_wait().unwrap().is_none() && Instant::now() < timeout,
+            "{log}"
+        );
+        if log.contains("verified canonical volume test") && log.contains("listening on") {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    drop(process);
+    let image = dir.path().join("state-1/image");
+    let journal = fs::read(&image).unwrap();
+    let bytes = fs::read(&member).unwrap();
+    let offsets: Vec<_> = bytes
+        .windows(data.len())
+        .enumerate()
+        .filter_map(|(at, b)| (b == data).then_some(at))
+        .collect();
+    assert!(!offsets.is_empty());
+    for offset in offsets {
+        f.write_all_at(&[data[0] ^ 0xff], offset as u64).unwrap();
+    }
+    f.sync_all().unwrap();
+    let corrupt = launch(&digest, false).output().unwrap();
+    let refusal = String::from_utf8_lossy(&corrupt.stderr);
+    assert!(
+        !corrupt.status.success() && !refusal.contains("listening on"),
+        "{refusal}"
+    );
+    assert_eq!(fs::read(image).unwrap(), journal);
+    eprintln!("voter rejected a reachable corrupted volume chunk before reopen: {refusal}");
 }

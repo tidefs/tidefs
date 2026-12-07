@@ -99,6 +99,7 @@ tidefs-local-member = { path = "../../crates/tidefs-local-member" }
 rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
+tidefs-dataset-catalog = { workspace = true }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
 zstd = { version = "0.13", default-features = false }
 libc = "0.2"
