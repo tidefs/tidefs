@@ -247,6 +247,9 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the obsolete GitHub issue-based worktree
+validators from `xtask/tidefs-xtask`, keeping release-evidence checks intact.
+
 | Origin | Carry-forward work |
 | --- | --- |
 | #2709 | Update every active caller and remove superseded unreleased paths; do not add migration readers or bump format versions. |
