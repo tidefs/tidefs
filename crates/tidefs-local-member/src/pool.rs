@@ -673,13 +673,19 @@ impl PendingTakeover {
         let stamp = publish(&mut writer, roots)?;
         // Descriptor readback attests sectors, not the children they reference.
         // Final verification is read-only. Never roll back a visible successor.
-        let after = writer.reader().retained_roots(generation.get())?;
-        after.check_takeover(&scanned, RecoveredRoot { stamp, roots })?;
-        let final_view = writer.reader().verify_retained(&after)?;
-        if final_view.first_free != writer.next {
-            return Err(Error::InvalidAllocation);
-        }
-        let catalog = final_view.catalog;
+        let verify = || {
+            let after = writer.reader().retained_roots(generation.get())?;
+            after.check_takeover(&scanned, RecoveredRoot { stamp, roots })?;
+            let view = writer.reader().verify_retained(&after)?;
+            if view.first_free != writer.next {
+                return Err(Error::InvalidAllocation);
+            }
+            Ok(view.catalog)
+        };
+        let catalog = verify().map_err(|cause| Error::TakeoverUnverified {
+            published: stamp,
+            cause: Box::new(cause),
+        })?;
         Ok((
             LocalPool {
                 member: writer,
@@ -1582,16 +1588,12 @@ mod tests {
                 Ok(stamp)
             },
         );
-        assert!(
-            matches!(
-                result,
-                Err(Error::Frame(
-                    tidefs_canonical_frame::FrameError::DigestMismatch
-                ))
-            ),
-            "a visible descriptor was mistaken for a usable writer"
-        );
         let stamp = successor.unwrap();
+        assert!(
+            matches!(result, Err(Error::TakeoverUnverified { published, cause })
+            if published == stamp && matches!(*cause, Error::Frame(tidefs_canonical_frame::FrameError::DigestMismatch))),
+            "a corrupt graph must refuse the writer and name only the published stamp"
+        );
         let reader = MemberReader::open(&path, id).unwrap();
         assert_eq!(
             reader.recover_root(stamp.generation.get()).unwrap().stamp,
@@ -1645,12 +1647,13 @@ mod tests {
                         Ok(written)
                     },
                 );
-                assert!(
-                    matches!(result, Err(Error::AmbiguousRoots)),
-                    "{role}, base {base}"
-                );
                 let reader = MemberReader::open(&p, id).unwrap();
                 let view = reader.recover_pool(prior.generation.get() + 1).unwrap();
+                assert!(
+                    matches!(result, Err(Error::TakeoverUnverified { published, cause })
+                    if published == view.stamp() && matches!(*cause, Error::AmbiguousRoots)),
+                    "{role}, base {base}"
+                );
                 assert_eq!(view.stamp().generation.get(), prior.generation.get() + 1);
                 assert_eq!(view.volume_capacity(DatasetId([4; 16])), Some(8192));
                 let mut missing = [1; FRAME_BYTES];

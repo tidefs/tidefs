@@ -102,6 +102,11 @@ pub enum Error {
     InvalidJoinCompletion,
     JoinFailed(JoinStatus),
     ReadbackMismatch,
+    /// Root publication returned this stamp, but the final check did not admit a writer.
+    TakeoverUnverified {
+        published: RootStamp,
+        cause: Box<Error>,
+    },
     /// The caller obtained a verified writer, but its dataset edit did not return
     /// a publication receipt. A newer root may already be visible on recovery.
     DatasetChangeUnconfirmed {
@@ -201,6 +206,9 @@ impl fmt::Display for Error {
                 "repair incomplete for inspected generation {} ({}); descriptor copies confirmed: {confirmed}; {cause}; run pool status before retrying",
                 inspected.generation, blake3::Hash::from_bytes(inspected.digest).to_hex()),
             Self::RootRotationInProgress { primary, backup } => write!(f,"member storage: RootRotationInProgress: {} root pair is mid-rotation (primary: generation {primary}, backup: generation {backup}); no descriptor copies repaired",if primary.get()%2==1 {"odd"} else {"even"}),
+            Self::TakeoverUnverified { published, cause } => write!(f,
+                "takeover root published at generation {} ({}), but final verification failed: {cause}; no writer opened; run pool status before retrying",
+                published.generation, blake3::Hash::from_bytes(published.digest).to_hex()),
             Self::DatasetChangeUnconfirmed { takeover, cause } => write!(f,
                 "writer takeover confirmed at generation {} ({}); dataset change not confirmed: {cause}; inspect the member before retrying",
                 takeover.generation, blake3::Hash::from_bytes(takeover.digest).to_hex()),
@@ -216,6 +224,7 @@ impl std::error::Error for Error {
             Self::Io(e) => Some(e),
             Self::RepairUnconfirmed { cause, .. }
             | Self::CreationUnconfirmed { cause, .. }
+            | Self::TakeoverUnverified { cause, .. }
             | Self::DatasetChangeUnconfirmed { cause, .. }
             | Self::ResizeUnconfirmed { cause, .. } => Some(cause.as_ref()),
             _ => None,

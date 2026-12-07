@@ -22,3 +22,23 @@ Definition code:=pairs_with (fun a b=>a++" && "++b) (fun seen wanted=>seen++" ==
  "old_pair" "new_pair" "prior" "successor".
 Set Printing Width 1000.
 Redirect "takeover-pairs" Eval vm_compute in code.
+
+(* The caller can distinguish a publisher error, a returned stamp followed
+   by a failed final read, and a verified owner. A publication error says
+   nothing about which sectors a later reader might see. *)
+Section Completion.
+Context {Stamp Cause Writer : Type}.
+Inductive outcome := PublicationError (e:Cause) | Unverified (p:Stamp) (e:Cause) | Opened (w:Writer).
+Definition complete (publication:(Cause+Stamp)%type) (verify:Stamp->(Cause+Writer)%type) :=
+ match publication with inl e=>PublicationError e | inr p=>
+ match verify p with inl e=>Unverified p e | inr w=>Opened w end end.
+Theorem unverified_exact pub check p e : complete pub check=Unverified p e <-> pub=inr p /\ check p=inl e.
+Proof. destruct pub as [c|s];cbn;[intuition congruence|]. destruct (check s) eqn:E;intuition congruence. Qed.
+Theorem opened_exact pub check w : complete pub check=Opened w <-> exists p, pub=inr p /\ check p=inr w.
+Proof. destruct pub as [c|s];cbn.
+ - split;[discriminate|intros [p [H _]];discriminate].
+ - destruct (check s) eqn:E;split;intros H;try discriminate.
+   + destruct H as [p [[= <-] A]];congruence.
+   + injection H as <-;eauto.
+   + destruct H as [p [[= <-] A]];congruence. Qed.
+End Completion.
