@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory() as work:
               'SharedFrame.occupied_exact', 'SharedFrame.occupied_unchanged', 'SharedFrame.repeat_keeps_logical_binding',
               'SharedFrame.verify_on_accept', 'SharedFrame.verification_exact', 'SharedFrame.first_failure', 'SharedFrame.repeat_skips_verification',
               'VolumeMap.contained', 'VolumeMap.disjoint_same_level', 'VolumeMap.unchanged_range',
-              'VolumeMap.reserve_for_publication',
+              'VolumeMap.reserve_for_publication', 'VolumeMap.carry_disjoint',
               'IntentWindow.reserve_window', 'IntentWindow.write_preserves_live_slots',
               'IntentWindow.restart_exact', 'IntentWindow.ack_survives',
               'IntentWindow.restart_after_checkpoint', 'IntentWindow.eligible_exact',
@@ -86,7 +86,7 @@ with tempfile.TemporaryDirectory() as work:
     checked = sp.check_output(['rocq', 'compile', '-q', audit.name], cwd=work, text=True)
     if checked.splitlines() != ['Closed under the global context'] * len(claims):
         raise SystemExit(checked)
-    for name, unit in [('redo-slots','RedoSeal'), ('redo-offset','RedoSeal'), ('intent-offset','IntentWindow'), ('intent-accept-slot','IntentWindow'), ('prior-slot','PriorSlot'), ('logical-binding','LogicalBinding'), ('append-suffix-len','AllocatorSuffix'), ('allocator-span-matches','AllocatorSuffix'), ('held-pool-view','HeldPoolView'), ('publish-copies','PublishCopies'), ('retained-chain','RetainedChain'), ('root-link','RootLink'), ('root-tree-follows','RootLink'), ('root-body-matches','RootSector'), ('genesis-stamp','GenesisStamp'), ('held-tip','HeldMirrors'), ('held-priors','HeldMirrors'), ('joined-barrier','HeldMirrors'), ('held-needs-sync','HeldMirrors'), ('volume-read-binding','RetiredVolumeRead'), ('retired-inventory','RetiredInventory'), ('live-catalog','LiveCatalog'), ('retirement-record','RetirementRecord'), ('repair-status','RepairStatus'), ('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('may-rotate','EmitRotation'), ('takeover-generation','TakeoverBudget'),
+    for name, unit in [('volume-map-touched','VolumeMap'), ('redo-slots','RedoSeal'), ('redo-offset','RedoSeal'), ('intent-offset','IntentWindow'), ('intent-accept-slot','IntentWindow'), ('prior-slot','PriorSlot'), ('logical-binding','LogicalBinding'), ('append-suffix-len','AllocatorSuffix'), ('allocator-span-matches','AllocatorSuffix'), ('held-pool-view','HeldPoolView'), ('publish-copies','PublishCopies'), ('retained-chain','RetainedChain'), ('root-link','RootLink'), ('root-tree-follows','RootLink'), ('root-body-matches','RootSector'), ('genesis-stamp','GenesisStamp'), ('held-tip','HeldMirrors'), ('held-priors','HeldMirrors'), ('joined-barrier','HeldMirrors'), ('held-needs-sync','HeldMirrors'), ('volume-read-binding','RetiredVolumeRead'), ('retired-inventory','RetiredInventory'), ('live-catalog','LiveCatalog'), ('retirement-record','RetirementRecord'), ('repair-status','RepairStatus'), ('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('may-rotate','EmitRotation'), ('takeover-generation','TakeoverBudget'),
                        ('takeover-pairs','TakeoverReceipt'), ('takeover-budget','TakeoverBudget'), ('append-fits','TakeoverBudget'), ('append-demand','TakeoverBudget'),
                        ('read-shared-frame','SharedFrame'), ('verify-shared-data','SharedFrame'), ('creation-receipt','CreationReceipt')]:
         output = Path(work, name + '.out').read_text()

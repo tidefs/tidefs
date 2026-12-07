@@ -33,3 +33,20 @@ Theorem reserve_for_publication plan data remaining :
  data + map_frames plan + 2 <= remaining ->
  map_frames plan + 2 <= remaining - data.
 Proof. lia. Qed.
+
+Definition page_touched lo hi (dirty : list (nat * nat)) :=
+  existsb (fun '(first,last) => (first <? hi) && (lo <=? last)) dirty.
+Theorem carry_disjoint lo hi dirty : page_touched lo hi dirty = false ->
+ forall first last q, In (first,last) dirty -> lo <= q < hi -> ~ (first <= q <= last).
+Proof.
+ intros H first last q I A B.
+ assert (E : page_touched lo hi dirty = true).
+ { apply existsb_exists. exists (first,last). split; [exact I|].
+   apply andb_true_iff; split; [apply Nat.ltb_lt|apply Nat.leb_le]; lia. }
+ congruence.
+Qed.
+From Stdlib Require Import Strings.String.
+Local Open Scope string_scope.
+Set Printing Width 1000.
+Redirect "volume-map-touched" Eval vm_compute in
+  "dirty.iter().any(|r| end > *r.start() && start <= *r.end())".

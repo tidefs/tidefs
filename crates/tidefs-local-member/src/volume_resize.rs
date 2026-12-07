@@ -85,7 +85,7 @@ impl LocalPool {
         let frames = match change {
             Change::Catalog => 2,
             Change::Extend { ordinal, .. } => {
-                3 + MapEdit::plan(volume, std::iter::empty(), ordinal..=ordinal).frames() as u64
+                3 + MapEdit::plan(volume, std::iter::empty(), &[ordinal..=ordinal]).frames() as u64
             }
         };
         let pending = PendingTakeover {
@@ -137,7 +137,7 @@ impl LocalPool {
                 .member
                 .persist_frame(key(id, Kind::Data, ordinal, g), &bytes)?;
             v.chunks.insert(ordinal, p);
-            MapEdit::plan(v, std::iter::empty(), ordinal..=ordinal).persist(
+            MapEdit::plan(v, std::iter::empty(), &[ordinal..=ordinal]).persist(
                 v,
                 id,
                 g,

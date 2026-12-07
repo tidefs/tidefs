@@ -103,7 +103,7 @@ impl MapEdit {
     pub(super) fn plan(
         v: &Volume,
         added: impl ExactSizeIterator<Item = u64> + Clone,
-        dirty: RangeInclusive<u64>,
+        dirty: &[RangeInclusive<u64>],
     ) -> Self {
         let mut edit = Self {
             top: None,
@@ -138,23 +138,33 @@ impl MapEdit {
         };
         let old_height = last.level + 1;
         edit.trim_levels = top.level < old_height;
+        let mut affected = BTreeSet::new();
         for level in 0..top.level {
-            let mut n = Node::containing(level, *dirty.start());
-            // If the root rises, the former root and any intervening zero-base
-            // ancestors now need child placements of their own.
-            if level >= old_height && n.base != 0 {
-                edit.writes.push(Node { level, base: 0 });
-            }
-            while n.base <= *dirty.end() {
-                let span = n.base..n.end();
-                if v.chunks.range(span.clone()).next().is_some()
-                    || added.clone().any(|q| span.contains(&q))
-                {
-                    edit.writes.push(n);
-                } else if v.pages.contains_key(&n) {
-                    edit.removes.push(n);
+            for range in dirty {
+                let mut n = Node::containing(level, *range.start());
+                while n.base <= *range.end() {
+                    affected.insert(n);
+                    n.base = n.end();
                 }
-                n.base = n.end();
+            }
+            if level >= old_height {
+                // With a higher root the old zero-base path now needs its
+                // own child placements, even outside the dirty ranges.
+                let n = Node { level, base: 0 };
+                let (start, end) = (n.base, n.end());
+                if !include!("volume_map_touched.inc") {
+                    affected.insert(n);
+                }
+            }
+        }
+        for n in affected {
+            let span = n.base..n.end();
+            if v.chunks.range(span.clone()).next().is_some()
+                || added.clone().any(|q| span.contains(&q))
+            {
+                edit.writes.push(n);
+            } else if v.pages.contains_key(&n) {
+                edit.removes.push(n);
             }
         }
         edit

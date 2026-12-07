@@ -1518,7 +1518,7 @@ impl LocalPool {
         if !include!("trim_publish.inc") {
             return Ok(self.member.head.expect("initialized pool").0);
         }
-        let map = MapEdit::plan(v, updates.keys().copied(), changes.dirty.unwrap());
+        let map = MapEdit::plan(v, updates.keys().copied(), &changes.dirty);
         let frames = updates.len() + map.frames() + 2;
         reserve(self, frames as u64, retained)?;
         self.publish_volume_edit(edit, id, updates, map, frames, g)
@@ -1545,8 +1545,10 @@ impl LocalPool {
                 let end = range(v.capacity, at, update.len())?;
                 changes.apply(v, at, end, update, |p| self.member.reader().read_frame(p))?;
             }
-            let span = changes.dirty.ok_or(Error::InvalidVolumeIntent)?;
-            let map = MapEdit::plan(v, changes.staged.keys().copied(), span);
+            if changes.dirty.is_empty() {
+                return Err(Error::InvalidVolumeIntent);
+            }
+            let map = MapEdit::plan(v, changes.staged.keys().copied(), &changes.dirty);
             let frames = changes.staged.len() + map.frames() + 2;
             Ok((
                 PoolEdit {
@@ -1730,7 +1732,7 @@ impl LocalPool {
 struct VolumeChanges {
     staged: BTreeMap<u64, Vec<u8>>,
     removed: bool,
-    dirty: Option<std::ops::RangeInclusive<u64>>,
+    dirty: Vec<std::ops::RangeInclusive<u64>>,
 }
 impl VolumeChanges {
     fn apply(
@@ -1743,10 +1745,7 @@ impl VolumeChanges {
     ) -> Result<(), Error> {
         let first = offset / CHUNK;
         let last = (end - 1) / CHUNK;
-        self.dirty = Some(match self.dirty.take() {
-            Some(r) => first.min(*r.start())..=last.max(*r.end()),
-            None => first..=last,
-        });
+        self.dirty.push(first..=last);
         let zero_write = matches!(update, VolumeUpdate::Zero(_));
         // Keep verified placements in this private map until their replacement
         // is known. A carried placement still counts against the row limit.

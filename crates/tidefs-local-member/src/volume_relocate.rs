@@ -29,7 +29,7 @@ impl AttachedVolume {
         };
         // Never install a space grant here or spend the last three slots unless
         // the transaction has room to publish the complete metadata successor.
-        let map = MapEdit::plan(v, std::iter::empty(), q..=q);
+        let map = MapEdit::plan(v, std::iter::empty(), &[q..=q]);
         let metadata_frames = map.frames() as u64 + 2;
         if let Err(e) = p.reserve(metadata_frames) {
             return if matches!(e, Error::NoSpace) {

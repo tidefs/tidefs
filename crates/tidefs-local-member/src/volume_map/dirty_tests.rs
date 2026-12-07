@@ -88,7 +88,7 @@ fn dirty_paths_stage_the_same_bytes_and_reserve_the_same_slots_as_a_full_rebuild
                 added.push(q);
             }
         }
-        let plan = MapEdit::plan(&v, added.iter().copied(), dirty.clone());
+        let plan = MapEdit::plan(&v, added.iter().copied(), std::slice::from_ref(&dirty));
         let reserved = plan.frames();
         for q in added {
             v.chunks
