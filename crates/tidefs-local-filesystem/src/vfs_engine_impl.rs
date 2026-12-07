@@ -21,13 +21,17 @@ use tidefs_types_reclaim_queue_core::{
 };
 use tidefs_types_vfs_core::{
     DirEntry, DirHandleId, EngineDirHandle, EngineFileHandle, Errno, Generation, InodeAttr,
-    InodeId, LockSpec, NodeKind, RequestCtx, SetAttr, StatFs, FALLOC_FL_COLLAPSE_RANGE,
-    FALLOC_FL_INSERT_RANGE, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE, FALLOC_FL_ZERO_RANGE,
-    FATTR_ATIME, FATTR_ATIME_NOW, FATTR_CTIME, FATTR_FH, FATTR_GID, FATTR_LOCKOWNER, FATTR_MODE,
-    FATTR_MTIME, FATTR_MTIME_NOW, FATTR_SIZE, FATTR_UID, ROOT_INODE_ID, S_IFBLK, S_IFCHR, S_IFDIR,
-    S_IFIFO, S_IFMT, S_IFREG, S_IFSOCK,
+    InodeId, LockSpec, NodeKind, RequestCtx, SetAttr, StatFs, FATTR_ATIME, FATTR_ATIME_NOW,
+    FATTR_CTIME, FATTR_FH, FATTR_GID, FATTR_LOCKOWNER, FATTR_MODE, FATTR_MTIME, FATTR_MTIME_NOW,
+    FATTR_SIZE, FATTR_UID, ROOT_INODE_ID, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFMT, S_IFREG,
+    S_IFSOCK,
 };
 use tidefs_types_vfs_core::{LockRange, LockType};
+#[cfg(test)]
+use tidefs_types_vfs_core::{
+    FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RANGE, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE,
+    FALLOC_FL_ZERO_RANGE,
+};
 use tidefs_vfs_engine::{
     LivePoolAdminArg, LivePoolAdminArgs, LivePoolAdminCommand, LivePoolAdminError,
     LivePoolAdminRequest, LivePoolAdminResponse, LseekDataRange, VfsEngine, VfsEngineStatFs,
@@ -7752,96 +7756,59 @@ impl VfsEngine for VfsLocalFileSystem {
         length: u64,
         _ctx: &RequestCtx,
     ) -> std::result::Result<(), Errno> {
+        use tidefs_types_vfs_core::FallocateOperation as Op;
         self.ensure_writable()?;
-        self.validate_file_handle(fh)?;
+        let live = self.validate_file_handle(fh)?;
+        let op = Op::from_mode(mode)?;
+        if live.enforce_access_mode && !open_flags_allow_write(live.open_flags) {
+            return Err(Errno::EBADF);
+        }
+        let inode = live.inode_id;
         let mut fs = self.fs.borrow_mut();
-
-        // Known modes: COLLAPSE_RANGE, INSERT_RANGE, KEEP_SIZE, PUNCH_HOLE, ZERO_RANGE.
-        let known_mask = FALLOC_FL_COLLAPSE_RANGE
-            | FALLOC_FL_INSERT_RANGE
-            | FALLOC_FL_KEEP_SIZE
-            | FALLOC_FL_PUNCH_HOLE
-            | FALLOC_FL_ZERO_RANGE;
-        if mode & !known_mask != 0 {
-            // Unknown or unsupported flag combination.
-            return Err(Errno::EOPNOTSUPP);
-        }
-
-        if mode & FALLOC_FL_PUNCH_HOLE != 0 {
-            // PUNCH_HOLE requires KEEP_SIZE per POSIX; reject otherwise.
-            if mode & FALLOC_FL_KEEP_SIZE == 0 || mode & FALLOC_FL_ZERO_RANGE != 0 {
-                return Err(Errno::EINVAL);
-            }
-            fs.punch_hole_by_inode(fh.inode_id, offset, length)
-                .map_err(|e| map_errno(&e))?;
-            let _ = fs.apply_timestamp_update(
-                fh.inode_id,
-                TimestampUpdate::Write,
-                self.timestamp_policy,
-            );
-        } else if mode & FALLOC_FL_ZERO_RANGE != 0 {
-            if mode & FALLOC_FL_KEEP_SIZE == 0 && length > 0 {
-                let end = offset.checked_add(length).ok_or(Errno::EINVAL)?;
-                let record = fs
-                    .get_inode_by_id(fh.inode_id)
-                    .cloned()
-                    .ok_or(Errno::ENOENT)?;
-                if end > record.size {
-                    fs.truncate_file_by_inode(fh.inode_id, end)
-                        .map_err(|e| map_errno(&e))?;
+        let timestamp = match op {
+            Op::Allocate => {
+                if length == 0 {
+                    return Ok(());
                 }
-            }
-            fs.zero_range_by_inode(fh.inode_id, offset, length)
-                .map_err(|e| map_errno(&e))?;
-            let _ = fs.apply_timestamp_update(
-                fh.inode_id,
-                TimestampUpdate::Write,
-                self.timestamp_policy,
-            );
-        } else if mode & FALLOC_FL_COLLAPSE_RANGE != 0 {
-            // COLLAPSE_RANGE: remove bytes in [offset, offset+length) and shift
-            // tail left.  collapse_range() internally clamps to EOF and handles
-            // offset>=size as a no-op.
-            fs.collapse_range_by_inode(fh.inode_id, offset, length)
-                .map_err(|e| map_errno(&e))?;
-            let _ = fs.apply_timestamp_update(
-                fh.inode_id,
-                TimestampUpdate::Write,
-                self.timestamp_policy,
-            );
-        } else if mode & FALLOC_FL_INSERT_RANGE != 0 {
-            // INSERT_RANGE: insert `length` zero bytes at `offset`, shifting
-            // tail right.  insert_range() handles offset beyond EOF as
-            // allocate+extend.
-            fs.insert_range_by_inode(fh.inode_id, offset, length)
-                .map_err(|e| map_errno(&e))?;
-            let _ = fs.apply_timestamp_update(
-                fh.inode_id,
-                TimestampUpdate::Write,
-                self.timestamp_policy,
-            );
-        } else if mode & FALLOC_FL_KEEP_SIZE != 0 {
-            // Allocate Unwritten extents without extending file size.
-            fs.reserve_unwritten_by_inode(fh.inode_id, offset, length)
-                .map_err(|e| map_errno(&e))?;
-            let _ = fs.apply_timestamp_update(
-                fh.inode_id,
-                TimestampUpdate::MetadataChange,
-                self.timestamp_policy,
-            );
-        } else {
-            // Default (mode 0): allocate + extend file size.
-            if length > 0 {
-                let _end = offset.checked_add(length).ok_or(Errno::EINVAL)?;
-                fs.fallocate_file_by_inode(fh.inode_id, offset, length)
+                offset.checked_add(length).ok_or(Errno::EINVAL)?;
+                fs.fallocate_file_by_inode(inode, offset, length)
                     .map_err(|e| map_errno(&e))?;
-                let _ = fs.apply_timestamp_update(
-                    fh.inode_id,
-                    TimestampUpdate::Write,
-                    self.timestamp_policy,
-                );
+                TimestampUpdate::Write
             }
-        }
+            Op::Reserve => {
+                fs.reserve_unwritten_by_inode(inode, offset, length)
+                    .map_err(|e| map_errno(&e))?;
+                TimestampUpdate::MetadataChange
+            }
+            Op::Punch => {
+                fs.punch_hole_by_inode(inode, offset, length)
+                    .map_err(|e| map_errno(&e))?;
+                TimestampUpdate::Write
+            }
+            Op::Zero { keep_size } => {
+                if !keep_size && length > 0 {
+                    let end = offset.checked_add(length).ok_or(Errno::EINVAL)?;
+                    if end > fs.get_inode_by_id(inode).ok_or(Errno::ENOENT)?.size {
+                        fs.truncate_file_by_inode(inode, end)
+                            .map_err(|e| map_errno(&e))?;
+                    }
+                }
+                fs.zero_range_by_inode(inode, offset, length)
+                    .map_err(|e| map_errno(&e))?;
+                TimestampUpdate::Write
+            }
+            Op::Collapse => {
+                fs.collapse_range_by_inode(inode, offset, length)
+                    .map_err(|e| map_errno(&e))?;
+                TimestampUpdate::Write
+            }
+            Op::Insert => {
+                fs.insert_range_by_inode(inode, offset, length)
+                    .map_err(|e| map_errno(&e))?;
+                TimestampUpdate::Write
+            }
+        };
+        let _ = fs.apply_timestamp_update(inode, timestamp, self.timestamp_policy);
         Ok(())
     }
 

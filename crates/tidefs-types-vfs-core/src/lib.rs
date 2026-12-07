@@ -681,9 +681,37 @@ pub const FALLOC_FL_KEEP_SIZE: u32 = 1;
 pub const FALLOC_FL_PUNCH_HOLE: u32 = 2;
 pub const FALLOC_FL_ZERO_RANGE: u32 = 16;
 pub const FALLOC_FL_COLLAPSE_RANGE: u32 = 8;
-/// Unsupported: insert range (FALLOC_FL_INSERT_RANGE).
 pub const FALLOC_FL_INSERT_RANGE: u32 = 32;
 pub const FALLOC_FL_UNSHARE_RANGE: u32 = 64;
+
+/// One range operation, decoded from the complete Linux `fallocate` mode word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FallocateOperation {
+    Allocate,
+    Reserve,
+    Punch,
+    Zero { keep_size: bool },
+    Collapse,
+    Insert,
+}
+
+impl FallocateOperation {
+    /// A recognized bit alongside an incompatible bit is not an operation.
+    pub const fn from_mode(mode: u32) -> Result<Self, Errno> {
+        const PUNCH: u32 = FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE;
+        const ZERO_KEEP: u32 = FALLOC_FL_ZERO_RANGE | FALLOC_FL_KEEP_SIZE;
+        match mode {
+            0 => Ok(Self::Allocate),
+            FALLOC_FL_KEEP_SIZE => Ok(Self::Reserve),
+            PUNCH => Ok(Self::Punch),
+            FALLOC_FL_ZERO_RANGE => Ok(Self::Zero { keep_size: false }),
+            ZERO_KEEP => Ok(Self::Zero { keep_size: true }),
+            FALLOC_FL_COLLAPSE_RANGE => Ok(Self::Collapse),
+            FALLOC_FL_INSERT_RANGE => Ok(Self::Insert),
+            _ => Err(Errno::EOPNOTSUPP),
+        }
+    }
+}
 
 /// POSIX projection shape over [].
 ///

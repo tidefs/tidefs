@@ -15,7 +15,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::{AsRawFd, IntoRawFd, RawFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -66,6 +66,16 @@ fn request_ctx() -> RequestCtx {
     }
 }
 
+fn open_engine(store: &Path) -> VfsLocalFileSystem {
+    let filesystem = LocalFileSystem::open_with_root_authentication_key(
+        store,
+        StoreOptions::default(),
+        RootAuthenticationKey::demo_key(),
+    )
+    .expect("open local filesystem");
+    VfsLocalFileSystem::new(filesystem)
+}
+
 struct MountedVfs {
     root: PathBuf,
     mount: PathBuf,
@@ -80,13 +90,7 @@ impl MountedVfs {
         fs::create_dir_all(&store).expect("create store dir");
         fs::create_dir_all(&mount).expect("create mount dir");
 
-        let filesystem = LocalFileSystem::open_with_root_authentication_key(
-            &store,
-            StoreOptions::default(),
-            RootAuthenticationKey::demo_key(),
-        )
-        .expect("open local filesystem");
-        let engine = VfsLocalFileSystem::new(filesystem);
+        let engine = open_engine(&store);
         seed(&engine);
         let adapter = FuseVfsAdapter::new(Box::new(engine)).expect("create FUSE VFS adapter");
         let session = fuser::spawn_mount2(adapter, &mount, &mount_options()).expect("mount FUSE");
@@ -103,17 +107,12 @@ impl MountedVfs {
     }
 
     fn remount(&mut self) {
-        self.session.take();
-        thread::sleep(std::time::Duration::from_millis(100));
+        if let Some(session) = self.session.take() {
+            session.join();
+        }
 
         let store = self.root.join("store");
-        let filesystem = LocalFileSystem::open_with_root_authentication_key(
-            &store,
-            StoreOptions::default(),
-            RootAuthenticationKey::demo_key(),
-        )
-        .expect("re-open local filesystem");
-        let engine = VfsLocalFileSystem::new(filesystem);
+        let engine = open_engine(&store);
         let adapter = FuseVfsAdapter::new(Box::new(engine)).expect("create FUSE VFS adapter");
         let session =
             fuser::spawn_mount2(adapter, &self.mount, &mount_options()).expect("remount FUSE");
@@ -123,7 +122,9 @@ impl MountedVfs {
 
 impl Drop for MountedVfs {
     fn drop(&mut self) {
-        drop(self.session.take());
+        if let Some(session) = self.session.take() {
+            session.join();
+        }
         let _ = fs::remove_dir_all(&self.root);
     }
 }
@@ -513,4 +514,131 @@ fn fallocate_punch_hole_read_only_fd_returns_ebadf() {
         Some(libc::EBADF),
         "PUNCH_HOLE on read-only fd must return EBADF"
     );
+}
+
+// Keep the range geometry valid: a failure must be due to the mode or fd.
+const LEN: usize = 3 * 4096;
+fn rejected_modes() -> [i32; 7] {
+    use libc::{
+        FALLOC_FL_COLLAPSE_RANGE as C, FALLOC_FL_INSERT_RANGE as I, FALLOC_FL_KEEP_SIZE as K,
+        FALLOC_FL_PUNCH_HOLE as P, FALLOC_FL_ZERO_RANGE as Z,
+    };
+    [P, P | Z, K | P | C, K | C, I | Z, K | P | Z, 0x80]
+}
+
+fn check_admission(path: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let data = vec![0x5a; LEN];
+    fs::write(path, &data).unwrap();
+    let writer = OpenOptions::new().write(true).open(path).unwrap();
+    let reader = File::open(path).unwrap();
+    writer.sync_all().unwrap();
+    let state = || {
+        let m = reader.metadata().unwrap();
+        (
+            m.len(),
+            m.blocks(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec(),
+        )
+    };
+    let before = state();
+    for mode in rejected_modes() {
+        let err = do_fallocate(writer.as_raw_fd(), mode, 4096, 4096).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EOPNOTSUPP), "mode {mode:#x}");
+    }
+    let punch = libc::FALLOC_FL_KEEP_SIZE | libc::FALLOC_FL_PUNCH_HOLE;
+    for mode in [
+        0,
+        libc::FALLOC_FL_KEEP_SIZE,
+        punch,
+        libc::FALLOC_FL_ZERO_RANGE,
+    ] {
+        assert_eq!(
+            do_fallocate(reader.as_raw_fd(), mode, 4096, 4096)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EBADF)
+        );
+    }
+    assert_eq!(state(), before);
+    assert_eq!(fs::read(path).unwrap(), data);
+    do_fallocate(writer.as_raw_fd(), punch, 4096, 4096).unwrap();
+    let mut expected = data;
+    expected[4096..8192].fill(0);
+    assert_eq!(fs::read(path).unwrap(), expected);
+}
+#[test]
+fn fallocate_admission_native_reference() {
+    let root = tempfile::tempdir().unwrap();
+    check_admission(&root.path().join("file"));
+}
+#[test]
+fn fallocate_admission_mounted() {
+    let mount = MountedVfs::new_with_seed("fallocate-admission", |_| {});
+    check_admission(&mount.path("file"));
+}
+#[test]
+fn fallocate_admission_local_engine() {
+    use tidefs_types_vfs_core::Errno;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open_engine(dir.path());
+    let ctx = request_ctx();
+    let root = engine.get_root_inode(&ctx).unwrap();
+    let (a, h) = engine
+        .create(root, b"file", 0o600, libc::O_RDWR as u32, &ctx)
+        .unwrap();
+    let data = vec![0x5a; LEN];
+    engine.write(&h, 0, &data, &ctx).unwrap();
+    engine.fsync(&h, false, &ctx).unwrap();
+    let w = engine.open(a.inode_id, libc::O_RDWR as u32, &ctx).unwrap();
+    let r = engine
+        .open(a.inode_id, libc::O_RDONLY as u32, &ctx)
+        .unwrap();
+    let stat = || engine.getattr(a.inode_id, Some(&r), &ctx).unwrap().posix;
+    let before = stat();
+    for mode in rejected_modes() {
+        assert_eq!(
+            engine.fallocate(&w, mode as u32, 4096, 4096, &ctx),
+            Err(Errno::EOPNOTSUPP),
+            "mode {mode:#x}"
+        );
+    }
+    for mode in [0, 1, 3, 8, 16, 17, 32] {
+        assert_eq!(
+            engine.fallocate(&r, mode, 4096, 4096, &ctx),
+            Err(Errno::EBADF),
+            "mode {mode:#x}"
+        );
+    }
+    assert_eq!(stat(), before);
+    assert_eq!(engine.read(&r, 0, LEN as u32, &ctx).unwrap(), data);
+    engine
+        .fallocate(
+            &w,
+            FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE,
+            4096,
+            4096,
+            &ctx,
+        )
+        .unwrap();
+    let mut expected = data;
+    expected[4096..8192].fill(0);
+    assert_eq!(engine.read(&r, 0, LEN as u32, &ctx).unwrap(), expected);
+    // The local engine still accepts the two standalone shift operations.
+    engine
+        .fallocate(&w, libc::FALLOC_FL_COLLAPSE_RANGE as u32, 4096, 4096, &ctx)
+        .unwrap();
+    expected.drain(4096..8192);
+    assert_eq!(engine.read(&r, 0, LEN as u32, &ctx).unwrap(), expected);
+    engine
+        .fallocate(&w, libc::FALLOC_FL_INSERT_RANGE as u32, 4096, 4096, &ctx)
+        .unwrap();
+    expected.splice(4096..4096, [0; 4096]);
+    assert_eq!(engine.read(&r, 0, LEN as u32, &ctx).unwrap(), expected);
+    for fh in [r, w, h] {
+        engine.release(&fh).unwrap();
+    }
 }

@@ -68,9 +68,9 @@ use tidefs_types_posix_filesystem_adapter_core::PosixFilesystemAdapterWriteStagi
 use tidefs_types_vfs_core::{
     compose_posix_time_ns, split_posix_time_ns, DirEntry, EngineDirHandle, EngineFileHandle, Errno,
     FileHandleId, Generation, InodeAttr, InodeId, NodeKind, PosixAttrs, RequestCtx, SetAttr,
-    StatFs, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE, FALLOC_FL_ZERO_RANGE, FATTR_ATIME,
-    FATTR_ATIME_NOW, FATTR_CTIME, FATTR_FH, FATTR_GID, FATTR_LOCKOWNER, FATTR_MODE, FATTR_MTIME,
-    FATTR_MTIME_NOW, FATTR_SIZE, FATTR_UID, F_UNLCK, S_IFMT, S_IFREG, S_ISGID, S_ISUID,
+    StatFs, FATTR_ATIME, FATTR_ATIME_NOW, FATTR_CTIME, FATTR_FH, FATTR_GID, FATTR_LOCKOWNER,
+    FATTR_MODE, FATTR_MTIME, FATTR_MTIME_NOW, FATTR_SIZE, FATTR_UID, F_UNLCK, S_IFMT, S_IFREG,
+    S_ISGID, S_ISUID,
 };
 use tidefs_vfs_engine::{
     LivePoolAdminRequest, LivePoolAdminResponse, LockSpec, LseekDataRange, VfsEngine,
@@ -7659,12 +7659,11 @@ impl FuseVfsAdapter {
         offset: u64,
         length: u64,
     ) -> Result<(), Errno> {
+        use tidefs_types_vfs_core::FallocateOperation as Op;
         let diagnostic = fuse_op_diagnostics_enabled();
-        // Linux fuse_file_fallocate() rejects every other mode before it can
-        // emit FUSE_FALLOCATE. Keep the daemon boundary equally strict for
-        // callers that exercise this dispatcher without the kernel carrier.
-        let supported_mode = FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE;
-        if mode & !supported_mode != 0 {
+        let op = Op::from_mode(mode)?;
+        // Linux FUSE does not forward these two otherwise valid operations.
+        if matches!(op, Op::Collapse | Op::Insert) {
             return Err(Errno::EOPNOTSUPP);
         }
         self.check_not_read_only()?;
@@ -7680,12 +7679,11 @@ impl FuseVfsAdapter {
         let attr = e.getattr(InodeId::new(ino), Some(&efh), ctx)?;
         let raw_flags = attr.flags.to_raw_flags();
         enforce_immutable_guard(raw_flags)?;
-        if (mode & FALLOC_FL_PUNCH_HOLE) != 0 {
+        if op == Op::Punch {
             enforce_append_only_write_guard(raw_flags, false)?;
         }
         let engine_start = std::time::Instant::now();
-        let is_hole_or_zero =
-            (mode & FALLOC_FL_PUNCH_HOLE) != 0 || (mode & FALLOC_FL_ZERO_RANGE) != 0;
+        let is_hole_or_zero = matches!(op, Op::Punch | Op::Zero { .. });
         let old_size = attr.posix.size;
         if diagnostic {
             eprintln!(
@@ -7734,7 +7732,7 @@ impl FuseVfsAdapter {
                     );
                 }
                 self.invalidate_caches_after_engine_data_mutation(ino, offset, length);
-            } else if mode & FALLOC_FL_KEEP_SIZE == 0 {
+            } else if op == Op::Allocate {
                 let end = offset.saturating_add(length);
                 if end > old_size {
                     self.invalidate_caches_after_engine_data_mutation(
@@ -18503,7 +18501,7 @@ mod tests {
     }
 
     #[test]
-    fn vfs_adapter_dispatch_fallocate_punch_hole_without_keep_size_einval() {
+    fn vfs_adapter_dispatch_fallocate_punch_hole_without_keep_size_eopnotsupp() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();
         let (inode, adapter_fh, _) = create_adapter_file_handle(
@@ -18513,8 +18511,7 @@ mod tests {
             libc::O_RDWR as u32,
         );
 
-        // FALLOC_FL_PUNCH_HOLE requires FALLOC_FL_KEEP_SIZE per POSIX;
-        // passing PUNCH_HOLE alone is an invalid mode combination.
+        // Linux rejects PUNCH_HOLE without KEEP_SIZE before touching the file.
         assert_eq!(
             fixture.adapter.dispatch_fallocate_file(
                 &ctx,
@@ -18524,7 +18521,7 @@ mod tests {
                 0,
                 4096,
             ),
-            Err(Errno::EINVAL)
+            Err(Errno::EOPNOTSUPP)
         );
     }
 
