@@ -68,6 +68,11 @@ impl Encoded {
         for offset in offsets {
             file.write_all_at(pair, offset)?;
         }
+        // A replayable member's name and size were made durable at create.
+        // Flush the written bytes and the extent metadata needed to read them.
+        #[cfg(target_os = "linux")]
+        file.sync_data()?;
+        #[cfg(not(target_os = "linux"))]
         file.sync_all()?;
         let mut check = [0; 2 * FRAME_BYTES];
         for offset in offsets {
