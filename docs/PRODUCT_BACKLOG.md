@@ -1661,6 +1661,18 @@ The backing files were on QA-host tmpfs with QEMU caching disabled. This
 covers guest-kernel restart after a clean writer return, not host power loss,
 an interrupted write, installed package, matched OpenZFS or physical RNICs.
 
+Using the exact same CLI and seed, separate eight-block runs also passed
+live cold read after elected-voter loss, orderly queued writer handoff, and
+peer-only RoCEv2 cut with explicit busy and queued withdrawal. The peer cut
+dropped 80 source datagrams; the reader returned, but the uncertain SEND
+kept the source grant pinned. Fault console archive SHA-256:
+`973f9d3ee931370b5e4c28ec40da35e0337212ecff56484876bac5f456ba3a2b`.
+
+**Taken — session nine:** exercise a real retained Linux block opener through
+failed drain on the clustered reader CLI. Verify the fence against a distinct
+enrolled writer. This does not claim ordinary ublk detach, recovery of a
+stranded grant, or writer-operation reply recovery.
+
 ### Unreleased cutover and removal of unused paths
 
 **Taken — cleanup agent:** Remove the unused multi-hop transport routing
