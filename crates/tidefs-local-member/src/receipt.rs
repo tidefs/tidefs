@@ -432,6 +432,17 @@ impl ReceiptSession {
         })
     }
 
+    /// One file-wide barrier for a bounded, private software batch. The
+    /// caller still has to admit and drain each exact Join before publication.
+    fn persist_software_batch(
+        &mut self,
+        sync: impl FnOnce(&File) -> io::Result<()>,
+    ) -> Result<Vec<(WriteBinding, LocalReceipt)>, Error> {
+        use std::os::unix::fs::FileExt;
+        use tidefs_canonical_frame::verify;
+        include!("write_software_batch.inc")
+    }
+
     /// One-past published and one-past consumed positions, not operation IDs.
     pub fn command_positions(&self) -> (u64, u64) {
         self.commands.positions()

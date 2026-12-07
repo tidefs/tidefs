@@ -1409,6 +1409,31 @@ impl LocalPool {
             return Err(Error::ProfileLimit);
         }
         self.reserve_marked(updates.len() as u64 + 3, retained)?;
+        let pool = self.member.member.identity.pool;
+        let end = self.member.member.layout.backup();
+        let lifecycle = self.member.head.expect("initialized pool").1.lifecycle;
+        if self.member.can_batch(updates.len() + 3) {
+            let mut batch = self.member.software_batch(updates.len() + 3);
+            for (ord, bytes) in updates {
+                v.chunks
+                    .insert(ord, batch.stage(key(id, Kind::Data, ord, g), &bytes)?);
+            }
+            v.manifest = batch.stage(key(id, Kind::Metadata, 0, g), &encode_map(&v.chunks)?)?;
+            let catalog = batch.stage(
+                PoolTree::Catalog.key(pool, g),
+                &encode_catalog(&edit.catalog)?,
+            )?;
+            let free = encode_allocator(batch.allocator_frontier(), end)?;
+            let allocator = batch.stage(PoolTree::Allocator.key(pool, g), &free)?;
+            batch.finish()?;
+            let stamp = self.member.publish_root(RootSet {
+                catalog,
+                lifecycle,
+                allocator,
+            })?;
+            self.catalog = edit.catalog;
+            return Ok(stamp);
+        }
         for (ord, bytes) in updates {
             v.chunks.insert(
                 ord,
