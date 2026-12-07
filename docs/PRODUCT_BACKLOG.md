@@ -97,6 +97,12 @@ it does not establish kernel, media, carrier, or performance behavior.
 
 ### Local filesystem: repeat the source-tree gate
 
+**Taken — locking audit (snajpagent, documentation only):** Trace lock scope,
+blocking work, fencing, and starvation across local and clustered carriers.
+Keep the audit cursor and design alternatives in `docs/design/locking-audit.md`.
+This does not claim implementation work in the mounted read, write, or
+clustered paths.
+
 The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
 and the exact fsynced sentinel on a two-member, 2 GiB-per-member loop mirror.
 It passed after FUSE owner `SIGKILL` and a second time after clean export and
@@ -1876,8 +1882,8 @@ authority unchanged; no new format, journal, replication, or write path.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the hash-partitioned B+tree wrapper left
-by the retired namespace package. Keep the shared tree and on-disk formats.
+TODO (parked): Remove the unused hash-partitioned B+tree wrapper left by the
+retired namespace package. Keep the shared tree and on-disk formats.
 
 Removed the unused cache-core userspace prefetch prototype. Pool reads,
 kernel readahead, and cache budget categories are unchanged.
