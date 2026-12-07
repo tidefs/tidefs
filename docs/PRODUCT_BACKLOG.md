@@ -1381,6 +1381,9 @@ ownership in this slice.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused transport vectored-write helper.
+Keep the live send drainer, queue ordering, and backpressure.
+
 Removed the unused transport dedup filter. Live session replay checks and
 dispatch paths are unchanged.
 
