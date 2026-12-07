@@ -84,11 +84,15 @@ fn direct_consumer() {
     }
     let minority = std::env::var_os("TIDEFS_TEST_MINORITY").is_some();
     let disconnect = std::env::var_os("TIDEFS_TEST_PEER_DISCONNECT").is_some();
-    if disconnect || minority || std::env::var_os("TIDEFS_TEST_RETIRED_SOURCE").is_some() {
+    let refused = std::env::var_os("TIDEFS_TEST_REFUSED_DIAL").is_some();
+    if disconnect || minority || refused || std::env::var_os("TIDEFS_TEST_RETIRED_SOURCE").is_some()
+    {
         let expected = fs::read("expected").unwrap();
         dev.read_exact_at(&mut b.0, 5 * 4096).unwrap();
         assert_eq!(blake3::hash(&b.0).as_bytes(), expected.as_slice());
-        let cut = if disconnect {
+        let cut = if refused {
+            7
+        } else if disconnect {
             5
         } else if minority {
             3
@@ -118,20 +122,21 @@ fn direct_consumer() {
         assert_eq!(blake3::hash(&b.0).as_bytes(), expected.as_slice());
         assert_eq!(dev.read_at(&mut b.0, 7 * 4096).unwrap(), 4096);
         assert_eq!(b.0, [0; 4096]);
-        if minority {
+        if minority || refused {
             b.0.fill(0x55);
             assert_eq!(
                 dev.read_at(&mut b.0, 4096).unwrap_err().raw_os_error(),
                 Some(libc::EIO)
             );
             assert_eq!(b.0, [0x55; 4096]);
-            assert_eq!(control(4).unwrap(), 4);
+            let resume = if refused { 8 } else { 4 };
+            assert_eq!(control(resume).unwrap(), resume);
             assert_eq!(dev.read_at(&mut b.0, 4096).unwrap(), 4096);
             assert_eq!(
                 blake3::hash(&b.0).as_bytes(),
                 fs::read("earlier").unwrap().as_slice()
             );
-            println!("owned ublkb{n}: two cold reads refused under minority; fresh RXE fill after quorum restored");
+            println!("owned ublkb{n}: two cold reads failed; same descriptor verified a fresh RXE fill after control {resume}");
         }
         println!("owned ublkb{n}: cold miss returned EIO without copying; same fd then served verified block and hole");
         return;
@@ -196,6 +201,11 @@ fn request_writer() -> io::Result<()> {
     TcpStream::connect_timeout(&"192.0.2.1:19102".parse().unwrap(), Duration::from_secs(3))?
         .write_all(&[1])
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "two private guests: refuse cold reads until the frame listener reopens"]
+async fn refused_dial_sink() {
+    run_block_sink(Profile::RefusedDial).await
+}
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Profile {
     Ordinary,
@@ -203,6 +213,7 @@ enum Profile {
     MidRead,
     Retired,
     Minority,
+    RefusedDial,
     Disconnect,
     Unsent,
 }
@@ -277,6 +288,9 @@ async fn run_block_sink(profile: Profile) {
     let cache = Arc::new(VolumeCache::default());
     if mid_read {
         cache.set_frame_limit(1).unwrap();
+    } else if peer_failure || profile == Profile::RefusedDial {
+        // Block probing may already have read the cold sector. Keep just the warm sector.
+        cache.set_frame_limit(2).unwrap();
     }
     let src = Scope {
         holder: [45; 16],
@@ -415,6 +429,9 @@ async fn run_block_sink(profile: Profile) {
     if peer_failure {
         command.env("TIDEFS_TEST_PEER_DISCONNECT", "1");
     }
+    if profile == Profile::RefusedDial {
+        command.env("TIDEFS_TEST_REFUSED_DIAL", "1");
+    }
     if profile == Profile::Minority {
         command.env("TIDEFS_TEST_MINORITY", "1");
     }
@@ -540,6 +557,10 @@ async fn run_block_sink(profile: Profile) {
     let (_, slot) = exact(async |id| c.finish_return(id, &p).await).await;
     if peer_failure {
         println!("two kernels: peer failure stopped the device before writer recall; return {slot} required consumer confirmation");
+        return;
+    }
+    if profile == Profile::RefusedDial {
+        println!("two kernels: refused peer dial left the reader attached until recall and committed return {slot}");
         return;
     }
     if profile == Profile::Minority {
