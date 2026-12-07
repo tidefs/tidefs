@@ -343,3 +343,59 @@ fn default_mount_adds_a_missing_root_and_preserves_a_named_filesystem() {
     }
     fs::remove_dir_all(work).unwrap();
 }
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn direct_sync_writes_survive_owner_crash() {
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    use std::os::unix::process::ExitStatusExt;
+
+    #[repr(align(4096))]
+    struct Block([u8; 4096]);
+
+    let work = tempfile::tempdir().unwrap().keep();
+    let old = [0x39; 4096];
+    let new = Block([0xa5; 4096]);
+    let cases = [
+        ("direct", libc::O_DIRECT, &old),
+        ("buffered-sync", libc::O_SYNC, &new.0),
+        ("direct-sync", libc::O_DIRECT | libc::O_SYNC, &new.0),
+        ("direct-dsync", libc::O_DIRECT | libc::O_DSYNC, &new.0),
+    ];
+    let mut found = Vec::new();
+    for (name, flags, expected) in cases {
+        let mut pool = Pool::new(&work, name);
+        assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+        pool.mount_again(&[]);
+        let path = pool.mount.join("file");
+        let seed = File::create(&path).unwrap();
+        seed.write_all_at(&old, 0).unwrap();
+        seed.sync_all().unwrap();
+        drop(seed);
+        pool.export();
+        pool.mount_again(&[]);
+        let file = File::options()
+            .write(true)
+            .custom_flags(flags)
+            .open(&path)
+            .unwrap();
+        assert_eq!(file.write_at(&new.0, 0).unwrap(), new.0.len(), "{name}");
+        // Force owner death before close can publish the write independently.
+        let owner = pool.child.as_mut().unwrap();
+        assert!(owner.try_wait().unwrap().is_none());
+        owner.kill().unwrap();
+        assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
+        pool.child.take();
+        drop(file);
+        success(Command::new("umount").arg(&pool.mount).output().unwrap());
+        pool.mount_again(&["--read-only"]);
+        let actual = fs::read(&path).unwrap();
+        success(Command::new("umount").arg(&pool.mount).output().unwrap());
+        assert!(pool.child.take().unwrap().wait().unwrap().success());
+        if actual != expected.as_slice() {
+            found.push(name);
+        }
+    }
+    fs::remove_dir_all(work).unwrap();
+    assert!(found.is_empty(), "wrong bytes after owner crash: {found:?}");
+}
