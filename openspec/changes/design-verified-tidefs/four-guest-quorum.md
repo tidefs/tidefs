@@ -187,6 +187,15 @@ waiting ticket.
    It reads the original random block, commits a new write, and recovers that
    write's exact receipt directly from each voter.
 
+The writer also inspects its ticket before shutdown and after reopening. The
+lone voter can replay the old write but returns an error for `writer_wait`.
+Once a quorum is back, the writer inspects the original ticket **before**
+retrying the queue or refreshing the recall. Its report still names the same
+reader, incarnation and grant, with recall requested. Local drain leaves that
+row in place. After the committed return, the report is present with no
+blockers; after writer activation, the ticket is absent. Neither an error nor
+an absent ticket is evidence of an empty blocker list.
+
 Use the provisioning and private-link procedure above. Build guest 4 to run
 `process_trio::four_guest::client::restart::all_disks`. Include `virtio_blk`
 and ext4 in the voter initrds. For each slot N, supply both `guestN.gz` (runs

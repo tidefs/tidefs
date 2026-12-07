@@ -153,13 +153,7 @@ async fn rotate() {
         RecallPoll::Draining
     ));
     let before_cut = wc.writer_wait(cut, &w, abandoned).await.unwrap().unwrap();
-    let blocker = tidefs_delegation_rpc::authority::BlockingGrant {
-        holder: ro.scope.holder,
-        incarnation: ro.scope.incarnation,
-        serial: ro.serial,
-        mode: Access::Read,
-        recall_requested: true,
-    };
+    let blocker = recalled_reader(ro);
     assert_eq!(before_cut.blockers, [blocker]);
     switch("ROTATE", cut);
     let b = others(cut);

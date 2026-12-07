@@ -2,6 +2,16 @@
 use super::*;
 use tidefs_delegation_rpc::{CacheReadError, VolumeCache};
 use tidefs_pool_log::write_rpc::{QueueResult, RecallPoll};
+fn recalled_reader(o: GrantOffer) -> tidefs_delegation_rpc::authority::BlockingGrant {
+    assert_eq!(o.mode, Access::Read);
+    tidefs_delegation_rpc::authority::BlockingGrant {
+        holder: o.scope.holder,
+        incarnation: o.scope.incarnation,
+        serial: o.serial,
+        mode: o.mode,
+        recall_requested: true,
+    }
+}
 pub(super) async fn live<T>(
     ids: &[u64],
     mut call: impl AsyncFnMut(u64) -> std::io::Result<T>,
