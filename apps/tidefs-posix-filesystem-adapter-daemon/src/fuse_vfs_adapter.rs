@@ -6189,16 +6189,9 @@ impl FuseVfsAdapter {
                     return Err(errno);
                 }
             }
-            // O_SYNC / O_DSYNC durability (A11/A16 sync-edge gap):
-            // when the file descriptor was opened with O_SYNC or O_DSYNC,
-            // flush dirty data through the engine and commit to storage
-            // before replying to the kernel.  The non-cached path below
-            // handles this via dispatch_fsync_file; we mirror it here
-            // for the writeback-cached path so synchronous writes are
-            // durable regardless of cache mode.
-            // O_DIRECT writes bypass adapter page-cache staging above; explicit
-            // O_SYNC/O_DSYNC remains the durability boundary here.
-            if !posix_direct_io {
+            // A direct write bypasses the page cache, not a requested sync.
+            // Keep the fallback handle live until the barrier completes.
+            if !posix_direct_io || written > 0 {
                 if let Some(datasync) = sync_datasync {
                     drop(write_cache_reconciliation_guard);
                     let sync_result =
@@ -6300,12 +6293,9 @@ impl FuseVfsAdapter {
                 self.invalidate_inode_metadata_local(ino);
             }
 
-            // O_SYNC / O_DSYNC durability: when the file descriptor was opened
-            // with O_SYNC or O_DSYNC, each write must be durable before the
-            // syscall returns to userspace (POSIX synchronous I/O semantics).
-            // O_DIRECT writes bypass adapter page-cache staging above; explicit
-            // O_SYNC/O_DSYNC remains the durability boundary here.
-            if !posix_direct_io && write_result.is_ok() {
+            // O_SYNC and O_DSYNC apply to direct writes too. An empty direct
+            // write is a no-op; an engine error must not trigger a barrier.
+            if matches!(write_result, Ok(written) if !posix_direct_io || written > 0) {
                 if let Some(datasync) = sync_datasync {
                     drop(write_cache_reconciliation_guard);
                     self.dispatch_fsync_file(ctx, ino, fh, datasync)?;
