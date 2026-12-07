@@ -17545,6 +17545,62 @@ mod mutation_reopen_fence_tests {
     }
 
     #[test]
+    fn mounted_writeback_capacity_refusal_keeps_accepted_inodes_for_exact_retry() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut fs = LocalFileSystem::open(root.path()).expect("open filesystem");
+        fs.create_file("/guard", DEFAULT_FILE_PERMISSIONS).unwrap();
+        fs.write_file("/guard", 0, b"already durable").unwrap();
+        fs.fsync_all().unwrap();
+        fs.set_auto_commit(false).unwrap();
+        fs.set_write_buffer_flush_threshold_bytes(2 << 20).unwrap();
+        let first = fs.create_file("/first", DEFAULT_FILE_PERMISSIONS).unwrap();
+        fs.write_file("/first", 0, b"earlier accepted data")
+            .unwrap();
+        let second = fs.create_file("/second", DEFAULT_FILE_PERMISSIONS).unwrap();
+        let bytes = vec![0x4d; 1 << 20];
+        let accepted = fs.write_file("/second", 0, &bytes).unwrap();
+        let before = fs.selected_committed_root_summary().unwrap();
+
+        fs.store.pool_mut().set_low_watermark_bytes(u64::MAX);
+        assert!(matches!(
+            fs.sync_inode(second.inode_id),
+            Err(FileSystemError::Store(StoreError::NoSpace))
+        ));
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), before);
+        assert_eq!(
+            fs.inode(second.inode_id).unwrap().data_version,
+            accepted.data_version
+        );
+        assert_eq!(fs.read_file("/second").unwrap(), bytes);
+        assert_eq!(
+            fs.inode(first.inode_id).unwrap().size,
+            b"earlier accepted data".len() as u64
+        );
+        assert_eq!(fs.read_file("/first").unwrap(), b"earlier accepted data");
+        assert_eq!(fs.read_file("/guard").unwrap(), b"already durable");
+        assert!(matches!(
+            fs.flush_write_buffer(second.inode_id),
+            Err(FileSystemError::Store(StoreError::NoSpace))
+        ));
+
+        fs.store.pool_mut().set_low_watermark_bytes(0);
+        fs.close_mounted()
+            .expect("close commits accepted writes after retry");
+        drop(fs);
+        let reopened = LocalFileSystem::open(root.path()).unwrap();
+        assert_eq!(reopened.read_file("/guard").unwrap(), b"already durable");
+        assert_eq!(
+            reopened.read_file("/first").unwrap(),
+            b"earlier accepted data"
+        );
+        assert_eq!(reopened.read_file("/second").unwrap(), bytes);
+        assert_eq!(
+            reopened.inode(second.inode_id).unwrap().data_version,
+            accepted.data_version
+        );
+    }
+
+    #[test]
     fn external_mutation_deadline_fences_the_existing_local_gate() {
         let root = tempfile::tempdir().expect("tempdir");
         let mut fs = LocalFileSystem::open(root.path()).expect("open filesystem");
