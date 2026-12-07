@@ -126,7 +126,6 @@ pub mod roster_leave_notify;
 pub mod roster_notify;
 pub mod roster_session_bridge;
 pub mod roster_sync;
-pub mod seed_discovery;
 // Re-exports
 pub use backend_disclosure::BackendDisclosure;
 pub use checkpoint_persistence::CheckpointPersistence;
@@ -216,9 +215,6 @@ pub use roster_session_bridge::{RosterSessionHandle, SessionReady, TransportSess
 pub use runtime::{
     MembershipRuntime, PeerPlacementVersionObservation, PendingTransition,
     PlacementVersionConvergence, RuntimeTickResult,
-};
-pub use seed_discovery::{
-    DiscoveredSeed, SeedDiscovery, SeedDiscoveryConfig, SeedDiscoveryError, SeedFailureReason,
 };
 pub use send_gate::MembershipSendGate;
 pub use session_binding::{

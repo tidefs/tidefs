@@ -54,7 +54,7 @@ Use this crate when working on live membership plumbing around:
   testing support.
 - `checkpoint_persistence`, `backend_disclosure`, `capability_view`,
   `connection_acceptance`, `connection_establishment`, `connection_teardown`,
-  `peer_eviction`, `reconnect_handshake`, `seed_discovery`,
+  `peer_eviction`, `reconnect_handshake`,
   `suspicion_accumulator`, `incarnation_validator`, `journal_sync_trigger`, and
   `send_gate`: focused runtime integration helpers.
 

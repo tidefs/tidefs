@@ -1706,8 +1706,8 @@ ordinary volume work, or an administrative recovery path.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused membership seed-discovery
-helper. Keep configured peer connections and the join flow.
+Removed the unused membership seed-discovery helper. Configured peer
+connections and the join flow are unchanged.
 
 Removed the unused multi-hop transport routing table. Direct peer-session
 routing and dispatch are unchanged.
