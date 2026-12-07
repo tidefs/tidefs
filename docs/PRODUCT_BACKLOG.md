@@ -53,12 +53,16 @@ it does not establish kernel, media, carrier, or performance behavior.
 
 ### Local filesystem: repeat the source-tree gate
 
-**Taken — session five:** speed up authenticated filesystem root recovery on
-ordinary FUSE reopen. A first candidate to reuse namespace indexes preserved
-exact readback but did not materially reduce startup time. Scope now includes
-the duplicate Pool placement-receipt lookup for authenticated root metadata;
-keep content validation and degraded-read policy unchanged. This excludes
-write-time placement, Pool-wide receipt inventory, idle reclaim, and reuse.
+Committed filesystem metadata now uses one Pool placement-receipt selection
+instead of two (`9295cfa`, `4ff21df`). On Linux 7.0.0-44, matched read-only
+reopens of the same single-member image took 3.99–4.02 s before the change
+and 3.79–3.82 s after it. The exact landed CLI reopened in 3.82 s after a
+writer `SIGKILL` following explicit file and directory fsync. It verified
+17,314 paths, modes, link targets and 88,510,127 file bytes, rejected a wrong
+authentication key before mounting, and left the member unchanged. The Pool
+regression also rejects receiptless bytes and keeps the existing replica
+fallback. This measures a Linux source-tree subset, not a full-tree result,
+a power cut, or OpenZFS parity.
 
 Mounted idle reclaim now checks authenticated objects in slices and releases
 the Pool owner between them. The completed protection set is scoped to the
