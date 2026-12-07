@@ -986,6 +986,11 @@ snapshot bytes, passed scrub, and preserved a new mirrored write. The
 physical power loss, every possible rebuild cut, erasure coding, or clustered
 recovery.
 
+**Taken — local operator delivery:** add `rm` aliases to existing removal
+commands and consistent single/all property inspection for local pools,
+datasets, and devices. Surface only existing authoritative measurements as
+read-only properties; no counters, storage changes, or extra I/O scans.
+
 `tidefsctl dataset defrag` routes a filesystem name to its exact writable
 mounted owner, including a child mounted alongside the root. It merges
 compatible extent-map entries, not physical blocks. The existing path-based
