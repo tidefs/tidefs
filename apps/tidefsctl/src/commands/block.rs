@@ -1198,24 +1198,28 @@ fn finish_import_setup_error(
 
 fn handle_detach(device_id: u32) -> Result<(), String> {
     let _guard = super::authz::require_local_only("block detach");
+    detach_at_control(device_id, Path::new("/dev/ublk-control"))
+}
 
+fn detach_at_control(device_id: u32, control_path: &Path) -> Result<(), String> {
     use std::fs::OpenOptions;
     use std::os::fd::AsFd;
     use std::os::unix::fs::FileTypeExt;
 
-    let control_path = "/dev/ublk-control";
-
     let meta = std::fs::metadata(control_path)
-        .map_err(|e| format!("cannot access {control_path}: {e}"))?;
+        .map_err(|e| format!("cannot access {}: {e}", control_path.display()))?;
     if !meta.file_type().is_char_device() {
-        return Err(format!("{control_path} is not a character device"));
+        return Err(format!(
+            "{} is not a character device",
+            control_path.display()
+        ));
     }
 
     let control_fd = OpenOptions::new()
         .read(true)
         .write(true)
         .open(control_path)
-        .map_err(|e| format!("cannot open {control_path}: {e}"))?;
+        .map_err(|e| format!("cannot open {}: {e}", control_path.display()))?;
 
     use tidefs_block_volume_adapter_ublk_control_runtime::{issue_del_dev, UblkControlDelDevInput};
 
@@ -1409,8 +1413,14 @@ mod block_path_tests {
 
     #[test]
     fn block_detach_rejects_missing_control_device() {
-        let result = handle_detach(0);
-        assert!(result.is_err());
+        // A host can have a real device 0. Never submit DEL_DEV to test a missing node.
+        let dir = tempfile::tempdir().unwrap();
+        let absent = dir.path().join("ublk-control");
+        let err = detach_at_control(0, &absent).unwrap_err();
+        assert!(
+            err.starts_with(&format!("cannot access {}:", absent.display())),
+            "{err}"
+        );
     }
 
     #[test]
