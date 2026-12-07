@@ -441,6 +441,10 @@ impl Walk<'_> {
         self.logical(p)?;
         Ok(include!("read_shared_frame.inc"))
     }
+    fn verify_local_data(&mut self, p: FramePlacement) -> Result<(), Error> {
+        include!("verify_shared_data.inc")
+    }
+
     fn logical(&mut self, p: FramePlacement) -> Result<(), Error> {
         let k = p.frame.key;
         let identity = (
@@ -491,8 +495,8 @@ impl Walk<'_> {
                 self.retained.external = include!("authority_mark.in");
                 self.logical(p)?;
                 self.reader.read_frame(&p)?;
-            } else if self.shared_frame(p)? {
-                self.reader.read_frame(&p)?;
+            } else {
+                self.verify_local_data(p)?;
             }
             chunks.insert(ordinal, p);
         }
