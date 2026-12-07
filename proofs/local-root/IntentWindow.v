@@ -85,3 +85,32 @@ Proof. unfold eligible. now rewrite andb_true_iff, Nat.eqb_eq. Qed.
 Definition may_ack written synced exact : bool := written && synced && exact.
 Theorem may_ack_exact w s e : may_ack w s e = true <-> w = true /\ s = true /\ e = true.
 Proof. unfold may_ack. rewrite !andb_true_iff. tauto. Qed.
+
+(* The cold scanner advances only through a prefix for the exact base. It
+   rejects any authentic later record following a missing slot. *)
+Definition accepts_slot (gap : bool) := negb gap.
+Theorem no_record_after_gap gap : accepts_slot gap = true -> gap = false.
+Proof. now destruct gap. Qed.
+
+Definition position (base limit index : nat) := (base mod 2) * limit + index.
+Theorem within_window base limit index : index < limit -> position base limit index < 2 * limit.
+Proof.
+  unfold position. pose proof (Nat.mod_upper_bound base 2 ltac:(discriminate)) as B.
+  intros I. destruct (base mod 2) as [|[|r]]; simpl; lia.
+Qed.
+Theorem same_base_unique base limit i j : position base limit i = position base limit j -> i = j.
+Proof. unfold position; lia. Qed.
+Theorem adjacent_window_distinct base limit i j : i < limit -> j < limit ->
+  position base limit i <> position (S base) limit j.
+Proof.
+  unfold position. intros I J; pose proof (Nat.mod_upper_bound base 2 ltac:(discriminate)) as B.
+  replace (S base) with (base + 1) by lia. rewrite (Nat.Div0.add_mod base 1 2).
+  destruct (base mod 2) as [|[|r]]; try lia; simpl; lia.
+Qed.
+
+From Stdlib Require Import Strings.String.
+Local Open Scope string_scope.
+Definition rust_slot := "!gap".
+Definition rust_intent_offset := "START + ((g % 2) * LIMIT as u64 + n as u64) * SLOT as u64".
+Redirect "intent-accept-slot" Eval vm_compute in rust_slot.
+Redirect "intent-offset" Eval vm_compute in rust_intent_offset.

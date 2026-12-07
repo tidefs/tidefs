@@ -25,9 +25,9 @@ pub(super) struct Batch {
     pub writes: Vec<Write>,
 }
 
-fn position(base: NonZeroU64, n: usize) -> u64 {
+fn position(g: u64, n: usize) -> u64 {
     debug_assert!(n < LIMIT);
-    START + ((base.get() % 2) * LIMIT as u64 + n as u64) * SLOT as u64
+    include!("intent_offset.inc")
 }
 
 fn word(bytes: &Image, at: usize) -> u64 {
@@ -60,7 +60,7 @@ impl Batch {
         bytes[PAYLOAD..CHECKSUM].copy_from_slice(&w.bytes);
         let digest = blake3::hash(&bytes[..CHECKSUM]);
         bytes[CHECKSUM..CHECKSUM + 32].copy_from_slice(digest.as_bytes());
-        let at = position(self.base.generation, n);
+        let at = position(self.base.generation.get(), n);
         let offsets = [r.layout.backup() + at, at];
         for offset in offsets {
             r.file.write_all_at(&bytes, offset)?;
@@ -91,7 +91,7 @@ impl Batch {
         for bank in 0..2 {
             let mut gap = false;
             for n in 0..LIMIT {
-                let at = START + (bank * LIMIT as u64 + n as u64) * SLOT as u64;
+                let at = position(bank, n);
                 let mut selected = None;
                 for offset in [at, r.layout.backup() + at] {
                     let mut image = [0; SLOT];
@@ -132,7 +132,7 @@ impl Batch {
                     gap = true;
                     continue;
                 };
-                if gap {
+                if !include!("intent_accept_slot.inc") {
                     return Err(Error::InvalidVolumeIntent);
                 }
                 let dataset = DatasetId(image[80..96].try_into().unwrap());
