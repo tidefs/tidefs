@@ -1722,6 +1722,12 @@ read grant returned on the minority. Console archive SHA-256:
 `c6e0100293ea5497cb62f17ae3e957b0ff531a0f94e721fd928b0d229deed407`.
 This does not cover recovery of those grants or warm-cache reads in minority.
 
+**Taken — session nine:** repeat the paired 64 MiB direct synchronous 4 KiB
+workload on the current canonical clustered CLI and a three-way OpenZFS
+zvol. Keep quorum durability, verify all 1,024 blocks on both sides, and
+report any host or topology limitation. This is measurement, not ownership
+of the journal or Pool write-path changes.
+
 ### Unreleased cutover and removal of unused paths
 
 Removed the unused scrub corruption collector. The scrub worker and durable
