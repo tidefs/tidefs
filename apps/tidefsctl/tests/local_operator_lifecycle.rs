@@ -628,7 +628,10 @@ fn dataset_defrag_targets_the_exact_writable_mounted_filesystem() {
     json(pool.create().arg("--mountpoint").arg(&pool.mount));
     let named = format!("{}/play", pool.name);
     let volume = format!("{}/disk", pool.name);
-    success(ctl().args(["ds", "mk", "fs", &named]).output().unwrap());
+    success(
+        ctl().args(["ds", "mk", "fs", &named, "--no-mount"])
+            .output().unwrap(),
+    );
     success(
         ctl().args(["dataset", "create", "volume", &volume, "--size", "1048576"])
             .output().unwrap(),
@@ -650,10 +653,14 @@ fn dataset_defrag_targets_the_exact_writable_mounted_filesystem() {
     check_refusal(&volume, "is not a filesystem");
     check_refusal(&format!("{}/missing", pool.name), "does not exist");
 
-    pool.export();
-    pool.mount_again(&["--filesystem", "play"]);
-    fs::create_dir(pool.mount.join("nested")).unwrap();
-    let path = pool.mount.join("nested/data");
+    let child_mount = work.path().join("child-mount");
+    fs::create_dir(&child_mount).unwrap();
+    success(
+        ctl().args(["pool", "mount", &pool.name]).arg(&child_mount)
+            .args(["--filesystem", "play"]).output().unwrap(),
+    );
+    fs::create_dir(child_mount.join("nested")).unwrap();
+    let path = child_mount.join("nested/data");
     let file = File::create(&path).unwrap();
     let mut expected = vec![0; (3 << 16) + 4096];
     expected[..4096].fill(0x51);
@@ -662,14 +669,15 @@ fn dataset_defrag_targets_the_exact_writable_mounted_filesystem() {
     file.write_all_at(&expected[3 << 16..], 3 << 16).unwrap();
     file.sync_all().unwrap();
     drop(file);
-    check_refusal(&pool.name, "is not mounted");
     check_success(&named);
+    check_success(&pool.name);
     assert_eq!(fs::read(&path).unwrap(), expected);
 
     pool.export();
     pool.mount_again(&["--filesystem", "play", "--read-only"]);
     check_refusal(&named, "cannot defragment");
-    assert_eq!(fs::read(path).unwrap(), expected);
+    check_refusal(&pool.name, "is not mounted");
+    assert_eq!(fs::read(pool.mount.join("nested/data")).unwrap(), expected);
     success(Command::new("umount").arg(&pool.mount).output().unwrap());
     assert!(pool.child.take().unwrap().wait().unwrap().success());
 }

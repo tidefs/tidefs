@@ -1851,6 +1851,25 @@ mod tests {
     }
 
     #[test]
+    fn all_create_and_list_verbs_expose_the_same_shortcuts() {
+        fn check(command: &clap::Command, parent: &str) {
+            for subcommand in command.get_subcommands() {
+                let path = format!("{parent} {}", subcommand.get_name());
+                let alias = match subcommand.get_name() {
+                    "create" => Some("mk"),
+                    "list" => Some("ls"),
+                    _ => None,
+                };
+                if let Some(alias) = alias {
+                    assert!(subcommand.get_visible_aliases().any(|name| name == alias), "{path} must expose {alias}");
+                }
+                check(subcommand, &path);
+            }
+        }
+        check(&Cli::command(), "tidefsctl");
+    }
+
+    #[test]
     fn cli_exposes_dataset_commands_and_parses_pool_key_rotation() {
         use clap::Parser;
         let root = Cli::command();
