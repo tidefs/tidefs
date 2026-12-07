@@ -18880,16 +18880,21 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
-    fn unlink_last_link_inserts_orphan() {
+    fn closed_last_link_unlink_does_not_leave_an_orphan() {
         let (_root, mut fs) = make_test_fs("oi_test_unlink").expect("open");
+        fs.stop_background_scheduler();
         fs.create_file("/orphan_test_file", 0o644)
             .expect("create_file");
+        fs.set_auto_commit(false).unwrap();
         fs.unlink("/orphan_test_file").expect("unlink");
-        assert!(
-            !fs.orphan_index.lock().unwrap().is_empty(),
-            "orphan index should contain the unlinked inode"
-        );
-        assert_eq!(fs.orphan_index.lock().unwrap().len(), 1);
+        assert!(fs.orphan_index.lock().unwrap().is_empty());
+        assert!(fs.reclaim_queue_depth() > 0);
+        fs.do_commit().unwrap();
+        assert!(!fs
+            .store
+            .pool()
+            .raw_primary_store()
+            .contains_key(fs.object_keyspace().orphan_index()));
     }
 
     #[test]
@@ -18903,7 +18908,7 @@ mod orphan_index_integration_tests {
             "nlink still 1, no orphan"
         );
         fs.unlink("/file_a").expect("unlink");
-        assert!(!fs.orphan_index.lock().unwrap().is_empty(), "now orphaned");
+        assert!(fs.orphan_index.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -18917,7 +18922,8 @@ mod orphan_index_integration_tests {
         for i in 0..100u64 {
             let path = format!("/file_{i}");
             fs.create_file(&path, 0o644).expect("create_file");
-            fs.unlink(&path).expect("unlink");
+            fs.unlink_child_retaining_inode(ROOT_INODE_ID, &path.as_bytes()[1..], &path)
+                .expect("unlink with an open reference");
         }
         assert_eq!(fs.orphan_index.lock().unwrap().len(), 100);
         assert!(
@@ -20713,9 +20719,8 @@ mod orphan_index_integration_tests {
         assert!(fs.orphan_index.lock().unwrap().is_empty());
 
         fs.unlink("/linked.txt").expect("unlink linked");
-        assert!(!fs.orphan_index.lock().unwrap().is_empty());
-        fs.cleanup_orphans().expect("clean orphan marker");
         assert!(fs.orphan_index.lock().unwrap().is_empty());
+        assert!(fs.stat("/linked.txt").is_err());
     }
 
     #[test]
@@ -21297,7 +21302,8 @@ mod orphan_index_integration_tests {
         {
             let mut fs = LocalFileSystem::open(&root).expect("open");
             let inode_rec = fs.create_file("/doomed", 0o644).expect("create_file");
-            fs.unlink("/doomed").expect("unlink");
+            fs.unlink_child_retaining_inode(ROOT_INODE_ID, b"doomed", "/doomed")
+                .expect("unlink with an open reference");
             assert!(!fs.orphan_index.lock().unwrap().is_empty());
             assert!(
                 fs.orphan_index
@@ -21332,7 +21338,8 @@ mod orphan_index_integration_tests {
             for i in 1..=5u64 {
                 let path = format!("/file_{i}");
                 fs.create_file(&path, 0o644).expect("create_file");
-                fs.unlink(&path).expect("unlink");
+                fs.unlink_child_retaining_inode(ROOT_INODE_ID, &path.as_bytes()[1..], &path)
+                    .expect("unlink with an open reference");
             }
             assert_eq!(fs.orphan_index.lock().unwrap().len(), 5);
         }
@@ -21360,7 +21367,8 @@ mod orphan_index_integration_tests {
             for i in 1..=count {
                 let path = format!("/orphan_{i}");
                 fs.create_file(&path, 0o644).expect("create_file");
-                fs.unlink(&path).expect("unlink");
+                fs.unlink_child_retaining_inode(ROOT_INODE_ID, &path.as_bytes()[1..], &path)
+                    .expect("unlink with an open reference");
             }
             assert_eq!(fs.orphan_index.lock().unwrap().len(), count as usize);
         }

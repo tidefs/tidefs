@@ -2400,6 +2400,88 @@ fn mounted_retirement_omits_unlinked_payload_but_preserves_snapshot() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_closed_unlink_and_last_close_have_distinct_orphan_lifetimes() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "orphan-lifetime");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let root = File::open(&pool.mount).unwrap();
+    let scratch = pool.mount.join("scratch");
+    for i in 0..12u8 {
+        fs::write(&scratch, [i; 4096]).unwrap();
+        File::open(&scratch).unwrap().sync_all().unwrap();
+        fs::remove_file(&scratch).unwrap();
+        root.sync_all().unwrap();
+    }
+    let guard = pool.mount.join("guard");
+    fs::write(&guard, b"retained open handle").unwrap();
+    let mut handle = File::open(&guard).unwrap();
+    handle.sync_all().unwrap();
+    fs::remove_file(&guard).unwrap();
+    root.sync_all().unwrap();
+    assert!(!guard.exists());
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut handle, &mut bytes).unwrap();
+    assert_eq!(bytes, b"retained open handle");
+    drop(handle);
+    root.sync_all().unwrap();
+    drop(root);
+    pool.export();
+
+    let dir = work.path().join("inspect");
+    fs::create_dir(&dir).unwrap();
+    let runtime = PoolRuntime::open_block_devices(
+        &dir,
+        std::slice::from_ref(&pool.member),
+        &pool.name,
+        PoolRedundancyPolicy::default(),
+        &StoreOptions::default(),
+    )
+    .unwrap();
+    let raw = runtime.pool().raw_primary_store();
+    let key = tidefs_local_filesystem::orphan_index_object_key();
+    let versions = raw.version_locations_of(key);
+    assert!(
+        !versions.is_empty(),
+        "the open zero-link inode needs a recovery marker"
+    );
+    for version in versions {
+        let encoded = raw.get_at_location(version).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(encoded[..4].try_into().unwrap()),
+            1,
+            "only the retained inode belongs in the orphan index"
+        );
+    }
+    assert!(
+        !raw.contains_key(key),
+        "last close must remove the derivative marker"
+    );
+    drop(runtime);
+    // Do not allow mount-time orphan cleanup to conceal a failed last close.
+    let cold = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        &dir,
+        std::slice::from_ref(&pool.member),
+        &pool.name,
+        PoolRedundancyPolicy::default(),
+        StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]),
+        RecoveryPolicy::ReadOnly,
+    )
+    .unwrap();
+    assert_eq!(cold.stats().inode_count, 1, "only the root may remain");
+    drop(cold);
+    pool.mount_again(&["--read-only"]);
+    assert!(!scratch.exists() && !guard.exists());
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_reuse_with_snapshot_without_export() {
     use std::os::unix::fs::FileExt;
     use std::os::unix::process::ExitStatusExt;
