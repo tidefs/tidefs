@@ -329,9 +329,9 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the local filesystem checksum wrapper and
-the unused alternate implementation. Keep the existing object-store checksum
-in content reads and scrub; update the xtask source check.
+Removed the local filesystem checksum wrapper and its unused alternate
+implementation. Content reads and scrub use the same object-store checksum
+directly; the checksum format and verification rules did not change.
 
 Removed the obsolete FUSE fio package definitions. The supported development
 entry point is `nix run .#fuse-fio-benchmark`, which runs QEMU outside the

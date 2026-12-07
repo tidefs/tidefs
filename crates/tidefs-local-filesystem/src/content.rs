@@ -15,7 +15,6 @@ use tidefs_local_object_store::{
 use tidefs_types_vfs_core::InodeId;
 
 use crate::ack_receipt::{classify_read_receipt, ReadReceiptEvidence};
-use crate::checksum::{BlockChecksum, FastBlockChecksum};
 use crate::constants::*;
 use crate::dedup::DedupIndex;
 use crate::encoding::{
@@ -388,7 +387,7 @@ fn read_mounted_inline_content_scrub_block(
     let checksum_evidence = MountedContentChecksumEvidence {
         layer: MountedContentChecksumLayer::InlineContentBody,
         expected,
-        actual: FastBlockChecksum::compute(checksum_body),
+        actual: checksum64(checksum_body),
         encoded_len: checksum_body.len() as u64,
     };
     if !checksum_evidence.matches_expected() {
@@ -478,7 +477,7 @@ fn read_mounted_chunk_content_scrub_block(
     let checksum_evidence = MountedContentChecksumEvidence {
         layer: MountedContentChecksumLayer::EncodedContentChunk,
         expected: Some(chunk_ref.checksum),
-        actual: FastBlockChecksum::compute(&encoded),
+        actual: checksum64(&encoded),
         encoded_len: encoded.len() as u64,
     };
     if !checksum_evidence.matches_expected() {
@@ -3726,7 +3725,7 @@ mod tests {
         let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, 0);
         let encoded = encode_content_chunk(&record, 0, &payload, &ContentCompressionPolicy::off())
             .expect("encode mounted scrub chunk");
-        let checksum = FastBlockChecksum::compute(&encoded);
+        let checksum = checksum64(&encoded);
         store.put(key, &encoded).expect("write chunk");
         let chunk_ref = ContentChunkRef {
             chunk_index: 0,
@@ -3781,7 +3780,7 @@ mod tests {
         let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, 0);
         let encoded = encode_content_chunk(&record, 0, &payload, &ContentCompressionPolicy::off())
             .expect("encode pool scrub chunk");
-        let checksum = FastBlockChecksum::compute(&encoded);
+        let checksum = checksum64(&encoded);
         let (_, receipt) = pool
             .put_with_receipt(DeviceIoClass::Data, key, &encoded)
             .expect("write chunk through pool");
@@ -3856,7 +3855,7 @@ mod tests {
         let redirect_key =
             content_chunk_object_key_for_version(record.inode_id, record.data_version, 0);
         let redirect = crate::encoding::encode_dedup_redirect(canonical_key);
-        let checksum = FastBlockChecksum::compute(&redirect);
+        let checksum = checksum64(&redirect);
         let (_, redirect_receipt) = pool
             .put_with_receipt(DeviceIoClass::Data, redirect_key, &redirect)
             .expect("write dedup redirect through pool");
@@ -3912,7 +3911,7 @@ mod tests {
         let encoded =
             encode_content_chunk(&chunk_record, 0, &payload, &ContentCompressionPolicy::off())
                 .expect("encode retained chunk");
-        let checksum = FastBlockChecksum::compute(&encoded);
+        let checksum = checksum64(&encoded);
         store.put(key, &encoded).expect("write retained chunk");
         let chunk_ref = ContentChunkRef {
             chunk_index: 0,
@@ -3954,7 +3953,7 @@ mod tests {
         let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, 0);
         let encoded = encode_content_chunk(&record, 0, &payload, &ContentCompressionPolicy::off())
             .expect("encode stale-receipt chunk");
-        let checksum = FastBlockChecksum::compute(&encoded);
+        let checksum = checksum64(&encoded);
         let (_, receipt) = pool
             .put_with_receipt(DeviceIoClass::Data, key, &encoded)
             .expect("write through pool");

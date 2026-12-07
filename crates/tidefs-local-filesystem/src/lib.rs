@@ -287,7 +287,6 @@ mod allocation;
 pub mod background_compaction;
 mod background_orphan_reclamation;
 pub mod capacity_authority;
-mod checksum;
 mod commit_group;
 mod constants;
 mod content;

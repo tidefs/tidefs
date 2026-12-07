@@ -7,23 +7,18 @@
 //! It is consumed by the online verifier and reports corruptions that
 //! the resolver tracked by #590 can attempt to repair.
 //!
-//! This module implements the scrub pipeline using the
-//! `FastBlockChecksum` and `ProductionBlockChecksum` implementations
-//! from the checksum authority tracked by #588.
+//! Scrub uses the same content checksum as the object store.
 
 use std::collections::BTreeMap;
 
-#[cfg(test)]
-use tidefs_local_object_store::checksum64;
 use tidefs_local_object_store::pool::{
     ReplicatedReceiptEvidence, ReplicatedTargetEvidence, ReplicatedTargetReadOutcome,
 };
 use tidefs_local_object_store::{
-    DeviceIoClass, IntegrityDigest64, LocalObjectStore, ObjectKey, Pool,
+    checksum64, DeviceIoClass, IntegrityDigest64, LocalObjectStore, ObjectKey, Pool,
 };
 use tidefs_types_vfs_core::InodeId;
 
-use crate::checksum::{BlockChecksum, FastBlockChecksum};
 use crate::content::{
     read_mounted_content_scrub_block_in_keyspace, validate_content_manifest,
     MountedContentScrubReadTarget,
@@ -242,11 +237,11 @@ fn target_mounted_read_outcome(
     };
     let actual = match kind {
         ScrubBlockKind::InlineContent => match split_inline_checksum(payload) {
-            Ok((body, Some(_))) => FastBlockChecksum::compute(body),
+            Ok((body, Some(_))) => checksum64(body),
             Ok((_body, None)) => return MountedRepairTargetChecksumOutcome::NoChecksum,
             Err(_) => return MountedRepairTargetChecksumOutcome::Unreadable,
         },
-        ScrubBlockKind::ContentChunk { .. } => FastBlockChecksum::compute(payload),
+        ScrubBlockKind::ContentChunk { .. } => checksum64(payload),
         ScrubBlockKind::ContentManifest => return MountedRepairTargetChecksumOutcome::NoChecksum,
     };
     let Some(expected) = expected else {
@@ -716,7 +711,7 @@ fn inline_checksum_evidence(
         Some(MountedContentChecksumEvidence {
             layer: MountedContentChecksumLayer::InlineContentBody,
             expected,
-            actual: FastBlockChecksum::compute(body),
+            actual: checksum64(body),
             encoded_len: body.len() as u64,
         }),
         None,
@@ -748,7 +743,7 @@ fn chunk_checksum_evidence(
         Some(MountedContentChecksumEvidence {
             layer: MountedContentChecksumLayer::EncodedContentChunk,
             expected: Some(chunk_ref.checksum),
-            actual: FastBlockChecksum::compute(&encoded),
+            actual: checksum64(&encoded),
             encoded_len: encoded.len() as u64,
         }),
         None,
@@ -1185,7 +1180,7 @@ mod tests {
         let chunk_key = keyspace.content_chunk(record.inode_id, record.data_version, 0);
         let encoded = encode_content_chunk(&record, 0, &payload, &ContentCompressionPolicy::off())
             .expect("encode comparison chunk");
-        let checksum = FastBlockChecksum::compute(&encoded);
+        let checksum = checksum64(&encoded);
         let (_, previous_receipt) = pool
             .put_with_receipt(DeviceIoClass::Data, chunk_key, &encoded)
             .expect("write previous comparison chunk receipt");
@@ -1500,7 +1495,7 @@ mod tests {
         let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, 0);
         let encoded = encode_content_chunk(&record, 0, &payload, &ContentCompressionPolicy::off())
             .expect("encode stale-receipt chunk");
-        let checksum = FastBlockChecksum::compute(&encoded);
+        let checksum = checksum64(&encoded);
         let (_, receipt) = pool
             .put_with_receipt(DeviceIoClass::Data, key, &encoded)
             .expect("write chunk through pool");
@@ -1555,7 +1550,7 @@ mod tests {
         let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, 0);
         let encoded = encode_content_chunk(&record, 0, &payload, &ContentCompressionPolicy::off())
             .expect("encode receiptless chunk");
-        let checksum = FastBlockChecksum::compute(&encoded);
+        let checksum = checksum64(&encoded);
         pool.raw_primary_store_mut()
             .put(key, &encoded)
             .expect("write receiptless raw chunk");

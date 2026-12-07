@@ -2987,7 +2987,6 @@ pub fn check_integrity_pipeline_current_workspace() -> Result<(), StorageCheckEr
         "crates/tidefs-local-filesystem/tests/verifier_checksum_tests.rs",
         "crates/tidefs-local-filesystem/tests/verifier_snapshot_tests.rs",
         "crates/tidefs-local-filesystem/src/scrub.rs",
-        "crates/tidefs-local-filesystem/src/checksum.rs",
     ] {
         check_required_file(&root, rel, &mut missing);
     }
@@ -3076,18 +3075,6 @@ pub fn check_integrity_pipeline_current_workspace() -> Result<(), StorageCheckEr
         ],
         &mut missing,
     );
-    check_source_markers(
-        &root,
-        "crates/tidefs-local-filesystem/src/checksum.rs",
-        &[
-            "BlockChecksum",
-            "FastBlockChecksum",
-            "ProductionBlockChecksum",
-            "Checksummed",
-        ],
-        &mut missing,
-    );
-
     // Verify BackgroundOrphanReclamation registration at mount.
     check_required_file(
         &root,
