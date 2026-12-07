@@ -32,7 +32,7 @@ pub(super) enum Op {
     Pause,
     Resume,
     Cancel,
-    /// Publish at most one member frame into the permanent local pack.
+    /// Publish one member frame into a local pack without retiring any pack.
     CompactOne,
     /// Allow one session-owned pack replacement in a private, unshared store.
     RecycleOne,

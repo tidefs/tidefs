@@ -44,9 +44,13 @@ impl AttachedVolume {
             .ok_or(Error::UnsupportedBacking)?;
         // begin_edit collected both retained graphs at the admitted root,
         // including every volume snapshot. A missing mark never grants unlink.
-        let unmarked = p.member.head.map(|h| h.0) == Some(cut)
-            && edit.retained.as_ref().is_some_and(|r| !r.external);
-        let durable = store.persist(&old, &bytes, recycle, unmarked)?;
+        let marks = edit
+            .retained
+            .as_ref()
+            .filter(|_| p.member.head.map(|h| h.0) == Some(cut))
+            .map(|r| r.external);
+        let destination = store.persist(&old, &bytes, recycle, marks)?;
+        let durable = destination.is_some();
         let same_cut = p.member.head.map(|h| h.0) == Some(cut);
         let member_row = layout.contains_frame(old.offset);
         let metadata_room = p.reserve(3).is_ok();
@@ -56,7 +60,7 @@ impl AttachedVolume {
         v.chunks.insert(
             q,
             FramePlacement {
-                offset: 0,
+                offset: u64::from(destination.ok_or(Error::InvalidPack)?),
                 allocation_generation: g,
                 ..old
             },

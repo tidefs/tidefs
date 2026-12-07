@@ -410,7 +410,7 @@ type KeyTuple = ([u8; 16], [u8; 16], u64, u64, u8);
 #[derive(Default)]
 struct Retained {
     // Set by the shared volume walker for both catalogs and all captured maps.
-    external: bool,
+    external: u16,
     places: BTreeMap<u64, FramePlacement>,
     identities: BTreeMap<KeyTuple, ([u8; 32], u32)>,
 }
@@ -490,7 +490,9 @@ impl Walk<'_> {
                 return Err(Error::InvalidVolume);
             }
             if self.reader.layout.external(&p) {
-                self.retained.external = true;
+                let bits = self.retained.external;
+                let slot = p.offset;
+                self.retained.external = include!("authority_mark.in");
                 self.logical(p)?;
                 self.reader.read_frame(&p)?;
             } else if self.shared_frame(p)? {
@@ -881,6 +883,20 @@ impl LocalPool {
             JoinedMember::new,
         )
     }
+    pub fn create_pack_bank(
+        path: &Path,
+        id: MemberIdentity,
+        size: u64,
+        slots: u8,
+    ) -> Result<Self, Error> {
+        if !(2..=crate::authority_pack::MAX_SLOTS).contains(&slots) {
+            return Err(Error::InvalidCapacity);
+        }
+        let mut layout = super::Layout::new(size)?;
+        layout.format = crate::MemberFormat::PackBank;
+        layout.bank_slots = slots;
+        Self::create_layout(path, id, layout, JoinedMember::new)
+    }
     fn create_using(
         path: &Path,
         id: MemberIdentity,
@@ -891,7 +907,15 @@ impl LocalPool {
         // Check before creating anything; three root leaves are mandatory.
         let mut layout = super::Layout::new(size)?;
         layout.format = format;
-        if size < 2 * LABEL_AREA_BYTES + 3 * BLOCK {
+        Self::create_layout(path, id, layout, join)
+    }
+    fn create_layout(
+        path: &Path,
+        id: MemberIdentity,
+        layout: super::Layout,
+        join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
+    ) -> Result<Self, Error> {
+        if layout.size < 2 * LABEL_AREA_BYTES + 3 * BLOCK {
             return Err(Error::NoSpace);
         }
         let mut p = Self {

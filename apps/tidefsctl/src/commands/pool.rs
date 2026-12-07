@@ -86,6 +86,9 @@ pub enum PoolCommand {
         /// New format-4 member for volumes with an authoritative local pack.
         #[arg(long, requires = "canonical_member", conflicts_with = "reclaimable")]
         external_volume: bool,
+        /// New format-5 volume member with 2..16 separately addressed local pack slots.
+        #[arg(long,requires="canonical_member",conflicts_with_all=["reclaimable","external_volume"],value_parser=clap::value_parser!(u8).range(2..=16))]
+        external_pack_slots: Option<u8>,
     },
 
     /// Scan devices for pool labels (discovery)
@@ -484,6 +487,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             member_bytes,
             reclaimable,
             external_volume,
+            external_pack_slots,
         } => {
             let _guard = super::authz::require_local_only("pool create");
             if let Some(member) = canonical_member {
@@ -494,6 +498,7 @@ pub fn handle_pool(cmd: PoolCommand) {
                     member_bytes.expect("required by clap"),
                     reclaimable,
                     external_volume,
+                    external_pack_slots,
                     json,
                 ) {
                     eprintln!("tidefsctl pool create: {e}");
@@ -2678,6 +2683,7 @@ fn create_canonical_member(
     size: u64,
     reclaimable: bool,
     external_volume: bool,
+    external_pack_slots: Option<u8>,
     json: bool,
 ) -> Result<(), String> {
     use tidefs_local_member::{LocalPool, MemberIdentity};
@@ -2695,7 +2701,11 @@ fn create_canonical_member(
     } else {
         LocalPool::create_new
     };
-    let owner = create(path, id, size).map_err(|e| e.to_string())?;
+    let owner = match external_pack_slots {
+        Some(n) => LocalPool::create_pack_bank(path, id, size, n),
+        None => create(path, id, size),
+    }
+    .map_err(|e| e.to_string())?;
     let stamp = owner.view().map_err(|e| e.to_string())?.stamp();
     if json {
         println!(

@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool List Strings.String.
+From Stdlib Require Import Arith Bool List Strings.String NArith.
 Require Import SlotReuse.
 Import ListNotations.
 (* A frame identity includes its canonical key, digest and length. The pack
@@ -102,3 +102,35 @@ Definition spelling op := match op with Body=>"Part::Body"|Header=>"Part::Header
 Redirect "pack_prepare_order" Eval vm_compute in
  (String.append "[" (String.append (concat ", " (map spelling schedule)) "]")).
 End Preparation.
+(* v5: both labels bound all slot ordinals below 16. The retained-graph walk
+   visits every external edge (including snapshots and retained descriptors)
+   before giving its u16 to the current-cut owner. The fold is insensitive to
+   ordering/duplicates. Only an observed current cut, never a missing mark,
+   can prove the absence required by the existing exact-inode unlink guard. *)
+Module Bank.
+Fixpoint mark (slots:list N) : N := match slots with
+ | [] => 0%N | s::rest => N.setbit (mark rest) s end.
+Lemma mark_exact slots i : N.testbit (mark slots) i=true <-> In i slots.
+Proof. induction slots as [|s rest IH]; cbn [mark In].
+ - rewrite N.bits_0. split; [discriminate|contradiction].
+ - destruct (N.eq_dec s i) as [->|D].
+   + rewrite N.setbit_eq. tauto.
+   + rewrite N.setbit_neq by exact D. rewrite IH. tauto.
+Qed.
+Definition free (m:option N) i := match m with
+ | Some b => negb (N.testbit b i) | None => false end.
+Theorem free_exact slots i : free (Some (mark slots)) i=true <-> ~In i slots.
+Proof. cbn [free]. rewrite negb_true_iff, <- mark_exact.
+ destruct (N.testbit _ _); intuition discriminate. Qed.
+Theorem retirement_preserves_pins A (pack:N->A) (new:A) slots victim :
+ free (Some (mark slots)) victim=true -> forall i, In i slots ->
+ (if N.eq_dec victim i then new else pack i)=pack i.
+Proof. rewrite free_exact. intros F i H; destruct (N.eq_dec victim i) as [->|]; tauto. Qed.
+(* Rust's shift is in range because ordinal < label slot count <= 16. *)
+Inductive op := Mark | Unmarked.
+Definition emit o := match o with
+ | Mark => "bits | (1u16 << slot)"
+ | Unmarked => "marks.is_some_and(|bits| bits & (1u16 << slot) == 0)" end.
+Redirect "authority_mark" Eval vm_compute in (emit Mark).
+Redirect "authority_unmarked" Eval vm_compute in (emit Unmarked).
+End Bank.

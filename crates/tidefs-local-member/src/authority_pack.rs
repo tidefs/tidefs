@@ -1,13 +1,32 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Pinned inode custody for the format-4 one-frame external volume profile.
+//! Pinned inode custody for the bounded one-frame external volume slots.
 use super::*;
 use rustix::fs::{openat, Mode, OFlags};
 use std::os::unix::fs::MetadataExt;
 
-const NAME: &str = "tidefs-authority-1.tpack";
+pub(super) const MAX_SLOTS: u8 = 16;
+fn name(count: u8, slot: u8) -> String {
+    if count == 1 {
+        "tidefs-authority-1.tpack".into()
+    } else {
+        format!("tidefs-bank-{slot}.tpack")
+    }
+}
+#[cfg(target_os = "linux")]
+fn stage_name(count: u8, slot: u8) -> String {
+    if count == 1 {
+        ".tidefs-authority-stage".into()
+    } else {
+        format!(".tidefs-bank-stage-{slot}")
+    }
+}
+fn unmarked(marks: Option<u16>, slot: u8) -> bool {
+    include!("authority_unmarked.in")
+}
+
 pub(super) struct AuthorityPack {
     dir: File,
-    entry: std::sync::Mutex<Option<Entry>>,
+    entries: std::sync::Mutex<Vec<Option<Entry>>>,
     writer: bool,
     id: MemberIdentity,
 }
@@ -18,34 +37,45 @@ struct Entry {
     may_retire: bool,
 }
 impl AuthorityPack {
-    pub(super) fn open(path: &Path, id: MemberIdentity, writer: bool) -> Result<Self, Error> {
+    pub(super) fn open(
+        path: &Path,
+        id: MemberIdentity,
+        writer: bool,
+        count: u8,
+    ) -> Result<Self, Error> {
         let dir = PackDirectory::lock_directory(path, writer)?;
-        let mut this = Self {
+        let mut entries = Vec::with_capacity(usize::from(count));
+        for i in 0..count {
+            entries.push(match Self::named(&dir, &name(count, i)) {
+                Ok(inode) => {
+                    let e = Self::inspect(inode, id)?;
+                    if writer {
+                        e.inode.sync_all()?;
+                    }
+                    Some(e)
+                }
+                // v4 retains strict reader admission. v5 can have unoccupied slots;
+                // a referenced missing slot still fails during the retained walk.
+                Err(e) if (writer || count > 1) && e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            });
+        }
+        if writer && entries.iter().any(Option::is_some) {
+            dir.sync_all()?;
+        }
+        Ok(Self {
             dir,
             writer,
             id,
-            entry: Default::default(),
-        };
-        match this.named(OFlags::RDONLY) {
-            Ok(inode) => {
-                let e = Self::inspect(inode, id)?;
-                if writer {
-                    e.inode.sync_all()?;
-                    this.dir.sync_all()?;
-                }
-                *this.entry.get_mut().map_err(|_| Error::WriterFenced)? = Some(e);
-            }
-            Err(e) if writer && e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e.into()),
-        }
-        Ok(this)
+            entries: std::sync::Mutex::new(entries),
+        })
     }
-    fn named(&self, flags: OFlags) -> io::Result<File> {
+    fn named(dir: &File, name: &str) -> io::Result<File> {
         Ok(openat(
-            &self.dir,
-            NAME,
-            flags | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-            Mode::from_raw_mode(0o600),
+            dir,
+            name,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::empty(),
         )?
         .into())
     }
@@ -70,9 +100,10 @@ impl AuthorityPack {
             digest: h[48..80].try_into().unwrap(),
         })
     }
-    pub(super) fn read(&self, r: &FrameRef) -> Result<[u8; FRAME_BYTES], Error> {
-        let slot = self.entry.lock().map_err(|_| Error::WriterFenced)?;
-        let Some(e) = slot.as_ref() else {
+    pub(super) fn read(&self, ordinal: u64, r: &FrameRef) -> Result<[u8; FRAME_BYTES], Error> {
+        let entries = self.entries.lock().map_err(|_| Error::WriterFenced)?;
+        let i = usize::try_from(ordinal).map_err(|_| Error::InvalidPack)?;
+        let Some(e) = entries.get(i).ok_or(Error::InvalidPack)?.as_ref() else {
             return Err(io::Error::from_raw_os_error(libc::ENOENT).into());
         };
         Self::read_entry(e, r)
@@ -93,28 +124,43 @@ impl AuthorityPack {
         p: &FramePlacement,
         bytes: &[u8; FRAME_BYTES],
         recycle: bool,
-        unmarked: bool,
-    ) -> Result<bool, Error> {
+        marks: Option<u16>,
+    ) -> Result<Option<u8>, Error> {
         let r = &p.frame;
         if !self.writer {
             return Err(Error::WriterFenced);
         }
         verify(r, bytes)?;
-        let mut slot = self.entry.lock().map_err(|_| Error::WriterFenced)?;
+        let mut entries = self.entries.lock().map_err(|_| Error::WriterFenced)?;
+        let count = entries.len() as u8; // fixed by validated labels, at most 16
+        let chosen = entries
+            .iter()
+            .position(|v| v.as_ref().is_some_and(|e| e.digest == r.digest))
+            .or_else(|| entries.iter().position(Option::is_none))
+            .or_else(|| {
+                entries.iter().enumerate().position(|(i, v)| {
+                    recycle && unmarked(marks, i as u8) && v.as_ref().is_some_and(|e| e.may_retire)
+                })
+            });
+        let Some(i) = chosen else { return Ok(None) };
+        let ordinal = i as u8;
+        let name = name(count, ordinal);
+        let unmarked = unmarked(marks, ordinal);
+        let slot = &mut entries[i];
         if let Some(e) = slot.as_ref() {
             if e.digest != r.digest {
                 // Root and both locks are still held by the caller. Even a
                 // clean mark does not grant custody of an inherited inode.
                 let session = recycle && self.writer && e.may_retire;
                 if !session || !unmarked {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 let same_member = p.identity == self.id;
-                let exact = same_inode(&e.inode, &self.named(OFlags::RDONLY)?)?;
+                let exact = same_inode(&e.inode, &Self::named(&self.dir, &name)?)?;
                 if !include!("authority_unlink.in") {
                     return Err(Error::InvalidPack);
                 }
-                rustix::fs::unlinkat(&self.dir, NAME, rustix::fs::AtFlags::empty())
+                rustix::fs::unlinkat(&self.dir, name.as_str(), rustix::fs::AtFlags::empty())
                     .map_err(io::Error::from)?;
                 // Do not clear the held entry if the unlink barrier failed.
                 self.dir.sync_all()?;
@@ -126,26 +172,21 @@ impl AuthorityPack {
             return Err(Error::UnsupportedBacking);
             #[cfg(target_os = "linux")]
             {
-                let (ro, created) = crate::pack_prepare::stage(&self.dir, self.id, r, bytes)?;
+                let stage = stage_name(count, ordinal);
+                let (ro, created) =
+                    crate::pack_prepare::stage(&self.dir, &stage, self.id, r, bytes)?;
                 let mut e = Self::inspect(ro, self.id)?;
                 // Recheck the stage name against the sealed, held inode. The
                 // directory must stay under exclusive operator custody.
-                let named: File = openat(
-                    &self.dir,
-                    crate::pack_prepare::STAGE,
-                    OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW,
-                    Mode::empty(),
-                )
-                .map_err(io::Error::from)?
-                .into();
+                let named = Self::named(&self.dir, &stage)?;
                 if !same_inode(&e.inode, &named)? {
                     return Err(Error::InvalidPack);
                 }
                 rustix::fs::renameat_with(
                     &self.dir,
-                    crate::pack_prepare::STAGE,
+                    stage.as_str(),
                     &self.dir,
-                    NAME,
+                    name.as_str(),
                     rustix::fs::RenameFlags::NOREPLACE,
                 )
                 .map_err(io::Error::from)?;
@@ -156,15 +197,15 @@ impl AuthorityPack {
         }
         let entry = slot.as_ref().ok_or(Error::InvalidPack)?;
         if entry.digest != r.digest {
-            return Ok(false);
+            return Ok(None);
         }
-        if !same_inode(&entry.inode, &self.named(OFlags::RDONLY)?)? {
+        if !same_inode(&entry.inode, &Self::named(&self.dir, &name)?)? {
             return Err(Error::InvalidPack);
         }
         entry.inode.sync_all()?;
         self.dir.sync_all()?;
         Self::read_entry(entry, r)?;
-        Ok(true)
+        Ok(Some(ordinal))
     }
 }
 fn same_inode(a: &File, b: &File) -> io::Result<bool> {
