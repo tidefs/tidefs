@@ -91,10 +91,9 @@ TFR-008, `validation/claims.toml`, and the claim-registry product gates.
 
 A writable mounted open starts the shared scheduler with
 `BackgroundOrphanReclamation`, online extent-map defragmentation, and an
-optional `BackgroundScrubber` when its interval is nonzero. `BackgroundReclaim`
-is a model/test surface. Mounted production open does not start
-`WritebackDaemon`; the foreground write-buffer byte threshold and explicit
-durability operations drive content flushes.
+optional `BackgroundScrubber` when its interval is nonzero. Mounted production
+open does not start `WritebackDaemon`; the foreground write-buffer byte
+threshold and explicit durability operations drive content flushes.
 
 ## Reclaim Authority
 
@@ -107,9 +106,7 @@ another. Physical entries therefore remain queued fail-closed until that
 root-bound identity exists.
 
 `LocalObjectStore::drain_dead_segments` also leaves the older object-store
-reclaim queue allocated without committed clearance. `BackgroundReclaim` and
-`ProcessedDelta` in `background_reclaim.rs` are model/test surfaces
-quarantined behind `#[cfg(test)]` and are not product reclaim evidence.
+reclaim queue allocated without committed clearance.
 
 Current implementation reclaim path (non-claim):
 
@@ -235,7 +232,6 @@ three categories:
 | `crash_hooks.rs` | Deterministic crash-injection points for testing |
 | `checksum.rs` | Block-level checksum computation and verification |
 | `background_compaction.rs` | `BackgroundCompaction`: B+tree compaction service |
-| `background_reclaim.rs` | `BackgroundReclaim`: model/test reclaim-queue entry processing (quarantined behind `#[cfg(test)]`) |
 | `background_orphan_reclamation.rs` | `BackgroundOrphanReclamation`: orphan cleanup service |
 | `space_pressure.rs` | `SpacePressure`: auto-compaction trigger logic |
 | `fuse_fsync.rs` | FUSE `fsync`/`fsyncdir` dispatch |

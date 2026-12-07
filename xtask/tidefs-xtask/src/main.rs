@@ -476,20 +476,8 @@ fn main() {
                 process::exit(1);
             }
         }
-        Some("check-background-reclaim") => {
-            if let Err(err) = storage::check_background_reclaim_current_workspace() {
-                eprintln!("{err}");
-                process::exit(1);
-            }
-        }
         Some("check-polymorphic-extent-map") => {
             if let Err(err) = storage::check_polymorphic_extent_map_current_workspace() {
-                eprintln!("{err}");
-                process::exit(1);
-            }
-        }
-        Some("check-reclaim-delta-recording") => {
-            if let Err(err) = storage::check_reclaim_delta_recording_current_workspace() {
                 eprintln!("{err}");
                 process::exit(1);
             }
@@ -2421,7 +2409,6 @@ fn print_help() {
         "  check-posix-acl-integration validate POSIX ACL local-filesystem integration markers"
     );
     println!("  check-posix-acl-inheritance validate POSIX ACL default inheritance on create/mkdir markers");
-    println!("  check-background-reclaim validate #1459 BackgroundReclaim BackgroundService on LocalFileSystem");
     println!("  check-polymorphic-directory-index alias for check-polymorphic-dir-index");
     println!(
         "  check-trace-oracle       validate trace oracle crate and replay golden trace corpus"
