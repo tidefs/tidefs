@@ -14,6 +14,12 @@ Work in connected operator flows. Land scoped, tested commits on `master` by nor
 
 ## Operator acceptance
 
+**Taken — adaptive pool delivery:** refuse automatic erasure-coded FUSE pool
+creation before writing member labels when the local mount build lacks EC.
+Own the create command and its reuse of the object-store redundancy admission
+check, one default CLI regression, and its mount-admission model. Leave explicit
+`--no-mount` provisioning, degraded read/rebuild and cluster behavior unchanged.
+
 At `d1bc40f6d`, the installed default Nix `tidefsctl` (SHA-256
 `c42b5b77e01339e3e1d688708441d81465aa29e706e256c32b7ce6a1803a5f2a`)
 passed the local explicit-member FUSE/ublk VM workload after the rebase.
