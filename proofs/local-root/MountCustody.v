@@ -27,4 +27,19 @@ Theorem stale_after_release m floor d old g (c:@catalog Id F V) id : old<>d ->
  attempt Available m floor old (Some((g,d),c)) id=None.
 Proof. intros H;cbn [attempt compatible inspected]. destruct (ExpectedRoot.admit _ _ _ _) eqn:E;auto.
  apply (ExpectedRoot.admits_only_selected same equality) in E as (? & ? & [= <- <-] & _ & [DW|DW]);congruence. Qed.
+(* FUSE device presence is an observation, not a reservation. Reject before
+   entering member custody; a later session start is outside this model. *)
+Definition fuse_attempt (device:bool) h m floor digest v id :=
+ if device then attempt h m floor digest v id else None.
+Theorem missing_fuse_no_action h m floor digest v id :
+ fuse_attempt false h m floor digest v id=None.
+Proof. reflexivity. Qed.
+Theorem fuse_admits_exact device h m floor digest v id obj :
+ fuse_attempt device h m floor digest v id =
+ Some ([match m with View=>ExposeReader | Edit=>StartTakeover end],Allow obj) <->
+ device=true /\ compatible h m=true /\ exists g c, v=Some((g,digest),c) /\
+ floor<=g /\ c id=Some(Filesystem false obj).
+Proof. destruct device;cbn [fuse_attempt].
+ - rewrite host_admits_exact;tauto.
+ - split;[discriminate|intros [H _];discriminate]. Qed.
 End Custody.
