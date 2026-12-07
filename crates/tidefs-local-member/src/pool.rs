@@ -1629,12 +1629,18 @@ impl AttachedVolume {
         reserve: impl FnOnce(S) -> Result<T, Error>,
         join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
     ) -> Result<(Self, T), Error> {
-        let (pending, selected) =
+        let (mut pending, selected) =
             PendingTakeover::inspect_member(member, expectation.into(), |view| {
                 check_root(view.stamp())?;
                 let capacity = mount_selection::volume(&view.catalog, id)?.capacity;
                 Ok((capacity, admit(capacity, view.reader.format())?))
             })?;
+        if matches!(
+            pending.member.format(),
+            crate::MemberFormat::AppendOnly | crate::MemberFormat::Reclaimable
+        ) {
+            pending.member.data_witnesses = Some(Default::default());
+        }
         let (capacity, geometry) = selected;
         let (owner, geometry) =
             pending.finish(0, || reserve(geometry), join, JoinedMember::publish_root)?;

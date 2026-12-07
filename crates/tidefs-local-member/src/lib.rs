@@ -10,6 +10,7 @@
 mod authority_pack;
 mod command;
 mod completion;
+mod frame_witness;
 mod pack_header;
 #[cfg(target_os = "linux")]
 mod pack_prepare;
@@ -470,6 +471,7 @@ fn read_labels(
 /// Read-only frame access. Reads never trust an on-media payload length, promote
 /// a staging write to committed state, or repair a damaged label implicitly.
 pub struct MemberReader {
+    data_witnesses: Option<frame_witness::Witnesses>,
     authority: Option<authority_pack::AuthorityPack>,
     file: File,
     identity: MemberIdentity,
@@ -526,6 +528,7 @@ impl MemberReader {
             _ => return Err(Error::UnsupportedBacking),
         };
         Ok(Self {
+            data_witnesses: None,
             file,
             identity: expected,
             layout,
@@ -589,7 +592,15 @@ impl MemberReader {
             return self.read_raw_frame(reference).map(|_| ());
         }
         self.check_placement(reference)?;
-        self.read_verified_local_frame(reference, &mut [0; FRAME_BYTES])
+        let mut bytes = [0; FRAME_BYTES];
+        self.file.read_exact_at(&mut bytes, reference.offset)?;
+        if reference.frame.key.kind == tidefs_canonical_frame::Kind::Data {
+            if let Some(witnesses) = &self.data_witnesses {
+                return Ok(witnesses.check(reference, &bytes)?);
+            }
+        }
+        verify(&reference.frame, &bytes)?;
+        Ok(())
     }
 
     fn read_raw_frame(&self, reference: &FramePlacement) -> Result<[u8; FRAME_BYTES], Error> {
@@ -602,19 +613,9 @@ impl MemberReader {
                 .read(reference.offset, &reference.frame);
         }
         let mut bytes = [0; FRAME_BYTES];
-        self.read_verified_local_frame(reference, &mut bytes)?;
+        self.file.read_exact_at(&mut bytes, reference.offset)?;
+        verify(&reference.frame, &bytes)?;
         Ok(bytes)
-    }
-
-    // Both callers check placement before passing a local offset here.
-    fn read_verified_local_frame(
-        &self,
-        reference: &FramePlacement,
-        bytes: &mut [u8; FRAME_BYTES],
-    ) -> Result<(), Error> {
-        self.file.read_exact_at(bytes, reference.offset)?;
-        verify(&reference.frame, bytes)?;
-        Ok(())
     }
 }
 
@@ -698,6 +699,7 @@ impl FreshMember {
         directory.sync_all()?;
         Ok(Self {
             member: MemberReader {
+                data_witnesses: None,
                 authority: None,
                 file,
                 identity: id,
