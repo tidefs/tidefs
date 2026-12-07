@@ -1899,3 +1899,70 @@ fn block_flush_rechecks_data_shared_by_both_roots_on_the_next_request() {
     }
     assert_eq!(fs::read(&path).unwrap(), image);
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk with O_DIRECT and local TMPDIR"]
+fn canonical_block_recovers_128_flushed_writes_beyond_one_map() {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    use tidefs_local_member::MemberReader;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let bytes = 8 * 1024 * 1024;
+    let mut pool = LocalPool::create_new(&path, ID, 32 * 1024 * 1024).unwrap();
+    let source = pool.create_volume(VOL, bytes).unwrap();
+    drop(pool);
+    let open_direct = |dev: &File| {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_DIRECT)
+            .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
+            .unwrap()
+    };
+    let (mut owner, dev, _) = attach(&path, source.generation.get());
+    let direct = open_direct(&dev);
+    let byte = |block| (block % 239 + 1) as u8;
+    for i in 0..128 {
+        let at = i * 4096;
+        let page = Page([byte(i); 4096]);
+        direct
+            .write_all_at(&page.0, at)
+            .unwrap_or_else(|e| panic!("write {}: {e}", i + 1));
+        direct
+            .sync_all()
+            .unwrap_or_else(|e| panic!("flush {}: {e}", i + 1));
+    }
+    let sparse = bytes - 4096;
+    direct.write_all_at(&Page([0xef; 4096]).0, sparse).unwrap();
+    direct.sync_all().unwrap();
+    // Kill while both descriptions are open, not via a final close flush.
+    owner.0.kill().unwrap();
+    assert_eq!(owner.0.wait().unwrap().signal(), Some(libc::SIGKILL));
+    drop(direct);
+    drop(dev);
+    let member = MemberReader::open(&path, ID).unwrap();
+    let view = member.recover_pool(source.generation.get() + 130).unwrap();
+    let tip = view.stamp();
+    assert_eq!(view.read_volume(VOL, 128 * 4096, 4096).unwrap(), [0; 4096]);
+    drop(member);
+    let (owner, dev, _) = attach(&path, tip.generation.get());
+    let direct = open_direct(&dev);
+    let mut page = Page([0; 4096]);
+    for i in 0..128 {
+        direct.read_exact_at(&mut page.0, i * 4096).unwrap();
+        assert_eq!(page.0, [byte(i); 4096], "block {i}");
+    }
+    for (offset, fill) in [(128 * 4096, 0), (sparse - 4096, 0), (sparse, 0xef)] {
+        direct.read_exact_at(&mut page.0, offset).unwrap();
+        assert_eq!(page.0, [fill; 4096], "byte offset {offset}");
+    }
+    drop(direct);
+    drop(dev);
+    stop_export(owner);
+}
