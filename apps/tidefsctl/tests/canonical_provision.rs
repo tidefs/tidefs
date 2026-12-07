@@ -133,6 +133,78 @@ fn create_publishes_a_reopenable_genesis_and_never_reformats_a_member() {
 
 #[test]
 #[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn status_names_the_broken_retained_root_link() {
+    use tidefs_canonical_frame::FRAME_BYTES as B;
+    use tidefs_local_member::LABEL_AREA_BYTES;
+
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| cli(dir.path(), args);
+    let flags = [
+        "--devices",
+        "member",
+        "--canonical-member",
+        MEMBER,
+        "--json",
+    ];
+    report(run(&[
+        &[
+            "pool",
+            "create",
+            POOL,
+            "--file-devices",
+            "--member-bytes",
+            "4194304",
+        ][..],
+        &flags,
+    ]
+    .concat()));
+    let target = format!("{POOL}/{}", "dd".repeat(16));
+    let created = report(run(&[
+        &["volume", "create", &target, "--size", "8192"][..],
+        &flags,
+    ]
+    .concat()));
+    let status = [&["pool", "status", POOL][..], &flags].concat();
+    let tip = created["generation"].as_u64().unwrap();
+    assert!(tip >= 2);
+    assert_eq!(report(run(&status))["root_digest"], created["root_digest"]);
+
+    // Both copies are canonical and agree. Change only the digest of the
+    // unchanged lifecycle frame; its older logical revision is not an edit.
+    let path = dir.path().join("member");
+    let mut image = fs::read(&path).unwrap();
+    let at = (1 + (tip % 2) as usize) * B;
+    let backup = image.len() - LABEL_AREA_BYTES as usize + at;
+    let mut sector = image[at..at + B].to_vec();
+    assert_eq!(&sector, &image[backup..backup + B]);
+    const LIFECYCLE: usize = 136 + 2 * 64;
+    let revision = u64::from_le_bytes(sector[LIFECYCLE + 16..LIFECYCLE + 24].try_into().unwrap());
+    assert!(revision < tip);
+    sector[LIFECYCLE + 32] ^= 1;
+    let checksum = blake3::hash(&sector[..B - 32]);
+    sector[B - 32..].copy_from_slice(checksum.as_bytes());
+    for offset in [at, backup] {
+        image[offset..offset + B].copy_from_slice(&sector);
+    }
+    fs::write(&path, &image).unwrap();
+    let refused = run(&status);
+    assert!(
+        !refused.status.success() && refused.stdout.is_empty(),
+        "{refused:?}"
+    );
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        error.contains(&format!(
+            "retained root generation {tip} does not follow generation {}",
+            tip - 1
+        )),
+        "{error}"
+    );
+    assert_eq!(fs::read(path).unwrap(), image);
+}
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
 fn offline_dataset_creation_checks_admission_before_takeover() {
     use tidefs_local_member::{
         DatasetId, MemberIdentity, MemberReader, ReadOnlyNamespace, LABEL_AREA_BYTES,
