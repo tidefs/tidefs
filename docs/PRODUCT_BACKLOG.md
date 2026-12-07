@@ -215,6 +215,17 @@ covered by the successful sync and the untouched guards, then exported
 cleanly. Fix write admission for both orders without treating an unsynced
 write as durable or charging the same dirty range twice.
 
+Sparse extension exposed an additional cost: writing 4 KiB beyond an old
+4 KiB end can make the old chunk 128 KiB long even if the write does not
+touch it. On one 96 MiB member, twelve such writes debited only 56 KiB
+before sync; after sync the total debit was 1,687,552 bytes. The Rocq model
+in `59238192` proves which retained chunk can change length and that it
+should be charged only once. On candidate `46ff45d3`, the same writes
+debited 1,650,688 bytes before sync, with another 36 KiB used at sync.
+After owner loss, a fresh FUSE mount read all twelve original prefixes,
+holes and new tails and exported cleanly. This checks file content, not a
+bound on every metadata write or recovery from a power cut.
+
 ### Shared Pool read cost
 
 **Taken — Pool cache delivery:** measure backend I/O and latency for repeated
