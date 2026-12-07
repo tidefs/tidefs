@@ -14,6 +14,12 @@ Work in connected operator flows. Land scoped, tested commits on `master` by nor
 
 ## Operator acceptance
 
+**Taken — release integration agent:** qualify the installed ublk package
+with `validation/power-cut/run.py`. The package builds and installs, but
+this harness stages the host ELF loader instead of the packaged loader and
+the test guest cannot execute `tidefsctl`. Fix staging without changing the
+binary or weakening the cuts; rerun the local power-cut workload.
+
 The [README Product Contract](../README.md#product-contract) defines the product.
 Start with the complete local FUSE journey, then local block and the clustered
 modes. Run each journey with a release build on the exact shipped revision.
