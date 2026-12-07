@@ -2704,6 +2704,27 @@ fn snapshot_receive_live_args(args: &SnapshotReceiveArgs) -> LivePoolAdminArgs {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "remote-snapshot")]
+    #[test]
+    fn snapshot_push_accepts_ack_and_error_replies() {
+        assert!(matches!(
+            parse_snapshot_push_reply(b"VSNP\x04\x04\0\0\0done"),
+            Some(SnapshotPushReply::Ack(message)) if message == "done"
+        ));
+        assert!(matches!(
+            parse_snapshot_push_reply(b"VSNP\0\x04\0\0\0fail"),
+            Some(SnapshotPushReply::Error(message)) if message == "fail"
+        ));
+    }
+
+    #[cfg(feature = "remote-snapshot")]
+    #[test]
+    fn snapshot_push_rejects_non_reply_and_truncated_messages() {
+        assert!(parse_snapshot_push_reply(&build_push_message(b"data", &[0; 32])).is_none());
+        assert!(parse_snapshot_push_reply(b"VSNP\x04\x04\0\0\0ok").is_none());
+        assert!(parse_snapshot_push_reply(b"VSNP\x04\x05\0\0\0done").is_none());
+    }
+
     fn test_snapshot_summary(name: &str) -> SnapshotSummary {
         SnapshotSummary {
             name: name.into(),
