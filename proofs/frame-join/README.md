@@ -553,3 +553,20 @@ implementations. The dispatcher replay checks all 4,096 addresses with distinct
 data in the ten halves. These checks assume ordered reads from one incarnation
 and no counter wrap. They do not establish physical MMIO delivery or detect
 a reset or corrupted sample that happens to give indistinguishable words.
+
+### Abort register writes
+
+`AbortWords.abort_history` relates the register bank to an independent bus
+contract for every finite sequence of qualified writes. A low word starts a
+pair; a high word completes it only if the operation is nonzero. A full trigger
+of value `1` consumes the prepared pair. A bad addressed write discards it;
+an unrelated write leaves it alone. `clear_erases_prefix` shows that behavior
+after a clear is independent of every previously staged word, including a
+complete pair. This invalidates the register contents; it does not scrub them.
+
+`gateware/frame/rtl/check-abort-words.sh` compares the emitted register with
+the dispatcher implementation. The proof assumes binary pins, 32-bit data,
+and the correct address, write-enable and clear signals. It does not prove
+the SystemVerilog printer or delivery over a physical bus. The surrounding
+dispatcher, not the bank, decides whether the triggered ID owns a pending Join;
+`gateware/frame/rtl/check-join.sh` exercises that path in simulation.
