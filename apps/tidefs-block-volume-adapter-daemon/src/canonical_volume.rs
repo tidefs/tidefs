@@ -91,6 +91,9 @@ impl CanonicalVolumeBackend {
     pub fn pack_read_counts(&self) -> Result<(u64, u64), BackendError> {
         Ok(self.writer()?.pack_read_counts())
     }
+    pub fn remote_read_counts(&self) -> Result<(u64, u64), BackendError> {
+        Ok(self.writer()?.remote_read_counts())
+    }
     fn offset(&self, start: usize, len: usize, size: usize) -> Result<u64, BackendError> {
         if size != BLOCK || len % BLOCK != 0 {
             return Err(BackendError::MisalignedRange);
@@ -161,7 +164,7 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
         let off = self.offset(start, len, size)?;
         let bytes = match &self.volume {
             Volume::Reader(r) => r.read(off, len),
-            Volume::Writer(_) => self.writer()?.read(off, len),
+            Volume::Writer(w) => AttachedVolume::read_shared(w, off, len),
         }
         .map_err(data_error)?;
         Ok(BackendReadResult {

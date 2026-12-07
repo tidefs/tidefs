@@ -173,7 +173,8 @@ impl CopyService {
             if self.stop.load(Ordering::Acquire) {
                 return Err(Error::WriterFenced);
             }
-            let copy = self.plan.take().ok_or(Error::StalePackCopy)?.finish(&o)?;
+            let mut copy = self.plan.take().ok_or(Error::StalePackCopy)?.finish(&o)?;
+            copy.set_read_mirror(self.mirror.as_ref().filter(|m| m.read_fallback).cloned());
             o.install_pack_copy(copy)?;
             self.progress
                 .lock()

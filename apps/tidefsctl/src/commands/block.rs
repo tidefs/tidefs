@@ -63,6 +63,9 @@ pub struct CanonicalAttachOptions {
     /// Mirror sealed packs to a path-style S3 bucket/prefix without changing the commit path.
     #[arg(long, requires_all = ["pack_copy_dir", "s3_region", "s3_netrc"])]
     s3_mirror: Option<String>,
+    /// Try a signed, verified S3 frame before local member fallback on a lost pack.
+    #[arg(long, requires = "s3_mirror")]
+    s3_read_fallback: bool,
     /// SigV4 region of the mirror endpoint.
     #[arg(long, requires = "s3_mirror")]
     s3_region: Option<String>,
@@ -362,7 +365,13 @@ fn attach_canonical(
         .zip(canonical.s3_region.as_deref())
         .zip(canonical.s3_netrc.as_deref())
         .map(|((base, region), cred)| {
-            tidefs_local_member::S3Mirror::new(base, region, cred).map(Arc::new)
+            tidefs_local_member::S3Mirror::new(base, region, cred).map(|m| {
+                Arc::new(if canonical.s3_read_fallback {
+                    m.with_read_fallback()
+                } else {
+                    m
+                })
+            })
         })
         .transpose()
         .map_err(|e| e.to_string())?;
@@ -424,8 +433,9 @@ fn attach_canonical(
     signals.finish();
     if let Some(worker) = worker {
         let stats = worker.finish().map_err(|e| e.to_string()).and_then(|report| {
+            let (s3_hits,s3_fallbacks)=backend.remote_read_counts().map_err(|e|e.to_string())?;
             backend.pack_read_counts().map(|(reads, fallbacks)| {
-                eprintln!("auxiliary pack reads={reads} fallbacks={fallbacks} retired={} remote_verified_bytes={} remote_failures={} remote_retries={} remote_last_error={:?} error={:?}", report.retired_packs, report.remote_verified_bytes, report.remote_failures, report.remote_retries, report.remote_last_error, report.error);
+                eprintln!("auxiliary pack reads={reads} fallbacks={fallbacks} retired={} s3_frame_reads={s3_hits} s3_read_fallbacks={s3_fallbacks} remote_verified_bytes={} remote_failures={} remote_retries={} remote_last_error={:?} error={:?}", report.retired_packs, report.remote_verified_bytes, report.remote_failures, report.remote_retries, report.remote_last_error, report.error);
             }).map_err(|e|e.to_string())
         });
         if let Err(e) = stats {

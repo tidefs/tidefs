@@ -93,6 +93,7 @@ fn gateway_outage_and_repair_on_one_open_device() {
                 "--pack-bytes",
                 "12288",
                 "--pack-follow",
+                "--s3-read-fallback",
                 "--s3-region",
                 "us-east-1",
                 "--s3-mirror",
@@ -162,7 +163,7 @@ fn gateway_outage_and_repair_on_one_open_device() {
         assert_eq!(got.0, data.0);
     });
     drop(gw); // Only the S3 service stops; server, device and member stay open.
-    data.0.fill(0x81);
+    data.0 = std::array::from_fn(|i| (i % 251) as u8);
     disk.write_all_at(&data.0, 0).unwrap();
     disk.sync_all().unwrap();
     wait(&mut || {
@@ -176,6 +177,10 @@ fn gateway_outage_and_repair_on_one_open_device() {
     let _gw = start();
     wait(&mut || same(&missing));
     assert_eq!(missing, packs()); // no new write or pack
+    for n in &missing {
+        fs::remove_file(local.join(n)).unwrap();
+    }
+    got.0.fill(0xff);
     disk.read_exact_at(&mut got.0, 0).unwrap();
     assert_eq!(got.0, data.0);
     drop(disk);
@@ -195,6 +200,8 @@ fn gateway_outage_and_repair_on_one_open_device() {
             .unwrap()
     };
     assert_eq!(count("remote_verified_bytes="), 49152);
+    assert!(count("s3_frame_reads=") > 0, "{st}");
+    assert_eq!(count("s3_read_fallbacks="), 0, "{st}");
     assert!(
         count("remote_failures=") >= 2 && count("remote_retries=") >= 2,
         "{st}"

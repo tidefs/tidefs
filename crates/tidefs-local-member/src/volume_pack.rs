@@ -4,6 +4,9 @@ use super::*;
 use crate::{FrameRef, PackDirectory, PackTarget, PackedFrame, FRAME_BYTES};
 use std::sync::Arc;
 
+#[path = "volume_remote.rs"]
+mod remote;
+
 struct Cut {
     owner: NonZeroU64,
     root: RootStamp,
@@ -79,6 +82,7 @@ impl PackBatch {
 /// pins no member slot: old bytes are read only from immutable pack objects.
 #[derive(Clone)]
 pub struct PackedVolume {
+    remote: Option<Arc<crate::S3Mirror>>,
     cut: Arc<Cut>,
     rows: BTreeMap<u64, PackedFrame>,
     store: Arc<PackDirectory>,
@@ -93,6 +97,9 @@ impl PackedVolume {
             .get(&ord)
             .filter(|p| &p.frame == expected)
             .map(|p| self.store.read(p))
+    }
+    pub(crate) fn set_read_mirror(&mut self, mirror: Option<Arc<crate::S3Mirror>>) {
+        self.remote = mirror;
     }
     pub fn stamp(&self) -> RootStamp {
         self.cut.root
@@ -217,6 +224,7 @@ impl VolumePackPlan {
             return Err(Error::InvalidPack);
         }
         Ok(PackedVolume {
+            remote: None,
             cut: self.cut,
             rows: self
                 .rows
