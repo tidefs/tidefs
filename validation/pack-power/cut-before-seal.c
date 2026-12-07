@@ -29,7 +29,8 @@ static ssize_t write_at(int fd, const void *buf, size_t count, off64_t offset)
                 if (!point)
                     _exit(88);
                 if (strcmp(point, "replayable-partial") == 0 ||
-                    strcmp(point, "replayable-checkpoint") == 0) {
+                    strcmp(point, "replayable-checkpoint") == 0 ||
+                    strcmp(point, "replayable-wide-checkpoint") == 0) {
                     if (syscall(SYS_pwrite64, fd, buf, 4096, offset) != 4096 ||
                         fdatasync(fd) != 0)
                         _exit(88);

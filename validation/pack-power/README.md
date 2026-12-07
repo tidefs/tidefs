@@ -31,12 +31,13 @@ exact pre-cut root, keep the same surviving inode, and recover the expected
 live and snapshot data. Virtual power loss discards the guest and its caches;
 it does not simulate failure of the physical host's drive or flush hardware.
 
-Pass `--replayable` for four cuts on the real local ublk device: before
+Pass `--replayable` for five cuts on the real local ublk device: before
 its first redo store, after only the first sector of an intent is durable,
 after an acknowledged `O_DIRECT` write without another checkpoint, and
-during the next checkpoint after a full acknowledged intent window. In the
-last case only the first sector of the checkpoint descriptor is durable and
-the boundary write has not returned success. The cold boot must retain the
+during the next checkpoint after a full acknowledged intent window, and
+during a single checkpoint that combines an acknowledged 4 KiB write with
+an overlapping 8 KiB request. In both checkpoint cuts only the first sector
+of the descriptor is durable; the boundary write has not returned success. The cold boot must retain the
 acknowledged prefix without serving the boundary write. Each cold boot checks
 the exact pre-cut root and live and snapshot bytes, then performs another ublk
 write. Separate member tests cover partial persistence and a lost intent copy.

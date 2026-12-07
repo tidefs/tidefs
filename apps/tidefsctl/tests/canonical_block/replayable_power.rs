@@ -21,9 +21,14 @@ fn acknowledged_block_write() {
     let point = std::env::var("TIDEFS_TEST_PACK_POWER").unwrap();
     assert!(matches!(
         point.as_str(),
-        "replayable" | "replayable-before" | "replayable-partial" | "replayable-checkpoint"
+        "replayable"
+            | "replayable-before"
+            | "replayable-partial"
+            | "replayable-checkpoint"
+            | "replayable-wide-checkpoint"
     ));
-    let checkpoint = point == "replayable-checkpoint";
+    let wide = point == "replayable-wide-checkpoint";
+    let checkpoint = wide || point == "replayable-checkpoint";
     let preack = matches!(point.as_str(), "replayable-before" | "replayable-partial");
     let member = Path::new("/member/replayable");
     let snapshot = [11; 16];
@@ -57,6 +62,10 @@ fn acknowledged_block_write() {
         let mut output = Page([0; 4096]);
         io.read_exact_at(&mut output.0, 0).unwrap();
         assert_eq!(output.0, want);
+        if wide {
+            io.read_exact_at(&mut output.0, 4096).unwrap();
+            assert_eq!(output.0, [0; 4096]);
+        }
         assert_eq!(io.write_at(&Page(old).0, 4096).unwrap(), old.len());
         io.sync_all().unwrap();
         drop(io);
@@ -146,6 +155,15 @@ fn acknowledged_block_write() {
         ));
         fs::write("/run/replayable-cut-prior", exact(generation)).unwrap();
         let io = direct(&dev);
+        if wide {
+            assert_eq!(io.write_at(&Page(new).0, 0).unwrap(), new.len());
+            // The one mixed successor overwrites the acknowledged block and
+            // a hole. Neither change may leak from the incomplete checkpoint.
+            #[repr(align(4096))]
+            struct Wide([u8; 8192]);
+            let result = io.write_at(&Wide([0xef; 8192]).0, 0);
+            panic!("mixed checkpoint unexpectedly completed before the cut: {result:?}");
+        }
         if checkpoint {
             for i in 0..24 {
                 let mut bytes = new;

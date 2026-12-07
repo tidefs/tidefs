@@ -11,7 +11,10 @@ from pathlib import Path
 def run(kernel, initrd, scratch, accel, replayable):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
-    points = ("replayable-before", "replayable-partial", "replayable", "replayable-checkpoint") if replayable else (
+    points = (
+        "replayable-before", "replayable-partial", "replayable",
+        "replayable-checkpoint", "replayable-wide-checkpoint",
+    ) if replayable else (
         "prepared", "renamed", "published", "group-prepared", "group-renamed", "group-published",
     )
     for point in points:
