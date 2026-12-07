@@ -2,7 +2,7 @@
 //! Locked file pool writer. The default Join runs in software; a pool with a
 //! private clocked file port uses the same storage and transaction authority.
 use super::*;
-use crate::{RootSet, RootStamp};
+use crate::{RootSet, RootStamp, BLOCK};
 use std::{
     ops::Deref,
     sync::atomic::{AtomicU64, Ordering},
@@ -59,6 +59,54 @@ impl VerifiedJoin {
     }
     fn accepts(&self, record: &[u8; 64]) -> bool {
         record[..24] == self.ids && record[24..32] == self.handle && record[32..] == self.digest
+    }
+}
+
+/// Private construction scope for the graphs of one volume operation.
+/// `stage` returns only a proposed reference, for encoding dependent leaves.
+/// The borrowing scope cannot publish a root until every Join has completed.
+pub(crate) struct SoftwareBatch<'a> {
+    pending: PendingJoin<'a>,
+    expected: usize,
+}
+impl SoftwareBatch<'_> {
+    pub(crate) fn stage(&mut self, key: FrameKey, payload: &[u8]) -> Result<FramePlacement, Error> {
+        let s = &mut self.pending.writer.session;
+        if s.slots.len() == self.expected {
+            return Err(Error::ReceiptSlotsFull);
+        }
+        let prepared = s.prepare(key, payload)?;
+        let binding = prepared.binding();
+        let _ = prepared.submit();
+        // Reserve once while the exclusive, non-publishing scope owns the cursor.
+        // Even an unwound batch cannot return these grants to the live writer.
+        s.writer.consume_slot(binding.placement.offset);
+        Ok(binding.placement)
+    }
+
+    pub(crate) fn allocator_frontier(&self) -> u64 {
+        let writer = &self.pending.writer.session.writer;
+        writer.next + if writer.recycled.is_empty() { BLOCK } else { 0 }
+    }
+
+    pub(crate) fn finish(mut self) -> Result<(), Error> {
+        self.finish_with(File::sync_all)
+    }
+
+    fn finish_with(&mut self, sync: impl FnOnce(&File) -> io::Result<()>) -> Result<(), Error> {
+        let writer = &mut *self.pending.writer;
+        if writer.session.slots.len() != self.expected {
+            return Err(Error::ReceiptBindingMismatch);
+        }
+        let confirmations = writer.session.persist_software_batch(sync)?;
+        for (binding, receipt) in confirmations {
+            writer.finish_join(binding, receipt)?;
+        }
+        if !writer.session.drained() {
+            return Err(Error::ReceiptUnavailable);
+        }
+        self.pending.complete = true;
+        Ok(())
     }
 }
 
@@ -127,6 +175,21 @@ impl JoinedMember {
             return Err(Error::ReceiptUnavailable);
         }
         self.session.writer.publish_root(roots)
+    }
+
+    pub(crate) fn can_batch(&self, frames: usize) -> bool {
+        (1..=RECEIPT_SLOTS).contains(&frames) && self.port.is_none() && self.session.drained()
+    }
+
+    pub(crate) fn software_batch(&mut self, frames: usize) -> SoftwareBatch<'_> {
+        assert!(self.can_batch(frames));
+        SoftwareBatch {
+            pending: PendingJoin {
+                writer: self,
+                complete: false,
+            },
+            expected: frames,
+        }
     }
 
     /// Only a stable, polled Join for this exact placement can be referenced
@@ -210,6 +273,57 @@ impl JoinedMember {
 mod barrier_tests {
     use super::*;
     use tidefs_canonical_frame::{DatasetId, Kind, ObjectId};
+    #[test]
+    fn batch_sets_no_stable_receipt_on_unconfirmed_file_bytes() {
+        use std::os::unix::fs::FileExt;
+        for bad_readback in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let path = t.path().join("member");
+            let id = crate::MemberIdentity {
+                pool: [7; 16],
+                member: [8; 16],
+            };
+            let raw = FreshMember::create_new(&path, id, 2 * crate::LABEL_AREA_BYTES + 4 * BLOCK)
+                .unwrap();
+            let mut writer = JoinedMember::new(raw).unwrap();
+            let key = FrameKey {
+                kind: Kind::Data,
+                object: ObjectId([3; 16]),
+                version: 1,
+                ordinal: 0,
+                dataset: DatasetId([4; 16]),
+            };
+            let mut batch = writer.software_batch(2);
+            let a = batch.stage(key, b"first").unwrap();
+            let b = batch
+                .stage(FrameKey { ordinal: 1, ..key }, b"second")
+                .unwrap();
+            assert_eq!(a.offset + BLOCK, b.offset);
+            let err = batch.finish_with(|file| {
+                // Both writes have issued; no readback/receipt has run yet.
+                let mut seen = [0; FRAME_BYTES];
+                file.read_exact_at(&mut seen, a.offset)?;
+                tidefs_canonical_frame::verify(&a.frame, &seen).unwrap();
+                file.read_exact_at(&mut seen, b.offset)?;
+                tidefs_canonical_frame::verify(&b.frame, &seen).unwrap();
+                if bad_readback {
+                    file.write_all_at(
+                        b"!",
+                        b.offset + tidefs_canonical_frame::HEADER_BYTES as u64,
+                    )?;
+                    file.sync_all()
+                } else {
+                    Err(io::Error::other("lost barrier completion"))
+                }
+            });
+            assert!(err.is_err());
+            drop(batch);
+            assert!(writer.session.receipt_head().unwrap().is_none());
+            assert!(writer.session.poll_completion().unwrap().is_none());
+            assert!(matches!(writer.require_writer(), Err(Error::WriterFenced)));
+        }
+    }
+
     #[test]
     fn submitted_command_cannot_yield_a_flush_stamp() {
         let t = tempfile::tempdir().unwrap();
