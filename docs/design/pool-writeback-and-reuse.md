@@ -1,0 +1,136 @@
+# Pool writeback and space reuse
+
+This is the implementation design for sustained local writes. It does not
+add a storage mode or say that TideFS can sustain load today. The
+[product contract](../../README.md#product-contract) and the
+[product backlog](../PRODUCT_BACKLOG.md) define the outcomes and their order.
+
+## Decision
+
+Use one commit and recovery authority per imported Pool. Keep filesystem and
+volume semantics in their dataset engines. `tidefs-pool-runtime` owns write
+admission, the ordered commit frontier, and the lifetime of every root the Pool
+can expose. `tidefs-local-object-store::Pool` owns physical placement, receipt
+publication, the member allocator, and the durable proof that space is safe to
+reuse. FUSE and ublk translate requests and report completion; they do not
+budget Pool writes or select a recovery root. Clustered ownership can constrain
+this path with a fencing epoch and the required replica acknowledgements. A
+local Pool never waits for a peer.
+
+Joining two dataset engines behind one owner mutex is not a shared transaction
+protocol. Likewise, a local-member fixture proving bounded reuse does not make
+space reusable on `pool mount` or an ordinary named `block attach`. The ordinary
+member opens through `LocalObjectStore::open_block_device_file`. Its append log
+currently has one tail, and its compactor rewrites that tail in place. Replace
+this under the existing Pool boundary, not by adding a backend choice to each
+adapter. Reuse checked local-member mechanisms only where their storage and
+recovery contracts match, not its separate catalog or CLI path.
+
+The useful principles are [OpenZFS transaction-group dirty-data throttling][zfs]
+and [Ceph BlueStore's distinction between overwrite, allocation, and checksum
+units][bluestore]. [Ceph's separation of client and recovery service][mclock]
+is relevant for background work. TideFS should not copy a second database, a new intent log, or a
+scheduler from either project. Its own recovery set and acknowledgement rules
+must be explicit.
+
+## The write path
+
+1. **Admit.** Reserve resident payload and copies, mutation/dirty-path entries,
+   worst-case per-member bytes for exact placement and metadata, and the
+   eventual publication and retirement work before accepting a request.
+   Quotas are separate from physical credit. Give the open and sealed groups
+   a finite budget, initially one of each. Include an age limit; a stream of
+   producers cannot leave a group open forever. Charge actual ownership, not
+   one nominal request size per queue. Kernel-owned requests not admitted yet
+   remain in bounded carrier queues. Bytes cannot be freed by merely moving
+   them into a different in-process queue.
+2. **Prepare.** Stage only changed logical blocks or file ranges; do not read
+   a clean neighbor in order to accept an aligned write or discard. Write
+   adjacent dirty data in contiguous physical runs and visit each changed
+   map path once. The logical checksum unit and the I/O batch unit are not
+   required to match. Start by using independent exact immutable allocations
+   and batch their placement, authenticated range I/O, and receipts; introduce
+   packed physical slices only if measured overhead requires them. Never make
+   a small overwrite rewrite clean data to keep a run full. Bind exact final
+   bytes at writeback, or verify an already durable intent for those same
+   bytes before publication. Disjoint preparation may run concurrently;
+   unrelated reads must not wait behind hashing, placement sync, or cleaning.
+3. **Seal and publish.** An explicit file/directory sync, supported Pool-wide
+   barrier, block FLUSH or FUA captures a finite dependency frontier. Preserve
+   each interface's dependencies: file sync alone does not persist an
+   unrelated directory edit; block FUA cannot succeed ahead of its own write.
+   A single publisher orders the verified dataset roots, placement and
+   allocator transition. Persist and verify the referenced bytes first;
+   publish the authenticated Pool checkpoint last. Return durable success
+   only when recovery selects a state including those dependencies. A later
+   unknown publication outcome fences further writes until recovery resolves
+   it. Do not promise that Linux `syncfs` reaches ordinary FUSE if it does not.
+   Do not add early durable acknowledgement via intent replay before proving
+   it against the same selection and reclaim rules.
+4. **Retire and reuse.** The current root, all still-admissible predecessor
+   roots, snapshots, clones, open handles, and replay prefixes protect exact
+   lifetimes. Commit references to immutable graph edges as part of the root
+   transition. A durable, bounded cursor can own the remaining child edges of
+   a retired node; it never decrements a newer birth under the same key. Physical
+   retirement names the exact member, placement receipt, and allocation
+   incarnation. A completed logical delete is not physical capacity. Reserve a
+   bounded cleaner destination, copy and verify exact live records separately
+   from the victim, commit the new placement, and leave the old incarnation
+   intact until no admissible predecessor or reader can select it. Only then
+   publish the free range. Reuse creates a new nonrepeating incarnation.
+   Segment headers and bounded tails are replay inputs, never a competing
+   free-space authority. Neither a full-device rewrite nor a fixed half-device
+   shadow arena is the online allocator.
+
+Admission uses allocatable bytes, not total capacity minus logical live bytes.
+Do not borrow the reserve needed for rollback, checkpoint, replay, physical
+cleaning, or fencing to accept user writes. Give already-runnable maintenance
+bounded service under continuous user load. Work parked on snapshots or an
+unavailable member consumes retained bytes, not the last runnable work slot.
+Expose these debts and the oldest waiting barrier to the operator. Delayed
+reclaim, exhausted reserve, media failure, and uncertain commit are different
+states and must not become one generic I/O error or an indefinite wait.
+
+## Implementation order and gates
+
+- **First protect existing acknowledgements.** Refuse a full-tail operation on
+  a Pool-bound member rather than run the in-place rewrite. Apply the same rule
+  to reclaim metadata that runs out of append space. Verify the last durable
+  image on actual ordinary Pool carriers. This is safe refusal, not successful
+  reuse or full Pool capacity admission.
+- **Then implement one reusable member allocator transition.** Start on one
+  ordinary explicit-device Pool, with no cluster, cache, or optional offload.
+  Make the previous and candidate allocator/placement images explicit, then
+  exercise out-of-place relocation and verified reuse on the same live owner.
+  Add mixed-member failure handling at this boundary, not in FUSE or ublk.
+  Drive semantic retirement from the first real rewrite path and carry
+  snapshots, clones and open handles through the same proof. Exercise real
+  power cuts before and after placement, checkpoint and free publication.
+- **Then bound work across datasets.** Connect the two dataset write paths to
+  one admission and commit budget, preserving error ownership. Run FUSE and
+  named ublk together against the same imported Pool with a fixed hot set and
+  a working set larger than RAM. Under slow members and sustained load above
+  service rate, accepted work, runnable retirement, replay, and retained bytes
+  must stay within bounds while a small unrelated read and a finite sync
+  frontier still make progress. Check degraded operation and return to normal.
+- **Do not qualify on one benchmark.** Require repeated real physical reuse
+  cycles without detach, exact recovery of acknowledged bytes across every
+  exercised cut, and truthful full-pool behavior. Compare paired runs against
+  OpenZFS with equivalent durability; cover sparse random, multi-MiB sequential,
+  small-file archive, and mixed workload throughput and p95. Apply the existing
+  [performance gate](../TEST_SIGNAL_POLICY.md#performance-acceptance), including
+  timed filesystem tests. Record which failures were tested; process kill is
+  not power loss, and a model does not certify kernel or device behavior.
+
+The block-granular candidate on `425ae9b9` plus local edits is useful evidence,
+not the allocator design. In one matching prefilled 256 KiB ublk trial,
+loop-member bytes during FLUSH were 72,699,904 versus 413,696 for sparse and
+1,175,552 versus 360,448 for contiguous writes. The separate 8 MiB sequential
+trial cut `fsync` from 144 to 128 ms but increased member writes from 9.09 to
+10.07 MB. Reopen readback was exact. It has not demonstrated all-interface
+admission, recovery under power loss, or reusable physical space. Hold format
+changes until they fit the shared write and allocation contract.
+
+[zfs]: https://openzfs.github.io/openzfs-docs/Performance%20and%20Tuning/ZFS%20Transaction%20Delay.html
+[bluestore]: https://docs.ceph.com/en/latest/rados/configuration/bluestore-config-ref/
+[mclock]: https://docs.ceph.com/en/latest/rados/configuration/mclock-config-ref/
