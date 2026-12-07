@@ -21,6 +21,12 @@ import time
 HERE = Path(__file__).resolve().parent
 WRITERS = [str(n) * 32 for n in (1, 2, 3)]
 DATASET = '34' * 16
+READERS = ['a4' * 16, 'b5' * 16]
+SOURCE_SLOT = 2
+
+
+def gid(slot):
+    return f'fe80::ff:fe00:c{slot:02x}'
 
 
 def require(pred, msg):
@@ -48,7 +54,7 @@ def certificates(out):
         '-nodes', '-days', '7', '-subj', '/CN=disposable TideFS cut test',
         '-keyout', 'ca.key', '-out', 'ca.pem')
     run('x509', '-in', 'ca.pem', '-outform', 'DER', '-out', 'ca.der')
-    for serial, name in enumerate([f'{role}{i}' for role in 'vsw' for i in range(1, 4)], 1):
+    for serial, name in enumerate(([f'{role}{i}' for role in 'vsw' for i in range(1, 4)] + ['r1', 'r2']), 1):
         run('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
             '-nodes', '-subj', f'/CN={name}', '-keyout', 'leaf.pem', '-out', 'leaf.csr')
         (out / 'leaf.ext').write_text(f'subjectAltName=DNS:{name}\nextendedKeyUsage=serverAuth,clientAuth\n')
@@ -77,6 +83,24 @@ def stage(opts, pool, genesis, tmp):
         p.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(lib, p)
         p.chmod(0o755)
+    if opts.rxe_root:
+        for name in ('bin/rdma', 'bin/ibv_devinfo', 'etc/libibverbs.d', 'lib', 'lib64',
+                     'usr', 'ib_core.ko', 'udp_tunnel.ko', 'ip6_udp_tunnel.ko', 'ib_uverbs.ko', 'rdma_rxe.ko'):
+            src, dst = opts.rxe_root / name, base / name
+            if src.is_dir():
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+            else:
+                shutil.copyfile(src, dst)
+            if dst.is_file() and src.stat().st_mode & 0o111:
+                dst.chmod(0o755)
+        ip = Path(shutil.which('ip')).resolve()
+        (base / 'bin/ip-full').write_bytes(ip.read_bytes())
+        (base / 'bin/ip-full').chmod(0o755)
+        for lib in paths(ip):
+            dst = base / lib.relative_to('/')
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(lib, dst)
+            dst.chmod(0o755)
     base_gz = tmp / 'base.gz'
     archive(base, base_gz)
     certificates(certs)
@@ -85,6 +109,28 @@ def stage(opts, pool, genesis, tmp):
         (role / 'cert').mkdir(parents=True)
         for p in certs.glob('*.der'):
             shutil.copyfile(p, role / 'cert' / p.name)
+        quorum = {
+            'genesis': genesis, 'volume_bytes': 64 << 20, 'ca': '/cert/ca.der',
+            'peers': [{'address': f'192.0.2.{i}:19202', 'name': f's{i}', 'incarnation': 1,
+                       'certificate': f'/cert/s{i}.der'} for i in (1, 2, 3)],
+        }
+        if opts.rxe_root:
+            def credentials(i):
+                return {'id': READERS[i-1], 'incarnation': 1, 'certificate': f'/cert/r{i}.der',
+                        'key': f'/cert/r{i}.key', 'state_dir': '/state/private'}
+            def route(i, slot):
+                return {'id': READERS[i-1], 'incarnation': 1, 'gid': gid(slot)}
+            if slot == SOURCE_SLOT:
+                shutil.copyfile(certs / 'r1.key', role / 'cert/r1.key')
+                source = {'quorum': quorum, 'source': credentials(1), 'sink': route(2, 6),
+                          'local_gid': gid(slot), 'listen': f'192.0.2.{slot}:19203'}
+                (role / 'source.json').write_text(json.dumps(source))
+            if slot == 6:
+                shutil.copyfile(certs / 'r2.key', role / 'cert/r2.key')
+                reader = {'quorum': quorum, 'reader': credentials(2), 'source': route(1, SOURCE_SLOT),
+                          'source_address': f'192.0.2.{SOURCE_SLOT}:19203', 'source_name': 'r1',
+                          'local_gid': gid(slot), 'socket': '/state/private/block.sock'}
+                (role / f'reader-{SOURCE_SLOT}.json').write_text(json.dumps(reader))
         if slot <= 3:
             for k, dest in [(f'v{slot}', 'peer.key'), (f's{slot}', 'service.key')]:
                 shutil.copyfile(certs / f'{k}.key', role / 'cert' / dest)
@@ -92,16 +138,15 @@ def stage(opts, pool, genesis, tmp):
             writer = slot - 3
             shutil.copyfile(certs / f'w{writer}.key', role / 'cert/writer.key')
             config = {
-                'genesis': genesis, 'volume_bytes': 64 << 20, 'ca': '/cert/ca.der',
-                'peers': [{'address': f'192.0.2.{i}:19202', 'name': f's{i}', 'incarnation': 1,
-                           'certificate': f'/cert/s{i}.der'} for i in (1, 2, 3)],
+                **quorum,
                 'writer_id': WRITERS[writer-1], 'writer_incarnation': 1,
                 'writer_certificate': f'/cert/w{writer}.der', 'writer_key': '/cert/writer.key',
                 'state_dir': '/state/private', 'socket': '/state/private/block.sock',
             }
             (role / 'writer.json').write_text(json.dumps(config))
         (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={DATASET}\ngenesis={genesis}\n'
-                                      f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n')
+                                      f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n'
+                                      f'reader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -124,10 +169,10 @@ class Lab:
         self.poll = stack.enter_context(selectors.DefaultSelector())
         self.vm, self.wire, self.logs, self.lines, self.partial = {}, {}, {}, {}, {}
         self.mac = {i: bytes((2, 0, 0, 0, 12, i)) for i in range(1, 7)}
-        self.traffic, self.boot_ids = Counter(), set()
+        self.traffic, self.roce, self.boot_ids = Counter(), Counter(), set()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
 
-    def spawn(self, slot, mode):
+    def spawn(self, slot, mode, source=0):
         require(slot not in self.vm, 'a disk already has a running VM')
         guest, switch = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         with guest:
@@ -138,7 +183,7 @@ class Lab:
                     '-no-user-config', '-nodefaults', '-display', 'none', '-monitor', 'none',
                     '-serial', 'stdio', '-no-reboot', '-kernel', str(self.opts.kernel),
                     '-initrd', str(self.tmp / f'boot-{slot}.gz'), '-append',
-                    f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 tfs_mode={mode}',
+                    f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} tfs_source={source}',
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}' ]
             for i, path in enumerate([self.opts.out / f'state-{slot}.raw'] +
@@ -146,8 +191,10 @@ class Lab:
                 require(path.stat().st_ino == self.disks[path], 'test disk replaced')
                 args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
-            p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.DEVNULL,
+            p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if mode == 'source' else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
+        if p.stdin:
+            self.stack.callback(p.stdin.close)
         self.stack.callback(p.stdout.close)
         self.stack.callback(end, p)
         self.vm[slot] = p
@@ -191,6 +238,13 @@ class Lab:
                             wire.send(frame)
                         except (BlockingIOError, ConnectionRefusedError):
                             continue
+                        if len(frame) >= 42 and frame[12:14] == b'\x08\x00' and frame[23] == 17:
+                            start = 14 + (frame[14] & 15)*4
+                            if frame[start+2:start+4] == b'\x12\xb7':
+                                self.roce[slot, dest] += 1
+                        if len(frame) >= 62 and frame[12:14] == b'\x86\xdd' and frame[20] == 17:
+                            if frame[56:58] == b'\x12\xb7':
+                                self.roce[slot, dest] += 1
                         if len(frame) >= 38 and frame[12:14] == b'\x08\x00' and frame[23] == 6:
                             start = 14 + (frame[14] & 15)*4
                             ports = [int.from_bytes(frame[start+i:start+i+2], 'big') for i in (0, 2)]
@@ -215,7 +269,7 @@ class Lab:
                     if m := re.fullmatch(r'CUT-BOOT (\d+) ([0-9a-f-]{36})', msg):
                         require(int(m[1]) == slot and m[2] not in self.boot_ids, 'reused boot identity')
                         self.boot_ids.add(m[2])
-                    if msg.startswith(('CUT-', 'cluster voter ')):
+                    if msg.startswith(('CUT-', 'cluster voter ', 'cluster frame')):
                         print(f'{slot}: {msg}', flush=True)
 
     def has(self, slot, text):
@@ -234,7 +288,7 @@ def run(opts, tmp):
         lab.wait('old writer', lambda: 4 not in lab.vm, 1200, holder=4)
         require(lab.has(4, f'CUT-EXACT write {opts.blocks} ') and lab.has(4, f'CUT-EXACT read {opts.blocks} ')
                 and lab.has(4, 'CUT-HOLDER-DONE write'), 'no usable old-writer evidence')
-        first = leader()
+        first = 1 if opts.rxe_root else leader()
         for s in votes:
             lab.take_down(s, cut=True)
         print('HOST: all three voter kernels cut', flush=True)
@@ -246,14 +300,25 @@ def run(opts, tmp):
         lab.wait('lone holder refusal', lambda: 5 not in lab.vm, 90, holder=5)
         require(lab.has(5, 'CUT-LONE-REFUSED') and not leader() and
                 lab.traffic[5, first] and lab.traffic[first, 5], 'no real lone-voter refusal observed')
+        source = SOURCE_SLOT
         for s in votes:
             if s != first:
-                lab.spawn(s, 'reopen')
+                lab.spawn(s, 'source' if opts.rxe_root and s == source else 'reopen')
         lab.wait('recovered quorum', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 120)
-        lab.spawn(6, 'read')
+        if opts.rxe_root:
+            lab.wait('source grant', lambda: lab.has(source, 'cluster frame source: grant '), 60)
+        lab.spawn(6, 'read', source if opts.rxe_root else 0)
         lab.wait('successor', lambda: 6 not in lab.vm, 900, holder=6)
         require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and lab.has(6, 'CUT-HOLDER-DONE read'),
                 'no usable successor evidence')
+        if opts.rxe_root:
+            require(lab.roce[source, 6] > 0 and lab.roce[6, source] > 0, 'no bidirectional cross-kernel RoCEv2')
+            print('Observed cross-kernel RoCEv2 packets:', dict(lab.roce), flush=True)
+            with lab.vm[source].stdin as commands:
+                commands.write(b'STOP-SOURCE\n')
+            lab.wait('source return and clean stop', lambda: source not in lab.vm, 90, holder=source)
+            require(lab.has(source, 'cluster frame source: grant returned at committed index') and
+                    lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
         require(len(lab.boot_ids) == 9, f'expected nine independent Linux boots: {lab.boot_ids}')
         print(f'PASS: {opts.blocks} exact blocks after all three voter machines restarted', flush=True)
 
@@ -265,6 +330,7 @@ def main():
     parser.add_argument('--blocks', type=int, default=1024, choices=range(1, 1025), metavar='1..1024')
     parser.add_argument('--member-mib', type=int, default=1536, metavar='96..2048',
                         help='capacity of each voter member (not the exported volume)')
+    parser.add_argument('--rxe-root', type=Path, help='guest tree with matching RXE modules, provider and userspace tools')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
     require(',' not in str(opts.out), 'image paths cannot contain comma')

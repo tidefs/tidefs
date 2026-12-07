@@ -41,3 +41,38 @@ Keep the CLI checksum, timings and console logs with the package provenance.
 A passing console ends with `PASS: 1024 exact blocks after all three voter
 machines restarted`. Do not count a Cargo-built CLI as installed-package
 evidence; pass the actual package output without stripping or modifying it.
+
+## Read the recovered volume through RXE
+
+Add `--rxe-root /path/to/private-rxe-guest-tree` to use the read-only CLI
+instead of a second writer grant for recovery readback. The guest tree must
+contain `bin/rdma`, `bin/ibv_devinfo`, their runtime libraries and RXE provider
+under `lib`, `lib64` or `usr`, `etc/libibverbs.d`, and the matching uncompressed
+`ib_core.ko`, `udp_tunnel.ko`, `ip6_udp_tunnel.ko`, `ib_uverbs.ko` and
+`rdma_rxe.ko` at its root. The build host also supplies iproute2 `ip`.
+The fixture enables IPv6 link-local and installs the known neighbor entry at
+both ends of its private link; the source and sink pin those trusted GIDs.
+
+The fixture enrolls two separate read-only leaves on all three voters. Voter
+2 starts `cluster voter --frame-source-config /source.json` when it reopens
+its original disk. The source stages from that voter's applied Pool. The
+reader VM starts `block attach-reader POOL_ID/DATASET_ID --quorum-config …`;
+its managed socket owns the only consumer descriptor. The runner requires
+exact data, bidirectional RoCEv2 traffic, device and socket retirement, and
+separate committed sink and source returns. It sends `SIGTERM` to the source
+voter only after the sink exits. This checks orderly shutdown; it is not a
+writer-initiated recall or a competing takeover test.
+
+On an operator network, use the actual pinned voter service addresses,
+leaves, DNS names and incarnations in `quorum.peers`. Configure the source
+with `quorum`, `source`, `sink`, `local_gid`, and `listen`; configure the
+reader with `quorum`, `reader`, `source`, `source_address`, `source_name`,
+`local_gid`, and `socket`. The fixture's `run.py` emits the schema and example
+values. Each local `source`/`reader` credential specifies `id`, `incarnation`,
+`certificate`, `key`, and `state_dir`; a remote endpoint specifies `id`,
+`incarnation`, and `gid`. Keep local keys and state private and durable. Do
+not delete activation markers to retry or infer a return from process exit.
+Control uses mutually authenticated TLS. Cold payloads require a working
+verbs route; there is no TCP payload fallback. RXE is not physical RNIC DMA
+qualification. An eight-block run is a smoke test, not a package or performance
+acceptance result.

@@ -8,11 +8,17 @@ mount -t devtmpfs devtmpfs /dev || fail devtmpfs
 mount -t proc proc /proc || fail proc
 mount -t sysfs sysfs /sys || fail sysfs
 mode=
-for word in $(cat /proc/cmdline); do case "$word" in tfs_mode=*) mode=${word#*=};; esac; done
+source=0
+for word in $(cat /proc/cmdline); do case "$word" in tfs_mode=*) mode=${word#*=};; tfs_source=*) source=${word#*=};; esac; done
 . /role.env
 links=0
 for p in /sys/class/net/*; do
     [ "${p##*/}" = lo ] && continue
+    iface=${p##*/}
+    if [ "$rxe" = 1 ]; then
+        echo 0 >"/proc/sys/net/ipv6/conf/$iface/addr_gen_mode"
+        echo 0 >"/proc/sys/net/ipv6/conf/$iface/accept_dad"
+    fi
     ip address add "192.0.2.$slot/24" dev "${p##*/}" || fail network-address
     ip link set "${p##*/}" up || fail network-up
     links=$((links+1))
@@ -23,11 +29,28 @@ mount -t ext4 /dev/vda /state || fail journal-mount
 mkdir -p /run/tidefs/import /state/private
 chmod 0700 /state/private
 printf 'CUT-BOOT %s %s\n' "$slot" "$(cat /proc/sys/kernel/random/boot_id)"
+if [ "$mode" = source ] || [ "$source" != 0 ]; then
+    for module in ib_core udp_tunnel ip6_udp_tunnel ib_uverbs rdma_rxe; do
+        insmod "/$module.ko" || fail "load $module"
+    done
+    rdma link add rxe0 type rxe netdev "$iface" || fail 'enable private RXE'
+    # The private switch has a fixed roster. Install only its configured
+    # neighbor entries; queue setup must not depend on first-packet NDP timing.
+    if [ "$mode" = source ]; then remote=6; else remote=$source; fi
+    ip-full -6 neigh replace "fe80::ff:fe00:c0$remote" lladdr "02:00:00:00:0c:0$remote" nud permanent dev "$iface" || fail 'private IPv6 neighbor'
+    printf 'CUT-RXE-GID %s %s\n' "$slot" "$(cat /sys/class/infiniband/rxe0/ports/1/gids/0)"
+    ibv_devinfo -d rxe0 | grep PORT_ACTIVE || fail 'RXE provider inactive'
+fi
 case "$mode" in
-create|reopen)
+create|reopen|source)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ]; then set -- --create; else set --; fi
-    tidefsctl cluster voter "$@" --slot "$slot" --state-dir /state/private/voter \
+    if [ "$rxe" = 1 ]; then
+        set -- "$@" --reader-id "$reader1" "$reader2" --reader-incarnation 1 1 \
+            --reader-certificate /cert/r1.der /cert/r2.der
+    fi
+    if [ "$mode" = source ]; then set -- "$@" --frame-source-config /source.json; fi
+    voter() { exec tidefsctl cluster voter "$@" --slot "$slot" --state-dir /state/private/voter \
         --pool-id "$pool" --dataset-id "$dataset" --root "$genesis" --volume test --devices /dev/vdb \
         --ca /cert/ca.der --private-key /cert/peer.key --peer-address \
         192.0.2.1:19201 192.0.2.2:19201 192.0.2.3:19201 --peer-name v1 v2 v3 \
@@ -35,7 +58,18 @@ create|reopen)
         --holder-service-address "192.0.2.$slot:19202" --holder-service-certificate "/cert/s$slot.der" \
         --holder-service-incarnation 1 --holder-service-key /cert/service.key \
         --writer-id "$writer1" "$writer2" "$writer3" --writer-incarnation 1 1 1 \
-        --writer-certificate /cert/w1.der /cert/w2.der /cert/w3.der || fail 'voter exited before scheduled cut'
+        --writer-certificate /cert/w1.der /cert/w2.der /cert/w3.der; }
+    if [ "$mode" = source ]; then
+        voter "$@" &
+        pid=$!
+        IFS= read -r action </dev/ttyS0 || fail 'missing source stop command'
+        [ "$action" = STOP-SOURCE ] || fail 'invalid source stop command'
+        kill -TERM "$pid" || fail 'signal source voter'
+        wait "$pid" || fail 'source voter did not stop cleanly'
+        echo 'CUT-SOURCE-DONE'
+        poweroff -f
+    fi
+    (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
 write|probe|read)
@@ -52,7 +86,11 @@ write|probe|read)
         echo 'CUT-LONE-REFUSED'
         poweroff -f
     fi
-    tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/holder.log 2>&1 &
+    if [ "$source" = 0 ]; then
+        tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/holder.log 2>&1 &
+    else
+        tidefsctl block attach-reader "$pool/$dataset" --quorum-config "/reader-$source.json" >/holder.log 2>&1 &
+    fi
     pid=$!
     i=0
     until grep -q 'managed block endpoint serving' /holder.log; do
@@ -68,7 +106,7 @@ write|probe|read)
     kill -TERM "$pid" || fail 'send clean stop'
     wait "$pid" || { cat /holder.log; fail 'unclean holder return'; }
     cat /holder.log
-    grep -q 'writer grant returned at committed index' /holder.log || fail 'unacknowledged return'
+    grep -q ' grant returned at committed index' /holder.log || fail 'unacknowledged return'
     [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'stale holder endpoint or disk'
     printf 'CUT-HOLDER-DONE %s\n' "$mode"
     poweroff -f
