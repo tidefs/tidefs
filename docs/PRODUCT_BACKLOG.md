@@ -1458,12 +1458,20 @@ flushes for OpenZFS. One flush per operation was removed; parity remains open.
 The next target is the shared raw canonical commit boundary, not another
 volume log or an acknowledgment before the canonical root is recoverable.
 
+`05af47d6` stops the ordinary ublk device before waiting for idle fetch
+slots to retire. The named release CLI measured 0.35 seconds to close on a
+Linux loop member with a 5-second drain deadline, versus 5.14 seconds before
+the fix. A fresh attach recovered both an explicitly flushed block and a block
+left dirty for the final owner flush. A separate nested guest imported a
+crash image, read the recovered volume through the mounted owner, exported
+cleanly, and reopened the snapshot with exact data. This fixes graceful owner
+shutdown; numeric `block detach` must still not be treated as a clean export.
+
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
 | Origin | Carry-forward work |
 | --- | --- |
 | #2691 | Use actual ublk, equivalent durable 4 KiB writes and fresh paired throughput/p95 evidence; verify the working set does not exhaust space. Earlier paired 4 KiB durable writes measured 114 ops/s TideFS vs 1,770 OpenZFS. Reproduce at equal durability; measure p95 and verify bytes after reopening. |
-| #2715 | Stop idle named ublk detach from spending the entire drain deadline |
 | #2731 | Canonical ublk detach can strand the disk when a Linux device probe is still active |
 | #2770 | One per-imported-pool transaction/TXG authority orders frontend mutations and pool metadata, with one durable prefix and replay path. |
 | #2771 | Bound work by admitted mutation and dependencies, not pool size or current dirty debt; prove real full/in-flight behavior. |
