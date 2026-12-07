@@ -12351,6 +12351,116 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_member_relocation_preserves_versions_with_a_missing_source() {
+        let dir = tempdir().unwrap();
+        let image = create_blank_block_image(&dir);
+        let disk = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&image)
+            .unwrap();
+        disk.set_len(8 * raw_span::TARGET).unwrap();
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let mut options = block_options(2 * raw_span::TARGET);
+        options.sync_on_write = false;
+        let open =
+            || LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id);
+        let key = ObjectKey::from_name(b"file across raw relocation");
+        let padding = ObjectKey::from_name(b"seal a raw span for relocation");
+        let deleted = ObjectKey::from_name(b"tombstone in moved span");
+        let mut owner = open().unwrap();
+        owner.put(key, b"old").unwrap();
+        owner.put(deleted, b"deleted").unwrap();
+        owner.delete(deleted).unwrap();
+        let old = owner.location_of(key).unwrap();
+        let lifetime = receipt_bound_physical_lifetime_id(key, old);
+        owner
+            .put(padding, &vec![0x51; raw_span::TARGET as usize])
+            .unwrap();
+        let end = owner.current_offset;
+        owner.sync_data().unwrap();
+        let selector_start = raw_span::DATA_START - 2 * raw_span::ALIGN;
+        let mut initial = vec![0; (2 * raw_span::ALIGN) as usize];
+        disk.read_exact_at(&mut initial, selector_start).unwrap();
+        owner.put(key, b"new").unwrap();
+        owner.sync_data().unwrap();
+        let mut report = owner.compact_retaining(&[key], &[old]).unwrap();
+        assert_eq!(report.relocated_raw_bytes, end - raw_span::DATA_START);
+        assert!(report.retired_segments.is_empty());
+        let mut selected = initial.clone();
+        disk.read_exact_at(&mut selected, selector_start).unwrap();
+        let mapped = owner.raw_span.unwrap().physical_offset(old.record_offset);
+        assert_ne!(mapped, old.record_offset);
+        assert_eq!(owner.get_at_location(old).unwrap(), b"old");
+        report = owner.compact_retaining(&[key], &[old]).unwrap();
+        assert_eq!(report.relocated_raw_bytes, 0);
+        drop(owner);
+
+        // Emulate a cut before either selector write, then after exactly one.
+        let half = raw_span::ALIGN as usize;
+        disk.write_all_at(&initial, selector_start).unwrap();
+        disk.sync_all().unwrap();
+        let predecessor = open().unwrap();
+        assert_eq!(
+            predecessor
+                .raw_span
+                .unwrap()
+                .physical_offset(old.record_offset),
+            old.record_offset
+        );
+        assert_eq!(predecessor.get_at_location(old).unwrap(), b"old");
+        drop(predecessor);
+        disk.write_all_at(&selected[half..], selector_start + raw_span::ALIGN)
+            .unwrap();
+        disk.sync_all().unwrap();
+        let mut recovered = open().unwrap();
+        assert_eq!(
+            recovered
+                .raw_span
+                .unwrap()
+                .physical_offset(old.record_offset),
+            mapped
+        );
+        assert_eq!(recovered.get_at_location(old).unwrap(), b"old");
+        recovered.sync_data().unwrap(); // repair the stale selector before a new append
+        let mut repaired = vec![0; selected.len()];
+        disk.read_exact_at(&mut repaired, selector_start).unwrap();
+        assert_eq!(repaired, selected);
+        drop(recovered);
+
+        // Nothing in the recovered member's reads may use the former record
+        // bytes once both selectors agree, even with one selector later lost.
+        disk.write_all_at(
+            &vec![0; (end - raw_span::DATA_START) as usize],
+            raw_span::DATA_START,
+        )
+        .unwrap();
+        disk.write_all_at(&[0; 8], selector_start + raw_span::ALIGN)
+            .unwrap();
+        disk.sync_all().unwrap();
+        let mut reopened = open().unwrap();
+        assert_eq!(reopened.get_at_location(old).unwrap(), b"old");
+        assert_eq!(reopened.get(key).unwrap().as_deref(), Some(&b"new"[..]));
+        assert_eq!(reopened.get(deleted).unwrap(), None);
+        assert!(reopened
+            .receipt_bound_physical_lifetimes
+            .contains_key(&lifetime));
+        let later = ObjectKey::from_name(b"write after evacuation");
+        reopened
+            .put(later, &vec![0x62; raw_span::TARGET as usize])
+            .unwrap();
+        reopened.sync_data().unwrap();
+        drop(reopened);
+        let reopened = open().unwrap();
+        assert_eq!(reopened.get_at_location(old).unwrap(), b"old");
+        assert_eq!(
+            reopened.get(later).unwrap().unwrap().len(),
+            raw_span::TARGET as usize
+        );
+    }
+
+    #[test]
     fn raw_member_never_clears_a_key_on_a_torn_delete_header() {
         let dir = tempdir().unwrap();
         let image = create_blank_block_image(&dir);
