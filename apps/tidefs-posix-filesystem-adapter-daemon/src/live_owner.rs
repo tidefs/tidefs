@@ -3107,6 +3107,39 @@ mod tests {
 
     #[cfg(feature = "block-volume")]
     #[test]
+    fn distinct_volumes_keep_their_own_incarnations_until_pool_drain() {
+        let exports = Arc::new(BlockExportState::new(None));
+        let owner = Arc::new(AtomicBool::new(false));
+        let token = || Arc::new(AtomicBool::new(false));
+        let (first, sibling, replacement) = (token(), token(), token());
+        let reserve = |name, flag| reserve_block_export(&exports, &owner, "tank", name, flag);
+        reserve("a", &first).unwrap();
+        reserve("b", &sibling).unwrap();
+        assert!(reserve("a", &replacement).is_err());
+        clear_block_export(&exports, "a", &first, Some(Ok(())));
+        reserve("a", &replacement).unwrap();
+        clear_block_export(&exports, "a", &first, Some(Err("stale".into())));
+        assert!(reserve("a", &first).is_err());
+        stop_active_block_exports(&exports);
+        assert!(!first.load(Ordering::Acquire));
+        assert!(sibling.load(Ordering::Acquire) && replacement.load(Ordering::Acquire));
+        assert!(reserve("c", &first).is_err());
+        clear_block_export(&exports, "b", &sibling, Some(Err("first failure".into())));
+        assert!(exports.state.lock().unwrap().active.contains_key("a"));
+        clear_block_export(
+            &exports,
+            "a",
+            &replacement,
+            Some(Err("later failure".into())),
+        );
+        assert_eq!(
+            wait_for_block_export_stop(&exports),
+            Err("first failure".into())
+        );
+    }
+
+    #[cfg(feature = "block-volume")]
+    #[test]
     fn block_export_drain_propagates_carrier_failure() {
         let export_shutdown = Arc::new(AtomicBool::new(false));
         let active = Arc::new(BlockExportState::new(Some(ActiveBlockExport {
