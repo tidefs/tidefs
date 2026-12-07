@@ -34,8 +34,7 @@ Use this crate when working on live membership plumbing around:
   `dispatch_router`: typed routing for inbound and outbound membership
   messages.
 - `failure_detector`, `indirect_ping`, `heartbeat`, `liveness`,
-  `peer_unreachable`, `peer_health`, and `peer_health_scorer`: peer observation
-  and liveness helper state.
+  `peer_unreachable`, and `peer_health`: peer observation and liveness state.
 - `gossip`, `gossip_batcher`, and `roster_gossip`: roster and peer-state
   dissemination helpers.
 - `epoch_transition`, `epoch_state_machine`, `epoch_coordinator`,

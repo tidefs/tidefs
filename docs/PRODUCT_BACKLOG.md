@@ -944,8 +944,8 @@ Pool format, voter provisioning, writer attachment, or ordinary ublk reads.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused scorer in `tidefs-membership-live/src/peer_health_scorer.rs`.
-Keep the live peer tracker, liveness, and membership decisions.
+Removed the unused peer-health scorer from `tidefs-membership-live`.
+The live peer tracker and membership decisions are unchanged.
 
 Removed the test-only excess-retirement helper from placement runtime.
 Excess detection and receipt-backed cleanup are unchanged.

@@ -99,7 +99,6 @@ pub mod peer_add_connector;
 pub mod peer_address_registry;
 pub mod peer_eviction;
 pub mod peer_health;
-pub mod peer_health_scorer;
 pub mod peer_join;
 pub mod peer_liveness;
 pub mod peer_unreachable;
@@ -209,10 +208,6 @@ pub use peer_add_connector::{PeerAddCallback, PeerAddConnector, PeerAddOutcome, 
 pub use peer_address_registry::PeerAddressRegistry;
 pub use peer_eviction::{EvictionAction, EvictionCallback, EvictionExecutor, EvictionOutcome};
 pub use peer_health::{PeerHealthHandle, PeerHealthTracker};
-pub use peer_health_scorer::{
-    keepalive_subscore, rtt_subscore, throughput_subscore, PeerHealthScorer, PeerStatus,
-    PeerStatusTransition, ScorerConfig, ScorerConfigBuilder,
-};
 pub use peer_join::{JoinQueue, PeerJoinHandshake, PeerJoinOutcome};
 pub use peer_unreachable::{PeerUnreachableConfig, PeerUnreachableStatus, PeerUnreachableTracker};
 pub use proposal_commit::{
