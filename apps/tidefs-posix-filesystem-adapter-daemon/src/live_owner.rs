@@ -184,7 +184,9 @@ impl PoolExportCompletion {
     fn request_shutdown(&self, shutdown: &AtomicBool) -> Result<(), String> {
         #[cfg(target_os = "linux")]
         if let Some(unmount) = &self.state.fuse_unmount {
-            let unmount = unmount.lock().map_err(|_| "Pool export unmount lock poisoned")?;
+            let unmount = unmount
+                .lock()
+                .map_err(|_| "Pool export unmount lock poisoned")?;
             if !shutdown.load(Ordering::Acquire) {
                 // A failed normal unmount must not stop the owner. In particular,
                 // lazy detach can orphan open handles while FUSE receive stays live.
@@ -280,22 +282,21 @@ impl FuseExportUnmount {
     }
 
     fn unmount(&self) -> Result<(), String> {
-        use std::os::unix::ffi::OsStrExt;
-
         if Self::visible_mount_id(&self.path)? != self.mount_id {
             return Err(format!(
                 "FUSE mount at {} was replaced; refusing export",
                 self.path.display()
             ));
         }
-        let path = std::ffi::CString::new(self.path.as_os_str().as_bytes())
-            .map_err(|e| format!("invalid FUSE mount path: {e}"))?;
-        // SAFETY: path is a NUL-terminated mount path for the duration of the call.
-        if unsafe { libc::umount2(path.as_ptr(), libc::UMOUNT_NOFOLLOW) } == 0 {
-            return Ok(());
-        }
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::EPERM) {
+        let errno = match rustix::mount::unmount(
+            self.path.as_path(),
+            rustix::mount::UnmountFlags::NOFOLLOW,
+        ) {
+            Ok(()) => return Ok(()),
+            Err(errno) => errno,
+        };
+        let error = std::io::Error::from_raw_os_error(errno.raw_os_error());
+        if errno == rustix::io::Errno::PERM {
             // An unprivileged mount may use the setuid FUSE helper. Do not pass -z.
             let output = std::process::Command::new("fusermount3")
                 .args(["-u", "--"])
@@ -3582,10 +3583,16 @@ mod tests {
     fn pool_export_mount_identity_requires_one_fuse_mount() {
         let path = Path::new("/mnt/with space");
         let fuse = b"42 20 0:18 / /mnt/with\\040space rw - fuse tidefs rw\n";
-        assert_eq!(FuseExportUnmount::mount_id_from_table(path, fuse).unwrap(), 42);
+        assert_eq!(
+            FuseExportUnmount::mount_id_from_table(path, fuse).unwrap(),
+            42
+        );
         let foreign = b"43 20 0:19 / /mnt/with\\040space rw - tmpfs tmpfs rw\n";
         assert!(FuseExportUnmount::mount_id_from_table(path, foreign).is_err());
-        assert!(FuseExportUnmount::mount_id_from_table(path, &[fuse.as_slice(), foreign].concat()).is_err());
+        assert!(
+            FuseExportUnmount::mount_id_from_table(path, &[fuse.as_slice(), foreign].concat())
+                .is_err()
+        );
         assert!(FuseExportUnmount::mount_id_from_table(path, b"").is_err());
     }
 
