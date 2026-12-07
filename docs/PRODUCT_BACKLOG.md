@@ -439,11 +439,16 @@ Each row names a concrete concern to check against current `master` before doing
 
 ### Local pool lifecycle, retention and jobs
 
-**Taken — session five:** verify and repair administrative member offline,
-clean export and reimport, and member online with truthful live `pool status`.
-Use two local mirror members and exact mounted FUSE data checks. This covers
-operator-requested member state transitions, not physical allocation and
-reuse, full-pool export admission, or replacement of a failed device.
+A local two-member mirror can export and reimport with one member
+administratively offline. On `b4f7fb1`, the installed CLI and Linux FUSE
+kept the excluded member `Present` and `Offline` in live status, refused
+underwidth writes, and read the fsynced data after export and reimport.
+The lifecycle test also removed and directory-fsynced a file before taking
+the member offline. Reimport left orphan cleanup pending; it did not
+recreate the deleted name. Verified member readmission restored `Online`
+and ordinary mirrored writes. Final read-only reopen verified both 8 KiB
+files byte for byte. This does not qualify replacement of missing media,
+actual power loss, or writable degraded operation.
 
 `tidefsctl dataset defrag` routes a filesystem name to its exact writable
 mounted owner, including a child mounted alongside the root. It merges
@@ -481,8 +486,6 @@ with multiple filesystems mounted.
 
 | Origin | Carry-forward work |
 | --- | --- |
-| #2650 | mount: export and reimport administratively offline pools cleanly |
-| #2652 | mount: keep live-owner pool status truthful after administrative online |
 | #2701 | Report pool-create lock contention without attributing it to TideFS |
 | #2734 | Diagnose mirrored directory-store preflight refusing the replica before marker comparison |
 | #2740 | Avoid separate per-root slot sets during canonical retained verification |
