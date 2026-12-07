@@ -73,6 +73,10 @@ impl DatasetInodeAuthority {
         inode_id
     }
 
+    pub(crate) fn advance_next_inode_id(&mut self, floor: u64) {
+        self.next_inode_id = self.next_inode_id.max(floor);
+    }
+
     pub(crate) fn observe_explicit_inode(&mut self, inode_id: InodeId) {
         if inode_id.get() == 0 {
             return;

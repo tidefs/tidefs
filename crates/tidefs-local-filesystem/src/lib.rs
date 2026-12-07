@@ -2133,6 +2133,9 @@ pub struct FilesystemDatasetEngine {
     uncommitted_mutation_count: u64,
     max_uncommitted_mutations: u64,
     in_transaction: bool,
+    // These floors deliberately live outside the rollbackable namespace state.
+    prepared_inode_reservation_end: u64,
+    prepared_inode_live_floor: u64,
     /// Armed when this mounted instance cannot determine whether its latest
     /// root publication became durable. Only reopen may clear this fence.
     mutation_requires_reopen: bool,
@@ -2272,6 +2275,32 @@ pub struct FilesystemDatasetEngine {
     /// Current placement epoch for send/receive stream attribution.
     #[cfg(feature = "replication-io")]
     placement_epoch: Option<u64>,
+}
+
+// Separate from the committed namespace/transaction graph: a successful
+// content preparation must never roll back the allocator's reservation.
+fn prepared_inode_reservation_key(keyspace: FilesystemObjectKeyspace) -> ObjectKey {
+    keyspace.scope(ObjectKey::from_name(
+        "tidefs:filesystem:prepared-inode-reservation",
+    ))
+}
+
+fn read_prepared_inode_reservation(pool: &Pool, keyspace: FilesystemObjectKeyspace) -> Result<u64> {
+    let key = prepared_inode_reservation_key(keyspace);
+    let Some((bytes, _receipt)) = pool.get_with_current_receipt(DeviceIoClass::Metadata, key)?
+    else {
+        return Ok(0);
+    };
+    let invalid = FileSystemError::CorruptState {
+        reason: "invalid prepared inode reservation floor",
+    };
+    let end = u64::from_le_bytes(bytes.as_slice().try_into().map_err(|_| invalid)?);
+    if end <= ROOT_INODE_ID.get() + 1 {
+        return Err(FileSystemError::CorruptState {
+            reason: "prepared inode reservation floor is below the allocation range",
+        });
+    }
+    Ok(end)
 }
 
 impl Deref for PoolDatasetOwner {
@@ -5026,6 +5055,14 @@ impl PoolDatasetOwner {
             open_recovery.transform_ordering_boundary(),
             MOUNTED_RECOVERY_TRANSFORM_ORDERING
         );
+        let prepared_inode_reservation_end = if recovery_policy.allows_any_mutation() {
+            read_prepared_inode_reservation(open_recovery.store, open_recovery.keyspace)?
+        } else {
+            0
+        };
+        state
+            .inode_authority
+            .advance_next_inode_id(prepared_inode_reservation_end);
         // Clear any export holds that survived a crash. Export sessions
         // cannot survive pool reopen, so any remaining export-tagged
         // holds are stale and must be released.
@@ -5281,6 +5318,8 @@ impl PoolDatasetOwner {
                 uncommitted_mutation_count: 0,
                 max_uncommitted_mutations: DEFAULT_MAX_UNCOMMITTED_MUTATIONS,
                 in_transaction: false,
+                prepared_inode_reservation_end,
+                prepared_inode_live_floor: prepared_inode_reservation_end,
                 mutation_requires_reopen: false,
                 replicated_repair_retry_only: false,
                 pending_snapshot_root_rewrites: BTreeMap::new(),
@@ -13874,6 +13913,35 @@ impl PoolDatasetOwner {
         self.commit_mutation(())
     }
 
+    /// Reserve inode numbers before a symlink can publish either its first
+    /// content chunk or its manifest. Regular creates never enter this path.
+    fn reserve_prepared_inode(&mut self, inode_id: InodeId) -> Result<()> {
+        // Bound both the barrier frequency and the number of skipped IDs on
+        // reopen. Inode bitmaps are dense, so a large reservation is costly.
+        const RESERVATION_SIZE: u64 = 64;
+        let inode = inode_id.get();
+        let next = inode
+            .checked_add(1)
+            .ok_or(FileSystemError::SizeOverflow { requested: inode })?;
+        if next > self.filesystem.prepared_inode_reservation_end {
+            let end = inode.saturating_add(RESERVATION_SIZE);
+            let key = prepared_inode_reservation_key(self.object_keyspace());
+            let pool = self.store.pool_mut();
+            if let Err(error) = pool
+                .put(DeviceIoClass::Metadata, key, &end.to_le_bytes())
+                .and_then(|_| pool.sync_all())
+            {
+                // A failed barrier may still have installed the new floor.
+                // Do not publish content until reopen selects actual authority.
+                self.arm_mutation_reopen_fence();
+                return Err(error.into());
+            }
+            self.filesystem.prepared_inode_reservation_end = end;
+        }
+        self.filesystem.prepared_inode_live_floor = next;
+        Ok(())
+    }
+
     fn create_file_like(
         &mut self,
         path: &str,
@@ -13963,6 +14031,10 @@ impl PoolDatasetOwner {
         };
         let planned_entries = planned_chunk_allocation_entries_for_full_content(&record)?;
         self.ensure_content_capacity_with_planned_inode(None, planned_entries)?;
+
+        if kind == NodeKind::Symlink {
+            self.reserve_prepared_inode(planned_inode_id)?;
+        }
 
         // Capacity reservation: atomically reserve and commit bytes for
         // file creation with content.
@@ -16400,6 +16472,10 @@ impl PoolDatasetOwner {
             self.filesystem.lifecycle = delta.old_lifecycle;
             self.filesystem.state.generation = delta.old_generation;
             self.filesystem.state.inode_authority = delta.old_inode_authority;
+            self.filesystem
+                .state
+                .inode_authority
+                .advance_next_inode_id(self.filesystem.prepared_inode_live_floor);
             self.filesystem.state.dirty_content.clear();
             self.filesystem.state.dirty_inodes.clear();
             self.filesystem.state.dirty_dirs.clear();
