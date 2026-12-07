@@ -9885,6 +9885,27 @@ impl PoolDatasetOwner {
         Ok(true)
     }
 
+    // A buffered shrink leaves the old immutable base readable internally.
+    // Before allowing its logical EOF to grow, materialize the clipped
+    // version so the new extent can inherit only the surviving prefix.
+    fn materialize_shrink_before_growth(
+        &mut self,
+        inode_id: InodeId,
+        live_size: u64,
+        new_size: u64,
+    ) -> Result<()> {
+        if new_size > live_size
+            && self
+                .filesystem
+                .buffered_write_base_records
+                .get(&inode_id)
+                .is_some_and(|base| base.size > live_size)
+        {
+            self.flush_write_buffer(inode_id)?;
+        }
+        Ok(())
+    }
+
     /// Flush buffered writes for a single inode to the object store.
     pub fn flush_write_buffer(&mut self, inode_id: InodeId) -> Result<()> {
         if self.materialize_write_buffer(inode_id)? {
@@ -10607,6 +10628,7 @@ impl PoolDatasetOwner {
             })?;
         let _end_len =
             usize::try_from(end).map_err(|_| FileSystemError::SizeOverflow { requested: end })?;
+        self.materialize_shrink_before_growth(inode_id, initial_record.size, end)?;
         let (
             record,
             new_size,
@@ -10979,6 +11001,7 @@ impl PoolDatasetOwner {
                 .map_err(|_| FileSystemError::SizeOverflow { requested: end })?;
             new_size = new_size.max(end);
         }
+        self.materialize_shrink_before_growth(inode_id, effective_size, new_size)?;
         let written_ranges = self.coalesced_write_segment_ranges(&segments)?;
         let patches = self.coalesced_write_buffer_patches(&segments)?;
         let materialization_charge_ranges: Vec<(u64, u64)> = written_ranges
@@ -11554,12 +11577,13 @@ impl PoolDatasetOwner {
         }
         let _new_len =
             usize::try_from(size).map_err(|_| FileSystemError::SizeOverflow { requested: size })?;
+        let old_effective_size = self.effective_file_size(inode_id);
+        self.materialize_shrink_before_growth(inode_id, old_effective_size, size)?;
         let has_pending_content = self
             .filesystem
             .buffered_write_base_records
             .contains_key(&inode_id);
         let pending_record = has_pending_content.then_some(record.clone());
-        let old_effective_size = self.effective_file_size(inode_id);
         // Keep an ordinary buffered write plus its following truncate in the
         // same open content epoch. Explicit durability, clean close, writeback
         // thresholds, and commit-group pressure still materialize that epoch
