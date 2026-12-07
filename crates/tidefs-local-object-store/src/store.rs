@@ -7481,6 +7481,7 @@ impl LocalObjectStore {
         let retained_segments = discover_segment_ids(&self.segments_dir)?;
         Ok(StoreRetentionCompactionReport {
             raw_checkpoint_bytes: 0,
+            raw_omitted_reclaim_rows: 0,
             protected_key_count: protected_keys.len(),
             protected_exact_location_count: protected_exact_locations.len(),
             copied_protected_objects,
@@ -7506,15 +7507,17 @@ impl LocalObjectStore {
 
         let live_objects_before = stats_counted_index_len(&self.index);
         let protected_keys: BTreeSet<ObjectKey> = protected_keys.iter().copied().collect();
-        // Retention does not authorize removing versions or in-place
-        // rewriting. Checkpoint the exact inventory without changing liveness.
+        // Raw members can checkpoint without changing live keys. Only the
+        // reclaim queue's own obsolete metadata rows have no historical reader.
         if self.requires_append_only_raw_member() || !protected_exact_locations.is_empty() {
             for location in protected_exact_locations {
                 self.read_location(*location)?;
             }
-            let raw_checkpoint_bytes = self.checkpoint_raw_inventory()?;
+            let (raw_checkpoint_bytes, raw_omitted_reclaim_rows) =
+                self.checkpoint_raw_inventory(protected_exact_locations)?;
             return Ok(StoreRetentionCompactionReport {
                 raw_checkpoint_bytes,
+                raw_omitted_reclaim_rows,
                 protected_key_count: protected_keys.len(),
                 protected_exact_location_count: protected_exact_locations.len(),
                 live_objects_before,
@@ -7547,6 +7550,7 @@ impl LocalObjectStore {
 
         Ok(StoreRetentionCompactionReport {
             raw_checkpoint_bytes: 0,
+            raw_omitted_reclaim_rows: 0,
             protected_key_count: protected_keys.len(),
             protected_exact_location_count: 0,
             copied_protected_objects: live_objects_after,
@@ -8031,9 +8035,12 @@ impl LocalObjectStore {
         self.sync_all()
     }
 
-    fn checkpoint_raw_inventory(&mut self) -> Result<u64> {
+    fn checkpoint_raw_inventory(
+        &mut self,
+        protected_exact_locations: &[ObjectLocation],
+    ) -> Result<(u64, usize)> {
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
-            return Ok(0);
+            return Ok((0, 0));
         };
         if self.prepublication_append_start.is_some()
             || self.prepublication_tail_verification_deferred
@@ -8041,20 +8048,48 @@ impl LocalObjectStore {
             || self.reclaim_receipts_dirty
             || self.snapshot_extent_pin_set_dirty
         {
-            return Ok(0);
+            return Ok((0, 0));
         }
         if active.checkpoint_start == Some(self.current_offset) {
-            return Ok(0);
+            return Ok((0, 0));
         }
-        let Some(payload) = raw_inventory::encode(&self.index, &self.history, self.next_sequence)?
+        let exact: BTreeSet<_> = protected_exact_locations.iter().copied().collect();
+        let mut projected = self.history.clone();
+        let mut omitted = 0;
+        projected.retain(|key, versions| {
+            if is_dead_object_reclaim_entry_state_key(*key)
+                && self
+                    .dead_object_reclaim_queue
+                    .entry(&ReclaimObjectKey(*key.as_bytes()))
+                    .is_none()
+            {
+                let current = self.index.get(key);
+                versions.retain(|version| {
+                    let keep = Some(version) == current
+                        || exact.contains(version)
+                        || self
+                            .snapshot_extent_pin_set
+                            .is_pinned(&ReclaimObjectKey(*key.as_bytes()))
+                        || self
+                            .dead_object_reclaim_queue
+                            .entry(&receipt_bound_physical_lifetime_id(*key, *version))
+                            .is_some();
+                    omitted += usize::from(!keep);
+                    keep
+                });
+            }
+            !versions.is_empty()
+        });
+        let Some(payload) = raw_inventory::encode(&self.index, &projected, self.next_sequence)?
         else {
-            return Ok(0);
+            return Ok((0, 0));
         };
         let Some(transition) =
             active.prepare(self.current_offset, self.capacity_bytes(), payload)?
         else {
-            return Ok(0);
+            return Ok((0, 0));
         };
+        let lifetimes = build_receipt_bound_physical_lifetime_index(&projected)?;
         self.ensure_pool_raw_mutation_allowed()?;
         self.repair_raw_span_selector()?;
         // A tombstone is no longer consulted after publication. Require
@@ -8089,7 +8124,11 @@ impl LocalObjectStore {
         let checkpoint_bytes = transition.checkpoint_bytes();
         let path = self.root.clone();
         self.sync_with_raw_transition(&path, true, "sync raw member inventory", Some(transition))?;
-        Ok(checkpoint_bytes)
+        // The fallible work above leaves the live index alone. Install the
+        // projection only after the two verified selector writes complete.
+        self.history = projected;
+        self.receipt_bound_physical_lifetimes = lifetimes;
+        Ok((checkpoint_bytes, omitted))
     }
 
     fn repair_raw_span_selector(&mut self) -> Result<()> {

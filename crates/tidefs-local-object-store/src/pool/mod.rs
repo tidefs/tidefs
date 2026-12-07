@@ -11949,11 +11949,14 @@ impl Pool {
         }
         let mut report = None;
         let mut raw_checkpoint_bytes = 0u64;
+        let mut raw_omitted_reclaim_rows = 0usize;
         for idx in indices {
             match self.devices[idx].compact_retaining(protected_keys, protected_exact_locations) {
                 Ok(device_report) => {
                     raw_checkpoint_bytes =
                         raw_checkpoint_bytes.saturating_add(device_report.raw_checkpoint_bytes);
+                    raw_omitted_reclaim_rows = raw_omitted_reclaim_rows
+                        .saturating_add(device_report.raw_omitted_reclaim_rows);
                     report = Some(device_report);
                 }
                 Err(error) => {
@@ -11975,6 +11978,7 @@ impl Pool {
             reason: "no devices available for compaction",
         })?;
         report.raw_checkpoint_bytes = raw_checkpoint_bytes;
+        report.raw_omitted_reclaim_rows = raw_omitted_reclaim_rows;
         Ok(report)
     }
 

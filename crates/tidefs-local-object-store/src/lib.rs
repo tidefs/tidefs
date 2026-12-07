@@ -894,6 +894,9 @@ impl ScrubStats {
 pub struct StoreRetentionCompactionReport {
     /// Exact raw member inventory bytes published; no space was freed.
     pub raw_checkpoint_bytes: u64,
+    /// Superseded raw reclaim-queue records omitted from recovery history.
+    /// Their ranges are not yet available for allocation.
+    pub raw_omitted_reclaim_rows: usize,
     pub protected_key_count: usize,
     pub protected_exact_location_count: usize,
     pub copied_protected_objects: usize,

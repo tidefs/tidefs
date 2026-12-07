@@ -1,0 +1,67 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool List Lia.
+Import ListNotations.
+
+(* Only the reserved, root-owned reclaim-row family has a current-value-only
+   reader. Its obsolete versions need not be included in the successor
+   inventory. Other families can be selected by filesystem recovery or Pool
+   member repair. Exact pins and pending reclaim authorities override the
+   family rule. The selector protocol is abstracted by the set of images still
+   admissible after interruption, not the contents of volatile memory. *)
+Record allocation := {
+  birth : nat;
+  queue_row : bool;
+  current : bool;
+  held : bool;
+}.
+Definition retained r := negb (queue_row r && negb (current r) && negb (held r)).
+Definition project image := filter retained image.
+
+Lemma omitted_is_unheld_obsolete_queue_row image r :
+  In r image -> ~ In r (project image) ->
+  queue_row r = true /\ current r = false /\ held r = false.
+Proof.
+  intros H No. unfold project in No.
+  assert (R : retained r = false).
+  { destruct (retained r) eqn:E; auto. exfalso. apply No. now apply filter_In. }
+  unfold retained in R. destruct (queue_row r), (current r), (held r); easy.
+Qed.
+
+Theorem projected_current_lookup image r :
+  In r (project image) /\ current r = true <-> In r image /\ current r = true.
+Proof.
+  unfold project. rewrite filter_In. split; [tauto|].
+  intros [H C]; repeat split; auto. unfold retained. rewrite C. now destruct (queue_row r).
+Qed.
+
+Inductive publication := Prepared | OneSelector | BothSelectors.
+Definition recoverable phase image :=
+  match phase with
+  | Prepared => [image]
+  | OneSelector => [image; project image]
+  | BothSelectors => [project image]
+  end.
+Definition running phase image :=
+  match phase with BothSelectors => project image | _ => image end.
+
+Theorem exact_reader_survives_each_cut phase image r :
+  In r image -> (held r = true \/ queue_row r = false) ->
+  forall choice, In choice (recoverable phase image) -> In r choice.
+Proof.
+  intros H P choice C.
+  assert (K : In r (project image)).
+  { unfold project. apply filter_In. split; auto. unfold retained.
+    destruct P as [P|P]; rewrite P; now destruct (queue_row r), (current r). }
+  destruct phase; simpl in C; intuition congruence.
+Qed.
+
+Theorem installed_omission_requires_both phase image r :
+  In r image -> ~ In r (running phase image) -> phase = BothSelectors.
+Proof. destruct phase; simpl; tauto. Qed.
+
+Theorem projection_does_not_authorize_reusing_a_birth image floor r :
+  Forall (fun old => birth old < floor) image -> In r (project image) -> birth r < floor.
+Proof.
+  intros F H. unfold project in H. apply filter_In in H as [I _].
+  now apply Forall_forall with (x := r) in F.
+Qed.
