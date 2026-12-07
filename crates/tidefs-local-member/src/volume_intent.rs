@@ -43,6 +43,12 @@ impl Batch {
         }
     }
 
+    pub(super) fn updates(&self) -> impl Iterator<Item = (u64, VolumeUpdate<'_>)> {
+        self.writes
+            .iter()
+            .map(|w| (w.offset, VolumeUpdate::Write(&w.bytes)))
+    }
+
     fn encode(&self, r: &MemberReader, n: usize, w: &Write) -> Image {
         let mut bytes = [0; SLOT];
         bytes[..8].copy_from_slice(MAGIC);

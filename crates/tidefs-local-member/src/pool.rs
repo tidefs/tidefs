@@ -141,6 +141,14 @@ enum VolumeUpdate<'a> {
     Zero(usize),
     Discard(usize),
 }
+impl VolumeUpdate<'_> {
+    fn len(self) -> usize {
+        match self {
+            Self::Write(data) => data.len(),
+            Self::Zero(len) | Self::Discard(len) => len,
+        }
+    }
+}
 
 fn key(id: DatasetId, kind: Kind, ordinal: u64, ver: NonZeroU64) -> FrameKey {
     let tag = match kind {
@@ -1391,14 +1399,42 @@ impl LocalPool {
             return Err(Error::VolumeNotFound);
         };
         let capacity = held.capacity;
-        let len = match update {
-            VolumeUpdate::Write(data) => data.len(),
-            VolumeUpdate::Zero(len) | VolumeUpdate::Discard(len) => len,
-        };
+        let len = update.len();
         let discard = matches!(update, VolumeUpdate::Discard(_));
         let end = range(capacity, offset, len)?;
         if len == 0 {
             return Ok(self.member.head.expect("initialized pool").0);
+        }
+        // A wider write, zero or discard can consume the acknowledged prefix
+        // in the same successor. If there are insufficient credits or slots,
+        // first fold just the already-reserved prefix through begin_edit.
+        if self.intent.as_ref().is_some_and(|b| b.dataset == id) {
+            let prior = self.intent.take().expect("same owner lock");
+            if self.member.head.map(|h| h.0) != Some(prior.base) {
+                self.member.fence();
+                return Err(Error::InvalidVolumeIntent);
+            }
+            let (mut edit, staged, map, frames) =
+                self.intent_edit(id, prior.updates().chain(std::iter::once((offset, update))))?;
+            if self.member.can_batch(frames) {
+                prior
+                    .confirm_held(self.member.reader())
+                    .inspect_err(|_| self.member.fence())?;
+                match reserve(self, frames as u64, edit.retained.take()) {
+                    Ok(()) => {
+                        let g = edit.generation;
+                        return self
+                            .publish_volume_edit(edit, id, staged, map, frames, g)
+                            .inspect_err(|_| self.member.fence());
+                    }
+                    Err(Error::NoSpace) => (),
+                    Err(error) => {
+                        self.intent = Some(prior);
+                        return Err(error);
+                    }
+                }
+            }
+            self.intent = Some(prior);
         }
         // A Join can prove a newly written frame stable, not that the source
         // root is still authoritative. Check before reserving or appending,
@@ -1435,7 +1471,7 @@ impl LocalPool {
     fn intent_edit<'a>(
         &mut self,
         id: DatasetId,
-        writes: impl Iterator<Item = (u64, &'a [u8])>,
+        updates: impl Iterator<Item = (u64, VolumeUpdate<'a>)>,
     ) -> Result<(PoolEdit, BTreeMap<u64, Vec<u8>>, MapEdit, usize), Error> {
         let mut mark = Retained::default();
         let generation = self.revision()?;
@@ -1449,15 +1485,9 @@ impl LocalPool {
                 return Err(Error::VolumeNotFound);
             };
             let mut changes = VolumeChanges::default();
-            for (at, data) in writes {
-                let end = range(v.capacity, at, data.len())?;
-                changes.apply(
-                    v,
-                    at,
-                    end,
-                    VolumeUpdate::Write(data),
-                    |p| self.member.reader().read_frame(p),
-                )?;
+            for (at, update) in updates {
+                let end = range(v.capacity, at, update.len())?;
+                changes.apply(v, at, end, update, |p| self.member.reader().read_frame(p))?;
             }
             let span = changes.dirty.ok_or(Error::InvalidVolumeIntent)?;
             let map = MapEdit::plan(v, changes.staged.keys().copied(), span);
@@ -1491,10 +1521,8 @@ impl LocalPool {
             if held {
                 batch.confirm_held(self.member.reader())?;
             }
-            let (mut edit, staged, map, frames) = self.intent_edit(
-                batch.dataset,
-                batch.writes.iter().map(|w| (w.offset, w.bytes.as_slice())),
-            )?;
+            let (mut edit, staged, map, frames) =
+                self.intent_edit(batch.dataset, batch.updates())?;
             if self.member.head.map(|h| h.0) != Some(batch.base) || !self.member.can_batch(frames) {
                 return Err(Error::InvalidVolumeIntent);
             }
@@ -1526,12 +1554,7 @@ impl LocalPool {
             || !self.member.can_batch(1)
         {
             return self
-                .update_volume(
-                    id,
-                    at,
-                    VolumeUpdate::Write(data),
-                    Self::reserve_block_write,
-                )
+                .update_volume(id, at, VolumeUpdate::Write(data), Self::reserve_block_write)
                 .map(|_| ());
         }
         let capacity = mount_selection::volume(&self.catalog, id)?.capacity;
@@ -1541,21 +1564,15 @@ impl LocalPool {
                 self.checkpoint_intents()?;
             }
             let mut prior = self.intent.take();
-            let writes = prior
-                .iter()
-                .flat_map(|b| b.writes.iter())
-                .map(|w| (w.offset, w.bytes.as_slice()));
-            let (mut edit, staged, map, frames) =
-                self.intent_edit(id, writes.chain(std::iter::once((at, data))))?;
+            let writes = prior.iter().flat_map(volume_intent::Batch::updates);
+            let (mut edit, staged, map, frames) = self.intent_edit(
+                id,
+                writes.chain(std::iter::once((at, VolumeUpdate::Write(data)))),
+            )?;
             if !self.member.can_batch(frames) {
                 self.intent = prior;
                 return self
-                    .update_volume(
-                        id,
-                        at,
-                        VolumeUpdate::Write(data),
-                        Self::reserve_block_write,
-                    )
+                    .update_volume(id, at, VolumeUpdate::Write(data), Self::reserve_block_write)
                     .map(|_| ());
             }
             match self.reserve_block_write(frames as u64, edit.retained.take()) {
