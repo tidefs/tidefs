@@ -16131,7 +16131,9 @@ impl PoolDatasetOwner {
     /// Mutation adapters in other crates must call this before validation or
     /// no-op handling so a fenced instance consistently requires reopen.
     pub fn ensure_mutation_allowed(&self, operation: &'static str) -> Result<()> {
-        if self.filesystem.mutation_requires_reopen {
+        if self.filesystem.mutation_requires_reopen
+            || self.store.pool().requires_receipt_authority_recovery()
+        {
             return Err(FileSystemError::MutationRequiresReopen { operation });
         }
         if self.filesystem.replicated_repair_retry_only
