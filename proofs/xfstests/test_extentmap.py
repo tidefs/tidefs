@@ -111,7 +111,7 @@ def replay_commands(fd, args, is_ref, n, mode):
                 idx = i+1 if mode=='skipped-index' and (n,i)==(68,0) else i
                 print(f' {idx}: [{lo}..{hi}]: {extent}'); lo = hi+1
         else:
-            assert command in ('fsync','fadvise -d'), command  # no logical change
+            assert command in ('fsync','fadvise -d 0 0'), command  # no logical change
     if not is_ref: state.write_text(sectors)
 
 
