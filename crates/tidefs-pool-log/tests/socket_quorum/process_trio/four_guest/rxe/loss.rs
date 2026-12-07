@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
-use tidefs_rdma_stage::{peer::DiscardedReceive, Progress};
+use tidefs_rdma_stage::{Progress, peer::DiscardedReceive};
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "guest four: killed with one prepared SEND, no writer key"]
 async fn source() {
+    armed_source(false).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "guest four: killed before SEND for an actual Linux block read"]
+async fn block_source() {
+    armed_source(true).await
+}
+async fn armed_source(block_read: bool) {
     let d = tempfile::tempdir().unwrap();
     let mut b = Input::profile(4, LOSS);
     let n = b.node(d.path(), second_scope());
@@ -17,7 +25,8 @@ async fn source() {
     assert_eq!(a.ip(), addr(5, 0).ip());
     expect(&mut ctl, b'M').await;
     let cache = VolumeCache::default();
-    let o = prepare(&n, &cache).await;
+    let at = if block_read { 5 * 4096 } else { 0 };
+    let o = prepare_at(&n, &cache, at).await;
     let q = Lookup {
         own: o,
         other: reader_scope(),
@@ -44,8 +53,12 @@ async fn source() {
         })
     })
     .unwrap();
-    assert_eq!(ord, 0);
-    expect(&mut ctl, b'Q').await;
+    if block_read {
+        assert_eq!(ord, 5);
+    } else {
+        assert_eq!(ord, 0);
+        expect(&mut ctl, b'Q').await;
+    }
     println!("S9-KILL-SOURCE");
     std::io::stdout().flush().unwrap();
     let mut ack = String::new();
@@ -162,5 +175,7 @@ async fn sink() {
         QueueResult::Waiting(t)
     );
     assert!(w.h.begin(o.serial, Access::Write).is_err());
-    println!("five guests: source reaped before SEND; matched local flushed receive, returned sink at {idx}; writer ticket {t} still waiting for dead source");
+    println!(
+        "five guests: source reaped before SEND; matched local flushed receive, returned sink at {idx}; writer ticket {t} still waiting for dead source"
+    );
 }
