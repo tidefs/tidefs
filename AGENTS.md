@@ -1,8 +1,9 @@
 # TideFS Agent Contract
 
-TideFS work is issue-first and integrates through GitHub pull requests. The
-`README.md` Product Contract is the sole product-shape authority; do not claim
-support beyond behavior observed through a real product carrier.
+TideFS plans work in [the product backlog](docs/PRODUCT_BACKLOG.md) and
+integrates tested commits directly on `master`. Do not create GitHub issues
+or pull requests for TideFS work. The `README.md` Product Contract is the sole
+product-shape authority; claim support only from real product carriers.
 
 ## Read Before Changing The Repository
 
@@ -19,22 +20,14 @@ baseline or public product policy.
 
 ## Ownership And Workspaces
 
-- Start each implementation slice from a live GitHub issue with one
-  observable outcome, three to five acceptance checks, exact nonempty file
-  paths, and focused test commands. Directories, globs, and path prefixes are
-  not prepared write sets.
-- Check live issues, pull requests, branches, and worktrees for overlapping
-  ownership. Stay within the issue's write set or rescope it before editing.
-- Do not implement on the root `master` checkout. Use a dedicated issue branch
-  from current `origin/master` and a dedicated worktree under
-  `/root/tidefs-worktrees/codexN/`. On this host, publish the branch before
-  edits through `/root/ai/bin/git-push-approve` and
-  `/root/ai/bin/git-push-guard`; never bypass the guard. Open a draft pull
-  request after the first scoped commit.
+- Pick an observable operator outcome from the backlog and inspect current
+  code and active worktrees before editing overlapping paths.
+- Work on a dedicated branch and worktree off current `origin/master`, not the
+  shared master checkout. Respect the host's configured push safeguards.
 
 ## Ordinary Completion
 
-An ordinary product pull request is complete when it:
+An ordinary product change is complete when it:
 
 1. delivers one named observable carrier or failure behavior;
 2. changes the actual carrier path, not only a model, type, parser, fixture, or
@@ -52,8 +45,7 @@ A validation-only change is admissible only when it reproduces a current
 product defect, creates the acceptance test for an active product slice,
 repairs a test that hides a real failure, or removes low-signal validation
 machinery. It must name the product risk and current consumer; test-count
-  growth is not an outcome. A test-only pull request must satisfy this
-  exception.
+growth is not an outcome.
 
 ## Validation And Safety
 
@@ -67,8 +59,8 @@ machinery. It must name the product risk and current consumer; test-count
 - Before implementing richer functionality, apply the performance gate in
   `CONTRIBUTING.md`. A passing but untimed xfstests run does not qualify it.
 - Use the narrowest checks that cover the changed risk. Reserve broad xfstests,
-  RDMA, kernel, distributed, and release-candidate runs for relevant pull
-  request or milestone gates.
+  RDMA, kernel, distributed, and release-candidate runs for relevant carrier or
+  milestone gates.
 - Never store TideFS secrets in GitHub or this repository. Keep credentials,
   private keys, tokens, secret values, and encrypted secret payloads only in
   host-local or operator-owned storage outside both.
@@ -78,19 +70,13 @@ machinery. It must name the product risk and current consumer; test-count
 
 ## Review And Integration
 
-Keep commits scoped and bisectable, with imperative subjects and no
-mixed-purpose changes. A pull request must link its issue and state its outcome,
-focused check results, actual versus expected paths, and residual risk. Review
-the diff against those inputs, owned paths, carrier behavior, and relevant CI.
-Rebase onto current `origin/master`, resolve overlaps and failures, and
-integrate with a linear method, never a merge commit. Then sync task-owned
-affected worktrees, update the issue, and delete the feature branch.
+Keep commits scoped and bisectable, with imperative subjects. Review the diff
+and actual carrier checks. Reconcile concurrent changes from `origin/master`,
+rerun affected checks, and push a normal non-forced fast-forward to `master`.
+Verify that upstream contains the landed commits. Keep known unfinished product
+work in the repository; local commits alone aren't delivered.
 
 ## Automation Boundary
 
-`tidefs-codex-nexus` is operator-controlled mechanics. It may launch managed
-workers only under explicit operator authorization and must select work only
-from live GitHub issue and pull-request state plus repository docs. Do not put
-TideFS development policy into Nexus or infer permission to start or re-enable
-it from repository readiness. Parked legacy Nexus and Factory automation
-remain stopped.
+`tidefs-codex-nexus` and parked legacy automation remain stopped unless the
+operator authorizes a restart. No issue or PR state selects TideFS work.

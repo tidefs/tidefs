@@ -22,7 +22,7 @@ Load specialized references only when the touched surface needs them:
   `docs/UNRELEASED_AUTHORITY_POLICY.md`; and
 - control formats or JSON: `docs/CONTROL_FORMAT_AND_JSON_POLICY.md`.
 
-Use issue-linked architecture or operator references only when the change
+Use relevant architecture or operator references only when the change
 touches that subsystem. A document's existence does not make it required
 reading or current product authority.
 
@@ -39,7 +39,7 @@ Use `nix develop` when the selected runtime check needs the broader tools from
 the default shell. A manual environment must match `rust-toolchain.toml` and
 provide the native dependencies required by the focused check. Keep `.envrc`,
 local configuration, build output, and runtime artifacts out of commits unless
-the issue explicitly changes repository policy.
+they are intentional, reviewed repository inputs.
 
 ## Ordinary Definition Of Done
 
@@ -48,7 +48,7 @@ path it depends on and show that it meets the [performance acceptance gate](docs
 If it does not, scope the work to the bottleneck, correctness fix, or missing
 comparison instead. Re-run the affected comparisons on the proposed change.
 
-An ordinary TideFS product pull request is complete when all five conditions
+An ordinary TideFS product change is complete when all five conditions
 hold:
 
 1. It delivers one named observable carrier or failure behavior.
@@ -58,7 +58,7 @@ hold:
    representative workload and any applicable timed xfstests comparisons also pass.
 4. Focused touched-package build and static checks plus `git diff --check`
    pass.
-5. The pull request gives a short residual product-risk statement.
+5. State any remaining product risk.
 
 Ordinary work does not require:
 
@@ -68,7 +68,6 @@ Ordinary work does not require:
 - a release-readiness or publication verdict;
 - an unrelated whole-workspace, kernel, RDMA, xfstests, distributed, or
   release-candidate suite;
-- a repeated issue-body gate scan; or
 - comments that restate unchanged blockers.
 
 Additional publication or assurance work belongs only to an actual tag,
@@ -95,20 +94,17 @@ repairs a test that hides a real failure, or removes low-signal validation
 machinery. It must name the product risk and current consumer; test-count
 growth is not an outcome.
 
-## Issues, Commits, And Pull Requests
+## Work and integration
 
-Start implementation from an issue that states one observable outcome, three
-to five acceptance checks, exact nonempty file paths, and focused test
-commands. Directories, globs, and path prefixes are not prepared write sets.
-Stay within that write set or rescope the issue before expanding the patch.
+Select work from the [product backlog](docs/PRODUCT_BACKLOG.md). Keep TODOs in
+repository docs, not GitHub issues or pull requests. Start with one observable
+result, the changed carrier, and the focused checks that prove it. Do not copy
+that into a second tracking system.
 
-Keep each commit scoped and bisectable, with one coherent reason and an
-imperative subject. Do not use merge commits for normal TideFS work. Integrate
-through a linear method.
-
-The pull request must link its issue and state the outcome, focused acceptance
-and validation evidence, actual versus expected touched paths, and residual
-risk. Do not turn its body into a second policy checklist or status ledger.
+Use scoped, bisectable commits with imperative subjects. Update from
+`origin/master`, retain concurrent changes, run the affected checks, then push
+directly to `master` with a normal non-forced fast-forward. Verify remote
+ancestry. Do not bypass configured host or repository safeguards.
 
 ## Secrets
 

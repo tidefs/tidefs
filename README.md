@@ -14,8 +14,8 @@ private.
 This is TideFS's sole authority for product modes and public surfaces. It
 defines the final target, not present support. No mode below is currently
 supported. Source plus focused tests through the relevant product surface
-establish current behavior. Issues and pull requests select work and record
-blockers. Claims, evidence packets, generated registers, and release verdicts
+establish current behavior. The [product backlog](docs/PRODUCT_BACKLOG.md)
+orders work and records what remains. Claims, evidence packets, generated registers, and release verdicts
 belong only to publication decisions; they neither establish capability nor
 complete ordinary development.
 
@@ -182,8 +182,8 @@ library `tidefs_posix_filesystem_adapter_daemon::run_mount` path. Mounted
 validation creates regular-file device pools through `tidefsctl pool create`
 and exercises that same carrier; the daemon binary has no separate local mount
 or smoke carrier. Ordinary development is selected by this contract, current
-source, and live issues and pull requests; publication claims do not select or
-block that work.
+source, and the [product backlog](docs/PRODUCT_BACKLOG.md); publication claims
+do not select or block that work.
 
 On Linux, ordinary local `tidefsctl pool create <pool> --devices <dev>...`
 starts the FUSE owner and mounts the `root` filesystem before reporting
