@@ -23,6 +23,44 @@ fn read_page(fd: &File, offset: u64, byte: u8) {
     assert_eq!(out.0, [byte; B]);
 }
 
+fn wait_for_size_cut(owner: &mut Server) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(s) = owner.0.try_wait().unwrap() {
+            break s;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "exporter did not hit backup descriptor cut"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(status.signal(), Some(libc::SIGXFSZ));
+}
+
+fn interrupt_write(mut owner: Server, fd: File, limit: u64) {
+    let rc = Command::new("prlimit")
+        .args([
+            "--pid",
+            &owner.0.id().to_string(),
+            &format!("--fsize={limit}:{limit}"),
+        ])
+        .status()
+        .unwrap();
+    assert!(rc.success());
+    // Linux signals the owner at the selected backup descriptor boundary.
+    let (tx, rx) = mpsc::channel();
+    let io = thread::spawn(move || {
+        let _ = tx.send(fd.write_at(&Page([0x77; B]).0, 0));
+    });
+    wait_for_size_cut(&mut owner);
+    assert!(
+        rx.recv_timeout(Duration::from_secs(10)).unwrap().is_err(),
+        "torn write was acknowledged"
+    );
+    io.join().unwrap();
+}
+
 fn assert_no_inherited_grant(socket: &Path) {
     let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
         .args(["block", "reclaim", "status", "--json", "--socket"])
@@ -75,7 +113,7 @@ fn torn_publication_after_live_slot_reuse_recovers_only_the_flushed_write() {
     let socket = t.path().join("job.sock");
     let mut cmd = export_command(&path, VOL, floor, None);
     cmd.arg("--job-socket").arg(&socket);
-    let (mut owner, dev, sys) = ublk::wait_for_export(Server(cmd.spawn().unwrap()));
+    let (owner, dev, sys) = ublk::wait_for_export(Server(cmd.spawn().unwrap()));
     assert_no_inherited_grant(&socket);
     let fd = direct(&dev);
     drop(dev);
@@ -104,40 +142,7 @@ fn torn_publication_after_live_slot_reuse_recovers_only_the_flushed_write() {
     let backup = end + slot(g + 1);
     const PART: usize = 88; // midway through parent digest
     let limit = backup + PART;
-    let rc = Command::new("prlimit")
-        .args([
-            "--pid",
-            &owner.0.id().to_string(),
-            &format!("--fsize={limit}:{limit}"),
-        ])
-        .status()
-        .unwrap();
-    assert!(rc.success());
-    // Every arena write fits. Only the backup descriptor pwrite tears. Linux
-    // signals the exporter when write_all_at attempts the remainder. No test
-    // hook in the publisher, and no racy externally timed kill.
-    let (tx, rx) = mpsc::channel();
-    let io = thread::spawn(move || {
-        let _ = tx.send(fd.write_at(&Page([0x77; B]).0, 0));
-    });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let status = loop {
-        if let Some(s) = owner.0.try_wait().unwrap() {
-            break s;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "exporter did not hit backup descriptor cut"
-        );
-        thread::sleep(Duration::from_millis(10));
-    };
-    assert_eq!(status.signal(), Some(libc::SIGXFSZ));
-    assert!(
-        rx.recv_timeout(Duration::from_secs(10)).unwrap().is_err(),
-        "torn write was acknowledged"
-    );
-    io.join().unwrap();
-    drop(owner);
+    interrupt_write(owner, fd, limit as u64);
     let after = fs::read(&path).unwrap();
     assert_eq!(after.len(), size);
     assert_eq!(&after[..arena], &before[..arena]);
@@ -221,4 +226,142 @@ fn torn_publication_after_live_slot_reuse_recovers_only_the_flushed_write() {
     assert_eq!(next.read_volume(VOL, 0, B).unwrap(), replacement.0);
     assert_eq!(next.read_volume(VOL, 2 * B as u64, B).unwrap(), [0x5a; B]);
     eprintln!("{spent} occupied slots overwritten before SIGXFSZ; recovered acknowledged generation {g}, root {}, replacement committed only after a fresh scan",blake3::Hash::from_bytes(digest));
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk, prlimit and local TMPDIR"]
+fn reclaimable_takeover_after_last_append_was_not_published() {
+    last_append_cut(true);
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk, prlimit and local TMPDIR"]
+fn append_only_takeover_refuses_an_abandoned_final_slot() {
+    last_append_cut(false);
+}
+
+fn last_append_cut(reclaimable: bool) {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let end = LABEL_AREA_BYTES + 51 * B as u64;
+    let size = end + LABEL_AREA_BYTES;
+    let mut pool = if reclaimable {
+        LocalPool::create_reclaimable(&path, ID, size)
+    } else {
+        LocalPool::create_new(&path, ID, size)
+    }
+    .unwrap();
+    pool.create_volume(VOL, 3 * B as u64).unwrap();
+    pool.write_volume(VOL, 2 * B as u64, &[0x5a; B]).unwrap();
+    for value in 1..=7 {
+        pool.write_volume(VOL, 0, &[value; B]).unwrap();
+    }
+    let view = pool.view().unwrap();
+    assert_eq!(view.remaining_append_bytes(), 5 * B as u64);
+    let floor = view.stamp().generation.get();
+    drop(pool);
+    let (owner, dev, _) = attach(&path, floor);
+    let fd = direct(&dev);
+    drop(dev);
+    fd.sync_all().unwrap();
+    read_page(&fd, 0, 7);
+    let before = fs::read(&path).unwrap();
+    // All five staging frames fit, but the first backup-root byte does not.
+    interrupt_write(owner, fd, end);
+    let after = fs::read(&path).unwrap();
+    let tail = end as usize - 5 * B..end as usize;
+    assert_eq!(&after[..tail.start], &before[..tail.start]);
+    assert_eq!(&after[tail.end..], &before[tail.end..]);
+    assert!(before[tail.clone()].iter().all(|&b| b == 0));
+    assert!(after[tail.clone()]
+        .chunks_exact(B)
+        .all(|frame| frame.iter().any(|&b| b != 0)));
+    let r = MemberReader::open(&path, ID).unwrap();
+    let v = r.recover_pool(floor + 1).unwrap();
+    let stamp = v.stamp();
+    assert_eq!(stamp.generation.get(), floor + 1);
+    assert_eq!(v.read_volume(VOL, 0, B).unwrap(), [7; B]);
+    assert_eq!(v.read_volume(VOL, 2 * B as u64, B).unwrap(), [0x5a; B]);
+    drop(r);
+    let mut cmd = export_command(&path, VOL, floor + 1, None);
+    cmd.args([
+        "--expected-root-digest",
+        &blake3::Hash::from_bytes(stamp.digest).to_hex(),
+    ]);
+    if !reclaimable {
+        expect_refused(cmd, "no space left on device");
+        assert_eq!(fs::read(&path).unwrap(), after);
+        return;
+    }
+    // Interrupt recovery itself after its allocator has persisted, before
+    // either new descriptor is written. A later owner must still recover.
+    let mut cut = Server(
+        export_command(&path, VOL, floor + 1, Some(end))
+            .spawn()
+            .unwrap(),
+    );
+    wait_for_size_cut(&mut cut);
+    drop(cut);
+    let interrupted = fs::read(&path).unwrap();
+    let prefix = LABEL_AREA_BYTES as usize..tail.start;
+    assert_eq!(interrupted[..prefix.start], after[..prefix.start]);
+    assert_eq!(interrupted[prefix.end..], after[prefix.end..]);
+    assert_eq!(
+        interrupted[prefix.clone()]
+            .chunks_exact(B)
+            .zip(after[prefix].chunks_exact(B))
+            .filter(|(new, old)| new != old)
+            .count(),
+        1
+    );
+    let (owner, dev, _) = ublk::wait_for_export(Server(cmd.spawn().unwrap()));
+    let fd = direct(&dev);
+    read_page(&fd, 0, 7);
+    read_page(&fd, 2 * B as u64, 0x5a);
+    // Recovery may use an unreachable old slot for its allocator, never bytes
+    // from the unpublished suffix or a frame belonging to either retained root.
+    let recovered = fs::read(&path).unwrap();
+    assert_eq!(recovered[tail.clone()], after[tail]);
+    assert_eq!(fd.write_at(&Page([0x44; B]).0, 0).unwrap(), B);
+    fd.sync_all().unwrap();
+    drop(fd);
+    drop(dev);
+    stop_export(owner);
+    let r = MemberReader::open(&path, ID).unwrap();
+    let v = r.recover_pool(floor + 3).unwrap();
+    assert_eq!(v.stamp().generation.get(), floor + 3);
+    assert_eq!(v.remaining_append_bytes(), 0);
+    assert_eq!(v.read_volume(VOL, 0, B).unwrap(), [0x44; B]);
+    assert_eq!(v.read_volume(VOL, 2 * B as u64, B).unwrap(), [0x5a; B]);
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and local TMPDIR"]
+fn reclaimable_takeover_cannot_spend_a_slot_still_referenced_by_either_root() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let end = LABEL_AREA_BYTES + 16 * B as u64;
+    let mut pool = LocalPool::create_reclaimable(&path, ID, end + LABEL_AREA_BYTES).unwrap();
+    let stamp = pool.create_volume(VOL, 3 * B as u64).unwrap();
+    // Only the genesis and initial dataset roots exist. Every committed slot
+    // is reachable from at least one of them. Reconstruct the abandoned tail.
+    drop(pool);
+    let f = OpenOptions::new().write(true).open(&path).unwrap();
+    f.write_all_at(&[0x87; B], end - B as u64).unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    let before = fs::read(&path).unwrap();
+    expect_refused(
+        export_command(&path, VOL, stamp.generation.get(), None),
+        "no space left on device",
+    );
+    assert!(fs::read(&path).unwrap() == before);
 }

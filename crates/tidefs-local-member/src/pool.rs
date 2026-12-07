@@ -703,16 +703,37 @@ impl PendingTakeover {
             takeover_generation(g, mutation_frames).ok_or(Error::RootGenerationExhausted)?;
         let layout = member.layout;
         let (next, space) = append_frontier(&member, first_free)?;
-        if !append_fits(space.post_takeover_append_bytes, mutation_frames) {
-            return Err(Error::NoSpace);
-        }
+        let allocator_slot = if append_fits(space.post_takeover_append_bytes, mutation_frames) {
+            None
+        } else {
+            // No client pins can survive this exclusive open. For a pure handoff
+            // on a healthy reclaimable member, mark both retained roots before
+            // choosing one slot strictly below the old committed frontier.
+            if layout.format != crate::MemberFormat::Reclaimable
+                || mutation_frames != 0
+                || first_free >= next
+                || next != layout.backup()
+                || scanned.missing_copies() != Some(0)
+                || !crate::root::may_rotate(g, &scanned.pairs)
+            {
+                return Err(Error::NoSpace);
+            }
+            let mut retained = Retained::default();
+            member.walk_marked(&scanned, CatalogUse::Ordinary, &mut retained)?;
+            Some(
+                (LABEL_AREA_BYTES..first_free)
+                    .step_by(BLOCK as usize)
+                    .find(|slot| !retained.places.contains_key(slot))
+                    .ok_or(Error::NoSpace)?,
+            )
+        };
         // Finish caller preparation after storage admission but before the first
         // possible repair. Keep its guard alive through publication and readback.
         let prepared = reserve()?;
         let mut writer = join(FreshMember {
             member,
             next,
-            recycled: Vec::new(),
+            recycled: allocator_slot.into_iter().collect(),
             spent_at: None,
             head: Some((root.stamp, root.roots)),
             fenced: false,
@@ -722,7 +743,12 @@ impl PendingTakeover {
         writer.reader().prepare_takeover(&scanned)?;
         let mut roots = root.roots;
         if space.abandoned_prefix_bytes != 0 {
-            let free = encode_allocator(next + BLOCK, layout)?;
+            let frontier = if allocator_slot.is_some() {
+                next
+            } else {
+                next + BLOCK
+            };
+            let free = encode_allocator(frontier, layout)?;
             roots.allocator =
                 writer.persist_frame(PoolTree::Allocator.key(id.pool, generation), &free)?;
         }

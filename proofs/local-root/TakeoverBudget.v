@@ -101,3 +101,33 @@ Redirect "append-demand" Eval vm_compute in demand_code.
 Redirect "takeover-generation" Eval vm_compute in clock_code.
 Redirect "append-fits" Eval vm_compute in room_code.
 Redirect "takeover-budget" Eval vm_compute in budget_code.
+
+(* Units here are physical frame numbers, not bytes. A pure takeover may
+   spend one unreachable prefix frame for the allocator. The graph walk is
+   trusted to mark both retained roots; no old owner or open pins remain. *)
+Local Open Scope nat_scope.
+Definition rescue_slot reusable complete frames base first next stop (marked : nat -> bool) :=
+  if reusable && complete && (frames =? 0) && (first <? next) && (next =? stop)
+  then List.find (fun s => negb (marked s)) (List.seq base (first - base))
+  else None.
+
+Theorem rescue_slot_safe reusable complete frames base first next stop marked s :
+  rescue_slot reusable complete frames base first next stop marked = Some s ->
+  reusable = true /\ complete = true /\ frames = 0 /\ first < next /\ next = stop /\
+  base <= s < first /\ marked s = false.
+Proof.
+  unfold rescue_slot. destruct (_ && _) eqn:E; [|discriminate].
+  repeat rewrite Bool.andb_true_iff in E. destruct E as [[[[R C] F] L] T].
+  apply Nat.eqb_eq in F; apply Nat.ltb_lt in L; apply Nat.eqb_eq in T.
+  intro H. pose proof (List.find_some _ _ H) as [I M].
+  apply List.in_seq in I. apply Bool.negb_true_iff in M. repeat split; auto; lia.
+Qed.
+
+Theorem rescue_slot_complete base first next marked : first < next ->
+  rescue_slot true true 0 base first next next marked = None ->
+  forall s, base <= s < first -> marked s = true.
+Proof.
+  intros L. unfold rescue_slot. rewrite (proj2 (Nat.ltb_lt _ _) L), (Nat.eqb_refl next). cbn.
+  intros N s Bounds. assert (I : List.In s (List.seq base (first-base))) by (apply List.in_seq; lia).
+  pose proof (List.find_none _ _ N s I) as M. now apply Bool.negb_false_iff in M.
+Qed.
