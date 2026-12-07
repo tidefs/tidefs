@@ -59,6 +59,31 @@ impl<'a> FrameUse<'a> {
             }
         }
     }
+    /// Bind an already authenticated frame witness to its exact local read
+    /// offer. `expected` must come from the trusted volume, not the RDMA peer.
+    /// A witness alone does not permit a post or publication after recall.
+    pub fn begin_witnessed(
+        h: &'a Holder,
+        offer: crate::GrantOffer,
+        expected: FrameRef,
+    ) -> Result<Self, CacheReadError> {
+        if offer.scope != h.scope()
+            || offer.mode != crate::Access::Read
+            || expected.key.dataset.0 != offer.scope.dataset
+        {
+            return Err(CacheReadError::WrongView);
+        }
+        let (pin, view) = h.begin_read_view(offer.serial)?;
+        if offer.view != view {
+            pin.complete()?;
+            return Err(CacheReadError::WrongView);
+        }
+        Ok(Self {
+            pin,
+            expected,
+            cache: None,
+        })
+    }
     /// Form canonical SEND bytes from this exact cached immutable reference.
     /// The caller's buffer is unchanged on miss, mismatch or closed grant.
     pub fn encode_cached(&self, out: &mut [u8; FRAME_BYTES]) -> Result<(), CacheReadError> {

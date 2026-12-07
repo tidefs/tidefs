@@ -13,7 +13,7 @@ pub use frame_sink::{FrameSink, PeerSource};
 #[cfg(feature = "delegated-frame-source")]
 mod frame_source;
 #[cfg(feature = "delegated-frame-source")]
-pub use frame_source::{FrameSource, FrameSourceError, PostedFrame};
+pub use frame_source::{CanonicalFrameSource, FrameSource, FrameSourceError, PostedFrame};
 mod ingress;
 pub use ingress::SplitLimits;
 mod recall_worker;
@@ -22,7 +22,6 @@ mod release;
 pub const CLOSE_ALPN: &[u8] = b"tidefs-self-close/1";
 use tidefs_delegation_rpc::authority::{pairing, ReadPair};
 mod block_witness;
-
 mod read;
 mod write_receipt;
 mod writer_read;

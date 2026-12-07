@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Sink side of quorum-routed peer reads. No device, application buffer, or
 //! implicit post retry. A routing hint and a discard observer are not grants.
-use super::Client;
+use super::{block_witness, index, Client};
 use std::{
     io,
     net::{SocketAddr, TcpStream},
     time::{Duration, Instant},
 };
 use tidefs_canonical_frame::FrameRef;
-use tidefs_delegation_rpc::{authority::pairing::Lookup, GrantOffer, Holder, Scope, VolumeCache};
-use tidefs_rdma_stage::peer::{valid_unicast_gid, DemandPeer, Identity, ReceiveDrain, Role};
+use tidefs_delegation_rpc::{
+    authority::pairing::Lookup, CacheReadError, GrantOffer, Holder, PreparedRead, Scope,
+    VolumeCache,
+};
+use tidefs_rdma_stage::peer::{
+    valid_unicast_gid, DemandEndpoint, DemandPeer, Identity, ReceiveDrain, Role,
+};
 use tokio::runtime::Runtime;
 use tokio_rustls::rustls::pki_types::ServerName;
 const WAIT: Duration = Duration::from_secs(3);
@@ -42,6 +47,33 @@ impl Client {
         cache: &'a VolumeCache,
         source: PeerSource<'a>,
     ) -> io::Result<FrameSink<'a>> {
+        let mut sink = self.frame_sink(first, holder, offer, cache, source)?;
+        sink.slot = self
+            .prepare_reader_map(first, cache, holder, offer.serial)
+            .await?;
+        Ok(sink)
+    }
+    /// For an acquired canonical read grant; never imports a fixture map.
+    pub fn canonical_frame_sink<'a>(
+        &'a self,
+        first: u64,
+        holder: &'a Holder,
+        offer: GrantOffer,
+        cache: &'a VolumeCache,
+        source: PeerSource<'a>,
+    ) -> io::Result<FrameSink<'a>> {
+        block_witness::offset(&self.domain, 0)?;
+        self.frame_sink(first, holder, offer, cache, source)
+    }
+    fn frame_sink<'a>(
+        &'a self,
+        first: u64,
+        holder: &'a Holder,
+        offer: GrantOffer,
+        cache: &'a VolumeCache,
+        source: PeerSource<'a>,
+    ) -> io::Result<FrameSink<'a>> {
+        index(first)?;
         self.check_read_offer(holder, offer)?;
         if source.scope.pool != offer.scope.pool
             || source.scope.dataset != offer.scope.dataset
@@ -55,9 +87,6 @@ impl Client {
             .to_owned()
             .try_into()
             .map_err(|_| io::ErrorKind::InvalidInput)?;
-        let slot = self
-            .prepare_reader_map(first, cache, holder, offer.serial)
-            .await?;
         let lookup = Lookup {
             own: offer,
             other: source.scope,
@@ -70,12 +99,23 @@ impl Client {
             source,
             lookup,
             name,
-            slot,
+            slot: first,
             pending: None,
         })
     }
 }
-impl FrameSink<'_> {
+struct FillError(io::Error);
+impl From<CacheReadError> for FillError {
+    fn from(e: CacheReadError) -> Self {
+        Self(super::read::cache_err(e))
+    }
+}
+impl From<io::Error> for FillError {
+    fn from(e: io::Error) -> Self {
+        Self(e)
+    }
+}
+impl<'a> FrameSink<'a> {
     pub fn preferred(&self) -> u64 {
         self.slot
     }
@@ -117,6 +157,46 @@ impl FrameSink<'_> {
             cause
         })?;
         Ok(())
+    }
+    /// Capture a canonical read by two independent verified receives. The
+    /// device owner publishes the entire private block against its read gate.
+    pub fn prepare_block(&mut self, rt: &Runtime, block: u64) -> io::Result<PreparedRead<'a>> {
+        block_witness::offset(&self.client.domain, block)?;
+        if self.pending.is_some() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let client = self.client;
+        let holder = self.holder;
+        let offer = self.lookup.own;
+        let (slot, refs) = rt.block_on(client.probe_read_roster(self.slot, |id| {
+            client.canonical_block_witness(id, holder, offer, block)
+        }))?;
+        self.slot = slot;
+        self.cache
+            .prepare_witnessed_block(holder, offer, refs, |reference, dst| {
+                // Warm fragments do not consult the peer. On a cold miss fresh
+                // quorum authority must supply both rows before the first post.
+                let (slot, pair) = rt.block_on(client.locate_read_pair(self.slot, self.lookup))?;
+                self.slot = slot;
+                DemandEndpoint {
+                    holder,
+                    pair: &pair,
+                    identity: self.source.local_identity,
+                    gids: self.source.gids,
+                }
+                .receive_witnessed(
+                    || TcpStream::connect_timeout(&self.source.addr, WAIT),
+                    self.name.clone(),
+                    reference,
+                    dst,
+                )
+                .map_err(|e| {
+                    let (cause, drain) = e.into_parts();
+                    self.pending = drain;
+                    FillError(cause)
+                })
+            })
+            .map_err(|e: FillError| e.0)
     }
     /// Require a definite discard before an owner can confirm teardown. If
     /// the wait fails, the same observer remains; drop is not a completion.

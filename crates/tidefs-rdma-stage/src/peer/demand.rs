@@ -2,9 +2,13 @@
 //! One authenticated selection on the *same* stream as the route exchange.
 //! No cache search by caller-provided digest and no untrusted provider address.
 use super::*;
-use tidefs_delegation_rpc::INLINE_CHUNKS;
+#[cfg(feature = "verbs")]
+use tidefs_canonical_frame::FrameRef;
+use tidefs_delegation_rpc::INLINE_BLOCK_BYTES;
+// Two frame ordinals per aligned block, within a u64 byte-addressed volume.
+const ORDINALS: u64 = 2 * (u64::MAX / INLINE_BLOCK_BYTES as u64);
 fn selector(ordinal: u64) -> io::Result<[u8; 16]> {
-    if ordinal >= INLINE_CHUNKS as u64 {
+    if ordinal >= ORDINALS {
         return Err(invalid());
     }
     let mut s = [0; 16];
@@ -39,15 +43,13 @@ pub struct DemandPeer<'a, 'p> {
 }
 #[cfg(feature = "verbs")]
 impl<'a> DemandPeer<'a, '_> {
-    fn check(&self, role: Role) -> io::Result<()> {
-        let (o, leaf) = match role {
-            Role::Source => self.pair.source(),
-            Role::Sink => self.pair.sink(),
-        };
-        if self.holder.principal() != (o.scope, leaf) || self.identity.leaf() != leaf {
-            return Err(denied());
+    fn endpoint(&self) -> DemandEndpoint<'a, '_> {
+        DemandEndpoint {
+            holder: self.holder,
+            pair: self.pair,
+            identity: self.identity,
+            gids: self.gids,
         }
-        Ok(())
     }
     /// Prepare one encrypted SEND for a peer that has already posted its
     /// receive. No application memory or reusable routing information is exposed.
@@ -56,7 +58,7 @@ impl<'a> DemandPeer<'a, '_> {
         socket: TcpStream,
         load: impl FnOnce(tidefs_canonical_frame::FrameRef) -> io::Result<()>,
     ) -> io::Result<(u64, PreparedSend<'a>)> {
-        self.check(Role::Source)?;
+        self.endpoint().check(Role::Source)?;
         IncomingDemand::accept(self.identity, socket, &self.pair.sink().1)?
             .prepare_send_with(self, load)
     }
@@ -94,50 +96,160 @@ impl IncomingDemand {
             remote: expected_sink.clone(),
         })
     }
+    /// The selection is only a request. Validate it against the volume before
+    /// opening a provider endpoint or reading any bytes.
+    pub fn ordinal(&self) -> u64 {
+        self.ordinal
+    }
     /// Recheck the accepted stream against this pair. Only a verified cache
     /// miss calls `load`; the callback cannot supply bytes or mark a frame ready.
     pub fn prepare_send_with<'a>(
         self,
         participant: &DemandPeer<'a, '_>,
-        load: impl FnOnce(tidefs_canonical_frame::FrameRef) -> io::Result<()>,
+        load: impl FnOnce(FrameRef) -> io::Result<()>,
     ) -> io::Result<(u64, PreparedSend<'a>)> {
-        let Self {
-            link: s,
-            req,
-            ordinal: ord,
-            call,
-            local,
-            remote,
-        } = self;
+        let ord = self.ordinal;
+        let send = self.prepare(
+            &participant.endpoint(),
+            |serial| FrameUse::begin_inline(participant.holder, serial, participant.cache, ord),
+            |f, bytes| match f.encode_cached(bytes) {
+                Ok(()) => Ok(()),
+                Err(CacheReadError::NotCached) => {
+                    load(f.expected())?;
+                    f.encode_cached(bytes).map_err(|e| fail(Error::Read(e)))
+                }
+                Err(e) => Err(fail(Error::Read(e))),
+            },
+        )?;
+        Ok((ord, send))
+    }
+    /// The caller obtained `reference` independently of this stream. `load`
+    /// can stage source bytes only; it cannot change the expected reference.
+    pub fn prepare_witnessed_send<'a>(
+        self,
+        participant: &DemandEndpoint<'a, '_>,
+        reference: FrameRef,
+        load: impl FnOnce(&mut [u8; FRAME_BYTES]) -> io::Result<()>,
+    ) -> io::Result<PreparedSend<'a>> {
+        if self.ordinal != reference.key.ordinal {
+            return Err(invalid());
+        }
+        let (offer, _) = participant.pair.source();
+        self.prepare(
+            participant,
+            |_| FrameUse::begin_witnessed(participant.holder, *offer, reference),
+            |_, bytes| load(bytes),
+        )
+    }
+    fn prepare<'a>(
+        self,
+        participant: &DemandEndpoint<'a, '_>,
+        begin: impl FnOnce(NonZeroU64) -> Result<FrameUse<'a>, CacheReadError>,
+        load: impl FnOnce(&FrameUse<'a>, &mut [u8; FRAME_BYTES]) -> io::Result<()>,
+    ) -> io::Result<PreparedSend<'a>> {
         participant.check(Role::Source)?;
-        if local != participant.pair.source().1 || remote != participant.pair.sink().1 {
+        if self.local != participant.pair.source().1 || self.remote != participant.pair.sink().1 {
             return Err(denied());
         }
-        let mut ep = Endpoint::open_inline(
-            participant.holder,
-            participant.pair,
-            Role::Source,
-            participant.gids,
-            participant.cache,
-            ord,
-        )?
-        .0;
-        ep.ctx = binding(ep.ctx, req);
-        peer(call, 1, ep.ctx, ep.gid, ep.idle.route())?;
+        let mut ep = participant
+            .open(Role::Source, begin)?
+            .ok_or(io::ErrorKind::WouldBlock)?;
+        ep.ctx = binding(ep.ctx, self.req);
+        peer(self.call, 1, ep.ctx, ep.gid, ep.idle.route())?;
         let mut bytes = [0; FRAME_BYTES];
         let f = ep.pin.0.as_ref().unwrap();
-        match f.encode_cached(&mut bytes) {
-            Ok(()) => (),
-            Err(tidefs_delegation_rpc::CacheReadError::NotCached) => {
-                load(f.expected())?;
-                f.encode_cached(&mut bytes)
-                    .map_err(|e| fail(Error::Read(e)))?;
-            }
-            Err(e) => return Err(fail(Error::Read(e))),
-        };
-        Ok((ord, ep.prepare_on(s, call, &bytes)?))
+        load(f, &mut bytes)?;
+        if verify(&f.expected(), &bytes).is_err() {
+            return Err(invalid());
+        }
+        ep.prepare_on(self.link, self.call, &bytes)
     }
 }
+
+/// Shared one-frame demand transport, independent of how the trusted volume
+/// selected the immutable reference. It never accepts a peer-supplied digest.
+#[cfg(feature = "verbs")]
+pub struct DemandEndpoint<'a, 'p> {
+    pub holder: &'a Holder,
+    pub pair: &'p ReadPair,
+    pub identity: &'p Identity,
+    pub gids: [[u8; 16]; 2],
+}
+
+#[cfg(feature = "verbs")]
+impl<'a> DemandEndpoint<'a, '_> {
+    fn check(&self, role: Role) -> io::Result<()> {
+        let (o, leaf) = match role {
+            Role::Source => self.pair.source(),
+            Role::Sink => self.pair.sink(),
+        };
+        if self.holder.principal() != (o.scope, leaf) || self.identity.leaf() != leaf {
+            return Err(denied());
+        }
+        Ok(())
+    }
+    fn open(
+        &self,
+        role: Role,
+        begin: impl FnOnce(NonZeroU64) -> Result<FrameUse<'a>, CacheReadError>,
+    ) -> io::Result<Option<Setup<'a, crate::native::Native>>> {
+        Setup::with_frame(
+            crate::native::Native::try_for_peer,
+            self.holder,
+            self.pair,
+            role,
+            self.gids,
+            begin,
+        )
+    }
+    /// A successful receive copies only verified payload to private staging.
+    /// The caller owns any block-level publication; a timeout returns a drain.
+    pub fn receive_witnessed(
+        &self,
+        dial: impl FnOnce() -> io::Result<TcpStream>,
+        name: ServerName<'static>,
+        reference: FrameRef,
+        dst: &mut [u8],
+    ) -> Result<(), ReceiveError<'a>> {
+        if dst.len() != reference.payload_len as usize {
+            return Err(invalid().into());
+        }
+        let (offer, _) = self.pair.sink();
+        let (flight, _) = self
+            .start(dial, name, reference.key.ordinal, |_| {
+                FrameUse::begin_witnessed(self.holder, *offer, reference)
+            })?
+            .ok_or(io::ErrorKind::WouldBlock)
+            .map_err(io::Error::from)?;
+        flight.finish_receive_until(dst, Instant::now() + Duration::from_secs(3))
+    }
+    fn start(
+        &self,
+        dial: impl FnOnce() -> io::Result<TcpStream>,
+        name: ServerName<'static>,
+        ordinal: u64,
+        begin: impl FnOnce(NonZeroU64) -> Result<FrameUse<'a>, CacheReadError>,
+    ) -> Result<Option<(PeerFlight<'a>, usize)>, ReceiveError<'a>> {
+        self.check(Role::Sink)?;
+        let req = selector(ordinal)?;
+        let Some(mut ep) = self.open(Role::Sink, begin)? else {
+            return Ok(None);
+        };
+        let len = ep.pin.0.as_ref().unwrap().expected().payload_len as usize;
+        ep.ctx = binding(ep.ctx, req);
+        let socket = match dial() {
+            Ok(s) => s,
+            // No stream or receive; this is still an idle endpoint.
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mut s = self.identity.client(socket, name, &self.pair.source().1)?;
+        s.write(&req)?;
+        s.allow_demand_control();
+        Ok(Some((ep.sink_on(s)?, len)))
+    }
+}
+
 #[cfg(feature = "verbs")]
 impl<'a> DemandPeer<'a, '_> {
     /// Fill one allocated frame in the sink's verified cache. Never receives an
@@ -183,36 +295,15 @@ impl<'a> DemandPeer<'a, '_> {
         name: ServerName<'static>,
         ordinal: u64,
     ) -> Result<Option<(PeerFlight<'a>, usize)>, ReceiveError<'a>> {
-        self.check(Role::Sink)?;
-        let req = selector(ordinal)?;
-        let Some(Endpoint(mut ep)) = Endpoint::try_open_inline(
-            self.holder,
-            self.pair,
-            Role::Sink,
-            self.gids,
-            self.cache,
-            ordinal,
-        )?
-        else {
-            return Ok(None);
-        };
-        let len = ep.pin.0.as_ref().unwrap().expected().payload_len as usize;
-        ep.ctx = binding(ep.ctx, req);
-        let socket = match dial() {
-            Ok(s) => s,
-            // No stream or posted receive. Dropping this idle endpoint releases its pin.
-            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Ok(None),
-            Err(e) => return Err(e.into()),
-        };
-        let mut s = self.identity.client(socket, name, &self.pair.source().1)?;
-        s.write(&req)?;
-        s.allow_demand_control();
-        Ok(Some((ep.sink_on(s)?, len)))
+        self.endpoint().start(dial, name, ordinal, |serial| {
+            FrameUse::begin_inline(self.holder, serial, self.cache, ordinal)
+        })
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tidefs_delegation_rpc::INLINE_CHUNKS;
     #[test]
     fn route_context_rejects_another_selector_or_pair() {
         let a = selector(1).unwrap();
@@ -248,7 +339,15 @@ mod tests {
             let next = selector((n + 1) % INLINE_CHUNKS as u64).unwrap();
             assert_ne!(binding(ctx, b), binding(ctx, next));
         }
-        assert!(selector(INLINE_CHUNKS as u64).is_err());
+        assert_eq!(
+            selected(selector((64 << 20) / 2048 - 1).unwrap()).unwrap(),
+            32767
+        );
+        assert_eq!(
+            selected(selector(ORDINALS - 1).unwrap()).unwrap(),
+            ORDINALS - 1
+        );
+        assert!(selector(ORDINALS).is_err());
         let mut bad = selector(0).unwrap();
         bad[8..].fill(0xff);
         assert!(selected(bad).is_err());

@@ -162,6 +162,70 @@ impl VolumeCache {
     }
 }
 
+impl VolumeCache {
+    /// Capture one authenticated canonical block without publishing a partial
+    /// cache fill. A miss can supply only private bytes; the witness, not the
+    /// callback, determines their expected identity. No borrowed cache data
+    /// or application buffer reaches the callback's transport.
+    pub fn prepare_witnessed_block<'a, E: From<CacheReadError>>(
+        &'a self,
+        h: &'a Holder,
+        offer: crate::GrantOffer,
+        refs: [FrameRef; 2],
+        mut fetch: impl FnMut(FrameRef, &mut [u8]) -> Result<(), E>,
+    ) -> Result<PreparedRead<'a>, E> {
+        if offer.scope != h.scope()
+            || offer.mode != crate::Access::Read
+            || refs[0].payload_len as usize != MAX_PAYLOAD
+            || refs[1].payload_len as usize != INLINE_BLOCK_BYTES - MAX_PAYLOAD
+            || refs[0].key.ordinal % 2 != 0
+            || refs[1].key.ordinal != refs[0].key.ordinal + 1
+            || refs.iter().any(|r| r.key.dataset.0 != offer.scope.dataset)
+        {
+            return Err(CacheReadError::WrongView.into());
+        }
+        let (pin, view) = h
+            .begin_read_view(offer.serial)
+            .map_err(CacheReadError::from)?;
+        let mut staged = PreparedRead {
+            cache: self,
+            pin: Some(pin),
+            bytes: vec![0; INLINE_BLOCK_BYTES],
+            fills: Vec::new(),
+            map: None,
+        };
+        if offer.view != view {
+            return Err(CacheReadError::WrongView.into());
+        }
+        let pool = offer.scope.pool;
+        let mut frame = [0; tidefs_canonical_frame::FRAME_BYTES];
+        for (frame_ref, dst) in refs.into_iter().zip(staged.bytes.chunks_mut(MAX_PAYLOAD)) {
+            let hit = self
+                .state
+                .lock()
+                .map_err(|_| CacheReadError::Poisoned)?
+                .payload(pool, &frame_ref)
+                .cloned();
+            if let Some(bytes) = hit {
+                dst.copy_from_slice(&bytes);
+            } else {
+                fetch(frame_ref, dst)?;
+                if tidefs_canonical_frame::encode_into(frame_ref.key, dst, &mut frame)
+                    != Ok(frame_ref)
+                {
+                    return Err(CacheReadError::InvalidFrame.into());
+                }
+                staged.fills.push(Entry {
+                    pool,
+                    frame: frame_ref,
+                    data: Arc::from(&*dst),
+                });
+            }
+        }
+        Ok(staged)
+    }
+}
+
 /// All media I/O has finished. The private bytes have not yet been published.
 /// Dropping discards all private results; there is no queued I/O to abandon.
 #[must_use = "publish to the synchronous caller, or discard the read"]

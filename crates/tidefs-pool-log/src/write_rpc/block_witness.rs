@@ -21,7 +21,7 @@ const DIGEST: usize = 32;
 const RESPONSE: usize = 3 * DIGEST;
 const SIZES: [usize; 2] = [MAX_PAYLOAD, BLOCK - MAX_PAYLOAD];
 
-fn offset(d: &Domain, block: u64) -> io::Result<u64> {
+pub(super) fn offset(d: &Domain, block: u64) -> io::Result<u64> {
     if !d.canonical_volume() || block >= d.volume_bytes / BLOCK as u64 {
         return Err(bad());
     }

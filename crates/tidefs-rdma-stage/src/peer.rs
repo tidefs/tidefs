@@ -514,4 +514,4 @@ mod tests;
 #[cfg(any(test, feature = "verbs"))]
 mod demand;
 #[cfg(feature = "verbs")]
-pub use demand::{DemandPeer, IncomingDemand};
+pub use demand::{DemandEndpoint, DemandPeer, IncomingDemand};
