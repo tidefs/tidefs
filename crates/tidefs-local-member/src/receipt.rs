@@ -68,6 +68,7 @@ pub struct ReceiptSession {
     receipts: ReceiptQueue,
     completions: CompletionQueue,
     slots: Vec<Slot>,
+    credits: usize,
 }
 
 /// Trusted host binding. Not a media receipt. The file adapter admits one
@@ -231,6 +232,11 @@ impl LocalReceipt {
 impl FreshMember {
     pub fn receipt_session(self, fresh_id: NonZeroU64) -> Result<ReceiptSession, Error> {
         self.require_writer()?;
+        let credits = if self.member.layout.format == super::MemberFormat::Replayable {
+            super::root::REDO_MAX_ROWS
+        } else {
+            RECEIPT_SLOTS
+        };
         Ok(ReceiptSession {
             writer: self,
             quarantined: false,
@@ -240,7 +246,8 @@ impl FreshMember {
             commands: command::CommandQueue::new(),
             receipts: ReceiptQueue::new(),
             completions: CompletionQueue::new(),
-            slots: Vec::with_capacity(RECEIPT_SLOTS),
+            slots: Vec::with_capacity(credits),
+            credits,
         })
     }
 }
@@ -406,7 +413,7 @@ impl ReceiptSession {
         if self.drain != Drain::Open {
             return Err(Error::ReceiptSessionDraining);
         }
-        if self.slots.len() == RECEIPT_SLOTS {
+        if self.slots.len() == self.credits {
             return Err(Error::ReceiptSlotsFull);
         }
         self.completions.reserve(self.slots.len())?;
@@ -428,7 +435,7 @@ impl ReceiptSession {
             placement,
             placement_generation: NonZeroU64::MIN,
         };
-        let page = (0..RECEIPT_SLOTS)
+        let page = (0..self.credits)
             .find(|p| !self.slots.iter().any(|s| s.page == *p))
             .expect("reserved staging page");
         Ok(PreparedFrame {
@@ -622,7 +629,7 @@ impl ReceiptSession {
 
     fn command_index(&self, record: &JoinCommand) -> Result<usize, Error> {
         self.live()?;
-        let page = command::page(record, RECEIPT_SLOTS).ok_or(Error::InvalidJoinCommand)?;
+        let page = command::page(record, self.credits).ok_or(Error::InvalidJoinCommand)?;
         let index = self
             .slots
             .iter()

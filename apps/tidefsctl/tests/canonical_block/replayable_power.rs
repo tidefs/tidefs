@@ -110,7 +110,7 @@ fn acknowledged_block_write() {
             .unwrap();
     const MEMBER_BYTES: u64 = 8388608;
     let generation = before.generation.get() + 1; // write must not advance the exact base
-    let rel = |g| (3 + 17 * (g % 4)) * 4096;
+    let rel = |g| (3 + 29 * (g % 4)) * 4096;
     let raw = File::open(member).unwrap();
     let exact = |generation| {
         let mut sector = [0; 4096];
@@ -137,7 +137,7 @@ fn acknowledged_block_write() {
                         + if checkpoint {
                             rel(generation + 1)
                         } else {
-                            (80 + 32 * (generation % 2)) * 4096
+                            (119 + 48 * (generation % 2)) * 4096
                         })
                     .to_string(),
                 )
@@ -147,9 +147,9 @@ fn acknowledged_block_write() {
         fs::write("/run/replayable-cut-prior", exact(generation)).unwrap();
         let io = direct(&dev);
         if checkpoint {
-            for i in 0..16 {
+            for i in 0..24 {
                 let mut bytes = new;
-                bytes[0] = if i == 15 { new[0] } else { i as u8 };
+                bytes[0] = if i == 23 { new[0] } else { i as u8 };
                 assert_eq!(io.write_at(&Page(bytes).0, 0).unwrap(), bytes.len());
             }
             // Make the last request observably different from every acknowledged intent.

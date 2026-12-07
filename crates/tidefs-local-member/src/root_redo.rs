@@ -7,14 +7,14 @@ use super::*;
 use std::io;
 
 const SLOTS: u64 = 4;
-const MAX_ROWS: usize = 16;
+pub(crate) const MAX_ROWS: usize = 28;
 const SLOT_BLOCKS: u64 = 1 + MAX_ROWS as u64;
 const START_BLOCK: u64 = 3;
 const START: usize = REF_START + 3 * REF_BYTES;
 const ROWS: usize = START + 8;
 const END: usize = ROWS + MAX_ROWS * 40;
-const _: () =
-    assert!((START_BLOCK + SLOTS * SLOT_BLOCKS) * BLOCK <= super::super::LABEL_AREA_BYTES);
+pub(crate) const LABEL_END: u64 = (START_BLOCK + SLOTS * SLOT_BLOCKS) * BLOCK;
+const _: () = assert!(LABEL_END <= super::super::LABEL_AREA_BYTES);
 const _: () = assert!(END < CHECKSUM);
 
 pub(crate) struct Seal {

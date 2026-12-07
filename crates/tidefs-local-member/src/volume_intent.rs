@@ -3,10 +3,10 @@
 use super::*;
 use std::os::unix::fs::FileExt;
 
-pub(super) const LIMIT: usize = 16;
+pub(super) const LIMIT: usize = 24;
 pub(super) const WRITE_BYTES: usize = 4096;
 const MAGIC: &[u8; 8] = b"TIDEVINT";
-const START: u64 = 80 * BLOCK;
+const START: u64 = crate::root::REDO_LABEL_END;
 const SLOT: usize = 2 * WRITE_BYTES;
 const PAYLOAD: usize = 128;
 const CHECKSUM: usize = PAYLOAD + WRITE_BYTES;

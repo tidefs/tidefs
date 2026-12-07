@@ -237,7 +237,9 @@ impl JoinedMember {
     }
 
     pub(crate) fn can_batch(&self, frames: usize) -> bool {
-        (1..=RECEIPT_SLOTS).contains(&frames) && self.port.is_none() && self.session.drained()
+        (1..=self.session.credits).contains(&frames)
+            && self.port.is_none()
+            && self.session.drained()
     }
 
     pub(crate) fn software_batch(&mut self, frames: usize) -> SoftwareBatch<'_> {
