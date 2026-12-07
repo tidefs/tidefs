@@ -699,6 +699,27 @@ also cuts after the read drains but before the holder saves its permit. The
 fresh kernel can replay only the previous grant's checkpoint, and its receipt
 does not unblock the current writer.
 
+A voter keeps the **128 most recent applied releases**, not the 128 most recent
+RPCs. Looking up a receipt does not renew it. A lagging voter may still return
+an older receipt that another voter has evicted. A failed lookup is not a
+negative decision: keep the distinction between *no acknowledgement* and *no
+release*. Applications that need a lasting release index must record the ACK;
+the holder's checkpoint alone cannot reconstruct it.
+
+The opt-in test below fills the receipt window over TLS. It rereads the first
+receipt after 127 later releases, commits one more, then restarts all three
+voter processes from their original directories. Each must acknowledge the
+evicting release before the test checks the old permit. None acknowledges it;
+all still report the second receipt's original index. A new reader held by
+the same identity continues to block the writer until its own return commits.
+The holder stays live; this checks voter-process restart, not power loss.
+
+```sh
+cargo test --locked --release -p tidefs-pool-log --test socket_quorum \
+  process_trio::return_window::recovered_permit_at_release_receipt_boundary \
+  -- --ignored --exact
+```
+
 ### Separate server admission for recalls
 
 `Server::serve` keeps the shared listener. To keep ordinary calls from taking
