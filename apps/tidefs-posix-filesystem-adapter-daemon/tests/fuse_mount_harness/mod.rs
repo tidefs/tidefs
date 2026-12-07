@@ -9,7 +9,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tidefs_local_filesystem::{
     human::local_filesystem::StoreOptions, vfs_engine_impl::VfsLocalFileSystem, LocalFileSystem,
@@ -74,11 +74,51 @@ pub struct MountedVfs {
     session: Option<fuser::BackgroundSession>,
 }
 
+pub fn open_engine(store: &Path) -> VfsLocalFileSystem {
+    let filesystem = LocalFileSystem::open_with_root_authentication_key(
+        store,
+        StoreOptions::default(),
+        RootAuthenticationKey::demo_key(),
+    )
+    .expect("open local filesystem");
+    VfsLocalFileSystem::new(filesystem)
+}
+
 impl MountedVfs {
     /// Create store + mount dirs, seed pre-existing entries, then mount.
     /// Panics (and fails the test) if FUSE is unavailable — callers should
     /// guard with `require_fuse!()` first.
     pub fn new(fsname: &str, filenames: &[&str], dirnames: &[&str]) -> Self {
+        let mut mounted = Self::seeded(fsname, filenames, dirnames);
+        mounted.mount();
+        mounted
+    }
+
+    /// Prepare a store without starting a worker, so the first mount can be configured.
+    pub fn seeded(fsname: &str, filenames: &[&str], dirnames: &[&str]) -> Self {
+        let mounted = Self::prepare(fsname);
+        Self::seed_entries(&open_engine(&mounted.store), filenames, dirnames);
+        mounted
+    }
+
+    /// Seed the live engine before passing ownership to the session worker.
+    #[allow(dead_code)] // Not all harness users need to configure the live engine.
+    pub fn new_with_seed(fsname: &str, seed: impl FnOnce(&VfsLocalFileSystem)) -> Self {
+        Self::new_with_engine(fsname, |store| {
+            let engine = open_engine(store);
+            seed(&engine);
+            engine
+        })
+    }
+
+    /// Use a configured local engine for this mount only (e.g. a limited allocator).
+    pub fn new_with_engine(fsname: &str, open: impl FnOnce(&Path) -> VfsLocalFileSystem) -> Self {
+        let mut mounted = Self::prepare(fsname);
+        mounted.start(open, |adapter| adapter);
+        mounted
+    }
+
+    fn prepare(fsname: &str) -> Self {
         if !fuse_available() {
             panic!("FUSE is not available; guard test with require_fuse!()");
         }
@@ -88,15 +128,12 @@ impl MountedVfs {
         fs::create_dir_all(&store).expect("create store dir");
         fs::create_dir_all(&mount).expect("create mount dir");
 
-        let mut mounted = Self {
+        Self {
             root,
             store,
             mount,
             session: None,
-        };
-        mounted.seed_entries(filenames, dirnames);
-        mounted.mount();
-        mounted
+        }
     }
 
     /// Resolve a path relative to the mount point.
@@ -106,18 +143,35 @@ impl MountedVfs {
 
     /// Mount the FUSE filesystem (re)using the current store directory.
     pub fn mount(&mut self) {
-        let engine = self.open_engine();
+        self.mount_with_adapter(|adapter| adapter);
+    }
+
+    /// Configure only this worker; no adapter state carries into the next mount.
+    pub fn mount_with_adapter(&mut self, configure: impl FnOnce(FuseVfsAdapter) -> FuseVfsAdapter) {
+        self.start(open_engine, configure);
+    }
+
+    fn start(
+        &mut self,
+        open: impl FnOnce(&Path) -> VfsLocalFileSystem,
+        configure: impl FnOnce(FuseVfsAdapter) -> FuseVfsAdapter,
+    ) {
+        assert!(
+            self.session.is_none(),
+            "unmount before starting a new session"
+        );
+        let engine = open(&self.store);
         let adapter = FuseVfsAdapter::new(Box::new(engine)).expect("create FUSE VFS adapter");
-        let session = fuser::spawn_mount2(adapter, &self.mount, &mount_options("tidefs"))
-            .expect("mount FUSE");
+        let session =
+            fuser::spawn_mount2(configure(adapter), &self.mount, &mount_options("tidefs"))
+                .expect("mount FUSE");
         self.session = Some(session);
     }
 
-    /// Unmount the FUSE filesystem, waiting briefly for kernel teardown.
+    /// Wait for the worker (including destroy) before reopening or deleting its store.
     pub fn unmount(&mut self) {
         if let Some(session) = self.session.take() {
-            drop(session);
-            std::thread::sleep(Duration::from_millis(50));
+            session.join();
         }
     }
 
@@ -128,18 +182,7 @@ impl MountedVfs {
         self.mount();
     }
 
-    fn open_engine(&self) -> VfsLocalFileSystem {
-        let filesystem = LocalFileSystem::open_with_root_authentication_key(
-            &self.store,
-            StoreOptions::default(),
-            RootAuthenticationKey::demo_key(),
-        )
-        .expect("open local filesystem");
-        VfsLocalFileSystem::new(filesystem)
-    }
-
-    fn seed_entries(&self, filenames: &[&str], dirnames: &[&str]) {
-        let engine = self.open_engine();
+    fn seed_entries(engine: &VfsLocalFileSystem, filenames: &[&str], dirnames: &[&str]) {
         let ctx = request_ctx();
         let root = engine.get_root_inode(&ctx).expect("root inode");
 
@@ -179,6 +222,16 @@ pub fn create_read_write(path: &Path) -> File {
         .truncate(false)
         .open(path)
         .expect("create mounted file read-write")
+}
+
+/// Open a seeded file without silently creating a missing fixture.
+#[allow(dead_code)]
+pub fn open_read_write(path: &Path) -> File {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .expect("open existing mounted file read-write")
 }
 
 /// Open a mounted file for reading only.

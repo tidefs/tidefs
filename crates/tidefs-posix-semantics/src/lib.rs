@@ -89,7 +89,7 @@ pub const O_EXCL: u32 = 0o00000200;
 /// Truncate the file on open.
 pub const O_TRUNC: u32 = 0o00001000;
 /// Append writes to end-of-file.
-pub const O_APPEND: u32 = 0o00002000;
+pub use tidefs_types_vfs_core::O_APPEND;
 /// Require the target to be a directory.
 pub const O_DIRECTORY: u32 = 0o00200000;
 /// Do not follow the final symlink component.

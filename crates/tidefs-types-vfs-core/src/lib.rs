@@ -663,6 +663,8 @@ impl RequestCtx {
 }
 
 pub type OpenFlags = u32;
+/// Append writes at EOF (Linux VFS open flags).
+pub const O_APPEND: OpenFlags = 0o2000;
 pub type CreateFlags = u32;
 pub type RenameFlags = u32;
 pub type LseekOffset = i64;

@@ -1548,26 +1548,6 @@ fn fuse_dir_offset(entry_cookie: u64, request_offset: u64, idx: usize) -> Result
     i64::try_from(cookie).map_err(|_| Errno::EOVERFLOW)
 }
 
-fn copy_file_range_ranges_overlap(start_a: u64, start_b: u64, len: u64) -> Result<bool, Errno> {
-    let end_a = start_a.checked_add(len).ok_or(Errno::EINVAL)?;
-    let end_b = start_b.checked_add(len).ok_or(Errno::EINVAL)?;
-    Ok(start_a < end_b && start_b < end_a)
-}
-
-fn validate_vfs_copy_file_range_plan(
-    request: &FuseCopyFileRangeRequest,
-) -> Result<FuseCopyFileRangePlan, Errno> {
-    let plan = request.plan().map_err(|_| Errno::EINVAL)?;
-
-    if plan.ino_in == plan.ino_out
-        && copy_file_range_ranges_overlap(plan.offset_in, plan.offset_out, plan.len)?
-    {
-        return Err(Errno::EINVAL);
-    }
-
-    Ok(plan)
-}
-
 fn validate_vfs_copy_file_range_engine_path(
     engine: &(dyn VfsEngineStatFs + Send),
     ctx: &RequestCtx,
@@ -1592,16 +1572,15 @@ fn plan_vfs_copy_file_range_dispatch(
     handles: &AdapterFileHandleTable,
     request: &FuseCopyFileRangeRequest,
 ) -> Result<VfsCopyFileRangeDispatch, Errno> {
-    let plan = validate_vfs_copy_file_range_plan(request)?;
+    let plan = request.plan().map_err(|_| Errno::EINVAL)?;
     let source_fh = handles.resolve(plan.ino_in, plan.fh_in, 0)?;
     match open_flags_allow_read(source_fh.open_flags) {
         Ok(true) => {}
         Ok(false) | Err(_) => return Err(Errno::EBADF),
     }
     let dest_fh = handles.resolve(plan.ino_out, plan.fh_out, 0)?;
-    match open_flags_allow_write(dest_fh.open_flags) {
-        Ok(true) => {}
-        Ok(false) | Err(_) => return Err(Errno::EBADF),
+    if !copy_destination_allows_positioned_write(dest_fh.open_flags) {
+        return Err(Errno::EBADF);
     }
 
     Ok(VfsCopyFileRangeDispatch {
@@ -1611,15 +1590,35 @@ fn plan_vfs_copy_file_range_dispatch(
     })
 }
 
+fn copy_destination_allows_positioned_write(flags: u32) -> bool {
+    open_flags_allow_write(flags).unwrap_or(false) && flags & tidefs_posix_semantics::O_APPEND == 0
+}
+
 fn plan_vfs_copy_file_range_writeback_fallback(
     handles: &AdapterFileHandleTable,
     request: &FuseCopyFileRangeRequest,
 ) -> Result<FuseCopyFileRangePlan, Errno> {
-    let plan = validate_vfs_copy_file_range_plan(request)?;
-    let source_state = handles.inode_open_state(plan.ino_in);
-    let dest_state = handles.inode_open_state(plan.ino_out);
-
-    if !source_state.has_readable || !dest_state.has_writable {
+    let plan = request.plan().map_err(|_| Errno::EINVAL)?;
+    // A cached request may lack one handle. Never replace a known handle's
+    // access mode with that of a more permissive open on the same inode.
+    let source_ok = match handles.handles.get(&plan.fh_in) {
+        Some(handle) => {
+            handle.inode == plan.ino_in
+                && open_flags_allow_read(handle.engine_handle.open_flags).unwrap_or(false)
+        }
+        None => handles.inode_open_state(plan.ino_in).has_readable,
+    };
+    let dest_ok = match handles.handles.get(&plan.fh_out) {
+        Some(handle) => {
+            handle.inode == plan.ino_out
+                && copy_destination_allows_positioned_write(handle.engine_handle.open_flags)
+        }
+        None => {
+            let state = handles.inode_open_state(plan.ino_out);
+            state.has_writable && !state.has_writable_append
+        }
+    };
+    if !source_ok || !dest_ok {
         return Err(Errno::EBADF);
     }
 
@@ -22032,50 +22031,67 @@ mod tests {
     }
 
     #[test]
-    fn copy_file_range_dispatch_rejects_same_inode_overlap_but_allows_nonoverlap() {
+    fn copy_file_range_dispatch_defers_same_inode_overlap_to_engine() {
         let mut table = AdapterFileHandleTable::default();
-        let source = table.allocate(
-            42,
-            libc::O_RDONLY as u32,
-            EngineFileHandle::new(InodeId::new(0), 0, FileHandleId::new(11), 0),
-        );
-        let dest = table.allocate(
-            42,
-            libc::O_WRONLY as u32,
-            EngineFileHandle::new(InodeId::new(0), 0, FileHandleId::new(12), 0),
-        );
-
-        let dispatch = plan_vfs_copy_file_range_dispatch(
-            &table,
-            &copy_file_range_request(CopyFileRangeFixture {
-                ino_in: 42,
-                fh_in: source,
-                offset_in: 0,
-                ino_out: 42,
-                fh_out: dest,
-                offset_out: 128,
-                len: 128,
-                flags: 0,
-            }),
-        )
-        .expect("same-inode non-overlapping copy dispatch");
-        assert_eq!(dispatch.plan.offset_in, 0);
-        assert_eq!(dispatch.plan.offset_out, 128);
+        let allocate = |table: &mut AdapterFileHandleTable, flags, id| {
+            table.allocate(
+                42,
+                flags,
+                EngineFileHandle::new(InodeId::new(42), flags, FileHandleId::new(id), 0),
+            )
+        };
+        let source = allocate(&mut table, libc::O_RDONLY as u32, 11);
+        let dest = allocate(&mut table, libc::O_WRONLY as u32, 12);
+        // Requested ranges intersect, but the adapter does not know the readable count.
+        let req = copy_file_range_request(CopyFileRangeFixture {
+            ino_in: 42,
+            fh_in: source,
+            offset_in: 12,
+            ino_out: 42,
+            fh_out: dest,
+            offset_out: 16,
+            len: 8,
+            flags: 0,
+        });
+        let plan = plan_vfs_copy_file_range_dispatch(&table, &req)
+            .unwrap()
+            .plan;
+        assert_eq!((plan.offset_in, plan.offset_out, plan.len), (12, 16, 8));
         assert_eq!(
-            plan_vfs_copy_file_range_dispatch(
-                &table,
-                &copy_file_range_request(CopyFileRangeFixture {
-                    ino_in: 42,
-                    fh_in: source,
-                    offset_in: 0,
-                    ino_out: 42,
-                    fh_out: dest,
-                    offset_out: 64,
-                    len: 128,
-                    flags: 0,
-                }),
-            ),
-            Err(Errno::EINVAL)
+            plan_vfs_copy_file_range_writeback_fallback(&table, &req).unwrap(),
+            plan
+        );
+    }
+
+    #[test]
+    fn copy_file_range_append_writer_does_not_authorize_positioned_fallback() {
+        let mut table = AdapterFileHandleTable::default();
+        let mut add = |ino, flags, id| {
+            table.allocate(
+                ino,
+                flags,
+                EngineFileHandle::new(InodeId::new(ino), flags, FileHandleId::new(id), 0),
+            )
+        };
+        let src = add(42, libc::O_RDONLY as u32, 11);
+        let append = add(43, (libc::O_RDWR | libc::O_APPEND) as u32, 12);
+        let ordinary = add(43, libc::O_RDWR as u32, 13);
+        let req = |s, d| FuseCopyFileRangeRequest::new(70, 42, s, 0, 43, d, 0, 2, 0);
+        assert_eq!(
+            plan_vfs_copy_file_range_dispatch(&table, &req(src, append)),
+            Err(Errno::EBADF)
+        );
+        for (s, d) in [(src, append), (999, append), (src, 998), (src, src)] {
+            assert_eq!(
+                plan_vfs_copy_file_range_writeback_fallback(&table, &req(s, d)),
+                Err(Errno::EBADF)
+            );
+        }
+        assert!(plan_vfs_copy_file_range_writeback_fallback(&table, &req(999, ordinary)).is_ok());
+        table.remove(43, ordinary, 0).unwrap();
+        assert_eq!(
+            plan_vfs_copy_file_range_writeback_fallback(&table, &req(src, 998)),
+            Err(Errno::EBADF)
         );
     }
 

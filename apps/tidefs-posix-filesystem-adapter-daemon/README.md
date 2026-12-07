@@ -38,3 +38,29 @@ select one operation over the other: TideFS rejects the combination with
 and insert as separate operations; the Linux FUSE adapter does not expose them.
 See the [mode admission model](../../proofs/mount-admission/FallocateAdmission.v)
 and the [descriptor and file-state tests](tests/fallocate_punch_hole_integration.rs).
+
+## Range copies
+
+`copy_file_range` returns `EBADF` if the destination descriptor has `O_APPEND`,
+including for a zero-length copy or an explicit destination offset at EOF. The
+restriction applies to the destination, not to a readable source. Opening
+another writable descriptor for the same inode does not change the first
+descriptor's mode. If writeback cannot identify the destination handle and
+an append writer is open, it rejects the copy rather than choosing a different
+writer. See the [destination admission model](../../proofs/mount-admission/CopyDestination.v).
+
+Two descriptors can refer to the same inode through different hard links. For
+`copy_file_range`, the engine limits the copy to bytes before the original
+source EOF, then rejects intersecting ranges with `EINVAL`. Adjacent ranges
+are valid. For example, copying eight bytes from offset 12 to offset 16 in a
+16-byte file appends four bytes; the newly appended bytes are not a source for
+the rest of the request. See the [interval model](../../proofs/mount-admission/CopyInterval.v)
+and [hard-link tests](tests/copy_file_range_smoke.rs).
+
+If a later read or write fails, a range copy returns the number of bytes the
+destination already accepted. Bytes read into an unwritten batch do not count.
+If the first write cannot fit, the copy returns `ENOSPC` and neither file
+position advances. The [progress model](../../proofs/mount-admission/CopyProgress.v)
+checks the count; the [mounted copy tests](tests/copy_file_range_smoke.rs)
+check the bytes and both descriptor positions. A positive count is not a
+crash-durability guarantee.
