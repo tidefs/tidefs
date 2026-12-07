@@ -511,14 +511,13 @@ fn run_ublk_data_queue_io_loop_impl(
                         Ok(tidefs_block_volume_adapter_ublk_control_runtime::UblkControlAddDevOutcome::from_dev_info(
                             reconnect_dev_info.expect("named recovery retained GET_DEV_INFO2")
                         ))
-                    } else if shutdown.is_some() {
+                    } else {
+                        // Live and bounded exports both own a new slot. An occupied
+                        // control slot need not have a visible block disk.
                         tidefs_block_volume_adapter_ublk_control_runtime::issue_fresh_add_dev(
                             control_device.as_fd(),
                             add_dev_input,
                         )
-                    } else {
-                        // The bounded diagnostic keeps its existing slot policy.
-                        issue_add_dev(control_device.as_fd(), add_dev_input)
                     };
                     if let Ok(add_outcome) = &current_add_dev_result {
                         add_dev_completed = true;
