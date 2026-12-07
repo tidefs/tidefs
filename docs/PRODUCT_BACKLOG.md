@@ -127,8 +127,13 @@ of all three disks and verified the committed journal and all 1,024 write
 operands, including that block. A second run reproduced the read failure:
 the leader could not confirm a majority and both followers deferred to it.
 The read check opens fresh authenticated voter connections within the
-heartbeat deadline. Keep the majority check, remove connection setup from
-healthy reads, and retest against durable members before qualifying recovery.
+heartbeat deadline. A separate candidate reused connections and split log
+traffic from control traffic. It still returned `EIO` on a healthy run.
+After restart, a trace of that candidate showed both control lanes refusing
+before sending the read's confirmation RPCs because their slots were full.
+Connection reuse alone does not fix recovery. Keep the fresh majority check
+and bound concurrent read checks so they can coexist with heartbeat and
+recall traffic. Retest against durable members before qualifying recovery.
 
 On Linux `7.0.0-44-generic`, installed release candidate `84553b40` and an
 OpenZFS three-way mirror each verified all 1,024 blocks in three alternating
