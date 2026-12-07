@@ -1550,6 +1550,90 @@ mod prior_manifest_tests {
     }
 
     #[test]
+    fn lifecycle_transaction_identity_preserves_occupied_keys_and_advances_ring() {
+        use tidefs_local_object_store::{
+            DeviceBacking, DeviceClass, DeviceConfig, DeviceKind, PoolConfig, PoolProperties,
+            StoreOptions,
+        };
+
+        let dir = tempfile::tempdir().expect("temporary metadata store");
+        let data = dir.path().join("data");
+        let config = PoolConfig {
+            name: "lifecycle-metadata".into(),
+            root_path: dir.path().to_path_buf(),
+            devices: vec![DeviceConfig {
+                path: data.clone(),
+                backing: DeviceBacking::DirectoryObjectStoreCompat,
+                media_class: Default::default(),
+                class: DeviceClass::Data,
+                kind: DeviceKind::Single { path: data },
+                encryption: None,
+                compression: None,
+            }],
+        };
+        let mut pool = Pool::create(
+            config,
+            PoolProperties::default(),
+            &StoreOptions::test_fast(),
+        )
+        .expect("new metadata Pool");
+        let state = crate::recovery::initial_state();
+        let keyspace = FilesystemObjectKeyspace::new(state.dataset_id());
+        let auth = RootAuthenticationKey::demo_key();
+        let first = 8;
+        let occupied = keyspace.transaction_superblock(first);
+        let partial = b"previous incomplete transaction".to_vec();
+        pool.put_prepublication_metadata_batch(&[(occupied, partial.clone())])
+            .expect("leave one durable metadata object without a manifest or root");
+        let root = prepare_vacant_snapshot_transaction(&mut pool, &state, first, auth).unwrap();
+        assert_eq!(root.transaction_id, first + 1);
+        let root = prepare_state_with_pool_at_transaction_inner(
+            &mut pool,
+            &state,
+            TransactionIdentity::VacantRingSuccessor(first),
+            auth,
+            None,
+        )
+        .unwrap();
+        assert_eq!(root.transaction_id, first + FILESYSTEM_ROOT_SLOT_COUNT);
+        assert_eq!(root.slot, root_slot_for_transaction(first));
+        assert_eq!(
+            get_pool_transaction_metadata(&pool, occupied).unwrap(),
+            Some(partial)
+        );
+
+        let manifest = keyspace.transaction_manifest(first + 20);
+        let lone_page = manifest_page_key(manifest, 1);
+        let payload = vec![0x42; MANIFEST_PAGE_BYTES];
+        pool.put_prepublication_metadata_batch(&[(lone_page, payload.clone())])
+            .expect("leave one durable manifest page without its marker");
+        assert_eq!(
+            get_pool_transaction_metadata(&pool, manifest).unwrap(),
+            None
+        );
+        let mut batch = PoolTransactionMetadataBatch::new(&mut pool);
+        write_transaction_manifest_payload(
+            &mut batch,
+            manifest,
+            &vec![0x81; INLINE_MANIFEST_BYTES + 1],
+        )
+        .expect("stage actual page and marker keys without submitting the batch");
+        assert!(batch.pending.contains_key(&lone_page));
+        assert!(!batch
+            .pool
+            .prepublication_metadata_keys_are_vacant(batch.pending.keys().copied())
+            .unwrap());
+        assert_eq!(
+            get_pool_transaction_metadata(batch.pool, lone_page).unwrap(),
+            Some(payload)
+        );
+        assert_eq!(
+            get_pool_transaction_metadata(batch.pool, manifest).unwrap(),
+            None
+        );
+    }
+
+    #[test]
     fn paged_transaction_manifest_survives_reopen_and_never_authenticates_bad_pages() {
         let dir = tempfile::tempdir().expect("temporary metadata store");
         let options = tidefs_local_object_store::StoreOptions {
