@@ -533,6 +533,19 @@ build plan needs 5,843 MiB of unpacked uncached dependencies before kernel
 compilation; the development guest has 2.2 GiB free. No benchmark or
 exact-package release pass is claimed by this Ubuntu handoff.
 
+### M3: ublk-to-native block on the same canonical member
+
+**Taken — release integration agent:** reopen a closed canonical ublk
+volume through native Linux block, with the exact logical volume ID, size,
+root digest and acknowledged bytes. Start with a read-only handoff. This
+covers the native block admission and queue read path, not host ublk writes,
+clustered transport, ordinary Pool space use, or existing VFS VMs.
+
+The native module currently refuses the canonical member as a raw backing
+export. Keep that refusal for unbound requests: the underlying member
+contains metadata and may carry several datasets. The verification target
+is the named volume, including holes and bounds, never the member bytes.
+
 ### Clustered block: durable recovery and write cost
 
 The voter now owns the labelled Pool in data mode. Its journal and authenticated
