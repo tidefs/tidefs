@@ -6,8 +6,12 @@
 use super::*;
 use std::io;
 
-const SLOTS: u64 = 4;
-pub(crate) const MAX_ROWS: usize = 28;
+// Two protected roots plus the one candidate. A failed candidate is
+// replaced in its own slot; it never consumes another generation.
+const SLOTS: u64 = 3;
+// A full 128 KiB ublk write may exceed the old 28-credit limit and
+// otherwise force one storage barrier per frame through the Join path.
+pub(crate) const MAX_ROWS: usize = 50;
 const SLOT_BLOCKS: u64 = 1 + MAX_ROWS as u64;
 const START_BLOCK: u64 = 3;
 const START: usize = REF_START + 3 * REF_BYTES;
@@ -225,7 +229,7 @@ fn decode_copy(
 }
 
 pub(super) struct Scan {
-    /// Youngest complete redo and its predecessor. Two older slots ensure
+    /// Youngest complete redo and its predecessor. The remaining slot ensures
     /// neither of these copies is overwritten by the next commit attempt.
     kept: Vec<Copy>,
 }

@@ -110,7 +110,7 @@ fn acknowledged_block_write() {
             .unwrap();
     const MEMBER_BYTES: u64 = 8388608;
     let generation = before.generation.get() + 1; // write must not advance the exact base
-    let rel = |g| (3 + 29 * (g % 4)) * 4096;
+    let rel = |g| (3 + 51 * (g % 3)) * 4096;
     let raw = File::open(member).unwrap();
     let exact = |generation| {
         let mut sector = [0; 4096];
@@ -137,7 +137,7 @@ fn acknowledged_block_write() {
                         + if checkpoint {
                             rel(generation + 1)
                         } else {
-                            (119 + 48 * (generation % 2)) * 4096
+                            (156 + 48 * (generation % 2)) * 4096
                         })
                     .to_string(),
                 )

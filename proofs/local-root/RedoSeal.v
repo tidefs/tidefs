@@ -6,19 +6,19 @@ Import ListNotations.
    recovering under exclusive custody. Hash equality denotes exact bytes.
    Filesystem/barrier contract: returning success stabilizes both seals and
    every admitted frame; retiring a root cannot alter the prior protected two. *)
-Definition slot (g:nat) := (g mod 4)%nat.
+Definition slot (g:nat) := (g mod 3)%nat.
 Theorem next_slot_disjoint g : slot (S g) <> slot g /\ slot (S (S g)) <> slot g.
 Proof.
   unfold slot.
-  pose proof (Nat.mod_upper_bound g 4 ltac:(discriminate)) as B.
-  assert (Cases: g mod 4 = 0 \/ g mod 4 = 1 \/ g mod 4 = 2 \/ g mod 4 = 3) by lia.
+  pose proof (Nat.mod_upper_bound g 3 ltac:(discriminate)) as B.
+  assert (Cases: g mod 3 = 0 \/ g mod 3 = 1 \/ g mod 3 = 2) by lia.
   split.
   - replace (S g) with (g + 1)%nat by lia.
-    rewrite (Nat.Div0.add_mod g 1 4).
-    destruct Cases as [H|[H|[H|H]]]; rewrite H; vm_compute; discriminate.
+    rewrite (Nat.Div0.add_mod g 1 3).
+    destruct Cases as [H|[H|H]]; rewrite H; vm_compute; discriminate.
   - replace (S (S g)) with (g + 2)%nat by lia.
-    rewrite (Nat.Div0.add_mod g 2 4).
-    destruct Cases as [H|[H|[H|H]]]; rewrite H; vm_compute; discriminate.
+    rewrite (Nat.Div0.add_mod g 2 3).
+    destruct Cases as [H|[H|H]]; rewrite H; vm_compute; discriminate.
 Qed.
 
 (* Whole-copy validation, not a combination of a valid header on one side
