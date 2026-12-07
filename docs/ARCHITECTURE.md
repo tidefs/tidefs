@@ -295,20 +295,38 @@ cluster admission, and reopen boundary. It does not translate one format into
 another. Cluster loss or ownership transfer must fence old front ends before a
 new owner serves either dataset type.
 
-The bounded clustered-block carrier reuses that same ownership boundary.
-`tidefsctl block attach --cluster` authenticates to the provisioned Pool lease
-authority before import, validates the committed clustered Pool and exact
-owner grant, and opens the named `PoolVolumeBackend` under the
-authority-reported remaining lifetime. The real ublk service loop periodically
-renews that same owner, epoch, lease id, membership slot, and write fence,
-including while clean shutdown drains requests. Renewal loss or expiry fences
-read, write, discard/zero, flush, and canonical-root publication before ublk
-STOP/DEL teardown. Clean shutdown drains and flushes first; both paths fence
-and release the retained lease only after the ublk device can no longer issue
-I/O. A successor must obtain a higher write fence and independently reopen the
-named Pool volume. This does not yet establish a remote block protocol,
-automated ublk failover, placement/replication, reserve escrow, or cross-node
-flush/FUA continuity.
+`tidefsctl block attach POOL_ID/VOLUME_ID --cluster --cluster-config FILE`
+opens a fresh Linux ublk attachment under one writer grant from the voter
+quorum. It neither imports local media nor accepts the old Pool lease as
+block authority. Use the `full` CLI; the narrow, standalone ublk benchmark
+package does not include cluster commands. The served Unix socket is in an
+owner-only directory. Its worker keeps the verified `O_DIRECT` device file;
+clients get data, not the descriptor. Keep the raw block node and discovery
+services private: the managed socket cannot fence another privileged user.
+
+The owner-only JSON file contains `genesis` (hex initial root), `volume_bytes`,
+`ca` (DER CA path), and `peers` (three entries in slot order). Each peer entry
+contains `address` (holder-service IP and port), `name` (certificate DNS
+name), `incarnation` (nonzero), and `certificate` (pinned DER leaf path).
+Specify `writer_id` (32 hex digits), `writer_incarnation` (nonzero),
+`writer_certificate` (DER), `writer_key` (owner-only PKCS#8 DER), `state_dir`
+(an existing absolute owner-only durable directory), and `socket` (a fresh
+absolute path in an owner-only directory). Use absolute certificate paths
+for service deployment. Keep the durable state directory across restarts;
+do not remove an activation marker to retry a mount or recover a holder.
+The current command tries once using one durable holder incarnation and does
+not enqueue a recall when another writer is busy.
+
+The socket accepts a one-byte opcode and a little-endian `u64` block number.
+Opcode 1 reads one 4 KiB block; opcode 2 writes one and takes 4 KiB of payload;
+opcode 3 flushes and requires block number zero. The reply starts with a
+little-endian Linux errno (zero on success), followed by 4 KiB for a
+successful read. Incomplete replies are not acknowledgements. Writes are
+write-through, with no dirty device state to carry across a handoff. A
+SIGTERM requests a clean stop: the device must drain and the socket worker
+must close its descriptor and join before the holder can return the grant.
+Successful exit requires a committed return acknowledgement. An uncertain
+write or an unclean stop cannot release the grant by deleting the disk.
 
 `tidefsctl cluster voter` (the `cluster` build feature, included in `full`)
 starts one of three fixed-roster control voters in the foreground. Provision
@@ -322,13 +340,17 @@ live voter's journal or use creation to recover a missing voter. The leader's
 startup message records one fresh majority confirmation, not a read lease.
 With explicit `--control-only`, a root digest binds identity but does not
 establish data custody. With `--volume DATASET_PATH --devices DEVICE...`,
-the voter takes the ordinary local Pool import lock, opens the complete
-labelled member roster read-only, and checks the named volume's identity,
-root, map nodes and reachable chunks before opening its journal. Supply the
-same volume and devices on restart. A missing or corrupt object refuses
-startup rather than falling back to control-only operation. This verifies
-the local starting data only. It does not enroll holders, replicate writes
-or replace the Pool-lease attachment above.
+the voter takes the ordinary local Pool import lock, verifies the complete
+labelled member roster read-only, then retains a
+writable Pool import while serving. On restart it checks the applied Pool
+records against the committed journal and replays only the missing suffix.
+Use the same volume and roster on restart. A missing or corrupt object
+refuses startup rather than falling back to control-only operation.
+To admit writers, give each voter a separate `--holder-service-address`,
+`--holder-service-incarnation`, `--holder-service-certificate`, and
+`--holder-service-key`. Supply the same ordered lists of `--writer-id`,
+`--writer-incarnation`, and `--writer-certificate` on every voter. The peer
+transport and holder service use distinct leaves.
 
 Numeric `tidefsctl block detach DEVICE_ID` does not stop a quorum-delegated
 ublk attachment. Its slot is tagged from allocation until removal. This

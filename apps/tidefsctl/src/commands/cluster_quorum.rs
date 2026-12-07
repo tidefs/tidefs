@@ -83,17 +83,17 @@ pub struct Args {
     #[arg(long, requires = "holder_service_address")]
     holder_service_incarnation: Option<NonZeroU64>,
     /// Enrolled writer IDs, in the same order as certificates and incarnations.
-    #[arg(long, value_parser = identity, requires = "holder_service_address")]
+    #[arg(long, num_args = 1..=128, value_parser = identity, requires = "holder_service_address")]
     writer_id: Vec<[u8; 16]>,
     /// Pinned writer leaves (DER), one per writer ID.
-    #[arg(long, requires = "holder_service_address")]
+    #[arg(long, num_args = 1..=128, requires = "holder_service_address")]
     writer_certificate: Vec<PathBuf>,
     /// Pinned writer incarnations, one per writer ID.
-    #[arg(long, requires = "holder_service_address")]
+    #[arg(long, num_args = 1..=128, requires = "holder_service_address")]
     writer_incarnation: Vec<NonZeroU64>,
 }
 
-pub(super) fn identity(s: &str) -> Result<[u8; 16], &'static str> {
+pub(in crate::commands) fn identity(s: &str) -> Result<[u8; 16], &'static str> {
     let mut id = [0; 16];
     if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("expected a nonzero 128-bit hexadecimal ID");
@@ -117,7 +117,7 @@ fn private(md: &Metadata) -> bool {
 
 // Read from the same descriptor whose mode and type were checked. O_NONBLOCK
 // avoids waiting on a misconfigured FIFO before the regular-file check.
-pub(super) fn read_der(path: &Path, secret: bool) -> io::Result<Vec<u8>> {
+pub(in crate::commands) fn read_der(path: &Path, secret: bool) -> io::Result<Vec<u8>> {
     const LIMIT: u64 = 64 * 1024;
     let fd = open(
         path,

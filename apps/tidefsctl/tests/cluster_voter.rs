@@ -34,8 +34,8 @@ impl Config {
         let cak = KeyPair::generate().unwrap();
         let ca = p.self_signed(&cak).unwrap();
         fs::write(dir.join("root.der"), ca.der()).unwrap();
-        // Slots 4 and 5 are independently provisioned service and writer roles.
-        for slot in 1..=5 {
+        // Separate leaves for consensus (1–3), holder service (4–6), and writers (7–9).
+        for slot in 1..=9 {
             let mut p = CertificateParams::new(vec!["localhost".into()]).unwrap();
             p.extended_key_usages = vec![
                 ExtendedKeyUsagePurpose::ServerAuth,
@@ -66,7 +66,7 @@ impl Config {
         command
     }
     fn command_with_root(&self, slot: u64, create: bool, pool: &str, root: &str) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        let mut cmd = cli_command();
         cmd.args(["cluster", "voter", "--pool-id", pool])
             .args(["--dataset-id", &"34".repeat(16), "--root", root])
             .args(["--slot", &slot.to_string()])
@@ -339,3 +339,14 @@ fn voter_checks_existing_pool_volume_before_opening_journal() {
     );
     assert_eq!(fs::read(dir.path().join("state-1/image")).unwrap(), journal);
 }
+
+fn cli_command() -> Command {
+    Command::new(
+        std::env::var_os("TIDEFS_TEST_CLI")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_tidefsctl").into()),
+    )
+}
+
+#[cfg(feature = "block-volume")]
+#[path = "cluster_voter/ublk.rs"]
+mod ublk;

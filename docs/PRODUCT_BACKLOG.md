@@ -313,19 +313,20 @@ and an explicit writer roster. A canonical writer acquisition checks the
 exact genesis and capacity before it can request a grant. The 64 MiB TLS
 readback covers an applied block above 8 MiB, the final hole and refusal past
 end of volume. The installed CLI test also checks that a mismatched holder
-service key cannot create a journal. The installed quorum-backed ublk attach
-and 1,024-block machine-restart run remain open.
+service key cannot create a journal.
 
-At `c6c14dd10`, the release-profile binaries built with the
-`flake.nix` `tidefsUblkRuntime` Cargo flags had no quorum launch or attach
-command and no `tidefs-pool-log` or `tidefs-delegation-rpc` in the dependency
-graph. The `full` CLI feature enables a different `block attach --cluster`
-path: it obtains a Pool lease, not a replicated writer grant. The in-tree
-quorum fixture exports only 32 KiB of inline data. Neither path can run the
-installed 64 MiB all-voter restart gate on this tree. Start and reopen the
-real quorum first; bind holder attachment to a replicated canonical Pool
-volume before running the gate. Do not package the inline fixture or count a
-Pool-lease run as quorum recovery.
+The full CLI now routes the clustered attach to the voter quorum and refuses
+local devices or the owner-lease path. A disposable Linux kernel ran the two
+holder processes through the managed socket and real ublk. A competing holder
+was refused with one disk already present. The old writer wrote eight blocks
+and flushed, stopped cleanly, and returned its grant. After all three voter
+processes restarted, the successor read exact data including the last block
+of the 64 MiB volume, read an untouched hole, and refused an out-of-range
+request. This is a process restart on private file members, not a cut of three
+voter machines. The 1,024-block machine-restart workload and exact-package
+qualification remain open. The standalone `tidefsUblkRuntime` benchmark
+build deliberately does not enable cluster; use the full default package
+for the clustered gate, not the inline fixture or Pool lease.
 
 A voter can now check an existing ordinary Pool volume before opening its
 journal. The CLI test accepted a populated 64 MiB volume at the expected
@@ -883,7 +884,7 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 | #2713 | Opener-aware delegated stop landed in `d31538c7`; real ublk refused new I/O and held the successor until a separate opener closed. |
 | #2719 | **Taken — session nine:** wire the quorum-authorized RDMA frame source from tidefsctl. The source now distinguishes refusal before SEND from an uncertain provider post, which retains the grant. In two five-kernel RXE runs after leader loss, recall before post sent no RoCEv2 packets; in the other run a timed-out SEND kept the source pinned until it polled the same completion queue. The writer waited for both returns. Coordinate launcher integration with the installed canonical attach owner. This does not cover voter provisioning, writer attachment, or voter transport scheduling; physical RNICs remain unqualified. |
 | #2724 | Managed descriptor custody landed in `098ef91e`/`89937a32`; real ublk recalled a partial client before the successor read exact data. |
-| #2728 | Switch clustered block attach to quorum and remove Pool-lease export |
+| #2728 | Full CLI routes clustered ublk to the voter quorum; the machine-cut and exact-package gates remain open. |
 | #2729 | Avoid rescanning all receipts on a monotonic Pool generation reservation |
 | #2735 | **Taken — session nine:** archived canonical candidate passed the 1,024-block readback before and after the all-voter kernel restart with bounded fresh-majority transport and typed RPC deadlines. Verify on the integrated carrier. Own transport/readcheck failure diagnosis, not canonical Pool provisioning, voter journal format, or installed writer attachment. |
 | #2737 | Numeric `block detach` refuses a quorum-managed ublk slot. Linux tests verify exact I/O after refusal, clean handoff, and successful numeric detach after the same slot is reused for an ordinary device. |

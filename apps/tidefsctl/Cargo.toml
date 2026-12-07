@@ -24,6 +24,7 @@ block-volume = [
     "tidefs-posix-filesystem-adapter-daemon/block-volume",
 ]
 cluster = [
+    "dep:serde",
     "dep:bincode",
     "dep:rustls",
     "dep:tidefs-pool-log",

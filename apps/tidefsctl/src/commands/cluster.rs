@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use clap::Subcommand;
 #[path = "cluster_quorum.rs"]
-mod quorum;
+pub(super) mod quorum;
 
 use tidefs_cluster::{
     ClusterPlacementPolicy, ClusterPoolConfig, ClusterPoolMessage, ClusterPoolOrchestrator,
