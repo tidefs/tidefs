@@ -1,0 +1,93 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith.PeanoNat Bool.Bool.
+
+(* Pool UUID and volume name are independently checked before this rule.
+   Boot identities and kernel disk sequences are represented by naturals. *)
+Record Disk := disk { boot : nat; slot : nat; sequence : nat }.
+Definition same_disk (record observed : Disk) : bool :=
+  (boot record =? boot observed) && (slot record =? slot observed) &&
+  (sequence record =? sequence observed).
+
+Lemma same_disk_spec : forall record observed,
+  same_disk record observed = true <-> record = observed.
+Proof.
+  intros [b d s] [b' d' s']; unfold same_disk; simpl.
+  rewrite !andb_true_iff, !Nat.eqb_eq. split.
+  - intros [[-> ->] ->]; reflexivity.
+  - intros H; inversion H; auto.
+Qed.
+
+(* Exclusion says this caller holds exclusive Pool recovery admission and
+   has verified a stale import owner. Eligibility is the independent kernel
+   orphan/quiesce/queue/capacity check, not evidence of Pool identity. *)
+Definition admit (exclusion eligible : bool) (record : option Disk)
+    (observed : Disk) : bool :=
+  match record with
+  | Some expected => exclusion && eligible && same_disk expected observed
+  | None => false
+  end.
+
+Theorem admitted_exact_disk : forall exclusion eligible record observed,
+  admit exclusion eligible record observed = true ->
+  exclusion = true /\ eligible = true /\ record = Some observed.
+Proof.
+  intros e q [expected|] observed H; simpl in H; try discriminate.
+  apply andb_true_iff in H as [H D]. apply andb_true_iff in H as [E Q].
+  apply same_disk_spec in D. now subst.
+Qed.
+
+Theorem exact_disk_does_not_depend_on_other_orphans : forall expected,
+  admit true true (Some expected) expected = true.
+Proof. intro d. simpl. apply same_disk_spec. reflexivity. Qed.
+
+Theorem reused_slot_refused : forall b id previous current,
+  previous <> current ->
+  admit true true (Some (disk b id previous)) (disk b id current) = false.
+Proof.
+  intros b id prev curr H.
+  change ((b =? b) && (id =? id) && (prev =? curr) = false).
+  rewrite !Nat.eqb_refl. now apply Nat.eqb_neq.
+Qed.
+
+Theorem other_boot_refused : forall old now id s,
+  old <> now -> admit true true (Some (disk old id s)) (disk now id s) = false.
+Proof.
+  intros old now id s H.
+  change ((old =? now) && (id =? id) && (s =? s) = false).
+  rewrite (proj2 (Nat.eqb_neq _ _) H). reflexivity.
+Qed.
+
+(* Publication before serving: a fresh export may see kernel START_DEV before
+   recording the incarnation, but cannot run its backend until publication. *)
+Inductive Phase := Starting | Recorded | Serving | Orphaned | Released.
+Inductive Step : Phase -> Phase -> Prop :=
+  | reject_unpublished : Step Starting Released
+  | publish : Step Starting Recorded
+  | serve : Step Recorded Serving
+  | lose_owner : Step Serving Orphaned
+  | recover : Step Orphaned Serving
+  | refuse : Step Orphaned Orphaned
+  | close : Step Serving Released.
+Definition retains_record p :=
+  match p with Recorded | Serving | Orphaned => true | _ => false end.
+
+Theorem serving_requires_record : forall p,
+  Step p Serving -> retains_record p = true.
+Proof. intros p H; inversion H; reflexivity. Qed.
+
+Theorem refusal_preserves_retry_record : forall d observed,
+  admit true true (Some d) observed = false ->
+  Step Orphaned Orphaned /\ admit true true (Some d) d = true.
+Proof. intros d o H. split; [constructor|apply exact_disk_does_not_depend_on_other_orphans]. Qed.
+
+Theorem unpublished_start_cannot_serve : forall next,
+  Step Starting next -> next = Recorded \/ next = Released.
+Proof. intros next H; inversion H; auto. Qed.
+
+Print Assumptions unpublished_start_cannot_serve.
+Print Assumptions admitted_exact_disk.
+Print Assumptions exact_disk_does_not_depend_on_other_orphans.
+Print Assumptions reused_slot_refused.
+Print Assumptions other_boot_refused.
+Print Assumptions serving_requires_record.
+Print Assumptions refusal_preserves_retry_record.

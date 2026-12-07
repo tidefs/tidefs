@@ -19,12 +19,26 @@ use tidefs_ublk_abi::{
     UBLK_IO_OP_WRITE_ZEROES, UBLK_IO_RES_OK,
 };
 
-use tidefs_block_volume_adapter_ublk_control_runtime::fixed_receipt::FixedDeviceReceipt;
+use tidefs_block_volume_adapter_ublk_control_runtime::{
+    block_sysfs::{self, UblkDiskIncarnation},
+    fixed_receipt::FixedDeviceReceipt,
+};
+pub enum PoolUblkDisk<'a> {
+    Recover(&'a UblkDiskIncarnation),
+    Publish(PublishUblkDisk<'a>),
+}
+
+pub struct PublishUblkDisk<'a> {
+    pub publish: &'a mut dyn FnMut(UblkDiskIncarnation) -> io::Result<()>,
+    /// Set only when publication failed before serving and Linux removed the device.
+    pub unpublished_removed: &'a mut bool,
+}
 type Notify<'a> = &'a mut dyn FnMut(FixedDeviceReceipt) -> io::Result<()>;
 struct UblkDataQueueIoLoopConfig<'a> {
     ready: Option<Notify<'a>>,
+    publish_disk: Option<PublishUblkDisk<'a>>,
     initial_probe_blocks: Option<usize>,
-    reconnect_device: Option<(u32, u32)>,
+    reconnect_device: Option<&'a UblkDiskIncarnation>,
     max_iterations: Option<u32>,
     shutdown: Option<Arc<AtomicBool>>,
     io_uring_enabled: bool,
@@ -158,7 +172,7 @@ fn stop_and_retire_tags(
 }
 
 pub fn run_ublk_live_device(
-    reconnect_device: Option<(u32, u32)>,
+    reconnect_device: Option<&UblkDiskIncarnation>,
     backend: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
     io_uring_enabled: bool,
@@ -166,10 +180,36 @@ pub fn run_ublk_live_device(
     queue_depth: u16,
     drain_deadline_secs: u64,
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
+    run_pool_ublk_live_device(
+        reconnect_device.map(PoolUblkDisk::Recover),
+        backend,
+        shutdown,
+        io_uring_enabled,
+        nr_hw_queues,
+        queue_depth,
+        drain_deadline_secs,
+    )
+}
+
+pub fn run_pool_ublk_live_device<'a>(
+    disk: Option<PoolUblkDisk<'a>>,
+    backend: &mut dyn BlockVolumeStorageBackend,
+    shutdown: Arc<AtomicBool>,
+    io_uring_enabled: bool,
+    nr_hw_queues: u16,
+    queue_depth: u16,
+    drain_deadline_secs: u64,
+) -> Result<UblkDataQueueIoLoopReport, AppError> {
+    let (reconnect_device, publish_disk) = match disk {
+        Some(PoolUblkDisk::Recover(disk)) => (Some(disk), None),
+        Some(PoolUblkDisk::Publish(publish)) => (None, Some(publish)),
+        None => (None, None),
+    };
     let report = run_ublk_data_queue_io_loop_impl(
         backend,
         UblkDataQueueIoLoopConfig {
             ready: None,
+            publish_disk,
             initial_probe_blocks: None,
             reconnect_device,
             max_iterations: None,
@@ -239,6 +279,7 @@ pub(super) fn inspect_private_image<T: Send>(
             &mut image,
             UblkDataQueueIoLoopConfig {
                 ready: Some(&mut notify),
+                publish_disk: None,
                 initial_probe_blocks,
                 reconnect_device: None,
                 max_iterations: None,
@@ -261,7 +302,7 @@ pub(super) fn inspect_private_image<T: Send>(
 }
 
 pub fn run_ublk_data_queue_io_loop_boundary(
-    reconnect_device: Option<(u32, u32)>,
+    reconnect_device: Option<&UblkDiskIncarnation>,
     max_iterations: u32,
     backend: &mut dyn BlockVolumeStorageBackend,
     io_uring_enabled: bool,
@@ -273,6 +314,7 @@ pub fn run_ublk_data_queue_io_loop_boundary(
         backend,
         UblkDataQueueIoLoopConfig {
             ready: None,
+            publish_disk: None,
             initial_probe_blocks: None,
             reconnect_device,
             max_iterations: Some(max_iterations),
@@ -291,6 +333,7 @@ fn run_ublk_data_queue_io_loop_impl(
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
     let UblkDataQueueIoLoopConfig {
         mut ready,
+        mut publish_disk,
         initial_probe_blocks,
         reconnect_device,
         max_iterations,
@@ -346,6 +389,7 @@ fn run_ublk_data_queue_io_loop_impl(
     let mut io_loop_errno = None;
     let mut writer_authority_loss = None;
     let mut receipt_error = None;
+    let mut unpublished_removed = None;
     let mut shutdown_graceful = false;
     let mut drain_cqes_processed: u64 = 0;
     let mut drain_iterations: u64 = 0;
@@ -406,7 +450,14 @@ fn run_ublk_data_queue_io_loop_impl(
     // A named reconnect is an exact recovery request. Any refusal must fail
     // closed; silently replacing the requested device with ADD_DEV would sever
     // the Pool/volume-to-kernel-device ownership proof.
-    if let Some((reconnect_id, predecessor_pid)) = reconnect_device {
+    let mut recovery_pin = None;
+    if let Some(expected) = reconnect_device {
+        let reconnect_id = expected.dev_id;
+        recovery_pin = Some(expected.pin().map_err(|e| {
+            AppError::new(format!(
+                "recover ublk device {reconnect_id}: recorded disk incarnation: {e}"
+            ))
+        })?);
         if !inputs.should_attempt_control_open() {
             return Err(AppError::new(format!(
                 "recover ublk device {reconnect_id}: host control device is not admitted"
@@ -437,15 +488,27 @@ fn run_ublk_data_queue_io_loop_impl(
                 dev_info.state
             )));
         }
-        let predecessor_pid = i32::try_from(predecessor_pid).map_err(|_| {
-            AppError::new(format!(
-                "recover ublk device {reconnect_id}: predecessor PID exceeds the Linux process-id range"
-            ))
-        })?;
-        if dev_info.ublksrv_pid != -1 {
+        if dev_info.dev_id != reconnect_id || dev_info.ublksrv_pid != -1 {
             return Err(AppError::new(format!(
-                "recover ublk device {reconnect_id}: GET_DEV_INFO2 reports live owner PID {} after predecessor PID {predecessor_pid} was admitted as dead",
-                dev_info.ublksrv_pid
+                "recover ublk device {reconnect_id}: exact device is not orphaned"
+            )));
+        }
+        let capacity =
+            block_sysfs::read_attribute::<u64>(&block_sysfs::directory(reconnect_id), "size")
+                .ok()
+                .and_then(|sectors| sectors.checked_mul(512));
+        let expected_capacity = backend
+            .geometry()
+            .capacity_bytes()
+            .and_then(|n| u64::try_from(n).ok());
+        if capacity.is_none() || capacity != expected_capacity {
+            return Err(AppError::new(format!(
+                "recover ublk device {reconnect_id}: capacity does not match canonical Pool volume"
+            )));
+        }
+        if !UblkFeatureFlags(dev_info.flags).contains(TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES) {
+            return Err(AppError::new(format!(
+                "recover ublk device {reconnect_id}: missing recovery flags"
             )));
         }
         let recovered_add_dev_input = UblkControlAddDevInput {
@@ -673,7 +736,23 @@ fn run_ublk_data_queue_io_loop_impl(
                                             };
                                             if sd_result.is_ok() {
                                                 start_dev_uring_cmd_completed = true;
-                                                if shutdown.is_some() && !probing {
+                                                drop(recovery_pin.take());
+                                                if let Some(publication) = publish_disk.take() {
+                                                    if let Err(e) =
+                                                        UblkDiskIncarnation::from_started(
+                                                            add_outcome.dev_info.dev_id,
+                                                        )
+                                                        .and_then(publication.publish)
+                                                    {
+                                                        receipt_error = Some(io::Error::other(format!("publish standalone ublk disk incarnation: {e}")));
+                                                        unpublished_removed =
+                                                            Some(publication.unpublished_removed);
+                                                    }
+                                                }
+                                                if shutdown.is_some()
+                                                    && !probing
+                                                    && receipt_error.is_none()
+                                                {
                                                     eprintln!(
                                                         "tidefs ublk carrier: serving /dev/ublkb{}",
                                                         add_outcome.dev_info.dev_id
@@ -727,7 +806,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                     }
                                                 }
                                                 let mut remaining = max_iterations;
-                                                'io_loop: loop {
+                                                'io_loop: while unpublished_removed.is_none() {
                                                     if let Err(error) =
                                                         backend.maintain_writer_authority()
                                                     {
@@ -1031,17 +1110,25 @@ fn run_ublk_data_queue_io_loop_impl(
 
                                                 // Stop before dropping the queue. Retire outstanding tags
                                                 // without starting another backend request after the last poll.
-                                                if max_iterations.is_some() {
+                                                if max_iterations.is_some()
+                                                    || unpublished_removed.is_some()
+                                                {
                                                     stop_dev_attempted = true;
                                                     match stop_and_retire_tags(
-                                                        control_device.as_fd(), add_outcome.dev_info.dev_id,
-                                                        &mut data_queue_runtime, add_dev_input.nr_hw_queues,
+                                                        control_device.as_fd(),
+                                                        add_outcome.dev_info.dev_id,
+                                                        &mut data_queue_runtime,
+                                                        add_dev_input.nr_hw_queues,
                                                         add_dev_input.queue_depth,
                                                     ) {
-                                                        Ok(()) => stop_dev_uring_cmd_completed = true,
+                                                        Ok(()) => {
+                                                            stop_dev_uring_cmd_completed = true
+                                                        }
                                                         Err(e) => {
                                                             io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopPrematureExit;
-                                                            eprintln!("diagnostic STOP_DEV failed: {e}");
+                                                            eprintln!(
+                                                                "ublk stop before queue release failed: {e}"
+                                                            );
                                                         }
                                                     }
                                                 }
@@ -1056,9 +1143,19 @@ fn run_ublk_data_queue_io_loop_impl(
                                                     // This server dispatches synchronously on one queue.
                                                     if probing {
                                                         stop_dev_attempted = true;
-                                                        match stop_and_retire_tags(control_device.as_fd(), add_outcome.dev_info.dev_id, &mut data_queue_runtime, add_dev_input.nr_hw_queues, add_dev_input.queue_depth) {
-                                                            Ok(()) => stop_dev_uring_cmd_completed = true,
-                                                            Err(e) => eprintln!("probe device stop failed: {e}"),
+                                                        match stop_and_retire_tags(
+                                                            control_device.as_fd(),
+                                                            add_outcome.dev_info.dev_id,
+                                                            &mut data_queue_runtime,
+                                                            add_dev_input.nr_hw_queues,
+                                                            add_dev_input.queue_depth,
+                                                        ) {
+                                                            Ok(()) => {
+                                                                stop_dev_uring_cmd_completed = true
+                                                            }
+                                                            Err(e) => eprintln!(
+                                                                "probe device stop failed: {e}"
+                                                            ),
                                                         }
                                                     } else if fixed.is_some() {
                                                         stop_dev_attempted = true;
@@ -1101,7 +1198,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             );
                                                             break 'drain;
                                                         }
-                                                        match poll_data_queue(&mut data_queue_runtime) {
+                                                        match poll_data_queue(
+                                                            &mut data_queue_runtime,
+                                                        ) {
                                                             Ok(_) => {
                                                                 drain_iterations += 1;
                                                             }
@@ -1443,35 +1542,39 @@ fn run_ublk_data_queue_io_loop_impl(
                             start_dev_refusal_class = Some("parameter_build_failed".to_string());
                         }
 
-                        // Cleanup: STOP_DEV then DEL_DEV after I/O loop or on error
-                        let stop_input = UblkControlStopDevInput::from_kernel_dev_id(
-                            add_outcome.dev_info.dev_id,
-                        );
-                        if !stop_dev_attempted {
-                            stop_dev_attempted = true;
-                            match issue_stop_dev(control_device.as_fd(), stop_input) {
-                                Ok(_outcome) => {
-                                    stop_dev_uring_cmd_completed = true;
-                                    eprintln!(
-                                        "ublk-serve: STOP_DEV ok dev={}",
-                                        add_outcome.dev_info.dev_id
-                                    );
-                                }
-                                Err(e) => {
-                                    eprintln!(
-                                        "ublk-serve: STOP_DEV failed ({}), continuing with DEL_DEV",
-                                        e.as_str()
-                                    );
+                        // A failed takeover has not acquired a started carrier to delete.
+                        if !from_reconnect || start_dev_uring_cmd_completed {
+                            // Cleanup: STOP_DEV then DEL_DEV after I/O loop or on error
+                            let stop_input = UblkControlStopDevInput::from_kernel_dev_id(
+                                add_outcome.dev_info.dev_id,
+                            );
+                            if !stop_dev_attempted {
+                                stop_dev_attempted = true;
+                                match issue_stop_dev(control_device.as_fd(), stop_input) {
+                                    Ok(_outcome) => {
+                                        stop_dev_uring_cmd_completed = true;
+                                        eprintln!(
+                                            "ublk-serve: STOP_DEV ok dev={}",
+                                            add_outcome.dev_info.dev_id
+                                        );
+                                    }
+                                    Err(e) => {
+                                        eprintln!(
+                                            "ublk-serve: STOP_DEV failed ({}), continuing with DEL_DEV",
+                                            e.as_str()
+                                        );
+                                    }
                                 }
                             }
-                        }
-                        let del_input =
-                            UblkControlDelDevInput::from_kernel_dev_id(add_outcome.dev_info.dev_id);
-                        del_dev_attempted = true;
-                        let del_result = issue_del_dev(control_device.as_fd(), del_input);
-                        ublk_device_pair_deleted = del_result.is_ok();
-                        if let Err(error) = del_result {
-                            del_dev_errno = error.errno();
+                            let del_input = UblkControlDelDevInput::from_kernel_dev_id(
+                                add_outcome.dev_info.dev_id,
+                            );
+                            del_dev_attempted = true;
+                            let del_result = issue_del_dev(control_device.as_fd(), del_input);
+                            ublk_device_pair_deleted = del_result.is_ok();
+                            if let Err(error) = del_result {
+                                del_dev_errno = error.errno();
+                            }
                         }
                     } else if let Err(error) = &current_add_dev_result {
                         io_loop_failure_class = UblkDataQueueIoLoopFailureClass::AddDevFailed;
@@ -1646,8 +1749,11 @@ fn run_ublk_data_queue_io_loop_impl(
         started_export_admission_artifact_path,
         started_export_admission_artifact_written,
     };
+    if let Some(removed) = unpublished_removed {
+        *removed = ublk_device_pair_deleted;
+    }
     if let Some(e) = receipt_error {
-        return Err(AppError::new(format!("fixed device readiness: {e}")));
+        return Err(AppError::new(format!("ublk device readiness: {e}")));
     }
     if let Some(error) = writer_authority_loss {
         return Err(AppError::new(format!(

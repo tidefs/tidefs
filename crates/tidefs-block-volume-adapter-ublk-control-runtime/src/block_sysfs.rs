@@ -3,7 +3,12 @@
 //! callers bracket them with diskseq or keep the attribute descriptor open.
 use crate::DeviceCapacity;
 use std::{
-    fs, io,
+    fs::{self, File, OpenOptions},
+    io,
+    os::{
+        fd::AsRawFd,
+        unix::fs::{FileTypeExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -33,4 +38,61 @@ pub fn read_capacity(sys: &Path, id: u32) -> io::Result<DeviceCapacity> {
         sector_count: read_attribute(sys, "size")?,
         sector_size: read_attribute(sys, "queue/logical_block_size")?,
     })
+}
+
+/// Exact identity of one Linux ublk disk, valid only within the recorded boot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UblkDiskIncarnation {
+    /// Number assigned by the ublk control driver.
+    pub dev_id: u32,
+    /// Sequence of this Linux disk, not a sector or request sequence.
+    pub diskseq: u64,
+    /// Kernel boot UUID from procfs.
+    pub boot_id: String,
+}
+
+fn boot_id() -> io::Result<String> {
+    let raw = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    Ok(raw.trim().to_owned())
+}
+
+impl UblkDiskIncarnation {
+    /// Call only after START_DEV while holding the exclusive queue character fd.
+    /// Opening a freshly started block node can wait on I/O from this server.
+    pub fn from_started(dev_id: u32) -> io::Result<Self> {
+        let diskseq = read_attribute(&directory(dev_id), "diskseq")?;
+        if diskseq == 0 {
+            return Err(io::Error::from_raw_os_error(libc::ESTALE));
+        }
+        Ok(Self {
+            dev_id,
+            diskseq,
+            boot_id: boot_id()?,
+        })
+    }
+
+    /// Hold the checked disk's kernel reference through the recovery commands.
+    pub fn pin(&self) -> io::Result<File> {
+        let stale = || io::Error::from_raw_os_error(libc::ESTALE);
+        if self.diskseq == 0 || self.boot_id != boot_id()? {
+            return Err(stale());
+        }
+        let disk = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(crate::ublk_block_device_path(self.dev_id))?;
+        if !disk.metadata()?.file_type().is_block_device() {
+            return Err(stale());
+        }
+        let mut diskseq = 0u64;
+        // SAFETY: BLKGETDISKSEQ writes one u64 to the supplied aligned local.
+        if unsafe { libc::ioctl(disk.as_raw_fd(), libc::_IOR::<u64>(0x12, 128), &mut diskseq) } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if diskseq != self.diskseq {
+            return Err(stale());
+        }
+        Ok(disk)
+    }
 }

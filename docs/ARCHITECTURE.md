@@ -251,23 +251,23 @@ tidefsctl block attach <pool>/<volume>
   -> detach or process crash -> reopen the same Pool-backed volume root and exact ublk device
 ```
 
-Standalone process-crash recovery remains part of that same operator path.
-`tidefsctl block attach --devices ... <pool>/<volume>` treats an unreachable
-cached `owner_kind=ublk` record only as a candidate. Its exact Pool UUID,
-volume name, and dead PID must match the Pool's stale import lock; normal
-`pool_import_owned` then reclaims that lock and reopens the canonical volume.
-Before any ublk mutation, `GET_DEV_INFO2` must identify exactly one orphaned,
-quiesced device with retained recovery/reissue flags, valid queue geometry, and
-capacity equal to the canonical volume. Linux reports `ublksrv_pid=-1` after
-the predecessor task disappears, so the exact dead PID is established by the
-agreement between cached owner and stale import lock; the kernel side proves
-that no live owner remains and refuses recovery when more than one orphan is
-present. The successor issues `START_USER_RECOVERY`, reopens every existing
-queue/tag slot without `SET_PARAMS`, supplies its PID to `END_USER_RECOVERY`,
-and serves I/O through the ordinary carrier. A mismatch or recovery refusal
-never falls back to `ADD_DEV`, and a setup failure after import withholds Pool
-label export. There is no detached first-device reconnect command or second
-recovery authority.
+Standalone process-crash recovery uses the same operator path. Before
+serving I/O, a standalone owner publishes a boot-local record binding the Pool
+UUID and exact volume name to the Linux boot UUID, ublk number, and disk
+sequence. The record is host runtime state, not an on-member format.
+
+On the same boot, `tidefsctl block attach --devices ... <pool>/<volume>`
+serializes standalone attach for that Pool, checks the stale Pool import
+lock, and reopens the canonical volume. It pins the disk whose kernel identity
+matches the record, then verifies that `GET_DEV_INFO2` reports an orphaned,
+quiesced carrier with recovery/reissue flags, valid queue geometry, and the
+canonical volume capacity. Other orphaned disks do not participate in this
+decision. The successor issues `START_USER_RECOVERY`, reopens the existing
+queue/tag slots without `SET_PARAMS`, and supplies its PID to
+`END_USER_RECOVERY`. A refusal does not allocate a replacement or export the
+Pool. Successful detach removes the device, exports the Pool, and removes the
+record. Same-device reconnect does not apply across a Linux reboot or to a
+carrier that never published its identity.
 
 The logical block size may have a documented default, but capacity is required
 and exact; neither may be synthesized by the adapter. A pool may own mounted

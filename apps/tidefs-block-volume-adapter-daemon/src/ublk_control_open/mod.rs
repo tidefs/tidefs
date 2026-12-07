@@ -70,8 +70,8 @@ mod commit_and_fetch;
 mod data_queue_io_loop;
 mod ext4_smoke;
 mod fio_suite;
-pub(crate) use fio_suite::run_fio_suite;
 pub(crate) use ext4_smoke::run_ext4_smoke;
+pub(crate) use fio_suite::run_fio_suite;
 mod data_queue_open;
 pub mod data_queue_worker;
 mod fetch_req;
@@ -325,7 +325,10 @@ pub use add_del_dev::run_ublk_control_add_del_dev_boundary;
 pub use add_dev::run_ublk_control_add_dev_boundary;
 pub use commit_and_fetch::run_ublk_data_queue_commit_and_fetch_boundary;
 pub(crate) use data_queue_io_loop::inspect_read_only_image;
-pub use data_queue_io_loop::{run_ublk_data_queue_io_loop_boundary, run_ublk_live_device};
+pub use data_queue_io_loop::{
+    run_pool_ublk_live_device, run_ublk_data_queue_io_loop_boundary, run_ublk_live_device,
+    PoolUblkDisk, PublishUblkDisk,
+};
 pub use data_queue_open::run_ublk_data_queue_open_boundary;
 pub use data_queue_worker::{
     DataQueueWorker, DataQueueWorkerError, DataQueueWorkerReport, DataQueueWorkerResultEntry,
