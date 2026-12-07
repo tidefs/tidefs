@@ -1052,6 +1052,11 @@ fn dirty_patch_batch_allocation_bytes(
 /// Review debt TFR-004: root identity must become dataset-scoped before
 /// dataset, snapshot, or mount identity can be treated as authoritative.
 const ROOT_DATASET_ID: [u8; 16] = [0u8; 16];
+// Bound receipt handoff on healthy mounts even if a sustained writer leaves
+// no opportunity for the idle service. Space pressure retains the full batch.
+const LOCAL_RECLAIM_BATCH: usize = 1024;
+const MOUNTED_RECLAIM_DEBT_THRESHOLD: usize = 1024;
+const MOUNTED_RECLAIM_COMMIT_SLICE: usize = 32;
 const DEFAULT_DEVELOPMENT_DEVICE_DIR: &str = ".tidefs-devices";
 const DEFAULT_DEVELOPMENT_DEVICE_IMAGE: &str = "data0.img";
 pub const DEFAULT_LOCAL_FILESYSTEM_DEVELOPMENT_DEVICE_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
@@ -2042,7 +2047,7 @@ pub struct PoolDatasetOwner {
     store: PoolRuntime,
     filesystem: FilesystemDatasetEngine,
     idle_reclaim: bool,
-    idle_reclaim_cursor: Option<ReclaimObjectKey>,
+    mounted_reclaim_cursor: Option<ReclaimObjectKey>,
     idle_reclaim_error: Option<FileSystemError>,
 }
 
@@ -5217,7 +5222,7 @@ impl PoolDatasetOwner {
         let mut fs = Self {
             store,
             idle_reclaim: false,
-            idle_reclaim_cursor: None,
+            mounted_reclaim_cursor: None,
             idle_reclaim_error: None,
             filesystem: FilesystemDatasetEngine {
                 #[cfg(feature = "quorum-write")]
@@ -6378,13 +6383,13 @@ impl PoolDatasetOwner {
     /// reclaim consumer's normal batch size and the background-service
     /// DEFAULT_TICK item budget.
     pub fn drain_local_reclaim_queue_into_store(&mut self) -> Result<ReclaimDrainStats> {
-        self.drain_local_reclaim_queue_with_limit(1024, false)
+        self.drain_local_reclaim_queue_with_limit(LOCAL_RECLAIM_BATCH, false)
     }
 
     fn drain_local_reclaim_queue_with_limit(
         &mut self,
         limit: usize,
-        idle: bool,
+        rotate: bool,
     ) -> Result<ReclaimDrainStats> {
         self.ensure_mutation_allowed("drain local reclaim queue")?;
 
@@ -6410,18 +6415,18 @@ impl PoolDatasetOwner {
 
         let batch = {
             let q = self.filesystem.reclaim_queue.lock().unwrap();
-            let limit = limit.min(1024);
-            let after = if idle { self.idle_reclaim_cursor.as_ref() } else { None };
+            let limit = limit.min(LOCAL_RECLAIM_BATCH);
+            let after = if rotate { self.mounted_reclaim_cursor.as_ref() } else { None };
             let mut batch = q.dequeue_batch(after, limit);
             if after.is_some() && batch.is_empty() {
                 batch = q.dequeue_batch(None, limit);
             }
             batch
         };
-        if idle {
-            // Protected keys must remain queued, but cannot permanently hide
-            // eligible keys later in the ordered queue from small idle slices.
-            self.idle_reclaim_cursor = batch.last().map(|(key, _)| *key);
+        if rotate {
+            // Mounted slices share a cursor so protected keys near the head
+            // cannot indefinitely hide eligible keys later in the queue.
+            self.mounted_reclaim_cursor = batch.last().map(|(key, _)| *key);
         }
         let mut entries_drained = 0;
 
@@ -7158,10 +7163,10 @@ impl PoolDatasetOwner {
     /// (e.g. after commits, on a timer, or from the embedding application)
     /// to keep background work progressing.
     pub fn tick_background_services(&mut self) -> Result<()> {
-        self.tick_background_services_with_reclaim(true)
+        self.tick_background_services_with_reclaim(LOCAL_RECLAIM_BATCH)
     }
 
-    fn tick_background_services_with_reclaim(&mut self, drain_reclaim: bool) -> Result<()> {
+    fn tick_background_services_with_reclaim(&mut self, reclaim_limit: usize) -> Result<()> {
         self.ensure_mutation_allowed("run background mutation services")?;
         // --- Duty 1: record reclaim deltas for orphaned inodes ---
         let pending: Vec<u64> = {
@@ -7193,7 +7198,7 @@ impl PoolDatasetOwner {
         // INTENT: rewrite-path extent trimming with receipt durability gating (issue #377)
         let deferred_before = self.filesystem.deferred_rewrite_trims.len();
         self.process_deferred_rewrite_trims()?;
-        if !drain_reclaim && self.filesystem.deferred_rewrite_trims.len() < deferred_before {
+        if reclaim_limit == 0 && self.filesystem.deferred_rewrite_trims.len() < deferred_before {
             // Promotion happens after publication. Do not lose the promoted
             // obligations if the owner dies before the idle consumer runs.
             self.persist_local_reclaim_queue(true)?;
@@ -7205,8 +7210,8 @@ impl PoolDatasetOwner {
         // freeing needs exact obsolete-placement tokens bound to an
         // authenticated filesystem root, which the current queue does not
         // persist.
-        if drain_reclaim {
-            self.drain_local_reclaim_queue_into_store()?;
+        if reclaim_limit != 0 {
+            self.drain_local_reclaim_queue_with_limit(reclaim_limit, self.idle_reclaim)?;
         }
 
         // --- Duty 3: dispatch pending scrub-triggered repairs ---
@@ -15826,20 +15831,23 @@ impl PoolDatasetOwner {
                 .notify_committed(CommitGroupId(commit_log.commit_group.0));
         }
         check_crash_hook(CrashInjectionPoint::CommitGroupAfterFlush);
-        // Preserve synchronous progress under space pressure and bound the
-        // queue even when a busy mount leaves no idle service window.
-        let reclaim_in_commit = if self.idle_reclaim {
+        let reclaim_limit = if self.idle_reclaim {
             let capacity = self.store.pool().pool_stats();
-            // Run receipt-aware reclaim inline at 85% occupancy. This is
-            // a scheduling threshold, not an allocation or admission check.
+            // This is a scheduling threshold, not allocatable-byte credit.
             let under_pressure = capacity.total_capacity_bytes > 0
                 && u128::from(capacity.used_bytes) * 100
                     >= u128::from(capacity.total_capacity_bytes) * 85;
-            under_pressure || self.reclaim_queue_depth() >= 1024
+            if under_pressure {
+                LOCAL_RECLAIM_BATCH
+            } else if self.reclaim_queue_depth() >= MOUNTED_RECLAIM_DEBT_THRESHOLD {
+                MOUNTED_RECLAIM_COMMIT_SLICE
+            } else {
+                0
+            }
         } else {
-            true
+            LOCAL_RECLAIM_BATCH
         };
-        self.tick_background_services_with_reclaim(reclaim_in_commit)?;
+        self.tick_background_services_with_reclaim(reclaim_limit)?;
 
         // ── Intent log trimming after commit ───────────────────────────
         // Trim flushed entries from the intent log: after a successful
