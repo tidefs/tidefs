@@ -41,6 +41,28 @@ provide the native dependencies required by the focused check. Keep `.envrc`,
 local configuration, build output, and runtime artifacts out of commits unless
 they are intentional, reviewed repository inputs.
 
+## Formal models for new commits
+
+Every new commit that changes TideFS behavior must be covered by a formal
+model. Before implementing the change, identify the observable transition,
+its failure cases, and the invariant that must hold. Start with the owning
+model under [`proofs/`](proofs/). If the transition, failure, or assumption
+is missing, extend that model, or add one if none applies. Machine-check the
+affected properties before the implementation lands. A model and its code may
+land together or the model may land first; do not defer the proof to later work.
+
+Name the model and property in the commit message and say how the changed
+code conforms. If an existing theorem suffices, cite and recheck it rather
+than adding a redundant lemma. Exercise the corresponding behavior through
+the actual carrier, including the refusal or recovery path when relevant.
+Distinguish what the checker proved, what the test observed, and what remains
+assumed about the allocator, media, kernel or peers. A passing test is not a
+proof, and a proof about a model does not establish that the code implements it.
+
+For commits that do not change behavior (for example, fixing a typo), no new
+model is needed. A refactor that claims to preserve behavior must identify the
+existing invariant and check that its assumptions still hold.
+
 ## Ordinary Definition Of Done
 
 Before starting a feature that adds functionality, name the existing product
@@ -48,8 +70,8 @@ path it depends on and show that it meets the [performance acceptance gate](docs
 If it does not, scope the work to the bottleneck, correctness fix, or missing
 comparison instead. Re-run the affected comparisons on the proposed change.
 
-An ordinary TideFS product change is complete when all five conditions
-hold:
+In addition to formal-model coverage, an ordinary TideFS product change is
+complete when all five conditions hold:
 
 1. It delivers one named observable carrier or failure behavior.
 2. It changes the actual carrier path, not only a model, type, parser, fixture,

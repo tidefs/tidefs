@@ -39,6 +39,9 @@ baseline or public product policy.
 
 ## Ordinary Completion
 
+Apply the [formal-model requirement for new commits](CONTRIBUTING.md#formal-models-for-new-commits)
+before implementing or integrating a behavior change.
+
 An ordinary product change is complete when it:
 
 1. delivers one named observable carrier or failure behavior;
