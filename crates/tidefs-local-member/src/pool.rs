@@ -1738,7 +1738,7 @@ impl AttachedVolume {
         let (id, capacity) = (self.id, self.capacity);
         self.owner
             .member
-            .sync_held(|view| match view.volume_capacity(id) {
+            .sync_held_volume(|view| match view.volume_capacity(id) {
                 Some(found) if found == capacity => Ok(()),
                 _ => Err(Error::InvalidVolume),
             })

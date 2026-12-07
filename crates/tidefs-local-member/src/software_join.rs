@@ -152,18 +152,37 @@ impl JoinedMember {
     pub(crate) fn fence(&mut self) {
         self.session.writer.fenced = true;
     }
-    /// Never acknowledge a barrier with a Join still in flight. All canonical
-    /// pool mutations are synchronous; there is no background work to drive.
-    fn sync_backing(&self) -> Result<(), Error> {
+    fn settle_held(&self, volume: bool) -> Result<(), Error> {
         if !self.session.drained() {
             return Err(Error::ReceiptUnavailable);
         }
-        Ok(self.reader().file.sync_all()?)
+        // Exclusive software writes on the plain local member have already
+        // synced and verified every frame and both root mirrors before
+        // returning. Unconfirmed writes fence this owner. FLUSH still reads
+        // the held chain and verifies the volume before returning its receipt.
+        let plain_local = matches!(
+            self.reader().layout.format,
+            crate::MemberFormat::AppendOnly | crate::MemberFormat::Reclaimable
+        );
+        include!("held_needs_sync.inc");
+        Ok(())
     }
-    /// One drained Join, one file-wide sync, then the verified held view. The
-    /// target can refuse the view, but cannot supply another root receipt.
+    /// A target may refuse the verified view, but cannot supply another root.
     pub(crate) fn sync_held(
         &mut self,
+        validate: impl FnOnce(&crate::PoolView<'_>) -> Result<(), Error>,
+    ) -> Result<RootStamp, Error> {
+        self.sync_held_for(false, validate)
+    }
+    pub(crate) fn sync_held_volume(
+        &mut self,
+        validate: impl FnOnce(&crate::PoolView<'_>) -> Result<(), Error>,
+    ) -> Result<RootStamp, Error> {
+        self.sync_held_for(true, validate)
+    }
+    fn sync_held_for(
+        &mut self,
+        volume: bool,
         validate: impl FnOnce(&crate::PoolView<'_>) -> Result<(), Error>,
     ) -> Result<RootStamp, Error> {
         include!("joined_barrier.inc")

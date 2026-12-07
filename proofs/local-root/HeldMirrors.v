@@ -32,15 +32,28 @@ Proof. unfold chain;rewrite andb_true_iff,tip_exact,prior_exact;tauto. Qed.
 Theorem missing_prior held tip prior r : In r prior -> (p r=None \/ b r=None) -> chain held tip prior=false.
 Proof. intros I M;destruct (chain held tip prior) eqn:C;auto;apply chain_exact in C as (_&_&C);destruct (C r I) as (v&P&B&_);intuition congruence. Qed.
 End Scan.
+(* The caller has exclusive custody and no in-flight or uncertain work.
+   Only a plain local software volume may reuse its already stable writes. *)
+Definition needs_sync_with {A:Type} (any : A -> A -> A) volume_other clocked external :=
+ any (any volume_other clocked) external.
+Definition needs_sync volume clocked plain_local :=
+ needs_sync_with orb (negb volume) clocked (negb plain_local).
+Theorem no_extra_sync_exact volume clocked plain_local :
+ needs_sync volume clocked plain_local = false <->
+ volume = true /\ clocked = false /\ plain_local = true.
+Proof. destruct volume, clocked, plain_local; simpl; intuition discriminate. Qed.
 Local Open Scope string_scope.
 Definition prior_code := prior_with (fun f rs=>rs++".all(|r| "++f++"(r))") "self.mirrored" "self.roots.iter().rev().skip(1)".
 Definition tip_code := tip_with (fun a b=>a++" && "++b) "self.tip.root == held" "self.mirrored(&self.tip.root)".
+Definition sync_code := "if " ++ needs_sync_with (fun a b=>a++" || "++b)
+ "!volume" "self.port.is_some()" "!plain_local" ++ " { self.reader().file.sync_all()?; }".
 Definition body := HeldBarrier.steps (D:=unit) (V:=string) (A:=string)
- (fun k=>"self.sync_backing()?; "++k tt)
+ (fun k=>"self.settle_held(volume)?; "++k tt)
  (fun _ k=>"let view = self.checked_pool_view(crate::root::RetainedRoots::held_chain)?; "++k "view")
  (fun v next=>"validate(&"++v++")?; "++next) (fun v=>"Ok("++v++".stamp())").
 Definition barrier := "{ self.require_writer()?; let result = (|| { "++body++" })(); result.inspect_err(|_| self.fence()) }".
 Set Printing Width 2000.
+Redirect "held-needs-sync" Eval vm_compute in sync_code.
 Redirect "held-priors" Eval vm_compute in prior_code.
 Redirect "held-tip" Eval vm_compute in tip_code.
 Redirect "joined-barrier" Eval vm_compute in barrier.

@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as work:
               'CreationReceipt.failure_names_only_takeover', 'CreationReceipt.confirmed_change_exact', 'no_writer', 'authorized_exact', 'versioned_exact', 'refused_exact', 'flushed_floor',
               'barrier_only_exact', 'barrier_result_exact', 'barrier_trace', 'copy_only_for_data',
               'GenesisStamp.receipt_exact', 'GenesisStamp.missing_copy',
-              'HeldMirrors.mirror_exact', 'HeldMirrors.tip_exact', 'HeldMirrors.prior_exact', 'HeldMirrors.chain_exact', 'HeldMirrors.missing_prior',
+              'HeldMirrors.mirror_exact', 'HeldMirrors.tip_exact', 'HeldMirrors.no_extra_sync_exact', 'HeldMirrors.prior_exact', 'HeldMirrors.chain_exact', 'HeldMirrors.missing_prior',
               'HeldBarrier.receipt_exact', 'HeldBarrier.failed_sync', 'HeldBarrier.failed_graph', 'HeldBarrier.failed_target',
               'RootPublication.torn_backup_requires_prior_primary',
               'MountCustody.missing_fuse_no_action', 'MountCustody.fuse_admits_exact',
@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory() as work:
     checked = sp.check_output(['rocq', 'compile', '-q', audit.name], cwd=work, text=True)
     if checked.splitlines() != ['Closed under the global context'] * len(claims):
         raise SystemExit(checked)
-    for name, unit in [('prior-slot','PriorSlot'), ('append-suffix-len','AllocatorSuffix'), ('allocator-span-matches','AllocatorSuffix'), ('held-pool-view','HeldPoolView'), ('publish-copies','PublishCopies'), ('retained-chain','RetainedChain'), ('root-link','RootLink'), ('root-tree-follows','RootLink'), ('root-body-matches','RootSector'), ('genesis-stamp','GenesisStamp'), ('held-tip','HeldMirrors'), ('held-priors','HeldMirrors'), ('joined-barrier','HeldMirrors'), ('volume-read-binding','RetiredVolumeRead'), ('retired-inventory','RetiredInventory'), ('live-catalog','LiveCatalog'), ('retirement-record','RetirementRecord'), ('repair-status','RepairStatus'), ('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('may-rotate','EmitRotation'), ('takeover-generation','TakeoverBudget'),
+    for name, unit in [('prior-slot','PriorSlot'), ('append-suffix-len','AllocatorSuffix'), ('allocator-span-matches','AllocatorSuffix'), ('held-pool-view','HeldPoolView'), ('publish-copies','PublishCopies'), ('retained-chain','RetainedChain'), ('root-link','RootLink'), ('root-tree-follows','RootLink'), ('root-body-matches','RootSector'), ('genesis-stamp','GenesisStamp'), ('held-tip','HeldMirrors'), ('held-priors','HeldMirrors'), ('joined-barrier','HeldMirrors'), ('held-needs-sync','HeldMirrors'), ('volume-read-binding','RetiredVolumeRead'), ('retired-inventory','RetiredInventory'), ('live-catalog','LiveCatalog'), ('retirement-record','RetirementRecord'), ('repair-status','RepairStatus'), ('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('may-rotate','EmitRotation'), ('takeover-generation','TakeoverBudget'),
                        ('takeover-pairs','TakeoverReceipt'), ('takeover-budget','TakeoverBudget'), ('append-fits','TakeoverBudget'), ('append-demand','TakeoverBudget'),
                        ('read-shared-frame','SharedFrame'), ('verify-shared-data','SharedFrame'), ('creation-receipt','CreationReceipt')]:
         output = Path(work, name + '.out').read_text()
