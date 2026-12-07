@@ -14746,6 +14746,77 @@ mod block_device_open_tests {
 }
 
 #[cfg(test)]
+mod retirement_tests {
+    use super::*;
+
+    #[test]
+    fn retired_directory_key_can_be_reused_without_wal_erasure() {
+        let dir = tempfile::tempdir().expect("temporary directory store");
+        let opts = StoreOptions::test_fast();
+        let key = ObjectKey::from_name(b"reusable-intent-key");
+        let mut store = LocalObjectStore::open_with_options(dir.path(), opts.clone())
+            .expect("open directory store");
+        let old = store.put(key, b"old").expect("write old value");
+        store.sync_all().expect("sync old value");
+        store
+            .retire_raw_objects([key])
+            .expect("retire and seal old value");
+        assert!(!store.contains_key(key));
+
+        // A later ordinary commit can flush outstanding raw WAL records. It
+        // must never flush a tombstone for a retired key after the replacement.
+        let marker = ObjectKey::from_name(b"unrelated-key");
+        store
+            .put(marker, b"marker")
+            .expect("queue unrelated commit");
+        let replacement = store.put_direct(key, b"new").expect("reuse sequenced key");
+        assert!(replacement.sequence > old.sequence);
+        store
+            .sync_all()
+            .expect("sync replacement and unrelated commit");
+        drop(store);
+
+        let store = LocalObjectStore::open_with_options(dir.path(), opts).expect("reopen store");
+        assert_eq!(
+            store.get(marker).expect("read commit marker"),
+            Some(b"marker".to_vec())
+        );
+        assert_eq!(
+            store.get(key).expect("read replacement"),
+            Some(b"new".to_vec())
+        );
+        assert_eq!(
+            store.version_locations_of(key).last().unwrap().sequence,
+            replacement.sequence
+        );
+    }
+
+    #[test]
+    fn retirement_refuses_to_replace_an_active_append_batch() {
+        let dir = tempfile::tempdir().expect("temporary directory store");
+        let mut store = LocalObjectStore::open_with_options(dir.path(), StoreOptions::test_fast())
+            .expect("open directory store");
+        let key = ObjectKey::from_name(b"live-while-append-is-open");
+        store.put(key, b"old").expect("write live value");
+        store.begin_prepublication_append_batch();
+        assert!(matches!(
+            store.retire_raw_objects([key]),
+            Err(StoreError::InvalidOptions {
+                reason: "raw retirement cannot replace an open append batch",
+            })
+        ));
+        assert!(store.prepublication_tail_verification_deferred);
+        assert_eq!(
+            store.get(key).expect("read live value"),
+            Some(b"old".to_vec())
+        );
+        store
+            .finish_prepublication_append_batch()
+            .expect("close original append");
+    }
+}
+
+#[cfg(test)]
 mod checksum_persistence_tests {
     use super::*;
     use tempfile::tempdir;
