@@ -6989,8 +6989,8 @@ fn stage_durable_intent_without_drop(root: &Path, publish_replayed_root: bool) -
             &previous_root,
         )
         .expect("select crash fixture replay transaction");
-        crate::persistence::persist_state_with_pool_at_transaction(
-            fs.store.pool_mut(),
+        crate::persistence::persist_state_with_runtime_at_transaction(
+            &mut fs.store,
             &fs.filesystem.state,
             transaction_id,
             root_authentication_key,
@@ -7040,38 +7040,44 @@ fn assert_durable_crash_intent(root: &Path) {
     );
 }
 
-fn latest_committed_transaction_version_counts(root: &Path) -> (u64, Vec<(ObjectKey, usize)>) {
+fn latest_committed_transaction_version_counts(
+    root: &Path,
+) -> (RootCommitRecord, Vec<(ObjectKey, usize)>) {
     let pool = LocalFileSystem::default_development_pool(root, &options(), None, None)
         .expect("open crash fixture pool");
-    let raw_store = pool.raw_primary_store();
-    let latest_root = (0..FILESYSTEM_ROOT_SLOT_COUNT)
-        .filter_map(|slot| {
-            raw_store
-                .get(root_slot_object_key(slot))
-                .expect("read root slot")
-                .map(|bytes| decode_root_commit(&bytes).expect("decode staged root"))
-        })
-        .max_by_key(|root| root.transaction_id)
-        .expect("staged committed root");
-    let manifest_key = transaction_manifest_object_key(latest_root.transaction_id);
+    let runtime = PoolRuntime::open(pool).expect("open canonical crash fixture runtime");
+    let dataset = tidefs_pool_runtime::ROOT_DATASET_ID;
+    let selected = runtime
+        .dataset_root(dataset)
+        .expect("canonical filesystem root reference");
+    let root_bytes = runtime
+        .load_dataset_root(dataset, DatasetRootKind::Filesystem)
+        .expect("load published filesystem root");
+    let latest_root = decode_root_commit(&root_bytes).expect("decode published filesystem root");
+    let keyspace = crate::object_keys::FilesystemObjectKeyspace::new(dataset);
+    let manifest_key = keyspace.transaction_manifest(latest_root.transaction_id);
     let manifest = decode_transaction_manifest(
-        &raw_store
-            .get(manifest_key)
-            .expect("read staged manifest")
-            .expect("staged manifest must exist"),
+        &crate::persistence::get_pool_transaction_manifest_payload(
+            runtime.pool(),
+            manifest_key,
+            &latest_root,
+        )
+        .expect("read committed manifest")
+        .expect("committed manifest must exist"),
     )
-    .expect("decode staged manifest");
+    .expect("decode committed manifest");
     let mut keys = BTreeSet::from([
-        root_slot_object_key(latest_root.slot),
+        selected.object_key,
         manifest_key,
-        transaction_superblock_object_key(latest_root.transaction_id),
+        keyspace.transaction_superblock(latest_root.transaction_id),
     ]);
     keys.extend(manifest.entries.into_iter().map(|entry| entry.object_key));
+    let raw_store = runtime.pool().raw_primary_store();
     let counts = keys
         .into_iter()
         .map(|key| (key, raw_store.version_locations_of(key).len()))
         .collect();
-    (latest_root.transaction_id, counts)
+    (latest_root, counts)
 }
 
 #[test]
@@ -7268,31 +7274,45 @@ fn published_replay_root_retries_log_clear_without_republishing() {
     let root = temp_root("intent-log-crash-after-root");
     spawn_intent_replay_crash_stage(TEST_NAME, STAGE, &root);
     assert_durable_crash_intent(&root);
-    let (published_transaction, published_versions) =
-        latest_committed_transaction_version_counts(&root);
+    let (published_root, published_versions) = latest_committed_transaction_version_counts(&root);
 
     inject_next_intent_log_clear_failure_before_retire();
     let error = match LocalFileSystem::open_with_options(&root, options()) {
         Ok(_) => panic!("injected log-clear failure must abort open"),
         Err(error) => error,
     };
-    assert!(matches!(
-        error,
-        FileSystemError::Store(StoreError::Io {
-            operation: "intent_log_clear_before_retire",
-            ..
-        })
-    ));
+    assert!(
+        matches!(
+            error,
+            FileSystemError::Store(StoreError::Io {
+                operation: "intent_log_clear_before_retire",
+                ..
+            })
+        ),
+        "unexpected recovery error: {error:?}"
+    );
     assert_durable_crash_intent(&root);
     assert_eq!(
         latest_committed_transaction_version_counts(&root),
-        (published_transaction, published_versions.clone()),
+        (published_root.clone(), published_versions.clone()),
         "a failed log-clear retry must not republish the committed transaction"
     );
 
     let fs = LocalFileSystem::open_with_options(&root, options())
         .expect("retry recovery after log-clear failure");
     assert!(fs.filesystem.intent_log.is_empty());
+    assert_eq!(
+        decode_root_commit(
+            &fs.store
+                .load_dataset_root(
+                    tidefs_pool_runtime::ROOT_DATASET_ID,
+                    DatasetRootKind::Filesystem
+                )
+                .expect("read canonical root after retry")
+        )
+        .expect("decode canonical root after retry"),
+        published_root
+    );
     assert_eq!(
         fs.read_file("/f").expect("read already-published payload"),
         INTENT_REPLAY_CRASH_PAYLOAD
