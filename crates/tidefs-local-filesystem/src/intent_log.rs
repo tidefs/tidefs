@@ -1559,20 +1559,29 @@ impl IntentLog {
         IntentLogRawStateAuthority::delete_head(store, self.keyspace)?;
         IntentLogRawStateAuthority::sync_all(store)?;
 
-        // Physical cleanup is no longer part of the correctness boundary.
-        // Best-effort deletion avoids turning an already-retired, committed
-        // intent into a false commit failure.
+        // A queued entry may never have reached the store. A data payload may
+        // have been stored before its entry, so inspect each object separately.
+        // contains_key checks the replicas as well: don't leave a live copy
+        // behind on a member that could supply a fallback read.
+        let mut attempted_cleanup = false;
         for entry in &self.entries {
-            let _ = IntentLogRawStateAuthority::delete_entry(store, entry.entry_id, self.keyspace);
+            let entry_key = self.keyspace.intent_log_entry(entry.entry_id);
+            if store.contains_key(entry_key) {
+                attempted_cleanup = true;
+                let _ = store.delete(entry_key);
+            }
             if entry.entry_kind.owns_data_payload() {
-                let _ = IntentLogRawStateAuthority::delete_data_payload(
-                    store,
-                    entry.entry_id,
-                    self.keyspace,
-                );
+                let payload_key = self.keyspace.intent_log_data(entry.entry_id);
+                if store.contains_key(payload_key) {
+                    attempted_cleanup = true;
+                    let _ = store.delete(payload_key);
+                }
             }
         }
-        let _ = IntentLogRawStateAuthority::sync_all(store);
+        if attempted_cleanup {
+            // Physical cleanup is best effort after the durable head retirement.
+            let _ = IntentLogRawStateAuthority::sync_all(store);
+        }
         self.entries.clear();
         self.flushed_entry_count = 0;
         self.next_entry_id = 0;
@@ -4167,7 +4176,14 @@ mod tests {
         }
         assert_eq!(log.pending_flush_count(), 5);
 
+        let payload_key = intent_log_data_object_key(0);
+        IntentLogRawStateAuthority::write_data_payload(&mut store, 0, b"prewritten", log.keyspace)
+            .expect("store a payload before its entry is flushed");
+        let tombstones_before = store.stats().tombstone_count;
+
         log.clear(&mut store).expect("clear");
+        assert_eq!(store.stats().tombstone_count - tombstones_before, 2);
+        assert!(!store.contains_key(payload_key));
         assert!(log.is_empty());
         assert_eq!(log.pending_flush_count(), 0);
         assert_eq!(log.next_entry_id, 0);
