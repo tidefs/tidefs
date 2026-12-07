@@ -104,6 +104,9 @@
  status=0 ; exit
 --- a/common/punch
 +++ b/common/punch
+@@ -508 +508 @@
+-		-c "fadvise -d" \
++		-c "fadvise -d 0 0" \
 @@ -511 +511,2 @@
 -	diff $testfile $testfile.2
 +	[ $? -ne 0 ] && die_now
