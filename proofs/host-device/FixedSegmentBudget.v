@@ -12,10 +12,10 @@ Record limits := Limits {
   zero_sectors : nat;
   segments : nat;
 }.
-Inductive start := FreshFixed | FreshOther | Reconnect.
+Inductive start := FreshFixed | FreshNamed | FreshOther | Reconnect.
 Definition choose how old :=
   match how with
-  | FreshFixed => Limits (request_sectors old) (segment_sectors old)
+  | FreshFixed | FreshNamed => Limits (request_sectors old) (segment_sectors old)
       (segment_boundary old) (discard_sectors old) (zero_sectors old)
       (request_sectors old / 8)
   | _ => old
@@ -71,3 +71,30 @@ Print Assumptions fixed_transfer_geometry_unchanged.
 Print Assumptions fixed_never_admits_more_bytes.
 Print Assumptions fixed_segment_count_not_extra_cap.
 Print Assumptions canonical_48k_admitted.
+
+(* An ordinary named Pool has no I/O stripe at the discard granularity.
+   Linux may still split requests for reasons outside our advertised limits.
+   Admission of one delivered request is the backend's responsibility. *)
+Definition queue_chunk how old_chunk :=
+  match how with FreshFixed | FreshNamed => 0 | _ => old_chunk end.
+
+Theorem named_preserves_limits_and_removes_artificial_splits old chunk parts :
+  Forall (fun n => 8 <= n /\ n <= segment_sectors old) parts ->
+  total_sectors parts <= request_sectors old ->
+  admitted (choose FreshNamed old) parts /\ queue_chunk FreshNamed chunk = 0 /\
+  (request_sectors (choose FreshNamed old), discard_sectors (choose FreshNamed old),
+   zero_sectors (choose FreshNamed old)) =
+  (request_sectors old, discard_sectors old, zero_sectors old).
+Proof. intros F B. split; [apply fixed_segment_count_not_extra_cap; assumption|auto]. Qed.
+
+Theorem reconnect_and_other_keep_chunk chunk :
+  queue_chunk Reconnect chunk = chunk /\ queue_chunk FreshOther chunk = chunk.
+Proof. split; reflexivity. Qed.
+
+Example one_segment_can_split_a_bounded_write :
+  ~ admitted (Limits 2048 2048 7 8 2048 1) [8; 8].
+Proof. intros (_ & _ & S); cbn in S; lia. Qed.
+
+Print Assumptions named_preserves_limits_and_removes_artificial_splits.
+Print Assumptions reconnect_and_other_keep_chunk.
+Print Assumptions one_segment_can_split_a_bounded_write.
