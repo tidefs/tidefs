@@ -81,6 +81,20 @@ it does not establish kernel, media, carrier, or performance behavior.
 
 ### Local filesystem: repeat the source-tree gate
 
+The unpublished raw intent candidate `10a7d9d1` recovered all 71,601 names
+and the exact fsynced sentinel on a two-member, 2 GiB-per-member loop mirror.
+It passed after FUSE owner `SIGKILL` and a second time after clean export and
+read-only reopen. Creates took about 18 minutes, and the final directory
+fsync took 33.17 s. Builds overlapped the test; this is recovery evidence,
+not a matched timing or a physical power cut.
+
+The unpublished `8b6b7de2` combines intent retirement and publication with
+online raw checkpoint cleaning and bounded checksum workers. Its installed
+FUSE CLI refused a corrupt selected checkpoint; after publishing a new one,
+it reopened with the superseded descriptor damaged and recovered all 12
+acknowledged MiB plus the fsynced tail. This is not a test of writable
+recovery after a Pool-root replacement that lacks a receipt.
+
 Committed filesystem metadata now uses one Pool placement-receipt selection
 instead of two (`9295cfa`, `4ff21df`). On Linux 7.0.0-44, matched read-only
 reopens of the same single-member image took 3.99–4.02 s before the change
