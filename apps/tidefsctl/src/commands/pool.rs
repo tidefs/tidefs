@@ -2707,6 +2707,22 @@ fn create_canonical_member(
     Ok(())
 }
 
+pub(super) fn canonical_inventory_reader(
+    pool: &str,
+    member: &str,
+    devices: &[PathBuf],
+) -> Result<tidefs_local_member::MemberReader, String> {
+    use tidefs_local_member::{MemberIdentity, MemberReader};
+    let [path] = devices else {
+        return Err("canonical inventory requires exactly one member path".into());
+    };
+    let id = MemberIdentity {
+        pool: canonical_id(pool)?,
+        member: canonical_id(member)?,
+    };
+    MemberReader::open(path, id).map_err(|e| e.to_string())
+}
+
 fn canonical_status(
     pool: &str,
     member: &str,
@@ -2715,15 +2731,8 @@ fn canonical_status(
     check_append_space: bool,
     json: bool,
 ) -> Result<(), String> {
-    use tidefs_local_member::{DatasetInventory, MemberIdentity, MemberReader, RootCopy};
-    let [path] = devices else {
-        return Err("canonical status requires exactly one member path".into());
-    };
-    let id = MemberIdentity {
-        pool: canonical_id(pool)?,
-        member: canonical_id(member)?,
-    };
-    let reader = MemberReader::open(path, id).map_err(|e| e.to_string())?;
+    use tidefs_local_member::{DatasetInventory, RootCopy};
+    let reader = canonical_inventory_reader(pool, member, devices)?;
     let view = reader
         .inspect_inventory(expectation, check_append_space)
         .map_err(|e| e.to_string())?;
@@ -2741,7 +2750,7 @@ fn canonical_status(
     let missing = view.missing_root_copies;
     let datasets = view
         .datasets
-        .into_iter()
+        .iter()
         .map(|(id, spec)| (canonical_hex(id.0), spec));
     if json {
         let rows: Vec<_> = datasets.map(|(id, spec)| match spec {
@@ -2751,7 +2760,6 @@ fn canonical_status(
             }),
             DatasetInventory::Volume { capacity, mapped_bytes, hole_bytes } => serde_json::json!({"dataset_id":id,"type":"volume","volume_capacity_bytes":capacity,"volume_mapped_bytes":mapped_bytes,"volume_hole_bytes":hole_bytes}),
         }).collect();
-        let snapshots:Vec<_>=view.volume_snapshots.iter().map(|(src,snap,g,size)|serde_json::json!({"source_volume_id":canonical_hex(src.0),"snapshot_id":canonical_hex(*snap),"captured_generation":g.get(),"volume_capacity_bytes":size})).collect();
         let retired:Vec<_>=view.retired.iter().map(|(id,r)|serde_json::json!({"dataset_id":canonical_hex(id.0),"type":r.kind.name(),"generation":r.generation.get(),"transition_observed":r.transition_observed})).collect();
         let slots: Vec<_> = pairs.into_iter().enumerate().map(|(parity,p)| {
             serde_json::json!({"parity":parity, "primary":slot(p.primary), "backup":slot(p.backup)})
@@ -2766,8 +2774,9 @@ fn canonical_status(
             "pool_id":pool.to_ascii_lowercase(), "member_id":member.to_ascii_lowercase(),
             "generation":stamp.generation.get(), "root_digest":digest.as_str(),
             "root_copies_match":missing == Some(0), "root_slots":slots, "root_copy_repair":repair,
-            "member_bytes":view.member_bytes, "committed_append_bytes":view.remaining_append_bytes, "datasets":rows,"retired_datasets":retired,"volume_snapshots":snapshots,"filesystem_snapshots":view.filesystem_snapshots.iter().map(|(src,snap,g)|serde_json::json!({"source_filesystem_id":canonical_hex(src.0),"snapshot_id":canonical_hex(*snap),"captured_generation":g.get()})).collect::<Vec<_>>()
+            "member_bytes":view.member_bytes, "committed_append_bytes":view.remaining_append_bytes, "datasets":rows,"retired_datasets":retired
         });
+        super::snapshot::add_canonical_snapshot_rows(&mut report, &view);
         if let Some(space) = recovery {
             report["append_recovery"] = serde_json::json!({
                 "abandoned_prefix_bytes":space.abandoned_prefix_bytes,
@@ -2803,20 +2812,7 @@ fn canonical_status(
                 }
             }
         }
-        for (src, snap, g) in &view.filesystem_snapshots {
-            println!(
-                "  filesystem snapshot {}@{}: generation {g}",
-                canonical_hex(src.0),
-                canonical_hex(*snap)
-            );
-        }
-        for (src, snap, g, size) in &view.volume_snapshots {
-            println!(
-                "  volume snapshot {}@{}: generation {g}, {size} logical bytes",
-                canonical_hex(src.0),
-                canonical_hex(*snap)
-            );
-        }
+        super::snapshot::print_canonical_snapshot_rows(&view);
         for (id, r) in &view.retired {
             println!(
                 "  retired {} {} at generation {} ({})",
@@ -2849,7 +2845,7 @@ fn canonical_status(
     }
     Ok(())
 }
-fn canonical_hex(id: [u8; 16]) -> String {
+pub(super) fn canonical_hex(id: [u8; 16]) -> String {
     format!("{:032x}", u128::from_be_bytes(id))
 }
 

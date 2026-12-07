@@ -251,6 +251,11 @@ To inspect the captured directory, use `pool mount POOL MOUNTPOINT --read-only
 --devices PATH`. The mount holds a shared lock, rechecks the lifecycle leaf on
 reads, and reports inode counts from the captured table, not today's live one.
 A damaged lifecycle leaf causes an I/O error, even on an already-open file.
-`pool status` lists the captured generation under `filesystem_snapshots`.
+To list both filesystem and volume captures without mounting the member, run
+`tidefsctl snapshot list POOL --canonical-member MEMBER --devices PATH`.
+Add `--json` for the two snapshot arrays and the inspected pool generation and
+root digest. The arrays match `pool status`: each capture identifies its source
+and captured generation. Use `--minimum-generation` or `--expected-root-digest`
+to reject an unexpected pool root.
 Snapshot deletion, filesystem rollback and capture through a serving writer
 are not part of this path.
