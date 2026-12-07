@@ -765,23 +765,16 @@ impl LocalPool {
         };
         let first = offset / CHUNK;
         let last = (end - 1) / CHUNK;
-        let new = (first..=last)
-            .filter(|ord| !v.chunks.contains_key(ord))
-            .count();
-        if new > Tree::Volume.limit() - v.chunks.len() {
-            return Err(Error::ProfileLimit);
-        }
-        self.reserve(last - first + 1 + 3)?;
         // Read old authenticated bytes before staging anything. Only absent
         // extents synthesize zeroes. One new catalog root publishes all pieces.
         let mut updates = Vec::new();
         let mut pos = offset;
         for ord in first..=last {
-            let mut bytes = match v.chunks.get(&ord) {
+            let mut bytes = match v.chunks.remove(&ord) {
                 Some(p) => self
                     .member
                     .member
-                    .read_frame(p)
+                    .read_frame(&p)
                     .inspect_err(|_| self.member.fence())?,
                 None => vec![0; chunk_len(v.capacity, ord)?],
             };
@@ -790,8 +783,16 @@ impl LocalPool {
             let i = (pos - offset) as usize;
             bytes[within..within + take].copy_from_slice(&data[i..i + take]);
             pos += take as u64;
-            updates.push((ord, bytes));
+            if bytes.iter().any(|&b| b != 0) {
+                updates.push((ord, bytes));
+            }
         }
+        // The private edit now contains only untouched rows. Each nonzero
+        // replacement needs one row and one frame; holes need neither.
+        if updates.len() > Tree::Volume.limit() - v.chunks.len() {
+            return Err(Error::ProfileLimit);
+        }
+        self.reserve(updates.len() as u64 + 3)?;
         for (ord, bytes) in updates {
             v.chunks.insert(
                 ord,

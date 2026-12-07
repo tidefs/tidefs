@@ -69,6 +69,18 @@ impl Front<'_> {
         output: bool,
         serve: impl FnOnce(&mut Binding<'_>) -> std::io::Result<bool>,
     ) -> (u8, u32, Vec<u8>) {
+        self.request_bytes(ring, kind, sector, vec![0xb7; len], output, serve)
+    }
+    fn request_bytes(
+        &mut self,
+        ring: &mut Binding<'_>,
+        kind: u32,
+        sector: u64,
+        mut b: Vec<u8>,
+        output: bool,
+        serve: impl FnOnce(&mut Binding<'_>) -> std::io::Result<bool>,
+    ) -> (u8, u32, Vec<u8>) {
+        let len = b.len();
         let m = self.guest;
         let v = m.as_volatile_slice();
         let mut header = [0; 16];
@@ -76,7 +88,6 @@ impl Front<'_> {
         header[8..].copy_from_slice(&sector.to_le_bytes());
         v.write_slice(&header, HDR).unwrap();
         v.write_slice(&[0xff], ST).unwrap();
-        let mut b = vec![0xb7; len];
         v.write_slice(&b, DATA).unwrap();
         desc(m, 0, HDR, 16, 1, if len == 0 { 2 } else { 1 });
         if len != 0 {
@@ -397,6 +408,47 @@ fn a_sparse_guest_read_requires_the_published_map_even_after_verified_open() {
         assert_eq!(ring.stop().unwrap(), 3);
     })
     .unwrap();
+}
+
+#[test]
+fn zero_write_at_append_limit_preserves_the_neighbor_after_reopen() {
+    use tidefs_guest_volume::StableExport;
+    use tidefs_local_member::MemberReader;
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut pool = LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 15 * 4096).unwrap();
+    pool.create_volume(VOL, 8192).unwrap();
+    let tip = pool.write_volume(VOL, 0, &[0x71; 4097]).unwrap();
+    assert_eq!(pool.view().unwrap().remaining_append_bytes(), 4 * 4096);
+    drop(pool);
+
+    let mut writer = StableExport::open(&path, ID, VOL, tip.generation.get(), tip.digest).unwrap();
+    let (b, g) = paired();
+    let mut front = Front {
+        guest: &g,
+        cursor: 0,
+    };
+    with_mapping(b, layout(), GPA, 0, |mut ring| {
+        // A nonzero OUT needs two data frames plus three metadata frames.
+        let (status, used, _) =
+            front.request_via(&mut ring, 1, 0, 4096, false, |r| writer.serve_one(r));
+        assert_eq!((status, used), (1, 1));
+        // Zeroing the same range removes the first chunk but keeps byte 4096
+        // of the second. Exactly one data frame and three metadata frames fit.
+        let (status, used, _) = front.request_bytes(&mut ring, 1, 0, vec![0; 4096], false, |r| {
+            writer.serve_one(r)
+        });
+        assert_eq!((status, used), (0, 1));
+    })
+    .unwrap();
+    drop(writer);
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let view = reader.recover_pool(tip.generation.get() + 2).unwrap(); // takeover + OUT
+    assert_eq!(view.stamp().generation.get(), tip.generation.get() + 2);
+    assert_eq!(view.remaining_append_bytes(), 0);
+    let mut expected = vec![0; 8192];
+    expected[4096] = 0x71;
+    assert_eq!(view.read_volume(VOL, 0, 8192).unwrap(), expected);
 }
 
 #[test]
