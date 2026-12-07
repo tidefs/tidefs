@@ -3460,6 +3460,27 @@ impl LocalObjectStore {
         })
     }
 
+    /// Maximum framed bytes for an ordinary (non-authority) Pool record.
+    pub(crate) fn payload_append_cost(&self, len: u64) -> u64 {
+        let len = if self.compression_config.is_some() {
+            len.saturating_add(tidefs_frame::FRAME_HEADER_LEN as u64)
+        } else {
+            len
+        };
+        Self::checked_record_total_len_u64(len)
+    }
+
+    /// A generation extension can use a record and move the append head at
+    /// its own barrier before the actual immutable batch begins.
+    pub(crate) fn receipt_generation_append_cost(&self, len: u64) -> u64 {
+        let record = Self::checked_record_total_len_u64(len);
+        if self.raw_span.is_some() {
+            record.saturating_add(raw_span::MAX_SEAL_GAP)
+        } else {
+            record
+        }
+    }
+
     pub(crate) fn pool_member_append_end(&self) -> Option<u64> {
         self.requires_append_only_raw_member()
             .then_some(self.current_offset)

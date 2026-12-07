@@ -187,6 +187,13 @@ impl PoolRedundancyPolicy {
         }
     }
 
+    fn target_payload_len(self, len: u64) -> u64 {
+        match self {
+            Self::Replicated { .. } => len,
+            Self::Erasure { data_shards, .. } => len.div_ceil(u64::from(data_shards)).max(1),
+        }
+    }
+
     fn ensure_available(self) -> Result<()> {
         #[cfg(all(not(feature = "distributed-repair"), not(test)))]
         if matches!(self, Self::Erasure { .. }) {
@@ -5807,6 +5814,23 @@ impl Pool {
         payload_len: usize,
         indices: &[usize],
     ) -> Result<PlacementReceipt> {
+        self.plan_pool_wide_placement_with_credit(
+            class,
+            key,
+            payload_len,
+            indices,
+            &BTreeMap::new(),
+        )
+    }
+
+    fn plan_pool_wide_placement_with_credit(
+        &self,
+        class: IoClass,
+        key: ObjectKey,
+        payload_len: usize,
+        indices: &[usize],
+        credit: &BTreeMap<usize, u64>,
+    ) -> Result<PlacementReceipt> {
         let required = self.properties.redundancy_policy.total_targets()?;
         let candidates = self.placement_candidates_for_targets(class, indices, required);
         if candidates.len() < required {
@@ -5820,8 +5844,29 @@ impl Pool {
         let devices: Vec<DeviceHealthCapacity> = candidates
             .iter()
             .copied()
-            .map(|idx| self.device_health_capacity_for_index(idx))
+            .map(|idx| {
+                let mut device = self.device_health_capacity_for_index(idx);
+                if let Some(&free) = credit.get(&idx) {
+                    // The planner uses logical shard bytes and records that
+                    // size in the replay receipt. Remove framing from available
+                    // capacity instead of changing the request's identity.
+                    let framing = self.devices[idx].payload_append_cost(0);
+                    device.used_bytes = device
+                        .total_bytes
+                        .saturating_sub(free.saturating_sub(framing));
+                }
+                device
+            })
             .collect();
+        let part = self
+            .properties
+            .redundancy_policy
+            .target_payload_len(payload_len as u64);
+        if !credit.is_empty()
+            && devices.iter().filter(|d| d.can_accept_bytes(part)).count() < required
+        {
+            return Err(StoreError::NoSpace);
+        }
         let (object_id, placement_key) = placement_key_pair(key);
         let request = AllocationRequest::new(object_id, payload_len as u64, placement_key);
         let planner =
@@ -7592,60 +7637,56 @@ impl Pool {
         Ok(())
     }
 
-    /// Preflight the planned physical records against each member's append
-    /// tail. Unpublished user data must leave a small separate budget for
-    /// metadata, rollback records and close. This is a containment reserve
-    /// for append-only members, not usable space or a TXG reservation.
-    fn preflight_data_batch_append_space<'a>(
+    /// Reserve every batch receipt on every raw authority member before
+    /// assigning payloads. These counters are private to the placement plan;
+    /// the first operation that can change media comes after planning.
+    fn batch_member_credit(
         &self,
+        class: IoClass,
         authority_indices: &[usize],
-        placements: impl Iterator<Item = &'a PlacementReceipt>,
-    ) -> Result<()> {
-        let limits = authority_indices
-            .iter()
-            .filter_map(|&idx| {
-                let (capacity, remaining) =
-                    self.devices[idx].store().pool_member_append_capacity()?;
-                Some((idx, data_append_credit(capacity, remaining)))
-            })
-            .collect::<BTreeMap<_, _>>();
-        if limits.is_empty() {
-            return Ok(());
-        }
-        let mut data_bytes = BTreeMap::<usize, u64>::new();
-        let mut receipt_bytes = 0_u64;
-        for placement in placements {
-            let receipt_payload_len = placement.encode()?.len() as u64;
-            receipt_bytes = receipt_bytes
-                .checked_add(LocalObjectStore::checked_record_total_len_u64(
-                    receipt_payload_len,
-                ))
-                .ok_or(StoreError::NoSpace)?;
-            let data_len = match placement.policy {
-                PoolRedundancyPolicy::Replicated { .. } => placement.payload_len,
-                PoolRedundancyPolicy::Erasure { data_shards, .. } => placement
-                    .payload_len
-                    .div_ceil(u64::from(data_shards))
-                    .max(1),
+        count: usize,
+    ) -> Result<BTreeMap<usize, u64>> {
+        let width = self.properties.redundancy_policy.total_targets()? as u64;
+        let policy = self.properties.redundancy_policy.layout()?.policy;
+        let len = PlacementReceipt::wire_size(width, width, policy.encoded_len() as u64);
+        let count = u64::try_from(count).map_err(|_| StoreError::NoSpace)?;
+        let receipts = LocalObjectStore::checked_record_total_len_u64(len)
+            .checked_mul(count)
+            .ok_or(StoreError::NoSpace)?;
+        let extends_generation_bound = self
+            .next_placement_receipt_generation
+            .checked_add(count.saturating_sub(1))
+            .is_none_or(|last| last > self.reserved_placement_receipt_generation_through);
+        let mut credit = BTreeMap::new();
+        // A reservation extension writes to every member, not only to the
+        // current I/O class. Those outside the class do not get new receipts.
+        for (idx, device) in self.devices.iter().enumerate() {
+            let is_authority = authority_indices.contains(&idx);
+            if !is_authority && !extends_generation_bound {
+                continue;
+            }
+            let Some((capacity, free)) = device.store().pool_member_append_capacity() else {
+                continue;
             };
-            let record_len = LocalObjectStore::checked_record_total_len_u64(data_len);
-            for target in &placement.targets {
-                let idx =
-                    self.resolve_receipt_target(target)
-                        .ok_or(StoreError::InvalidOptions {
-                            reason: "batch append preflight references unavailable device",
-                        })?;
-                let member = data_bytes.entry(idx).or_default();
-                *member = member.checked_add(record_len).ok_or(StoreError::NoSpace)?;
+            let marker = if extends_generation_bound {
+                device.store().receipt_generation_append_cost(
+                    RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64,
+                )
+            } else {
+                0
+            };
+            let free = free.checked_sub(marker).ok_or(StoreError::NoSpace)?;
+            if !is_authority {
+                continue;
             }
+            let free = if class == IoClass::Data {
+                data_append_credit(capacity, free)
+            } else {
+                free
+            };
+            credit.insert(idx, free.checked_sub(receipts).ok_or(StoreError::NoSpace)?);
         }
-        for (idx, remaining) in limits {
-            if receipt_bytes.saturating_add(data_bytes.get(&idx).copied().unwrap_or(0)) > remaining
-            {
-                return Err(StoreError::NoSpace);
-            }
-        }
-        Ok(())
+        Ok(credit)
     }
 
     fn put_prepublication_batch_with_receipts(
@@ -7740,15 +7781,7 @@ impl Pool {
                             "prepublication key already has different current receipt-backed payload",
                     });
                 }
-                None => {
-                    let placement = self.plan_pool_wide_placement(
-                        class,
-                        key,
-                        payload.len(),
-                        &authority_indices,
-                    )?;
-                    absent.push((key, payload, payload_checksum, placement));
-                }
+                None => absent.push((key, payload, payload_checksum)),
             }
         }
 
@@ -7759,19 +7792,38 @@ impl Pool {
         }
         let mut newly_staged = BTreeSet::new();
         if !absent.is_empty() {
-            if class == IoClass::Data {
-                self.preflight_data_batch_append_space(
+            let mut credit = self.batch_member_credit(class, &authority_indices, absent.len())?;
+            let mut planned = Vec::with_capacity(absent.len());
+            for (key, payload, checksum) in absent {
+                let placement = self.plan_pool_wide_placement_with_credit(
+                    class,
+                    key,
+                    payload.len(),
                     &authority_indices,
-                    absent.iter().map(|(_, _, _, placement)| placement),
+                    &credit,
                 )?;
+                let part = placement.policy.target_payload_len(placement.payload_len);
+                for target in &placement.targets {
+                    let idx =
+                        self.resolve_receipt_target(target)
+                            .ok_or(StoreError::InvalidOptions {
+                                reason: "batch append plan references unavailable device",
+                            })?;
+                    if let Some(free) = credit.get_mut(&idx) {
+                        *free = free
+                            .checked_sub(self.devices[idx].payload_append_cost(part))
+                            .ok_or(StoreError::NoSpace)?;
+                    }
+                }
+                planned.push((key, payload, checksum, placement));
             }
-            self.reserve_placement_receipt_generations(absent.len())?;
+            self.reserve_placement_receipt_generations(planned.len())?;
             for &idx in &authority_indices {
                 self.devices[idx].begin_prepublication_append_batch();
             }
 
             let mut stage_error = None;
-            for (key, payload, payload_checksum, placement) in absent {
+            for (key, payload, payload_checksum, placement) in planned {
                 let result = (|| {
                     if matches!(class, IoClass::Data) {
                         self.check_write_admission(class, payload.len() as u64)?;
@@ -11706,10 +11758,7 @@ impl Pool {
             PoolRedundancyPolicy::Replicated { .. } => 1,
             PoolRedundancyPolicy::Erasure { data_shards, .. } => u64::from(data_shards),
         };
-        let part = match policy {
-            PoolRedundancyPolicy::Replicated { .. } => len,
-            PoolRedundancyPolicy::Erasure { .. } => len.div_ceil(logical_targets).max(1),
-        };
+        let part = policy.target_payload_len(len);
         let data = LocalObjectStore::checked_record_total_len_u64(part)
             .checked_mul(width)
             .ok_or(StoreError::NoSpace)?;
@@ -23845,6 +23894,78 @@ mod tests {
             Some(&b"acknowledged"[..])
         );
         assert!(reopened.get(IoClass::Data, batch[0].0).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepublication_batch_uses_the_second_member_when_the_first_has_only_receipt_space() {
+        let root = temp_dir("prepublication-uneven-raw-tails");
+        let config = two_regular_file_pool_config(&root);
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(1),
+            ..Default::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let payload = vec![0x42; 32 * 1024];
+        let guard = ObjectKey::from_name(b"committed-uneven-tail-guard");
+        pool.put(IoClass::Data, guard, b"guard").unwrap();
+        let (capacity, remaining) = pool.devices[0]
+            .store()
+            .pool_member_append_capacity()
+            .unwrap();
+        let use_up = data_append_credit(capacity, remaining) - 8192;
+        let framing = LocalObjectStore::checked_record_total_len_u64(0);
+        pool.devices[0]
+            .put_pool_internal(
+                ObjectKey::from_name(b"uneven-tail-padding"),
+                &vec![0x2a; (use_up - framing) as usize],
+            )
+            .unwrap();
+        pool.sync_all().unwrap();
+
+        let key = (0_u64..256)
+            .map(|n| ObjectKey::from_name(&n.to_le_bytes()))
+            .find(|&key| {
+                pool.plan_pool_wide_placement(IoClass::Data, key, payload.len(), &[0, 1])
+                    .unwrap()
+                    .targets[0]
+                    .device_index
+                    == 0
+            })
+            .expect("a key whose ordinary hash-ring target has only receipt space");
+        // A batch larger than the sibling's physical credit must refuse the
+        // entire plan: no partially placed objects or burned generations.
+        let before = pool.raw_member_append_ends();
+        let next_generation = pool.next_placement_receipt_generation;
+        let oversized = (256_u64..336)
+            .map(|n| (ObjectKey::from_name(&n.to_le_bytes()), payload.clone()))
+            .collect::<Vec<_>>();
+        assert!(matches!(
+            pool.put_prepublication_data_batch(&oversized),
+            Err(StoreError::NoSpace)
+        ));
+        assert_eq!(pool.raw_member_append_ends(), before);
+        assert_eq!(pool.next_placement_receipt_generation, next_generation);
+        assert!(pool.get(IoClass::Data, oversized[0].0).unwrap().is_none());
+
+        let receipts = pool
+            .put_prepublication_data_batch(&[(key, payload.clone())])
+            .expect("place the payload on the member whose append tail has room");
+        assert_eq!(receipts[0].targets[0].device_index, 1);
+        drop(pool);
+        let reopened = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(
+            reopened
+                .get_with_current_receipt(IoClass::Data, key)
+                .unwrap(),
+            Some((payload, receipts[0].clone()))
+        );
+        assert_eq!(
+            reopened.get(IoClass::Data, guard).unwrap().as_deref(),
+            Some(&b"guard"[..])
+        );
+        drop(reopened);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
