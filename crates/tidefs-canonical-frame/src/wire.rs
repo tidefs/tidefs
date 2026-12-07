@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+pub const FRAME_BYTES: usize = 4096;
+pub const HEADER_BYTES: usize = 64;
+pub const MAX_PAYLOAD: usize = FRAME_BYTES - HEADER_BYTES;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Kind {
+    Data,
+    Metadata,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ObjectId(pub [u8; 16]);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DatasetId(pub [u8; 16]);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrameKey {
+    pub kind: Kind,
+    pub object: ObjectId,
+    pub version: u64,
+    pub ordinal: u64,
+    pub dataset: DatasetId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrameRef {
+    pub key: FrameKey,
+    pub payload_len: u32,
+    pub digest: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FrameError {
+    WrongFrameSize,
+    PayloadTooLarge,
+    HeaderMismatch,
+    NonzeroPadding,
+    DigestMismatch,
+}
+
+impl FrameKey {
+    pub(crate) fn header(self, len: u32) -> [u8; HEADER_BYTES] {
+        let kind: u16 = match self.kind {
+            Kind::Data => 1,
+            Kind::Metadata => 2,
+        };
+        let mut h = [0; HEADER_BYTES];
+        h[..8].copy_from_slice(b"TIDEFRM\0");
+        h[8..10].copy_from_slice(&1u16.to_le_bytes());
+        h[10..12].copy_from_slice(&kind.to_le_bytes());
+        h[12..16].copy_from_slice(&len.to_le_bytes());
+        h[16..32].copy_from_slice(&self.object.0);
+        h[32..40].copy_from_slice(&self.version.to_le_bytes());
+        h[40..48].copy_from_slice(&self.ordinal.to_le_bytes());
+        h[48..64].copy_from_slice(&self.dataset.0);
+        h
+    }
+}
+
+/// Structural checks only. The caller must independently authenticate the bytes.
+pub(crate) fn payload(frame: &[u8], key: FrameKey, len: u32) -> Result<&[u8], FrameError> {
+    if frame.len() != FRAME_BYTES {
+        return Err(FrameError::WrongFrameSize);
+    }
+    if len > MAX_PAYLOAD as u32 {
+        return Err(FrameError::PayloadTooLarge);
+    }
+    if frame[..HEADER_BYTES] != key.header(len) {
+        return Err(FrameError::HeaderMismatch);
+    }
+    let (payload, padding) = frame[HEADER_BYTES..].split_at(len as usize);
+    if padding.iter().any(|b| *b != 0) {
+        return Err(FrameError::NonzeroPadding);
+    }
+    Ok(payload)
+}

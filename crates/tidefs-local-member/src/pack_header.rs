@@ -2,18 +2,7 @@
 //! Common physical envelope. The caller authenticates the header/body and
 //! interprets bytes 32..48: a member ID for authority, a nonce for auxiliary copies.
 pub(crate) const BANK_FRAMES: usize = 17; // at most one native volume map
-pub(crate) fn count(header: &[u8], size: u64, limit: usize) -> Option<usize> {
-    if header.len() != 4096
-        || &header[..8] != b"TIDEPK01"
-        || header[12..16] != [0; 4]
-        || header[80..].iter().any(|b| *b != 0)
-    {
-        return None;
-    }
-    let n = u32::from_le_bytes(header[8..12].try_into().ok()?);
-    let bytes = (1 + u64::from(n)) * 4096;
-    (n != 0 && n as usize <= limit && bytes == size).then_some(n as usize)
-}
+pub(crate) use tidefs_canonical_frame::pack_frame_count as count;
 
 /// Choose a page by the digest of its sealed bytes, never by
 /// logical ordinal or bank ordinal. The caller still checks the frame key.

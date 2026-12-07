@@ -91,11 +91,14 @@ impl RawBlockFile {
 
     #[cfg(CONFIG_RUST)]
     pub fn open(path: &[u8], block_size: u32) -> Result<Self, RawOpenError> {
-        const O_FLAGS: i32 = 0x2 | 0x8000; // O_RDWR | O_LARGEFILE
+        Self::open_kernel(path, block_size, 0x2 | 0x8000)?.admit()
+    }
+    #[cfg(CONFIG_RUST)]
+    fn open_kernel(path: &[u8], block_size: u32, flags: i32) -> Result<Self, RawOpenError> {
         const NEG_ENOENT: isize = -2;
         // SAFETY: path is the NUL-terminated buffer supplied by the Kbuild
         // entrypoint. Check the returned filp/error pointer before using it.
-        let filp = unsafe { filp_open(path.as_ptr() as *const i8, O_FLAGS, 0u16) };
+        let filp = unsafe { filp_open(path.as_ptr() as *const i8, flags, 0u16) };
         if filp.is_null() || is_err_ptr(filp) {
             return Err(if filp as isize == NEG_ENOENT {
                 RawOpenError::Missing
@@ -112,12 +115,11 @@ impl RawBlockFile {
             unsafe { filp_close(filp, core::ptr::null_mut()) };
             return Err(RawOpenError::Unreadable);
         }
-        Self {
+        Ok(Self {
             filp,
             block_size,
             capacity_bytes: sz as u64,
-        }
-        .admit()
+        })
     }
 
     fn admit(self) -> Result<Self, RawOpenError> {
@@ -471,5 +473,42 @@ mod tests {
         let mut buf = [0xFFu8; 1024];
         assert_eq!(rbf.read_volume_block(0, 1024, &mut buf).unwrap(), 1024);
         assert_eq!(&buf[..], &[0u8; 1024]);
+    }
+}
+
+/// Private RO capability; no write, raw-probe bypass or descriptor escapes.
+#[cfg(CONFIG_RUST)]
+pub(crate) struct PackSource(RawBlockFile);
+#[cfg(CONFIG_RUST)]
+impl PackSource {
+    pub(crate) fn open() -> kernel::error::Result<Self> {
+        // Do not follow a final symlink or block on a FIFO. Never open for write.
+        let f = RawBlockFile::open_kernel(
+            b"/dev/tidefs_volume_pack\0",
+            512,
+            kernel::bindings::O_NONBLOCK as i32
+                | kernel::bindings::O_LARGEFILE as i32
+                | kernel::bindings::O_NOFOLLOW as i32,
+        )
+        .map_err(|_| kernel::error::code::ENODEV)?;
+        // SAFETY: the owned file keeps f_inode alive until after this check.
+        let mode = unsafe { (*(*(f.filp as *mut kernel::bindings::file)).f_inode).i_mode };
+        if mode & 0o170000 != 0o100000 {
+            return Err(kernel::error::code::EINVAL);
+        }
+        Ok(Self(f))
+    }
+    pub(crate) fn len(&self) -> u64 {
+        self.0.capacity_bytes
+    }
+    pub(crate) fn read(&self, off: u64, buf: &mut [u8]) -> kernel::error::Result {
+        let n = self
+            .0
+            .read_volume_block(off, buf.len() as u32, buf)
+            .map_err(|_| kernel::error::code::EIO)?;
+        if n as usize != buf.len() {
+            return Err(kernel::error::code::EIO);
+        }
+        Ok(())
     }
 }

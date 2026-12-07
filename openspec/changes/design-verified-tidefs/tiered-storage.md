@@ -380,3 +380,21 @@ sealed inode are not new placements until a later job publishes their mappings.
 A reference to any one frame, including a snapshot-only reference, pins the
 whole slot. Other slots remain independently recyclable. Grouping neither
 grants space for other member frames nor confers remote placement authority.
+
+### Native read-only export of a dense volume pack
+
+A complete dense volume copy can be served as `/dev/tidefs` on Linux without
+opening a member. At module load, supply the independently trusted pack ID as
+`pack_id0` through `pack_id3` (four big-endian 64-bit words, in digest order)
+and the exact `pack_sectors` in 512-byte units. The pack must be a regular file
+at `/dev/tidefs_volume_pack`, not a symlink. With no pack parameters the module
+keeps its existing raw-device admission rules; a malformed pack request never
+falls back to raw storage.
+
+This path accepts one pack with a 4 KiB-aligned capacity and at most 256 data
+frames, in order, from one volume. It checks the header ID, hashes the full
+body, validates frame structure and padding, and copies the payload into memory
+before registering the read-only disk. The ID must come from the trusted volume
+copy, not from scanning a directory. Open devices do not follow later changes
+to the source file. This is not a pool-root import, a writable block device, or
+a native reclaim job; it cannot assemble sparse or multi-pack volumes.

@@ -22,5 +22,8 @@ path = "src/lib.rs"
 tidefs-types-vfs-core = { workspace = true }
 tidefs-vfs-engine = { workspace = true }
 
+[dev-dependencies]
+blake3 = { version = "=1.5.5", default-features = false }
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(CONFIG_RUST)"] }

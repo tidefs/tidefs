@@ -351,3 +351,42 @@ fn kbuild_pack_posix_xattr_name_list_rejects_invalid_or_duplicate_names() {
         Err(XattrNameListError::NameTooLong { len: 256, max: 255 })
     );
 }
+
+#[test]
+fn native_hash_never_drops_a_partial_chunk_or_final_block() {
+    use kernel_types_impl::blake3 as native;
+    let input: Vec<_> = (0..259 * 1024 + 57).map(|i| (i % 251) as u8).collect();
+    for &n in &[
+        0,
+        1,
+        63,
+        64,
+        65,
+        1023,
+        1024,
+        1025,
+        2048,
+        4032,
+        4095,
+        4096,
+        4097,
+        65536,
+        input.len(),
+    ] {
+        let data = &input[..n];
+        let plain = *blake3::hash(data).as_bytes();
+        assert_eq!(native::hash(data).0, plain);
+        let domain = "tidefs native frame verification test";
+        for step in [1, 63, 64, 1024, 4032, 4096, 65536] {
+            let mut h = native::Hasher::new();
+            let mut keyed = native::Hasher::new_derive_key(domain);
+            for part in data.chunks(step) {
+                h.update(part);
+                keyed.update(part);
+            }
+            h.update(&[]);
+            assert_eq!(h.finalize().0, plain);
+            assert_eq!(keyed.finalize().0, blake3::derive_key(domain, data));
+        }
+    }
+}
