@@ -109,6 +109,19 @@ range. Verify the admitted prefixes after sync and fresh import. Check both
 flush orders and release of an abandoned claim. A passing small-member test
 does not qualify near-full metadata progress, redundancy or sustained load.
 
+**Taken — session two:** make uncommitted regular-file payload visible to a
+sibling named volume's Pool admission. This is the cross-dataset reservation,
+not the separate mounted filesystem commit/export or reclaim work.
+
+With the volume reservation candidate on `7505fcef`, a direct writer put
+56 MiB in an existing sparse mounted file. Mounted available space did not
+fall. A named volume on the same 96 MiB member then accepted another 56 MiB.
+The volume's `fsync` succeeded; the file's `fsync` returned `ENOSPC`.
+The file writes were not a durability acknowledgement. Check that the second
+writer encounters the limit before either sync, neither publication spends
+its sibling's reservation, and only successfully synced bytes are promised
+after owner loss. Exercise both writer orders.
+
 ### Clustered block: durable recovery and write cost
 
 **Taken — release integration agent:** bind replicated canonical Pool roots
