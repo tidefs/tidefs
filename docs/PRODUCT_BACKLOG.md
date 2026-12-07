@@ -747,6 +747,18 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 | #2776 | Prove new allocations reuse retired physical space without detaching ublk and preserve snapshots and cold recovery. |
 | #2780 | Measure load and durable staging for sparse 4 KiB writes on named ublk; avoid whole old-chunk amplification. |
 
+
+`521927cc` plans immutable filesystem root objects and their canonical Pool
+checkpoint together. The raw-member regression refuses oversized publication
+without advancing the record frontier, reopens the predecessor, and publishes
+and reopens a fitting successor inside the existing payload reserve. All 42
+PoolRuntime tests passed on the landed commit. On two ordinary FUSE runs with
+paired 64 MiB Linux loop members, the landed build recovered all 95 and 108
+file-and-directory-synced MiB. At 108 MiB the next write returned `ENOSPC`
+and both exports were clean; at 95 MiB the next write was accepted, file sync
+returned `ENOSPC`, and export refused until owner loss. The commit reserve
+at publication does not yet reserve the earlier file writeback.
+
 ### Cluster custody, operator services and recovery
 
 | Origin | Carry-forward work |
