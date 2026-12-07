@@ -1,0 +1,2 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+prefix == MEMBER || prefix == ROOT || prefix == FRAME_TAG || prefix == PACK || prefix == INDEX

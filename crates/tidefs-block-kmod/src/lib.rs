@@ -76,6 +76,7 @@ pub mod lifecycle;
 pub mod open_release;
 pub mod pool_core_backend;
 pub mod queue_rq;
+mod raw_admission;
 pub mod raw_block_file;
 pub mod request_completion;
 pub mod timeout;

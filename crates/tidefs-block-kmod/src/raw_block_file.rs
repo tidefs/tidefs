@@ -37,6 +37,8 @@
 #[cfg(not(CONFIG_RUST))]
 extern crate std;
 
+use super::raw_admission::check_raw;
+pub use super::raw_admission::RawOpenError;
 use crate::pool_core_backend::PoolCoreOps;
 
 #[cfg(CONFIG_RUST)]
@@ -66,29 +68,40 @@ unsafe impl Sync for RawBlockFile {}
 
 impl RawBlockFile {
     #[cfg(not(CONFIG_RUST))]
-    pub fn open(path: &std::path::Path, block_size: u32) -> Result<Self, Errno> {
+    pub fn open(path: &std::path::Path, block_size: u32) -> Result<Self, RawOpenError> {
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(path)
-            .map_err(|_| Errno::EIO)?;
-        let metadata = file.metadata().map_err(|_| Errno::EIO)?;
-        Ok(Self {
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    RawOpenError::Missing
+                } else {
+                    RawOpenError::Unreadable
+                }
+            })?;
+        let metadata = file.metadata().map_err(|_| RawOpenError::Unreadable)?;
+        Self {
             file,
             block_size,
             capacity_bytes: metadata.len(),
-        })
+        }
+        .admit()
     }
 
     #[cfg(CONFIG_RUST)]
-    pub fn open(path: &[u8], block_size: u32) -> Result<Self, Errno> {
+    pub fn open(path: &[u8], block_size: u32) -> Result<Self, RawOpenError> {
         const O_FLAGS: i32 = 0x2 | 0x8000; // O_RDWR | O_LARGEFILE
-                                           // SAFETY: path is the NUL-terminated module parameter buffer supplied
-                                           // by the Kbuild entrypoint; filp_open returns either a live filp or an
-                                           // ERR_PTR/null sentinel checked below.
+        const NEG_ENOENT: isize = -2;
+        // SAFETY: path is the NUL-terminated buffer supplied by the Kbuild
+        // entrypoint. Check the returned filp/error pointer before using it.
         let filp = unsafe { filp_open(path.as_ptr() as *const i8, O_FLAGS, 0u16) };
         if filp.is_null() || is_err_ptr(filp) {
-            return Err(Errno::EIO);
+            return Err(if filp as isize == NEG_ENOENT {
+                RawOpenError::Missing
+            } else {
+                RawOpenError::Unreadable
+            });
         }
         // SAFETY: filp was returned live by filp_open; vfs_llseek only updates
         // kernel file position state for this owned file pointer.
@@ -97,15 +110,23 @@ impl RawBlockFile {
             // SAFETY: filp is the owned file pointer from filp_open and has
             // not been stored in RawBlockFile because open is failing.
             unsafe { filp_close(filp, core::ptr::null_mut()) };
-            return Err(Errno::EIO);
+            return Err(RawOpenError::Unreadable);
         }
-        Ok(Self {
+        Self {
             filp,
             block_size,
             capacity_bytes: sz as u64,
-        })
+        }
+        .admit()
     }
 
+    fn admit(self) -> Result<Self, RawOpenError> {
+        check_raw(self.capacity_bytes, |offset, buf| {
+            self.read_volume_block(offset, buf.len() as u32, buf)
+                .map_err(|_| RawOpenError::Unreadable)
+        })?;
+        Ok(self)
+    }
     /// Return the raw filp pointer for geometry extraction.
     ///
     /// Only available under Kbuild. The caller (typically the Kbuild
