@@ -1,0 +1,77 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+export PATH=/bin
+set -eu
+umask 077
+fail() { echo "CUT-FAIL: $*"; poweroff -f; }
+mount -t devtmpfs devtmpfs /dev || fail devtmpfs
+mount -t proc proc /proc || fail proc
+mount -t sysfs sysfs /sys || fail sysfs
+mode=
+for word in $(cat /proc/cmdline); do case "$word" in tfs_mode=*) mode=${word#*=};; esac; done
+. /role.env
+links=0
+for p in /sys/class/net/*; do
+    [ "${p##*/}" = lo ] && continue
+    ip address add "192.0.2.$slot/24" dev "${p##*/}" || fail network-address
+    ip link set "${p##*/}" up || fail network-up
+    links=$((links+1))
+done
+[ "$links" = 1 ] || fail 'expected one private NIC'
+ip link set lo up || fail loopback
+mount -t ext4 /dev/vda /state || fail journal-mount
+mkdir -p /run/tidefs/import /state/private
+chmod 0700 /state/private
+printf 'CUT-BOOT %s %s\n' "$slot" "$(cat /proc/sys/kernel/random/boot_id)"
+case "$mode" in
+create|reopen)
+    [ -b /dev/vdb ] || fail pool-disk
+    if [ "$mode" = create ]; then set -- --create; else set --; fi
+    tidefsctl cluster voter "$@" --slot "$slot" --state-dir /state/private/voter \
+        --pool-id "$pool" --dataset-id "$dataset" --root "$genesis" --volume test --devices /dev/vdb \
+        --ca /cert/ca.der --private-key /cert/peer.key --peer-address \
+        192.0.2.1:19201 192.0.2.2:19201 192.0.2.3:19201 --peer-name v1 v2 v3 \
+        --peer-incarnation 1 1 1 --peer-certificate /cert/v1.der /cert/v2.der /cert/v3.der \
+        --holder-service-address "192.0.2.$slot:19202" --holder-service-certificate "/cert/s$slot.der" \
+        --holder-service-incarnation 1 --holder-service-key /cert/service.key \
+        --writer-id "$writer1" "$writer2" "$writer3" --writer-incarnation 1 1 1 \
+        --writer-certificate /cert/w1.der /cert/w2.der /cert/w3.der || fail 'voter exited before scheduled cut'
+    fail 'unexpected clean voter exit'
+    ;;
+write|probe|read)
+    insmod /ublk.ko || fail ublk
+    socket=/state/private/block.sock
+    if [ "$mode" = probe ]; then
+        if tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/probe.log 2>&1; then
+            fail 'lone voter granted a writer'
+        fi
+        cat /probe.log
+        grep -Fxq 'tidefsctl block attach: timed out' /probe.log || fail 'not a quorum refusal'
+        [ ! -S "$socket" ] || fail 'lone voter left a socket'
+        [ ! -e /sys/class/block/ublkb0 ] || fail 'lone voter allocated a disk'
+        echo 'CUT-LONE-REFUSED'
+        poweroff -f
+    fi
+    tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/holder.log 2>&1 &
+    pid=$!
+    i=0
+    until grep -q 'managed block endpoint serving' /holder.log; do
+        if ! kill -0 "$pid" || [ "$i" = 500 ]; then cat /holder.log; fail 'holder not ready'; fi
+        i=$((i+1))
+        sleep 0.1
+    done
+    [ -b /dev/ublkb0 ] && [ "$(cat /sys/class/block/ublkb0/size)" = 131072 ] || fail 'wrong Linux disk size'
+    if [ "$mode" = write ]; then
+        consumer write "$socket" "$count" || { cat /holder.log; fail 'managed ublk write or flush'; }
+    fi
+    consumer read "$socket" "$count" || { cat /holder.log; fail 'managed ublk readback'; }
+    kill -TERM "$pid" || fail 'send clean stop'
+    wait "$pid" || { cat /holder.log; fail 'unclean holder return'; }
+    cat /holder.log
+    grep -q 'writer grant returned at committed index' /holder.log || fail 'unacknowledged return'
+    [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'stale holder endpoint or disk'
+    printf 'CUT-HOLDER-DONE %s\n' "$mode"
+    poweroff -f
+    ;;
+*) fail 'invalid phase';;
+esac

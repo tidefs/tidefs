@@ -304,10 +304,9 @@ does not claim the rest of the measured gap or add a new cache tier.
 
 ### Clustered block: durable recovery and write cost
 
-**Taken — release integration agent:** bind replicated canonical Pool roots
-and the installed writer attachment for the 1,024-block successor readback.
-This does not claim journal write-cost work, RDMA frame serving, or physical
-extent reuse.
+**Taken — release integration agent:** rerun the installed clustered ublk
+all-voter cut on the exact default package. This does not claim journal
+write-cost work, RDMA frame serving, or physical extent reuse.
 
 The voter now owns the labelled Pool in data mode. Its journal and authenticated
 peer stream bind the seed and volume geometry; control-only peers cannot join
@@ -333,10 +332,23 @@ and flushed, stopped cleanly, and returned its grant. After all three voter
 processes restarted, the successor read exact data including the last block
 of the 64 MiB volume, read an untouched hole, and refused an out-of-range
 request. This is a process restart on private file members, not a cut of three
-voter machines. The 1,024-block machine-restart workload and exact-package
-qualification remain open. The standalone `tidefsUblkRuntime` benchmark
-build deliberately does not enable cluster; use the full default package
-for the clustered gate, not the inline fixture or Pool lease.
+voter machines. Use the full default package for the clustered gate, not
+`tidefsUblkRuntime`, the inline fixture or Pool lease.
+
+The [machine-cut test](../validation/clustered-ublk-cut/README.md) passed on
+Linux `7.0.0-44-generic` with the Cargo-built `342e74e92` CLI (SHA-256
+`6946f793291829e85b1b4ea5621dc85e4e50909c1fe32b88020e4999b6b5971a`).
+The holder wrote 1,024 distinct 4 KiB blocks and flushed in 146.691 s, read
+all 1,024 in 15.869 s, and returned its grant. All three live QEMU voters
+were killed without guest shutdown. The first voter reopened its retained
+journal and Pool but could not serve a new writer alone. After all voters
+reopened, a separately enrolled holder on a fresh VM checked every byte in
+15.236 s, the final hole and the bounds refusal, then returned its grant.
+This run used one 1,536 MiB member per voter for a 64 MiB volume. With
+192 MiB members, the CLI failed the 184th write before the cut and each
+member had allocated roughly 186 MiB. The append path stores a full 1 MiB
+chunk per write; the larger test members do not fix that amplification.
+Exact-package qualification and the performance comparison remain open.
 
 A voter can now check an existing ordinary Pool volume before opening its
 journal. The CLI test accepted a populated 64 MiB volume at the expected
@@ -944,7 +956,7 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 | #2713 | Opener-aware delegated stop landed in `d31538c7`; real ublk refused new I/O and held the successor until a separate opener closed. |
 | #2719 | **Taken — session nine:** wire the quorum-authorized RDMA frame source from tidefsctl. The source now distinguishes refusal before SEND from an uncertain provider post, which retains the grant. In two five-kernel RXE runs after leader loss, recall before post sent no RoCEv2 packets; in the other run a timed-out SEND kept the source pinned until it polled the same completion queue. The writer waited for both returns. Coordinate launcher integration with the installed canonical attach owner. This does not cover voter provisioning, writer attachment, or voter transport scheduling; physical RNICs remain unqualified. |
 | #2724 | Managed descriptor custody landed in `098ef91e`/`89937a32`; real ublk recalled a partial client before the successor read exact data. |
-| #2728 | Full CLI routes clustered ublk to the voter quorum; the machine-cut and exact-package gates remain open. |
+| #2728 | Full CLI routes clustered ublk to the voter quorum. The 1,024-block machine cut passed with the Cargo-built CLI; repeat on the exact default package. |
 | #2729 | Avoid rescanning all receipts on a monotonic Pool generation reservation |
 | #2735 | **Taken — session nine:** archived canonical candidate passed the 1,024-block readback before and after the all-voter kernel restart with bounded fresh-majority transport and typed RPC deadlines. Verify on the integrated carrier. Own transport/readcheck failure diagnosis, not canonical Pool provisioning, voter journal format, or installed writer attachment. |
 | #2737 | Numeric `block detach` refuses a quorum-managed ublk slot. Linux tests verify exact I/O after refusal, clean handoff, and successful numeric detach after the same slot is reused for an ordinary device. |

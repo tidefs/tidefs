@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Run the installed clustered ublk CLI on private disks, cutting all voters."""
+import argparse
+from collections import Counter
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import selectors
+import shutil
+import signal
+import socket
+import subprocess as sp
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+WRITERS = [str(n) * 32 for n in (1, 2, 3)]
+DATASET = '34' * 16
+
+
+def require(pred, msg):
+    if not pred:
+        raise RuntimeError(msg)
+
+
+def quiet(*cmd, **kwargs):
+    return sp.run(cmd, check=True, stdout=sp.DEVNULL, **kwargs)
+
+
+def archive(src, dst):
+    names = b'\0'.join(os.fsencode(str(p.relative_to(src))) for p in sorted(src.rglob('*')))
+    with dst.open('xb') as f, sp.Popen(['gzip', '-1'], stdin=sp.PIPE, stdout=f) as gz:
+        sp.run(['cpio', '--null', '--quiet', '-o', '-H', 'newc', '--owner=0:0'], cwd=src,
+               input=names + b'\0', stdout=gz.stdin, check=True)
+        gz.stdin.close()
+        require(gz.wait() == 0, 'archive compression failed')
+
+
+def certificates(out):
+    def run(*cmd):
+        quiet('openssl', *cmd, cwd=out, stderr=sp.DEVNULL)
+    run('req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+        '-nodes', '-days', '7', '-subj', '/CN=disposable TideFS cut test',
+        '-keyout', 'ca.key', '-out', 'ca.pem')
+    run('x509', '-in', 'ca.pem', '-outform', 'DER', '-out', 'ca.der')
+    for serial, name in enumerate([f'{role}{i}' for role in 'vsw' for i in range(1, 4)], 1):
+        run('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+            '-nodes', '-subj', f'/CN={name}', '-keyout', 'leaf.pem', '-out', 'leaf.csr')
+        (out / 'leaf.ext').write_text(f'subjectAltName=DNS:{name}\nextendedKeyUsage=serverAuth,clientAuth\n')
+        run('x509', '-req', '-in', 'leaf.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key',
+            '-set_serial', str(serial), '-days', '7', '-extfile', 'leaf.ext', '-outform', 'DER', '-out', f'{name}.der')
+        run('pkcs8', '-topk8', '-nocrypt', '-in', 'leaf.pem', '-outform', 'DER', '-out', f'{name}.key')
+
+
+def stage(opts, pool, genesis, tmp):
+    base, certs = tmp / 'base', tmp / 'certs'
+    base.mkdir(); certs.mkdir()
+    for name in ('bin', 'dev', 'etc', 'proc', 'sys', 'run', 'state'):
+        (base / name).mkdir()
+    for source, dest in [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
+                         (opts.ublk, 'ublk.ko'), (HERE / 'init', 'init')]:
+        p = base / dest
+        shutil.copyfile(source, p)
+        p.chmod(0o755)
+    for applet in ('sh', 'mount', 'grep', 'cat', 'ip', 'poweroff', 'sleep', 'insmod', 'mkdir', 'chmod'):
+        (base / 'bin' / applet).symlink_to('busybox')
+    quiet('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static', HERE / 'consumer.c',
+          '-o', base / 'bin/consumer')
+    paths = runpy.run_path(str(HERE.parent / 'power-cut/run.py'))['elf_runtime_paths']
+    for lib in paths(opts.cli):
+        p = base / lib.relative_to('/')
+        p.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(lib, p)
+        p.chmod(0o755)
+    base_gz = tmp / 'base.gz'
+    archive(base, base_gz)
+    certificates(certs)
+    for slot in range(1, 7):
+        role = tmp / f'role-{slot}'
+        (role / 'cert').mkdir(parents=True)
+        for p in certs.glob('*.der'):
+            shutil.copyfile(p, role / 'cert' / p.name)
+        if slot <= 3:
+            for k, dest in [(f'v{slot}', 'peer.key'), (f's{slot}', 'service.key')]:
+                shutil.copyfile(certs / f'{k}.key', role / 'cert' / dest)
+        else:
+            writer = slot - 3
+            shutil.copyfile(certs / f'w{writer}.key', role / 'cert/writer.key')
+            config = {
+                'genesis': genesis, 'volume_bytes': 64 << 20, 'ca': '/cert/ca.der',
+                'peers': [{'address': f'192.0.2.{i}:19202', 'name': f's{i}', 'incarnation': 1,
+                           'certificate': f'/cert/s{i}.der'} for i in (1, 2, 3)],
+                'writer_id': WRITERS[writer-1], 'writer_incarnation': 1,
+                'writer_certificate': f'/cert/w{writer}.der', 'writer_key': '/cert/writer.key',
+                'state_dir': '/state/private', 'socket': '/state/private/block.sock',
+            }
+            (role / 'writer.json').write_text(json.dumps(config))
+        (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={DATASET}\ngenesis={genesis}\n'
+                                      f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n')
+        overlay = tmp / f'role-{slot}.gz'
+        archive(role, overlay)
+        with (tmp / f'boot-{slot}.gz').open('xb') as f:
+            for p in (base_gz, overlay):
+                with p.open('rb') as src:
+                    shutil.copyfileobj(src, f)
+
+
+def end(proc, abrupt=False):
+    if proc.poll() is None:
+        proc.kill()
+    status = proc.wait(timeout=10)
+    if abrupt:
+        require(status == -signal.SIGKILL, 'did not cut the live VM')
+
+
+class Lab:
+    def __init__(self, opts, tmp, stack):
+        self.opts, self.tmp, self.stack = opts, tmp, stack
+        self.poll = stack.enter_context(selectors.DefaultSelector())
+        self.vm, self.wire, self.logs, self.lines, self.partial = {}, {}, {}, {}, {}
+        self.mac = {i: bytes((2, 0, 0, 0, 12, i)) for i in range(1, 7)}
+        self.traffic, self.boot_ids = Counter(), set()
+        self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
+
+    def spawn(self, slot, mode):
+        require(slot not in self.vm, 'a disk already has a running VM')
+        guest, switch = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        with guest:
+            self.wire[slot] = self.stack.enter_context(switch)
+            switch.setblocking(False)
+            args = ['qemu-system-x86_64', '-machine', f'q35,accel={self.opts.accel}',
+                    '-cpu', 'host' if self.opts.accel == 'kvm' else 'max', '-smp', '2', '-m', '1152',
+                    '-no-user-config', '-nodefaults', '-display', 'none', '-monitor', 'none',
+                    '-serial', 'stdio', '-no-reboot', '-kernel', str(self.opts.kernel),
+                    '-initrd', str(self.tmp / f'boot-{slot}.gz'), '-append',
+                    f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 tfs_mode={mode}',
+                    '-netdev', f'socket,id=n,fd={guest.fileno()}',
+                    '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}' ]
+            for i, path in enumerate([self.opts.out / f'state-{slot}.raw'] +
+                                     ([self.opts.out / f'pool-{slot}.raw'] if slot <= 3 else [])):
+                require(path.stat().st_ino == self.disks[path], 'test disk replaced')
+                args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
+                         '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
+            p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.DEVNULL,
+                         stdout=sp.PIPE, stderr=sp.STDOUT)
+        self.stack.callback(p.stdout.close)
+        self.stack.callback(end, p)
+        self.vm[slot] = p
+        self.logs[slot] = self.stack.enter_context((self.opts.out / f'{slot}-{mode}.log').open('xb'))
+        self.lines[slot], self.partial[slot] = [], b''
+        self.poll.register(p.stdout, selectors.EVENT_READ, (slot, 'console'))
+        self.poll.register(switch, selectors.EVENT_READ, (slot, 'wire'))
+
+    def take_down(self, slot, cut):
+        p = self.vm.pop(slot)
+        if cut:
+            require(p.poll() is None, f'voter {slot} not live at cut')
+            end(p, abrupt=True)
+            self.logs[slot].write(b'\nHOST: SIGKILL QEMU\n')
+            self.poll.unregister(p.stdout)
+        else:
+            require(p.wait(timeout=5) == 0, f'holder {slot} did not power off cleanly')
+        switch = self.wire.pop(slot)
+        self.poll.unregister(switch)
+        switch.close()
+        self.logs.pop(slot).close()
+
+    def wait(self, what, done, limit, holder=None):
+        deadline = time.monotonic() + limit
+        while not done():
+            remain = deadline - time.monotonic()
+            require(remain > 0, f'timeout: {what}')
+            for key, _ in self.poll.select(remain):
+                slot, kind = key.data
+                if kind == 'wire':
+                    try:
+                        frame = key.fileobj.recv(65535)
+                    except BlockingIOError:
+                        continue
+                    if len(frame) < 14:
+                        continue
+                    for dest, wire in self.wire.items():
+                        if dest == slot or not (frame[0] & 1 or frame[:6] == self.mac[dest]):
+                            continue
+                        try:
+                            wire.send(frame)
+                        except (BlockingIOError, ConnectionRefusedError):
+                            continue
+                        if len(frame) >= 38 and frame[12:14] == b'\x08\x00' and frame[23] == 6:
+                            start = 14 + (frame[14] & 15)*4
+                            ports = [int.from_bytes(frame[start+i:start+i+2], 'big') for i in (0, 2)]
+                            if 19202 in ports:
+                                self.traffic[slot, dest] += 1
+                    continue
+                chunk = os.read(key.fd, 65536)
+                if not chunk:
+                    self.poll.unregister(key.fileobj)
+                    require(slot == holder, f'voter {slot} stopped unexpectedly')
+                    self.take_down(slot, cut=False)
+                    continue
+                self.logs[slot].write(chunk)
+                self.logs[slot].flush()
+                *lines, self.partial[slot] = (self.partial[slot] + chunk).split(b'\n')
+                require(len(self.partial[slot]) <= 65536, 'oversized console line')
+                for line in lines:
+                    msg = line.rstrip(b'\r').decode(errors='replace')
+                    self.lines[slot].append(msg)
+                    require(not any(m in msg for m in ['CUT-FAIL:', 'Kernel panic', 'BUG:']),
+                            f'guest {slot}: {msg}')
+                    if m := re.fullmatch(r'CUT-BOOT (\d+) ([0-9a-f-]{36})', msg):
+                        require(int(m[1]) == slot and m[2] not in self.boot_ids, 'reused boot identity')
+                        self.boot_ids.add(m[2])
+                    if msg.startswith(('CUT-', 'cluster voter ')):
+                        print(f'{slot}: {msg}', flush=True)
+
+    def has(self, slot, text):
+        return any(text in line for line in self.lines.get(slot, ()))
+
+
+def run(opts, tmp):
+    with ExitStack() as stack:
+        lab = Lab(opts, tmp, stack)
+        votes = (1, 2, 3)
+        leader = lambda: next((s for s in votes if lab.has(s, 'confirmed a fresh majority')), None)
+        for s in votes:
+            lab.spawn(s, 'create')
+        lab.wait('initial quorum', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 90)
+        lab.spawn(4, 'write')
+        lab.wait('old writer', lambda: 4 not in lab.vm, 1200, holder=4)
+        require(lab.has(4, f'CUT-EXACT write {opts.blocks} ') and lab.has(4, f'CUT-EXACT read {opts.blocks} ')
+                and lab.has(4, 'CUT-HOLDER-DONE write'), 'no usable old-writer evidence')
+        first = leader()
+        for s in votes:
+            lab.take_down(s, cut=True)
+        print('HOST: all three voter kernels cut', flush=True)
+        for s in votes:
+            lab.lines[s] = []
+        lab.spawn(first, 'reopen')
+        lab.wait('lone listener', lambda: lab.has(first, 'holder service on'), 120)
+        lab.spawn(5, 'probe')
+        lab.wait('lone holder refusal', lambda: 5 not in lab.vm, 90, holder=5)
+        require(lab.has(5, 'CUT-LONE-REFUSED') and not leader() and
+                lab.traffic[5, first] and lab.traffic[first, 5], 'no real lone-voter refusal observed')
+        for s in votes:
+            if s != first:
+                lab.spawn(s, 'reopen')
+        lab.wait('recovered quorum', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 120)
+        lab.spawn(6, 'read')
+        lab.wait('successor', lambda: 6 not in lab.vm, 900, holder=6)
+        require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and lab.has(6, 'CUT-HOLDER-DONE read'),
+                'no usable successor evidence')
+        require(len(lab.boot_ids) == 9, f'expected nine independent Linux boots: {lab.boot_ids}')
+        print(f'PASS: {opts.blocks} exact blocks after all three voter machines restarted', flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('cli', 'seed_test', 'kernel', 'busybox', 'ublk', 'out'):
+        parser.add_argument(name, type=lambda s: Path(s).resolve())
+    parser.add_argument('--blocks', type=int, default=1024, choices=range(1, 1025), metavar='1..1024')
+    parser.add_argument('--member-mib', type=int, default=1536, metavar='96..2048',
+                        help='capacity of each voter member (not the exported volume)')
+    parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
+    opts = parser.parse_args()
+    require(',' not in str(opts.out), 'image paths cannot contain comma')
+    require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
+    # Account for all six journals, three fully populated members, and staging.
+    estimate = ((6 * 384 + 3 * opts.member_mib + 128) << 20) + 10 * opts.cli.stat().st_size
+    require(shutil.disk_usage(opts.out.parent).free > estimate, 'insufficient space for private VM images')
+    os.umask(0o077)
+    opts.out.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(prefix='staging-', dir=opts.out) as temp:
+        tmp = Path(temp)
+        seed = tmp / 'seed'
+        seed.mkdir()
+        quiet(opts.seed_test, '--ignored', '--exact', 'ublk::provision_machine_cut_seed',
+              env={**os.environ, 'TIDEFS_TEST_SEED_DIR': str(seed),
+                   'TIDEFS_TEST_MEMBER_MIB': str(opts.member_mib)})
+        pool, genesis = (seed / 'domain').read_text().split()
+        require(re.fullmatch(r'[0-9a-f]{32}', pool) and re.fullmatch(r'[0-9a-f]{64}', genesis), 'malformed seed domain')
+        for slot in range(1, 7):
+            state = opts.out / f'state-{slot}.raw'
+            with state.open('xb') as f:
+                f.truncate(384 << 20)
+            quiet('mkfs.ext4', '-q', '-F', state)
+            if slot <= 3:
+                pool_disk = opts.out / f'pool-{slot}.raw'
+                quiet('cp', '--sparse=always', seed / 'seed.img', pool_disk)
+        (opts.out / 'domain').write_text(f'{pool}/{DATASET} {genesis}\n')
+        stage(opts, pool, genesis, tmp)
+        with (opts.out / 'sha256.txt').open('x') as out:
+            for p in (opts.cli, opts.seed_test, opts.kernel, opts.ublk, seed / 'seed.img'):
+                with p.open('rb') as f:
+                    print(hashlib.file_digest(f, 'sha256').hexdigest(), p.name, file=out)
+        run(opts, tmp)
+
+
+if __name__ == '__main__':
+    main()

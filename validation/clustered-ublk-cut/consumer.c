@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+
+#define BLOCK 4096
+#define CAPACITY (64 * 1024 * 1024 / BLOCK)
+#define FIRST 2049
+static unsigned char expected[BLOCK], actual[BLOCK];
+static void fail(const char *text, uint64_t block) {
+    fprintf(stderr, "managed block %llu: %s (%s)\n", (unsigned long long)block,
+            text, strerror(errno));
+    exit(1);
+}
+static void transfer(int fd, void *buf, size_t size, int output, uint64_t block) {
+    for (unsigned char *p = buf; size;) {
+        ssize_t n = output ? send(fd, p, size, MSG_NOSIGNAL) : read(fd, p, size);
+        if (n < 0 && errno == EINTR) continue;
+        if (n == 0) errno = EPIPE;
+        if (n <= 0) fail(output ? "send" : "short or missing reply", block);
+        p += n;
+        size -= (size_t)n;
+    }
+}
+static unsigned request(const char *path, unsigned op, uint64_t block) {
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    if (strlen(path) >= sizeof(addr.sun_path)) fail("socket path too long", block);
+    strcpy(addr.sun_path, path);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    struct timeval deadline = {.tv_sec = 10};
+    if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &deadline, sizeof(deadline)) ||
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &deadline, sizeof(deadline)) ||
+        connect(fd, (struct sockaddr *)&addr, sizeof(addr))) fail("connect", block);
+    unsigned char header[9] = {(unsigned char)op};
+    for (unsigned i = 0; i < 8; ++i) header[1+i] = (unsigned char)(block >> (i*8));
+    transfer(fd, header, sizeof(header), 1, block);
+    if (op == 2) transfer(fd, expected, BLOCK, 1, block);
+    unsigned char status[4];
+    transfer(fd, status, sizeof(status), 0, block);
+    unsigned code = 0;
+    for (unsigned i = 0; i < 4; ++i) code |= (unsigned)status[i] << (8*i);
+    if (!code && op == 1) transfer(fd, actual, BLOCK, 0, block);
+    if (close(fd)) fail("close", block);
+    return code;
+}
+static void pattern(uint64_t block) {
+    uint64_t s = block ^ UINT64_C(0xefba9eb2872acd30);
+    for (unsigned i = 0; i < BLOCK; ++i) {
+        s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+        expected[i] = (unsigned char)s;
+    }
+}
+static void check(const char *path, uint64_t block, int write) {
+    pattern(block);
+    unsigned code = request(path, write ? 2 : 1, block);
+    if (code) { errno = (int)code; fail("request refused", block); }
+    if (!write && memcmp(actual, expected, BLOCK)) { errno = EILSEQ; fail("readback differs", block); }
+}
+int main(int argc, char **argv) {
+    if (argc != 4 || (strcmp(argv[1], "write") && strcmp(argv[1], "read"))) return 2;
+    int write = !strcmp(argv[1], "write");
+    const char *path = argv[2];
+    char *end;
+    unsigned long count = strtoul(argv[3], &end, 10);
+    if (!count || count > 1024 || *end) return 2;
+    struct timespec start, done;
+    if (clock_gettime(CLOCK_MONOTONIC, &start)) return 2;
+    for (unsigned long i = 0; i < count; ++i) {
+        check(path, FIRST+i, write);
+        if ((i+1) % 128 == 0) { printf("CUT-PROGRESS %s %lu\n", argv[1], i+1); fflush(stdout); }
+    }
+    if (write) {
+        unsigned code = request(path, 3, 0);
+        if (code) { errno = (int)code; fail("flush refused", 0); }
+    } else {
+        memset(expected, 0, BLOCK);
+        if (request(path, 1, CAPACITY-1) || memcmp(actual, expected, BLOCK)) fail("last block is not a hole", CAPACITY-1);
+        if (request(path, 1, CAPACITY) != EINVAL) fail("past end did not return EINVAL", CAPACITY);
+    }
+    if (clock_gettime(CLOCK_MONOTONIC, &done)) return 2;
+    printf("CUT-EXACT %s %lu %.3f\n", argv[1], count,
+           (double)(done.tv_sec-start.tv_sec) + (done.tv_nsec-start.tv_nsec)/1e9);
+    return 0;
+}
