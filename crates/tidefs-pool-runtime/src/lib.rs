@@ -3620,6 +3620,7 @@ mod tests {
 
         let mut a = pool.open_volume_export("alpha").unwrap();
         let mut b = pool.open_volume_export("beta").unwrap();
+        let before = pool.physical_capacity().unwrap();
         let one = a.commit_bound(&pool, 1, 1).unwrap();
         assert!(one > chunk);
         pool.pool_mut().set_low_watermark_bytes(free - 2 * one);
@@ -3628,6 +3629,11 @@ mod tests {
         let blocks = chunk / 4096;
         b.write_blocks(&pool, 0, &[3; 4096]).unwrap();
         assert_eq!(pool.pending_payload.total(), 2 * one);
+        let held = pool.physical_capacity().unwrap();
+        assert_eq!(before.available_bytes - held.available_bytes, 2 * one);
+        assert_eq!(held.total_bytes, before.total_bytes);
+        assert_eq!(held.used_bytes, before.used_bytes);
+        assert_eq!(held.object_count, before.object_count);
         // A request crossing two chunks must not change its already-dirty prefix on failure.
         assert!(matches!(
             b.write_blocks(&pool, blocks - 1, &[4; 8192]),
@@ -3640,6 +3646,10 @@ mod tests {
         ));
         a.zero_blocks(&pool, 0, blocks).unwrap();
         assert_eq!(pool.pending_payload.total(), one);
+        assert_eq!(
+            pool.physical_capacity().unwrap().available_bytes,
+            before.available_bytes - one
+        );
         b.write_blocks(&pool, blocks - 1, &[4; 8192]).unwrap();
         drop(a);
         assert_eq!(
@@ -3708,6 +3718,9 @@ mod tests {
 
         let mut competing = owner.open_volume("vol").unwrap();
         competing.write_blocks(&owner, 0, &[7; 4096]).unwrap();
+        let capacity_with_claim = owner.physical_capacity().unwrap();
+        assert!(capacity_with_claim.available_bytes < capacity_before.available_bytes);
+        assert_eq!(capacity_with_claim.used_bytes, capacity_before.used_bytes);
         assert!(matches!(
             competing.flush(&mut owner),
             Err(PoolRuntimeError::VolumeExportActive { dataset_id, .. })
@@ -3728,6 +3741,10 @@ mod tests {
             ));
         }
         assert_eq!(*owner.dataset_root(volume_id).unwrap(), root_before);
+        // A refused publish and refused admin operations neither consume the
+        // held space nor return it while the writer still owns dirty data.
+        assert_eq!(owner.physical_capacity().unwrap(), capacity_with_claim);
+        drop(competing);
         assert_eq!(owner.physical_capacity().unwrap(), capacity_before);
         assert_eq!(owner.pending_volume_reclaim_objects(), reclaim_before);
         assert!(owner.dataset_catalog().contains("vol"));
