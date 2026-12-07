@@ -1000,6 +1000,16 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+At `5b19f6a8`, two paired runs on Linux 7.0.0-44 measured 160 direct 4 KiB
+overwrites each, one `fsync` after every write. Both used fresh 64 MiB block
+devices, backed by equivalent 1 GiB files on the same host and loop device.
+Named ublk managed 13.8–14.1 durable ops/s (p95 91.5–100.2 ms); the OpenZFS
+zvol (`sync=standard`, 4 KiB blocks, no compression) managed 596.7–599.7
+ops/s (p95 1.86–2.08 ms). TideFS completed about 40 backing-device flushes
+per measured operation, versus about one for OpenZFS. Both reopened with
+all 32 overwritten pages and a separate guard exact. This is a fixed, short
+workload, not a sustained-reuse test or a power cut.
+
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
 | Origin | Carry-forward work |
