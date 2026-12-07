@@ -217,6 +217,12 @@ Each row names a concrete concern to check against current `master` before doing
 
 ### Local pool lifecycle, retention and jobs
 
+**Taken — local operator delivery:** expose the root filesystem under the
+bare pool name, preserve hierarchical dataset names, and mount newly created
+filesystems by default with the option to leave them unmounted. This covers
+the ordinary local `tidefsctl` dataset commands and FUSE mount lifetime, not
+volume export, idle reclaim, writeback performance, or device lifecycle.
+
 | Origin | Carry-forward work |
 | --- | --- |
 | #2650 | mount: export and reimport administratively offline pools cleanly |
