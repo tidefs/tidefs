@@ -1819,6 +1819,19 @@ fn full_ublk_reclaim(
 #[test]
 #[ignore = "requires isolated Linux ublk with O_DIRECT and local TMPDIR"]
 fn bounded_reclaim_keeps_an_indexed_ublk_volume_writable_without_retry() {
+    bounded_reclaim_reuses_indexed_volume(LocalPool::create_reclaimable, false);
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk with O_DIRECT and local TMPDIR"]
+fn bounded_reclaim_keeps_an_indexed_replayable_ublk_volume_writable_without_retry() {
+    bounded_reclaim_reuses_indexed_volume(LocalPool::create_replayable, true);
+}
+
+fn bounded_reclaim_reuses_indexed_volume(
+    create: fn(&Path, MemberIdentity, u64) -> Result<LocalPool, tidefs_local_member::Error>,
+    write_through: bool,
+) {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     use tidefs_local_member::MemberReader;
     assert_eq!(
@@ -1831,7 +1844,7 @@ fn bounded_reclaim_keeps_an_indexed_ublk_volume_writable_without_retry() {
     struct Page([u8; B]);
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
-    let mut pool = LocalPool::create_reclaimable(&path, ID, 4 * 1024 * 1024).unwrap();
+    let mut pool = create(&path, ID, 4 * 1024 * 1024).unwrap();
     pool.create_volume(VOL, 8 * 1024 * 1024).unwrap();
     // Eight writes of 32 KiB create a map too large to fit one leaf.
     let seed = [0x73; B];
@@ -1866,7 +1879,11 @@ fn bounded_reclaim_keeps_an_indexed_ublk_volume_writable_without_retry() {
         direct.sync_all().unwrap();
         expected[slot] = byte;
     }
-    assert!(flushes(&sys) >= before + N as u64);
+    if write_through {
+        assert_eq!(flushes(&sys), before);
+    } else {
+        assert!(flushes(&sys) >= before + N as u64);
+    }
     for (i, byte) in expected.into_iter().enumerate() {
         direct.read_exact_at(&mut source.0, (i * B) as u64).unwrap();
         assert_eq!(source.0, [byte; B]);
