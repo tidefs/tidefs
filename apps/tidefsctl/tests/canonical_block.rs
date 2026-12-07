@@ -2100,3 +2100,61 @@ fn canonical_block_recovers_128_flushed_writes_beyond_one_map() {
     drop(dev);
     stop_export(owner);
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk with local TMPDIR"]
+fn range_reclaim_before_discard() {
+    reclaim_range(libc::_IO(0x12, 119)); // BLKDISCARD
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk with local TMPDIR"]
+fn range_reclaim_before_zeroout() {
+    reclaim_range(libc::_IO(0x12, 127)); // BLKZEROOUT
+}
+
+fn reclaim_range(request: libc::Ioctl) {
+    use std::os::fd::AsRawFd;
+    use tidefs_canonical_frame::FRAME_BYTES;
+    use tidefs_local_member::MemberReader;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let size = 2 * LABEL_AREA_BYTES + 34 * FRAME_BYTES as u64;
+    let mut pool = LocalPool::create_reclaimable(&path, ID, size).unwrap();
+    pool.create_volume(VOL, 16384).unwrap();
+    // Fill the append suffix, leaving obsolete versions outside both retained roots.
+    let mut expected = [0u8; 3 * 4096];
+    for value in 1..=4 {
+        expected.fill(value);
+        pool.write_volume(VOL, 0, &expected).unwrap();
+    }
+    let view = pool.view().unwrap();
+    assert_eq!(view.remaining_append_bytes(), 0);
+    let floor = view.stamp().generation.get();
+    drop(pool);
+    let (server, dev, _) = attach(&path, floor);
+    let range = [4096u64, 4096];
+    // SAFETY: both Linux block ioctls read two u64s from the live array; dev is
+    // the writable disk whose identity was established by this export.
+    let rc = unsafe { libc::ioctl(dev.as_raw_fd(), request, range.as_ptr()) };
+    let result = if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    };
+    if result.is_ok() {
+        dev.sync_all().unwrap();
+    }
+    drop(dev);
+    stop_export(server);
+    result.expect("the first range request must reuse the obsolete slots without retry");
+    expected[4096..8192].fill(0);
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let view = reader.recover_pool(floor + 2).unwrap();
+    assert_eq!(view.stamp().generation.get(), floor + 2);
+    assert_eq!(view.read_volume(VOL, 0, expected.len()).unwrap(), expected);
+}
