@@ -3244,7 +3244,7 @@ license = "MIT"
             "benchmarking/fio/common/global.inc",
             "traces/golden/smoke_churn/pool_trace.jsonl",
             "validation/seed-corpus/fsx-seeds.txt",
-            "crates/tidefs-witness-set/tests/witness_convergence_fix.patch",
+            "nix/vm/xfstests-atime-capture.patch",
         ] {
             assert!(
                 should_scan_provenance_file(rel_path),
@@ -3284,18 +3284,13 @@ license = "MIT"
 
     #[test]
     fn file_local_provenance_flags_patch_comment_spdx_marker() {
+        let path = "nix/vm/example.patch";
         let text = "+// SPDX-License-Identifier: Apache-2.0\n";
-        let markers = collect_file_local_provenance_markers(
-            "crates/tidefs-witness-set/tests/witness_convergence_fix.patch",
-            text,
-        );
+        let markers = collect_file_local_provenance_markers(path, text);
 
         assert_eq!(markers.len(), 1);
         assert_eq!(markers[0].kind, ProvenanceMarkerKind::SpdxLicense);
-        assert!(!is_registered_provenance_marker(
-            "crates/tidefs-witness-set/tests/witness_convergence_fix.patch",
-            &markers[0],
-        ));
+        assert!(!is_registered_provenance_marker(path, &markers[0]));
     }
 
     #[test]
