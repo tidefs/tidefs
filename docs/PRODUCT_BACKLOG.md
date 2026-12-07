@@ -723,13 +723,28 @@ Neither the read nor the write result qualifies extending this carrier. Split
 sync and receipt costs before changing the healthy path. Do not remove strict
 receipt validation to make a degraded open or benchmark succeed.
 
-**Taken — adaptive pool delivery:** avoid writing off-target EC tombstones
-for keys already absent on standalone, Pool-bound raw members. A traced
-four-write FUSE run on `2f61a239` issued 616 member sync calls for `2+1`
-versus 436 for three-way replication; each read back exact bytes. Keep
-publication barriers, real stale-shard deletion and all other delete paths
-unchanged. Scope is the immediate EC placement cleanup, not general FUSE
-batching, raw reuse, or degraded EC reads/rebuild.
+Immediate EC placement no longer appends off-target tombstones for keys
+already absent on standalone, Pool-bound raw members. In a release-profile
+pair from `d242f50a`, ordinary Linux FUSE on three regular-file members
+issued 436 instead of 616 member sync calls and 1,397 instead of 2,117 member
+write calls across four 1 MiB writes, each with file fsync, plus directory
+fsync. Both builds exported and reopened read-only and returned exact bytes
+on both read passes. These are traced calls, not elapsed-time or physical
+I/O estimates. A focused raw-member test also deleted a real stale shard,
+verified no write for an absent shard, and reopened the same receipt and
+payload. The change does not relax receipt publication or degraded reads.
+The shared-space owner still needs the integrated four-member run in both
+sync orders.
+
+In three untraced alternating runs of the 16 MiB comparison above, the
+patched TideFS build reached 0.831 / 0.798 / 0.715 MiB/s for write plus fsync
+versus 13.331 / 14.198 / 7.488 MiB/s for OpenZFS (median-run p95 2,028 ms
+versus 255 ms). First-read throughput after reopen was 48.057 / 39.313 /
+27.973 MiB/s versus 715.953 / 662.460 / 686.089 MiB/s; the warm run was
+48.099 / 40.141 / 39.384 versus 1,502.494 / 1,259.267 / 1,623.500 MiB/s.
+Every byte verified. OpenZFS varied between runs; the gap still misses the
+target. The first-read phase did not flush host storage caches, and the
+comparison does not qualify degraded availability or power-loss recovery.
 
 A local two-member mirror can export and reimport with one member
 administratively offline. On `b4f7fb1`, the installed CLI and Linux FUSE
