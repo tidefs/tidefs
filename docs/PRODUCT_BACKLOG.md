@@ -396,9 +396,13 @@ the number or order of writes. All blocks verified in three alternating
 The commit-marker sync fell from 2.22 to 0.87 ms on average, while the
 log-tail sync fell from 2.46 to 2.29 ms. The faster variant is still 2.5×
 behind OpenZFS in throughput. This was an interposed syscall diagnostic,
-not a product change or a crash test of `fdatasync`. Keep the commit marker
-durable until the canonical Pool apply path can recover its exact committed
-position without it.
+not a product change. In a separate five-kernel run with the same
+substitution, all three voters recorded at least 1,024 completed commit
+syncs. After the writer returned, all three voter kernels were killed and
+reopened on the same members. A fresh Linux ublk successor verified all
+1,024 blocks. This did not cut an in-progress sync or interrupt host power.
+Keep the commit marker durable until the canonical Pool apply path can
+recover its exact committed position without it.
 
 ## Work carried forward
 
