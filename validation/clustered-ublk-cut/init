@@ -72,7 +72,7 @@ create|reopen|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|probe|read|read-cut|read-leader-cut|read-minority|read-handoff|read-drain|handoff|withdraw|drain-waiter)
+write|probe|read|read-cut|read-leader-cut|read-minority|read-warm-minority|read-handoff|read-drain|handoff|withdraw|drain-waiter)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ]; then
@@ -115,7 +115,10 @@ write|probe|read|read-cut|read-leader-cut|read-minority|read-handoff|read-drain|
         i=$((i+1))
         sleep 0.1
     done
-    [ -b /dev/ublkb0 ] && [ "$(cat /sys/class/block/ublkb0/size)" = 131072 ] || fail 'wrong Linux disk size'
+    if ! { [ -b /dev/ublkb0 ] && [ "$(cat /sys/class/block/ublkb0/size)" = 131072 ]; }; then
+        cat /holder.log
+        fail 'wrong Linux disk size'
+    fi
     if [ "$mode" = read-cut ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
         echo 'CUT-FAULT-ARM'
@@ -138,13 +141,24 @@ write|probe|read|read-cut|read-leader-cut|read-minority|read-handoff|read-drain|
         echo 'CUT-WRITER-BUSY'
         poweroff -f
     fi
-    if [ "$mode" = read-leader-cut ] || [ "$mode" = read-minority ]; then
-        consumer read-one "$socket" 1 || { cat /holder.log; fail 'pre-cut exact read'; }
-        echo 'CUT-LEADER-ARM'
+    if [ "$mode" = read-warm-minority ]; then
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        consumer read-sweep "$socket" "$count" || { cat /holder.log; fail 'exact cold sweep'; }
+        echo 'CUT-CACHE-PRIMED'
+        IFS= read -r action </dev/ttyS0 || fail 'missing warm read command'
+        [ "$action" = READ-WARM ] || fail 'invalid warm read command'
+        consumer read-sweep "$socket" "$count" || { cat /holder.log; fail 'exact warm sweep'; }
+        echo 'CUT-CACHE-WARM'
+    fi
+    if [ "$mode" = read-leader-cut ] || [ "$mode" = read-minority ] || [ "$mode" = read-warm-minority ]; then
+        if [ "$mode" != read-warm-minority ]; then
+            consumer read-one "$socket" 1 || { cat /holder.log; fail 'pre-cut exact read'; }
+            echo 'CUT-LEADER-ARM'
+        fi
         IFS= read -r action </dev/ttyS0 || fail 'missing post-cut read command'
-        if [ "$mode" = read-minority ]; then
+        if [ "$mode" = read-minority ] || [ "$mode" = read-warm-minority ]; then
             [ "$action" = READ-IN-MINORITY ] || fail 'invalid minority read command'
-            consumer refuse "$socket" "$count" || { cat /holder.log; fail 'minority cold read did not refuse'; }
+            consumer refuse "$socket" "$count" || { cat /holder.log; fail 'minority read did not refuse'; }
             cat /holder.log
             ! grep -q 'reader grant returned' /holder.log || fail 'reader returned without quorum'
             echo 'CUT-MINORITY-REFUSED'

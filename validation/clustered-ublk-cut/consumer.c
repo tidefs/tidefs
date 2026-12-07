@@ -59,6 +59,12 @@ static unsigned request(const char *path, unsigned op, uint64_t block) {
     unsigned code = 0;
     for (unsigned i = 0; i < 4; ++i) code |= (unsigned)status[i] << (8*i);
     if (!code && op == 1 && !fault_read) transfer(fd, actual, BLOCK, 0, block);
+    if (fault_read && code == EIO) {
+        unsigned char byte;
+        ssize_t n;
+        do { n = read(fd, &byte, 1); } while (n < 0 && errno == EINTR);
+        if (n != 0) fail("fault reply did not end without payload", block);
+    }
     if (close(fd)) fail("close", block);
     return code;
 }
@@ -79,7 +85,8 @@ int main(int argc, char **argv) {
     if (argc != 4) return 2;
     fault_read = !strcmp(argv[1], "refuse");
     int one = !strcmp(argv[1], "read-one");
-    if (!fault_read && !one && strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;
+    int sweep = !strcmp(argv[1], "read-sweep");
+    if (!fault_read && !one && !sweep && strcmp(argv[1], "write") && strcmp(argv[1], "read")) return 2;
     int write = !strcmp(argv[1], "write");
     const char *path = argv[2];
     char *end;
@@ -87,7 +94,7 @@ int main(int argc, char **argv) {
     if (!count || count > 1024 || *end) return 2;
     if (fault_read) {
         if (request(path, 1, FIRST + count - 1) != EIO) return 1;
-        puts("CUT-COLD-REFUSED");
+        printf("CUT-COLD-REFUSED\nCUT-REFUSED-BLOCK %lu\n", count);
         return 0;
     }
     if (one) {
@@ -104,7 +111,7 @@ int main(int argc, char **argv) {
     if (write) {
         unsigned code = request(path, 3, 0);
         if (code) { errno = (int)code; fail("flush refused", 0); }
-    } else {
+    } else if (!sweep) {
         memset(expected, 0, BLOCK);
         if (request(path, 1, CAPACITY-1) || memcmp(actual, expected, BLOCK)) fail("last block is not a hole", CAPACITY-1);
         if (request(path, 1, CAPACITY) != EINVAL) fail("past end did not return EINVAL", CAPACITY);
