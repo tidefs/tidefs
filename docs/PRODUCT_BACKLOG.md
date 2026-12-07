@@ -619,6 +619,18 @@ The FUSE-to-native regression also passed. This is development evidence, not
 an exact Nix release build or a performance result. M3 still requires writes
 and flush through the native controller, then ublk reopen of the same volume.
 
+### M3: native block write and canonical publication
+
+**Taken — release integration agent:** make the native block controller
+write and flush one named canonical volume, then recover the same bytes via
+ublk. Start with the shared append-only publication seam (frame encoding,
+allocator suffix, descriptor pair, and sync order); retain the existing
+userspace writer and exact recovery gates as regression checks. Scope: the
+portable canonical-frame library, local-member publication call sites,
+native block write/flush, and the same-member Linux test. Do not fork the
+allocator, switch to the legacy raw member exporter, or cover clustered,
+ordinary Pool, or FPGA writers in this slice.
+
 ### Clustered block: durable recovery and write cost
 
 The voter now owns the labelled Pool in data mode. Its journal and authenticated
