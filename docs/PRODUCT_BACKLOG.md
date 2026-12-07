@@ -644,12 +644,20 @@ member capacities without reopening, then recover the acknowledged live and
 snapshot bytes after a power cut. This does not take over upper-layer write
 admission, either carrier's performance work, or clustered quorum recovery.
 
-Session three is implementing the allocator transition: the raw checkpoint
-chooses a writable range outside all inputs to the previous selection, and
-both selectors must durably move before the owner can append there. The first
-exercise will repeatedly allocate from physical gaps without moving retained
-payloads. This does not claim semantic retirement of ordinary volume chunks
-or change named-volume FLUSH publication.
+`aa2479db` makes the raw checkpoint select a write range outside the prior
+inventory, replay prefix, stop header and retained locations. Its two verified
+selector writes precede successor appends; each window has its own record
+epoch. The raw-member test in `3a8f5047` wrote 6,662,054 framed bytes through
+29 windows on a 1,331,200-byte member, repeatedly returned to lower addresses,
+and reopened with the live guard and an exact held predecessor. It also
+refused an old-window frame with the expected record sequence. This test
+rotated obsolete reclaim metadata, not filesystem or volume payloads.
+Five ordinary FUSE lifecycle and two named ublk recovery tests passed; the
+ublk exhaustion case still refused overwrite 60 and recovered the last flush.
+The full object-store suite had the same four failures as its unmodified
+base. No guest power cut or performance qualification was run. Connect
+semantic and placement retirement and schedule checkpoint work under ordinary
+load before claiming a stable-capacity operator path.
 
 `fac1194b` binds each ordinary Pool commit to the recovered per-member
 record sequence rather than a byte offset that could move backwards on reuse.
