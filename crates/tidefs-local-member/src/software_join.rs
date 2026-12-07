@@ -139,10 +139,11 @@ impl JoinedMember {
         &mut self,
         scanned: &crate::root::RetainedRoots,
     ) -> Result<(), Error> {
-        let member = &mut self.session.writer.member;
-        member.prepare_takeover(scanned)?;
-        member.replay_frames = false;
-        Ok(())
+        self.session.writer.member.prepare_takeover(scanned)
+    }
+
+    pub(crate) fn finish_cold_reads(&mut self) {
+        self.session.writer.member.replay_frames = false;
     }
 
     pub(crate) fn incarnation(&self) -> NonZeroU64 {

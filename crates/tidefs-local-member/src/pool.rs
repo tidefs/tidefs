@@ -789,6 +789,10 @@ impl PendingTakeover {
             let (stamp, roots) = owner.member.head.ok_or(Error::NoPublishedRoot)?;
             let after = owner.member.reader().retained_roots(generation.get())?;
             after.check_takeover(&scanned, RecoveredRoot { stamp, roots })?;
+            // The new seal has now displaced any torn successor. Do not
+            // switch to held header scans while one can still masquerade as
+            // that successor during replay planning.
+            owner.member.finish_cold_reads();
             let view = owner.member.reader().verify_retained(&after)?;
             if view.first_free != owner.member.next {
                 return Err(Error::InvalidAllocation);
@@ -809,6 +813,7 @@ impl PendingTakeover {
         // The takeover generation also consumes the abandoned writer's next
         // logical revision. Never return an owner before both slots acknowledge it.
         let stamp = publish(&mut writer, roots)?;
+        writer.finish_cold_reads();
         // Descriptor readback attests sectors, not the children they reference.
         // Final verification is read-only. Never roll back a visible successor.
         let verify = || {
