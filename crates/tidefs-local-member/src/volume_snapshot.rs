@@ -145,10 +145,10 @@ impl PoolView<'_> {
         let Dataset::Volume(v) = v else {
             return Err(Error::ExpectedVolume);
         };
-        range(v.capacity, offset, len)?;
+        let end = range(v.capacity, offset, len)?;
         // A hole must be bound to the captured map, not the current catalog.
         if self.reader.read_frame(&self.root.roots.lifecycle)? != encode_snapshots(&self.snapshots)?
-            || self.reader.read_frame(&v.manifest)? != encode_map(&v.chunks)?
+            || !v.verify_map(self.reader, offset, end)?
         {
             return Err(Error::InvalidVolume);
         }

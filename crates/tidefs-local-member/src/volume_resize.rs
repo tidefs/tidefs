@@ -84,7 +84,9 @@ impl LocalPool {
         let change = include!("resize_admission.inc");
         let frames = match change {
             Change::Catalog => 2,
-            Change::Extend { .. } => 4,
+            Change::Extend { ordinal, .. } => {
+                3 + MapEdit::plan(volume, std::iter::empty(), ordinal..=ordinal).frames() as u64
+            }
         };
         let pending = PendingTakeover {
             root: view.root,
@@ -134,9 +136,12 @@ impl LocalPool {
                 .member
                 .persist_frame(key(id, Kind::Data, ordinal, g), &bytes)?;
             v.chunks.insert(ordinal, p);
-            v.manifest = self
-                .member
-                .persist_frame(key(id, Kind::Metadata, 0, g), &encode_map(&v.chunks)?)?;
+            MapEdit::plan(v, std::iter::empty(), ordinal..=ordinal).persist(
+                v,
+                id,
+                g,
+                |k, bytes| self.member.persist_frame(k, bytes),
+            )?;
         }
         v.capacity = capacity;
         self.commit(edit)

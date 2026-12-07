@@ -19,6 +19,6 @@ Proof. destruct t,c,m,d,ok;cbn;intuition congruence. Qed.
 Theorem data_exact t c m d ok : read t c m d ok=Data <-> t=true /\ c=true /\ m=true /\ d=true /\ ok=true.
 Proof. destruct t,c,m,d,ok;cbn;intuition congruence. Qed.
 Local Open Scope string_scope.
-Definition code:=gate_with (fun a b=>a++" && "++b) "reader.read_frame(&root.roots.catalog)? == catalog_bytes" "reader.read_frame(&v.manifest)? == encode_map(&v.chunks)?".
+Definition code:=gate_with (fun a b=>a++" && "++b) "reader.read_frame(&root.roots.catalog)? == catalog_bytes" "v.verify_map(reader, offset, end)?".
 Set Printing Width 1000.
 Redirect "volume-read-binding" Eval vm_compute in code.
