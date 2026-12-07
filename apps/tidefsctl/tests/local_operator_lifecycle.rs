@@ -414,12 +414,21 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "names");
     json(pool.create().arg("--mountpoint").arg(&pool.mount));
-    for path in ["abc", "root/abc", "root/abc/grandchild"] {
+    let child = format!("{}/root/abc", pool.name);
+    let created = json(ctl().args(["filesystem", "create", &child]));
+    let mount = PathBuf::from(created["mountpoint"].as_str().expect("mounted on create"));
+    let marker = mount.join("child.txt");
+    fs::write(&marker, b"independent child").unwrap();
+    File::open(&marker).unwrap().sync_all().unwrap();
+    assert!(!pool.mount.join("child.txt").exists());
+    assert_eq!(fs::read(&marker).unwrap(), b"independent child");
+    for path in ["abc", "root/abc/grandchild"] {
         let target = format!("{}/{path}", pool.name);
-        json(ctl().args(["filesystem", "create", &target]));
+        let unmounted = json(ctl().args(["filesystem", "create", &target, "--no-mount"]));
+        assert!(unmounted["mountpoint"].is_null());
     }
     json(ctl().args(["filesystem", "get", &pool.name, "access.readonly"]));
-    let verify_names = |devices: bool| {
+    let verify_names = |pool: &Pool, devices: bool| {
         let mut command = ctl();
         command.args(["dataset", "list", "--pool", &pool.name]);
         if devices {
@@ -440,11 +449,51 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
                 "{listed}"
             );
         }
+        assert!(
+            rows.iter()
+                .any(|row| row["path"] == "abc" && row["mountpoint"].is_null()),
+            "{listed}"
+        );
+        if !devices {
+            assert!(
+                rows.iter()
+                    .any(|row| row["path"] == "root/abc"
+                        && row["mountpoint"] == mount.to_str().unwrap()),
+                "{listed}"
+            );
+        }
     };
-    verify_names(false);
+    verify_names(&pool, false);
+    let manual = work.path().join("manual");
+    fs::create_dir(&manual).unwrap();
+    let mounted = success(
+        ctl()
+            .args(["pool", "mount", &pool.name])
+            .arg(&manual)
+            .args(["--filesystem", "abc", "--devices"])
+            .arg(&pool.member)
+            .output()
+            .unwrap(),
+    );
+    assert!(String::from_utf8_lossy(&mounted).contains(manual.to_str().unwrap()));
+    let manual_marker = manual.join("manual.txt");
+    fs::write(&manual_marker, b"another child").unwrap();
+    File::open(&manual_marker).unwrap().sync_all().unwrap();
+    assert!(!mount.join("manual.txt").exists());
     pool.export();
-    verify_names(true);
+    assert!(!marker.exists());
+    assert!(!manual_marker.exists());
+    verify_names(&pool, true);
+    pool.mount_again(&[]);
+    verify_names(&pool, false);
+    assert_eq!(fs::read(&marker).unwrap(), b"independent child");
+    assert!(!manual_marker.exists());
+    pool.export();
     pool.mount_again(&["--filesystem", "root/abc"]);
+    assert_eq!(
+        fs::read(pool.mount.join("child.txt")).unwrap(),
+        b"independent child"
+    );
     let listed = json(ctl().args(["dataset", "list", "--pool", &pool.name]));
     let rows = listed["items"].as_array().unwrap();
     assert!(
