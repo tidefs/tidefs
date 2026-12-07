@@ -90,3 +90,19 @@ syncs another file, scrubs the Pool, and exports. A fresh read-only mount
 must return all three files exactly and export cleanly. The scratch image
 captured before recovery is retained for diagnosis. This is a guest loss
 at a controlled publication boundary, not a physical power-loss test.
+
+## Ordinary mirrored Pool: guest loss after both carriers sync
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --mixed-mirror
+```
+
+This test needs KVM, a statically linked BusyBox, and an uncompressed ublk
+module for the supplied kernel. Use a CLI with ordinary FUSE and named block
+support. Each sync order gets its own pair of blank 128 MiB virtio disks.
+With both descriptors open, the consumer syncs a sparse file and an 8 MiB
+volume through one imported Pool, then syncs the directory. At that marker
+the host kills QEMU, not just the owner. A new kernel checks all bytes on
+both carriers, writes a new page to each, syncs and exports. A third boot
+checks the new data and original guards. This tests acknowledged writes on
+a healthy mirror, not a cut inside publication or a physical power failure.

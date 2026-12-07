@@ -49,7 +49,11 @@ def stage(opts, dst):
             (out / name).mkdir()
         files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
                  (here / 'init', 'init')]
-        if opts.ordinary_fuse:
+        if opts.mixed_mirror:
+            files.extend([(here / 'mixed-mirror', 'mixed-mirror'), (opts.ublk, 'ublk.ko')])
+            (out / 'test-key').write_text(os.urandom(32).hex())
+            injector = None
+        elif opts.ordinary_fuse:
             files.append((here / 'ordinary-fuse', 'ordinary-fuse'))
             injector = 'checkpoint-cut'
         else:
@@ -59,10 +63,12 @@ def stage(opts, dst):
             shutil.copyfile(candidate, out / name)
             (out / name).chmod(0o755)
         (out / 'bin/sh').symlink_to('busybox')
-        run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static', here / 'consumer.c',
+        source = 'mixed-consumer.c' if opts.mixed_mirror else 'consumer.c'
+        run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static', here / source,
             '-o', out / 'bin/m2-consumer')
-        run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
-            here / f'{injector}.c', '-o', out / f'{injector}.so', '-ldl')
+        if injector:
+            run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
+                here / f'{injector}.c', '-o', out / f'{injector}.so', '-ldl')
         for source in elf_runtime_paths(opts.cli):
             lib = out / source.relative_to('/')
             lib.parent.mkdir(parents=True, exist_ok=True)
@@ -76,15 +82,19 @@ def stage(opts, dst):
         run('gzip', '-1', dst / 'boot.cpio')
 
 
-def boot(opts, mode, disk, cut_when=(), expect=(), forbid=()):
+def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), mirror=None):
     dst = opts.artifacts
-    argv = ['qemu-system-x86_64', '-machine', 'q35,accel=tcg', '-cpu', 'max',
+    machine, cpu = ('q35,accel=kvm', 'host') if mirror else ('q35,accel=tcg', 'max')
+    argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
             '-nic', 'none', '-monitor', 'none', '-serial', 'stdio', '-no-reboot',
             '-kernel', opts.kernel, '-initrd', dst / 'boot.cpio.gz',
             '-append', f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 tidefs_m2={mode}',
             '-drive', f'if=none,id=a,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=a,serial=tidefs-m2-test']
+    if mirror:
+        argv.extend(['-drive', f'if=none,id=b,format=raw,file={mirror},cache=none',
+                     '-device', 'virtio-blk-pci,drive=b,serial=tidefs-mirror-b'])
     seen = []
     with sp.Popen(argv, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm, \
             (dst / f'{mode}.console').open('xb') as log, selectors.DefaultSelector() as poll:
@@ -154,21 +164,40 @@ def ordinary_fuse(opts):
                 print(hashlib.file_digest(f, 'sha256').hexdigest(), path, file=out)
 
 
+def mixed_mirror(opts):
+    for order in ('file-first', 'volume-first'):
+        a, b = [opts.artifacts / f'{order}-{suffix}.raw' for suffix in ('a', 'b')]
+        for path in (a, b):
+            with path.open('xb') as image:
+                image.truncate(128 << 20)
+        boot(opts, 'mixed-seed:' + order, a, mirror=b, cut_when=('M2:mixed-file-volume-acked',))
+        boot(opts, 'mixed-advance:' + order, a, mirror=b,
+             expect=('M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
+        boot(opts, 'mixed-final:' + order, a, mirror=b,
+             expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('cli', 'kernel', 'busybox', 'ublk', 'artifacts'):
         p.add_argument(name, type=lambda s: Path(s).resolve(), nargs='?' if name == 'ublk' else None)
-    p.add_argument('--ordinary-fuse', action='store_true',
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument('--mixed-mirror', action='store_true',
+                       help='cut a two-member ordinary Pool after file and named-volume sync')
+    modes.add_argument('--ordinary-fuse', action='store_true',
                    help='run the named Pool receipt interruption instead of explicit-member takeover')
     opts = p.parse_args()
     if not opts.ordinary_fuse and opts.ublk is None:
-        p.error('ublk is required for the explicit-member test')
+        p.error('the ublk module is required for block tests')
     dst = opts.artifacts
     if ',' in str(dst):
         p.error('QEMU disk path cannot contain a comma')
     os.umask(0o077)
     dst.mkdir(mode=0o700)
     stage(opts, dst)
+    if opts.mixed_mirror:
+        mixed_mirror(opts)
+        return
     if opts.ordinary_fuse:
         ordinary_fuse(opts)
         return

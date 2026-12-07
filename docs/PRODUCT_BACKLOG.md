@@ -423,11 +423,15 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
-**Taken — session two:** recover an ordinary two-member mirror after an abrupt
-guest stop with both a mounted file and named volume active. Check an
-acknowledged write from each carrier and the untouched ranges through a fresh
-pool owner, then verify the recovered pool accepts and retains a new write.
-This does not claim single-member checkpoint, rebuild or performance work.
+On `f936c100`, an ordinary Pool on two 128 MiB virtio members recovered
+both a sparse file and a named volume after an abrupt guest stop. Both file
+and volume sync orders passed. The host killed QEMU after the directory
+sync returned, with both data descriptors still open. A new kernel read
+every byte of the file and 8 MiB volume, wrote a new page to each, synced
+and exported. A third boot verified both new pages and all untouched bytes.
+See the [mirrored guest-loss test](../validation/power-cut/README.md#ordinary-mirrored-pool-guest-loss-after-both-carriers-sync).
+This covers a healthy mirror after acknowledgement, not an interrupted sync,
+loss of one member, or a physical power cut.
 
 `f45da156` reserves each named volume's uncommitted writes against the same
 Pool append space. Before this change, two volumes could each accept 56 MiB

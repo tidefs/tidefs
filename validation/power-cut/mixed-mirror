@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+[ "$$" = 1 ]; bb=/bin/busybox
+trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /client.log; do if [ -e "$f" ]; then $bb tail -40 "$f"; fi; done; fi; $bb poweroff -f' EXIT
+[ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
+$bb insmod /ublk.ko
+[ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
+mode=${1%%:*}; order=${1#*:}
+case "$mode" in seed|advance|final) :;; *) exit 2;; esac
+case "$order" in file-first|volume-first) :;; *) exit 2;; esac
+export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
+pool=mirrorcut
+if [ "$mode" = seed ]; then
+    tidefsctl pool create "$pool" --no-mount --redundancy replicated=2 --devices /dev/vda /dev/vdb
+    tidefsctl volume create "$pool/v" --size 8388608 --devices /dev/vda /dev/vdb
+fi
+tidefsctl pool mount "$pool" /mnt --devices /dev/vda /dev/vdb >/owner.log 2>&1 & owner=$!
+i=0
+until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo && tidefsctl pool status "$pool" >/dev/null 2>&1; do
+    kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep 0.05
+done
+tidefsctl block attach "$pool/v" >/client.log 2>&1 & client=$!
+i=0
+until $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /owner.log && [ -b /dev/ublkb0 ]; do
+    kill -0 "$owner"; kill -0 "$client"; i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep 0.05
+done
+m2-consumer "$mode" "$order"
+[ "$mode" != seed ]; tidefsctl pool export "$pool"
+wait "$owner"; wait "$client"
+[ ! -e /dev/ublkb0 ]; if $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; then exit 1; fi
+echo 'M2:mixed-clean-export'

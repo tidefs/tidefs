@@ -12,7 +12,10 @@ $bb mount -t sysfs sys /sys
 [ "$($bb cat /sys/block/vda/serial)" = tidefs-m2-test ]
 mode=''
 for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_m2=*) mode=${arg#*=};; esac; done
-case "$mode" in fuse-*) exec /ordinary-fuse "$mode";; esac
+case "$mode" in
+fuse-*) exec /ordinary-fuse "$mode";;
+mixed-*) exec /mixed-mirror "${mode#mixed-}";;
+esac
 $bb mount -t ext4 /dev/vda /work
 $bb insmod /ublk.ko
 pool=07070707070707070707070707070707
