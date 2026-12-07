@@ -545,7 +545,8 @@ let
           export KEEP_DMESG=yes
           EOF
         """)
-        rc, out = shell(setup_script, timeout=max(180, step_timeout * 2))
+        # Keep nounset inside setup: the login shell's logout hook must not mask its status.
+        rc, out = shell("(\n" + setup_script + "\n)", timeout=max(180, step_timeout * 2))
         if rc != 0:
             reason = f"TideFS mount/setup failed with rc={rc}\n{out}"
             failure = classify_failure(reason, rc)

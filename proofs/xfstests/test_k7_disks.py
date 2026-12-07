@@ -40,8 +40,11 @@ def trial(root, args, *, action='format', fault=None, logical=4096):
         op = argv[1] if argv[0] == 'dmsetup' else argv[0]
         if argv[0] == disks.sys.executable:
             op = 'vacant'
-            assert argv[1:3] == ('/etc/tidefs/k7-pool-mount.py', 'vacant')
+            assert Path(argv[1]).samefile(Path(__file__).with_name('k7_pool_mount.py'))
+            assert argv[2] == 'vacant'
             assert argv[3:] in ((disks.TARGETS[0], TEST), (disks.TARGETS[1], SCRATCH))
+        if op == 'tidefsctl':
+            assert argv[1:4] == ('pool', 'create', '--no-mount')
         log.append((op, argv))
         if op == fault: raise subprocess.CalledProcessError(1, argv)
     def opened(device, flags):
