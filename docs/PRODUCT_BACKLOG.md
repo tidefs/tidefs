@@ -196,9 +196,11 @@ and reopened read-only with each acknowledged file intact (93–107 MiB per
 run). An independent run of the same revision on two 64 MiB Linux loop
 members preserved all 103 MiB acknowledged before exhaustion, but the next
 file `fsync` returned `EIO` and clean export was refused. Read-only reopen
-after killing the owner recovered all 103 files exactly. Keep honest
-refusal and clean export open: a fixed tail reserve does not reserve the
-complete pending commit, or bound work across FUSE and ublk.
+after killing the owner recovered all 103 files exactly. That refusal was
+a known Pool capacity error. FUSE now preserves it as `ENOSPC` and still
+reports uncertain publication as `EIO`. The clean-export defect remains:
+reserve space for the complete pending commit, not just its payload, and
+charge it across FUSE and ublk.
 
 Ordinary named ublk passed two-pool identity and recovery. The same build
 also refused the 60th fsynced overwrite of a 4 KiB page on one 64 MiB loop
