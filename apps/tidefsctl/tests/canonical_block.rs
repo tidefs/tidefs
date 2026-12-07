@@ -2323,3 +2323,85 @@ fn live_snapshot_receipt_pins_the_checkpoint_of_pending_ublk_writes() {
     );
     assert_eq!(v.read_volume(VOL, 0, 4096).unwrap(), [0x92; 4096]);
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk with O_DIRECT and local TMPDIR"]
+fn bounded_reclaim_reuses_arena_frames_with_pending_intents_on_one_export() {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    use tidefs_local_member::MemberReader;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let member_len = 2 * LABEL_AREA_BYTES + 160 * 4096;
+    let mut pool = LocalPool::create_replayable(&path, ID, member_len).unwrap();
+    pool.create_volume(VOL, 1 << 20).unwrap();
+    let seed = [0x73; 32768];
+    for i in 0..8 {
+        pool.write_volume(VOL, i * 32768, &seed).unwrap();
+    }
+    let base = pool.view().unwrap().stamp();
+    drop(pool);
+    let snap = [0xbe; 16];
+    let tip =
+        LocalPool::snapshot_volume_offline(&path, ID, base.generation.get(), VOL, snap).unwrap();
+    let (server, dev, sys) = attach(&path, tip.generation.get());
+    let direct = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
+        .unwrap();
+    let orig = fs::read(&path).unwrap();
+    let mut expected = [0x73; 8];
+    let mut observed = Page([0; 4096]);
+    for i in 0..1600 {
+        let slot = i % expected.len();
+        let n = (i % 251 + 1) as u8;
+        let addr = (slot * observed.0.len()) as u64;
+        direct
+            .write_at(&Page([n; 4096]).0, addr)
+            .map(|w| assert_eq!(w, 4096))
+            .unwrap_or_else(|e| panic!("write {i}: {e}"));
+        direct.read_exact_at(&mut observed.0, addr).unwrap();
+        assert_eq!(observed.0, [n; 4096]);
+        expected[slot] = n;
+    }
+    assert!(sys.exists());
+    let after = fs::read(&path).unwrap();
+    assert_eq!(orig.len(), after.len());
+    let start = LABEL_AREA_BYTES as usize;
+    let end = after.len() - start;
+    assert!(
+        orig[start..end]
+            .chunks_exact(4096)
+            .zip(after[start..end].chunks_exact(4096))
+            .any(|(old, new)| old != new && old.iter().any(|&b| b != 0)),
+        "a preexisting arena allocation was never physically reused"
+    );
+    drop(direct);
+    drop(dev);
+    stop_export(server);
+    drop(tidefs_local_member::AttachedVolume::open(&path, ID, VOL, tip.generation.get()).unwrap());
+    let r = MemberReader::open(&path, ID).unwrap();
+    let v = r.recover_pool(tip.generation.get()).unwrap();
+    assert!(
+        v.stamp().generation.get() < tip.generation.get() + 200,
+        "workload took the full-root path instead of batching intents"
+    );
+    for (i, n) in expected.into_iter().enumerate() {
+        assert_eq!(
+            v.read_volume(VOL, (i * 4096) as u64, 4096).unwrap(),
+            [n; 4096]
+        );
+        assert_eq!(
+            v.read_volume_snapshot(VOL, snap, (i * 32768) as u64, seed.len())
+                .unwrap(),
+            seed
+        );
+    }
+}
