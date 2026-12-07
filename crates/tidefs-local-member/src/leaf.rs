@@ -15,13 +15,14 @@ pub(super) enum Tree {
     Names = 6,
     Inodes = 7,
     VolumeSnapshots = 8,
+    VolumeIndex = 9,
 }
 impl Tree {
     pub fn stride(self) -> usize {
         match self {
             Self::Catalog => 96,
             Self::Free | Self::Lifecycle => 16,
-            Self::Volume | Self::Inodes => 72,
+            Self::Volume | Self::VolumeIndex | Self::Inodes => 72,
             Self::Names => 272,
             Self::FsRoot => 128,
             Self::VolumeSnapshots => 112,

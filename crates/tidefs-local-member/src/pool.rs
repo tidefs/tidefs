@@ -37,6 +37,9 @@ enum CatalogUse {
     Ordinary,
     VerifyRetirements,
 }
+#[path = "volume_map.rs"]
+mod volume_map;
+use volume_map::MapEdit;
 #[path = "volume_snapshot.rs"]
 mod volume_snapshot;
 use volume_snapshot::Snapshots;
@@ -125,6 +128,7 @@ struct Volume {
     capacity: u64,
     manifest: FramePlacement,
     chunks: BTreeMap<u64, FramePlacement>,
+    pages: volume_map::Pages,
 }
 
 // The frontends supply byte ranges. Only the storage service decides what to
@@ -185,14 +189,6 @@ fn encode_catalog(catalog: &Catalog) -> Result<Vec<u8>, Error> {
         push_ref(&mut rows, manifest);
     }
     Tree::Catalog.encode(&rows)
-}
-fn encode_map(chunks: &BTreeMap<u64, FramePlacement>) -> Result<Vec<u8>, Error> {
-    let mut rows = Vec::new();
-    for (ordinal, p) in chunks {
-        rows.extend_from_slice(&ordinal.to_le_bytes());
-        push_ref(&mut rows, p);
-    }
-    Tree::Volume.encode(&rows)
 }
 fn encode_allocator(start: u64, layout: crate::Layout) -> Result<Vec<u8>, Error> {
     let len = layout.append_suffix_len(start).ok_or_else(|| {
@@ -375,8 +371,8 @@ fn read_bound_range(
     offset: u64,
     len: usize,
 ) -> Result<Vec<u8>, Error> {
-    range(v.capacity, offset, len)?;
-    verify_read_binding(reader, root, catalog_bytes, v)?;
+    let end = range(v.capacity, offset, len)?;
+    verify_read_binding(reader, root, catalog_bytes, v, offset, end)?;
     read_data(v.capacity, offset, len, |q| {
         v.chunks.get(&q).map(|p| reader.read_frame(p)).transpose()
     })
@@ -386,6 +382,8 @@ fn verify_read_binding(
     root: RecoveredRoot,
     catalog_bytes: &[u8],
     v: &Volume,
+    offset: u64,
+    end: u64,
 ) -> Result<(), Error> {
     if !include!("volume_read_binding.inc") {
         return Err(Error::InvalidVolume);
@@ -477,47 +475,6 @@ impl Walk<'_> {
             return Err(Error::InvalidLeaf);
         }
         Ok(())
-    }
-    fn volume(
-        &mut self,
-        id: DatasetId,
-        capacity: u64,
-        manifest: FramePlacement,
-    ) -> Result<Volume, Error> {
-        self.shared_frame(manifest)?;
-        let bytes = self.reader.read_frame(&manifest)?;
-        let mut chunks = BTreeMap::new();
-        for row in Tree::Volume.rows(&bytes)? {
-            let ordinal = u64_at(row, 0);
-            if chunks.last_key_value().is_some_and(|(k, _)| *k >= ordinal) {
-                return Err(Error::InvalidVolume);
-            }
-            let p = crate::leaf::decode_using(
-                &row[8..],
-                self.reader.identity,
-                manifest.frame.key.version,
-                |v| key(id, Kind::Data, ordinal, v),
-                Some(self.reader.layout),
-            )?;
-            if p.frame.payload_len as usize != chunk_len(capacity, ordinal)? {
-                return Err(Error::InvalidVolume);
-            }
-            if self.reader.layout.external(&p) {
-                let bits = self.retained.external;
-                let slot = p.offset;
-                self.retained.external = include!("authority_mark.in");
-                self.logical(p)?;
-                self.reader.read_frame(&p)?;
-            } else {
-                self.verify_local_data(p)?;
-            }
-            chunks.insert(ordinal, p);
-        }
-        Ok(Volume {
-            capacity,
-            manifest,
-            chunks,
-        })
     }
     fn catalog(
         &mut self,
@@ -1306,6 +1263,7 @@ impl LocalPool {
                 capacity,
                 manifest,
                 chunks: BTreeMap::new(),
+                pages: BTreeMap::new(),
             }),
         );
         self.commit(edit)
@@ -1429,20 +1387,19 @@ impl LocalPool {
         }
         // The remaining entries are untouched or carried. Even an identical write
         // publishes the map, catalog and allocator before returning success.
-        if updates.len() > Tree::Volume.limit() - v.chunks.len() {
-            return Err(Error::ProfileLimit);
-        }
-        self.reserve_marked(updates.len() as u64 + 3, retained)?;
+        let map = MapEdit::plan(v, updates.iter().map(|(ordinal, _)| *ordinal), first..=last);
+        let frames = updates.len() + map.frames() + 2;
+        self.reserve_marked(frames as u64, retained)?;
         let pool = self.member.member.identity.pool;
         let layout = self.member.member.layout;
         let lifecycle = self.member.head.expect("initialized pool").1.lifecycle;
-        if self.member.can_batch(updates.len() + 3) {
-            let mut batch = self.member.software_batch(updates.len() + 3);
+        if self.member.can_batch(frames) {
+            let mut batch = self.member.software_batch(frames);
             for (ord, bytes) in updates {
                 v.chunks
                     .insert(ord, batch.stage(key(id, Kind::Data, ord, g), &bytes)?);
             }
-            v.manifest = batch.stage(key(id, Kind::Metadata, 0, g), &encode_map(&v.chunks)?)?;
+            map.persist(v, id, g, |k, bytes| batch.stage(k, bytes))?;
             let catalog = batch.stage(
                 PoolTree::Catalog.key(pool, g),
                 &encode_catalog(&edit.catalog)?,
@@ -1465,9 +1422,7 @@ impl LocalPool {
                     .persist_frame(key(id, Kind::Data, ord, g), &bytes)?,
             );
         }
-        v.manifest = self
-            .member
-            .persist_frame(key(id, Kind::Metadata, 0, g), &encode_map(&v.chunks)?)?;
+        map.persist(v, id, g, |k, bytes| self.member.persist_frame(k, bytes))?;
         self.commit(edit)
     }
 }
@@ -1721,7 +1676,7 @@ impl AttachedVolume {
             }
         }
         self.owner.member.require_writer()?;
-        range(self.capacity, offset, len)?;
+        let end = range(self.capacity, offset, len)?;
         let result = (|| {
             let (stamp, roots) = self.owner.member.head.ok_or(Error::NoPublishedRoot)?;
             let held = RecoveredRoot { stamp, roots };
@@ -1729,7 +1684,14 @@ impl AttachedVolume {
             let scan = reader.retained_roots(stamp.generation.get())?;
             scan.held_tip(held)?;
             let v = mount_selection::volume(&self.owner.catalog, self.id)?;
-            verify_read_binding(reader, held, &encode_catalog(&self.owner.catalog)?, v)?;
+            verify_read_binding(
+                reader,
+                held,
+                &encode_catalog(&self.owner.catalog)?,
+                v,
+                offset,
+                end,
+            )?;
             read_data(v.capacity, offset, len, |q| {
                 let Some(p) = v.chunks.get(&q) else {
                     return Ok(None);
@@ -2245,7 +2207,7 @@ mod tests {
             let manifest = w
                 .persist_frame(
                     key(vol, Kind::Metadata, 0, g),
-                    &encode_map(&chunks).unwrap(),
+                    &volume_map::encode_leaf(&chunks).unwrap(),
                 )
                 .unwrap();
             let volumes = BTreeMap::from([(
@@ -2254,6 +2216,7 @@ mod tests {
                     capacity: BLOCK,
                     manifest,
                     chunks,
+                    pages: BTreeMap::new(),
                 }),
             )]);
             let catalog = w

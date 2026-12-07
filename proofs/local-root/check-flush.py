@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory() as work:
     # Use the same typed selector that mount-admission checks against Rust.
     shutil.copyfile(here.parent / 'mount-admission/DatasetSelection.v', Path(work) / 'DatasetSelection.v')
     sp.run(['rocq', 'compile', '-q', 'DatasetSelection.v'], cwd=work, check=True)
-    for unit in ('RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'RetiredRepair', 'IdentityLabels', 'CreationReceipt', 'TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'PublishCopies', 'PairEvidence', 'RootSector', 'RootLink', 'RetainedChain', 'EmitPairEvidence', 'EmitRotation', 'ExpectedRoot', 'BlockAttach', 'InspectedDataset', 'MountCustody', 'WriteRoute', 'EmitWriteRoute', 'HeldBarrier', 'HeldMirrors', 'HeldPoolView', 'AllocatorSuffix', 'PriorSlot', 'GenesisStamp', 'FlushReceipt', 'EmitFlushReceipt', 'SharedFrame', 'IntentWindow'):
+    for unit in ('RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'RetiredRepair', 'IdentityLabels', 'CreationReceipt', 'TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'PublishCopies', 'PairEvidence', 'RootSector', 'RootLink', 'RetainedChain', 'EmitPairEvidence', 'EmitRotation', 'ExpectedRoot', 'BlockAttach', 'InspectedDataset', 'MountCustody', 'WriteRoute', 'EmitWriteRoute', 'HeldBarrier', 'HeldMirrors', 'HeldPoolView', 'AllocatorSuffix', 'PriorSlot', 'GenesisStamp', 'FlushReceipt', 'EmitFlushReceipt', 'SharedFrame', 'VolumeMap', 'IntentWindow'):
         name = unit + '.v'
         shutil.copyfile(here / name, Path(work) / name)
         source = sp.check_output(['rocq', 'compile', '-q', name], cwd=work, text=True)
@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as work:
         name = unit + '.v'
         shutil.copyfile(here.parent / 'virtiofs-grants' / name, Path(work) / name)
         sp.run(['rocq','compile','-q',name],cwd=work,check=True)
-    sp.run(['rocqchk', '-silent', 'RetiredRepair', 'RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'RetiredRepair', 'IdentityLabels', 'MountCustody', 'InspectedGrants', 'HeldMirrors', 'HeldPoolView', 'AllocatorSuffix', 'PriorSlot', 'GenesisStamp', 'EmitFlushReceipt', 'EmitWriteRoute', 'InspectedDataset', 'BlockAttach', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'CreationReceipt', 'TakeoverReceipt', 'RootSector', 'RootLink', 'RetainedChain', 'PublishCopies', 'EmitPairEvidence', 'IntentWindow'], cwd=work, check=True)
+    sp.run(['rocqchk', '-silent', 'RetiredRepair', 'RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'RetiredRepair', 'IdentityLabels', 'MountCustody', 'InspectedGrants', 'HeldMirrors', 'HeldPoolView', 'AllocatorSuffix', 'PriorSlot', 'GenesisStamp', 'EmitFlushReceipt', 'EmitWriteRoute', 'InspectedDataset', 'BlockAttach', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'CreationReceipt', 'TakeoverReceipt', 'RootSector', 'RootLink', 'RetainedChain', 'PublishCopies', 'EmitPairEvidence', 'VolumeMap', 'IntentWindow'], cwd=work, check=True)
     claims = ('RetiredRepair.receipt_same', 'RetiredRepair.status_matches_verified_repair',
               'RetiredVolumeRead.exact_reader', 'RetiredVolumeRead.hole_exact', 'RetiredVolumeRead.data_exact',
               'RetiredNamespace.exact_reader', 'RetiredNamespace.retired_never_exposed', 'RetiredNamespace.no_takeover',
@@ -71,12 +71,14 @@ with tempfile.TemporaryDirectory() as work:
               'SharedFrame.no_lost_authentication', 'SharedFrame.conflicting_binding_refused',
               'SharedFrame.occupied_exact', 'SharedFrame.occupied_unchanged', 'SharedFrame.repeat_keeps_logical_binding',
               'SharedFrame.verification_exact', 'SharedFrame.first_failure', 'SharedFrame.repeat_skips_verification',
+              'VolumeMap.contained', 'VolumeMap.disjoint_same_level', 'VolumeMap.unchanged_range',
+              'VolumeMap.reserve_for_publication',
               'IntentWindow.reserve_window', 'IntentWindow.write_preserves_live_slots',
               'IntentWindow.restart_exact', 'IntentWindow.ack_survives',
               'IntentWindow.restart_after_checkpoint', 'IntentWindow.eligible_exact',
               'IntentWindow.may_ack_exact')
     audit = Path(work) / 'Audit.v'
-    audit.write_text('Require Import RetiredRepair RetiredVolumeRead RetiredNamespace RetiredInventory LiveCatalog RetirementRecord DescriptorRepair RepairStatus IdentityLabels MountCustody InspectedGrants InspectedDataset BlockAttach ExpectedRoot FlushReceipt WriteRoute TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence HeldMirrors HeldBarrier GenesisStamp RootSector RootLink RetainedChain PublishCopies HeldPoolView AllocatorSuffix PriorSlot SharedFrame IntentWindow.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
+    audit.write_text('Require Import RetiredRepair RetiredVolumeRead RetiredNamespace RetiredInventory LiveCatalog RetirementRecord DescriptorRepair RepairStatus IdentityLabels MountCustody InspectedGrants InspectedDataset BlockAttach ExpectedRoot FlushReceipt WriteRoute TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence HeldMirrors HeldBarrier GenesisStamp RootSector RootLink RetainedChain PublishCopies HeldPoolView AllocatorSuffix PriorSlot SharedFrame VolumeMap IntentWindow.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
     checked = sp.check_output(['rocq', 'compile', '-q', audit.name], cwd=work, text=True)
     if checked.splitlines() != ['Closed under the global context'] * len(claims):
         raise SystemExit(checked)
