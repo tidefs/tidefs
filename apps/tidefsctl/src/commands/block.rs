@@ -428,6 +428,7 @@ fn attach_canonical(
         CanonicalVolumeBackend::open
     };
     let (pool_id, member_id, volume_id) = (id(p)?, id(member)?, id(v)?);
+    daemon::ublk_control_open::check_fixed_export_host().map_err(|e| e.to_string())?;
     // Reserve the pressure worker under admission; it and any later pack worker
     // must inherit the sigwait mask so process-wide TERM drains the device.
     let shutdown = Arc::new(AtomicBool::new(false));

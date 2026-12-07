@@ -1,6 +1,40 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 
+/// Check the host without creating a device or opening a volume. The serving
+/// loop must still check its own control fd: this probe does not reserve one.
+pub fn check_fixed_export_host() -> Result<(), AppError> {
+    use tidefs_block_volume_adapter_ublk_control_runtime::TIDEFS_UBLK_FIXED_FEATURES;
+    let inputs = UblkControlOpenInputs::read_host()?;
+    if let Some(reason) =
+        inputs.preliminary_refusal(UblkControlOpenInputs::kernel_below_baseline_allowed())
+    {
+        return Err(AppError::new(format!(
+            "ublk host preflight: {reason:?} (kernel {}, control {})",
+            inputs.kernel_release,
+            inputs.control_path.display()
+        )));
+    }
+    let control = open_control_device_file(&inputs.control_path).map_err(|e| {
+        AppError::new(format!(
+            "ublk host preflight: open {}: {}",
+            inputs.control_path.display(),
+            e.as_str()
+        ))
+    })?;
+    let available = issue_get_features(control.as_fd())
+        .map_err(|e| AppError::new(format!("ublk host preflight: GET_FEATURES: {}", e.as_str())))?
+        .features;
+    if !available.contains(TIDEFS_UBLK_FIXED_FEATURES) {
+        return Err(AppError::new(format!(
+            "ublk host preflight: missing fixed-device features (need {:#x}, found {:#x})",
+            TIDEFS_UBLK_FIXED_FEATURES.bits(),
+            available.bits()
+        )));
+    }
+    Ok(())
+}
+
 pub fn run_ublk_control_open_preflight() -> Result<UblkControlOpenReport, AppError> {
     let mut inputs = UblkControlOpenInputs::read_host()?;
     if inputs.should_attempt_control_open() {
@@ -15,15 +49,8 @@ pub(crate) fn evaluate_ublk_control_open_preflight(
     let degraded_missing_sysfs_mirror =
         !inputs.sys_module_ublk_drv_present || !inputs.sys_class_ublk_char_present;
 
-    let preliminary_refusal = if kernel_class != HostKernelClass::Linux700OrNewer {
-        Some(UblkControlOpenRefusalClass::KernelBelowLinux700)
-    } else if !inputs.control_path_present {
-        Some(UblkControlOpenRefusalClass::MissingUblkControl)
-    } else if !inputs.control_path_is_char_device {
-        Some(UblkControlOpenRefusalClass::UblkControlNotCharacterDevice)
-    } else {
-        None
-    };
+    // The diagnostic report describes baseline conformance, not an operator override.
+    let preliminary_refusal = inputs.preliminary_refusal(false);
 
     let (admission_class, refusal_class, control_open_attempted, control_opened, open_error_class) =
         if let Some(refusal_class) = preliminary_refusal {

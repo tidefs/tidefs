@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as work:
               'InspectedDataset.socket_attempt_exact', 'InspectedDataset.stale_no_socket',
               'InspectedGrants.activation_exact', 'InspectedGrants.active_permits_exact', 'InspectedGrants.stale_inactive',
               'InspectedDataset.file_activation_exact', 'InspectedDataset.geometry_exact', 'InspectedDataset.reader_binding_exact', 'InspectedDataset.mount_exact',
-              'BlockAttach.stale_no_export', 'BlockAttach.visible_after_admitted_open',
+              'BlockAttach.host_refusal_no_takeover', 'BlockAttach.stale_no_export', 'BlockAttach.visible_after_admitted_open', 'BlockAttach.failed_start_keeps_takeover',
               'ExpectedRoot.matches_exact', 'ExpectedRoot.admits_only_selected', 'ExpectedRoot.stale_no_takeover',
               'RootPublication.first_rotation', 'RootPublication.rotation_exact',
               'RootPublication.predecessor_repair_then_rotate', 'TakeoverBudget.generation_exact',

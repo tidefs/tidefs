@@ -70,11 +70,11 @@ mod commit_and_fetch;
 mod data_queue_io_loop;
 mod ext4_smoke;
 pub(crate) use ext4_smoke::run_ext4_smoke;
-mod poll_budget;
 mod data_queue_open;
 pub mod data_queue_worker;
 mod fetch_req;
 mod fetch_req_submission;
+mod poll_budget;
 mod preflight;
 mod readonly_probe;
 mod resize_smoke;
@@ -331,7 +331,7 @@ pub use data_queue_worker::{
 };
 pub use fetch_req::run_ublk_data_queue_fetch_req_readiness_boundary;
 pub use fetch_req_submission::run_ublk_data_queue_fetch_req_submission_boundary;
-pub use preflight::run_ublk_control_open_preflight;
+pub use preflight::{check_fixed_export_host, run_ublk_control_open_preflight};
 pub use readonly_probe::run_ublk_control_readonly_probe;
 pub use resize_smoke::run_ublk_control_resize_smoke_boundary;
 pub use set_params::run_ublk_control_set_params_boundary;
@@ -400,19 +400,28 @@ impl UblkControlOpenInputs {
         )
     }
 
+    fn preliminary_refusal(
+        &self,
+        allow_below_baseline: bool,
+    ) -> Option<UblkControlOpenRefusalClass> {
+        if classify_kernel_release_str(&self.kernel_release) != HostKernelClass::Linux700OrNewer {
+            if !allow_below_baseline {
+                return Some(UblkControlOpenRefusalClass::KernelBelowLinux700);
+            }
+            eprintln!("tidefs: TIDEFS_ALLOW_KERNEL_BELOW_BASELINE override active -- kernel baseline check bypassed");
+        }
+        if !self.control_path_present {
+            return Some(UblkControlOpenRefusalClass::MissingUblkControl);
+        }
+        if !self.control_path_is_char_device {
+            return Some(UblkControlOpenRefusalClass::UblkControlNotCharacterDevice);
+        }
+        None
+    }
+
     fn should_attempt_control_open(&self) -> bool {
-        let kernel_class = classify_kernel_release_str(&self.kernel_release);
-        let kernel_ok = kernel_class == HostKernelClass::Linux700OrNewer;
-        if !kernel_ok && !Self::kernel_below_baseline_allowed() {
-            return false;
-        }
-        if !kernel_ok {
-            eprintln!(
-                "tidefs: TIDEFS_ALLOW_KERNEL_BELOW_BASELINE override active \
-                 -- kernel baseline check bypassed"
-            );
-        }
-        self.control_path_present && self.control_path_is_char_device
+        self.preliminary_refusal(Self::kernel_below_baseline_allowed())
+            .is_none()
     }
 }
 
