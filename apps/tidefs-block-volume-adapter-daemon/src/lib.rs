@@ -25,7 +25,6 @@ mod block_device_validation;
 mod backing_access;
 mod backing_write_check;
 mod block_projection;
-mod flush_receipt;
 #[cfg(feature = "delegated-volume")]
 pub mod delegated_device;
 pub mod shutdown;

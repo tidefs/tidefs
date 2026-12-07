@@ -92,9 +92,9 @@ impl AttachedVolume {
         let published = p.commit(edit)?;
         // A storage failure after first publication is not rolled back; the next
         // writer must inspect both roots. Do not announce success on this cut.
-        let stamp = p.sync_held(|_| Ok(()))?;
+        let stamp = self.flush()?;
         if stamp != published {
-            p.member.fence();
+            self.owner.member.fence();
             return Err(Error::ReadbackMismatch);
         }
         Ok(true)

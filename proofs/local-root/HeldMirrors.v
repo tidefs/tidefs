@@ -1,0 +1,46 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Lists.List Bool.Bool Strings.String.
+Require TakeoverReceipt HeldBarrier.
+(* tip and prior (newest first) come from the elected chain of one scan;
+   sector decoding, scan election and graph validation are input boundaries. *)
+Definition tip_with {A} (both:A->A->A) (same mirrored:A) := both same mirrored.
+Section Scan.
+Context {Root Record:Type} (root:Record->Root)
+ (eqr:forall a b:Root,{a=b}+{a<>b}) (eqd:forall a b:Record,{a=b}+{a<>b}).
+Variables (p b:Root->option Record).
+Definition mirrored r := TakeoverReceipt.matches_record eqr
+ (option_map root (TakeoverReceipt.mirror eqd (p r) (b r))) r.
+Definition copies r := exists a,p r=Some a /\ b r=Some a /\ root a=r.
+Lemma mirror_exact r : mirrored r=true <-> copies r.
+Proof. unfold mirrored,copies;rewrite TakeoverReceipt.matches_exact.
+ destruct (TakeoverReceipt.mirror eqd (p r) (b r)) as [a|] eqn:M;cbn.
+ - apply TakeoverReceipt.mirror_exact in M as [P B];rewrite P,B;split.
+   + intros [= E];exists a;auto.
+   + intros (v&[= <-]&_&->);reflexivity.
+ - split;[discriminate|intros (v&P&B&_)];exfalso.
+   pose proof (proj2 (TakeoverReceipt.mirror_exact eqd _ _ v) (conj P B)) as H;congruence. Qed.
+Definition tip_ok held tip := tip_with andb (if eqr tip held then true else false) (mirrored tip).
+Theorem tip_exact held tip : tip_ok held tip=true <-> tip=held /\ copies tip.
+Proof. unfold tip_ok,tip_with;rewrite andb_true_iff,mirror_exact;destruct (eqr tip held);intuition congruence. Qed.
+Definition prior_with {A B C} (all:A->B->C) (mirror:A) (prior:B) := all mirror prior.
+Definition prior_ok := prior_with (@forallb Root) mirrored.
+Theorem prior_exact prior : prior_ok prior=true <-> forall r,In r prior->copies r.
+Proof. unfold prior_ok,prior_with;rewrite forallb_forall;setoid_rewrite mirror_exact;reflexivity. Qed.
+Definition chain held tip prior := tip_ok held tip && prior_ok prior.
+Theorem chain_exact held tip prior : chain held tip prior=true <-> tip=held /\ copies tip /\ forall r,In r prior->copies r.
+Proof. unfold chain;rewrite andb_true_iff,tip_exact,prior_exact;tauto. Qed.
+Theorem missing_prior held tip prior r : In r prior -> (p r=None \/ b r=None) -> chain held tip prior=false.
+Proof. intros I M;destruct (chain held tip prior) eqn:C;auto;apply chain_exact in C as (_&_&C);destruct (C r I) as (v&P&B&_);intuition congruence. Qed.
+End Scan.
+Local Open Scope string_scope.
+Definition prior_code := prior_with (fun f rs=>rs++".all(|r| "++f++"(r))") "self.mirrored" "self.roots.iter().rev().skip(1)".
+Definition tip_code := tip_with (fun a b=>a++" && "++b) "self.tip.root == held" "self.mirrored(&self.tip.root)".
+Definition body := HeldBarrier.steps (D:=unit) (V:=string) (A:=string)
+ (fun k=>"self.sync_backing()?; "++k tt)
+ (fun _ k=>"let view = self.checked_pool_view(crate::root::RetainedRoots::held_chain)?; "++k "view")
+ (fun v next=>"validate(&"++v++")?; "++next) (fun v=>"Ok("++v++".stamp())").
+Definition barrier := "{ self.require_writer()?; let result = (|| { "++body++" })(); result.inspect_err(|_| self.fence()) }".
+Set Printing Width 2000.
+Redirect "held-priors" Eval vm_compute in prior_code.
+Redirect "held-tip" Eval vm_compute in tip_code.
+Redirect "joined-barrier" Eval vm_compute in barrier.

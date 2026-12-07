@@ -744,7 +744,7 @@ impl LocalPool {
         id: DatasetId,
         pin: Option<(NonZeroU64, FramePlacement)>,
     ) -> Result<RootStamp, Error> {
-        self.sync_held(|view| {
+        self.member.sync_held(|view| {
             let dataset = fs(&view.catalog, id)?;
             if let Some((inode, p)) = pin {
                 // The walk has already checked linked file contents. A detached

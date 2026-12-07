@@ -89,9 +89,9 @@ impl BlockVolumeStorageBackend for Device<'_> {
             completion_class: Completed,
         })
     }
-    fn flush(&mut self) -> Result<(), BackendError> {
+    fn flush(&mut self) -> Result<Option<u64>, BackendError> {
         self.queue.flush()?;
-        Ok(())
+        Ok(None)
     }
     fn final_flush(&mut self) -> Result<(), BackendError> {
         self.queue.drained_receipt()?;

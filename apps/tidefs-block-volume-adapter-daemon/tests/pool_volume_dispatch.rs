@@ -115,7 +115,7 @@ fn pool_volume_backend_flushes_and_reopens_committed_data() {
     backend
         .write_blocks(2, &[0x5a; 4096], 4096)
         .expect("write volume block");
-    backend.flush().expect("flush volume");
+    assert_eq!(backend.flush().expect("flush volume"), None);
     drop(backend);
 
     let runtime = PoolRuntime::open_block_devices(
@@ -710,6 +710,42 @@ fn worker_dispatches_io_through_named_pool_volume() {
         .process_one_with_buffers(&mut backend, 3, &read, Some(&mut read_buffer), None)
         .expect("dispatch read");
     assert_eq!(read_buffer, payload);
+}
+
+// A kernel may suppress FLUSH on a read-only device; exercise the backend
+// directly so its authority check cannot be masked by queue policy.
+#[test]
+fn canonical_flush_borrows_a_writer_but_never_promotes_a_reader() {
+    use tidefs_block_volume_adapter_daemon::storage_backend::CanonicalVolumeBackend;
+    use tidefs_local_member::{LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let id = MemberIdentity {
+        pool: [7; 16],
+        member: [8; 16],
+    };
+    let vol = tidefs_canonical_frame::DatasetId([4; 16]);
+    let mut pool = LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
+    let pin = pool.create_volume(vol, 8192).unwrap();
+    drop(pool);
+    let expectation = tidefs_local_member::RootExpectation {
+        minimum_generation: pin.generation.get(),
+        expected_digest: Some(pin.digest),
+    };
+    let before = std::fs::read(&path).unwrap();
+    let mut reader =
+        CanonicalVolumeBackend::open_read_only(&path, id.pool, id.member, vol.0, expectation)
+            .unwrap();
+    assert!(matches!(reader.flush(), Err(BackendError::ReadOnly)));
+    assert_eq!(
+        reader.read_blocks(0, 1, 4096).unwrap().payload.as_deref(),
+        Some(&[0; 4096][..])
+    );
+    drop(reader);
+    assert!(std::fs::read(&path).unwrap() == before);
+    let mut writer =
+        CanonicalVolumeBackend::open(&path, id.pool, id.member, vol.0, expectation).unwrap();
+    assert_eq!(writer.flush().unwrap(), Some(pin.generation.get() + 1));
 }
 
 #[test]

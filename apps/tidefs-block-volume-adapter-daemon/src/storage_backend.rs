@@ -141,6 +141,8 @@ impl From<std::io::Error> for BackendError {
 
 #[path = "canonical_volume.rs"]
 mod canonical_volume;
+// The standalone binary also compiles this module; only library clients use this export.
+#[allow(unused_imports)]
 pub use canonical_volume::CanonicalVolumeBackend;
 
 /// Abstraction over a block-volume storage backend.
@@ -175,13 +177,14 @@ pub trait BlockVolumeStorageBackend {
         block_size_bytes: usize,
     ) -> Result<BackendWriteResult, BackendError>;
 
-    /// Flush all pending writes to durable storage.
-    fn flush(&mut self) -> Result<(), BackendError>;
+    /// Flush pending writes. Return the generation confirmed by this operation,
+    /// or `None` when the backend does not report generations.
+    fn flush(&mut self) -> Result<Option<u64>, BackendError>;
 
     /// Called only at the final shutdown barrier after stopping the device and
     /// draining requests. Default backends need their usual durability flush.
     fn final_flush(&mut self) -> Result<(), BackendError> {
-        self.flush()
+        self.flush().map(|_| ())
     }
 
     /// Discard a range of blocks (may be a no-op for some backends).
@@ -224,14 +227,6 @@ pub trait BlockVolumeStorageBackend {
 
     /// Lend the backing file only if direct ring I/O is supported.
     fn direct_backing_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
-        None
-    }
-
-    /// Return the txg committed-root pointer from the last barrier flush,
-    /// if the backend tracks it.
-    ///
-    /// Returns `None` for file-image backends or before any flush.
-    fn last_committed_root(&self) -> Option<u64> {
         None
     }
 }
@@ -349,12 +344,12 @@ impl BlockVolumeStorageBackend for BlockVolumeFileImage {
         write_image(self, start_block, payload, block_size_bytes).map_err(BackendError::Io)
     }
 
-    fn flush(&mut self) -> Result<(), BackendError> {
+    fn flush(&mut self) -> Result<Option<u64>, BackendError> {
         self.flush().map_err(|e| match e {
             BlockVolumeFileImageError::Io(io) => BackendError::Io(io),
             _ => BackendError::Other("flush failed".into()),
         })?;
-        Ok(())
+        Ok(None)
     }
 
     fn discard_blocks(
@@ -851,7 +846,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         })
     }
 
-    fn flush(&mut self) -> Result<(), BackendError> {
+    fn flush(&mut self) -> Result<Option<u64>, BackendError> {
         self.ensure_clustered_authority()?;
         if self.read_only {
             return Err(BackendError::ReadOnly);
@@ -869,6 +864,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                 volume.flush(runtime).map_err(map_pool_runtime_error)
             }
         }
+        .map(|()| None)
     }
 
     fn discard_blocks(

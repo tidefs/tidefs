@@ -325,10 +325,39 @@ fn flush_cannot_report_the_previous_receipt_after_retained_data_changes() {
     let marker = b"unrelated-but-retained-flush-data";
     let stamp = p.write_volume(other, 0, marker).unwrap();
     drop(p);
-    let (server, dev, sys) = attach(&path, stamp.generation.get());
+    // A pin selects the source, not the generation to report forever. Read each
+    // event before device close or a new server can issue an additional flush.
+    let log = t.path().join("barriers.log");
+    let attach_logged = |floor, digest: &str| {
+        let sink = File::create(&log).unwrap();
+        let server = export_command(&path, VOL, floor, None)
+            .args(["--expected-root-digest", digest])
+            .stderr(sink)
+            .spawn()
+            .unwrap();
+        ublk::wait_for_export(Server(server))
+    };
+    let last_event = || {
+        let messages = fs::read_to_string(&log).unwrap();
+        messages
+            .lines()
+            .filter_map(|line| line.strip_prefix("UBLK_BARRIER_AUDIT "))
+            .map(|json| serde_json::from_str::<serde_json::Value>(json).unwrap())
+            .filter(|row| row["type"] == "FLUSH")
+            .last()
+            .expect("kernel flush must have an audit event")
+    };
+    let held = stamp.generation.get() + 1;
+    let (server, dev, sys) = attach_logged(
+        stamp.generation.get(),
+        blake3::Hash::from_bytes(stamp.digest).to_hex().as_str(),
+    );
     let n = flushes(&sys);
     dev.sync_all().unwrap();
     assert!(flushes(&sys) > n);
+    let success = last_event();
+    assert_eq!(success["result"], "COMPLETED");
+    assert_eq!(success["committed_root"], format!("0x{held:016x}"));
     let before = fs::read(&path).unwrap();
     let mut hits = before
         .windows(marker.len())
@@ -345,6 +374,10 @@ fn flush_cannot_report_the_previous_receipt_after_retained_data_changes() {
         .sync_all()
         .expect_err("client flush reported the cached root after corruption");
     assert_eq!(e.raw_os_error(), Some(libc::EIO));
+    let failed = last_event();
+    assert!(failed["seq"].as_u64().unwrap() > success["seq"].as_u64().unwrap());
+    assert_eq!(failed["result"], "FAILED");
+    assert!(failed.get("committed_root").is_none());
     assert_eq!(fs::read(&path).unwrap()[pos as usize], b'!'); // No repair.
     raw.write_all_at(&marker[..1], pos).unwrap();
     raw.sync_all().unwrap();
@@ -357,8 +390,14 @@ fn flush_cannot_report_the_previous_receipt_after_retained_data_changes() {
         before,
         "flush must not publish or repair any data"
     );
-    let (server, dev, _) = attach(&path, stamp.generation.get() + 1);
+    let report = offline_status(&path, held);
+    assert!(report.status.success());
+    let status: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    let (server, dev, _) = attach_logged(held, status["root_digest"].as_str().unwrap());
     dev.sync_all().unwrap();
+    let fresh = last_event();
+    assert_eq!(fresh["result"], "COMPLETED");
+    assert_eq!(fresh["committed_root"], format!("0x{:016x}", held + 1));
     drop(dev);
     drop(server);
 }
@@ -1706,3 +1745,41 @@ mod reuse_crash;
 
 #[path = "canonical_block/authority_move.rs"]
 mod authority_move;
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn block_flush_requires_the_predecessor_backup_even_after_a_clean_flush() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let size = 2 * LABEL_AREA_BYTES + 48 * 4096;
+    let mut pool = LocalPool::create_new(&path, ID, size).unwrap();
+    let source = pool.create_volume(VOL, 128 * 1024).unwrap();
+    drop(pool);
+    let (server, dev, sys) = attach(&path, source.generation.get());
+    let n = flushes(&sys);
+    dev.sync_all().unwrap();
+    assert!(flushes(&sys) > n);
+    // Takeover left the selected source at the predecessor's parity. Damage its
+    // backup in the test file without touching the live tip or making a write request.
+    let at = (size - LABEL_AREA_BYTES + (1 + source.generation.get() % 2) * 4096) as usize;
+    let before = fs::read(&path).unwrap();
+    let mut damaged = before.clone();
+    damaged[at..at + 4096].fill(0);
+    assert_ne!(&before[at..at + 4096], &damaged[at..at + 4096]);
+    let raw = OpenOptions::new().write(true).open(&path).unwrap();
+    raw.write_all_at(&damaged[at..at + 4096], at as u64)
+        .unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(dev.sync_all().unwrap_err().raw_os_error(), Some(libc::EIO));
+    assert!(fs::read(&path).unwrap() == damaged);
+    raw.write_all_at(&before[at..at + 4096], at as u64).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(dev.sync_all().unwrap_err().raw_os_error(), Some(libc::EIO));
+    drop(dev);
+    drop(server);
+    assert!(fs::read(&path).unwrap() == before);
+}

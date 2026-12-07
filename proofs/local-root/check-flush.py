@@ -8,12 +8,12 @@ import subprocess as sp
 import tempfile
 
 here = Path(__file__).resolve().parent
-artifact = here.parents[1] / 'apps/tidefs-block-volume-adapter-daemon/src/flush_receipt.rs'
+artifact = here.parents[1] / 'apps/tidefs-block-volume-adapter-daemon/src/canonical_flush.inc'
 with tempfile.TemporaryDirectory() as work:
     # Use the same typed selector that mount-admission checks against Rust.
     shutil.copyfile(here.parent / 'mount-admission/DatasetSelection.v', Path(work) / 'DatasetSelection.v')
     sp.run(['rocq', 'compile', '-q', 'DatasetSelection.v'], cwd=work, check=True)
-    for unit in ('RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'RetiredRepair', 'IdentityLabels', 'CreationReceipt', 'TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'PairEvidence', 'EmitPairEvidence', 'EmitRotation', 'ExpectedRoot', 'BlockAttach', 'InspectedDataset', 'MountCustody', 'WriteRoute', 'EmitWriteRoute', 'FlushReceipt', 'EmitFlushReceipt'):
+    for unit in ('RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'RetiredRepair', 'IdentityLabels', 'CreationReceipt', 'TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'PairEvidence', 'EmitPairEvidence', 'EmitRotation', 'ExpectedRoot', 'BlockAttach', 'InspectedDataset', 'MountCustody', 'WriteRoute', 'EmitWriteRoute', 'HeldBarrier', 'HeldMirrors', 'FlushReceipt', 'EmitFlushReceipt'):
         name = unit + '.v'
         shutil.copyfile(here / name, Path(work) / name)
         source = sp.check_output(['rocq', 'compile', '-q', name], cwd=work, text=True)
@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as work:
         name = unit + '.v'
         shutil.copyfile(here.parent / 'virtiofs-grants' / name, Path(work) / name)
         sp.run(['rocq','compile','-q',name],cwd=work,check=True)
-    sp.run(['rocqchk', '-silent', 'RetiredRepair', 'RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'RetiredRepair', 'IdentityLabels', 'MountCustody', 'InspectedGrants', 'EmitFlushReceipt', 'EmitWriteRoute', 'InspectedDataset', 'BlockAttach', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'CreationReceipt', 'TakeoverReceipt', 'EmitPairEvidence'], cwd=work, check=True)
+    sp.run(['rocqchk', '-silent', 'RetiredRepair', 'RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'RetiredRepair', 'IdentityLabels', 'MountCustody', 'InspectedGrants', 'HeldMirrors', 'EmitFlushReceipt', 'EmitWriteRoute', 'InspectedDataset', 'BlockAttach', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'CreationReceipt', 'TakeoverReceipt', 'EmitPairEvidence'], cwd=work, check=True)
     claims = ('RetiredRepair.receipt_same', 'RetiredRepair.status_matches_verified_repair',
               'RetiredVolumeRead.exact_reader', 'RetiredVolumeRead.hole_exact', 'RetiredVolumeRead.data_exact',
               'RetiredNamespace.exact_reader', 'RetiredNamespace.retired_never_exposed', 'RetiredNamespace.no_takeover',
@@ -39,8 +39,10 @@ with tempfile.TemporaryDirectory() as work:
               'DescriptorRepair.failure_counts_only_checked', 'DescriptorRepair.final_check_not_a_copy',
               'IdentityLabels.select_exact', 'IdentityLabels.discovery_binds_open', 'IdentityLabels.complete_only',
               'CreationReceipt.observation_exact', 'CreationReceipt.receipt_exact',
-              'CreationReceipt.failure_names_only_takeover', 'CreationReceipt.confirmed_change_exact', 'failed_never_receipts', 'success_uses_current', 'flushed_floor',
+              'CreationReceipt.failure_names_only_takeover', 'CreationReceipt.confirmed_change_exact', 'no_writer', 'authorized_exact', 'versioned_exact', 'refused_exact', 'flushed_floor',
               'barrier_only_exact', 'barrier_result_exact', 'barrier_trace', 'copy_only_for_data',
+              'HeldMirrors.mirror_exact', 'HeldMirrors.tip_exact', 'HeldMirrors.prior_exact', 'HeldMirrors.chain_exact', 'HeldMirrors.missing_prior',
+              'HeldBarrier.receipt_exact', 'HeldBarrier.failed_sync', 'HeldBarrier.failed_graph', 'HeldBarrier.failed_target',
               'RootPublication.torn_backup_requires_prior_primary',
               'MountCustody.missing_fuse_no_action', 'MountCustody.fuse_admits_exact',
               'MountCustody.host_admits_exact', 'MountCustody.reader_excludes_writer', 'MountCustody.stale_after_release',
@@ -57,18 +59,11 @@ with tempfile.TemporaryDirectory() as work:
               'PairEvidence.unwitnessed_exact', 'PairEvidence.mirror_exact', 'PairEvidence.rotation_exact',
               'PairEvidence.accepted_pair_refines', 'PairEvidence.first_pair_cut', 'PairEvidence.second_pair_cut')
     audit = Path(work) / 'Audit.v'
-    audit.write_text('Require Import RetiredRepair RetiredVolumeRead RetiredNamespace RetiredInventory LiveCatalog RetirementRecord DescriptorRepair RepairStatus IdentityLabels MountCustody InspectedGrants InspectedDataset BlockAttach ExpectedRoot FlushReceipt WriteRoute TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
+    audit.write_text('Require Import RetiredRepair RetiredVolumeRead RetiredNamespace RetiredInventory LiveCatalog RetirementRecord DescriptorRepair RepairStatus IdentityLabels MountCustody InspectedGrants InspectedDataset BlockAttach ExpectedRoot FlushReceipt WriteRoute TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence HeldMirrors HeldBarrier.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
     checked = sp.check_output(['rocq', 'compile', '-q', audit.name], cwd=work, text=True)
     if checked.splitlines() != ['Closed under the global context'] * len(claims):
         raise SystemExit(checked)
-    lines = source.splitlines()
-    if not lines or any(len(s) < 2 or not (s[0] == s[-1] == '"') for s in lines):
-        raise SystemExit('unexpected receipt emission')
-    raw = ''.join(s[1:-1].replace('""', '"') + '\n' for s in lines).encode()
-    result = sp.check_output(['rustfmt', '--edition', '2021', '--emit', 'stdout'], input=raw, cwd=work)
-    if result != artifact.read_bytes():
-        raise SystemExit('ublk receipt code differs from the checked rules')
-    for name, unit in [('volume-read-binding','RetiredVolumeRead'), ('retired-inventory','RetiredInventory'), ('live-catalog','LiveCatalog'), ('retirement-record','RetirementRecord'), ('repair-status','RepairStatus'), ('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('may-rotate','EmitRotation'), ('takeover-generation','TakeoverBudget'),
+    for name, unit in [('held-tip','HeldMirrors'), ('held-priors','HeldMirrors'), ('joined-barrier','HeldMirrors'), ('volume-read-binding','RetiredVolumeRead'), ('retired-inventory','RetiredInventory'), ('live-catalog','LiveCatalog'), ('retirement-record','RetirementRecord'), ('repair-status','RepairStatus'), ('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('may-rotate','EmitRotation'), ('takeover-generation','TakeoverBudget'),
                        ('takeover-pairs','TakeoverReceipt'), ('takeover-budget','TakeoverBudget'), ('append-fits','TakeoverBudget'), ('append-demand','TakeoverBudget'),
                        ('creation-receipt','CreationReceipt')]:
         output = Path(work, name + '.out').read_text()
@@ -78,4 +73,9 @@ with tempfile.TemporaryDirectory() as work:
                   f'// Generated by proofs/local-root/{unit}.v.\n')
         if not rendered or code.read_text() != header + rendered[1] + '\n':
             raise SystemExit(f'{name} differs from checked rules')
+    expression = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', Path(work, 'canonical-flush.out').read_text())
+    header = ('// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note\n'
+              '// Generated by proofs/local-root/EmitFlushReceipt.v.\n')
+    if not expression or artifact.read_text() != header + expression[1] + '\n':
+        raise SystemExit('canonical writer flush differs from checked rules')
 print('Checked retirement-aware descriptor repair, retirement-aware block reads, retirement-aware namespace selection, retired inventory, live catalog continuity, retirement record refusal, descriptor repair assessment and receipt, identity labels, flush receipt, generation floor, pool rotation, takeover repair, and FUA routing.')

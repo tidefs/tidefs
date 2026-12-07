@@ -197,6 +197,26 @@ impl RetainedRoots {
             Err(Error::ReadbackMismatch)
         }
     }
+    // A mirror is set only for two equal, independently decoded records.
+    fn mirrored(&self, root: &RecoveredRoot) -> bool {
+        self.mirrors[(root.stamp.generation.get() % 2) as usize].map(|r| r.root) == Some(*root)
+    }
+    pub(super) fn held_tip(&self, held: RecoveredRoot) -> Result<(), Error> {
+        if include!("held_tip.inc") {
+            Ok(())
+        } else {
+            Err(Error::AmbiguousRoots)
+        }
+    }
+    pub(super) fn held_chain(&self, held: RecoveredRoot) -> Result<(), Error> {
+        self.held_tip(held)?;
+        // Scan roots are ordered oldest first, ending in self.tip. Genesis has no prior.
+        if include!("held_priors.inc") {
+            Ok(())
+        } else {
+            Err(Error::AmbiguousRoots)
+        }
+    }
     pub(super) fn check_takeover(&self, before: &Self, next: RecoveredRoot) -> Result<(), Error> {
         let prior = before.tip;
         let g = prior.root.stamp.generation;
