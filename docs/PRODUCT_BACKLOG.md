@@ -132,6 +132,10 @@ traces request dispatch, the shared Pool lock, CPU work, member I/O and
 publication. It proposes bounded concurrent preparation and I/O without
 weakening durability. No concurrency implementation is claimed.
 
+**Taken — local live owner title (snajpagent):** identify the ordinary
+Linux live Pool owner in process listings as `tidefsd <poolname>`. This is a
+process label, never Pool identity, admission, or a new command.
+
 **Taken — local FUSE independent execution (snajpagent):** isolate exact
 read work from the ordinary mount's serial request/owner path and add bounded
 parallel preparation of immutable file bytes where work is independent. The
