@@ -37,7 +37,6 @@ live daemon cache has been consolidated onto cache-core.
 | **PageCache** | `tidefs-cache-core` | Page-granularity read cache (4 KiB pages) with LRU eviction, dirty tracking, and writeback coordination | Authoritative for dirty pages in flight; writeback lifecycle gates this cache layer's dirty-page ownership handoff | **Authoritative** | Mirrors kernel page cache in FUSE mode |
 | **WeightedArc** | `tidefs-cache-core` | Generic ARC eviction policy (T1/T2/B1/B2) with byte-weight tracking for metadata entries | None (metadata-only, no dirty data) | **Authoritative** (for metadata placement) | ARC policy may inform kernel LRU |
 | **L2ARC** | `tidefs-cache-core` | Persistent second-level read cache on fast NVMe/SSD devices | None -- every entry has an authoritative copy on main pool devices | **Derived** | Kernel page cache is the final L1; L2ARC is a userspace flash tier |
-| **Prefetch** | `tidefs-cache-core` | Sequential-read detection and readahead planning | None (populates PageCache) | **Derived** | Kernel readahead is authoritative in kernel mode |
 | **InodeCache** | `tidefs-local-filesystem` | ARC cache for inode metadata with lazy on-demand loading | None (metadata-only) | **Authoritative** (for inode metadata caching) | Future kernel inode cache |
 | **local-fs PageCache** | `tidefs-local-filesystem/src/page_cache/` | Page cache mirroring object-store content with its own DirtyPageTracker and reclaim | Derived from object store; never authoritative for durability | **Derived** (delegates to cache-core PageCache for page-level authority) | Merged into kernel page cache in kernel mode |
 | **DirtyPageTracker (range)** | `tidefs-local-filesystem/src/dirty_page_tracker.rs` | Per-inode dirty range tracking with coalescing for writeback flush path | Authoritative for dirty byte ranges awaiting flush | **Authoritative** | Replaced by kernel dirty-folio tracking in kernel mode |
@@ -132,7 +131,7 @@ successor/comparator claims.
 
 | Evidence class | Boundary |
 |---|---|
-| `cargo test -p tidefs-cache-core` | Exercises page cache, weighted ARC, L2ARC, path lookup cache, and prefetch units; non-closing by itself. |
+| `cargo test -p tidefs-cache-core` | Exercises page cache, weighted ARC, L2ARC, and path lookup cache; non-closing by itself. |
 | `cargo test -p tidefs-local-filesystem` | Exercises inode cache, local page cache, dirty page tracker, writeback, and content-read units; non-closing by itself. |
 | Kbuild / kmod-posix-vfs cache integration | Deferred to kernel work; not established by this document. |
 | Full-kernel no-daemon | Deferred to the full-kernel milestone; not established by this document. |

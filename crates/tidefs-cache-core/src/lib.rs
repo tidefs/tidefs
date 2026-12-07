@@ -74,7 +74,6 @@ pub mod governor;
 pub mod l2arc;
 pub mod page_cache;
 pub mod path_lookup_cache;
-pub mod prefetch;
 pub mod weighted_arc;
 use std::collections::HashMap;
 use std::fmt;

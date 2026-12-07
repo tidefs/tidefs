@@ -1822,8 +1822,8 @@ authority unchanged; no new format, journal, replication, or write path.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused cache-core userspace prefetch
-prototype. Keep Pool reads, kernel readahead, and the budget categories.
+Removed the unused cache-core userspace prefetch prototype. Pool reads,
+kernel readahead, and cache budget categories are unchanged.
 
 Removed the unused directory-listing cache from `tidefs-cache-core`.
 Directory iteration and cache budget categories are unchanged.
