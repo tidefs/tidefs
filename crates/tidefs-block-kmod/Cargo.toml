@@ -26,12 +26,6 @@ tidefs-kernel-storage-io = { workspace = true }
 tidefs-local-member = { path = "../tidefs-local-member" }
 tempfile = { workspace = true }
 
-[features]
-# Historical compatibility no-op. The Linux 7.0 .ko is built by Kbuild from
-# tidefs_block_kmod.rs under CONFIG_RUST; do not add module registration code
-# behind this Cargo feature.
-kernel-module = []
-
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(CONFIG_RUST)", "cfg(tidefs_block_kmod_bringup_backend)"] }
 
