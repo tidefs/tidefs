@@ -8,7 +8,7 @@ use tidefs_canonical_frame::{
 
 #[path = "root_redo.rs"]
 mod redo;
-pub(super) use redo::{read_repair, xor, Seal};
+pub(super) use redo::{read_repair, Seal};
 
 type Sector = [u8; FRAME_BYTES];
 const CHECKSUM: usize = FRAME_BYTES - 32;

@@ -21,51 +21,25 @@ Proof.
     destruct Cases as [H|[H|[H|H]]]; rewrite H; vm_compute; discriminate.
 Qed.
 
-Definition eligible_with {A:Type} (both any:A->A->A) primary backup closure :=
-  both (any primary backup) closure.
-Definition eligible := eligible_with andb orb.
-Definition select (g:nat) (p b closure:bool) :=
-  if orb p b then (if closure then Some (S g) else None) else Some g.
-Theorem exact_successor g p b closure : select g p b closure = Some (S g) <->
-  (p = true \/ b = true) /\ closure = true.
-Proof.
-  assert (H : Some g <> Some (S g)). { intros E. injection E as E. lia. }
-  unfold select; destruct p,b,closure; simpl; intuition congruence.
-Qed.
-Theorem incomplete_refuses g p b :
-  (p = true \/ b = true) -> select g p b false = None.
-Proof. destruct p,b; simpl; intuition discriminate. Qed.
-Theorem absent_seals_keep_prior g closure : select g false false closure = Some g.
+(* Whole-copy validation, not a combination of a valid header on one side
+   and valid payload on the other. The exact payload is checked before the
+   canonical graph walker can select that generation. *)
+Definition complete := andb.
+Definition select g hp dp hb db :=
+  if orb (complete hp dp) (complete hb db) then S g else g.
+Theorem exact_successor g hp dp hb db : select g hp dp hb db = S g <->
+  (hp = true /\ dp = true) \/ (hb = true /\ db = true).
+Proof. unfold select, complete; destruct hp,dp,hb,db; simpl; intuition (try discriminate; lia). Qed.
+Theorem partial_copies_keep_prior g hp hb : select g hp false hb false = g.
+Proof. now destruct hp,hb. Qed.
+Theorem confirmed_survives g : select g true true true true = S g.
 Proof. reflexivity. Qed.
-Theorem confirmed_survives g : select g true true true = Some (S g).
-Proof. reflexivity. Qed.
-Theorem either_matching_seal_suffices g :
-  select g true false true = Some (S g) /\ select g false true true = Some (S g).
-Proof. split; reflexivity. Qed.
-
-(* Pointwise over the sealed sector. Fold the *other* exact bytes into
-   [rest]; reconstruct uses the same XOR operand order, then checks the
-   exact digest, before the ordinary typed frame verifier runs. *)
-Definition encode_bit := xorb.
-Definition restore_bit := xorb.
-Theorem restore_erased_bit (data rest:bool) :
-  restore_bit (encode_bit data rest) rest = data.
-Proof. now destruct data, rest. Qed.
-
-Definition available all one witness := orb all (andb one witness).
-Theorem acknowledged_single_fault g p b all one witness :
-  (p = true \/ b = true) ->
-  (all = true \/ (one = true /\ witness = true)) ->
-  select g p b (available all one witness) = Some (S g).
-Proof.
-  intros H Hdata. apply exact_successor. split; [exact H|].
-  unfold available. destruct Hdata as [->|[-> ->]].
-  - reflexivity.
-  - now destruct all.
-Qed.
+Theorem either_matching_seal_suffices g h d :
+  select g true true h d = S g /\ select g h d true true = S g.
+Proof. now destruct h,d. Qed.
 
 Local Open Scope string_scope.
 Definition rust_offset_with {A:Type} (place:A->A->A) start ring := place start ring.
 Definition rust_offset := rust_offset_with
- (fun start ring => "(" ++ start ++ " + 2 * (g.get() % " ++ ring ++ ")) * BLOCK") "START_BLOCK" "SLOTS".
+ (fun start ring => "(" ++ start ++ " + SLOT_BLOCKS * (g.get() % " ++ ring ++ ")) * BLOCK") "START_BLOCK" "SLOTS".
 Redirect "redo-offset" Eval vm_compute in rust_offset.

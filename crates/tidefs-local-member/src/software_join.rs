@@ -101,15 +101,14 @@ impl SoftwareBatch<'_> {
         // This is the only carried root leaf in a volume edit. Its bytes
         // were authenticated by begin_edit and it may not overlap the batch.
         reader.verify_frame(&roots.lifecycle)?;
-        let mut parity = [0; FRAME_BYTES];
-        let mut digests = [(0, [0; 32]); RECEIPT_SLOTS];
-        let slots = &self.pending.writer.session.slots;
-        for (dst, slot) in digests.iter_mut().zip(slots) {
-            let placement = slot.submitted.placement;
-            crate::root::xor(&mut parity, &slot.image);
-            *dst = (placement.offset, placement.frame.digest);
-        }
-        let encoded = seal.bind(&digests[..slots.len()], parity);
+        let encoded = seal.bind(
+            self.pending
+                .writer
+                .session
+                .slots
+                .iter()
+                .map(|slot| (slot.submitted.placement, &*slot.image)),
+        );
         let backup = reader.layout.backup();
         // persist_software_batch writes every new frame first, and publishes
         // neither their Join receipts nor the head before this sync and readback.

@@ -1,22 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Root redo window in the reserved label areas of replayable members. The
-//! old layout is never modified. The logical stamp is the ordinary root hash;
-//! the outer seal binds it to every frame written by the same barrier.
-//! Each side also stores one XOR sector for the complete batch. A damaged
-//! arena sector is recoverable while this record is retained, independently
-//! of either seal/parity side. A valid descriptor with an incomplete batch
-//! is ambiguous: an interrupted publication can have the same image as
-//! damage to acknowledged data. Refuse it instead of serving older bytes.
+//! Each mirrored slot is a complete redo record; its sector hashes bind the
+//! staged replacement frames, rather than depend on the arena write order.
+//! A partial copy cannot publish a higher descriptor. Two independent copies
+//! are confirmed before acknowledgment; losing both copies requires a floor.
 use super::*;
 use std::io;
 
 const SLOTS: u64 = 4;
-const WINDOW_BYTES: usize = SLOTS as usize * 2 * FRAME_BYTES;
+const MAX_ROWS: usize = 16;
+const SLOT_BLOCKS: u64 = 1 + MAX_ROWS as u64;
 const START_BLOCK: u64 = 3;
 const START: usize = REF_START + 3 * REF_BYTES;
-const ROWS: usize = START + 40;
-const END: usize = ROWS + 16 * 40;
-const _: () = assert!(START_BLOCK * BLOCK + WINDOW_BYTES as u64 <= super::super::LABEL_AREA_BYTES);
+const ROWS: usize = START + 8;
+const END: usize = ROWS + MAX_ROWS * 40;
+const _: () =
+    assert!((START_BLOCK + SLOTS * SLOT_BLOCKS) * BLOCK <= super::super::LABEL_AREA_BYTES);
 const _: () = assert!(END < CHECKSUM);
 
 pub(crate) struct Seal {
@@ -29,56 +27,56 @@ impl Seal {
             digest: self.bytes[CHECKSUM..].try_into().unwrap(),
         }
     }
-    pub(crate) fn bind(&self, frames: &[(u64, [u8; 32])], parity: Sector) -> Encoded {
-        assert!(frames.len() <= 16);
-        let mut bytes = self.bytes;
-        bytes[START] = frames.len() as u8;
-        if !frames.is_empty() {
-            bytes[START + 8..ROWS].copy_from_slice(blake3::hash(&parity).as_bytes());
+    pub(crate) fn bind<'a>(
+        &self,
+        frames: impl ExactSizeIterator<Item = (FramePlacement, &'a Sector)>,
+    ) -> Encoded {
+        let count = frames.len();
+        assert!(count <= MAX_ROWS);
+        let mut bytes = vec![0; (1 + count) * FRAME_BYTES];
+        bytes[..FRAME_BYTES].copy_from_slice(&self.bytes);
+        bytes[START] = count as u8;
+        let (header, data) = bytes.split_at_mut(FRAME_BYTES);
+        for ((row, output), (p, sector)) in header[ROWS..END]
+            .chunks_exact_mut(40)
+            .zip(data.chunks_exact_mut(FRAME_BYTES))
+            .zip(frames)
+        {
+            row[..8].copy_from_slice(&p.offset.to_le_bytes());
+            row[8..].copy_from_slice(&p.frame.digest);
+            output.copy_from_slice(sector);
         }
-        for (row, (offset, hash)) in bytes[ROWS..END].chunks_exact_mut(40).zip(frames) {
-            row[..8].copy_from_slice(&offset.to_le_bytes());
-            row[8..].copy_from_slice(hash);
-        }
-        sign(&mut bytes);
-        let mut pair = [0; 2 * FRAME_BYTES];
-        pair[..FRAME_BYTES].copy_from_slice(&bytes);
-        pair[FRAME_BYTES..].copy_from_slice(&parity);
+        sign(header.try_into().unwrap());
         Encoded {
-            pair,
-            len: FRAME_BYTES * (1 + usize::from(!frames.is_empty())),
+            bytes,
             rel: relative(self.stamp().generation),
         }
     }
     pub(super) fn write(&self, reader: &MemberReader) -> Result<(), Error> {
         Ok(self
-            .bind(&[], [0; FRAME_BYTES])
+            .bind(std::iter::empty())
             .write(&reader.file, reader.layout.backup())?)
     }
 }
 
 pub(crate) struct Encoded {
-    pair: [u8; 2 * FRAME_BYTES],
-    len: usize,
+    bytes: Vec<u8>,
     rel: u64,
 }
 impl Encoded {
     pub(crate) fn write(&self, file: &File, backup: u64) -> io::Result<()> {
-        let pair = &self.pair[..self.len];
         let offsets = [backup + self.rel, self.rel];
         for offset in offsets {
-            file.write_all_at(pair, offset)?;
+            file.write_all_at(&self.bytes, offset)?;
         }
-        // A replayable member's name and size were made durable at create.
-        // Flush the written bytes and the extent metadata needed to read them.
         #[cfg(target_os = "linux")]
         file.sync_data()?;
         #[cfg(not(target_os = "linux"))]
         file.sync_all()?;
-        let mut check = [0; 2 * FRAME_BYTES];
+        let mut check = vec![0; self.bytes.len()];
         for offset in offsets {
-            file.read_exact_at(&mut check[..self.len], offset)?;
-            if check[..self.len] != *pair {
+            file.read_exact_at(&mut check, offset)?;
+            if check != self.bytes {
                 return Err(io::Error::other("root redo readback mismatch"));
             }
         }
@@ -99,137 +97,86 @@ struct Copy {
     offsets: [u64; 2],
     present: [bool; 2],
 }
-pub(crate) fn xor(dst: &mut Sector, src: &Sector) {
-    for (a, b) in dst.iter_mut().zip(src) {
-        *a ^= *b;
-    }
-}
-
-struct RepairFrame {
-    at: u64,
-    bytes: Sector,
-}
 impl Copy {
-    fn rows(&self) -> impl Iterator<Item = (u64, &[u8])> {
-        let count = usize::from(self.image[START]);
-        self.image[ROWS..ROWS + count * 40]
-            .chunks_exact(40)
-            .map(|row| (le_u64(row, 0), &row[8..]))
+    fn rows(&self) -> impl ExactSizeIterator<Item = (u64, &[u8])> {
+        rows(&self.image)
     }
-    fn parity(&self, reader: &MemberReader) -> Result<Option<Sector>, Error> {
-        let mut bytes = [0; FRAME_BYTES];
-        for off in self.offsets.map(|v| v + BLOCK) {
-            reader.file.read_exact_at(&mut bytes, off)?;
-            if blake3::hash(&bytes).as_bytes() == &self.image[START + 8..ROWS] {
-                return Ok(Some(bytes));
-            }
-        }
-        Ok(None)
+
+    fn source(&self) -> u64 {
+        self.offsets[usize::from(!self.present[0])]
     }
-    // No preread of parity on the normal read/write path. An incomplete
-    // write can only become visible when all its exact bytes are available.
-    fn verify(&self, reader: &MemberReader) -> Result<Option<Option<RepairFrame>>, Error> {
+
+    fn restore(&self, reader: &MemberReader) -> Result<(), Error> {
+        let bytes = payload(&reader.file, &self.image, self.source())?.ok_or(Error::InvalidRoot)?;
         let mut seen = [0; FRAME_BYTES];
-        for (at, digest) in self.rows() {
-            reader.file.read_exact_at(&mut seen, at)?;
-            if blake3::hash(&seen).as_bytes() != digest {
-                return Ok(self.reconstruct(reader, at, digest)?.map(Some));
-            }
-        }
-        Ok(Some(None))
-    }
-    fn repair_parity(&self, reader: &MemberReader) -> Result<(), Error> {
-        if self.image[START] == 0 {
-            return Ok(());
-        }
-        let mut parity = [0; FRAME_BYTES];
-        let mut bytes = [0; FRAME_BYTES];
-        for (off, digest) in self.rows() {
-            reader.file.read_exact_at(&mut bytes, off)?;
-            if blake3::hash(&bytes).as_bytes() != digest {
-                return Err(Error::ReadbackMismatch);
-            }
-            xor(&mut parity, &bytes);
-        }
-        if blake3::hash(&parity).as_bytes() != &self.image[START + 8..ROWS] {
-            return Err(Error::ReadbackMismatch);
-        }
-        for off in self.offsets.map(|v| v + BLOCK) {
-            reader.file.read_exact_at(&mut bytes, off)?;
-            if bytes != parity {
-                store_copy(&reader.file, off, &parity)?;
+        for ((at, expected), frame) in self.rows().zip(bytes.chunks_exact(FRAME_BYTES)) {
+            if reader.file.read_exact_at(&mut seen, at).is_err()
+                || blake3::hash(&seen).as_bytes() != expected
+            {
+                store_copy(&reader.file, at, frame.try_into().unwrap())?;
             }
         }
         Ok(())
     }
-    fn reconstruct(
-        &self,
-        reader: &MemberReader,
-        target: u64,
-        digest: &[u8],
-    ) -> Result<Option<RepairFrame>, Error> {
-        let Some(mut bytes) = self.parity(reader)? else {
-            return Ok(None);
-        };
-        let mut seen = [0; FRAME_BYTES];
-        for (at, expected) in self.rows().filter(|(at, _)| *at != target) {
-            reader.file.read_exact_at(&mut seen, at)?;
-            if blake3::hash(&seen).as_bytes() != expected {
-                return Ok(None);
-            }
-            xor(&mut bytes, &seen);
-        }
-        Ok(
-            (blake3::hash(&bytes).as_bytes() == digest)
-                .then_some(RepairFrame { at: target, bytes }),
-        )
+}
+
+fn rows(header: &Sector) -> impl ExactSizeIterator<Item = (u64, &[u8])> {
+    header[ROWS..ROWS + usize::from(header[START]) * 40]
+        .chunks_exact(40)
+        .map(|row| (le_u64(row, 0), &row[8..]))
+}
+
+fn payload(file: &File, header: &Sector, at: u64) -> Result<Option<Vec<u8>>, Error> {
+    let mut bytes = vec![0; rows(header).len() * FRAME_BYTES];
+    file.read_exact_at(&mut bytes, at + BLOCK)?;
+    if rows(header)
+        .zip(bytes.chunks_exact(FRAME_BYTES))
+        .all(|((_, expected), b)| blake3::hash(b).as_bytes() == expected)
+    {
+        return Ok(Some(bytes));
     }
+    Ok(None)
 }
 
 pub(crate) fn read_repair(
     reader: &MemberReader,
     placement: &FramePlacement,
 ) -> Result<Option<Sector>, Error> {
-    if reader.layout.format != crate::MemberFormat::Replayable {
-        return Ok(None);
-    }
     let generation = placement.allocation_generation;
     let rel = relative(generation);
-    let offsets = [rel, reader.layout.backup() + rel];
-    let mut image = [0; FRAME_BYTES];
-    let mut record = None;
-    for off in offsets {
-        let mut candidate = [0; FRAME_BYTES];
-        reader.file.read_exact_at(&mut candidate, off)?;
-        if let Some(found) = decode_copy(&candidate, reader, rel)? {
-            if found.root.stamp.generation != generation {
-                continue;
-            }
-            if record.is_some() && candidate != image {
-                return Err(Error::AmbiguousRoots);
-            }
-            record = Some(found);
-            image = candidate;
+    for off in [rel, reader.layout.backup() + rel] {
+        let Some((record, header)) = read_copy_header(reader, rel, off)? else {
+            continue;
+        };
+        if record.root.stamp.generation != generation {
+            continue;
+        }
+        let Some(index) = rows(&header)
+            .position(|(at, hash)| at == placement.offset && hash == placement.frame.digest)
+        else {
+            continue;
+        };
+        // Do not recover from a partially published descriptor, including
+        // when it describes an exact arena sector that never reached media.
+        if let Some(bytes) = payload(&reader.file, &header, off)? {
+            return Ok(Some(
+                bytes[index * FRAME_BYTES..(index + 1) * FRAME_BYTES]
+                    .try_into()
+                    .unwrap(),
+            ));
         }
     }
-    let Some(record) = record else {
-        return Ok(None);
-    };
-    let copy = Copy {
-        record,
-        image,
-        offsets,
-        present: [false; 2],
-    };
-    if !copy
-        .rows()
-        .any(|(at, hash)| at == placement.offset && hash == placement.frame.digest)
-    {
-        return Ok(None);
-    }
-    Ok(copy
-        .reconstruct(reader, placement.offset, &placement.frame.digest)?
-        .map(|r| r.bytes))
+    Ok(None)
+}
+
+fn read_copy_header(
+    reader: &MemberReader,
+    rel: u64,
+    off: u64,
+) -> Result<Option<(Record, Sector)>, Error> {
+    let mut header = [0; FRAME_BYTES];
+    reader.file.read_exact_at(&mut header, off)?;
+    Ok(decode_copy(&header, reader, rel)?.map(|record| (record, header)))
 }
 
 fn decode_copy(
@@ -243,13 +190,10 @@ fn decode_copy(
         return Ok(None);
     }
     let n = usize::from(bytes[START]);
-    if n > 16
+    if n > MAX_ROWS
         || bytes[START + 1..START + 8].iter().any(|b| *b != 0)
         || bytes[ROWS + n * 40..CHECKSUM].iter().any(|b| *b != 0)
     {
-        return Err(Error::InvalidRoot);
-    }
-    if n == 0 && bytes[START + 8..ROWS].iter().any(|b| *b != 0) {
         return Err(Error::InvalidRoot);
     }
     let rows = &bytes[ROWS..ROWS + n * 40];
@@ -278,29 +222,33 @@ pub(super) struct Scan {
     /// Youngest complete redo and its predecessor. Two older slots ensure
     /// neither of these copies is overwritten by the next commit attempt.
     kept: Vec<Copy>,
-    frames: Vec<RepairFrame>,
 }
 impl Scan {
     pub(super) fn repair(&self, reader: &MemberReader) -> Result<usize, Error> {
         let mut n = 0;
         for copy in &self.kept {
             for (off, present) in copy.offsets.into_iter().zip(copy.present) {
-                if !present {
-                    store_copy(&reader.file, off, &copy.image)?;
-                    n += 1;
+                if present {
+                    continue;
                 }
+                // Repair the complete record under the same custody. No
+                // arena frames are changed by descriptor-only repair.
+                let bytes =
+                    payload(&reader.file, &copy.image, copy.source())?.ok_or(Error::InvalidRoot)?;
+                if !bytes.is_empty() {
+                    reader.file.write_all_at(&bytes, off + BLOCK)?;
+                    reader.file.sync_all()?;
+                    payload(&reader.file, &copy.image, off)?.ok_or(Error::InvalidRoot)?;
+                }
+                store_copy(&reader.file, off, &copy.image)?;
+                n += 1;
             }
         }
         Ok(n)
     }
     pub(super) fn prepare(&self, reader: &MemberReader) -> Result<(), Error> {
-        // A shared reader uses exact parity without modifying the member.
-        // Exclusive takeover repairs data before consuming the old witnesses.
-        for r in &self.frames {
-            store_copy(&reader.file, r.at, &r.bytes)?;
-        }
         for copy in &self.kept {
-            copy.repair_parity(reader)?;
+            copy.restore(reader)?;
         }
         self.repair(reader)?;
         Ok(())
@@ -309,47 +257,39 @@ impl Scan {
 
 pub(super) fn scan(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, Error> {
     let mut copies = Vec::with_capacity(SLOTS as usize + 1);
-    let mut front = [0; WINDOW_BYTES];
-    let mut back = [0; WINDOW_BYTES];
-    let start = START_BLOCK * BLOCK;
     let backup = reader.layout.backup();
-    reader.file.read_exact_at(&mut front, start)?;
-    reader.file.read_exact_at(&mut back, backup + start)?;
-    for (slot, (left, right)) in front
-        .chunks_exact(2 * FRAME_BYTES)
-        .zip(back.chunks_exact(2 * FRAME_BYTES))
-        .enumerate()
-    {
-        let rel = start + slot as u64 * 2 * BLOCK;
-        let primary: &Sector = left[..FRAME_BYTES].try_into().unwrap();
-        let secondary: &Sector = right[..FRAME_BYTES].try_into().unwrap();
-        let first = decode_copy(primary, reader, rel)?;
-        let second = if primary == secondary {
-            first
-        } else {
-            decode_copy(secondary, reader, rel)?
-        };
-        if let (Some(a), Some(b)) = (first, second) {
-            if a.root.stamp.generation == b.root.stamp.generation && primary != secondary {
-                return Err(Error::AmbiguousRoots);
-            }
-        }
+    for slot in 0..SLOTS {
+        let rel = (START_BLOCK + slot * SLOT_BLOCKS) * BLOCK;
         let offsets = [rel, backup + rel];
-        if let Some(record) = first {
-            copies.push(Copy {
-                record,
-                image: *primary,
-                offsets,
-                present: [true, primary == secondary],
-            });
-        }
-        if let Some(record) = second.filter(|_| primary != secondary) {
-            copies.push(Copy {
-                record,
-                image: *secondary,
-                offsets,
-                present: [false, true],
-            });
+        let read = |off| -> Result<_, Error> {
+            let Some((record, header)) = read_copy_header(reader, rel, off)? else {
+                return Ok(None);
+            };
+            if reader.replay_frames && payload(&reader.file, &header, off)?.is_none() {
+                return Ok(None);
+            }
+            Ok(Some((record, header)))
+        };
+        let first = read(offsets[0])?;
+        let second = read(offsets[1])?;
+        let same = match (&first, &second) {
+            (Some((a, x)), Some((b, y))) if a.root.stamp.generation == b.root.stamp.generation => {
+                if x != y {
+                    return Err(Error::AmbiguousRoots);
+                }
+                true
+            }
+            _ => false,
+        };
+        for (i, candidate) in [first, second].into_iter().enumerate() {
+            if let Some((record, image)) = candidate.filter(|_| i == 0 || !same) {
+                copies.push(Copy {
+                    record,
+                    image,
+                    offsets,
+                    present: [i == 0, i == 1 || same],
+                });
+            }
         }
     }
     copies.sort_unstable_by_key(|c| c.record.root.stamp.generation);
@@ -359,18 +299,10 @@ pub(super) fn scan(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, E
     if generation.get() < floor {
         return Err(Error::RootBelowFloor);
     }
-    let mut frames = Vec::new();
-    if reader.replay_frames {
-        frames.extend(top.verify(reader)?.ok_or(Error::InvalidRoot)?);
-    }
     let mut kept = vec![top];
     if generation.get() > 1 {
         let prior = copies.pop().ok_or(Error::AmbiguousRoots)?;
         prior.record.confirm_successor(tip)?;
-        // A successor cannot have reused a predecessor's physical frames.
-        if reader.replay_frames {
-            frames.extend(prior.verify(reader)?.ok_or(Error::InvalidRoot)?);
-        }
         kept.push(prior);
     }
     let blank = RootPair {
@@ -406,7 +338,7 @@ pub(super) fn scan(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, E
         mirrors,
         pairs,
         roots: kept.iter().rev().map(|c| c.record.root).collect(),
-        redo: Some(Scan { kept, frames }),
+        redo: Some(Scan { kept }),
     })
 }
 
@@ -448,97 +380,97 @@ mod tests {
         assert!(count >= 4);
         let rows: Vec<_> = (0..count).map(|i| le_u64(redo, ROWS + i * 40)).collect();
 
-        // For each independently old, torn or new seal, let each whole frame
-        // reach media independently.
-        for (case, mask) in (0..9).flat_map(|case| (0..1 << count).map(move |mask| (case, mask))) {
-            let path = t.path().join(format!("cut-{case}-{mask}"));
-            fs::write(&path, &stable).unwrap();
-            let file = OpenOptions::new().write(true).open(&path).unwrap();
-            let copies = [case % 3, case / 3];
-            for (off, state) in [rel, backup].into_iter().zip(copies) {
-                match state {
-                    0 => (),
-                    1 => file
-                        .write_all_at(&sector(off)[..BLOCK as usize / 2], off)
-                        .unwrap(),
-                    _ => file.write_all_at(sector(off), off).unwrap(),
+        let full = (1 << count) - 1;
+        let cuts = [(false, 0), (true, 0), (true, full), (false, full)];
+        // Every arena subset, combined with old, incomplete, and complete
+        // copies. Either complete record alone supplies the whole candidate.
+        for (case, ((header_a, mask_a), (header_b, mask_b))) in cuts
+            .into_iter()
+            .flat_map(|a| cuts.into_iter().map(move |b| (a, b)))
+            .enumerate()
+        {
+            for arena in 0..=full {
+                let path = t.path().join(format!("cut-{case}-{arena}"));
+                fs::write(&path, &stable).unwrap();
+                let file = OpenOptions::new().write(true).open(&path).unwrap();
+                for (off, (keep, mask)) in [(rel, (header_a, mask_a)), (backup, (header_b, mask_b))]
+                {
+                    if keep {
+                        file.write_all_at(sector(off), off).unwrap();
+                    }
+                    for i in 0..count {
+                        if mask & (1 << i) != 0 {
+                            let pos = off + (i + 1) as u64 * BLOCK;
+                            file.write_all_at(sector(pos), pos).unwrap();
+                        }
+                    }
                 }
-            }
-            for (i, off) in rows.iter().copied().enumerate() {
-                if mask & (1 << i) != 0 {
-                    file.write_all_at(sector(off), off).unwrap();
+                for (i, off) in rows.iter().copied().enumerate() {
+                    if arena & (1 << i) != 0 {
+                        file.write_all_at(sector(off), off).unwrap();
+                    }
                 }
-            }
-            file.sync_all().unwrap();
-            drop(file);
-            let complete = mask == (1 << count) - 1;
-            let reader = MemberReader::open(&path, id).unwrap();
-            // An authentic new seal with an unrecoverable batch could also
-            // be a damaged acknowledged transaction. Never roll it back.
-            if copies.contains(&2) && !complete {
-                assert!(
-                    matches!(reader.recover_pool(0), Err(Error::InvalidRoot)),
-                    "{case}/{mask}"
+                file.sync_all().unwrap();
+                drop(file);
+                let installed = (header_a && mask_a == full) || (header_b && mask_b == full);
+                let reader = MemberReader::open(&path, id).unwrap();
+                let view = reader.recover_pool(previous.generation.get()).unwrap();
+                assert_eq!(
+                    view.stamp(),
+                    if installed { attempt } else { previous },
+                    "{case}/{arena}"
                 );
+                assert_eq!(
+                    view.read_volume(volume, 0, 4096).unwrap(),
+                    [if installed { 41 } else { 35 }; 4096]
+                );
+                drop(view);
+                if !installed {
+                    assert!(matches!(
+                        reader.recover_pool(attempt.generation.get()),
+                        Err(Error::RootBelowFloor)
+                    ));
+                }
                 drop(reader);
-                let unchanged = fs::read(&path).unwrap();
-                assert!(matches!(
-                    LocalPool::import(&path, id, 0),
-                    Err(Error::InvalidRoot)
-                ));
-                assert_eq!(fs::read(&path).unwrap(), unchanged);
-                continue;
-            }
-            let installed = copies.contains(&2);
-            let view = reader.recover_pool(previous.generation.get()).unwrap();
-            assert_eq!(
-                view.stamp(),
-                if installed { attempt } else { previous },
-                "{case}/{mask}"
-            );
-            assert_eq!(
-                view.read_volume(volume, 0, 4096).unwrap(),
-                [if installed { 41 } else { 35 }; 4096]
-            );
-            drop(view);
-            if !installed {
-                assert!(matches!(
-                    reader.recover_pool(attempt.generation.get()),
-                    Err(Error::RootBelowFloor)
-                ));
-            }
-            drop(reader);
-            if (case == 0 && mask == 0) || (case == 8 && installed) {
-                // A new writer can continue from either complete state.
-                let mut next = LocalPool::import(&path, id, previous.generation.get()).unwrap();
-                let written = next.write_volume(volume, 4096, &[45; 4096]).unwrap();
-                drop(next);
-                let reopened = MemberReader::open(&path, id).unwrap();
-                let view = reopened.recover_pool(written.generation.get()).unwrap();
-                assert_eq!(view.stamp(), written);
-                assert_eq!(view.read_volume(volume, 4096, 4096).unwrap(), [45; 4096]);
+                if arena == 0 {
+                    let mut next = LocalPool::import(&path, id, previous.generation.get()).unwrap();
+                    let written = next.write_volume(volume, 4096, &[45; 4096]).unwrap();
+                    drop(next);
+                    let reopened = MemberReader::open(&path, id).unwrap();
+                    let view = reopened.recover_pool(written.generation.get()).unwrap();
+                    assert_eq!(view.stamp(), written);
+                    assert_eq!(view.read_volume(volume, 4096, 4096).unwrap(), [45; 4096]);
+                }
+                fs::remove_file(path).unwrap();
             }
         }
-        // Recreate a post-acknowledgment single-sector fault at each arena
-        // location in the exact batch. Open shared without writing, then
-        // take exclusive custody, repair and commit through the same owner.
+        // Even total arena loss of the staged batch is repairable from one
+        // complete copy; a missing generation floor forbids stale recovery.
         let multi = t.path().join("ack-double-damage");
         fs::write(&multi, &final_image).unwrap();
         let file = OpenOptions::new().write(true).open(&multi).unwrap();
-        for target in rows.iter().take(2) {
-            let pos = target + BLOCK - 1;
-            file.write_all_at(&[final_image[pos as usize] ^ 0x80], pos)
-                .unwrap();
+        for target in &rows {
+            file.write_all_at(&[0; FRAME_BYTES], *target).unwrap();
         }
+        file.write_all_at(&[0; FRAME_BYTES], rel + BLOCK).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        let r = MemberReader::open(&multi, id).unwrap();
+        let view = r.recover_pool(0).unwrap();
+        assert_eq!(view.stamp(), attempt);
+        assert_eq!(view.read_volume(volume, 0, 4096).unwrap(), [41; 4096]);
+        drop(view);
+        drop(r);
+        let file = OpenOptions::new().write(true).open(&multi).unwrap();
+        file.write_all_at(&[0; FRAME_BYTES], backup + BLOCK)
+            .unwrap();
         file.sync_all().unwrap();
         drop(file);
         assert!(matches!(
-            MemberReader::open(&multi, id).unwrap().recover_pool(0),
-            Err(Error::InvalidRoot)
-        ));
-        assert!(matches!(
-            LocalPool::import(&multi, id, 0),
-            Err(Error::InvalidRoot)
+            MemberReader::open(&multi, id)
+                .unwrap()
+                .recover_pool(attempt.generation.get()),
+            Err(Error::RootBelowFloor)
         ));
         for target in rows {
             let path = t.path().join(format!("ack-damage-{target}"));
