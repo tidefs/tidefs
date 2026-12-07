@@ -5,7 +5,7 @@ use super::{
     wire::{bad, body, header, n, nz, send, server_id, HEADER},
     *,
 };
-use tidefs_delegation_rpc::{inline_io_range as valid, Access, Holder, Scope, Use};
+use tidefs_delegation_rpc::{Access, Holder, Scope, Use};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 const CALL: u16 = 0x0307;
 const REPLY: u16 = 0x0308;
@@ -47,7 +47,7 @@ pub(super) async fn serve(
     let b = body(s, REQUEST).await?;
     let at = n(&b, 72);
     let len = u32::from_le_bytes(b[80..].try_into().unwrap()) as usize;
-    if b[..16] != d.dataset || n(&b, 16) != id || nz(&b, 24)? != inc || !valid(at, len) {
+    if b[..16] != d.dataset || n(&b, 16) != id || nz(&b, 24)? != inc || !d.io_range(at, len) {
         return Err(bad());
     }
     let mut out = digest(&h, &b).to_vec();
@@ -99,7 +99,7 @@ impl Client {
         dst: &mut [u8],
     ) -> io::Result<()> {
         self.holder_scope(h)?;
-        if !valid(at, dst.len()) {
+        if !self.domain.io_range(at, dst.len()) {
             return Err(denied());
         }
         let call = self.writer_read_round(id)?;

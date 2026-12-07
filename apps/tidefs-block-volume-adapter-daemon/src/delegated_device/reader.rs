@@ -3,6 +3,7 @@ use super::*;
 use tidefs_canonical_frame::FrameRef;
 use tidefs_delegation_rpc::VolumeCache;
 use tidefs_pool_log::write_rpc::ReaderQueue;
+use tidefs_pool_log::VOLUME_BYTES;
 /// Owner inputs for an installed read grant. `first` is a voter routing hint.
 pub struct ReaderDevice<'a> {
     pub client: &'a Client,
@@ -59,7 +60,7 @@ impl<F: Fn(usize) -> io::Result<Option<Vec<u8>>>> BlockVolumeStorageBackend for 
         Some(BLOCK as u32)
     }
     fn geometry(&self) -> BlockDeviceGeometry {
-        geometry()
+        geometry(VOLUME_BYTES as usize / BLOCK)
     }
     fn read_blocks(
         &self,

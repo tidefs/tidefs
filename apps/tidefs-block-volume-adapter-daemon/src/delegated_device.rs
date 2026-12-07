@@ -14,20 +14,17 @@ use std::{
 };
 use tidefs_block_volume_adapter_core::BlockVolumeCompletionClass::Completed;
 use tidefs_delegation_rpc::{GrantOffer, Holder, INLINE_BLOCK_BYTES as BLOCK};
-use tidefs_pool_log::{
-    write_rpc::{BlockQueue, Client, RecallPoll},
-    VOLUME_BYTES,
-};
+use tidefs_pool_log::write_rpc::{BlockQueue, Client, RecallPoll};
 use tokio::runtime::Runtime;
 fn runtime() -> io::Result<Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
 }
-fn geometry() -> BlockDeviceGeometry {
+fn geometry(block_count: usize) -> BlockDeviceGeometry {
     BlockDeviceGeometry {
         block_size_bytes: BLOCK,
-        block_count: VOLUME_BYTES as usize / BLOCK,
+        block_count,
         discard_granularity_blocks: 0,
         logical_sector_size: BLOCK as u64,
         physical_sector_size: BLOCK as u64,
@@ -39,6 +36,7 @@ fn geometry() -> BlockDeviceGeometry {
 struct Device<'a> {
     queue: BlockQueue<'a>,
     rt: Runtime,
+    block_count: usize,
     slot: Cell<u64>,
     shutdown: Arc<AtomicBool>,
 }
@@ -52,7 +50,7 @@ impl BlockVolumeStorageBackend for Device<'_> {
         true
     }
     fn geometry(&self) -> BlockDeviceGeometry {
-        geometry()
+        geometry(self.block_count)
     }
     fn read_blocks(
         &self,
@@ -150,8 +148,12 @@ fn serve_writer<'a>(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let rt = runtime()?;
+    let queue = client.attach_block_queue(h, o)?;
+    let block_count =
+        usize::try_from(queue.block_count()).map_err(|_| io::ErrorKind::InvalidInput)?;
     let mut dev = Device {
-        queue: client.attach_block_queue(h, o)?,
+        queue,
+        block_count,
         rt,
         slot: Cell::new(first),
         shutdown: shutdown.clone(),

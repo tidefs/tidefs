@@ -34,7 +34,8 @@ impl Config {
         let cak = KeyPair::generate().unwrap();
         let ca = p.self_signed(&cak).unwrap();
         fs::write(dir.join("root.der"), ca.der()).unwrap();
-        for slot in 1..=3 {
+        // Slots 4 and 5 are independently provisioned service and writer roles.
+        for slot in 1..=5 {
             let mut p = CertificateParams::new(vec!["localhost".into()]).unwrap();
             p.extended_key_usages = vec![
                 ExtendedKeyUsagePurpose::ServerAuth,
@@ -229,8 +230,35 @@ fn voter_checks_existing_pool_volume_before_opening_journal() {
     );
     assert!(!dir.path().join("state-1").exists());
 
+    let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ingress = reserved.local_addr().unwrap();
+    drop(reserved);
+    let with_holder_service = |create, key: u8| {
+        let mut cmd = launch(&digest, create);
+        cmd.arg("--holder-service-address")
+            .arg(ingress.to_string())
+            .arg("--holder-service-certificate")
+            .arg(dir.path().join("leaf-4.der"))
+            .arg("--holder-service-key")
+            .arg(dir.path().join(format!("key-{key}.der")))
+            .args([
+                "--holder-service-incarnation",
+                "1",
+                "--writer-id",
+                &"19".repeat(16),
+                "--writer-incarnation",
+                "1",
+            ])
+            .arg("--writer-certificate")
+            .arg(dir.path().join("leaf-5.der"));
+        cmd
+    };
+    let bad_key = with_holder_service(true, 5).output().unwrap();
+    assert!(!bad_key.status.success());
+    assert!(!dir.path().join("state-1").exists());
+
     let log = dir.path().join("seed.log");
-    let child = launch(&digest, true)
+    let child = with_holder_service(true, 4)
         .stderr(File::create(&log).unwrap())
         .spawn()
         .unwrap();
@@ -242,7 +270,10 @@ fn voter_checks_existing_pool_volume_before_opening_journal() {
             process.child.try_wait().unwrap().is_none() && Instant::now() < timeout,
             "{log}"
         );
-        if log.contains("verified canonical volume test") && log.contains("listening on") {
+        if log.contains("verified canonical volume test")
+            && log.contains("listening on")
+            && log.contains(&format!("holder service on {ingress}"))
+        {
             break;
         }
         thread::sleep(Duration::from_millis(20));

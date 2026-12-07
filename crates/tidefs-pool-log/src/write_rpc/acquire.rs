@@ -15,6 +15,14 @@ mod wait_status;
 const CALL: u16 = 0x0305;
 const REPLY: u16 = 0x0306;
 const REQUEST: usize = 41;
+const DOMAIN_REQUEST: usize = REQUEST + 32;
+fn request_len(domain: &Domain) -> usize {
+    if domain.canonical_volume() {
+        DOMAIN_REQUEST
+    } else {
+        REQUEST
+    }
+}
 const RESULT: usize = 81;
 #[derive(Clone)]
 pub struct Enrollment {
@@ -107,18 +115,23 @@ impl Server {
         let mut h = [0; HEADER];
         s.read_exact(&mut h).await?;
         let round = nz(&h, 60)?;
+        let len = request_len(&self.domain);
         if h != header(
             scope.pool,
             scope.holder,
             scope.incarnation,
             round,
             CALL,
-            REQUEST,
+            len,
         ) {
             return Err(denied());
         }
-        let b = body(s, REQUEST).await?;
-        if b[..16] != scope.dataset || n(&b, 16) != self.id || nz(&b, 24)? != self.inc {
+        let b = body(s, len).await?;
+        if b[..16] != scope.dataset
+            || n(&b, 16) != self.id
+            || nz(&b, 24)? != self.inc
+            || (len == DOMAIN_REQUEST && b[REQUEST..] != self.domain.wire_root())
+        {
             return Err(bad());
         }
         let seq = nz(&b, 32)?;
@@ -300,13 +313,16 @@ impl Client {
                 b.extend(num.to_le_bytes());
             }
             b.push(opcode);
+            if self.domain.canonical_volume() {
+                b.extend(self.domain.wire_root());
+            }
             let head = header(
                 scope.pool,
                 scope.holder,
                 scope.incarnation,
                 round,
                 CALL,
-                REQUEST,
+                b.len(),
             );
             let want = digest(&head, &b);
             send(&mut s, &head, &b).await?;

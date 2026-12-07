@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Foreground launcher for the fixed-roster consensus control service.
+//! Foreground launcher for a fixed-roster voter and its authenticated holder service.
 
 use rustix::fs::{open, Mode, OFlags};
 use rustls::{
@@ -15,8 +15,10 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use tidefs_delegation_rpc::{authority::EnrolledHolder, Access, Scope};
 use tidefs_pool_log::{
     transport::{Peer, VoterNet},
+    write_rpc::{Enrollment, Server},
     Domain, Voter,
 };
 use tokio::net::TcpListener;
@@ -68,9 +70,30 @@ pub struct Args {
     /// One pinned leaf certificate path (DER) per slot, in slot order
     #[arg(long, value_names = ["SLOT1", "SLOT2", "SLOT3"], num_args = 3, required = true)]
     peer_certificate: Vec<PathBuf>,
+    /// Address for the authenticated holder service, distinct from the voter roster.
+    #[arg(long, requires_all = ["volume", "holder_service_certificate", "holder_service_key", "holder_service_incarnation", "writer_id", "writer_certificate", "writer_incarnation"])]
+    holder_service_address: Option<SocketAddr>,
+    /// Dedicated holder service leaf (DER), not a consensus peer certificate.
+    #[arg(long, requires = "holder_service_address")]
+    holder_service_certificate: Option<PathBuf>,
+    /// Dedicated holder service private key (owner-only PKCS#8 DER).
+    #[arg(long, requires = "holder_service_address")]
+    holder_service_key: Option<PathBuf>,
+    /// Nonzero holder service incarnation; clients pin it along with the leaf.
+    #[arg(long, requires = "holder_service_address")]
+    holder_service_incarnation: Option<NonZeroU64>,
+    /// Enrolled writer IDs, in the same order as certificates and incarnations.
+    #[arg(long, value_parser = identity, requires = "holder_service_address")]
+    writer_id: Vec<[u8; 16]>,
+    /// Pinned writer leaves (DER), one per writer ID.
+    #[arg(long, requires = "holder_service_address")]
+    writer_certificate: Vec<PathBuf>,
+    /// Pinned writer incarnations, one per writer ID.
+    #[arg(long, requires = "holder_service_address")]
+    writer_incarnation: Vec<NonZeroU64>,
 }
 
-fn identity(s: &str) -> Result<[u8; 16], &'static str> {
+pub(super) fn identity(s: &str) -> Result<[u8; 16], &'static str> {
     let mut id = [0; 16];
     if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("expected a nonzero 128-bit hexadecimal ID");
@@ -94,7 +117,7 @@ fn private(md: &Metadata) -> bool {
 
 // Read from the same descriptor whose mode and type were checked. O_NONBLOCK
 // avoids waiting on a misconfigured FIFO before the regular-file check.
-fn read_der(path: &Path, secret: bool) -> io::Result<Vec<u8>> {
+pub(super) fn read_der(path: &Path, secret: bool) -> io::Result<Vec<u8>> {
     const LIMIT: u64 = 64 * 1024;
     let fd = open(
         path,
@@ -196,6 +219,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         domain.volume_bytes = verified?;
         exported?;
     }
+    let holders = holder_server(&args, &domain, &roots, &peers)?;
     let net = VoterNet::new(
         domain.clone(),
         args.slot,
@@ -211,6 +235,10 @@ pub(super) fn run(args: Args) -> io::Result<()> {
     rt.block_on(async {
         // Catch a conflicting listener before touching the durable journal.
         let listener = TcpListener::bind(addr).await?;
+        let holders = match holders {
+            Some((addr, server)) => Some((TcpListener::bind(addr).await?, server)),
+            None => None,
+        };
         if let Some(volume) = args.volume.as_deref() {
             let owner = import(&args, false)?;
             let result = async {
@@ -224,6 +252,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                     domain,
                     net,
                     listener,
+                    holders,
                     Some((pool, volume.to_owned())),
                 )
                 .await
@@ -231,8 +260,75 @@ pub(super) fn run(args: Args) -> io::Result<()> {
             .await;
             return result.and(export(owner));
         }
-        serve(&args, domain, net, listener, None).await
+        serve(&args, domain, net, listener, holders, None).await
     })
+}
+
+fn holder_server(
+    args: &Args,
+    domain: &Domain,
+    roots: &RootCertStore,
+    peers: &[Peer],
+) -> io::Result<Option<(SocketAddr, Server)>> {
+    let Some(address) = args.holder_service_address else {
+        return Ok(None);
+    };
+    if address.ip().is_unspecified()
+        || address.ip().is_multicast()
+        || address.port() == 0
+        || peers.iter().any(|p| p.addr == address)
+    {
+        return Err(bad(
+            "holder service needs a concrete address distinct from voter addresses",
+        ));
+    }
+    let n = args.writer_id.len();
+    if n == 0 || n > 128 || args.writer_incarnation.len() != n || args.writer_certificate.len() != n
+    {
+        return Err(bad(
+            "writer roster must have matching lists of 1–128 IDs, certificates and incarnations",
+        ));
+    }
+    let leaf = CertificateDer::from(read_der(
+        args.holder_service_certificate.as_ref().unwrap(),
+        false,
+    )?);
+    if peers.iter().any(|p| p.leaf == leaf) {
+        return Err(bad("holder service must have its own certificate"));
+    }
+    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(read_der(
+        args.holder_service_key.as_ref().unwrap(),
+        true,
+    )?));
+    let mut enrolled = Vec::with_capacity(n);
+    for i in 0..n {
+        let leaf = CertificateDer::from(read_der(&args.writer_certificate[i], false)?);
+        if peers.iter().any(|p| p.leaf == leaf) {
+            return Err(bad("writer leaf cannot be a voter credential"));
+        }
+        enrolled.push(Enrollment {
+            holder: EnrolledHolder {
+                scope: Scope {
+                    pool: domain.pool,
+                    dataset: domain.dataset,
+                    holder: args.writer_id[i],
+                    incarnation: args.writer_incarnation[i],
+                },
+                leaf,
+            },
+            maximum: Access::Write,
+        });
+    }
+    let server = Server::new(
+        domain.clone(),
+        args.slot,
+        args.holder_service_incarnation.unwrap(),
+        roots.clone(),
+        vec![leaf],
+        key,
+    )?
+    .with_enrollment(enrolled)?;
+    Ok(Some((address, server)))
 }
 
 fn import(args: &Args, read_only: bool) -> io::Result<tidefs_pool_import::PoolImportOwner> {
@@ -290,6 +386,7 @@ async fn serve(
     domain: Domain,
     net: VoterNet,
     listener: TcpListener,
+    holders: Option<(TcpListener, Server)>,
     volume: Option<(tidefs_pool_runtime::PoolRuntime, String)>,
 ) -> io::Result<()> {
     let addr = listener.local_addr()?;
@@ -316,6 +413,14 @@ async fn serve(
     let result = tokio::select! {
         result = net.serve(listener, v.clone()) => result,
         result = monitor(&v, args.slot) => result,
+        result = async {
+            if let Some((listener, server)) = holders {
+                eprintln!("cluster voter {}: holder service on {}", args.slot, listener.local_addr()?);
+                server.serve(listener, v.clone()).await
+            } else {
+                std::future::pending().await
+            }
+        } => result,
     };
     result.and(v.stop().await)
 }

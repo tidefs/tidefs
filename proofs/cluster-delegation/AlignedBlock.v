@@ -10,6 +10,28 @@ Definition allowed off len := 0<=off /\ 0<len /\ off+len<=32768 /\
 Definition device_block sector count :=
  if ((0<=?sector) && (sector<?64) && (sector mod 8=?0) && (count=?8))%bool
  then Some (sector/8) else None.
+(* The writer carrier and voter use the same enrolled capacity. Check the
+   end of a whole request, not just its start. *)
+Definition canonical_sector (capacity block len : Z) :=
+ ((0 <=? block) && (len =? 4096) && (4096 * block + len <=? capacity))%bool.
+Theorem canonical_sector_exact capacity blocks block len :
+ capacity = 4096 * blocks -> canonical_sector capacity block len = true <->
+ 0 <= block < blocks /\ len = 4096.
+Proof.
+ intros ->. unfold canonical_sector. repeat rewrite Bool.andb_true_iff.
+ rewrite Z.leb_le, Z.eqb_eq, Z.leb_le. lia.
+Qed.
+(* The authenticated domain is an exact (genesis, capacity) pair in
+   this model. The implementation uses a collision-resistant digest. *)
+Definition acquire_for_geometry genesis capacity chosen offered (grant : Z) :=
+ if ((genesis =? chosen) && (capacity =? offered))%bool then Some grant else None.
+Theorem granted_requires_enrolled_geometry genesis capacity chosen offered (grant : Z) :
+ acquire_for_geometry genesis capacity chosen offered grant = Some grant ->
+ genesis = chosen /\ capacity = offered.
+Proof.
+ unfold acquire_for_geometry. destruct (_ && _)%bool eqn:B; [|discriminate].
+ intros _. apply Bool.andb_true_iff in B as [L R]. now apply Z.eqb_eq in L, R.
+Qed.
 Theorem device_block_exact sector count k : device_block sector count=Some k <->
  0<=k<8 /\ 512*sector=4096*k /\ 512*count=4096.
 Proof. unfold device_block. split.

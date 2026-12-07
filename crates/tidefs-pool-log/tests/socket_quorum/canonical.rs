@@ -142,6 +142,7 @@ async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
                 tasks.push(tokio::spawn(async move { net.serve(l, control).await }));
                 tasks.push(tokio::spawn(server.serve(s, v)));
             }
+            let services_copy = services.clone();
             let client = Client::new(
                 d.clone(),
                 services,
@@ -150,12 +151,30 @@ async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
                 creds[3].key.clone_key(),
             )
             .unwrap();
-            (nodes, tasks, client)
+            (nodes, tasks, client, services_copy)
         }
     };
-    let (nodes, tasks, client) = open(true, false).await;
+    let (nodes, tasks, client, service_peers) = open(true, false).await;
     nodes[&1].bootstrap().await.unwrap();
     let old = leader(&nodes).await;
+    let wrong = Client::new(
+        Domain {
+            volume_bytes: d.volume_bytes + 4096,
+            ..d.clone()
+        },
+        service_peers,
+        roots.clone(),
+        vec![creds[3].cert.clone()],
+        creds[3].key.clone_key(),
+    )
+    .unwrap();
+    let tip = nodes[&old].metrics().last_log_index;
+    assert!(wrong
+        .try_acquire(old, &h, Access::Write, Nz::MIN)
+        .await
+        .is_err());
+    assert_eq!(nodes[&old].metrics().last_log_index, tip);
+
     let TryGrant::Granted(grant) = client
         .try_acquire(old, &h, Access::Write, Nz::MIN)
         .await
@@ -218,7 +237,7 @@ async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
     drop(wrong);
     let boundary = dir.join("voter-2/image");
     let before = fs::read(&boundary).unwrap();
-    let (nodes, tasks, client) = open(false, true).await;
+    let (nodes, tasks, client, _) = open(false, true).await;
     assert_eq!(fs::read(boundary).unwrap(), before);
     let new = leader(&nodes).await;
     assert_eq!(
@@ -226,14 +245,29 @@ async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
         result
     );
     let mut dst = [0; 4096];
-    assert_eq!(
-        nodes[&new]
-            .read_volume(&h, grant.serial, at, &mut dst)
-            .await
-            .unwrap(),
-        result.root
-    );
+    client
+        .read_writer(new, &h, grant.serial, result.root, at, &mut dst)
+        .await
+        .unwrap();
     assert_eq!(dst, bytes);
+    client
+        .read_writer(
+            new,
+            &h,
+            grant.serial,
+            result.root,
+            d.volume_bytes - 4096,
+            &mut dst,
+        )
+        .await
+        .unwrap();
+    assert_eq!(dst, [0; 4096]);
+    dst.fill(0x56);
+    assert!(client
+        .read_writer(new, &h, grant.serial, result.root, d.volume_bytes, &mut dst)
+        .await
+        .is_err());
+    assert_eq!(dst, [0x56; 4096]);
     stop(nodes, tasks).await;
     for member in &members[..2] {
         let pool = owner(dir, member);

@@ -27,6 +27,8 @@ cluster = [
     "dep:bincode",
     "dep:rustls",
     "dep:tidefs-pool-log",
+    "dep:tidefs-delegation-rpc",
+    "tidefs-block-volume-adapter-daemon?/delegated-volume",
     "dep:tokio",
     "dep:tidefs-cluster",
     "dep:tidefs-membership-epoch",
@@ -63,6 +65,7 @@ full = [
 
 [dependencies]
 rustls = { version = "0.23", default-features = false, features = ["std"], optional = true }
+tidefs-delegation-rpc = { path = "../../crates/tidefs-delegation-rpc", optional = true }
 tidefs-pool-log = { path = "../../crates/tidefs-pool-log", optional = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"], optional = true }
 tidefs-auth = { workspace = true }

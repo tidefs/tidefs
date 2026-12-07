@@ -106,6 +106,11 @@ pub struct Client {
     recall_calls: Semaphore,
 }
 impl Client {
+    /// Capacity bound into the authenticated voter domain.
+    pub fn volume_bytes(&self) -> u64 {
+        self.domain.volume_bytes
+    }
+
     pub fn new(
         domain: Domain,
         peers: [Peer; 3],
@@ -114,6 +119,7 @@ impl Client {
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
         if !domain.has_volume()
+            || !domain.valid_mode()
             || peers.iter().enumerate().any(|(i, p)| {
                 p.leaf.is_empty()
                     || Some(&p.leaf) == chain.first()
@@ -332,7 +338,7 @@ impl Server {
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
         index(id)?;
-        if !domain.has_volume() {
+        if !domain.has_volume() || !domain.valid_mode() {
             return Err(denied());
         }
         Ok(Self {

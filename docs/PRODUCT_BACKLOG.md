@@ -289,9 +289,14 @@ recovered the same 64 MiB volume and exact historical write result from opposite
 Pool publication cuts. A third, with identical data and a different operation
 digest in the same slot, was refused without changing its journal. The Linux
 CLI likewise refused both corrupt data and a Pool record ahead of its journal.
-These checks use private file members. Replay scans the retained history, and
-the fixed-roster CLI still lacks the holder service and installed quorum-backed
-ublk attachment; the 1,024-block machine-restart gate remains open.
+These checks use private file members. Replay scans the retained history.
+The installed voter can serve holder RPC with a dedicated pinned certificate
+and an explicit writer roster. A canonical writer acquisition checks the
+exact genesis and capacity before it can request a grant. The 64 MiB TLS
+readback covers an applied block above 8 MiB, the final hole and refusal past
+end of volume. The installed CLI test also checks that a mismatched holder
+service key cannot create a journal. The installed quorum-backed ublk attach
+and 1,024-block machine-restart run remain open.
 
 At `c6c14dd10`, the release-profile binaries built with the
 `flake.nix` `tidefsUblkRuntime` Cargo flags had no quorum launch or attach

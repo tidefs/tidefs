@@ -4419,6 +4419,7 @@ dependencies = [
  "tidefs-dataset-feature-flags",
  "tidefs-dataset-lifecycle",
  "tidefs-dataset-properties",
+ "tidefs-delegation-rpc",
  "tidefs-encryption",
  "tidefs-guest-block",
  "tidefs-linux-fsverity",

@@ -42,11 +42,17 @@ impl Client {
     }
 }
 impl BlockQueue<'_> {
-    fn offset(block: usize, len: usize) -> io::Result<u64> {
-        if block >= crate::VOLUME_BYTES as usize / INLINE_BLOCK_BYTES || len != INLINE_BLOCK_BYTES {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        Ok((block * INLINE_BLOCK_BYTES) as u64)
+    /// Verified domain capacity, in 4 KiB sectors.
+    pub fn block_count(&self) -> u64 {
+        self.client.domain.volume_bytes / INLINE_BLOCK_BYTES as u64
+    }
+
+    fn offset(&self, block: usize, len: usize) -> io::Result<u64> {
+        let at = u64::try_from(block)
+            .ok()
+            .and_then(|b| b.checked_mul(INLINE_BLOCK_BYTES as u64));
+        at.filter(|&at| len == INLINE_BLOCK_BYTES && self.client.domain.io_range(at, len))
+            .ok_or_else(|| io::ErrorKind::InvalidInput.into())
     }
     fn idle(&self) -> io::Result<()> {
         if self.pending.is_some() {
@@ -67,7 +73,7 @@ impl BlockQueue<'_> {
         self.pending.is_some()
     }
     pub async fn read(&self, id: u64, block: usize, dst: &mut [u8]) -> io::Result<()> {
-        let at = Self::offset(block, dst.len())?;
+        let at = self.offset(block, dst.len())?;
         self.open()?;
         self.client
             .writer_read_round(id)?
@@ -91,7 +97,7 @@ impl BlockQueue<'_> {
         self.submit_saved(id).await
     }
     fn stage(&mut self, block: usize, bytes: &[u8]) -> io::Result<()> {
-        let at = Self::offset(block, bytes.len())?;
+        let at = self.offset(block, bytes.len())?;
         self.open()?;
         let op = self
             .next

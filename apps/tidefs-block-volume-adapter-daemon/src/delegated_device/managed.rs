@@ -63,7 +63,7 @@ impl ManagedEndpoint {
         first: u64,
         stop: Arc<AtomicBool>,
     ) -> io::Result<()> {
-        let queue = self.serve(holder, offer, true, &stop, |ready| {
+        let queue = self.serve(holder, offer, true, client.volume_bytes(), &stop, |ready| {
             serve_writer(client, holder, offer, first, stop.clone(), Some(ready))
         })?;
         // serve joined the only consumer and checked clean Linux teardown.
@@ -79,9 +79,14 @@ impl ManagedEndpoint {
         source: PeerSource<'_>,
         stop: Arc<AtomicBool>,
     ) -> io::Result<()> {
-        let mut stopped = self.serve(spec.holder, spec.offer, false, &stop, |ready| {
-            peer_reader::serve_with_ready(spec, source, stop.clone(), Some(ready))
-        })?;
+        let mut stopped = self.serve(
+            spec.holder,
+            spec.offer,
+            false,
+            tidefs_pool_log::VOLUME_BYTES,
+            &stop,
+            |ready| peer_reader::serve_with_ready(spec, source, stop.clone(), Some(ready)),
+        )?;
         stopped.finish_until(Instant::now() + IO_WAIT, || Ok(()))
     }
 
@@ -90,6 +95,7 @@ impl ManagedEndpoint {
         holder: &Holder,
         offer: GrantOffer,
         writable: bool,
+        capacity: u64,
         stop: &Arc<AtomicBool>,
         run: impl FnOnce(Ready<'_>) -> io::Result<T>,
     ) -> io::Result<T> {
@@ -103,7 +109,7 @@ impl ManagedEndpoint {
                 observer = Some(thread::Builder::new().spawn_scoped(scope, move || {
                     let disk = receipt.open_direct(writable)?;
                     eprintln!("managed block endpoint serving {}", endpoint.path.display());
-                    endpoint.requests(&disk, writable, &stop.0, holder, offer)
+                    endpoint.requests(&disk, writable, capacity, &stop.0, holder, offer)
                 })?);
                 Ok(())
             };
@@ -122,6 +128,7 @@ impl ManagedEndpoint {
         &self,
         disk: &File,
         writable: bool,
+        capacity: u64,
         stop: &AtomicBool,
         holder: &Holder,
         offer: GrantOffer,
@@ -133,11 +140,12 @@ impl ManagedEndpoint {
                     // The client must not hold shutdown open with a partial
                     // request or an unread response. Do not retain its fd.
                     if client.set_nonblocking(true).is_ok() {
-                        let _ = request(&client, disk, writable, &mut block, stop, |buf| {
-                            holder
-                                .publish_attachment(offer, || (&client).write(buf))
-                                .map_err(|_| io::ErrorKind::Interrupted)?
-                        });
+                        let _ =
+                            request(&client, disk, writable, capacity, &mut block, stop, |buf| {
+                                holder
+                                    .publish_attachment(offer, || (&client).write(buf))
+                                    .map_err(|_| io::ErrorKind::Interrupted)?
+                            });
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -173,6 +181,7 @@ fn request(
     socket: &UnixStream,
     disk: &File,
     writable: bool,
+    capacity: u64,
     block: &mut Aligned,
     stop: &AtomicBool,
     mut publish: impl FnMut(&[u8]) -> io::Result<usize>,
@@ -184,9 +193,11 @@ fn request(
         input.read(b)
     })?;
     let index = u64::from_le_bytes(header[1..].try_into().unwrap());
-    let offset = index
-        .checked_mul(BLOCK as u64)
-        .filter(|&offset| offset < VOLUME_BYTES);
+    let offset = index.checked_mul(BLOCK as u64).filter(|&offset| {
+        offset
+            .checked_add(BLOCK as u64)
+            .is_some_and(|end| end <= capacity)
+    });
     if header[0] == 2 && offset.is_some() {
         exact(socket, PollFlags::IN, &mut block.0, stop, deadline, |b| {
             input.read(b)
@@ -281,6 +292,7 @@ mod tests {
             &server,
             &disk,
             false,
+            tidefs_pool_log::VOLUME_BYTES,
             &mut Aligned([0; BLOCK]),
             &AtomicBool::new(false),
             |b| response.write(b),
