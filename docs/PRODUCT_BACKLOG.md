@@ -1510,6 +1510,9 @@ Pool format, or member allocation work in this slice.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused segment cleaner victim selector.
+Keep the driver's selector and receipt-bound reclaim path.
+
 Removed the unused post-heal placement model from `tidefs-partition-runtime`.
 Healing and placement convergence paths are unchanged.
 
