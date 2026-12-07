@@ -7,7 +7,6 @@
 //! decodes via ChunkDecoder and reassembles via ObjectAssembler, with
 //! end-to-end BLAKE3 session-integrity comparison.
 
-use tidefs_chunk_shipper::{ObjectDescriptor, TransferPlan};
 use tidefs_membership_epoch::{EpochMemberSet, NodeIdentity};
 use tidefs_receive_stream::assembler::{AssembledObject, ObjectAssembler};
 use tidefs_receive_stream::decoder::ChunkDecoder;
@@ -16,10 +15,23 @@ use tidefs_transport::harness::{LoopbackNetwork, SchedulerConfig};
 
 // ── Helpers ────────────────────────────────────────────────────────────
 
+struct ObjectDescriptor {
+    object_id: [u8; 32],
+    data: Vec<u8>,
+}
+
+struct TransferPlan {
+    chunk_size: u32,
+    objects: Vec<ObjectDescriptor>,
+}
+
 fn make_object(id_byte: u8, data: &[u8]) -> ObjectDescriptor {
-    let mut oid = [0u8; 32];
-    oid[0] = id_byte;
-    ObjectDescriptor::new(oid, data.to_vec())
+    let mut object_id = [0u8; 32];
+    object_id[0] = id_byte;
+    ObjectDescriptor {
+        object_id,
+        data: data.to_vec(),
+    }
 }
 
 fn make_plan(chunk_size: u32, objects: Vec<ObjectDescriptor>) -> TransferPlan {

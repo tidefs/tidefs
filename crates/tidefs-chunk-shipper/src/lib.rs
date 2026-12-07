@@ -1,41 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 #![forbid(unsafe_code)]
 
-//! Source-owned data_copy_6 chunk shipper deterministic execution model.
-//!
-//!
-//! ## Chunk-Shipper Orchestration Engine
-//!
-//! The orchestration engine (added in chunk 2) provides the session-layer
-//! coordination between send-stream chunk framing and receive-stream assembly
-//! across four modules:
-//!
-//! - [`session_pairing`]: [`ShipperSession`] binds a send-stream [`SendQueue`]
-//!   to a receive-stream [`ObjectAssembler`] with a shared BLAKE3-256
-//!   domain-separated session-integrity hasher. Tracks lifecycle through
-//!   four states: `Paired`, `Transferring`, `Draining`, `Closed`.
-//!
-//! - [`flow_control`]: [`FlowController`] provides sliding-window
-//!   backpressure with configurable `max_inflight_chunks`. The dispatcher
-//!   acquires [`SendPermit`]s before sending; acknowledgements release
-//!   slots back into the window.
-//!
-//! - [`dispatch`]: [`ChunkDispatcher`] iterates a [`TransferPlan`], acquires
-//!   send slots, invokes send-stream encode+transmit, routes received
-//!   chunks to the assembler, and emits [`TransferProgress`] events.
-//!
-//! - [`orchestrator`]: [`ChunkShipper`] drives the full lifecycle — session
-//!   pairing, dispatch loop, drain, and integrity finalization — producing
-//!   a [`TransferOutcome`] with per-object BLAKE3 digest confirmation.
-//!
-//! ## Integration points
-//!
-//! - Send side: [`tidefs_send_stream::chunk_encoder::TransferChunkEncoder`]
-//!   splits objects into [`TransferChunk`] frames.
-//! - Receive side: [`tidefs_receive_stream::decoder::ChunkDecoder`] and
-//!   [`tidefs_receive_stream::assembler::ObjectAssembler`] reassemble.
-//! - Flow control: bounded inflight window prevents sender overrun.
-//! - Integrity: domain-separated BLAKE3-256 hasher at session and chunk levels.
+//! Chunk staging and transfer receipt handling.
 //!
 //! Bridges the gap between transfer tickets produced by `data_copy_1.transfer_orchestrator`
 //! and actual data movement + verification handoff to `data_copy_2.verification_engine`.
@@ -46,8 +12,8 @@
 //! ## Architecture
 //!
 //! ```text
-//! TransferOrchestrator  →  ChunkShipper  →  VerificationEngine
-//!   (tickets)               (movement)       (digest/receipt)
+//! TransferOrchestrator  →  chunk shipper  →  VerificationEngine
+//!   (tickets)               (movement)        (digest/receipt)
 //! ```
 //!
 //! ## Zero-copy readiness
@@ -59,15 +25,9 @@
 //!
 //! At this stage the model uses in-memory payloads and deterministically routes
 //! through the chosen path without real DMA/uring syscalls.
-pub mod dispatch;
-pub mod flow_control;
-pub mod orchestrator;
 pub mod protocol;
 pub mod session_pairing;
 
-pub use dispatch::{ChunkDispatcher, ObjectDescriptor, TransferPlan, TransferProgress};
-pub use flow_control::{FlowControlError, FlowController, SendPermit};
-pub use orchestrator::{ChunkShipper, ShipError, TransferOutcome};
 pub use session_pairing::{SessionState, SessionStateError, ShipperSession};
 
 use std::collections::VecDeque;
