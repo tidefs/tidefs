@@ -6,10 +6,11 @@ Import ListNotations.
    recovering under exclusive custody. Hash equality denotes exact bytes.
    Filesystem/barrier contract: returning success stabilizes both seals and
    every admitted frame; retiring a root cannot alter the prior protected two. *)
-Definition slot (g:nat) := (g mod 3)%nat.
+Definition slots := 3%nat.
+Definition slot (g:nat) := (g mod slots)%nat.
 Theorem next_slot_disjoint g : slot (S g) <> slot g /\ slot (S (S g)) <> slot g.
 Proof.
-  unfold slot.
+  unfold slot, slots.
   pose proof (Nat.mod_upper_bound g 3 ltac:(discriminate)) as B.
   assert (Cases: g mod 3 = 0 \/ g mod 3 = 1 \/ g mod 3 = 2) by lia.
   split.
@@ -43,3 +44,6 @@ Definition rust_offset_with {A:Type} (place:A->A->A) start ring := place start r
 Definition rust_offset := rust_offset_with
  (fun start ring => "(" ++ start ++ " + SLOT_BLOCKS * (g.get() % " ++ ring ++ ")) * BLOCK") "START_BLOCK" "SLOTS".
 Redirect "redo-offset" Eval vm_compute in rust_offset.
+
+Definition rust_slots := if Nat.eqb slots 3 then "3" else "model slot count changed without updating the bound".
+Redirect "redo-slots" Eval vm_compute in rust_slots.

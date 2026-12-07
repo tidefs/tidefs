@@ -8,7 +8,7 @@ use std::io;
 
 // Two protected roots plus the one candidate. A failed candidate is
 // replaced in its own slot; it never consumes another generation.
-const SLOTS: u64 = 3;
+const SLOTS: u64 = include!("redo_slots.inc");
 // A full 128 KiB ublk write may exceed the old 28-credit limit and
 // otherwise force one storage barrier per frame through the Join path.
 pub(crate) const MAX_ROWS: usize = 50;
@@ -365,6 +365,48 @@ mod tests {
     use super::*;
     use crate::{LocalPool, LABEL_AREA_BYTES};
     use std::fs::{self, OpenOptions};
+
+    #[test]
+    fn maximum_block_write_is_bound_to_one_complete_redo() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [5; 16],
+            member: [6; 16],
+        };
+        let vol = DatasetId([7; 16]);
+        let mut pool = LocalPool::create_replayable(&path, id, 4 << 20).unwrap();
+        let base = pool.create_volume(vol, 1 << 20).unwrap();
+        drop(pool);
+        let mut attached =
+            crate::AttachedVolume::open(&path, id, vol, base.generation.get()).unwrap();
+        let at = 96 << 10; // cross an indexed map page and use partial end frames
+        let input = vec![0x1d; crate::AttachedVolume::MAX_IO_BYTES];
+        attached.complete_block_write(at, &input).unwrap();
+        drop(attached);
+        let reader = MemberReader::open(&path, id).unwrap();
+        let stamp = reader.recover_pool(0).unwrap().stamp();
+        assert_eq!(stamp.generation.get(), base.generation.get() + 2);
+        let rel = relative(stamp.generation);
+        let mut header = [0; FRAME_BYTES];
+        reader.file.read_exact_at(&mut header, rel).unwrap();
+        assert!(
+            rows(&header).len() > 28,
+            "large edit used individual frame barriers"
+        );
+        let data = payload(&reader.file, &header, reader.layout.backup() + rel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(data.len(), rows(&header).len() * FRAME_BYTES);
+        assert_eq!(
+            reader
+                .recover_pool(stamp.generation.get())
+                .unwrap()
+                .read_volume(vol, at, input.len())
+                .unwrap(),
+            input
+        );
+    }
 
     #[test]
     fn interrupted_batch_never_replaces_the_prior_root_with_partial_data() {
