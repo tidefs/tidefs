@@ -1263,6 +1263,14 @@ Use one Pool recovery rule for FUSE and named volumes. Qualify interrupted
 publication before considering any change to the associated barriers. This
 does not change raw span reclamation or volume object geometry.
 
+The live-packs delivery claim above already covers this recovery defect.
+Candidate `86e27983` passed three ordinary named ublk guest cuts, including
+16-byte damage to the unreceipted payload, plus forced checkpoint rollback
+and 48 Pool Runtime tests. Delivery is checking the same fix with the newly
+coalesced receipt reads. Use that single Pool recovery rule rather than
+starting a second implementation. Session six's performance work remains
+separate; FUSE-specific recovery coverage is still open.
+
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
 the same QA host and media, and verify exact data after reopen. Keep the
