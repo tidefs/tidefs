@@ -76,6 +76,11 @@ use tidefs_types_reclaim_queue_core::{
 const RECEIPT_GENERATION_HIGH_WATER_MAGIC: [u8; 8] = *b"TFSPGH1\0";
 const RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN: usize = 64;
 const RECEIPT_GENERATION_RESERVATION_SIZE: u64 = 4096;
+
+fn data_append_credit(capacity: u64, remaining: u64) -> u64 {
+    // Same containment reserve for advertised and exactly preflighted writes.
+    remaining.saturating_sub((capacity / 32).min(8 * 1024 * 1024))
+}
 const PENDING_DELETION_MAGIC: [u8; 8] = *b"TFSPDH1\0";
 const PENDING_DELETION_CONTEXT: &str = "TideFS pool pending deletion object key v1";
 
@@ -7587,8 +7592,7 @@ impl Pool {
             .filter_map(|&idx| {
                 let (capacity, remaining) =
                     self.devices[idx].store().pool_member_append_capacity()?;
-                let reserve = (capacity / 32).min(8 * 1024 * 1024);
-                Some((idx, remaining.saturating_sub(reserve)))
+                Some((idx, data_append_credit(capacity, remaining)))
             })
             .collect::<BTreeMap<_, _>>();
         if limits.is_empty() {
@@ -11601,6 +11605,52 @@ impl Pool {
             available_bytes,
             object_count,
         }
+    }
+
+    /// Upper bound on logical data bytes still placeable on append-only raw
+    /// members, after withholding the same reserve as exact batch admission.
+    /// A cheap observation for ingress and statfs; exact placement, receipts,
+    /// uncommitted claims and later metadata may reduce it further.
+    /// Compatibility stores have no raw append-tail authority.
+    pub fn raw_data_append_credit(&self) -> Result<Option<u64>> {
+        let required = self.properties.redundancy_policy.total_targets()?;
+        let mut count = 0;
+        let mut sum = 0_u64;
+        let mut min = u64::MAX;
+        for &idx in self.class_map.get(IoClass::Data) {
+            if matches!(
+                self.devices[idx].status().state,
+                DeviceState::Faulted | DeviceState::Offline | DeviceState::Removed
+            ) || self
+                .allocation_fenced_device_guid
+                .is_some_and(|guid| self.device_guids.get(idx) == Some(&guid))
+            {
+                continue;
+            }
+            let Some((capacity, remaining)) = self.devices[idx].store().pool_member_append_capacity()
+            else {
+                return Ok(None);
+            };
+            let credit = data_append_credit(capacity, remaining);
+            count += 1;
+            sum = sum.saturating_add(credit);
+            min = min.min(credit);
+        }
+        if count < required {
+            return Ok(Some(0));
+        }
+        let logical_targets = match self.properties.redundancy_policy {
+            PoolRedundancyPolicy::Replicated { .. } => 1,
+            PoolRedundancyPolicy::Erasure { data_shards, .. } => u64::from(data_shards),
+        };
+        // If the layout needs every eligible target, the smallest tail is
+        // the limiter. Otherwise start with the aggregate upper bound.
+        let shard_bytes = if count == required {
+            min
+        } else {
+            sum / required as u64
+        };
+        Ok(Some(shard_bytes.saturating_mul(logical_targets)))
     }
 
     /// Recompute pool capacity from device geometry after device resize.

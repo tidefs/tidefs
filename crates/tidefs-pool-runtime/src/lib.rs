@@ -709,7 +709,11 @@ impl PoolRuntime {
         Ok(PoolPhysicalCapacity {
             total_bytes: stats.total_capacity_bytes,
             used_bytes: stats.used_bytes,
-            available_bytes: stats.available_bytes,
+            available_bytes: stats.available_bytes.min(
+                self.pool
+                    .raw_data_append_credit()?
+                    .unwrap_or(stats.available_bytes),
+            ),
             object_count: stats.object_count,
         })
     }
