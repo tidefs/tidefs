@@ -1698,6 +1698,11 @@ the test descriptor only after this refusal. Console archive SHA-256:
 `6f0c410f6fc1485acf0a868b77dd99970dc1a38af0a94c8126b5282c068a2bb9`.
 This verifies refusal, not recovery of the retained reader grant.
 
+**Taken — session nine:** exercise an already-attached canonical RXE reader
+when only its source voter survives; the earlier minority test covers new
+attachment, not ongoing reads. This does not claim writer-reply recovery,
+ordinary volume work, or an administrative recovery path.
+
 ### Unreleased cutover and removal of unused paths
 
 **Taken — cleanup agent:** Remove the unused membership seed-discovery
