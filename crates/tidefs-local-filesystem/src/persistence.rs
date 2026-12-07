@@ -584,8 +584,8 @@ pub(crate) fn persist_state_with_pool_at_transaction(
     Ok(())
 }
 
-/// Cold lifecycle copies need a new identity even after a partial staging
-/// attempt. Ordinary commits keep their original exact-retry behavior.
+/// Canonical successors skip transaction keys left by interrupted staging.
+/// Initial preparation has an exact identity supplied by its caller.
 pub(crate) enum TransactionIdentity {
     Exact(u64),
     VacantSnapshotSource(u64),
@@ -594,7 +594,7 @@ pub(crate) enum TransactionIdentity {
 
 /// Persist filesystem transaction objects, then publish the authenticated
 /// filesystem semantic root together with any staged Pool metadata.
-pub(crate) fn persist_state_with_runtime_at_transaction(
+pub(crate) fn persist_state_with_runtime_at_vacant_successor(
     runtime: &mut PoolRuntime,
     state: &FileSystemState,
     transaction_id: u64,
@@ -604,7 +604,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction(
         persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
             runtime,
             state,
-            TransactionIdentity::Exact(transaction_id),
+            TransactionIdentity::VacantRingSuccessor(transaction_id),
             root_authentication_key,
             &BTreeMap::new(),
         )?
@@ -799,7 +799,7 @@ fn prepare_state_with_pool_at_transaction_inner(
                     transaction_id
                         .checked_add(stride)
                         .ok_or(FileSystemError::CorruptState {
-                            reason: "device lifecycle transaction id space is exhausted",
+                            reason: "vacant filesystem transaction id space is exhausted",
                         })?;
                 continue;
             }

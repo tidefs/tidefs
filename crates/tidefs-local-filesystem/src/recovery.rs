@@ -33,7 +33,7 @@ use crate::object_keys::*;
 use crate::persistence::persist_state_with_pool_at_transaction;
 use crate::persistence::{
     manifest_page_keys, next_mounted_commit_transaction_id,
-    persist_state_with_runtime_at_transaction, read_transaction_manifest_payload,
+    persist_state_with_runtime_at_vacant_successor, read_transaction_manifest_payload,
     root_slot_for_transaction,
 };
 use crate::read_content_from_store;
@@ -475,17 +475,21 @@ pub(crate) fn recover_canonical_committed_state_for_dataset(
         if count > 0 {
             let transaction_id =
                 next_mounted_commit_transaction_id(state.generation, &root.summary())?;
-            root = persist_state_with_runtime_at_transaction(
+            root = persist_state_with_runtime_at_vacant_successor(
                 runtime,
                 &state,
                 transaction_id,
                 root_authentication_key,
             )?;
             for inode_id in state.dirty_inodes.iter().copied() {
-                state.last_inode_write_tx.insert(inode_id, transaction_id);
+                state
+                    .last_inode_write_tx
+                    .insert(inode_id, root.transaction_id);
             }
             for inode_id in state.dirty_dirs.iter().copied() {
-                state.last_dir_write_tx.insert(inode_id, transaction_id);
+                state
+                    .last_dir_write_tx
+                    .insert(inode_id, root.transaction_id);
             }
             state.dirty_content.clear();
             state.dirty_inodes.clear();
