@@ -305,7 +305,6 @@ pub mod replication;
 pub mod request_concurrency;
 pub mod request_response;
 pub mod rollback_compat;
-pub mod routing;
 pub mod secure_transport;
 pub mod segment_fetch;
 pub mod send_admission;
@@ -513,7 +512,6 @@ pub use placement_version_tracker::PlacementVersionTracker;
 pub use request_response::{
     CorrelationError, RequestResponseHandle, RequestResponseTable, TimeoutConfig,
 };
-pub use routing::{RouteEntry, RoutingTable};
 pub use send_admission::{
     admit_cluster_queue_budget, ClusterQueueAdmissionClass, ClusterQueueAllocationKind,
     ClusterQueueBudgetGuard, ClusterQueuePressure, DroppedSendEvidence, SendAdmission,
