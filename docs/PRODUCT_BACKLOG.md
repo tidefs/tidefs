@@ -139,9 +139,12 @@ volume before running the gate. Do not package the inline fixture or count a
 Pool-lease run as quorum recovery.
 
 **Taken — session nine:** reduce durable clustered 4 KiB write cost in the
-delegated Linux queue and the voter journal. Preserve the committed prefix and
-exact acknowledged data across interruption. This does not cover voter network
-scheduling, writer reads, or ordinary Pool extent reuse.
+canonical voter journal. Preserve the committed prefix and exact acknowledged
+data across interruption. This does not cover voter network scheduling,
+writer reads, or ordinary Pool extent reuse. `991f4cd1` already declares the
+delegated Linux queue write-through. The Linux ublk test saw no redundant
+kernel flush and still verified exact handoff and refusal to release while a
+consumer could expose old data.
 
 Candidate `fcfa7a5d` used a 64 MiB volume on five separate Linux guest
 kernels. The writer returned cleanly after 1,024 distinct direct, synchronous
@@ -192,6 +195,18 @@ queue depth. A separate diagnostic counted about three persistence calls per
 write on each voter. Reduce serial persistence work without acknowledging
 before quorum durability, then repeat the same test and qualify sustained
 overwrites through checkpoint and space reuse.
+
+A separate canonical-journal candidate bound the boundary to an exact chain
+and synced the new entries and that boundary together on one member descriptor.
+The applied commit cut still requires its own sync. Linux member tests rejected
+both a missing suffix and well-formed old bytes at the selected offset. In
+three same-host pairs using the workload above, both sides verified all 1,024
+blocks. TideFS reached 0.267/0.274/0.271 MiB/s versus OpenZFS at
+1.136/1.160/1.172 MiB/s. Median-run p95 was 20.6 ms versus 9.1 ms. The candidate
+still misses parity and has not landed. With the earlier voter transport on
+five Linux kernels it acknowledged all 1,024 writes, then returned `EIO` on
+healthy readback before the planned reboot. Qualify the exact-tail change on
+the integrated carrier; a passing local readback is not a restart result.
 
 ## Work carried forward
 
