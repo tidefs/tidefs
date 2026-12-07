@@ -219,6 +219,25 @@ since disappeared from the live volume. Only an identical verified placement
 can be shared. Capture uses a bounded lifecycle leaf, distinct from catalog
 retirement records. Nonempty intent leaves are not interpreted as snapshots.
 
+### Capture a volume while it is serving I/O
+
+Start the writable canonical block export with `--job-socket SOCKET` in a
+private directory. Read its instance and generation with `tidefsctl block
+reclaim status --socket SOCKET --json`. Then run:
+
+```sh
+tidefsctl block snapshot SNAPSHOT_ID --socket SOCKET --instance INSTANCE \
+  --expected-generation GENERATION --json
+```
+
+This captures exactly the acknowledged generation. The serving writer
+publishes the snapshot in the next generation; no attachment is reopened.
+A competing write or a replaced attachment makes the request stale. A space
+refusal on format 2 requests a bounded scan but does **not** queue the snapshot.
+Inspect status and retry explicitly. A timeout is not a refusal: check whether
+the snapshot was published before retrying. Capture does not freeze a guest
+or flush data still buffered in an application.
+
 ### Filesystem snapshots during live member reuse
 
 `snapshot create` also accepts `POOL/FILESYSTEM@SNAPSHOT`. It captures the

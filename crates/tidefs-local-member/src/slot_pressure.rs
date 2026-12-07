@@ -129,7 +129,10 @@ pub struct NodeJobControl {
     pid: u32,
 }
 impl NodeJobControl {
-    pub fn apply(&self, action: NodeJobAction) -> Result<NodeReclaimStatus, Error> {
+    fn with_writer<R>(
+        &self,
+        f: impl FnOnce(&mut AttachedVolume) -> Result<R, Error>,
+    ) -> Result<R, Error> {
         if self.pid != std::process::id() {
             return Err(Error::WriterFenced);
         }
@@ -138,48 +141,58 @@ impl NodeJobControl {
             TryLockError::WouldBlock => Error::MemberBusy,
             TryLockError::Poisoned(_) => Error::WriterFenced,
         })?;
-        let p = &mut v.owner;
-        p.member.require_writer()?;
-        let progress = if let Some(link) = &mut p.pressure {
-            let wake = link.wake.upgrade().ok_or(Error::WriterFenced)?;
-            match action {
-                NodeJobAction::Status => (),
-                NodeJobAction::Pause => link.progress.paused = true,
-                NodeJobAction::Resume => {
-                    link.progress.paused = false;
-                    if link.pending.is_some() {
-                        let _ = wake.try_send(());
+        v.owner.member.require_writer()?;
+        f(&mut v)
+    }
+    /// A snapshot is one foreground transaction, never a scanner command. A
+    /// space refusal only wakes the job; no snapshot request is queued.
+    pub fn capture(&self, snapshot: [u8; 16], expected: NonZeroU64) -> Result<RootStamp, Error> {
+        self.with_writer(|v| v.owner.capture_attached(v.id, snapshot, expected))
+    }
+    pub fn apply(&self, action: NodeJobAction) -> Result<NodeReclaimStatus, Error> {
+        self.with_writer(|v| {
+            let p = &mut v.owner;
+            let progress = if let Some(link) = &mut p.pressure {
+                let wake = link.wake.upgrade().ok_or(Error::WriterFenced)?;
+                match action {
+                    NodeJobAction::Status => (),
+                    NodeJobAction::Pause => link.progress.paused = true,
+                    NodeJobAction::Resume => {
+                        link.progress.paused = false;
+                        if link.pending.is_some() {
+                            let _ = wake.try_send(());
+                        }
+                    }
+                    NodeJobAction::Cancel => {
+                        link.progress.paused = true;
+                        link.pending = None;
+                        link.last = None;
+                        link.progress.state = NodeReclaimState::Idle;
                     }
                 }
-                NodeJobAction::Cancel => {
-                    link.progress.paused = true;
-                    link.pending = None;
-                    link.last = None;
-                    link.progress.state = NodeReclaimState::Idle;
+                link.progress
+            } else if action == NodeJobAction::Status {
+                Progress {
+                    state: NodeReclaimState::Disabled,
+                    ..Progress::default()
                 }
-            }
-            link.progress
-        } else if action == NodeJobAction::Status {
-            Progress {
-                state: NodeReclaimState::Disabled,
-                ..Progress::default()
-            }
-        } else {
-            return Err(Error::UnsupportedAllocationGeneration);
-        };
-        Ok(NodeReclaimStatus {
-            state: progress.state,
-            paused: progress.paused,
-            dispatches: progress.dispatches,
-            slots_examined: progress.slots_examined,
-            available: p.member.recycled.len() as u64,
-            generation: p
-                .member
-                .head
-                .ok_or(Error::NoPublishedRoot)?
-                .0
-                .generation
-                .get(),
+            } else {
+                return Err(Error::UnsupportedAllocationGeneration);
+            };
+            Ok(NodeReclaimStatus {
+                state: progress.state,
+                paused: progress.paused,
+                dispatches: progress.dispatches,
+                slots_examined: progress.slots_examined,
+                available: p.member.recycled.len() as u64,
+                generation: p
+                    .member
+                    .head
+                    .ok_or(Error::NoPublishedRoot)?
+                    .0
+                    .generation
+                    .get(),
+            })
         })
     }
 }

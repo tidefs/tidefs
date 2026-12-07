@@ -25,3 +25,14 @@ Proof. reflexivity. Qed.
 Definition origin_expr o := match o with Existing=>"*g == captured" | Predecessor=>"captured == view.root.stamp.generation" end.
 Redirect "existing_capture" Eval vm_compute in (origin_expr Existing).
 Redirect "new_capture" Eval vm_compute in (origin_expr Predecessor).
+
+(* On the admin path the socket instance and the verified parent generation
+   are separate checks. Only the live owner may perform the second check. *)
+Inductive binding := Attachment | Generation.
+Definition admit (same_instance same_generation has_space:bool) :=
+  same_instance && same_generation && has_space.
+Theorem no_stale_or_unfunded_capture i g space : admit i g space=true -> i=true /\ g=true /\ space=true.
+Proof. unfold admit;rewrite !andb_true_iff;tauto. Qed.
+Definition bind_rust b := match b with Attachment=>"q[8..24] == token[..]" | Generation=>"expected == current" end.
+Redirect "capture_instance" Eval vm_compute in (bind_rust Attachment).
+Redirect "capture_generation" Eval vm_compute in (bind_rust Generation).

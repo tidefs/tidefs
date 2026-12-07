@@ -170,6 +170,34 @@ pub(super) fn encode_snapshots(table: &Snapshots) -> Result<Vec<u8>, Error> {
     }
     Tree::VolumeSnapshots.encode(&rows)
 }
+impl PoolView<'_> {
+    fn capture_leaf(
+        &self,
+        source: DatasetId,
+        snapshot: [u8; 16],
+        volume_only: bool,
+        capture: NonZeroU64,
+    ) -> Result<Vec<u8>, Error> {
+        let dataset = self.catalog.get(&source.0).ok_or(if volume_only {
+            Error::VolumeNotFound
+        } else {
+            Error::SnapshotSourceNotFound
+        })?;
+        if volume_only && !matches!(dataset, Dataset::Volume(_)) {
+            return Err(Error::ExpectedVolume);
+        }
+        let id = (source.0, snapshot);
+        if self.snapshots.contains_key(&id) {
+            return Err(Error::SnapshotExists);
+        }
+        if self.snapshots.len() >= Tree::VolumeSnapshots.limit() {
+            return Err(Error::ProfileLimit);
+        }
+        let mut table = self.snapshots.clone();
+        table.insert(id, (capture, dataset.clone()));
+        encode_snapshots(&table)
+    }
+}
 impl LocalPool {
     pub fn snapshot_volume_offline(
         path: &Path,
@@ -203,42 +231,46 @@ impl LocalPool {
             expectation,
             2,
             |view| {
-                let dataset = view.catalog.get(&source.0).ok_or(if volume_only {
-                    Error::VolumeNotFound
-                } else {
-                    Error::SnapshotSourceNotFound
-                })?;
-                if volume_only && !matches!(dataset, Dataset::Volume(_)) {
-                    return Err(Error::ExpectedVolume);
-                }
-                let id = (source.0, snapshot);
-                if view.snapshots.contains_key(&id) {
-                    return Err(Error::SnapshotExists);
-                }
-                if view.snapshots.len() >= Tree::VolumeSnapshots.limit() {
-                    return Err(Error::ProfileLimit);
-                }
                 // The takeover publishes this same source as our immediate predecessor.
                 let capture = view
                     .stamp()
                     .generation
                     .checked_add(1)
                     .ok_or(Error::RootGenerationExhausted)?;
-                let mut table = view.snapshots.clone();
-                table.insert(id, (capture, dataset.clone()));
-                encode_snapshots(&table)
+                view.capture_leaf(source, snapshot, volume_only, capture)
             },
             Ok,
             JoinedMember::new,
             JoinedMember::publish_root,
         )?;
         let g = owner.revision()?;
-        let catalog = owner.member.head.ok_or(Error::NoPublishedRoot)?.1.catalog;
-        let lifecycle = owner
+        owner.publish_capture(&bytes, g)
+    }
+    pub(super) fn capture_attached(
+        &mut self,
+        source: DatasetId,
+        snapshot: [u8; 16],
+        expected: NonZeroU64,
+    ) -> Result<RootStamp, Error> {
+        let (bytes, g, retained) = self.inspect_edit(|view| {
+            let current = view.stamp().generation;
+            if !include!("capture_generation.in") {
+                return Err(Error::RootStampMismatch);
+            }
+            view.capture_leaf(source, snapshot, true, current)
+        })?;
+        let bytes = bytes?;
+        self.reserve_marked(2, retained)?;
+        self.publish_capture(&bytes, g)
+    }
+    fn publish_capture(&mut self, bytes: &[u8], g: NonZeroU64) -> Result<RootStamp, Error> {
+        let catalog = self.member.head.ok_or(Error::NoPublishedRoot)?.1.catalog;
+        let pool = self.member.member.identity.pool;
+        let lifecycle = self
             .member
-            .persist_frame(PoolTree::Lifecycle.key(member.pool, g), &bytes)?;
-        let stamp = owner.publish_trees(catalog, lifecycle, g)?;
-        owner.confirm_snapshot_publication(stamp)
+            .persist_frame(PoolTree::Lifecycle.key(pool, g), bytes)?;
+        let stamp = self.publish_trees(catalog, lifecycle, g)?;
+        self.confirm_snapshot_publication(stamp)
     }
 
     pub fn rollback_volume_offline(
@@ -272,12 +304,12 @@ impl LocalPool {
         owner.confirm_snapshot_publication(stamp)
     }
     fn confirm_snapshot_publication(&mut self, stamp: RootStamp) -> Result<RootStamp, Error> {
-        let view = self
-            .recover_held()
+        self.recover_held()
+            .map(|view| view.stamp())
+            .inspect_err(|_| self.member.fence())
             .map_err(|cause| Error::SnapshotUnconfirmed {
                 published: stamp,
                 cause: Box::new(cause),
-            })?;
-        Ok(view.stamp())
+            })
     }
 }

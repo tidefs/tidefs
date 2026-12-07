@@ -243,6 +243,7 @@ impl std::error::Error for Error {
         match self {
             Self::Io(e) => Some(e),
             Self::RepairUnconfirmed { cause, .. }
+            | Self::SnapshotUnconfirmed { cause, .. }
             | Self::CreationUnconfirmed { cause, .. }
             | Self::TakeoverUnverified { cause, .. }
             | Self::DatasetChangeUnconfirmed { cause, .. }

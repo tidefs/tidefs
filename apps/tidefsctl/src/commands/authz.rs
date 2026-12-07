@@ -119,6 +119,8 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "block attach",
     #[cfg(target_os = "linux")]
     "block reclaim",
+    #[cfg(target_os = "linux")]
+    "block snapshot",
     #[cfg(all(target_os = "linux", target_endian = "little"))]
     "block guest-read-only",
     #[cfg(all(target_os = "linux", target_endian = "little"))]
@@ -414,6 +416,8 @@ mod tests {
             "block attach",
             #[cfg(all(feature = "block-volume", target_os = "linux"))]
             "block reclaim",
+            #[cfg(all(feature = "block-volume", target_os = "linux"))]
+            "block snapshot",
             #[cfg(all(
                 feature = "block-volume",
                 target_os = "linux",

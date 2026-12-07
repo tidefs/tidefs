@@ -192,6 +192,9 @@ pub enum BlockCommand {
     /// Query or control reclaim on one attached canonical writer, without opening the member.
     #[cfg(target_os = "linux")]
     Reclaim(reclaim::Args),
+    /// Capture the current volume through its serving writer; never reopen the member.
+    #[cfg(target_os = "linux")]
+    Snapshot(reclaim::capture::Args),
     /// List attached ublk block devices
     List,
 }
@@ -334,6 +337,14 @@ pub fn handle_block(cmd: BlockCommand) {
             let _guard = super::authz::require_local_only("block reclaim");
             if let Err(e) = reclaim::client(args) {
                 eprintln!("tidefsctl block reclaim: {e}");
+                process::exit(1)
+            }
+        }
+        #[cfg(target_os = "linux")]
+        BlockCommand::Snapshot(args) => {
+            let _guard = super::authz::require_local_only("block snapshot");
+            if let Err(e) = reclaim::capture::client(args) {
+                eprintln!("tidefsctl block snapshot: {e}");
                 process::exit(1)
             }
         }
