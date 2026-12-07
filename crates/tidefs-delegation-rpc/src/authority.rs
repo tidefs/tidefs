@@ -14,7 +14,8 @@ mod withdraw;
 use attempt::LastAttempt;
 pub use attempt::QueuePlan;
 
-const MAX_HOLDERS: usize = 128;
+/// Maximum outstanding reservations in a dataset.
+pub const MAX_HOLDERS: usize = 128;
 const RELEASE_RECEIPTS: usize = 128;
 const MAX_LEAF: usize = 16 * 1024;
 
@@ -114,6 +115,21 @@ pub enum SelfClose {
     NoRecall,
     Pending(PendingRecall),
     Propose(ReservationCommand),
+}
+/// Diagnostic identity only. Not an offer, a permit, or a fence receipt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BlockingGrant {
+    pub holder: [u8; 16],
+    pub incarnation: Nz,
+    pub serial: Nz,
+    pub mode: Access,
+    pub recall_requested: bool,
+}
+/// One applied view of a live writer ticket; even an empty list grants no access.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WriterWait {
+    pub applied_index: Nz,
+    pub blockers: Vec<BlockingGrant>,
 }
 pub struct Reservations {
     pool: [u8; 16],
@@ -224,6 +240,27 @@ impl Reservations {
     /// Outstanding reservations include closing rows, not just holders still accepting work.
     pub fn blockers(&self) -> impl Iterator<Item = GrantOffer> + '_ {
         self.rows.iter().map(|r| r.offer)
+    }
+    /// No information for a foreign principal, stale ticket or completed attempt.
+    pub fn writer_wait(&self, owner: &EnrolledHolder, ticket: Nz) -> Option<WriterWait> {
+        let (current, enrolled) = self.waiting.as_ref()?;
+        if *current != ticket || enrolled != owner {
+            return None;
+        }
+        Some(WriterWait {
+            applied_index: self.pos?.index,
+            blockers: self
+                .rows
+                .iter()
+                .map(|r| BlockingGrant {
+                    holder: r.offer.scope.holder,
+                    incarnation: r.offer.scope.incarnation,
+                    serial: r.offer.serial,
+                    mode: r.offer.mode,
+                    recall_requested: r.closing.is_some(),
+                })
+                .collect(),
+        })
     }
     pub fn waiting_ticket(&self) -> Option<Nz> {
         self.waiting.as_ref().map(|(ticket, _)| *ticket)

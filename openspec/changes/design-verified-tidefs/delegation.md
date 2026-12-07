@@ -77,6 +77,31 @@ actually controls these paths; the exclusive-attachment baseline remains valid.
   holder blocks the transfer and remain unavailable. A missing reply to a
   committed return is safe to retry. New grants bind the post-drain view.
 
+### Inspect a blocked writer ticket
+
+`Client::writer_wait` answers “which reservations still block my ticket?” on
+an authenticated acquire stream. A voter first crosses its leader read barrier.
+The reservation table then checks the exact ticket and enrolled principal and
+reports the holder ID, incarnation, grant serial, mode and recall flag for every
+outstanding row, together with the applied index. The recall flag means the
+authority requested recall, not that the holder received it or drained. The
+report contains no root, certificate, or usable grant. It does not probe the
+holders or claim they are alive or dead.
+
+A write-enrolled caller gets no report for an unknown, foreign or finished
+ticket. A read-only principal cannot issue the query. A failed RPC, including
+a call to an older server that does not recognize it, leaves the result unknown.
+An empty report is different: the ticket was current and had no blockers at
+that index. Only the ordinary queue operation can activate it. Inspection
+never proposes a command, cancels a ticket or changes admission.
+
+In the [five-guest source-loss test](five-guest-rxe.md), the report changes
+from two recalled readers to the source alone after the sink's committed
+return. The fixture knows the source VM was stopped; the quorum only knows
+that its reservation remains. The node-drain fence token is not a revision-2
+return, and neither a timeout nor removal from enrollment releases a row.
+There is no administrative force-release RPC in this profile.
+
 ## Data transport and cache lifetime
 
 Use one bounded semantic RPC protocol over an authenticated stream or RC
