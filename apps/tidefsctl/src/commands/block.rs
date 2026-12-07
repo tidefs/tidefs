@@ -213,6 +213,7 @@ pub enum BlockCommand {
     #[cfg(target_os = "linux")]
     PackMove(pack_move::Args),
     /// List attached ublk block devices
+    #[command(visible_alias = "ls")]
     List,
 }
 

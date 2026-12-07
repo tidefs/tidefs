@@ -128,6 +128,8 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     #[cfg(all(target_os = "linux", target_endian = "little"))]
     "block guest-writable",
     "block detach",
+    "dataset create filesystem",
+    "dataset create volume",
     "filesystem create",
     "filesystem destroy",
     "filesystem rename",
@@ -436,6 +438,8 @@ mod tests {
             "block guest-writable",
             #[cfg(feature = "block-volume")]
             "block detach",
+            "dataset create filesystem",
+            "dataset create volume",
             "filesystem create",
             "filesystem destroy",
             "filesystem rename",

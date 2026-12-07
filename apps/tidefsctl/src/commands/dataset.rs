@@ -32,19 +32,35 @@ fn feature_available_in_current_build(feature: &FeatureName) -> bool {
     !is_data_policy || cfg!(feature = "data-policy")
 }
 
-/// Read-only inventory of filesystem and volume datasets.
+/// Shared entrypoints for filesystem and volume datasets.
 #[derive(Subcommand, Debug)]
 pub enum DatasetCommand {
+    /// Create a filesystem or volume
+    #[command(subcommand, visible_alias = "mk")]
+    Create(DatasetCreateCommand),
     /// List datasets across live pools, or in one specified pool
+    #[command(visible_alias = "ls")]
     List(DatasetListArgs),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DatasetCreateCommand {
+    /// Create a mountable filesystem
+    #[command(visible_alias = "fs")]
+    Filesystem(FilesystemCreateArgs),
+    /// Create a block volume
+    #[command(visible_alias = "vol")]
+    Volume(VolumeCreateArgs),
 }
 
 /// Subcommands for the Product Contract filesystem object.
 #[derive(Subcommand, Debug)]
 pub enum FilesystemCommand {
     /// Create a mountable filesystem in the pool-wide catalog
+    #[command(visible_alias = "mk")]
     Create(FilesystemCreateArgs),
     /// List filesystems in the pool-wide catalog
+    #[command(visible_alias = "ls")]
     List(DatasetListArgs),
     /// Destroy a filesystem, removing its catalog entry
     Destroy(DatasetDestroyArgs),
@@ -68,8 +84,10 @@ pub enum FilesystemCommand {
 #[derive(Subcommand, Debug)]
 pub enum VolumeCommand {
     /// Create a block volume in the pool-wide catalog
+    #[command(visible_alias = "mk")]
     Create(VolumeCreateArgs),
     /// List block volumes in the pool-wide catalog
+    #[command(visible_alias = "ls")]
     List(DatasetListArgs),
     /// Resize one Pool-backed block volume
     Resize(DatasetResizeArgs),
@@ -111,7 +129,6 @@ impl DatasetTypeArg {
 
     fn command(self, operation: &str) -> &'static str {
         match (self, operation) {
-            (Self::Filesystem, "create") => "filesystem create",
             (Self::Filesystem, "list") => "filesystem list",
             (Self::Filesystem, "destroy") => "filesystem destroy",
             (Self::Filesystem, "rename") => "filesystem rename",
@@ -121,7 +138,6 @@ impl DatasetTypeArg {
             (Self::Filesystem, "get") => "filesystem get",
             (Self::Filesystem, "set") => "filesystem set",
             (Self::Filesystem, "list-props") => "filesystem list-props",
-            (Self::Volume, "create") => "volume create",
             (Self::Volume, "list") => "volume list",
             (Self::Volume, "resize") => "volume resize",
             (Self::Volume, "destroy") => "volume destroy",
@@ -513,9 +529,17 @@ pub struct DatasetListPropsArgs {
     pub family: Option<String>,
 }
 
-/// Dispatch the read-only dataset inventory command.
+/// Dispatch a common dataset command.
 pub fn handle_dataset(cmd: DatasetCommand) {
     match cmd {
+        DatasetCommand::Create(DatasetCreateCommand::Filesystem(args)) => handle_create(
+            args.into(),
+            DatasetTypeArg::Filesystem,
+            "dataset create filesystem",
+        ),
+        DatasetCommand::Create(DatasetCreateCommand::Volume(args)) => {
+            handle_create(args.into(), DatasetTypeArg::Volume, "dataset create volume")
+        }
         DatasetCommand::List(args) => handle_list(args, None),
     }
 }
@@ -523,7 +547,9 @@ pub fn handle_dataset(cmd: DatasetCommand) {
 /// Dispatch a Product Contract filesystem command.
 pub fn handle_filesystem(cmd: FilesystemCommand) {
     match cmd {
-        FilesystemCommand::Create(args) => handle_create(args.into(), DatasetTypeArg::Filesystem),
+        FilesystemCommand::Create(args) => {
+            handle_create(args.into(), DatasetTypeArg::Filesystem, "filesystem create")
+        }
         FilesystemCommand::List(args) => handle_list(args, Some(DatasetTypeArg::Filesystem)),
         FilesystemCommand::Destroy(args) => handle_destroy(args, DatasetTypeArg::Filesystem),
         FilesystemCommand::Rename(args) => handle_rename(args, DatasetTypeArg::Filesystem),
@@ -541,7 +567,9 @@ pub fn handle_filesystem(cmd: FilesystemCommand) {
 /// Dispatch a Product Contract volume command.
 pub fn handle_volume(cmd: VolumeCommand) {
     match cmd {
-        VolumeCommand::Create(args) => handle_create(args.into(), DatasetTypeArg::Volume),
+        VolumeCommand::Create(args) => {
+            handle_create(args.into(), DatasetTypeArg::Volume, "volume create")
+        }
         VolumeCommand::List(args) => handle_list(args, Some(DatasetTypeArg::Volume)),
         VolumeCommand::Resize(args) => handle_resize(args),
         VolumeCommand::Destroy(args) => handle_destroy(args, DatasetTypeArg::Volume),
@@ -1228,8 +1256,7 @@ fn create_canonical_dataset(
     Ok(())
 }
 
-fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg) {
-    let command = object_type.command("create");
+fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: &'static str) {
     let _guard = super::authz::require_local_only(command);
 
     let target = parse_target_or_exit(&args.target, command, args.json, object_type);

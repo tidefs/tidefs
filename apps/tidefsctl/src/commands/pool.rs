@@ -33,6 +33,7 @@ use tidefs_vfs_engine::{LivePoolAdminArg, LivePoolAdminArgs};
 #[derive(Parser, Debug)]
 pub enum PoolCommand {
     /// Create a local pool and mount its root filesystem
+    #[command(visible_alias = "mk")]
     Create {
         /// Pool name (max 255 bytes UTF-8)
         #[arg(value_parser = parse_pool_name)]
@@ -114,6 +115,7 @@ pub enum PoolCommand {
     },
 
     /// List pools with a reachable userspace owner
+    #[command(visible_alias = "ls")]
     List {
         /// Output as JSON
         #[arg(long)]

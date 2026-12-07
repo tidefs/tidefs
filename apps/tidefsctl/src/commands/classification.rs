@@ -614,6 +614,18 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         summary: "list datasets in one or all live pools, or inspect explicit offline devices",
     },
     CommandSurface {
+        path: "dataset create filesystem",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwnerOrOfflineInput,
+        summary: "create a filesystem using the same options as filesystem create",
+    },
+    CommandSurface {
+        path: "dataset create volume",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwnerOrOfflineInput,
+        summary: "create a volume using the same options as volume create",
+    },
+    CommandSurface {
         path: "filesystem list",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::LiveOwnerOrOfflineInput,
@@ -1039,6 +1051,8 @@ mod tests {
             "pool list-props",
             "pool scrub",
             "pool repair",
+            "dataset create filesystem",
+            "dataset create volume",
             "filesystem create",
             "volume resize",
             "snapshot create",

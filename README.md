@@ -221,6 +221,13 @@ and `volume list` provide the corresponding typed views. Use `pool scan
 --devices` for offline device discovery rather than expecting exported pools in
 live inventory.
 
+`tidefsctl dataset create filesystem <pool>/<name>` and `tidefsctl dataset
+create volume <pool>/<name> --size <bytes>` use the same options as `filesystem
+create` and `volume create`. For interactive use, `fs`, `vol`, `ds`, and `snap`
+are short command names; `ls` and `mk` are aliases for `list` and `create`.
+For example, `tidefsctl ds ls` lists datasets and `tidefsctl ds mk fs tank/home`
+creates a filesystem.
+
 The default `tidefsctl` build is this local pool, mount, device, filesystem,
 volume, snapshot, defrag, live-owner, and status carrier. Block-volume commands,
 cluster authority, remote snapshot transport, kernel/validation diagnostics,

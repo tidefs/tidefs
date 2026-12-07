@@ -83,24 +83,28 @@ enum Command {
         cmd: commands::device::DeviceCommand,
     },
     /// Manage filesystem/volume snapshots and writable volume clones
+    #[command(visible_alias = "snap")]
     Snapshot {
         #[command(subcommand)]
         cmd: commands::snapshot::SnapshotCommand,
     },
 
-    /// Inspect datasets across TideFS pools
+    /// Create and inspect datasets across TideFS pools
+    #[command(visible_alias = "ds")]
     Dataset {
         #[command(subcommand)]
         cmd: commands::dataset::DatasetCommand,
     },
 
     /// Manage mountable filesystems in a TideFS pool
+    #[command(visible_alias = "fs")]
     Filesystem {
         #[command(subcommand)]
         cmd: commands::dataset::FilesystemCommand,
     },
 
     /// Manage block volumes in a TideFS pool
+    #[command(visible_alias = "vol")]
     Volume {
         #[command(subcommand)]
         cmd: commands::dataset::VolumeCommand,
@@ -1847,7 +1851,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_exposes_read_only_dataset_listing_and_parses_pool_key_rotation() {
+    fn cli_exposes_dataset_commands_and_parses_pool_key_rotation() {
         use clap::Parser;
         let root = Cli::command();
         let root_commands: Vec<_> = root
@@ -1860,6 +1864,11 @@ mod tests {
 
         assert!(Cli::try_parse_from(["tidefsctl", "dataset", "list"]).is_ok());
         assert!(Cli::try_parse_from(["tidefsctl", "dataset", "create", "tank/data"]).is_err());
+        assert!(Cli::try_parse_from(["tidefsctl", "ds", "mk", "vol", "tank/vol"]).is_err());
+        assert!(Cli::try_parse_from([
+            "tidefsctl", "ds", "mk", "fs", "tank/data", "--size", "4096",
+        ])
+        .is_err());
         assert!(Cli::try_parse_from([
             "tidefsctl",
             "volume",

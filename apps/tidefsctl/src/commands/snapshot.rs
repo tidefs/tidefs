@@ -120,8 +120,10 @@ pub(crate) fn transport_request(
 #[derive(Subcommand, Debug)]
 pub enum SnapshotCommand {
     /// Create a named snapshot of a filesystem or volume
+    #[command(visible_alias = "mk")]
     Create(SnapshotCreateArgs),
     /// List snapshots through a live owner or on explicit local devices
+    #[command(visible_alias = "ls")]
     List(SnapshotListArgs),
     /// Manage writable local volume clones from canonical snapshots
     Clone(SnapshotCloneArgs),
@@ -239,6 +241,7 @@ pub struct SnapshotCloneArgs {
 #[derive(Subcommand, Debug)]
 pub enum SnapshotCloneCommand {
     /// Create a writable volume clone from a canonical volume snapshot
+    #[command(visible_alias = "mk")]
     Create(SnapshotCloneCreateArgs),
     /// Delete an unpromoted writable volume clone
     Delete(SnapshotCloneDeleteArgs),
@@ -345,6 +348,7 @@ pub struct SnapshotBookmarkArgs {
 #[derive(Subcommand, Debug)]
 pub enum SnapshotBookmarkCommand {
     /// Create a lightweight bookmark from a source snapshot or clone
+    #[command(visible_alias = "mk")]
     Create(SnapshotBookmarkCreateArgs),
     /// Delete a bookmark through bookmark lifecycle authority
     Delete(SnapshotBookmarkDeleteArgs),

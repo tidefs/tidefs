@@ -90,6 +90,7 @@ pub enum ClusterCommand {
 #[derive(Subcommand, Debug)]
 pub enum ClusterIdentityCommand {
     /// Create a fresh host-local Ed25519 credential and public identity
+    #[command(visible_alias = "mk")]
     Create {
         /// Nonzero committed node ID represented by this credential
         #[arg(long = "node-id")]
@@ -108,6 +109,7 @@ pub enum ClusterIdentityCommand {
 #[derive(Subcommand, Debug)]
 pub enum ClusterPoolCommand {
     /// Prototype clustered pool creation; not final distributed operator UAPI
+    #[command(visible_alias = "mk")]
     Create {
         /// Pool name (max 255 bytes UTF-8)
         pool_name: String,
