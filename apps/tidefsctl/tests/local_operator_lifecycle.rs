@@ -263,21 +263,38 @@ fn default_mount_adds_a_missing_root_and_preserves_a_named_filesystem() {
             .sync_all()
             .unwrap();
         pool.export();
-        for (flag, key) in [
-            (Some("--read-only"), "42".repeat(32)),
-            (None, "43".repeat(32)),
-        ] {
-            let refused = ctl()
+        let member_digest = |path: &Path| {
+            blake3::Hasher::new()
+                .update_reader(File::open(path).unwrap())
+                .unwrap()
+                .finalize()
+        };
+        let try_mount = |options: &[&str], key| {
+            ctl()
                 .args(["pool", "mount", &pool.name])
                 .arg(&pool.mount)
-                .args(flag)
+                .args(options)
                 .arg("--devices")
                 .arg(&pool.member)
                 .env(KEY, key)
                 .output()
-                .unwrap();
-            assert!(!refused.status.success(), "{refused:?}");
-        }
+                .unwrap()
+        };
+        let before = member_digest(&pool.member);
+        let refused = try_mount(&["--read-only"], "42".repeat(32));
+        assert_eq!(
+            member_digest(&pool.member),
+            before,
+            "read-only refusal changed the member"
+        );
+        assert!(
+            !refused.status.success()
+                && String::from_utf8_lossy(&refused.stderr)
+                    .contains("read-only open requires an existing canonical filesystem root"),
+            "{refused:?}"
+        );
+        let wrong_key = try_mount(&[], "43".repeat(32));
+        assert!(!wrong_key.status.success(), "{wrong_key:?}");
         pool.mount_again(&[]);
         let datasets = json(ctl().args(["dataset", "list", "--pool", &pool.name]));
         let rows = datasets["items"].as_array().unwrap();
@@ -288,7 +305,31 @@ fn default_mount_adds_a_missing_root_and_preserves_a_named_filesystem() {
             .iter()
             .any(|row| row["path"] == "play" && row["mountpoint"].is_null()));
         assert!(!pool.mount.join("named-data").exists());
+        let marker = pool.mount.join("root-marker");
+        fs::write(&marker, b"provisioned").unwrap();
+        File::open(marker).unwrap().sync_all().unwrap();
         pool.export();
+        // A writable mount provisioned the root. Now the same read-only request
+        // must expose it rather than failing merely because FUSE is unavailable.
+        let provisioned = member_digest(&pool.member);
+        pool.mount_again(&["--read-only"]);
+        assert_eq!(
+            fs::read(pool.mount.join("root-marker")).unwrap(),
+            b"provisioned"
+        );
+        assert_eq!(
+            fs::write(pool.mount.join("forbidden"), b"no")
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EROFS)
+        );
+        success(Command::new("umount").arg(&pool.mount).output().unwrap());
+        assert!(pool.child.take().unwrap().wait().unwrap().success());
+        assert_eq!(
+            member_digest(&pool.member),
+            provisioned,
+            "read-only mount changed the member"
+        );
         pool.mount_again(&[
             "--filesystem",
             "play",
