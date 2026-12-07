@@ -1147,6 +1147,7 @@ struct PoolPendingDeletion {
     receipt: PlacementReceipt,
     receipt_carrier_guids: Vec<[u8; 16]>,
     phase: PendingDeletionPhase,
+    retire_raw: bool,
 }
 
 impl PoolPendingDeletion {
@@ -1162,6 +1163,7 @@ impl PoolPendingDeletion {
         self.pool_guid == other.pool_guid
             && self.class == other.class
             && self.receipt == other.receipt
+            && self.retire_raw == other.retire_raw
             && self.receipt_carrier_guids == other.receipt_carrier_guids
     }
 
@@ -1193,7 +1195,7 @@ impl PoolPendingDeletion {
         out.extend_from_slice(&PENDING_DELETION_MAGIC);
         out.extend_from_slice(&self.pool_guid);
         out.push(io_class_as_u8(self.class));
-        out.push(self.phase as u8);
+        out.push((self.phase as u8) | if self.retire_raw { 0x80 } else { 0 });
         out.extend_from_slice(&(self.receipt_carrier_guids.len() as u16).to_le_bytes());
         out.extend_from_slice(&receipt_len.to_le_bytes());
         for guid in &self.receipt_carrier_guids {
@@ -1219,7 +1221,12 @@ impl PoolPendingDeletion {
         }
         let pool_guid = cursor.array()?;
         let class = io_class_from_u8(cursor.u8()?)?;
-        let phase = PendingDeletionPhase::from_u8(cursor.u8()?)?;
+        let flags = cursor.u8()?;
+        let phase = PendingDeletionPhase::from_u8(flags & 0x7f)?;
+        let retire_raw = flags & 0x80 != 0;
+        if retire_raw && class != IoClass::Data {
+            return None;
+        }
         let carrier_count = u16::from_le_bytes(cursor.array()?) as usize;
         let receipt_len = u32::from_le_bytes(cursor.array()?) as usize;
         if carrier_count == 0 {
@@ -1244,6 +1251,7 @@ impl PoolPendingDeletion {
             receipt,
             receipt_carrier_guids,
             phase,
+            retire_raw,
         };
         Some(pending)
     }
@@ -7092,7 +7100,16 @@ impl Pool {
                     placement_shard_object_key(pending.receipt.object_key, target.shard_index)
                 }
             };
-            if self.devices[idx].get(physical_key)?.is_some() {
+            let existing = self.devices[idx].get(physical_key)?;
+            if pending.retire_raw && newer_receipt.is_none()
+                && self.allocation_fenced_device_guid.is_none()
+                && existing.as_ref().is_none_or(|bytes| digest32(bytes) == target.stored_digest)
+                && self.devices[idx].retire_deleted_raw_current(physical_key)?.is_some()
+            {
+                resolved &= self.devices[idx].get(physical_key)?.is_none();
+                continue;
+            }
+            if existing.is_some() {
                 self.enqueue_replaced_physical_object(idx, physical_key, clearance_receipt)?;
                 match pending.receipt.policy {
                     PoolRedundancyPolicy::Replicated { .. } => {
@@ -7124,7 +7141,15 @@ impl Pool {
                         reason: "pending deletion cleanup found conflicting receipt authority",
                     });
                 }
-                self.devices[idx].delete_exact_pool_internal_object(receipt_key)?;
+                if !pending.retire_raw
+                    || newer_receipt.is_some()
+                    || self.allocation_fenced_device_guid.is_some()
+                    || self.devices[idx]
+                        .retire_deleted_raw_current(receipt_key)?
+                        .is_none()
+                {
+                    self.devices[idx].delete_exact_pool_internal_object(receipt_key)?;
+                }
             }
             if let Some(raw) = self.devices[idx].get(receipt_key)? {
                 let retained =
@@ -9075,6 +9100,23 @@ impl Pool {
 
     /// Publish logical deletion for one receipted object.
     pub fn delete(&mut self, class: IoClass, key: ObjectKey) -> Result<bool> {
+        self.delete_with_retirement(class, key, false)
+    }
+
+    /// Delete an object excluded by the committed semantic retention plan.
+    /// Call while holding the same owner that checked every selectable root,
+    /// snapshot and clone. This is stronger than a regular logical delete:
+    /// exact reads by old, unheld Pool receipts need no longer succeed.
+    pub fn delete_unreachable_data(&mut self, key: ObjectKey) -> Result<bool> {
+        self.delete_with_retirement(IoClass::Data, key, true)
+    }
+
+    fn delete_with_retirement(
+        &mut self,
+        class: IoClass,
+        key: ObjectKey,
+        retire_raw: bool,
+    ) -> Result<bool> {
         self.ensure_writable("pool delete")?;
         if crate::is_pool_placement_scan_internal_key(key)
             || crate::store::is_pool_pending_deletion_key(key)
@@ -9138,6 +9180,7 @@ impl Pool {
                 receipt,
                 receipt_carrier_guids,
                 phase: PendingDeletionPhase::Prepared,
+                retire_raw,
             };
 
             #[cfg(test)]
@@ -14339,6 +14382,7 @@ mod tests {
                 .map(|idx| pool.device_guid_for_index(idx))
                 .collect(),
             phase,
+            retire_raw: false,
         }
     }
 

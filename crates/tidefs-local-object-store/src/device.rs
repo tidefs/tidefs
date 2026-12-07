@@ -4477,6 +4477,21 @@ impl Device {
         }
     }
 
+    /// Returns None when this carrier still requires the regular
+    /// receipt-bound cleanup protocol.
+    pub(crate) fn retire_deleted_raw_current(&mut self, key: ObjectKey) -> Result<Option<bool>> {
+        match self {
+            Self::Single(device) if device.store.supports_raw_retirement() => {
+                let existed = device.store.delete_and_retire_raw_current(key)?;
+                device.store.sync_strict_pool_authority()?;
+                Ok(Some(existed))
+            }
+            Self::Compressed(device) => device.inner.retire_deleted_raw_current(key),
+            Self::Encrypted(device) => device.inner.retire_deleted_raw_current(key),
+            _ => Ok(None),
+        }
+    }
+
     pub(crate) fn delete_exact_logical_object(&mut self, key: ObjectKey) -> Result<bool> {
         self.delete_exact_logical_object_with_pool_authority(key, false)
     }

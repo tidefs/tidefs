@@ -89,7 +89,7 @@ use tidefs_types_pool_label_core::POOL_LABEL_SIZE;
 
 type StoreIndex = BTreeMap<ObjectKey, ObjectLocation>;
 type StoreHistory = BTreeMap<ObjectKey, Vec<ObjectLocation>>;
-type BlockIndexScan = (StoreIndex, StoreHistory, u64, u64);
+type BlockIndexScan = (StoreIndex, StoreHistory, BTreeSet<u64>, u64, u64);
 type IndexCheckpoint = Option<(StoreIndex, StoreHistory, u64)>;
 
 /// Immutable identity of one byte-addressable member of a labelled Pool.
@@ -630,6 +630,8 @@ pub struct LocalObjectStore {
     stats_live_objects: usize,
     stats_live_bytes: u64,
     history: BTreeMap<ObjectKey, Vec<ObjectLocation>>,
+    // Exact PUT births authorized by committed raw Pool retirement, not by ordinary DELETE.
+    retired_raw_births: BTreeSet<u64>,
     receipt_bound_physical_lifetimes: BTreeMap<ReclaimObjectKey, ReceiptBoundPhysicalLifetime>,
     pub(crate) next_sequence: u64,
     replay: ReplayReport,
@@ -1246,10 +1248,11 @@ impl LocalObjectStore {
         checkpoint: Option<raw_span::Checkpoint>,
         pool_bound: bool,
     ) -> Result<BlockIndexScan> {
-        let (mut index, mut history, mut next_sequence) = checkpoint
+        let (mut index, mut history, mut retired_raw_births, next_sequence) = checkpoint
             .map(raw_inventory::decode)
             .transpose()?
-            .unwrap_or((BTreeMap::new(), BTreeMap::new(), 1));
+            .unwrap_or_default();
+        let mut next_sequence = next_sequence.max(1);
         let sealed_count = sealed.len();
         let mut cursor = active.start;
         for (i, range) in sealed
@@ -1265,6 +1268,11 @@ impl LocalObjectStore {
                 let Ok(record) = decode_header(&header, 0, cursor) else {
                     break;
                 };
+                if record.kind == RecordKind::Retire && !pool_bound {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "raw retirement requires Pool member replay authority",
+                    });
+                }
                 if pool_bound
                     && (record.sequence != next_sequence
                         || record.sequence == u64::MAX
@@ -1292,7 +1300,7 @@ impl LocalObjectStore {
                     RecordKind::Put => Ok(()),
                     // A header is not a deletion: in particular, a torn
                     // reclaim tombstone must not clear an outstanding row.
-                    RecordKind::Delete => {
+                    RecordKind::Delete | RecordKind::Retire => {
                         Self::verify_raw_delete(file, path, location, record, header, record_range)
                     }
                 };
@@ -1310,6 +1318,11 @@ impl LocalObjectStore {
                     RecordKind::Delete => {
                         index.remove(&record.key);
                     }
+                    RecordKind::Retire => {
+                        if let Some(retired) = index.remove(&record.key) {
+                            retired_raw_births.insert(retired.sequence);
+                        }
+                    }
                 }
                 next_sequence = next_sequence.max(record.sequence.saturating_add(1));
                 cursor = record_range.end_offset;
@@ -1322,7 +1335,7 @@ impl LocalObjectStore {
                 });
             }
         }
-        Ok((index, history, next_sequence, cursor))
+        Ok((index, history, retired_raw_births, next_sequence, cursor))
     }
 
     // The Pool frontier tracks a continuous, framed record stream, not byte
@@ -2380,15 +2393,16 @@ impl LocalObjectStore {
                 reason: "unbound writer cannot open a Pool member with sealed spans",
             });
         }
-        let (index, history, next_sequence, current_offset) = Self::scan_block_device_for_index(
-            &file,
-            &device_path,
-            sealed,
-            active,
-            device_end,
-            checkpoint,
-            expected_identity.is_some(),
-        )?;
+        let (index, history, retired_raw_births, next_sequence, current_offset) =
+            Self::scan_block_device_for_index(
+                &file,
+                &device_path,
+                sealed,
+                active,
+                device_end,
+                checkpoint,
+                expected_identity.is_some(),
+            )?;
         let persisted_next_sequence = Self::load_physical_lifetime_sequence_high_water(
             &index,
             &mut file,
@@ -2428,6 +2442,7 @@ impl LocalObjectStore {
             stats_live_objects,
             stats_live_bytes,
             history,
+            retired_raw_births,
             receipt_bound_physical_lifetimes,
             next_sequence,
             replay: ReplayReport::default(),
@@ -2779,6 +2794,7 @@ impl LocalObjectStore {
             stats_live_objects,
             stats_live_bytes,
             history,
+            retired_raw_births: BTreeSet::new(),
             receipt_bound_physical_lifetimes,
             current_io_class: IoClass::AsyncData,
             next_sequence,
@@ -7243,6 +7259,37 @@ impl LocalObjectStore {
         self.delete(ObjectKey::from_name(name))
     }
 
+    /// Pool has committed a logical deletion backed by a complete
+    /// retained-root check. On a standalone raw member the tombstone is
+    /// itself durable, exact retirement evidence; no separate queue round-trip
+    /// may forget it. Other carriers must keep their original cleanup path.
+    pub(crate) fn supports_raw_retirement(&self) -> bool {
+        self.pool_bound_block_member
+            && self.replicas.is_empty()
+            && self.options.replica_count() == 0
+    }
+
+    pub(crate) fn delete_and_retire_raw_current(&mut self, key: ObjectKey) -> Result<bool> {
+        if !self.supports_raw_retirement() {
+            return Err(StoreError::InvalidOptions {
+                reason: "raw retirement requires a standalone bound member",
+            });
+        }
+        let Some(location) = self.index.get(&key).copied() else {
+            return Ok(false);
+        };
+        let birth = self.next_sequence;
+        let next = birth.checked_add(1).ok_or(StoreError::InvalidOptions {
+            reason: "object-store physical lifetime sequence exhausted",
+        })?;
+        self.append_record(RecordKind::Retire, key, &[], checksum64(&[]), birth, 0)?;
+        self.next_sequence = next;
+        self.remove_index_location(key);
+        self.checksums.remove(&key);
+        self.retired_raw_births.insert(location.sequence);
+        Ok(true)
+    }
+
     fn delete_authorized(&mut self, key: ObjectKey) -> Result<bool> {
         self.ensure_writable("delete")?;
         let pool_metadata_family = is_strict_pool_authority_key(key);
@@ -7589,8 +7636,8 @@ impl LocalObjectStore {
 
         let live_objects_before = stats_counted_index_len(&self.index);
         let protected_keys: BTreeSet<ObjectKey> = protected_keys.iter().copied().collect();
-        // Raw members can checkpoint without changing live keys. Only the
-        // reclaim queue's own obsolete metadata rows have no historical reader.
+        // Raw members preserve all live keys and every held lifetime.
+        // Retirement records (not ordinary deletes) can remove exact PUTs.
         if self.requires_append_only_raw_member() || !protected_exact_locations.is_empty() {
             for location in protected_exact_locations {
                 self.read_location(*location)?;
@@ -8138,31 +8185,42 @@ impl LocalObjectStore {
         let exact: BTreeSet<_> = protected_exact_locations.iter().copied().collect();
         let mut projected = self.history.clone();
         let mut omitted = 0;
+        let mut retained_retirements = BTreeSet::new();
         projected.retain(|key, versions| {
-            if is_dead_object_reclaim_entry_state_key(*key)
+            let obsolete_metadata = (is_dead_object_reclaim_entry_state_key(*key)
+                || (is_pool_pending_deletion_key(*key) && !self.index.contains_key(key)))
                 && self
                     .dead_object_reclaim_queue
                     .entry(&ReclaimObjectKey(*key.as_bytes()))
-                    .is_none()
-            {
-                let current = self.index.get(key);
-                versions.retain(|version| {
-                    let keep = Some(version) == current
-                        || exact.contains(version)
-                        || self
-                            .snapshot_extent_pin_set
-                            .is_pinned(&ReclaimObjectKey(*key.as_bytes()))
-                        || self
-                            .dead_object_reclaim_queue
-                            .entry(&receipt_bound_physical_lifetime_id(*key, *version))
-                            .is_some();
-                    omitted += usize::from(!keep);
-                    keep
-                });
-            }
+                    .is_none();
+            let current = self.index.get(key);
+            let pinned = self
+                .snapshot_extent_pin_set
+                .is_pinned(&ReclaimObjectKey(*key.as_bytes()));
+            versions.retain(|version| {
+                let retired = self.retired_raw_births.contains(&version.sequence);
+                let keep = (!retired && !obsolete_metadata)
+                    || Some(version) == current
+                    || exact.contains(version)
+                    || pinned
+                    || self
+                        .dead_object_reclaim_queue
+                        .entry(&receipt_bound_physical_lifetime_id(*key, *version))
+                        .is_some();
+                if retired && keep {
+                    retained_retirements.insert(version.sequence);
+                }
+                omitted += usize::from(obsolete_metadata && !keep);
+                keep
+            });
             !versions.is_empty()
         });
-        let Some(payload) = raw_inventory::encode(&self.index, &projected, self.next_sequence)?
+        let Some(payload) = raw_inventory::encode(
+            &self.index,
+            &projected,
+            &retained_retirements,
+            self.next_sequence,
+        )?
         else {
             return Ok((0, 0));
         };
@@ -8202,7 +8260,7 @@ impl LocalObjectStore {
             active.identity(),
             self.capacity_bytes(),
         )?;
-        let (index, history, sequence, end) = Self::scan_block_device_for_index(
+        let (index, history, retired, sequence, end) = Self::scan_block_device_for_index(
             &self.current_file,
             &self.root,
             sealed,
@@ -8214,6 +8272,7 @@ impl LocalObjectStore {
         if end != self.current_offset
             || index != self.index
             || history != self.history
+            || retired != self.retired_raw_births
             || sequence != self.next_sequence
         {
             return Err(StoreError::InvalidOptions {
@@ -8226,6 +8285,7 @@ impl LocalObjectStore {
         // The fallible work above leaves the live index alone. Install the
         // projection only after the two verified selector writes complete.
         self.history = projected;
+        self.retired_raw_births = retained_retirements;
         self.receipt_bound_physical_lifetimes = lifetimes;
         Ok((checkpoint_bytes, omitted))
     }
@@ -8477,6 +8537,12 @@ impl LocalObjectStore {
                 RecordKind::Delete => {
                     self.delete(write.key)?;
                     flushed_keys.push(write.key);
+                }
+                RecordKind::Retire => {
+                    self.options.sync_on_write = saved_sync;
+                    return Err(StoreError::InvalidOptions {
+                        reason: "segment builder cannot retire raw payloads",
+                    });
                 }
             }
         }
@@ -9053,7 +9119,7 @@ impl LocalObjectStore {
             offset: location.record_offset,
             reason: "invalid raw delete record",
         };
-        if record.kind != RecordKind::Delete
+        if !matches!(record.kind, RecordKind::Delete | RecordKind::Retire)
             || record.key != location.key
             || record.sequence != location.sequence
             || record.payload_len != 0
@@ -10166,6 +10232,13 @@ fn replay_segment(request: ReplaySegmentRequest<'_>, state: ReplaySegmentState<'
                 };
                 history.entry(record.key).or_default().push(location);
                 index.insert(record.key, location);
+            }
+            RecordKind::Retire => {
+                return Err(StoreError::CorruptHeader {
+                    segment_id,
+                    offset,
+                    reason: "raw retirement in directory segment",
+                })
             }
             RecordKind::Delete => {
                 if !internal_record {
@@ -11620,7 +11693,7 @@ fn production_integrity_record_digest_v2(
 fn domain_for_kind(kind: RecordKind) -> &'static str {
     match kind {
         RecordKind::Put => DOMAIN_CONTEXT_PUT_RECORD,
-        RecordKind::Delete => DOMAIN_CONTEXT_DELETE_RECORD,
+        RecordKind::Delete | RecordKind::Retire => DOMAIN_CONTEXT_DELETE_RECORD,
     }
 }
 

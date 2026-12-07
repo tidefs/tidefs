@@ -15,6 +15,7 @@ const ENTRY: usize = 65;
 pub(super) fn encode(
     index: &StoreIndex,
     history: &StoreHistory,
+    retired: &BTreeSet<u64>,
     next_sequence: u64,
 ) -> Result<Option<Vec<u8>>> {
     let capacity = history.values().try_fold(HEADER, |bytes, records| {
@@ -23,10 +24,10 @@ pub(super) fn encode(
     let Some(capacity) = capacity.filter(|size| *size <= raw_span::MAX_CHECKPOINT_BYTES) else {
         return Ok(None);
     };
-    if index
-        .iter()
-        .any(|(key, current)| history.get(key).and_then(|records| records.last()) != Some(current))
-    {
+    if index.iter().any(|(key, current)| {
+        retired.contains(&current.sequence)
+            || history.get(key).and_then(|records| records.last()) != Some(current)
+    }) {
         return Err(invalid("raw checkpoint index differs from its put history"));
     }
     let mut bytes = Vec::with_capacity(capacity);
@@ -38,13 +39,19 @@ pub(super) fn encode(
             bytes.extend_from_slice(&record.payload_len.to_le_bytes());
             bytes.extend_from_slice(&record.sequence.to_le_bytes());
             bytes.extend_from_slice(&record.payload_checksum.get().to_le_bytes());
-            bytes.push(u8::from(index.get(key) == Some(record)));
+            bytes.push(if retired.contains(&record.sequence) {
+                2
+            } else {
+                u8::from(index.get(key) == Some(record))
+            });
         }
     }
     Ok(Some(bytes))
 }
 
-pub(super) fn decode(checkpoint: raw_span::Checkpoint) -> Result<(StoreIndex, StoreHistory, u64)> {
+pub(super) fn decode(
+    checkpoint: raw_span::Checkpoint,
+) -> Result<(StoreIndex, StoreHistory, BTreeSet<u64>, u64)> {
     let Some((header, entries)) = checkpoint.payload.split_at_checked(HEADER) else {
         return Err(invalid("truncated raw checkpoint header"));
     };
@@ -57,6 +64,7 @@ pub(super) fn decode(checkpoint: raw_span::Checkpoint) -> Result<(StoreIndex, St
     let mut ranges = Vec::with_capacity(entries.len() / ENTRY);
     let mut sequences = BTreeSet::new();
     let mut previous = None;
+    let mut retired = BTreeSet::new();
     for entry in entries.chunks_exact(ENTRY) {
         let key = ObjectKey::from_bytes32(entry[..32].try_into().unwrap());
         let record_offset = read_u64(&entry[32..40]);
@@ -75,7 +83,7 @@ pub(super) fn decode(checkpoint: raw_span::Checkpoint) -> Result<(StoreIndex, St
             || !sequences.insert(sequence)
             || previous.is_some_and(|prior| prior >= (key, sequence))
             || index.contains_key(&key)
-            || kind > 1
+            || kind > 2
         {
             return Err(invalid("invalid raw checkpoint record"));
         }
@@ -93,13 +101,15 @@ pub(super) fn decode(checkpoint: raw_span::Checkpoint) -> Result<(StoreIndex, St
         history.entry(key).or_default().push(record);
         if kind == 1 {
             index.insert(key, record);
+        } else if kind == 2 {
+            retired.insert(sequence);
         }
     }
     ranges.sort_unstable();
     if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
         return Err(invalid("overlapping raw checkpoint record ranges"));
     }
-    Ok((index, history, next_sequence))
+    Ok((index, history, retired, next_sequence))
 }
 
 fn read_u64(bytes: &[u8]) -> u64 {

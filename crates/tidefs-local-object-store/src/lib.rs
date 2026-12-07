@@ -289,6 +289,7 @@ impl fmt::Display for IntegrityDigest64 {
 pub enum RecordKind {
     Put = 1,
     Delete = 2,
+    Retire = 3,
 }
 
 /// Decode error for `RecordKind::try_from(u16)`.
@@ -308,6 +309,7 @@ impl RecordKind {
         match self {
             Self::Put => "put object bytes",
             Self::Delete => "delete object tombstone",
+            Self::Retire => "retire exact raw Pool payload",
         }
     }
 }
@@ -319,6 +321,7 @@ impl TryFrom<u16> for RecordKind {
         match value {
             1 => Ok(Self::Put),
             2 => Ok(Self::Delete),
+            3 => Ok(Self::Retire),
             _ => Err(RecordKindDecodeError::UnknownRecordKind(value)),
         }
     }

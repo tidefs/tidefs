@@ -6880,7 +6880,7 @@ impl PoolDatasetOwner {
                 }
 
                 if !matches!(
-                    self.store.pool_mut().delete(DeviceIoClass::Data, local_key),
+                    self.store.pool_mut().delete_unreachable_data(local_key),
                     Ok(true)
                 ) {
                     continue;
