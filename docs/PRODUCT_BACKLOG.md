@@ -787,6 +787,23 @@ or CLI. Re-run both cases on the integrated binary. The local candidate commits
 completion-queue drain ordering is covered on `master` by `17f99a3a`. These
 runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 
+A separate five-kernel RXE test forced the first foreground SEND wait to expire
+after a successful post. Only the source command was instrumented, on
+`1b105b1b` (binary SHA-256
+`df9c9b3dbf19970c8bf9caed3767f4c18300216f13960f5e99da3bdbb1d6838b`).
+That command closed its listener, observed recall with the SEND still pinned,
+consumed the completion on the same queue, and returned grant 2 at index 10
+before exiting with a timeout. The cold read returned EIO and no bytes despite
+16 forward and one reverse RoCEv2 packet. The sink returned grant 3 at index
+12; the successor then read the exact last 4 KiB block and returned at index
+15. This run kept all voters up during the SEND cut. An earlier run combining a
+voter stop with the cut hit EIO on the cold read but failed before capturing
+the source drain, so it does not qualify the combined schedule. Retained
+`source-expireone-serial.tgz` SHA-256:
+`d9c6056cabd2499e05ed73755154edfa146c9479f4dc532233726d044712bbf2`.
+The installed voter now reopens canonical Pool data against the journal, but
+does not launch the holder service this command needs.
+
 ### Unreleased cutover and removal of unused paths
 
 **Taken — cleanup agent:** Remove the test-only Pool label writer from
