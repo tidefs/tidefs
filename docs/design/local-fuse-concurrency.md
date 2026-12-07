@@ -19,13 +19,16 @@ work that holds this mutex. More FUSE readers by themselves would mostly move
 waiting from the kernel queue to an owner lock. More CPU threads by themselves
 would not let the FUSE lane return to dispatch while it waits on device I/O.
 
-The target is **several operations in flight per mount**, not one thread pool
-per subsystem. Use bounded CPU workers for independent byte transforms, a
-separate I/O completion path that can overlap device work, and one ordered
-publisher per Pool. Only conflicting operations and publication order need to be
-serialized. A serial client can still benefit from parallel preparation and I/O
-*inside* a sufficiently large request. No design can turn a dependent chain of
-small synchronous client calls into independent requests.
+The target is **several operations in flight per mount**, with distinct bounded
+worker pools for reads, writes, scrub/repair, trim and rebalance/rebake. Shared
+compute-intensive primitives can also have their own bounded executors: one
+for a codec family used by both compression and decompression, one for shared
+crypto operations, and analogous executors for checksums and parity. Pipeline
+workers own jobs and their state; primitive workers only transform admitted
+buffers. Let the OS schedule all workers by default, without core pinning.
+Only conflicting operations and Pool publication order need to be serialized.
+A serial client can still benefit from parallel preparation and I/O *inside*
+a large request. A dependent chain of small synchronous calls stays dependent.
 
 ## What runs where today
 
@@ -84,17 +87,21 @@ Source entry points:
    runnable. Do not replace the mutex with an `RwLock` while acquiring a read
    still mutates dataset selection. Do not put an `await` inside a borrowed
    Pool/engine guard or rely on undocumented lock ordering.
-3. **Run byte preparation on a bounded CPU pool.** Batch independent chunks or
-   files for checksum, encode/decode, compress/decompress, crypto, copy/zero and
-   parity work; a batch can also amortize metadata encoding. Keep small work
-   inline where dispatch and copies cost more than the transform. Reuse an
-   explicitly budgeted CPU executor rather than layering a pool per codec or
-   nested Rayon; measure each policy separately. Reserve memory for owned
-   buffers, dirty overlays and output expansion; publish only verified results
-   that still match the reserved input generation. Preserve what each digest
-   covers, dedup identity, authenticated associated data and nonce uniqueness.
-   Pool-specific receipt generation and per-member layout remain authority
-   decisions, not something CPU workers mint.
+3. **Give heavy primitives their own executors.** Profile checksum, codec,
+   crypto, parity and other compute-intensive primitives on actual callers.
+   Enqueue batched, admitted transforms to their own bounded pools when one
+   core of capacity can help throughput. Compress/decompress can use the same
+   codec executor and encrypt/decrypt the same crypto executor. Do not have a
+   pipeline worker occupy a slot waiting for another pool to run its next
+   continuation: return it to the pipeline on completion. Keep cheap work
+   inline; measure queue handoffs, copies and scaling as CPU availability
+   changes. Budget threads, memory and completion slots across pools, and
+   never use unbounded submission to force work onto a particular executor.
+   Preserve what each digest covers, dedup identity, authenticated associated
+   data and nonce uniqueness. Pool receipt generation, placement and root
+   publication stay with their authority. The first write preparation slice
+   may join pure chunk jobs before publication; that alone does not make the
+   write callback asynchronous or qualify the separate primitive lanes.
 4. **Overlap member I/O with dispatch and CPU preparation.** Start with bounded
    positioned operations and completion notifications (blocking I/O workers
    are a valid first implementation); use native Linux async I/O only if it
@@ -118,8 +125,9 @@ Source entry points:
    must preserve read-your-writes, error ownership and existing acknowledgment
    semantics. Export drains accepted work or refuses safely; stale completions
    cannot commit to a new owner or dataset incarnation.
-6. **Schedule maintenance without monopolizing the owner.** Do expensive scrub,
-   verification, compaction/relocation, snapshot walks and cleaning against
+6. **Give each maintenance pipeline a worker budget.** Scrub/repair, trim,
+   and rebalance/rebake use separate bounded pools; expensive scrub,
+   verification, compaction/relocation, snapshot walks and cleaning run against
    pinned state outside long foreground critical sections. Return to the
    publisher for bounded ownership-changing steps. Give runnable maintenance a
    budget even under sustained load; snapshots or unavailable members must not
