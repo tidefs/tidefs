@@ -145,9 +145,8 @@ impl LocalFileSystem {
                 });
             }
         }
-        // Extraction holds the snapshot while swapping the live state, so its
-        // source Pool needs the same narrow writable recovery policy as an
-        // export session. The temporary snapshot view below is still read-only.
+        // Keep the normal offline replay policy before selecting the
+        // committed snapshot root. Extraction itself does not mutate it.
         config.recovery_policy = RecoveryPolicy::ReplayOnly;
         config.log_device_device_path = None;
 
@@ -164,9 +163,10 @@ impl LocalFileSystem {
         let file_path = Self::normalize_snapshot_extract_path(file_path)?;
         let (_summary, exported_state) = self.load_snapshot_export_state(snapshot_name)?;
 
+        // The exclusive Pool owner protects the snapshot until this
+        // synchronous read finishes. A durable export hold is unnecessary
+        // here and can consume an unrelated administrative hold on reopen.
         let live_uncommitted_mutation_count = self.uncommitted_mutation_count;
-        self.hold_snapshot_tagged(snapshot_name, Some("export"))?;
-        self.stop_background_scheduler();
         let live_state = mem::replace(&mut self.state, exported_state);
         let live_write_buffers = mem::take(&mut self.write_buffers);
         let live_auto_commit = mem::replace(&mut self.auto_commit, false);
@@ -187,15 +187,8 @@ impl LocalFileSystem {
         self.write_buffers = live_write_buffers;
         self.clear_snapshot_extract_caches();
 
-        let release_result = self.release_snapshot(snapshot_name);
-        if release_result.is_ok() {
-            self.uncommitted_mutation_count = live_uncommitted_mutation_count;
-        }
-        match (read_result, release_result) {
-            (Ok(bytes), Ok(_)) => Ok(bytes),
-            (Err(err), _) => Err(err),
-            (Ok(_), Err(err)) => Err(err),
-        }
+        self.uncommitted_mutation_count = live_uncommitted_mutation_count;
+        read_result
     }
 
     fn load_snapshot_export_state(
