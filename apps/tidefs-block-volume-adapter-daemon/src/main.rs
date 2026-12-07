@@ -9,7 +9,6 @@ mod kernel_check;
 
 mod block_device_validation;
 mod shutdown;
-mod storage_backend;
 mod ublk_completion;
 mod ublk_control_open;
 mod ublk_io;
@@ -44,6 +43,7 @@ use tidefs_block_volume_adapter_core::{
     BLOCK_VOLUME_EXPORT_LIFECYCLE_GATE_OW_301D, BLOCK_VOLUME_FILE_IMAGE_BACKING_GATE_OW_301N,
     BLOCK_VOLUME_QUEUE_ADMISSION_GATE_OW_301B, BLOCK_VOLUME_RESIZE_FENCE_GATE_OW_301F,
 };
+use tidefs_block_volume_adapter_daemon::storage_backend;
 use tidefs_block_volume_adapter_ublk_control_runtime::{
     enumerate_device_capacities, issue_update_size, resolve_resize_policy,
     UblkControlUpdateSizeInput, UblkIoctlDispatch, BLOCK_VOLUME_UBLK_CONTROL_ADD_DEV_GATE_OW_301Q,
