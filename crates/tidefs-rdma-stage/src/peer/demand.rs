@@ -153,7 +153,8 @@ impl<'a> DemandPeer<'a, '_> {
     }
     /// Fill the cache if this sink can reserve a local endpoint. On budget
     /// refusal, do not dial or post: the caller must check the verified cache
-    /// for the selected frame. Other failures, including dial errors, propagate.
+    /// for the selected frame. A refused TCP connect has the same cache-miss
+    /// behavior. Other errors, including any on an established stream, propagate.
     pub fn fill_if_available(
         &self,
         dial: impl FnOnce() -> io::Result<TcpStream>,
@@ -197,7 +198,13 @@ impl<'a> DemandPeer<'a, '_> {
         };
         let len = ep.pin.0.as_ref().unwrap().expected().payload_len as usize;
         ep.ctx = binding(ep.ctx, req);
-        let mut s = self.identity.client(dial()?, name, &self.pair.source().1)?;
+        let socket = match dial() {
+            Ok(s) => s,
+            // No stream or posted receive. Dropping this idle endpoint releases its pin.
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mut s = self.identity.client(socket, name, &self.pair.source().1)?;
         s.write(&req)?;
         s.allow_demand_control();
         Ok(Some((ep.sink_on(s)?, len)))
