@@ -745,11 +745,19 @@ ublk refused overwrite 60 on write, recovered the last flushed page and its
 guard after owner loss, and exported. The two-pool same-size recovery control
 also passed. These are Linux carrier results, not power cuts.
 
-Session six still owns the append-utilization gap: under the same FUSE
-workload one authority tail ran out while the sibling had space, and the
-usable total varied by 22 MiB. Keep strict receipt copies and the commit
-reserve; balance fresh payload placement using the member append credit.
-This does not claim whole-transaction admission or physical window reuse.
+`952b479b` balances fresh single-copy payloads across the eligible, equal-size
+raw members by remaining append space. Receipt copies, the commit reserve,
+and the placement of retained objects are unchanged. The raw regression
+forced keys toward the smaller tail under the old hash choice; the new plan
+kept the tails within 96 KiB, and all staged objects reopened through exact
+receipts. All 11 prepublication tests passed at the landed revision. On that
+same release build, three ordinary FUSE runs on paired 64 MiB Linux loops all
+synced 108 MiB, refused the next write with `ENOSPC`, passed live integrity,
+exported twice and read back every byte after read-only reopen. The two
+ordinary named ublk recovery tests also passed: overwrite 60 was refused on
+write, and the previous flush and its independent guard survived owner loss.
+This closes the equal-size single-copy capacity regression for that workload,
+not whole-transaction admission, mixed-geometry balancing, or physical reuse.
 
 **Taken — session three:** make space reuse repeatable on ordinary raw Pool
 members under the shared Pool commit. The first target is a fixed live set
