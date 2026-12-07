@@ -1184,6 +1184,14 @@ mixed workloads need bounded retirement and reclaim work before this can
 qualify against the matched OpenZFS baseline. The paced single-member run
 establishes repeated reuse, not sustained write throughput.
 
+**Taken — live-packs delivery agent:** connect ordinary named-volume
+overwrites to Pool-owned retirement. Keep the live map, snapshots, clones,
+and outstanding handles readable; bound the work and keep it outside the
+flush critical path. Exercise a fixed working set on a small member through
+the original ublk attachment and check exact bytes after a separate cold
+reopen. This covers the named-volume graph and its handoff in Pool Runtime,
+not the raw allocator, queue geometry, or the shared commit barrier work.
+
 `fac1194b` binds each ordinary Pool commit to the recovered per-member
 record sequence rather than a byte offset that could move backwards on reuse.
 Replay stops at a stale record or a PUT missing its matching footer on the
@@ -1304,21 +1312,11 @@ a checkpoint that publishes reusable ranges without exposing them to a
 recoverable predecessor. Keep receipt versions needed by interrupted member
 replacement; a raw index entry disappearing is not retirement authority.
 
-**Taken — session six:** fix ordinary Pool-root selection when the member
-has a complete successor payload but no successor placement receipt. The
-current receipt must still select its exact payload; a committed receipt
-with missing or corrupt bytes must refuse import, never open an empty Pool.
-Use one Pool recovery rule for FUSE and named volumes. Qualify interrupted
-publication before considering any change to the associated barriers. This
-does not change raw span reclamation or volume object geometry.
-
-The live-packs delivery claim above already covers this recovery defect.
-Candidate `86e27983` passed three ordinary named ublk guest cuts, including
-16-byte damage to the unreceipted payload, plus forced checkpoint rollback
-and 48 Pool Runtime tests. Delivery is checking the same fix with the newly
-coalesced receipt reads. Use that single Pool recovery rule rather than
-starting a second implementation. Session six's performance work remains
-separate; FUSE-specific recovery coverage is still open.
+Shared Pool-root recovery landed in `30c9ec2c`. The exact published
+revision with coalesced receipt reads passed three ordinary named ublk
+guest cuts, including 16-byte damage to the unreceipted payload, plus
+forced checkpoint rollback and all 48 Pool Runtime tests. FUSE-specific
+recovery coverage and the cost of the existing barriers remain open.
 
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
