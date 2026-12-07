@@ -259,16 +259,13 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the obsolete GitHub issue-based worktree
-validators from `xtask/tidefs-xtask`, keeping release-evidence checks intact.
-
 | Origin | Carry-forward work |
 | --- | --- |
 | #2709 | Update every active caller and remove superseded unreleased paths; do not add migration readers or bump format versions. |
 | #2768 | Remove detached Rust modules and stale reclaim source checks |
 | #2769 | Remove test-only statfs projection from the block allocator |
 | #2773 | Delete the unstarted local filesystem writeback worker |
-| #2774 | Remove retired Forgejo command aliases from xtask |
+| #2774 | Removed the retired Forgejo aliases and the remaining GitHub issue-based worktree validators from xtask. The release-evidence checks remain. |
 | #2778 | Remove the detached DataCleaner reclaim prototype |
 | #2779 | Remove no-op legacy segment drain from local object store |
 

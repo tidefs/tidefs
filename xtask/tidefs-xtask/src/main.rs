@@ -11,7 +11,6 @@ mod contract_codecs;
 mod coverage;
 mod crash_oracle;
 mod doc_authority_drift;
-mod forgejo_work;
 mod format_golden;
 mod hygiene;
 mod kernel_closure;
@@ -975,12 +974,6 @@ fn main() {
                 process::exit(1);
             }
         }
-        Some("check-claim-gate" | "check-worktree-claim") => {
-            if let Err(err) = forgejo_work::check_claim_gate_current_workspace() {
-                eprintln!("{err}");
-                process::exit(1);
-            }
-        }
         Some("validate-kernel-teardown-runtime-artifact") => {
             let artifact_path = match args.next() {
                 Some(path) => path,
@@ -1023,12 +1016,6 @@ fn main() {
         }
         Some("check-kernel-closure" | "check-kernel-portable-closure") => {
             if let Err(err) = kernel_closure::check_current_workspace() {
-                eprintln!("{err}");
-                process::exit(1);
-            }
-        }
-        Some("check-abandoned-worktrees" | "check-stale-worktrees") => {
-            if let Err(err) = forgejo_work::check_abandoned_worktrees_current_workspace() {
                 eprintln!("{err}");
                 process::exit(1);
             }
@@ -1638,13 +1625,6 @@ fn run_all_checks() {
     }
     if let Err(e) = storage::check_space_accounting_watermarks_current_workspace() {
         errors.push(format!("storage/check-space-accounting-watermarks: {e}"));
-    }
-    // worktree claim gate and abandoned worktrees check
-    if let Err(e) = forgejo_work::check_claim_gate_current_workspace() {
-        errors.push(format!("worktree/check-claim-gate: {e}"));
-    }
-    if let Err(e) = forgejo_work::check_abandoned_worktrees_current_workspace() {
-        errors.push(format!("worktree/check-abandoned-worktrees: {e}"));
     }
     // kernel closure
     if let Err(e) = kernel_closure::check_current_workspace() {
@@ -2260,8 +2240,6 @@ fn print_summary() {
     println!("online_verifier_check_command=check-online-verifier");
     println!("claims_gate_check_command=check-claims-gate");
     println!("claim_validate_command=validate-claim");
-    println!("claim_gate_check_command=check-claim-gate");
-    println!("abandoned_worktrees_check_command=check-abandoned-worktrees");
     println!("group_check_command=check-group");
     println!("local_filesystem_check_command=check-local-filesystem");
     println!("chunked_file_layout_check_command=check-chunked-file-layout");
@@ -2539,10 +2517,6 @@ fn print_help() {
     println!(
         "  validate-no-hidden-queues-receipt <path> validate a source/registry queue review receipt"
     );
-    println!("  check-claim-gate        validate current worktree has a valid GitHub issue owner");
-    println!("  check-worktree-claim    alias for check-claim-gate");
-    println!("  check-abandoned-worktrees detect stale local worktree directories");
-    println!("  check-stale-worktrees   alias for check-abandoned-worktrees");
     println!("  check-local-filesystem   validate the local filesystem MVP source slice");
     println!("  check-chunked-file-layout validate chunked content layout markers");
     println!("  check-local-storage-allocator validate allocator/free-space accounting markers");
