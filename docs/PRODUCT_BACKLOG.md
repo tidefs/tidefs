@@ -1599,6 +1599,9 @@ ownership in this run.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused `SegmentCleaner` planning wrapper.
+Keep the cleaner service, driver, and liveness queue format.
+
 Removed the unused segment cleaner ledger codec. The cleanup queue, its
 recovery, and receipt-bound reclaim are unchanged.
 
