@@ -5821,6 +5821,7 @@ impl Pool {
             payload_len,
             indices,
             &BTreeMap::new(),
+            false,
         )
     }
 
@@ -5831,6 +5832,7 @@ impl Pool {
         payload_len: usize,
         indices: &[usize],
         credit: &BTreeMap<usize, u64>,
+        fresh_data: bool,
     ) -> Result<PlacementReceipt> {
         let required = self.properties.redundancy_policy.total_targets()?;
         let candidates = self.placement_candidates_for_targets(class, indices, required);
@@ -5870,13 +5872,47 @@ impl Pool {
         }
         let (object_id, placement_key) = placement_key_pair(key);
         let request = AllocationRequest::new(object_id, payload_len as u64, placement_key);
-        let planner =
-            HashRingPlacementPlanner::new(PLACEMENT_HASH_RING_VNODES_PER_GB, self.placement_epoch);
-        let decision = planner
-            .plan_placement(&layout, &failure_domain, &devices, &request)
-            .map_err(|_| StoreError::InvalidOptions {
-                reason: "pool-wide placement planner could not satisfy redundancy policy",
-            })?;
+        // A fresh single-copy object on same-size raw members already has a
+        // receipt on every authority member budgeted by the caller. Spend
+        // its payload on the most open eligible tail, not on the member
+        // whose current hash-ring interval happens to be larger. Device
+        // identity only breaks equal-room ties. Retained placement, mixed
+        // geometry, and multi-target domain separation keep the ring path.
+        let open_tail = (fresh_data
+            && required == 1
+            && devices.len() > 1
+            && candidates.iter().all(|i| credit.contains_key(i))
+            && devices
+                .iter()
+                .all(|device| device.total_bytes == devices[0].total_bytes))
+        .then(|| {
+            devices
+                .iter()
+                .filter(|device| device.can_accept_bytes(part))
+                .max_by_key(|device| {
+                    (
+                        device.available_bytes(),
+                        std::cmp::Reverse(device.device_id),
+                    )
+                })
+        })
+        .flatten();
+        let decision = if let Some(device) = open_tail {
+            PlacementDecision::new(
+                vec![device.device_id],
+                1,
+                true,
+                self.placement_epoch,
+                object_id,
+                failure_domain.level,
+            )
+        } else {
+            HashRingPlacementPlanner::new(PLACEMENT_HASH_RING_VNODES_PER_GB, self.placement_epoch)
+                .plan_placement(&layout, &failure_domain, &devices, &request)
+                .map_err(|_| StoreError::InvalidOptions {
+                    reason: "pool-wide placement planner could not satisfy redundancy policy",
+                })?
+        };
 
         let replay_receipt = decision
             .to_replay_receipt(&layout, &devices, &request, self.placement_epoch)
@@ -7916,6 +7952,7 @@ impl Pool {
                     payload.len(),
                     &authority_indices,
                     &credit,
+                    class == IoClass::Data && !publishing_root,
                 )?;
                 if let Some(generation) = planned_generations.get(&key) {
                     placement.generation = *generation;
@@ -8128,6 +8165,7 @@ impl Pool {
             plan.len,
             authority,
             credit,
+            false,
         )?;
         let part = placement.policy.target_payload_len(placement.payload_len);
         for target in &placement.targets {
@@ -24448,6 +24486,84 @@ mod tests {
             Some(&b"guard"[..])
         );
         assert_eq!(reopened.raw_data_append_credit().unwrap(), Some(0));
+    }
+
+    #[test]
+    fn prepublication_spends_fresh_payload_on_the_more_open_raw_tail() {
+        let root = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(root.path());
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(1),
+            ..Default::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let sizes = |pool: &Pool| {
+            [0, 1].map(|i| {
+                pool.devices[i]
+                    .store()
+                    .pool_member_append_capacity()
+                    .unwrap()
+                    .1
+            })
+        };
+        let guard = ObjectKey::from_name(b"placement-balance-guard");
+        pool.put_prepublication_data_batch(&[(guard, b"prior".to_vec())])
+            .unwrap();
+        pool.devices[0]
+            .put_pool_internal(
+                ObjectKey::from_name(b"headroom-imbalance"),
+                &vec![0x6a; 512 * 1024],
+            )
+            .unwrap();
+        pool.sync_all().unwrap();
+        let before = sizes(&pool);
+        let payload = vec![0x42; 80 * 1024];
+        assert!(before[0] > payload.len() as u64 + 128 * 1024);
+        assert!(before[1] > before[0] + 450 * 1024);
+        let entries: Vec<_> = (0_u64..2048)
+            .map(|n| ObjectKey::from_name(&n.to_le_bytes()))
+            .filter(|&key| {
+                pool.plan_pool_wide_placement(IoClass::Data, key, payload.len(), &[0, 1])
+                    .unwrap()
+                    .targets[0]
+                    .device_index
+                    == 0
+            })
+            .take(8)
+            .map(|key| (key, payload.clone()))
+            .collect();
+        assert_eq!(entries.len(), 8);
+        let receipts = pool.put_prepublication_data_batch(&entries).unwrap();
+        let after = sizes(&pool);
+        assert!(
+            after[0].abs_diff(after[1]) <= 96 * 1024,
+            "{before:?} -> {after:?}"
+        );
+        for receipt in &receipts {
+            for i in [0, 1] {
+                assert!(
+                    pool.devices[i]
+                        .get(placement_receipt_object_key(receipt.object_key))
+                        .unwrap()
+                        .is_some()
+                );
+            }
+        }
+        drop(pool);
+        let reopened = Pool::open(config, properties, &options).unwrap();
+        for ((key, bytes), receipt) in entries.into_iter().zip(receipts) {
+            assert_eq!(
+                reopened
+                    .get_with_current_receipt(IoClass::Data, key)
+                    .unwrap(),
+                Some((bytes, receipt))
+            );
+        }
+        assert_eq!(
+            reopened.get(IoClass::Data, guard).unwrap().as_deref(),
+            Some(&b"prior"[..])
+        );
     }
 
     #[test]
