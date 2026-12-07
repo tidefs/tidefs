@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Non-evicting, single-PUT S3 mirror. Never list or delete; never use S3
 //! to acknowledge a client write. curl supplies TLS and Signature Version 4.
-use crate::{Error, PackId};
+use crate::{Error, PackId, PackedFrame, FRAME_BYTES};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
@@ -16,6 +16,7 @@ use std::{
 const EMPTY_PAYLOAD: &str =
     "x-amz-content-sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 pub struct S3Mirror {
+    pub(crate) read_fallback: bool,
     base: String,
     region: String,
     netrc: PathBuf,
@@ -75,6 +76,7 @@ impl S3Mirror {
         let netrc = parent.join(netrc.file_name().ok_or(bad("invalid S3 netrc name"))?);
         Self::check_credentials(&netrc)?;
         Ok(Self {
+            read_fallback: false,
             base: base.into(),
             region: region.into(),
             netrc,
@@ -95,6 +97,31 @@ impl S3Mirror {
             return Err(bad("use an absolute, private, owner-held S3 netrc file"));
         }
         Ok(())
+    }
+    /// Permit one foreground signed range GET after a local pack read fails.
+    pub fn with_read_fallback(mut self) -> Self {
+        self.read_fallback = true;
+        self
+    }
+    pub(crate) fn fetch_frame(&self, p: &PackedFrame) -> Result<Vec<u8>, Error> {
+        let start = (u64::from(p.slot()) + 1) * FRAME_BYTES as u64;
+        let mut get = self.command(p.pack())?;
+        get.args([
+            "--header",
+            EMPTY_PAYLOAD,
+            "--max-time",
+            "2",
+            "--range",
+            &format!("{}-{}", start, start + FRAME_BYTES as u64 - 1),
+            "--max-filesize",
+            &FRAME_BYTES.to_string(),
+        ])
+        .stdin(Stdio::null());
+        let (ok, code, got) = Self::response(get, FRAME_BYTES)?;
+        if !include!("remote_read_get.in") {
+            return Err(Error::InvalidPack);
+        }
+        Ok(tidefs_canonical_frame::verify(&p.expected(), &got)?.to_vec())
     }
     fn command(&self, id: PackId) -> Result<Command, Error> {
         Self::check_credentials(&self.netrc)?;

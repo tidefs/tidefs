@@ -3,10 +3,10 @@
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
-cp "$here"/RawAdmission.v "$here"/PackLayout.v "$here"/PackRetire.v "$here"/MirrorCheck.v "$here"/MirrorRetry.v "$out/"
+cp "$here"/RawAdmission.v "$here"/PackLayout.v "$here"/PackRetire.v "$here"/MirrorCheck.v "$here"/MirrorRetry.v "$here"/RemoteRead.v "$out/"
 cd "$out"
-for unit in RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry; do rocq compile -q -output-directory . "$unit.v"; done
-rocq check -silent RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry
+for unit in RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry RemoteRead; do rocq compile -q -output-directory . "$unit.v"; done
+rocq check -silent RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry RemoteRead
 check() {
   { printf '%s\n' '// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note';
     sed -n 's/^ *=[[:space:]]*"\([^"\\]*\)"$/\1/p' "$1.out"; } > guard.in
@@ -19,3 +19,5 @@ check pack_unlink_guard tidefs-local-member/src/pack_unlink.in
 check mirror_get_guard tidefs-local-member/src/mirror_get.in
 check retry_dispatch tidefs-local-member/src/mirror_retry.in
 check retry_settle tidefs-local-member/src/mirror_settle.in
+check read_cut_guard tidefs-local-member/src/remote_read_cut.in
+check read_get_guard tidefs-local-member/src/remote_read_get.in

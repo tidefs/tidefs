@@ -105,7 +105,23 @@ remote object but cannot publish a placement. Retry state is not persisted.
 `MirrorCheck.v` and `MirrorRetry.v` emit the readback and retry guards used here.
 
 Detach reports cumulative verified transfer bytes, failures and retries, not
-current remote occupancy. The gateway may disappear without affecting foreground
-reads, writes or flushes. The mirror cannot restore a pool, satisfy a flush,
-serve a cold read, delete an object or release a member slot. Remote storage can
+current remote occupancy. With mirroring alone, foreground reads, writes and
+flushes do not contact the endpoint. The mirror cannot restore a pool, satisfy
+a flush, delete an object or release a member slot. Remote storage can
 grow with churn; this is **not** a bounded-space remote tier.
+
+To try S3 when a local pack read fails, add `--s3-read-fallback`. This is opt-in
+and applies only to the live canonical block writer. Each request can try one
+4 KiB signed range GET, with a two-second curl timeout and at most one foreground
+GET outstanding per owner. The request releases the owner lock for the GET.
+The current ublk export still has one serialized queue; a slow GET can delay
+other requests at that queue. Writes and flushes never take credit for a GET.
+
+The completed read rechecks both tip copies, the catalog and the manifest,
+then assembles **the entire request** against that cut. The frame must match
+the installed pack map, the current root and the expected canonical frame;
+only then can its payload enter the ordinary range reader. Other misses use
+the member. A stale or bad response cannot supply zeros, mix old and new rows,
+or bypass a failed binding check. Detach counts used remote frames and unused
+or failed probes separately. `RemoteRead.v` emits the response and completion
+guards; it assumes the canonical frame verifier and the writer’s root checks.

@@ -369,12 +369,12 @@ fn verify_read_binding(
     }
     Ok(())
 }
-fn read_data(
+fn read_data<E: From<Error>>(
     capacity: u64,
     offset: u64,
     len: usize,
-    mut fetch: impl FnMut(u64) -> Result<Option<Vec<u8>>, Error>,
-) -> Result<Vec<u8>, Error> {
+    mut fetch: impl FnMut(u64) -> Result<Option<Vec<u8>>, E>,
+) -> Result<Vec<u8>, E> {
     let end = range(capacity, offset, len)?;
     include!("volume_range.inc")
 }
@@ -1238,6 +1238,8 @@ impl ReadOnlyVolume {
 
 /// Exclusive fixed-size export. No reopen/replay of old kernel requests.
 pub struct AttachedVolume {
+    remote_busy: std::sync::Weak<()>,
+    remote_reads: (u64, u64),
     owner: LocalPool,
     packed: Option<PackedVolume>,
     pack_reads: (u64, u64),
@@ -1383,6 +1385,8 @@ impl AttachedVolume {
                 capacity,
                 packed: None,
                 pack_reads: (0, 0),
+                remote_busy: Default::default(),
+                remote_reads: (0, 0),
             },
             geometry,
         ))
@@ -1391,6 +1395,43 @@ impl AttachedVolume {
         self.capacity
     }
     pub fn read(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
+        self.read_completed(offset, len, |_, _, _, _| None)
+    }
+    fn read_completed(
+        &mut self,
+        offset: u64,
+        len: usize,
+        mut substitute: impl FnMut(&PackedVolume, RootStamp, u64, &crate::FrameRef) -> Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, Error> {
+        let with = |p: &PackedVolume, root, q, f: &crate::FrameRef| {
+            Ok::<_, std::convert::Infallible>(substitute(p, root, q, f))
+        };
+        match self.read_using(offset, len, with)? {
+            std::ops::ControlFlow::Continue(bytes) => Ok(bytes),
+            std::ops::ControlFlow::Break(never) => match never {},
+        }
+    }
+    // A copy miss may suspend this request. It is not a storage error or a hole.
+    fn read_using<B>(
+        &mut self,
+        offset: u64,
+        len: usize,
+        mut miss: impl FnMut(
+            &PackedVolume,
+            RootStamp,
+            u64,
+            &crate::FrameRef,
+        ) -> Result<Option<Vec<u8>>, B>,
+    ) -> Result<std::ops::ControlFlow<B, Vec<u8>>, Error> {
+        enum Stop<B> {
+            Storage(Error),
+            Pending(B),
+        }
+        impl<B> From<Error> for Stop<B> {
+            fn from(e: Error) -> Self {
+                Self::Storage(e)
+            }
+        }
         self.owner.member.require_writer()?;
         range(self.capacity, offset, len)?;
         let result = (|| {
@@ -1409,23 +1450,31 @@ impl AttachedVolume {
                 let Some(p) = v.chunks.get(&q) else {
                     return Ok(None);
                 };
-                if let Some(result) = self
-                    .packed
-                    .as_ref()
-                    .and_then(|copy| copy.read_matching(q, &p.frame))
-                {
-                    match result {
-                        Ok(bytes) => {
+                if let Some(copy) = &self.packed {
+                    if let Some(result) = copy.read_matching(q, &p.frame) {
+                        if let Ok(bytes) = result {
                             self.pack_reads.0 = self.pack_reads.0.saturating_add(1);
                             return Ok(Some(bytes));
                         }
-                        Err(_) => self.pack_reads.1 = self.pack_reads.1.saturating_add(1),
+                        if let Some(bytes) =
+                            miss(copy, stamp, q, &p.frame).map_err(Stop::Pending)?
+                        {
+                            return Ok(Some(bytes));
+                        }
+                        self.pack_reads.1 = self.pack_reads.1.saturating_add(1);
                     }
                 }
-                reader.read_frame(p).map(Some)
+                reader.read_frame(p).map(Some).map_err(Stop::Storage)
             })
         })();
-        result.inspect_err(|_| self.owner.member.fence())
+        match result {
+            Ok(bytes) => Ok(std::ops::ControlFlow::Continue(bytes)),
+            Err(Stop::Pending(probe)) => Ok(std::ops::ControlFlow::Break(probe)),
+            Err(Stop::Storage(e)) => {
+                self.owner.member.fence();
+                Err(e)
+            }
+        }
     }
     pub fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<RootStamp, Error> {
         self.owner.write_volume(self.id, offset, bytes)
