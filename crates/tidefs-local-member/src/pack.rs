@@ -167,6 +167,34 @@ impl PackDirectory {
         }
         Ok(receipts)
     }
+    pub(crate) fn mirror(
+        &self,
+        remote: &crate::S3Mirror,
+        places: &[PackedFrame],
+    ) -> Result<u64, Error> {
+        let first = places.first().ok_or(Error::InvalidPack)?;
+        let (f, count) = self.checked(first.id)?;
+        if count as usize != places.len() {
+            return Err(Error::InvalidPack);
+        }
+        let len = (1 + places.len()) * FRAME_BYTES;
+        let mut expected = vec![0; len];
+        f.read_exact_at(&mut expected, 0)?;
+        if blake3::hash(&expected[..FRAME_BYTES]).as_bytes() != &first.id.0 {
+            return Err(Error::InvalidPack);
+        }
+        for (i, p) in places.iter().enumerate() {
+            if !self.owns_pin(&p.pin) || p.id != first.id || p.slot as usize != i {
+                return Err(Error::InvalidPack);
+            }
+            verify(
+                &p.frame,
+                &expected[(i + 1) * FRAME_BYTES..(i + 2) * FRAME_BYTES],
+            )?;
+        }
+        remote.mirror(first.id, f, &expected)?;
+        Ok(len as u64)
+    }
     fn checked(&self, id: PackId) -> Result<(File, u32), Error> {
         let f = self.object(id, OFlags::RDONLY)?;
         let mut h = [0; FRAME_BYTES];

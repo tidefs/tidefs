@@ -3087,6 +3087,7 @@ dependencies = [
  "blake3",
  "libc",
  "rustix",
+ "sha2 0.10.9",
  "tempfile",
  "tidefs-background-scheduler",
  "tidefs-canonical-frame",

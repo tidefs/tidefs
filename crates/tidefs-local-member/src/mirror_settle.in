@@ -1,0 +1,2 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+if !current || stopped { RetryNext::Discard } else if failed { RetryNext::Rotate } else { RetryNext::Consume }
