@@ -1018,6 +1018,18 @@ receipt-selected predecessor readable while staging the replacement. Verify
 this cut before combining syncs or giving any predecessor space back to the
 allocator. Neither cut demonstrates live physical reuse.
 
+The named ublk recovery fix makes ordinary import select the exact bytes
+named by the current verified Pool receipt, even when a newer raw append
+shadows them. A cold writable retry uses those bytes for rollback if the
+indexed replacement fails its payload checksum. On `89f16643` with the
+single-copy volume batch, three disposable Linux guest cuts recovered the
+expected live page, guard and snapshot through normal `pool mount` and
+named `block attach`. They cut before the replacement receipt, after
+acknowledgment, and before the receipt with 16 bytes of the replacement
+payload deliberately damaged after stopping the guest. The raw framing
+was left intact. Each cold recovery could make another durable write.
+Receipt-copy divergence and sustained block reuse were not exercised.
+
 **Taken — session six:** ensure ordinary FUSE commits and exports at the
 append limit. Reserve the per-member space needed to finish filesystem
 publication; don't spend it on payload or retry writes. Session two owns
