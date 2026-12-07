@@ -1109,6 +1109,13 @@ and the sink must not publish a partial block if recall, a mismatched frame,
 or a failed transfer interrupts it. This slice does not change the stored
 Pool format, voter provisioning, writer attachment, or ordinary ublk reads.
 
+**Taken — session nine (within #2719):** wire the installed canonical RDMA
+reader and frame source, including read-only peer enrollment. Serve source
+bytes from the voter process that already owns the applied Pool, under a
+separate source-holder grant. Reuse managed ublk descriptor custody for the
+sink. Do not change writer configuration, voter persistence, or ordinary
+ublk I/O and do not install an inline/TCP payload selector for canonical reads.
+
 ### Unreleased cutover and removal of unused paths
 
 Removed the unused ublk descriptor handler from the daemon. The live queue,
