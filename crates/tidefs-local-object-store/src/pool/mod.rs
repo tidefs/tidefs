@@ -6088,12 +6088,39 @@ impl Pool {
         indices: &[usize],
         key: ObjectKey,
     ) -> Result<Option<PlacementReceipt>> {
+        self.observe_current_placement_receipt_strict(indices, key, false)
+            .map(|(receipt, _)| receipt)
+    }
+
+    fn observe_current_placement_receipt_strict(
+        &self,
+        indices: &[usize],
+        key: ObjectKey,
+        reuse_target_reads: bool,
+    ) -> Result<(Option<PlacementReceipt>, u64)> {
         let receipt_key = placement_receipt_object_key(key);
         let mut receipts: BTreeMap<(u64, u64), PlacementReceipt> = BTreeMap::new();
+        let mut exact_targets = 0_u64;
 
         for &idx in indices {
-            for raw in self.devices[idx].placement_receipt_candidates_for_key(receipt_key)? {
-                let receipt = PlacementReceipt::decode(&raw).ok_or(StoreError::InvalidOptions {
+            let device = &self.devices[idx];
+            let single;
+            let copies;
+            let raw_receipts = if reuse_target_reads
+                && idx < u64::BITS as usize
+                && device.has_single_raw_receipt_slot()
+            {
+                single = device.get(receipt_key)?;
+                if single.is_some() {
+                    exact_targets |= 1_u64 << idx;
+                }
+                single.as_slice()
+            } else {
+                copies = device.placement_receipt_candidates_for_key(receipt_key)?;
+                copies.as_slice()
+            };
+            for raw in raw_receipts {
+                let receipt = PlacementReceipt::decode(raw).ok_or(StoreError::InvalidOptions {
                     reason: "strict read found a corrupt or unverifiable placement receipt",
                 })?;
                 if receipt.object_key != key
@@ -6137,7 +6164,7 @@ impl Pool {
             });
         }
 
-        Ok(receipts.into_iter().next().map(|(_, receipt)| receipt))
+        Ok((receipts.into_values().next(), exact_targets))
     }
 
     fn logical_raw_payload_visible_for_policy(
@@ -8608,6 +8635,14 @@ impl Pool {
     }
 
     fn verify_strict_receipt_target_copies(&self, receipt: &PlacementReceipt) -> Result<()> {
+        self.verify_observed_receipt_target_copies(receipt, 0)
+    }
+
+    fn verify_observed_receipt_target_copies(
+        &self,
+        receipt: &PlacementReceipt,
+        exact_targets: u64,
+    ) -> Result<()> {
         let receipt_key = placement_receipt_object_key(receipt.object_key);
         let mut missing_indices = BTreeSet::new();
         let mut present_targets = 0usize;
@@ -8629,6 +8664,11 @@ impl Pool {
                 });
             };
             present_targets = present_targets.saturating_add(1);
+            // This member's sole slot was already read by the target get
+            // during this observation and matched every other selected copy.
+            if idx < u64::BITS as usize && exact_targets & (1_u64 << idx) != 0 {
+                continue;
+            }
             let raw = self.devices[idx]
                 .get(receipt_key)
                 .map_err(|_| StoreError::InvalidOptions {
@@ -8919,11 +8959,22 @@ impl Pool {
             });
         }
 
-        let Some(receipt) = map_strict_read_object_io(
-            self.load_current_placement_receipt_strict(indices, key),
+        // Only a complete, ordinary read-only EC view can reuse the exact
+        // target read. Publication and missing-member paths retain their
+        // existing observations. Never reuse witnesses across the payload.
+        let reuse_target_reads = self.read_only
+            && !self.missing_member_rebuild_only
+            && self.allocation_fenced_device_guid.is_none()
+            && self.devices.len() == self.expected_device_count as usize
+            && matches!(
+                self.properties.redundancy_policy,
+                PoolRedundancyPolicy::Erasure { .. }
+            );
+        let (receipt, exact_targets) = map_strict_read_object_io(
+            self.observe_current_placement_receipt_strict(indices, key, reuse_target_reads),
             "strict read could not inspect every placement receipt copy",
-        )?
-        else {
+        )?;
+        let Some(receipt) = receipt else {
             if self.pending_deletion_hides_generation(class, key, None) {
                 return Ok(None);
             }
@@ -8942,7 +8993,7 @@ impl Pool {
             return Ok(None);
         }
 
-        self.verify_strict_receipt_target_copies(&receipt)?;
+        self.verify_observed_receipt_target_copies(&receipt, exact_targets)?;
         let payload =
             self.get_with_receipt_strict(&receipt)?
                 .ok_or(StoreError::InvalidOptions {
@@ -8963,8 +9014,8 @@ impl Pool {
             });
         }
 
-        let current = map_strict_read_object_io(
-            self.load_current_placement_receipt_strict(indices, key),
+        let (current, exact_targets) = map_strict_read_object_io(
+            self.observe_current_placement_receipt_strict(indices, key, reuse_target_reads),
             "strict read could not inspect every placement receipt copy",
         )?;
         if current.as_ref() != Some(&receipt) {
@@ -8972,7 +9023,7 @@ impl Pool {
                 reason: "placement receipt changed during strict read",
             });
         }
-        self.verify_strict_receipt_target_copies(&receipt)?;
+        self.verify_observed_receipt_target_copies(&receipt, exact_targets)?;
 
         Ok(Some((payload, receipt)))
     }
@@ -18393,6 +18444,61 @@ mod tests {
         assert!(reopened.pending_deletions.is_empty());
 
         let _ = std::fs::remove_dir_all(&erasure_root);
+    }
+
+    #[test]
+    fn readonly_ec_observation_does_not_cover_a_missing_target() {
+        let root = tempfile::tempdir().unwrap();
+        let config = PoolConfig {
+            name: "raw-erasure-observation".into(),
+            root_path: root.path().join("metadata"),
+            devices: (0..3)
+                .map(|i| regular_file_device_config(root.path().join(format!("member-{i}.img"))))
+                .collect(),
+        };
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::erasure(2, 1),
+            ..Default::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let key = ObjectKey::from_name(b"raw erasure observation");
+        let bytes = b"one exact erasure-coded object";
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, bytes).unwrap();
+        let indices = [0, 1, 2];
+        assert_eq!(
+            pool.observe_current_placement_receipt_strict(&indices, key, true)
+                .unwrap(),
+            (Some(receipt.clone()), 0b111)
+        );
+
+        let receipt_key = placement_receipt_object_key(key);
+        assert!(pool.devices[1].delete_pool_internal(receipt_key).unwrap());
+        pool.sync_all().unwrap();
+        let (seen, exact_targets) = pool
+            .observe_current_placement_receipt_strict(&indices, key, true)
+            .unwrap();
+        assert_eq!(seen, Some(receipt.clone()));
+        assert_eq!(exact_targets, 0b101);
+        assert!(matches!(
+            pool.verify_observed_receipt_target_copies(&receipt, exact_targets),
+            Err(StoreError::InvalidOptions {
+                reason: "strict read found a missing target receipt copy"
+            })
+        ));
+
+        pool.devices[1]
+            .put_pool_internal(receipt_key, &receipt.encode().unwrap())
+            .unwrap();
+        pool.sync_all().unwrap();
+        drop(pool);
+        let reopened = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(
+            reopened
+                .get_with_current_receipt(IoClass::Data, key)
+                .unwrap(),
+            Some((bytes.to_vec(), receipt))
+        );
     }
 
     #[test]

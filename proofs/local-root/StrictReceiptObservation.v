@@ -1,0 +1,38 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool.
+
+(* One observation. Each slot is the result of reading that exact member
+   through the normal singleton get, not a proof that some member matched.
+   For an eligible singleton, a full scan sees this same slot. No result or
+   witness is carried from before the payload to the after-read observation. *)
+Section Observation.
+  Variable read_slot : nat -> option nat.
+  Variable singleton : nat -> bool.
+
+  Definition accepts wanted observed :=
+    match observed with Some value => Nat.eqb wanted value | None => false end.
+
+  Definition witnessed wanted slot :=
+    singleton slot && accepts wanted (read_slot slot).
+
+  Definition target_check wanted slot := accepts wanted (read_slot slot).
+  Definition reuse_check wanted slot := witnessed wanted slot || target_check wanted slot.
+
+  Theorem only_the_exact_observed_target_can_be_reused wanted slot :
+    witnessed wanted slot = true -> singleton slot = true /\ read_slot slot = Some wanted.
+  Proof.
+    unfold witnessed, accepts. destruct (read_slot slot) as [value|].
+    - intros H. apply andb_true_iff in H as [S W].
+      apply Nat.eqb_eq in W. split; [exact S|now subst].
+    - rewrite andb_false_r. discriminate.
+  Qed.
+
+  Theorem reuse_preserves_each_target_check wanted slot :
+    reuse_check wanted slot = target_check wanted slot.
+  Proof. unfold reuse_check, witnessed, target_check; now destruct (accepts wanted (read_slot slot)), (singleton slot). Qed.
+End Observation.
+
+Theorem two_fresh_observations_preserve_refusal before after single wanted slot :
+  (reuse_check before single wanted slot && reuse_check after single wanted slot) =
+  (target_check before wanted slot && target_check after wanted slot).
+Proof. now rewrite !reuse_preserves_each_target_check. Qed.

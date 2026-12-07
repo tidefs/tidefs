@@ -4041,6 +4041,12 @@ impl Device {
         self.pool_internal_candidates(crate::is_pool_placement_receipt_key)
     }
 
+    pub(crate) fn has_single_raw_receipt_slot(&self) -> bool {
+        // A directly attached Pool-bound raw member has no alternative slot
+        // when there are neither configured nor attached store replicas.
+        matches!(self, Self::Single(device) if device.store.supports_raw_retirement())
+    }
+
     /// Read every physical copy slot for one exact placement-receipt key.
     ///
     /// Strict object reads need all copies of their own receipt to agree, but
