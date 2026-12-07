@@ -7,6 +7,8 @@
 //! When a client knows the pool UUID, the request carries it and this owner
 //! must prove the UUID matches before serving live cached state.
 
+#[cfg(feature = "block-volume")]
+use std::collections::BTreeMap;
 use std::fs;
 #[cfg(feature = "block-volume")]
 use std::io::Read;
@@ -92,7 +94,7 @@ impl LiveOwnerHandle {
     pub fn drain_carriers(&self) -> Result<(), String> {
         #[cfg(feature = "block-volume")]
         {
-            stop_active_block_export(&self.block_export);
+            stop_active_block_exports(&self.block_export);
             wait_for_block_export_stop(&self.block_export)?;
         }
         Ok(())
@@ -101,7 +103,7 @@ impl LiveOwnerHandle {
     /// Mark the standalone block carrier as stopped before Pool export.
     #[cfg(feature = "block-volume")]
     pub fn standalone_block_carrier_stopped(&self, result: Result<(), String>) {
-        finish_all_block_exports(&self.block_export, result);
+        finish_standalone_block_export(&self.block_export, result);
     }
 
     /// Publish the result of carrier teardown and Pool ownership release.
@@ -121,7 +123,7 @@ impl LiveOwnerHandle {
         ));
         self.shutdown.store(true, Ordering::Release);
         #[cfg(feature = "block-volume")]
-        stop_active_block_export(&self.block_export);
+        stop_active_block_exports(&self.block_export);
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
@@ -136,7 +138,7 @@ impl Drop for LiveOwnerHandle {
         ));
         self.shutdown.store(true, Ordering::Release);
         #[cfg(feature = "block-volume")]
-        stop_active_block_export(&self.block_export);
+        stop_active_block_exports(&self.block_export);
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
@@ -494,7 +496,7 @@ fn start_owner(
             }
         }
         #[cfg(feature = "block-volume")]
-        stop_active_block_export(&thread_block_export);
+        stop_active_block_exports(&thread_block_export);
         for client in clients.drain(..) {
             let _ = client.join();
         }
@@ -877,8 +879,9 @@ struct BlockExportState {
 
 #[cfg(feature = "block-volume")]
 struct BlockExportActivity {
-    active: Option<ActiveBlockExport>,
-    completion: Option<Result<(), String>>,
+    active: BTreeMap<String, Arc<AtomicBool>>,
+    closing: bool,
+    first_error: Option<String>,
 }
 
 #[cfg(feature = "block-volume")]
@@ -886,8 +889,12 @@ impl BlockExportState {
     fn new(active: Option<ActiveBlockExport>) -> Self {
         Self {
             state: Mutex::new(BlockExportActivity {
-                active,
-                completion: None,
+                active: active
+                    .into_iter()
+                    .map(|export| (export.volume, export.shutdown))
+                    .collect(),
+                closing: false,
+                first_error: None,
             }),
             idle: Condvar::new(),
         }
@@ -1047,13 +1054,10 @@ fn with_volume_mutation_admission<T>(
 
 #[cfg(feature = "block-volume")]
 fn ensure_volume_mutation_allowed(
-    active: &Option<ActiveBlockExport>,
+    active: &BTreeMap<String, Arc<AtomicBool>>,
     target: &str,
 ) -> Result<(), String> {
-    if active
-        .as_ref()
-        .is_some_and(|export| export.volume == target)
-    {
+    if active.contains_key(target) {
         return Err(format!(
             "volume '{target}' is actively exported by this live owner; close the block export before mutation"
         ));
@@ -1129,15 +1133,11 @@ fn volume_snapshot_source(target: &str) -> Result<&str, LivePoolAdminError> {
 }
 
 #[cfg(feature = "block-volume")]
-fn stop_active_block_export(block_export: &SharedBlockExport) {
-    if let Some(active) = block_export
-        .state
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .active
-        .as_ref()
-    {
-        active.shutdown.store(true, Ordering::Release);
+fn stop_active_block_exports(block_export: &SharedBlockExport) {
+    let mut state = block_export.state.lock().unwrap_or_else(|p| p.into_inner());
+    state.closing = true;
+    for shutdown in state.active.values() {
+        shutdown.store(true, Ordering::Release);
     }
 }
 
@@ -1153,20 +1153,15 @@ fn reserve_block_export(
         .state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if owner_shutdown.load(Ordering::Acquire) {
+    if state.closing || owner_shutdown.load(Ordering::Acquire) {
         return Err("live owner is shutting down".to_string());
     }
-    if let Some(existing) = state.active.as_ref() {
-        return Err(format!(
-            "pool '{pool}' already exports volume '{}'; concurrent block exports are refused",
-            existing.volume
-        ));
+    if state.active.contains_key(volume) {
+        return Err(format!("pool '{pool}' already exports volume '{volume}'"));
     }
-    state.completion = None;
-    state.active = Some(ActiveBlockExport {
-        volume: volume.to_string(),
-        shutdown: Arc::clone(export_shutdown),
-    });
+    state
+        .active
+        .insert(volume.to_owned(), Arc::clone(export_shutdown));
     Ok(())
 }
 
@@ -1181,23 +1176,32 @@ fn clear_block_export(
         .state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if state.active.as_ref().is_some_and(|current| {
-        current.volume == volume && Arc::ptr_eq(&current.shutdown, export_shutdown)
-    }) {
-        state.active = None;
-        state.completion = completion;
-        block_export.idle.notify_all();
+    if state
+        .active
+        .get(volume)
+        .is_some_and(|current| Arc::ptr_eq(current, export_shutdown))
+    {
+        state.active.remove(volume);
+        if let Some(Err(error)) = completion {
+            state.first_error.get_or_insert(error);
+        }
+        if state.active.is_empty() {
+            block_export.idle.notify_all();
+        }
     }
 }
 
 #[cfg(feature = "block-volume")]
-fn finish_all_block_exports(block_export: &SharedBlockExport, result: Result<(), String>) {
+fn finish_standalone_block_export(block_export: &SharedBlockExport, result: Result<(), String>) {
     let mut state = block_export
         .state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    state.active = None;
-    state.completion = Some(result);
+    // A standalone owner rejects additional attach requests in dispatch.
+    state.active.clear();
+    if let Err(error) = result {
+        state.first_error.get_or_insert(error);
+    }
     block_export.idle.notify_all();
 }
 
@@ -1207,13 +1211,13 @@ fn wait_for_block_export_stop(block_export: &SharedBlockExport) -> Result<(), St
         .state
         .lock()
         .map_err(|_| "active block export lock poisoned".to_string())?;
-    while state.active.is_some() {
+    while !state.active.is_empty() {
         state = block_export
             .idle
             .wait(state)
             .map_err(|_| "active block export wait lock poisoned".to_string())?;
     }
-    state.completion.take().unwrap_or(Ok(()))
+    state.first_error.take().map_or(Ok(()), Err)
 }
 
 #[cfg(feature = "block-volume")]
@@ -1278,6 +1282,8 @@ fn block_attach(
         queue_depth,
         drain_deadline_secs,
     );
+    // Release the dataset pin before notifying a waiter or admitting a replacement.
+    drop(backend);
     disconnect_stop.store(true, Ordering::Release);
     if let Some(join) = disconnect_join {
         let _ = join.join();
@@ -2251,7 +2257,7 @@ fn pool_export(
         );
     }
     #[cfg(feature = "block-volume")]
-    stop_active_block_export(block_export);
+    stop_active_block_exports(block_export);
     if let Err(error) = export_completion.wait() {
         return LivePoolAdminResponse::error(
             1,
@@ -2658,7 +2664,7 @@ mod tests {
             shutdown: Arc::clone(&shutdown),
         })));
 
-        stop_active_block_export(&active);
+        stop_active_block_exports(&active);
 
         assert!(shutdown.load(Ordering::Acquire));
     }
@@ -3096,7 +3102,7 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error, "live owner is shutting down");
-        assert!(active.state.lock().unwrap().active.is_none());
+        assert!(active.state.lock().unwrap().active.is_empty());
     }
 
     #[cfg(feature = "block-volume")]
