@@ -678,6 +678,9 @@ thread_local! {
     static TEST_FAIL_NEXT_CLEAR_BEFORE_RETIRE: std::cell::Cell<bool> = const {
         std::cell::Cell::new(false)
     };
+    static TEST_FAIL_NEXT_CLEAR_AFTER_RETIRE: std::cell::Cell<bool> = const {
+        std::cell::Cell::new(false)
+    };
 }
 
 #[cfg(test)]
@@ -700,6 +703,11 @@ fn maybe_inject_intent_log_clear_failure_before_retire(store: &LocalObjectStore)
         }));
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn inject_next_intent_log_clear_failure_after_retire() {
+    TEST_FAIL_NEXT_CLEAR_AFTER_RETIRE.with(|failure| failure.set(true));
 }
 
 impl IntentLogRawStateAuthority {
@@ -1564,6 +1572,14 @@ impl IntentLog {
         }
         IntentLogRawStateAuthority::delete_head(store, self.keyspace)?;
         store.sync_all_replicated()?;
+        #[cfg(test)]
+        if TEST_FAIL_NEXT_CLEAR_AFTER_RETIRE.with(|failure| failure.replace(false)) {
+            return Err(store_io_err(
+                "intent_log_clear_after_retire",
+                store.root(),
+                std::io::Error::other("injected intent log cleanup failure"),
+            ));
+        }
 
         let keyspace = self.keyspace;
         store.delete_unreachable_objects(self.entries.iter().flat_map(|entry| {

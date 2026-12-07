@@ -7377,6 +7377,71 @@ fn same_mount_retries_log_clear_after_root_publication_without_replaying_data() 
 // sync_write_intent must mark state dirty; do_commit must not clear
 // the intent log without persisting state first.
 
+#[test]
+fn intent_cleanup_failure_fences_until_reopen_and_allows_safe_id_reuse() {
+    const NAME: &str = "tests::intent_cleanup_failure_fences_until_reopen_and_allows_safe_id_reuse";
+    const STAGE: &str = "cleanup-failure-then-reuse";
+    const RETIRED: &[u8] = b"old sync payload";
+    const REUSED: &[u8] = b"new intent bytes";
+
+    if let Some(root) = requested_intent_replay_crash_root(STAGE) {
+        let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fixture");
+        fs.set_auto_commit(false).expect("disable auto commit");
+        let ino = fs.create_file("/f", 0o644).expect("create file").inode_id;
+        fs.commit().expect("publish empty file");
+        assert_eq!(
+            fs.sync_write_intent(ino, 0, RETIRED.len() as u64, checksum64(RETIRED), RETIRED)
+                .expect("persist old intent"),
+            IntentLogReplyState::IntentDurable,
+        );
+        inject_next_intent_log_clear_failure_after_retire();
+        assert!(matches!(
+            fs.commit(),
+            Err(FileSystemError::Store(StoreError::Io {
+                operation: "intent_log_clear_after_retire",
+                ..
+            }))
+        ));
+        assert!(matches!(
+            fs.create_file("/must-not-exist", 0o644),
+            Err(FileSystemError::MutationRequiresReopen { .. })
+        ));
+        let keyspace = crate::object_keys::FilesystemObjectKeyspace::new(DatasetId::from_bytes(
+            fs.mounted_dataset_id,
+        ));
+        assert!(fs
+            .store
+            .pool()
+            .raw_primary_store()
+            .contains_key(keyspace.intent_log_entry(0)));
+        assert!(IntentLog::load(fs.store.pool().raw_primary_store())
+            .expect("read retired head")
+            .is_empty());
+        drop(fs);
+
+        let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("fresh owner");
+        assert_eq!(fs.read_file("/f").expect("read covered data"), RETIRED);
+        assert_eq!(
+            fs.sync_write_intent(ino, 0, REUSED.len() as u64, checksum64(REUSED), REUSED)
+                .expect("persist reused ID"),
+            IntentLogReplyState::IntentDurable,
+        );
+        assert_eq!(fs.filesystem.intent_log.pending_entries()[0].entry_id, 0);
+        // Force actual recovery of the reused key rather than letting Drop
+        // publish the new bytes in the normal committed root.
+        std::process::exit(0);
+    }
+
+    let root = temp_root("intent-cleanup-failure-id-reuse");
+    spawn_intent_replay_crash_stage(NAME, STAGE, &root);
+    let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("replay reused ID");
+    assert_eq!(fs.read_file("/f").expect("read new data"), REUSED);
+    assert!(fs.lookup("/must-not-exist").is_err());
+    assert!(fs.filesystem.intent_log.is_empty());
+    drop(fs);
+    cleanup(&root);
+}
+
 fn committed_intent_base(fs: &mut LocalFileSystem) -> IntentLogRootAnchor {
     let root = fs
         .selected_current_root_summary()
