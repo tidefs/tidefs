@@ -67,6 +67,15 @@ Proof. intros read ->;reflexivity. Qed.
 Theorem repeat_skips_verification read : verify_only false read=inr tt.
 Proof. reflexivity. Qed.
 End Projection.
+(* In a deferred walk placement admission is unchanged. The marked data
+   must all authenticate before any consumer receives the walk's result. *)
+Definition verify_now first deferred := first && negb deferred.
+Theorem verify_on_accept first deferred verified_here verified_marked :
+  first = true ->
+  (verify_now first deferred = true -> verified_here = true) ->
+  (deferred = true -> verified_marked = true) ->
+  verified_here = true \/ verified_marked = true.
+Proof. intros ->; destruct deferred; cbn; auto. Qed.
 Local Open Scope string_scope.
 Set Printing Width 10000.
 Definition binding_code := repeat_with
@@ -75,5 +84,5 @@ Definition binding_code := repeat_with
 Redirect "read-shared-frame" Eval vm_compute in binding_code.
 Definition verify_shared_code := first_with
  (fun b yes no=>"{ if "++b++" { "++yes++" } else { "++no++" } }")
- "self.shared_frame(p)?" "self.reader.verify_frame(&p)" "Ok(())".
+ "self.shared_frame(p)? && !self.defer_data" "self.reader.verify_frame(&p)" "Ok(())".
 Redirect "verify-shared-data" Eval vm_compute in verify_shared_code.

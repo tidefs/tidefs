@@ -10,9 +10,10 @@ use crate::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
+    os::unix::fs::FileExt,
     path::Path,
 };
-use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
+use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES, MAX_PAYLOAD};
 
 #[path = "slot_pressure.rs"]
 mod slot_pressure;
@@ -417,6 +418,51 @@ struct Retained {
     places: BTreeMap<u64, FramePlacement>,
     identities: BTreeMap<FrameKey, ([u8; 32], u32)>,
 }
+impl Retained {
+    // Checked graph construction names the exact data sectors, independent of
+    // allocation order. Read a bounded span of nearby sectors at once. We never
+    // use or authenticate intervening bytes, and on an I/O failure retry only
+    // the named sectors: a free/corrupt sector cannot veto an unrelated edit.
+    fn verify_data(&self, reader: &MemberReader) -> Result<(), Error> {
+        const SPAN: usize = 64;
+        let mut frames = self
+            .places
+            .values()
+            .filter(|p| p.frame.key.kind == Kind::Data)
+            .peekable();
+        let mut bytes = Vec::new();
+        while let Some(first) = frames.next() {
+            let mut last = first.offset;
+            while let Some(p) = frames.peek() {
+                if p.offset - first.offset >= SPAN as u64 * BLOCK || p.offset - last > 4 * BLOCK {
+                    break;
+                }
+                last = p.offset;
+                frames.next();
+            }
+            if last == first.offset {
+                reader.verify_frame(first)?;
+                continue;
+            }
+            bytes.resize((last - first.offset) as usize + FRAME_BYTES, 0);
+            let read = reader.file.read_exact_at(&mut bytes, first.offset);
+            for (_, p) in self.places.range(first.offset..=last) {
+                if p.frame.key.kind != Kind::Data {
+                    continue;
+                }
+                reader.check_placement(p)?;
+                if read.is_err() {
+                    reader.verify_frame(p)?;
+                } else {
+                    let at = (p.offset - first.offset) as usize;
+                    tidefs_canonical_frame::verify(&p.frame, &bytes[at..at + FRAME_BYTES])?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Walk<'a> {
     reader: &'a MemberReader,
     frontier: u64,
@@ -425,6 +471,7 @@ struct Walk<'a> {
     generation: NonZeroU64,
     previous_frontier: u64,
     retained: &'a mut Retained,
+    defer_data: bool,
 }
 // Only an exact full-placement hit can skip the verification of local data.
 fn reuse_retained_slot(
@@ -593,6 +640,10 @@ impl MemberReader {
         // A retained mark is output only. Never reuse an earlier walk's
         // frame verifications, even when both descriptors have the same tip.
         *retained = Retained::default();
+        // Cold recovery can obtain bytes from the redo copies. Keep its exact
+        // per-frame transport; only a settled replayable owner uses spans.
+        let defer_data =
+            self.layout.format == crate::MemberFormat::Replayable && !self.replay_frames;
         let mut retired = Retirements::new();
         let mut frontier = LABEL_AREA_BYTES;
         let mut previous = BTreeSet::new();
@@ -610,6 +661,7 @@ impl MemberReader {
                 seen: BTreeSet::new(),
                 generation: root.stamp.generation,
                 retained,
+                defer_data,
             };
             let (catalog, mut records) = walk.catalog(root, usage)?;
             if let Some(prior) = &view {
@@ -636,7 +688,11 @@ impl MemberReader {
                 catalog,
             });
         }
-        Ok((view.ok_or(Error::NoPublishedRoot)?, retired))
+        let view = view.ok_or(Error::NoPublishedRoot)?;
+        if defer_data {
+            retained.verify_data(self)?;
+        }
+        Ok((view, retired))
     }
 }
 
