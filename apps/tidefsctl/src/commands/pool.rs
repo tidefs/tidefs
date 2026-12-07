@@ -155,28 +155,27 @@ pub enum PoolCommand {
         json: bool,
     },
 
-    /// Import an existing pool by name through a live owner
+    /// Request import through an existing pool owner
+    ///
+    /// To reopen an exported pool through FUSE, use `tidefsctl pool mount <pool> <mountpoint> --devices <device>...`.
     Import {
-        /// Pool name. Imported pools route to the live owner.
+        /// Name of the pool.
         #[arg(value_parser = parse_pool_name)]
         pool_name: String,
 
-        /// Devices for exported/not-yet-imported owner creation
+        /// Identify the pool from these devices; this does not start an owner
         #[arg(short = 'd', long = "devices", num_args = 1..)]
         devices: Option<Vec<PathBuf>>,
 
-        /// Open devices read-only
+        /// Request read-only import; this does not remount a live pool
         #[arg(long = "read-only")]
         read_only: bool,
 
-        /// Directory for import lock files
+        /// Import lock directory to pass to the owner
         #[arg(long = "lock-dir")]
         lock_dir: Option<PathBuf>,
 
-        /// Path to a sealed pool key envelope file (84 bytes, "VEKF" magic).
-        /// When set, the pool is imported with per-object encryption and the
-        /// key fingerprint is reported. Fails if the envelope is missing,
-        /// corrupt, or cannot be unsealed.
+        /// Sealed pool key envelope to pass to the owner; this does not rekey a live pool
         #[arg(long = "encryption-envelope", value_name = "PATH")]
         encryption_envelope: Option<PathBuf>,
 
@@ -1144,20 +1143,8 @@ fn handle_pool_import(
         });
         println!("{}", serde_json::to_string_pretty(&json_out).unwrap());
     } else {
-        eprintln!(
-            "tidefsctl pool import: refusing standalone import of pool '{}'",
-            pool_name
-        );
-        eprintln!(
-            "tidefsctl pool import: import creates live state, and live state must be owned by the kernel UAPI or a userspace daemon"
-        );
-        eprintln!(
-            "tidefsctl pool import: use 'tidefsctl pool mount {} <mountpoint> --devices ...' for the current FUSE owner path",
-            pool_name
-        );
-        eprintln!(
-            "tidefsctl pool import: a future kernel import path must publish a live owner interface before this command can activate the pool"
-        );
+        eprintln!("tidefsctl pool import: refusing standalone import of pool '{pool_name}': no live owner");
+        eprintln!("To reopen the pool through FUSE, run: tidefsctl pool mount {pool_name} <mountpoint> --devices <device>...");
     }
     process::exit(1);
 }
