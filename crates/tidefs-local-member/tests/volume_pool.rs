@@ -640,3 +640,58 @@ fn intent_barrier_refuses_a_lost_copy_but_cold_takeover_replays_the_other() {
         stable
     );
 }
+
+#[test]
+fn a_wide_write_zero_or_discard_can_consume_pending_writes_in_one_successor() {
+    use tidefs_local_member::AttachedVolume;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("member");
+    let mut pool = LocalPool::create_replayable(&path, ID, size(128)).unwrap();
+    let created = pool.create_volume(VOL, 128 << 10).unwrap();
+    drop(pool);
+    let mut volume = AttachedVolume::open(&path, ID, VOL, created.generation.get()).unwrap();
+    let base = volume.flush().unwrap();
+    let mut expected = vec![0; 128 << 10];
+    for (index, fill) in [0x81u8, 0x72, 0x63].into_iter().enumerate() {
+        let at = index * 32768;
+        let pending = [fill; FRAME_BYTES];
+        volume.complete_block_write(at as u64, &pending).unwrap();
+        volume
+            .complete_block_write((at + 4096) as u64, &pending)
+            .unwrap();
+        expected[at..at + 8192].fill(fill);
+        assert_eq!(
+            volume.read(at as u64, 8192).unwrap(),
+            &expected[at..at + 8192]
+        );
+        match index {
+            0 => {
+                volume
+                    .complete_block_write((at + 4096) as u64, &[0x35; 8192])
+                    .unwrap();
+                expected[at + 4096..at + 12288].fill(0x35);
+            }
+            1 => {
+                volume.write_zeroes((at + 4096) as u64, 8192).unwrap();
+                expected[at + 4096..at + 12288].fill(0);
+            }
+            _ => {
+                volume.discard((at + 4096) as u64, 8192).unwrap();
+                expected[at + 4096..at + 12288].fill(0);
+            }
+        }
+        assert_eq!(
+            volume.flush().unwrap().generation.get(),
+            base.generation.get() + index as u64 + 1
+        );
+        assert_eq!(volume.read(0, expected.len()).unwrap(), expected);
+    }
+    drop(volume);
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let recovered = reader.recover_pool(base.generation.get() + 3).unwrap();
+    assert_eq!(
+        recovered.read_volume(VOL, 0, expected.len()).unwrap(),
+        expected
+    );
+}
