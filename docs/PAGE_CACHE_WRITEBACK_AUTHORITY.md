@@ -103,10 +103,8 @@ Current source reviewed:
   indexes; clean-only invalidation; writeback start, completion, and abort.
 - `crates/tidefs-local-filesystem/src/page_cache/mod.rs` is a derived local
   cache with a local dirty-page tracker, clean invalidation, and reclaim inputs.
-- `crates/tidefs-local-filesystem/src/writeback.rs`,
-  `dirty_page_tracker.rs`, and `writeback_daemon.rs` split dirty accounting,
-  exact dirty byte ranges, background scheduling, fsync coordination, and flush
-  target dispatch.
+- `crates/tidefs-local-filesystem/src/writeback.rs` tracks dirty state and
+  coordinates flushes; `dirty_page_tracker.rs` tracks exact dirty byte ranges.
 - `crates/tidefs-local-filesystem/src/fuse_fsync.rs`,
   `commit_group.rs`, `intent_log.rs`, `recovery.rs`, and `crash_recovery.rs`
   contain the local fsync/fdatasync/syncfs dispatch, seven-step commit-group
@@ -471,7 +469,7 @@ lands, before implementation starts.
 
 | Issue | Slice | Primary write set | Boundary |
 |---|---|---|---|
-| #1532 | Dirty-page lifecycle unification. | `crates/tidefs-cache-core/src/page_cache.rs`, `crates/tidefs-cache-core/tests/`, `crates/tidefs-local-filesystem/src/dirty_page_tracker.rs`, `writeback.rs`, `writeback_daemon.rs`, `page_cache/`, and focused local/cache tests. | Owns dirty/writeback/clean state and duplicate dirty-index reconciliation. Does not edit FUSE adapter policy, kmod address-space callbacks, lease transport, or intent-log schema. |
+| #1532 | Dirty-page lifecycle unification. | `crates/tidefs-cache-core/src/page_cache.rs`, `crates/tidefs-cache-core/tests/`, `crates/tidefs-local-filesystem/src/dirty_page_tracker.rs`, `writeback.rs`, `page_cache/`, and focused local/cache tests. | Owns dirty/writeback/clean state and duplicate dirty-index reconciliation. Does not edit FUSE adapter policy, kmod address-space callbacks, lease transport, or intent-log schema. |
 | create after #1065 | Local fsync/fdatasync and recovery ordering. | `crates/tidefs-local-filesystem/src/fuse_fsync.rs`, `lib.rs` sync paths, `commit_group.rs`, `intent_log.rs`, `recovery.rs`, `crash_recovery.rs`, and focused local runtime/unit tests. | Owns local recovery-safe barrier semantics and LOG_DEVICE/import ordering. Does not change adapter cache invalidation, kmod callbacks, or cluster leases. Must coordinate with #842 for receipt emission rather than duplicate receipt policy. |
 | create after #1065 | FUSE writeback-cache projection. | `apps/tidefs-posix-filesystem-adapter-daemon/src/fuse_vfs_adapter.rs`, `fuse_flush_fsync.rs`, `mmap_coherency.rs`, FUSE writeback/read cache tests, and focused FUSE validation artifacts. | Consumes local durability authority through `VfsEngine`; it does not own a second fsync/TXG barrier. Does not own durable inode lookup/forget (#665/#709), FUSE invalidation fences (#752), or cluster lease transport. |
 | create after #1065 | Kernel mmap/writeback projection. | `kmod/`, `crates/tidefs-kmod-posix-vfs/`, kernel address-space/writeback/fsync/mmap validation hooks, and focused kernel validation artifacts. | Consumes local/kernel storage authority. Does not change FUSE adapter policy, userspace local-fs dirty accounting, or clustered invalidation feed. |

@@ -92,9 +92,8 @@ TFR-008, `validation/claims.toml`, and the claim-registry product gates.
 A writable mounted open starts the shared scheduler with
 `BackgroundOrphanReclamation`, online extent-map defragmentation, and an
 optional `BackgroundScrubber` when its interval is nonzero. `BackgroundReclaim`
-is a model/test surface. Mounted production open does not start
-`WritebackDaemon`; the foreground write-buffer byte threshold and explicit
-durability operations drive content flushes.
+is a model/test surface. The foreground write-buffer byte threshold and
+explicit durability operations drive content flushes.
 
 ## Reclaim Authority
 
@@ -220,7 +219,6 @@ three categories:
 | `page_cache/` | `PageCache`, `DirtyPageTracker`, LRU reclaim |
 | `write_buffer.rs` | Small-write coalescing before object-store dispatch |
 | `writeback.rs` | `DirtySet` tracking and writeback orchestration |
-| `writeback_daemon.rs` | Background writeback timer service |
 | `namespace/` | Link, unlink, rename, symlink operations |
 | `snapshot.rs` | Snapshot create, list, delete, rollback |
 | `send_receive.rs` | `VFSSEND1` changed-record export/import |
@@ -269,7 +267,6 @@ in its module-level documentation.
 | `page_cache/` | **Derived** | `tidefs-cache-core::PageCache` |
 | `dirty_page_tracker.rs` | **Authoritative** (range tracking) | — |
 | `writeback.rs` | **Authoritative** (dirty accounting) | — |
-| `writeback_daemon.rs` | **Derived** | `dirty_page_tracker` + `writeback` |
 
 There is no local whole-file content cache. Dirty overlay reads use buffered
 bytes, and committed content reads retain current Pool placement authority.
