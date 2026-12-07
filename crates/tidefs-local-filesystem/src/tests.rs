@@ -11498,6 +11498,99 @@ fn block_device_startup_accounting_accepts_off_primary_committed_content() {
 }
 
 #[test]
+fn mounted_reclaim_uses_receipt_backed_off_primary_roots() {
+    let (root, devices) = two_device_block_fixture("mounted-reclaim-off-primary");
+    let policy = LocalStorageAllocatorPolicy::default();
+    let mut fs = open_two_device_block_filesystem(&root, &devices, policy);
+    fs.stop_background_scheduler();
+    fs.enable_idle_reclaim();
+    let retained = (0..32)
+        .find_map(|attempt| {
+            let committed =
+                commit_off_primary_file_version(&mut fs, &format!("retained-{attempt}"));
+            let key = fs
+                .object_keyspace()
+                .transaction_manifest(committed.root.transaction_id);
+            let pool = fs.store.pool();
+            if pool.raw_primary_store().get(key).unwrap().is_some() {
+                return None;
+            }
+            assert!(pool
+                .get_with_current_receipt(DeviceIoClass::Metadata, key)
+                .unwrap()
+                .is_some());
+            Some(committed)
+        })
+        .expect("a committed filesystem manifest placed off primary");
+    assert!(fs
+        .collect_reclaim_protected_content_keys()
+        .unwrap()
+        .contains(&retained.key));
+    let snapshot = fs.create_snapshot("keep").unwrap();
+    assert_eq!(snapshot.source_root, retained.root);
+
+    let obsolete = commit_off_primary_file_version(&mut fs, "obsolete");
+    fs.unlink(&obsolete.path).unwrap();
+    fs.replace_file(&retained.path, b"new live contents")
+        .unwrap();
+    fs.sync_all().unwrap();
+
+    let protected = fs.collect_reclaim_protected_content_keys().unwrap();
+    assert!(protected.contains(&retained.key));
+    assert!(!protected.contains(&obsolete.key));
+    let pending = ReclaimObjectKey(*obsolete.key.as_bytes());
+    assert!(fs
+        .reclaim_queue
+        .lock()
+        .unwrap()
+        .entries()
+        .iter()
+        .any(|(key, _)| *key == pending));
+    assert!(
+        fs.drain_local_reclaim_queue_into_store()
+            .unwrap()
+            .entries_drained
+            > 0
+    );
+    assert!(!fs
+        .reclaim_queue
+        .lock()
+        .unwrap()
+        .entries()
+        .iter()
+        .any(|(key, _)| *key == pending));
+    assert!(fs
+        .store
+        .pool()
+        .get_with_current_receipt(DeviceIoClass::Data, obsolete.key)
+        .unwrap()
+        .is_none());
+    assert_eq!(fs.read_file(&retained.path).unwrap(), b"new live contents");
+    assert_eq!(
+        fs.extract_snapshot_file_from_open_pool("keep", &retained.path)
+            .unwrap(),
+        retained.payload
+    );
+    fs.close_mounted().unwrap();
+    drop(fs);
+
+    let mut reopened = open_two_device_block_filesystem(&root, &devices, policy);
+    assert!(reopened.stat(&obsolete.path).is_err());
+    assert_eq!(
+        reopened.read_file(&retained.path).unwrap(),
+        b"new live contents"
+    );
+    assert_eq!(
+        reopened
+            .extract_snapshot_file_from_open_pool("keep", &retained.path)
+            .unwrap(),
+        retained.payload
+    );
+    drop(reopened);
+    cleanup_two_device_block_fixture(&root, &devices);
+}
+
+#[test]
 fn block_device_capacity_growth_accepts_off_primary_retained_root() {
     let (root, devices) = two_device_block_fixture("pool-capacity-retained-off-primary");
     let grain = u64::from(content_chunk_size());

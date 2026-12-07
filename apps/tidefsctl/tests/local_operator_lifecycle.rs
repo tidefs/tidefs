@@ -66,6 +66,10 @@ impl<'a> Pool<'a> {
     }
 
     fn mount_again(&mut self, options: &[&str]) {
+        self.mount_again_on(options, &[]);
+    }
+
+    fn mount_again_on(&mut self, options: &[&str], extra_members: &[&Path]) {
         if let Some(mut child) = self.child.take() {
             assert!(child.wait().unwrap().success());
         }
@@ -78,6 +82,7 @@ impl<'a> Pool<'a> {
                 .args(options)
                 .arg("--devices")
                 .arg(&self.member)
+                .args(extra_members)
                 .stdout(Stdio::from(log.try_clone().unwrap()))
                 .stderr(Stdio::from(log))
                 .spawn()
@@ -403,6 +408,99 @@ fn scheduled_scrub_uses_committed_root() {
             }
             pool.export();
         }
+    }
+    fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn two_member_reclaim_preserves_live_and_snapshot_data() {
+    let work = tempfile::tempdir().unwrap().keep();
+    {
+        let pool = Pool::new(&work, "reclaim");
+        let aux = work.join("second.img");
+        File::create(&aux).unwrap().set_len(64 << 20).unwrap();
+        File::options()
+            .write(true)
+            .open(&pool.member)
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
+        assert_eq!(
+            json(
+                pool.create()
+                    .arg(&aux)
+                    .arg("--no-mount")
+                    .args(["--redundancy", "single"])
+            )["state"],
+            "EXPORTED"
+        );
+        let mut pool = pool;
+        pool.mount_again_on(&[], &[&aux]);
+        assert_eq!(
+            String::from_utf8(success(
+                Command::new("findmnt")
+                    .args(["-n", "-o", "FSTYPE", "--mountpoint"])
+                    .arg(&pool.mount)
+                    .output()
+                    .unwrap()
+            ))
+            .unwrap()
+            .trim(),
+            "fuse"
+        );
+        let keep = pool.mount.join("keep");
+        let drop_file = pool.mount.join("obsolete");
+        let old = [0x41; 256 * 1024];
+        let live = [0x42; 256 * 1024];
+        let write_and_sync = |path: &Path, bytes: &[u8]| {
+            fs::write(path, bytes).unwrap();
+            File::open(path).unwrap().sync_all().unwrap();
+            File::open(&pool.mount).unwrap().sync_all().unwrap();
+        };
+        write_and_sync(&keep, &old);
+        success(
+            ctl()
+                .args([
+                    "snapshot",
+                    "create",
+                    &format!("{}/root@retained", pool.name),
+                ])
+                .output()
+                .unwrap(),
+        );
+        write_and_sync(&drop_file, &[0x43; 256 * 1024]);
+        fs::remove_file(&drop_file).unwrap();
+        write_and_sync(&keep, &live);
+        assert_eq!(fs::read(&keep).unwrap(), live);
+        assert_eq!(
+            json(ctl().args(["pool", "integrity-check", &pool.name]))["pass"],
+            true
+        );
+        let retained = work.join("retained-bytes");
+        success(
+            ctl()
+                .args([
+                    "snapshot",
+                    "extract",
+                    &format!("{}@retained", pool.name),
+                    "keep",
+                    "--output",
+                ])
+                .arg(&retained)
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(fs::read(&retained).unwrap(), old);
+        pool.export();
+        pool.mount_again_on(&["--read-only"], &[&aux]);
+        assert!(!drop_file.exists());
+        assert_eq!(fs::read(&keep).unwrap(), live);
+        assert_eq!(
+            json(ctl().args(["pool", "integrity-check", &pool.name]))["pass"],
+            true
+        );
+        pool.export();
     }
     fs::remove_dir_all(work).unwrap();
 }
