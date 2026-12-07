@@ -939,8 +939,35 @@ impl PoolRuntime {
             next.dataset_roots.insert(update.dataset_id, reference);
         }
         validate_catalog_root_types(&next.catalog, &next.dataset_roots)?;
-        self.stage_semantic_roots(&encoded_updates)?;
-        self.publish_root(next)?;
+        if !updates.iter().any(|update| update.kind == DatasetRootKind::Filesystem)
+            || self.pool.raw_member_next_records().is_empty()
+        {
+            self.stage_semantic_roots(&encoded_updates)?;
+            self.publish_root(next)?;
+        } else {
+            // With fixed-width member rows, preparing dependencies changes
+            // the frontiers, not the size of the canonical encoding.
+            next.member_next_records = self.pool.raw_member_next_records();
+            let len = encode_pool_root(&next).len();
+            let mut started = false;
+            let result = self.pool.put_canonical_root_with_dependencies(
+                &encoded_updates,
+                len,
+                &mut started,
+                |frontiers| {
+                    next.member_next_records = frontiers;
+                    encode_pool_root(&next)
+                },
+            );
+            if let Err(error) = result {
+                if !started {
+                    return Err(error.into());
+                }
+                self.publication_requires_reopen = true;
+                return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
+            }
+            self.finish_root_publication(next, len)?;
+        }
         self.pending_metadata = None;
         Ok(())
     }
@@ -2021,11 +2048,19 @@ impl PoolRuntime {
             self.publication_requires_reopen = true;
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
+        self.finish_root_publication(next, bytes.len())
+    }
+
+    fn finish_root_publication(
+        &mut self,
+        next: CanonicalPoolRoot,
+        encoded_len: usize,
+    ) -> Result<()> {
         if let Err(error) = self.sync_written_root() {
             self.publication_requires_reopen = true;
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
-        self.canonical_root_len = bytes.len() as u64;
+        self.canonical_root_len = encoded_len as u64;
         self.root = next;
         Ok(())
     }
@@ -2793,7 +2828,7 @@ fn volume_snapshot_summary(
 }
 
 fn canonical_pool_root_key() -> ObjectKey {
-    ObjectKey::from_name(b"tidefs:canonical-pool-root:v1")
+    Pool::canonical_root_key()
 }
 
 fn make_dataset_root_ref(
@@ -5241,6 +5276,81 @@ mod tests {
             stale.flush(&mut owner),
             Err(PoolRuntimeError::StaleVolumeHandle(stale_id)) if stale_id == id
         ));
+    }
+
+    #[test]
+    fn filesystem_root_publication_can_finish_inside_payload_reserve() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        owner
+            .create_dataset_with_root(
+                "root",
+                ROOT_DATASET_ID,
+                DatasetType::Filesystem,
+                Vec::new(),
+                DatasetFlags::NONE,
+                SyncGuarantee::Local,
+                1,
+                b"previous",
+            )
+            .unwrap();
+        owner.pool_mut().set_low_watermark_bytes(0);
+        let filler = vec![0x5a; 1 << 20];
+        let mut n = 0_u64;
+        while owner.pool().raw_data_append_credit().unwrap().unwrap() > 0 {
+            assert!(n < 64, "the fixture must reach the raw append reserve");
+            let key = ObjectKey::from_name(&n.to_le_bytes());
+            owner
+                .pool_mut()
+                .raw_primary_store_mut()
+                .put(key, &filler)
+                .unwrap();
+            owner.pool_mut().sync_all().unwrap();
+            n += 1;
+        }
+        assert_eq!(owner.pool().raw_data_append_credit().unwrap(), Some(0));
+        assert!(matches!(
+            owner.ensure_physical_capacity(1),
+            Err(PoolRuntimeError::PhysicalNoSpace { .. })
+        ));
+        let previous_frontiers = owner.pool().raw_member_next_records();
+        let previous_generation = owner.generation();
+        let too_large = vec![0x41; 3 << 20];
+        let update = DatasetRootUpdate {
+            dataset_id: ROOT_DATASET_ID,
+            kind: DatasetRootKind::Filesystem,
+            semantic_generation: 2,
+            bytes: &too_large,
+        };
+        assert!(matches!(
+            owner.publish_metadata_with_roots(&[update]),
+            Err(PoolRuntimeError::Store(StoreError::NoSpace))
+        ));
+        assert_eq!(owner.pool().raw_member_next_records(), previous_frontiers);
+        assert_eq!(owner.generation(), previous_generation);
+        assert!(!owner.publication_requires_reopen());
+        let mut owner = reopen(owner);
+        assert_eq!(owner.generation(), previous_generation);
+        assert_eq!(
+            owner
+                .load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem)
+                .unwrap(),
+            b"previous"
+        );
+        owner
+            .publish_metadata_with_roots(&[DatasetRootUpdate {
+                bytes: b"next",
+                ..update
+            }])
+            .unwrap();
+        let owner = reopen(owner);
+        assert_eq!(owner.generation(), previous_generation + 1);
+        assert_eq!(
+            owner
+                .load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem)
+                .unwrap(),
+            b"next"
+        );
     }
 
     #[test]

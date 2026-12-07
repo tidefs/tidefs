@@ -3518,6 +3518,48 @@ impl LocalObjectStore {
         }
     }
 
+    /// Append records from pending raw state and the barriers that prepare
+    /// and publish a Pool checkpoint. The member's terminator is already
+    /// excluded by `pool_member_append_capacity`.
+    pub(crate) fn root_publication_sync_cost(&self) -> Result<u64> {
+        let pending_deletes = self.dead_object_reclaim_pending_removals.len() as u64;
+        let mut bytes = Self::checked_record_total_len_u64(0)
+            .checked_mul(pending_deletes)
+            .and_then(|b| b.checked_add(self.dead_object_reclaim_pending_upsert_record_bytes))
+            .ok_or(StoreError::NoSpace)?;
+        for len in self.block_device_authority_payload_lengths()? {
+            bytes = bytes
+                .checked_add(self.payload_append_cost(len))
+                .ok_or(StoreError::NoSpace)?;
+        }
+        // Both full syncs may close an ordinary raw store transaction.
+        bytes = bytes
+            .checked_add(2 * Self::checked_record_total_len_u64(CHAINED_COMMITTED_ROOT_PAYLOAD_LEN))
+            .ok_or(StoreError::NoSpace)?;
+        let dirty = self.space_book.dirty_count() as u64;
+        if dirty != 0 {
+            let records = self
+                .payload_append_cost(DatasetSpaceUsage::ENCODED_SIZE as u64)
+                .checked_mul(dirty)
+                .ok_or(StoreError::NoSpace)?;
+            // Hex GUID plus a newline per dirty dataset bounds the manifest.
+            let manifest =
+                self.payload_append_cost(dirty.checked_mul(33).ok_or(StoreError::NoSpace)?);
+            bytes = bytes
+                .checked_add(records)
+                .and_then(|b| b.checked_add(manifest))
+                .ok_or(StoreError::NoSpace)?;
+        }
+        if self.raw_span.is_some() {
+            // Prepare batch, flush dependencies, strict placement and final
+            // sync. The batch separately charges a possible marker extension.
+            bytes = bytes
+                .checked_add(4 * raw_span::MAX_SEAL_GAP)
+                .ok_or(StoreError::NoSpace)?;
+        }
+        Ok(bytes)
+    }
+
     pub(crate) fn raw_member_next_record(&self) -> Option<u64> {
         self.pool_bound_block_member.then_some(self.next_sequence)
     }
@@ -4722,7 +4764,10 @@ impl LocalObjectStore {
         (upserts, removals)
     }
 
-    fn dead_object_reclaim_entry_record_bytes(&self, entry: DeadObjectEntry) -> Result<u64> {
+    pub(crate) fn dead_object_reclaim_entry_record_bytes(
+        &self,
+        entry: DeadObjectEntry,
+    ) -> Result<u64> {
         let payload_len = Self::encode_dead_object_reclaim_entry_state(entry).len() as u64;
         if payload_len > self.options.max_object_bytes() {
             return Err(StoreError::PayloadTooLarge {

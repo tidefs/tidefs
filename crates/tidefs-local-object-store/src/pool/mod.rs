@@ -1803,6 +1803,20 @@ struct ObsoletePhysicalPlacement {
     reclaim_object_id: ReclaimObjectKey,
 }
 
+// A mutable checkpoint is published after immutable preparation. Its
+// predecessor and planned targets stay under the same mutable Pool borrow.
+struct RootAppendPlan {
+    key: ObjectKey,
+    len: usize,
+    predecessor: Option<PlacementReceipt>,
+    placement: Option<PlacementReceipt>,
+}
+
+enum BatchParent<'a> {
+    Immutable(ObjectKey, &'a mut dyn FnMut(&[u64]) -> Vec<u8>),
+    Checkpoint(&'a mut RootAppendPlan),
+}
+
 /// A TideFS storage pool, analogous to a ZFS zpool.
 #[derive(Debug)]
 pub struct Pool {
@@ -6350,8 +6364,30 @@ impl Pool {
                 Some(receipt.clone())
             }
         };
-        let mut receipt =
+        let receipt =
             self.plan_pool_wide_placement(class, key, payload.len(), &authority_indices)?;
+        self.put_planned_pool_wide(
+            class,
+            key,
+            payload,
+            &authority_indices,
+            old_receipt.as_ref(),
+            receipt,
+            durability,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn put_planned_pool_wide(
+        &mut self,
+        class: IoClass,
+        key: ObjectKey,
+        payload: &[u8],
+        authority_indices: &[usize],
+        old_receipt: Option<&PlacementReceipt>,
+        mut receipt: PlacementReceipt,
+        durability: ReceiptPublicationDurability,
+    ) -> Result<(StoredObject, PlacementReceipt)> {
         receipt.generation = self.allocate_placement_receipt_generation()?;
         receipt.payload_digest = digest32(payload);
 
@@ -6361,7 +6397,7 @@ impl Pool {
         // receiptless entries with the replacement decision. A crash or
         // publication failure cannot make them eligible for reclaim, and a
         // retry can safely reuse the idempotent queue entries.
-        let pending_obsolete_placements = match old_receipt.as_ref() {
+        let pending_obsolete_placements = match old_receipt {
             Some(old_receipt) => {
                 self.persist_pending_obsolete_placements(old_receipt, receipt.generation)?
             }
@@ -6373,7 +6409,7 @@ impl Pool {
             PoolRedundancyPolicy::Replicated { .. } => self.put_replicated_with_receipt_durability(
                 key,
                 payload,
-                &authority_indices,
+                authority_indices,
                 &mut receipt,
                 durability,
                 None,
@@ -6381,7 +6417,7 @@ impl Pool {
             PoolRedundancyPolicy::Erasure { .. } => self.put_erasure_with_receipt(
                 key,
                 payload,
-                &authority_indices,
+                authority_indices,
                 &mut receipt,
                 durability,
                 None,
@@ -7631,6 +7667,7 @@ impl Pool {
         class: IoClass,
         authority_indices: &[usize],
         count: usize,
+        publishing_root: bool,
     ) -> Result<BTreeMap<usize, u64>> {
         let width = self.properties.redundancy_policy.total_targets()? as u64;
         let policy = self.properties.redundancy_policy.layout()?.policy;
@@ -7663,9 +7700,12 @@ impl Pool {
             };
             let free = free.checked_sub(marker).ok_or(StoreError::NoSpace)?;
             if !is_authority {
+                if publishing_root {
+                    credit.insert(idx, free);
+                }
                 continue;
             }
-            let free = if class == IoClass::Data {
+            let free = if class == IoClass::Data && !publishing_root {
                 data_append_credit(capacity, free)
             } else {
                 free
@@ -7687,7 +7727,7 @@ impl Pool {
         &mut self,
         class: IoClass,
         entries: &[(ObjectKey, &[u8])],
-        dependent: Option<(ObjectKey, &mut dyn FnMut(&[u64]) -> Vec<u8>)>,
+        mut parent: Option<BatchParent<'_>>,
     ) -> Result<Vec<(PlacementReceipt, IntegrityDigest64)>> {
         let operation = match class {
             IoClass::Data => "pool prepublication data batch",
@@ -7704,7 +7744,7 @@ impl Pool {
                 reason: "pool is locked: encryption key required for I/O",
             });
         }
-        if entries.is_empty() && dependent.is_none() {
+        if entries.is_empty() && parent.is_none() {
             return Ok(Vec::new());
         }
         if self.requires_receipt_authority_recovery() {
@@ -7782,7 +7822,8 @@ impl Pool {
         }
 
         let mut planned_generations = BTreeMap::new();
-        let dependent_key = if let Some((key, encode)) = dependent {
+        let dependent_key = if let Some(BatchParent::Immutable(key, encode)) = parent.as_mut() {
+            let key = *key;
             if expected_payloads.contains_key(&key)
                 || crate::is_pool_placement_scan_internal_key(key)
                 || crate::store::is_pool_pending_deletion_key(key)
@@ -7842,8 +7883,21 @@ impl Pool {
             self.ensure_receipt_generation_authority_converged()?;
         }
         let mut newly_staged = BTreeSet::new();
-        if !absent.is_empty() {
-            let mut credit = self.batch_member_credit(class, &authority_indices, absent.len())?;
+        let checkpoint = match parent {
+            Some(BatchParent::Checkpoint(plan)) => Some(plan),
+            _ => None,
+        };
+        let publishing_root = checkpoint.is_some();
+        if !absent.is_empty() || publishing_root {
+            let count = absent
+                .len()
+                .checked_add(usize::from(publishing_root))
+                .ok_or(StoreError::NoSpace)?;
+            let mut credit =
+                self.batch_member_credit(class, &authority_indices, count, publishing_root)?;
+            if let Some(plan) = checkpoint {
+                self.reserve_root_append(plan, &authority_indices, &mut credit)?;
+            }
             let mut planned = Vec::with_capacity(absent.len());
             for (key, payload, checksum) in absent {
                 let mut placement = self.plan_pool_wide_placement_with_credit(
@@ -7871,7 +7925,7 @@ impl Pool {
                 }
                 planned.push((key, payload, checksum, placement));
             }
-            self.reserve_placement_receipt_generations(planned.len())?;
+            self.reserve_placement_receipt_generations(count)?;
             for &idx in &authority_indices {
                 self.devices[idx].begin_prepublication_append_batch();
             }
@@ -7879,7 +7933,7 @@ impl Pool {
             let mut stage_error = None;
             for (key, payload, payload_checksum, placement) in planned {
                 let result = (|| {
-                    if matches!(class, IoClass::Data) {
+                    if class == IoClass::Data && !publishing_root {
                         self.check_write_admission(class, payload.len() as u64)?;
                     }
                     self.put_preflighted_absent_pool_wide(
@@ -7989,6 +8043,168 @@ impl Pool {
             }
         }
         readback_result
+    }
+
+    fn reserve_root_append(
+        &self,
+        plan: &mut RootAppendPlan,
+        authority: &[usize],
+        credit: &mut BTreeMap<usize, u64>,
+    ) -> Result<()> {
+        if self
+            .pending_deletion_for_subject(IoClass::Data, plan.key)
+            .is_some()
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "canonical root cannot publish over a pending deletion",
+            });
+        }
+        plan.predecessor = self.load_current_placement_receipt_strict(authority, plan.key)?;
+        if plan.predecessor.is_none() && self.logical_raw_payload_visible(authority, plan.key)? {
+            return Err(StoreError::InvalidOptions {
+                reason: "canonical root cannot publish over receiptless payload",
+            });
+        }
+        for (idx, device) in self.devices.iter().enumerate() {
+            let store = device.store();
+            let Some((_, free)) = store.pool_member_append_capacity() else {
+                continue;
+            };
+            let remaining = credit.get(&idx).copied().unwrap_or(free);
+            let mut cost = store.root_publication_sync_cost()?;
+            if authority.contains(&idx) {
+                // Immediate placement can clear stale raw object keys, up
+                // to every obsolete shard and the unsharded key.
+                let cleanup = match self.properties.redundancy_policy {
+                    PoolRedundancyPolicy::Replicated { .. } => 1,
+                    PoolRedundancyPolicy::Erasure { .. } => {
+                        self.properties.redundancy_policy.total_targets()? as u64 + 1
+                    }
+                };
+                cost = cost
+                    .checked_add(cleanup * LocalObjectStore::checked_record_total_len_u64(0))
+                    .ok_or(StoreError::NoSpace)?;
+            }
+            credit.insert(idx, remaining.checked_sub(cost).ok_or(StoreError::NoSpace)?);
+        }
+        if let Some(old) = &plan.predecessor {
+            for previous in self.obsolete_physical_placements(old)? {
+                let Some(free) = credit.get_mut(&previous.device_index) else {
+                    continue;
+                };
+                let store = self.devices[previous.device_index].store();
+                let entry =
+                    DeadObjectEntry::new(previous.reclaim_object_id, self.pool_guid, 1, true, 1);
+                // Fixed-width fields: the predecessor is a size witness for
+                // the later replacement receipt, not retirement authority.
+                let replacement = dead_object_replacement_receipt_for_object(
+                    previous.object_key,
+                    previous.reclaim_object_id,
+                    old,
+                )?;
+                let before = store.dead_object_reclaim_entry_record_bytes(entry)?;
+                let after = store.dead_object_reclaim_entry_record_bytes(
+                    entry.with_replacement_receipt(replacement),
+                )?;
+                *free = free
+                    .checked_sub(before)
+                    .and_then(|b| b.checked_sub(after))
+                    .ok_or(StoreError::NoSpace)?;
+            }
+        }
+        let placement = self.plan_pool_wide_placement_with_credit(
+            IoClass::Data,
+            plan.key,
+            plan.len,
+            authority,
+            credit,
+        )?;
+        let part = placement.policy.target_payload_len(placement.payload_len);
+        for target in &placement.targets {
+            let idx = self
+                .resolve_receipt_target(target)
+                .ok_or(StoreError::InvalidOptions {
+                    reason: "canonical root append plan references unavailable device",
+                })?;
+            if let Some(free) = credit.get_mut(&idx) {
+                *free = free
+                    .checked_sub(self.devices[idx].payload_append_cost(part))
+                    .ok_or(StoreError::NoSpace)?;
+            }
+        }
+        plan.placement = Some(placement);
+        Ok(())
+    }
+
+    /// Key of the native Pool composition checkpoint. Its typed contents
+    /// remain owned by PoolRuntime; the append-credit exception is restricted
+    /// to this authority object.
+    #[must_use]
+    pub fn canonical_root_key() -> ObjectKey {
+        ObjectKey::from_name(b"tidefs:canonical-pool-root:v1")
+    }
+
+    /// Prepare a root's immutable objects and publish the planned root under
+    /// one mutable Pool borrow. The owner encodes the final root with the
+    /// prepared member record frontiers at the size used before preparation. Only this
+    /// coupled operation may draw commit credit for Data class placement.
+    /// `root_write_started` concerns the mutable root; immutable writes
+    /// cannot select the successor on their own.
+    pub fn put_canonical_root_with_dependencies(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        len: usize,
+        root_write_started: &mut bool,
+        encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<()> {
+        let root = Self::canonical_root_key();
+        if entries.iter().any(|(key, _)| *key == root) {
+            return Err(StoreError::InvalidOptions {
+                reason: "invalid canonical root key in root append plan",
+            });
+        }
+        let authority = self
+            .class_map
+            .get(IoClass::Data)
+            .iter()
+            .copied()
+            .filter(|idx| {
+                self.allocation_fenced_device_guid
+                    .is_none_or(|guid| self.device_guids.get(*idx) != Some(&guid))
+            })
+            .collect::<Vec<_>>();
+        let mut plan = RootAppendPlan {
+            key: root,
+            len,
+            predecessor: None,
+            placement: None,
+        };
+        self.put_prepublication_batch_and_dependent(
+            IoClass::Data,
+            entries,
+            Some(BatchParent::Checkpoint(&mut plan)),
+        )?;
+        self.sync_all()?;
+        let bytes = encode(self.raw_member_next_records());
+        if bytes.len() != len {
+            return Err(StoreError::InvalidOptions {
+                reason: "encoded canonical root size differs from its append plan",
+            });
+        }
+        let placement = plan.placement.ok_or(StoreError::InvalidOptions {
+            reason: "canonical root append plan lost its placement",
+        })?;
+        *root_write_started = true;
+        self.put_planned_pool_wide(
+            IoClass::Data,
+            root,
+            &bytes,
+            &authority,
+            plan.predecessor.as_ref(),
+            placement,
+            ReceiptPublicationDurability::Immediate,
+        )?;
+        Ok(())
     }
 
     /// Durably publish one immutable filesystem-metadata transaction batch.
@@ -12529,7 +12745,7 @@ impl<'a> PoolStoreMut<'a> {
         let mut published = self.pool.put_prepublication_batch_and_dependent(
             IoClass::Data,
             entries,
-            Some((parent, &mut encode_parent)),
+            Some(BatchParent::Immutable(parent, &mut encode_parent)),
         )?;
         Ok(published.pop().expect("batch contains its parent").0)
     }
