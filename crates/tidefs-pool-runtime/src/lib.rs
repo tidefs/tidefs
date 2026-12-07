@@ -2678,40 +2678,59 @@ impl PoolVolume {
             return Ok(());
         }
 
+        let batch_local = replicated.is_none()
+            && runtime.pool.redundancy_policy() == (PoolRedundancyPolicy::Replicated { copies: 1 })
+            && !runtime.pool.raw_member_next_records().is_empty();
+        if batch_local {
+            // Refuse an unresolved publication or pending catalog edit
+            // before spending any append space on the next immutable map.
+            runtime.ensure_publishable()?;
+            if runtime.pending_metadata.is_some() {
+                return Err(PoolRuntimeError::CorruptRoot(
+                    "pending metadata must publish before a dataset root",
+                ));
+            }
+        }
         self.claim.check_flush(runtime)?;
 
         let next_volume_generation = next_generation(self.root.generation)?;
-        let mut map_root = self.root.map_root;
-        for (&chunk_index, staged) in &self.dirty_chunks {
-            let chunk_reference = match staged {
-                Some(bytes) => {
-                    let digest = *blake3::hash(bytes).as_bytes();
-                    let reference = ImmutableObjectRef {
-                        object_key: volume_chunk_key(
-                            self.dataset_id,
-                            chunk_index,
-                            next_volume_generation,
+        let map_root = if batch_local {
+            self.prepare_local_volume_map(runtime, next_volume_generation)?
+        } else {
+            let mut map_root = self.root.map_root;
+            for (&chunk_index, staged) in &self.dirty_chunks {
+                let chunk_reference = match staged {
+                    Some(bytes) => {
+                        let digest = *blake3::hash(bytes).as_bytes();
+                        let reference = ImmutableObjectRef {
+                            object_key: volume_chunk_key(
+                                self.dataset_id,
+                                chunk_index,
+                                next_volume_generation,
+                                digest,
+                            ),
                             digest,
-                        ),
-                        digest,
-                    };
-                    runtime
-                        .pool_mut()
-                        .put(DeviceIoClass::Data, reference.object_key, bytes)?;
-                    Some(reference)
-                }
-                None => None,
-            };
-            map_root = update_volume_map(
-                runtime.pool_mut(),
-                self.dataset_id,
-                map_root,
-                VOLUME_MAP_ROOT_LEVEL,
-                chunk_index,
-                chunk_reference,
-            )?;
-        }
-        runtime.pool_mut().sync_all()?;
+                        };
+                        runtime
+                            .pool_mut()
+                            .put(DeviceIoClass::Data, reference.object_key, bytes)?;
+                        Some(reference)
+                    }
+                    None => None,
+                };
+                map_root = update_volume_map(
+                    runtime.pool_mut(),
+                    self.dataset_id,
+                    map_root,
+                    VOLUME_MAP_ROOT_LEVEL,
+                    chunk_index,
+                    chunk_reference,
+                )?;
+            }
+            runtime.pool_mut().sync_all()?;
+
+            map_root
+        };
 
         let next_root = VolumeRoot {
             geometry: self.root.geometry,
@@ -2744,6 +2763,46 @@ impl PoolVolume {
         self.claim.clear();
         self.dirty_payloads = 0;
         Ok(())
+    }
+
+    fn prepare_local_volume_map(
+        &self,
+        runtime: &mut PoolRuntime,
+        generation: u64,
+    ) -> Result<Option<ImmutableObjectRef>> {
+        let mut entries = Vec::with_capacity(self.dirty_chunks.len());
+        let mut edits = Vec::with_capacity(self.dirty_chunks.len());
+        for (&index, staged) in &self.dirty_chunks {
+            let replacement = staged.as_ref().map(|bytes| {
+                let digest = *blake3::hash(bytes).as_bytes();
+                let object_key = volume_chunk_key(self.dataset_id, index, generation, digest);
+                entries.push((object_key, bytes.as_slice()));
+                ImmutableObjectRef { object_key, digest }
+            });
+            edits.push((index, replacement));
+        }
+        let mut changed_nodes = Vec::new();
+        let root = prepare_volume_map(
+            &runtime.pool,
+            self.dataset_id,
+            self.root.map_root,
+            VOLUME_MAP_ROOT_LEVEL,
+            &edits,
+            &mut changed_nodes,
+        )?;
+        entries.extend(
+            changed_nodes
+                .iter()
+                .map(|(key, bytes)| (*key, bytes.as_slice())),
+        );
+        // The Pool persists and checks every exact dependency before the
+        // caller can publish a semantic or canonical root. Keep ordinary
+        // append admission here; bulk payload does not spend the root reserve.
+        runtime
+            .pool
+            .pool_store_mut()
+            .put_prepublication_data_batch(&entries)?;
+        Ok(root)
     }
 
     fn visible_chunk(&self, runtime: &PoolRuntime, chunk_index: u64) -> Result<Option<Vec<u8>>> {
@@ -3097,6 +3156,32 @@ fn update_volume_map(
     chunk_index: u64,
     replacement: Option<ImmutableObjectRef>,
 ) -> Result<Option<ImmutableObjectRef>> {
+    let mut changed_nodes = Vec::new();
+    let next = prepare_volume_map(
+        pool,
+        id,
+        current,
+        level,
+        &[(chunk_index, replacement)],
+        &mut changed_nodes,
+    )?;
+    for (key, bytes) in changed_nodes {
+        pool.put(DeviceIoClass::Data, key, &bytes)?;
+    }
+    Ok(next)
+}
+
+// Edits are sorted by chunk index, unique, and share this node's prefix.
+// A child with no edit retains its authenticated reference; a child whose
+// last binding was removed disappears without staging an empty node.
+fn prepare_volume_map(
+    pool: &Pool,
+    id: DatasetId,
+    current: Option<ImmutableObjectRef>,
+    level: u8,
+    edits: &[(u64, Option<ImmutableObjectRef>)],
+    changed_nodes: &mut Vec<(ObjectKey, Vec<u8>)>,
+) -> Result<Option<ImmutableObjectRef>> {
     let mut node = match current {
         Some(reference) => load_volume_map_node(pool, id, reference, level)?,
         None => VolumeMapNode {
@@ -3104,31 +3189,27 @@ fn update_volume_map(
             children: BTreeMap::new(),
         },
     };
-    let digit = ((chunk_index >> (u32::from(level) * 8)) & 0xff) as u8;
-    if level == 0 {
-        match replacement {
-            Some(reference) => {
-                node.children.insert(digit, reference);
-            }
-            None => {
-                node.children.remove(&digit);
-            }
-        }
-    } else {
-        let child = update_volume_map(
-            pool,
-            id,
-            node.children.get(&digit).copied(),
-            level - 1,
-            chunk_index,
-            replacement,
-        )?;
+    let digit = |index: u64| ((index >> (u32::from(level) * 8)) & 0xff) as u8;
+    for group in edits.chunk_by(|a, b| digit(a.0) == digit(b.0)) {
+        let slot = digit(group[0].0);
+        let child = if level == 0 {
+            group[0].1
+        } else {
+            prepare_volume_map(
+                pool,
+                id,
+                node.children.get(&slot).copied(),
+                level - 1,
+                group,
+                changed_nodes,
+            )?
+        };
         match child {
             Some(reference) => {
-                node.children.insert(digit, reference);
+                node.children.insert(slot, reference);
             }
             None => {
-                node.children.remove(&digit);
+                node.children.remove(&slot);
             }
         }
     }
@@ -3141,7 +3222,7 @@ fn update_volume_map(
         object_key: volume_map_node_key(id, level, digest),
         digest,
     };
-    pool.put(DeviceIoClass::Data, reference.object_key, &bytes)?;
+    changed_nodes.push((reference.object_key, bytes));
     Ok(Some(reference))
 }
 
@@ -3802,6 +3883,91 @@ mod tests {
     }
 
     #[test]
+    fn local_volume_flush_prepares_one_shared_map_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "vol", 73);
+        let mut volume = owner.open_volume("vol").unwrap();
+        let second = (VOLUME_CHUNK_SIZE / 4096) as u64;
+        let guard = 2 * second;
+        for (block, byte) in [(0, 0x11), (second, 0x22), (guard, 0x33), (3 * second, 0x44)] {
+            volume.write_blocks(&owner, block, &[byte; 4096]).unwrap();
+        }
+        volume.flush(&mut owner).unwrap();
+        owner.create_volume_snapshot("vol@old").unwrap();
+        let mut volume = owner.open_volume("vol").unwrap();
+        let before = *owner
+            .pool
+            .raw_member_next_records()
+            .values()
+            .next()
+            .unwrap();
+        volume.write_blocks(&owner, 0, &[0x41; 4096]).unwrap();
+        volume.write_blocks(&owner, second, &[0x52; 4096]).unwrap();
+        volume.zero_blocks(&owner, 3 * second, second).unwrap();
+        volume.flush(&mut owner).unwrap();
+        let after = *owner
+            .pool
+            .raw_member_next_records()
+            .values()
+            .next()
+            .unwrap();
+        assert!(after - before <= 27, "{} appended records", after - before);
+        let owner = reopen(owner);
+        let live = owner.open_volume("vol").unwrap();
+        let (_, receipt, snapshot) = owner.open_volume_snapshot("vol@old").unwrap();
+        let (_, held) = owner
+            .validate_volume_snapshot("vol@old", receipt, &snapshot)
+            .unwrap();
+        for (block, live_byte, held_byte) in [
+            (0, 0x41, 0x11),
+            (second, 0x52, 0x22),
+            (guard, 0x33, 0x33),
+            (3 * second, 0, 0x44),
+        ] {
+            assert_eq!(
+                live.read_blocks(&owner, block, 1).unwrap(),
+                [live_byte; 4096]
+            );
+            let chunk = load_volume_chunk(&owner.pool, live.dataset_id, &held, block / second)
+                .unwrap()
+                .unwrap();
+            assert_eq!(&chunk[..4096], &[held_byte; 4096]);
+        }
+    }
+
+    #[cfg(feature = "root-sync-fault")]
+    #[test]
+    fn local_volume_flush_refuses_further_appends_after_uncertain_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "vol", 74);
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 0, &[0x35; 8192]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        let prior = volume.committed_reference;
+        volume.write_blocks(&owner, 0, &[0x46; 4096]).unwrap();
+        owner.fail_next_root_sync_for_test(std::io::Error::other("injected root sync failure"));
+        assert!(matches!(
+            volume.flush(&mut owner),
+            Err(PoolRuntimeError::PublicationOutcomeUncertain(_))
+        ));
+        assert_eq!(volume.committed_reference, prior);
+        assert_eq!(volume.read_blocks(&owner, 0, 1).unwrap(), [0x46; 4096]);
+        let after = owner.pool.raw_member_next_records();
+        assert!(matches!(
+            volume.flush(&mut owner),
+            Err(PoolRuntimeError::PublicationRequiresReopen)
+        ));
+        assert_eq!(owner.pool.raw_member_next_records(), after);
+        let reopened = reopen(owner);
+        let live = reopened.open_volume("vol").unwrap();
+        let expected = if live.committed_reference == prior { 0x35 } else { 0x46 };
+        assert_eq!(live.read_blocks(&reopened, 0, 1).unwrap(), [expected; 4096]);
+        assert_eq!(live.read_blocks(&reopened, 1, 1).unwrap(), [0x35; 4096]);
+    }
+
+    #[test]
     fn pool_capacity_tracks_volume_publication_and_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
@@ -3819,8 +3985,23 @@ mod tests {
         assert!(committed.used_bytes > before.used_bytes);
         assert!(committed.available_bytes < before.available_bytes);
 
+        let frontier = owner.pool.raw_member_next_records();
         let reopened = reopen(owner);
-        assert_eq!(reopened.physical_capacity().unwrap(), committed);
+        assert_eq!(reopened.pool.raw_member_next_records(), frontier);
+        let recovered = reopened.physical_capacity().unwrap();
+        assert_eq!(recovered.total_bytes, committed.total_bytes);
+        assert_eq!(recovered.used_bytes, committed.used_bytes);
+        assert_eq!(recovered.object_count, committed.object_count);
+        // Reopening burns any unused receipt generations in the last durable
+        // reservation. Admission may need to budget a new generation marker
+        // on the next append, even though no object or record was lost.
+        assert!(recovered.available_bytes <= committed.available_bytes);
+        assert!(recovered.available_bytes > 0);
+        let reopened_volume = reopened.open_volume("vol").unwrap();
+        assert_eq!(
+            reopened_volume.read_blocks(&reopened, 0, 1).unwrap(),
+            [0x5a; 4096]
+        );
     }
 
     #[test]
