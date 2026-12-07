@@ -3,14 +3,14 @@
 //! round-robin allocation and node-ID-to-slot mapping.
 //!
 //! The ring divides an epoch into `slots_per_epoch` equal-duration slots,
-//! each of which may be claimed by exactly one node. Claims are BLAKE3-
-//! authenticated via [`SlotGrant`](super::slot_grant::SlotGrant) tokens.
+//! each of which may be claimed by exactly one node. A [`SlotGrant`] carries
+//! the claim metadata; the transport authenticates peer messages.
 
 use std::collections::HashMap;
 
 use tidefs_membership_epoch::EpochId;
 
-use super::slot_grant::{SlotGrant, SlotGrantError};
+use super::slot_grant::SlotGrant;
 
 // ---------------------------------------------------------------------------
 // Slot ring configuration
@@ -111,9 +111,6 @@ pub enum SlotRingError {
 
     #[error("node {0} is not registered")]
     NodeNotRegistered(u64),
-
-    #[error("grant validation failed: {0}")]
-    GrantValidationFailed(#[from] SlotGrantError),
 }
 
 // ---------------------------------------------------------------------------
@@ -124,8 +121,8 @@ pub enum SlotRingError {
 ///
 /// The ring divides the current epoch into `slots_per_epoch` equal-duration
 /// slots. Registered nodes rotate through the ring in deterministic round-
-/// robin order. Each slot claim produces a [`SlotGrant`] token that can be
-/// BLAKE3-verified by peers to prevent forgery.
+/// robin order. Each slot claim produces a [`SlotGrant`] with the epoch,
+/// slot index, holder and issuing transaction counter.
 ///
 /// # Epoch binding
 ///
@@ -232,8 +229,8 @@ impl SlotRing {
     /// Determine the next available slot index and claim it for a node.
     ///
     /// Uses round-robin: picks the next node in `nodes` order, then
-    /// finds the next unclaimed slot in the ring. Returns a [`SlotGrant`]
-    /// token for BLAKE3-authenticated peer verification.
+    /// finds the next unclaimed slot in the ring. Returns the resulting
+    /// [`SlotGrant`].
     ///
     /// Returns `None` when no nodes are registered or all slots are claimed.
     pub fn next_slot(&mut self) -> Option<(u32, SlotGrant)> {
@@ -412,19 +409,14 @@ impl SlotRing {
     // Grant validation
     // ------------------------------------------------------------------
 
-    /// Validate a [`SlotGrant`] token received from a peer.
+    /// Validate a [`SlotGrant`] from an authenticated transport against the ring.
     ///
     /// Checks that:
-    /// - The BLAKE3 grant token is valid (tamper-proof).
     /// - The grant epoch matches the ring's current epoch.
     /// - The slot is actually claimed by the grantee.
     ///
     /// Returns `Ok(())` if the grant is valid.
     pub fn validate_slot_grant(&self, grant: &SlotGrant) -> Result<(), SlotRingError> {
-        // 1. Verify the BLAKE3 token.
-        grant.validate()?;
-
-        // 2. Check epoch binding.
         if grant.epoch != self.epoch {
             return Err(SlotRingError::EpochMismatch {
                 ring_epoch: self.epoch,
@@ -432,7 +424,6 @@ impl SlotRing {
             });
         }
 
-        // 3. Check that the slot is actually held by the grantee.
         match self.slots.get(&grant.slot_index) {
             Some(SlotState::Claimed { node_id }) if *node_id == grant.grantee_node_id => {}
             Some(SlotState::Claimed { .. }) => {

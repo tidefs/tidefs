@@ -120,7 +120,7 @@ witness-set is consulted after quorum dispatch to decide whether the
 operation reached quorum (`WitnessSet::has_quorum`). The write
 coordinator integrates this:
 1. Acquire TDMA slot (epoch-gated)
-2. Validate slot grant (BLAKE3 token, staleness, epoch match)
+2. Check the authenticated slot grant against the current epoch and slot holder
 3. Acquire write lease (epoch-gated)
 4. Dispatch quorum write via `QuorumWriteRuntime::execute_write`
 5. Collect acks into witness-set

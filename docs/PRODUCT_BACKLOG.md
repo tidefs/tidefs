@@ -440,8 +440,8 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the no-op grant validator in
-`tidefs-tdma-scheduler`. Keep ring epoch and holder checks and slot integrity.
+Removed the no-op TDMA grant validator. The ring still checks the epoch and
+slot holder; the separate slot integrity verifier is unchanged.
 
 Removed the unused `DegradedReadResolver` from `tidefs-quorum-write-runtime`.
 The coordinator still uses `DegradedReadProtocol`.

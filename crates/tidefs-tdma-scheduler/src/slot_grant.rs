@@ -7,7 +7,6 @@
 
 use tidefs_membership_epoch::EpochId;
 
-/// Domain separator for slot-grant tokens to prevent cross-context collisions.
 /// A slot grant token.
 ///
 /// Carries the slot assignment metadata. The transport layer provides
@@ -35,15 +34,6 @@ impl SlotGrant {
         }
     }
 
-    /// Validate that the slot grant is well-formed.
-    ///
-    /// Transport-layer integrity replaces the former BLAKE3 token check.
-    /// This method always returns `Ok(())`.
-    pub fn validate(&self) -> Result<(), SlotGrantError> {
-        let _ = self;
-        Ok(())
-    }
-
     /// Check whether this grant is stale relative to a newer epoch.
     ///
     /// A grant is stale when its epoch is less than `current_epoch`.
@@ -55,23 +45,6 @@ impl SlotGrant {
     pub fn is_future(&self, current_epoch: EpochId) -> bool {
         self.epoch.0 > current_epoch.0
     }
-}
-
-// ---------------------------------------------------------------------------
-// Errors
-// ---------------------------------------------------------------------------
-
-/// Errors returned by [`SlotGrant::validate`].
-///
-/// Currently no error variants: transport-layer integrity replaces the
-/// former BLAKE3 token check. Retained for API compatibility.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum SlotGrantError {
-    /// Reserved for future use.
-    #[doc(hidden)]
-    #[error("reserved")]
-    _Reserved,
 }
 
 // ---------------------------------------------------------------------------
@@ -107,20 +80,6 @@ mod tests {
         let g1 = SlotGrant::new(0, test_epoch(1), 10, 1);
         let g2 = SlotGrant::new(1, test_epoch(1), 10, 1);
         assert_ne!(g1, g2);
-    }
-
-    // --- Validation (no-op: transport layer handles integrity) ---
-
-    #[test]
-    fn validate_always_passes() {
-        let grant = SlotGrant::new(5, test_epoch(1), 42, 10);
-        assert!(grant.validate().is_ok());
-
-        // Even with tampered fields, validate() passes because transport
-        // layer integrity replaces the former BLAKE3 token check.
-        let mut grant2 = SlotGrant::new(5, test_epoch(1), 42, 10);
-        grant2.grantee_node_id = 77;
-        assert!(grant2.validate().is_ok());
     }
 
     #[test]

@@ -23,9 +23,9 @@
 //! - [`slot_ring`]: A circular buffer of epoch-bound time slots with
 //!   deterministic round-robin allocation, node-ID-to-slot mapping,
 //!   stale-slot expiry, and epoch-advance drain.
-//! - [`slot_grant`]: BLAKE3-authenticated slot grant tokens carrying
-//!   (slot_index, epoch, grantee_node_id, issued_at_txg) with tamper
-//!   detection, staleness checks, and domain-separated canonical encoding.
+//! - [`slot_grant`]: Slot assignment metadata carrying the slot index,
+//!   epoch, grantee node ID and issuing transaction counter. Peer messages
+//!   rely on transport authentication.
 //!
 //! The [`slot_allocator`] module provides epoch-gated deterministic
 //! slot assignment with collision-free linear probing. The

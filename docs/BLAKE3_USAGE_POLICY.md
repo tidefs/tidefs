@@ -131,7 +131,6 @@ Affected code:
 - `tidefs-membership-live/src/types.rs` — `AckData`, `IndirectPingReq`,
   `IndirectPingResp` with domain-separated BLAKE3 digests
 - `tidefs-node-drain/src/drain_state.rs` — `DrainRequest::blake3_digest` field
-- `tidefs-tdma-scheduler/src/slot_grant.rs` — domain-separated BLAKE3 token
 - `tidefs-membership-live/src/gossip_batcher.rs` — BLAKE3 for batch hashing
 
 **Fix**: Remove the BLAKE3 digest from the message struct. If a protocol needs
