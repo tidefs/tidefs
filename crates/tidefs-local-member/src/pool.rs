@@ -409,6 +409,8 @@ fn verify_held_tip(
 type KeyTuple = ([u8; 16], [u8; 16], u64, u64, u8);
 #[derive(Default)]
 struct Retained {
+    // Set by the shared volume walker for both catalogs and all captured maps.
+    external: bool,
     places: BTreeMap<u64, FramePlacement>,
     identities: BTreeMap<KeyTuple, ([u8; 32], u32)>,
 }
@@ -488,6 +490,7 @@ impl Walk<'_> {
                 return Err(Error::InvalidVolume);
             }
             if self.reader.layout.external(&p) {
+                self.retained.external = true;
                 self.logical(p)?;
                 self.reader.read_frame(&p)?;
             } else if self.shared_frame(p)? {

@@ -315,6 +315,28 @@ mapping through the member writer. A failed or partial creation is not a
 placement; the writer does not truncate, delete, or replace it. A published
 mapping does not free the source. Later bounded scans must exclude both retained
 roots, snapshot edges, and open pins before granting that member slot. Losing a
-required pack is an error even if the old member frame still exists. Pack
-rotation, multi-frame coalescing, remote authority and physical-media power-loss
-guarantees are not provided by this profile.
+required pack is an error even if the old member frame still exists.
+
+To reuse one pack name on the same live attachment, start with an empty
+private pack directory and use `block reclaim recycle-one --socket SOCKET
+--instance ID` instead of `compact-one`. Use this **only** for a directory
+dedicated to that member: detached member copies and external backups are not
+part of its retained graph and must have their own pack copy. Do not edit the
+directory or create links while the writer owns it.
+
+The first successful `recycle-one` creates a pack. Later requests may replace
+only a pack that `recycle-one` created on this same uninterrupted attachment.
+The writer first verifies both retained roots and all their snapshot maps. If
+any row still reads from the pack, the job reports `blocked` and leaves the
+name and generation alone. Otherwise it checks that the name still identifies
+the held single-link inode, unlinks it, and syncs the directory before reusing
+the name. A reader holding the old inode can still read it; the filesystem
+can return its blocks after the last descriptor closes. The replacement is
+sealed and published through the ordinary volume transaction.
+
+`compact-one` never unlinks; packs it creates are permanent. Restarting a
+writer does not restore permission to delete a pack, even if the new writer
+can prove that neither retained root needs it. Queuing another request does
+not override either restriction. There is still only one frame per pack and
+one pack name per directory; this is not multi-frame coalescing, remote
+placement authority, or a physical-media power-loss guarantee.

@@ -7,22 +7,22 @@ use std::os::unix::fs::MetadataExt;
 const NAME: &str = "tidefs-authority-1.tpack";
 pub(super) struct AuthorityPack {
     dir: File,
-    entry: std::sync::OnceLock<Entry>,
+    entry: std::sync::Mutex<Option<Entry>>,
     writer: bool,
-    #[cfg(target_os = "linux")]
     id: MemberIdentity,
 }
 struct Entry {
     inode: File,
     digest: [u8; 32],
+    // Never restored from media. Compact-one and imported packs stay permanent.
+    may_retire: bool,
 }
 impl AuthorityPack {
     pub(super) fn open(path: &Path, id: MemberIdentity, writer: bool) -> Result<Self, Error> {
         let dir = PackDirectory::lock_directory(path, writer)?;
-        let this = Self {
+        let mut this = Self {
             dir,
             writer,
-            #[cfg(target_os = "linux")]
             id,
             entry: Default::default(),
         };
@@ -33,7 +33,7 @@ impl AuthorityPack {
                     e.inode.sync_all()?;
                     this.dir.sync_all()?;
                 }
-                this.entry.set(e).map_err(|_| Error::InvalidPack)?;
+                *this.entry.get_mut().map_err(|_| Error::WriterFenced)? = Some(e);
             }
             Err(e) if writer && e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e.into()),
@@ -66,13 +66,18 @@ impl AuthorityPack {
         }
         Ok(Entry {
             inode,
+            may_retire: false,
             digest: h[48..80].try_into().unwrap(),
         })
     }
     pub(super) fn read(&self, r: &FrameRef) -> Result<[u8; FRAME_BYTES], Error> {
-        let Some(e) = self.entry.get() else {
+        let slot = self.entry.lock().map_err(|_| Error::WriterFenced)?;
+        let Some(e) = slot.as_ref() else {
             return Err(io::Error::from_raw_os_error(libc::ENOENT).into());
         };
+        Self::read_entry(e, r)
+    }
+    fn read_entry(e: &Entry, r: &FrameRef) -> Result<[u8; FRAME_BYTES], Error> {
         if e.digest != r.digest {
             return Err(Error::InvalidPack);
         }
@@ -83,12 +88,40 @@ impl AuthorityPack {
     }
     // Called only under the verified writer lock. Never truncate/adopt a partial
     // or foreign object. On a later retry a complete matching orphan is usable.
-    pub(super) fn persist(&self, r: &FrameRef, bytes: &[u8; FRAME_BYTES]) -> Result<bool, Error> {
+    pub(super) fn persist(
+        &self,
+        p: &FramePlacement,
+        bytes: &[u8; FRAME_BYTES],
+        recycle: bool,
+        unmarked: bool,
+    ) -> Result<bool, Error> {
+        let r = &p.frame;
         if !self.writer {
             return Err(Error::WriterFenced);
         }
         verify(r, bytes)?;
-        if self.entry.get().is_none() {
+        let mut slot = self.entry.lock().map_err(|_| Error::WriterFenced)?;
+        if let Some(e) = slot.as_ref() {
+            if e.digest != r.digest {
+                // Root and both locks are still held by the caller. Even a
+                // clean mark does not grant custody of an inherited inode.
+                let session = recycle && self.writer && e.may_retire;
+                if !session || !unmarked {
+                    return Ok(false);
+                }
+                let same_member = p.identity == self.id;
+                let exact = same_inode(&e.inode, &self.named(OFlags::RDONLY)?)?;
+                if !include!("authority_unlink.in") {
+                    return Err(Error::InvalidPack);
+                }
+                rustix::fs::unlinkat(&self.dir, NAME, rustix::fs::AtFlags::empty())
+                    .map_err(io::Error::from)?;
+                // Do not clear the held entry if the unlink barrier failed.
+                self.dir.sync_all()?;
+                *slot = None;
+            }
+        }
+        if slot.is_none() {
             #[cfg(not(target_os = "linux"))]
             return Err(Error::UnsupportedBacking);
             #[cfg(target_os = "linux")]
@@ -109,12 +142,12 @@ impl AuthorityPack {
                 }
                 drop(w);
                 tidefs_linux_fsverity::enable(&ro)?;
-                self.entry
-                    .set(Self::inspect(ro, self.id)?)
-                    .map_err(|_| Error::InvalidPack)?;
+                let mut e = Self::inspect(ro, self.id)?;
+                e.may_retire = recycle;
+                *slot = Some(e);
             }
         }
-        let entry = self.entry.get().ok_or(Error::InvalidPack)?;
+        let entry = slot.as_ref().ok_or(Error::InvalidPack)?;
         if entry.digest != r.digest {
             return Ok(false);
         }
@@ -123,14 +156,14 @@ impl AuthorityPack {
         }
         entry.inode.sync_all()?;
         self.dir.sync_all()?;
-        self.read(r)?;
+        Self::read_entry(entry, r)?;
         Ok(true)
     }
 }
 fn same_inode(a: &File, b: &File) -> io::Result<bool> {
     let a = a.metadata()?;
     let b = b.metadata()?;
-    Ok(a.nlink() == 1 && (a.dev(), a.ino()) == (b.dev(), b.ino()))
+    Ok(a.nlink() == 1 && b.nlink() == 1 && (a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
 #[cfg(target_os = "linux")]
 use tidefs_linux_fsverity::enforced;
