@@ -74,7 +74,8 @@ impl<'a> Pool<'a> {
             assert!(child.wait().unwrap().success());
         }
         fs::create_dir_all(&self.mount).unwrap();
-        let log = File::create(self.temp.join("remount.log")).unwrap();
+        let log_path = self.temp.join("remount.log");
+        let log = File::create(&log_path).unwrap();
         self.child = Some(
             ctl()
                 .args(["pool", "mount", &self.name])
@@ -94,7 +95,11 @@ impl<'a> Pool<'a> {
             if status.status.success() {
                 return;
             }
-            assert!(self.child.as_mut().unwrap().try_wait().unwrap().is_none());
+            assert!(
+                self.child.as_mut().unwrap().try_wait().unwrap().is_none(),
+                "mount with {options:?} exited: {}",
+                fs::read_to_string(&log_path).unwrap(),
+            );
             assert!(
                 Instant::now() < deadline,
                 "remount did not become ready: {status:?}"
