@@ -1528,33 +1528,40 @@ fn two_member_pressure_preserves_acknowledged_files() {
         let parent = File::open(&pool.mount).unwrap();
         for index in 0..128 {
             fill_bytes(index, &mut data);
-            let result = (|| {
-                let mut file = File::options()
-                    .write(true)
-                    .create_new(true)
-                    .open(pool.mount.join(format!("data-{index:04}")))?;
-                file.write_all(&data)?;
-                file.sync_all()?;
-                drop(file);
-                parent.sync_all()
-            })();
-            match result {
-                Ok(()) => acknowledged += 1,
+            let mut file = File::options()
+                .write(true)
+                .create_new(true)
+                .open(pool.mount.join(format!("data-{index:04}")))
+                .unwrap_or_else(|e| panic!("create file {index}: {e}"));
+            // One application write: short acceptance or a later failed sync
+            // is not the early refusal this workload is meant to check.
+            match file.write(&data) {
+                Ok(written) => assert_eq!(written, data.len(), "short write to file {index}"),
                 Err(error) if error.raw_os_error() == Some(libc::ENOSPC) => {
                     full = true;
                     break;
                 }
-                Err(error) => panic!("file {index} failed without ENOSPC: {error}"),
+                Err(error) => panic!("write to file {index} failed without ENOSPC: {error}"),
             }
+            file.sync_all()
+                .unwrap_or_else(|e| panic!("sync accepted file {index}: {e}"));
+            drop(file);
+            parent
+                .sync_all()
+                .unwrap_or_else(|e| panic!("sync directory after file {index}: {e}"));
+            acknowledged += 1;
             // Compaction at a just-acknowledged commit previously made even
             // statfs and the first acknowledged file inaccessible.
             rustix::fs::statvfs(&pool.mount)
                 .unwrap_or_else(|e| panic!("after {acknowledged} acknowledgements: statvfs: {e}"));
         }
         drop(parent);
+        assert!(full, "the paired members did not reach append exhaustion");
+        // Current Linux loop results are 108 MiB. Allow room for metadata
+        // changes, but catch the old 85–90 MiB asymmetric early refusal.
         assert!(
-            full && acknowledged >= 80,
-            "need real pressure after filling the pool; {acknowledged} MiB acknowledged"
+            acknowledged >= 100,
+            "paired 64 MiB members stranded append space: {acknowledged} MiB acknowledged"
         );
 
         let verify = |mount: &Path, expected: &mut [u8]| {
