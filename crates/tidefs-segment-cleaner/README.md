@@ -13,7 +13,6 @@ segment freeing through receipt-bound reclaim interfaces.
 | `lib.rs` | Core types: `SegmentCleanerService` (IncrementalJob), `SegmentCleanerDriver`, `DeadObjectTracker`, `BackgroundVictimSelector`, `SegmentStore` |
 | `cleaner.rs` | `SegmentCleaner` decision engine: liveness queue management, `CleaningCandidate` schedule planning with age/dead-ratio filters |
 | `scanner.rs` | `SegmentLivenessScanner`: stateful candidate iterator ranking segments by compaction efficiency |
-| `victim.rs` | `VictimSelector`: liveness-ratio victim selection from the reclaim queue |
 | `candidate_selector.rs` | `CandidateSelector`: pin-set-aware candidate selection filtering out segments reachable from pinned traversal roots |
 | `policy.rs` | `CleaningPolicy` (Auto/Deferred/Urgent) with space-pressure selection, `CleanerBackpressure` for write-path throttling, `SegmentScorer` for cost-benefit ranking |
 | `ledger.rs` | `CleanerLedger` with BLAKE3-verified `CleanerLedgerRecord` (magic VCLD, version 1, 80-byte encoded record) for local cleaner progress state |

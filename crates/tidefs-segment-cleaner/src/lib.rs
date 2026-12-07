@@ -42,8 +42,6 @@ use tidefs_types_incremental_job_core::{
     Checkpoint, CursorState, JobError, JobId, JobKind, JobProgress, StepResult, WorkBudget,
 };
 
-mod victim;
-pub use victim::{VictimCandidate, VictimSelector};
 mod candidate_selector;
 mod cleaner;
 pub use candidate_selector::{CandidateSelector, SegmentCandidate};
