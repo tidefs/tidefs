@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Reclaim smoke: deterministic scheduler, batch planning, and completion
-//! accounting checks over `tidefs-reclaim`.
+//! Reclaim smoke: deterministic batch planning and completion accounting
+//! over `tidefs-reclaim`.
 //!
 //! Gated on `feature = "fuse"`.
 
@@ -8,8 +8,8 @@ use crate::smoke::SmokeHarness;
 use crate::trace::TraceEvent;
 use tidefs_local_object_store::device::DiscardCapability;
 use tidefs_reclaim::{
-    plan_reclaim_completion, ReclaimCandidate, ReclaimCompletionOutcome, ReclaimConfig,
-    ReclaimScheduler, ReclaimSegment,
+    plan_reclaim_batch, plan_reclaim_completion, ReclaimCandidate, ReclaimCompletionOutcome,
+    ReclaimConfig, ReclaimSegment,
 };
 
 const SEGMENT_RECLAIM_MATRIX_ROW: SegmentReclaimValidationRow = SegmentReclaimValidationRow {
@@ -368,42 +368,6 @@ pub fn run_reclaim_smoke() -> SmokeHarness {
         batch_size: 2,
         cooldown_segments: 1,
     };
-    let mut scheduler = ReclaimScheduler::new(config.clone());
-
-    record_reclaim_op(&mut h, "scheduler.new", 0, Vec::new());
-    h.assert_ev(
-        "new reclaim scheduler starts inactive",
-        !scheduler.is_active(),
-    );
-    h.assert_eq_ev("new scheduler has zero batches", scheduler.batches(), 0);
-    h.assert_eq_ev(
-        "new scheduler has zero reclaimed segments",
-        scheduler.total_reclaimed(),
-        0,
-    );
-    h.assert_ev(
-        "retired scheduler exposes sentinel waste threshold",
-        scheduler.waste_threshold().is_infinite(),
-    );
-
-    record_reclaim_op(&mut h, "scheduler.activate", 0, Vec::new());
-    scheduler.activate();
-    h.assert_ev(
-        "activated retired scheduler remains inactive",
-        !scheduler.is_active(),
-    );
-    h.assert_ev(
-        "retired scheduler does not authorize reclaim",
-        !scheduler.can_reclaim(10),
-    );
-
-    record_reclaim_op(&mut h, "scheduler.mark_reclaimed", 10, Vec::new());
-    scheduler.mark_reclaimed(10);
-    h.assert_ev(
-        "retired scheduler ignores cooldown authorization",
-        !scheduler.can_reclaim(11),
-    );
-
     let segments = [
         ReclaimSegment::new(1, 80, 20),
         ReclaimSegment::new(2, 25, 75),
@@ -412,13 +376,8 @@ pub fn run_reclaim_smoke() -> SmokeHarness {
         ReclaimSegment::new(5, 5, 15),
     ];
 
-    record_reclaim_op(
-        &mut h,
-        "scheduler.plan_batch",
-        0,
-        encode_segments(&segments),
-    );
-    let plan = scheduler.plan_batch(segments);
+    record_reclaim_op(&mut h, "reclaim.plan_batch", 0, encode_segments(&segments));
+    let plan = plan_reclaim_batch(&config, segments);
     h.assert_eq_ev("batch plan respects configured limit", plan.len(), 2);
     h.assert_eq_ev(
         "batch plan selects partial-live candidates in segment order",
@@ -437,19 +396,6 @@ pub fn run_reclaim_smoke() -> SmokeHarness {
     h.assert_ev(
         "empty segment is excluded from reclaim batch",
         !candidate_ids(&plan.candidates).contains(&4),
-    );
-
-    record_reclaim_op(&mut h, "scheduler.record_batch", 2, Vec::new());
-    scheduler.record_batch(plan.len() as u64);
-    h.assert_eq_ev(
-        "record_batch increments batch count",
-        scheduler.batches(),
-        1,
-    );
-    h.assert_eq_ev(
-        "record_batch accumulates reclaimed segment count",
-        scheduler.total_reclaimed(),
-        2,
     );
 
     let completion_candidates = [
@@ -471,7 +417,7 @@ pub fn run_reclaim_smoke() -> SmokeHarness {
     ];
     record_reclaim_op(
         &mut h,
-        "scheduler.plan_completion",
+        "reclaim.plan_completion",
         0,
         encode_candidates(&completion_candidates),
     );
@@ -508,13 +454,6 @@ pub fn run_reclaim_smoke() -> SmokeHarness {
         "completion sums only successfully reclaimed bytes",
         completion.total_reclaimed_bytes,
         75,
-    );
-
-    record_reclaim_op(&mut h, "scheduler.deactivate", 0, Vec::new());
-    scheduler.deactivate();
-    h.assert_ev(
-        "deactivated reclaim scheduler is inactive",
-        !scheduler.is_active(),
     );
 
     h.scenario_end("reclaim/smoke");

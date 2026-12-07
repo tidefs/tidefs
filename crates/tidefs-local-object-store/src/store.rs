@@ -4,7 +4,7 @@
 //! The [`LocalObjectStore`] struct owns the full lifecycle of durable object
 //! storage: opening (with segment replay), writing new objects through the
 //! [`SegmentBuilder`], flushing segments to disk, serving reads from the
-//! in-memory object index, and reclaiming space via the [`ReclaimScheduler`].
+//! in-memory object index, and reclaiming space through receipt-bound drains.
 //!
 //! # Write path overview
 //!
@@ -68,9 +68,8 @@ use tidefs_durability_layout::DurabilityLayoutV1;
 use tidefs_gc_pin_set::SnapshotExtentPinSet;
 use tidefs_pool_allocator::{PoolAllocator, PoolAllocatorError, SpacePressureEvent};
 use tidefs_reclaim::{
-    ClearanceEvidence, DrainError, GateDecision, GateDenyReason, ReclaimConfig,
-    ReclaimConsumerConfig, ReclaimConsumerService, ReclaimGate, ReclaimReceipt, ReclaimScheduler,
-    SegmentLiveCounts,
+    ClearanceEvidence, DrainError, GateDecision, GateDenyReason, ReclaimConsumerConfig,
+    ReclaimConsumerService, ReclaimGate, ReclaimReceipt, SegmentLiveCounts,
 };
 use tidefs_reclaim_queue_core::{
     BPlusTreeReclaimQueue, DeadObjectReclaimQueue, SegmentLivenessQueue,
@@ -641,7 +640,6 @@ pub struct LocalObjectStore {
     replica_healthy: Vec<bool>,
     last_scrub: Instant,
     pub(crate) fault_injection_config: Option<super::FaultInjectionConfig>,
-    reclaim_scheduler: ReclaimScheduler,
     reclaim_queue: BPlusTreeReclaimQueue,
     dead_object_reclaim_queue: DeadObjectReclaimQueue,
     /// Last queue contents known to have crossed this store's durability
@@ -2400,7 +2398,6 @@ impl LocalObjectStore {
             replica_healthy: Vec::new(),
             last_scrub: Instant::now(),
             fault_injection_config: None,
-            reclaim_scheduler: ReclaimScheduler::new(ReclaimConfig::default()),
             reclaim_queue: BPlusTreeReclaimQueue::default(),
             dead_object_reclaim_queue: DeadObjectReclaimQueue::default(),
             durable_dead_object_reclaim_queue: DeadObjectReclaimQueue::default(),
@@ -2762,7 +2759,6 @@ impl LocalObjectStore {
             segment_record_digests: Vec::new(),
             scrub_cursor,
             suspect_log,
-            reclaim_scheduler: ReclaimScheduler::new(ReclaimConfig::default()),
             reclaim_queue: BPlusTreeReclaimQueue::new(),
             dead_object_reclaim_queue: DeadObjectReclaimQueue::new(),
             durable_dead_object_reclaim_queue: DeadObjectReclaimQueue::new(),
@@ -9256,47 +9252,7 @@ impl LocalObjectStore {
         let completed_segment_id = self.current_segment_id;
         self.current_segment_id = self.allocate_segment_with_drain()?;
         // Check for space pressure transitions and emit warning if pool >= 95% used.
-        let pressure_event = self.check_space_pressure();
-
-        // Background reclaim: manage scheduler state and trigger compaction
-        // when space pressure is active and segment waste exceeds threshold.
-        if self.options.reclaim_enabled {
-            use tidefs_pool_allocator::SpacePressureEvent;
-            match pressure_event {
-                Some(SpacePressureEvent::EnterPressure) => {
-                    self.reclaim_scheduler.activate();
-                }
-                Some(SpacePressureEvent::ExitPressure) => {
-                    self.reclaim_scheduler.deactivate();
-                }
-                None => {}
-            }
-
-            if self.reclaim_scheduler.is_active()
-                && self.reclaim_scheduler.can_reclaim(self.current_segment_id)
-                && self.should_compact(self.reclaim_scheduler.waste_threshold())
-            {
-                // Mark reclaimed before compact_retaining: it calls
-                // rotate_segment internally, and the cooldown guard
-                // prevents the recursive call from re-entering reclaim.
-                self.reclaim_scheduler
-                    .mark_reclaimed(self.current_segment_id);
-                let all_keys: Vec<ObjectKey> = self.index.keys().copied().collect();
-                match self.compact_retaining(&all_keys, &[]) {
-                    Ok(report) => {
-                        self.reclaim_scheduler
-                            .record_batch(report.retired_segments.len() as u64);
-                        if !self.free_map.is_under_pressure() {
-                            self.reclaim_scheduler.deactivate();
-                        }
-                    }
-                    Err(_e) => {
-                        // Compaction failed; deactivate to avoid spinning.
-                        self.reclaim_scheduler.deactivate();
-                    }
-                }
-            }
-        }
+        let _pressure = self.check_space_pressure();
         let new_path = segment_path(&self.segments_dir, self.current_segment_id);
         // Reclaim may hand back an existing segment id; after allocation the
         // file is the new active segment and must start empty.

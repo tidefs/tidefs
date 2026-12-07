@@ -311,94 +311,6 @@ fn compare_reclaim_candidates(left: &ReclaimCandidate, right: &ReclaimCandidate)
         .then_with(|| left.reclaimable_bytes.cmp(&right.reclaimable_bytes))
 }
 
-/// Retired reclaim-local compaction scheduler.
-///
-/// The type is retained as an inert source-compatibility shim for mounted
-/// callers that still carry a field named `ReclaimScheduler`. It deliberately
-/// never enters an active state and never authorizes partial-segment
-/// compaction; the real trigger admission and merge policy live in the
-/// compaction authority.
-#[derive(Debug)]
-pub struct ReclaimScheduler {
-    config: ReclaimConfig,
-    active: bool,
-    /// Compatibility count of segments reported through legacy completion calls.
-    total_reclaimed: u64,
-    /// Compatibility count of legacy completion calls.
-    batches: u64,
-    /// Last segment id recorded through the retired compatibility surface.
-    last_reclaim_at: u64,
-}
-
-impl ReclaimScheduler {
-    /// Create a new reclaim scheduler with the given configuration.
-    pub fn new(config: ReclaimConfig) -> Self {
-        Self {
-            config,
-            active: false,
-            total_reclaimed: 0,
-            batches: 0,
-            last_reclaim_at: 0,
-        }
-    }
-
-    /// Reset compatibility accounting without enabling reclaim-local compaction.
-    pub fn activate(&mut self) {
-        self.active = false;
-        self.total_reclaimed = 0;
-        self.batches = 0;
-        self.last_reclaim_at = 0;
-    }
-
-    /// Keep the retired scheduler inactive.
-    pub fn deactivate(&mut self) {
-        self.active = false;
-    }
-
-    /// Whether the retired scheduler is currently active.
-    pub fn is_active(&self) -> bool {
-        self.active
-    }
-
-    /// Total segments reported through legacy completion calls.
-    pub fn total_reclaimed(&self) -> u64 {
-        self.total_reclaimed
-    }
-
-    /// Number of legacy completion calls recorded.
-    pub fn batches(&self) -> u64 {
-        self.batches
-    }
-
-    /// Record compatibility completion accounting.
-    pub fn record_batch(&mut self, segments_freed: u64) {
-        self.total_reclaimed += segments_freed;
-        self.batches += 1;
-    }
-
-    /// Reclaim no longer authorizes partial-segment compaction.
-    pub fn can_reclaim(&self, current_segment_id: u64) -> bool {
-        let _ = current_segment_id;
-        false
-    }
-
-    /// Record the last segment id observed by the retired compatibility surface.
-    pub fn mark_reclaimed(&mut self, segment_id: u64) {
-        self.last_reclaim_at = segment_id;
-    }
-
-    /// A sentinel threshold that prevents legacy mounted callers from
-    /// triggering reclaim-owned partial-segment compaction.
-    pub fn waste_threshold(&self) -> f64 {
-        f64::INFINITY
-    }
-
-    /// Build a deterministic handoff batch without authorizing compaction.
-    pub fn plan_batch(&self, segments: impl IntoIterator<Item = ReclaimSegment>) -> ReclaimPlan {
-        plan_reclaim_batch(&self.config, segments)
-    }
-}
-
 // =========================================================================
 // Reclaim-queue consumer: drains reclaim-queue entries, groups by segment,
 // computes per-segment liveness, and returns fully-dead segments to the
@@ -1845,63 +1757,11 @@ mod tests {
     use tidefs_types_reclaim_queue_core::QueueFamily;
 
     #[test]
-    fn activate_resets_counters() {
-        let mut s = ReclaimScheduler::new(ReclaimConfig::default());
-        s.record_batch(3);
-        s.activate();
-        assert!(!s.is_active());
-        assert_eq!(s.total_reclaimed(), 0);
-        assert_eq!(s.batches(), 0);
-    }
-
-    #[test]
-    fn deactivate_clears_active() {
-        let mut s = ReclaimScheduler::new(ReclaimConfig::default());
-        s.activate();
-        s.deactivate();
-        assert!(!s.is_active());
-    }
-
-    #[test]
-    fn record_batch_accumulates() {
-        let mut s = ReclaimScheduler::new(ReclaimConfig::default());
-        s.record_batch(5);
-        s.record_batch(3);
-        assert_eq!(s.total_reclaimed(), 8);
-        assert_eq!(s.batches(), 2);
-    }
-
-    #[test]
     fn default_config_values() {
         let c = ReclaimConfig::default();
         assert!((c.waste_threshold - 0.3).abs() < f64::EPSILON);
         assert_eq!(c.batch_size, 8);
         assert_eq!(c.cooldown_segments, 4);
-    }
-
-    #[test]
-    fn retired_scheduler_never_authorizes_compaction() {
-        let mut s = ReclaimScheduler::new(ReclaimConfig::default());
-        s.activate();
-        assert!(!s.is_active());
-        assert!(!s.can_reclaim(100));
-        s.mark_reclaimed(100);
-        assert!(!s.can_reclaim(101));
-        assert!(!s.can_reclaim(103));
-        assert!(!s.can_reclaim(104));
-        assert!(s.waste_threshold().is_infinite());
-    }
-
-    #[test]
-    fn activate_preserves_retired_scheduler_inactive_state() {
-        let mut s = ReclaimScheduler::new(ReclaimConfig::default());
-        s.activate();
-        s.mark_reclaimed(50);
-        assert!(!s.can_reclaim(51));
-        s.activate();
-        assert!(!s.is_active());
-        assert!(!s.can_reclaim(1));
-        assert!(!s.can_reclaim(51));
     }
 
     #[test]
@@ -2037,24 +1897,6 @@ mod tests {
         let plan = plan_reclaim_batch(&config, [ReclaimSegment::new(7, 70, 30)]);
 
         assert_eq!(candidate_ids(&plan), vec![7]);
-    }
-
-    #[test]
-    fn scheduler_plans_candidate_batch_with_own_config() {
-        let scheduler = ReclaimScheduler::new(ReclaimConfig {
-            waste_threshold: 0.4,
-            batch_size: 1,
-            cooldown_segments: 4,
-        });
-
-        let plan = scheduler.plan_batch([
-            ReclaimSegment::new(10, 90, 10),
-            ReclaimSegment::new(11, 20, 80),
-            ReclaimSegment::new(12, 30, 70),
-        ]);
-
-        assert_eq!(candidate_ids(&plan), vec![10]);
-        assert_eq!(plan.total_reclaimable_bytes, 10);
     }
 
     #[test]

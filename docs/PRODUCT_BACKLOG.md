@@ -538,9 +538,9 @@ runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the inert reclaim scheduler and its
-unreachable directory-backed segment-rotation branch. Keep space-pressure
-reporting, reclaim planning and receipt-bound reclaim.
+Removed the retired reclaim scheduler and the unreachable compaction branch
+from directory-backed segment rotation. Space-pressure reporting, reclaim
+planning, and receipt-bound reclaim are unchanged.
 
 Removed the unused compaction liveness setting. Compaction admission still
 uses the explicit write-amplification cap.
