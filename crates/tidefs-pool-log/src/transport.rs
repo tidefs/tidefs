@@ -2,7 +2,7 @@
 //! One authenticated request and one correlated reply per TLS connection.
 //! Addresses route packets; only the pinned leaf and locally enrolled voter
 //! incarnation identify the peer. Neither EOF nor TLS success is a Raft reply.
-mod wire;
+pub(crate) mod wire;
 use crate::{Domain, Types, Voter};
 use openraft::{
     error::{InstallSnapshotError, RPCError, RaftError, Unreachable},

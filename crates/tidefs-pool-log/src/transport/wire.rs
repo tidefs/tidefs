@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Fixed-trio control RPC v1. The caller checks the TLS identity BEFORE `read`.
-use crate::{Domain, Id, Types, E, MAX_BATCH, MAX_ENTRIES, MAX_PAYLOAD};
+use crate::{Domain, Id, Types, E, MAX_BATCH, MAX_PAYLOAD};
 use openraft::{
     raft::{AppendEntriesRequest, AppendEntriesResponse, VoteRequest, VoteResponse},
     CommittedLeaderId, EntryPayload, Membership, Vote,
@@ -138,7 +138,7 @@ impl<'a> Body<'a> {
     fn id(&mut self) -> io::Result<Id> {
         let t = self.num()?;
         let i = self.num()?;
-        if (i == 0) != (t == 0) || i >= MAX_ENTRIES as u64 {
+        if (i == 0) != (t == 0) || i == u64::MAX {
             return Err(bad());
         }
         Ok(Id::new(CommittedLeaderId::new(t, 0), i))
@@ -205,6 +205,56 @@ pub(super) fn get_vote_resp(data: &[u8]) -> io::Result<VoteResponse<u64>> {
     b.done()?;
     Ok(VoteResponse::new(v, last, yes))
 }
+pub(crate) const ENTRY_LIMIT: usize = 16 + 1 + 4 + MAX_PAYLOAD;
+
+pub(crate) fn put_entry(d: &Domain, e: &E, b: &mut Vec<u8>) -> io::Result<()> {
+    if !d.valid_entry(e) {
+        return Err(bad());
+    }
+    id(b, e.log_id);
+    match &e.payload {
+        EntryPayload::Membership(_) => b.push(0),
+        EntryPayload::Blank => b.push(1),
+        EntryPayload::Normal(r) => {
+            b.push(2);
+            b.extend((r.payload.len() as u32).to_le_bytes());
+            b.extend(&r.payload)
+        }
+    }
+    Ok(())
+}
+
+fn entry(d: &Domain, b: &mut Body<'_>) -> io::Result<E> {
+    let i = b.id()?;
+    let payload = match b.byte()? {
+        0 => EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], ())),
+        1 => EntryPayload::Blank,
+        2 => {
+            let len = u32::from_le_bytes(b.take(4)?.try_into().unwrap()) as usize;
+            if len > MAX_PAYLOAD {
+                return Err(bad());
+            }
+            EntryPayload::Normal(crate::Record {
+                domain: d.clone(),
+                payload: b.take(len)?.to_vec(),
+            })
+        }
+        _ => return Err(bad()),
+    };
+    let e = E { log_id: i, payload };
+    if !d.valid_entry(&e) {
+        return Err(bad());
+    }
+    Ok(e)
+}
+
+pub(crate) fn decode_entry(d: &Domain, bytes: &[u8]) -> io::Result<E> {
+    let mut b = Body(bytes);
+    let e = entry(d, &mut b)?;
+    b.done()?;
+    Ok(e)
+}
+
 pub(super) fn append_req(d: &Domain, m: &AppendEntriesRequest<Types>) -> io::Result<Vec<u8>> {
     if m.entries.len() > MAX_BATCH {
         return Err(bad());
@@ -215,19 +265,7 @@ pub(super) fn append_req(d: &Domain, m: &AppendEntriesRequest<Types>) -> io::Res
     opt(&mut b, m.leader_commit);
     b.push(m.entries.len() as u8);
     for e in &m.entries {
-        if !d.valid_entry(e) {
-            return Err(bad());
-        }
-        id(&mut b, e.log_id);
-        match &e.payload {
-            EntryPayload::Membership(_) => b.push(0),
-            EntryPayload::Blank => b.push(1),
-            EntryPayload::Normal(r) => {
-                b.push(2);
-                b.extend((r.payload.len() as u32).to_le_bytes());
-                b.extend(&r.payload)
-            }
-        }
+        put_entry(d, e, &mut b)?;
     }
     Ok(b)
 }
@@ -254,30 +292,12 @@ pub(super) fn get_append(
     let mut entries = Vec::with_capacity(n);
     let mut last = prev;
     for _ in 0..n {
-        let i = b.id()?;
+        let e = entry(d, &mut b)?;
+        let i = e.log_id;
         if i.index != last.map_or(0, |p| p.index + 1)
             || i.leader_id.term > term
             || last.is_some_and(|p| p.leader_id.term > i.leader_id.term)
         {
-            return Err(bad());
-        }
-        let payload = match b.byte()? {
-            0 => EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], ())),
-            1 => EntryPayload::Blank,
-            2 => {
-                let len = u32::from_le_bytes(b.take(4)?.try_into().unwrap()) as usize;
-                if len > MAX_PAYLOAD {
-                    return Err(bad());
-                }
-                EntryPayload::Normal(crate::Record {
-                    domain: d.clone(),
-                    payload: b.take(len)?.to_vec(),
-                })
-            }
-            _ => return Err(bad()),
-        };
-        let e = E { log_id: i, payload };
-        if !d.valid_entry(&e) {
             return Err(bad());
         }
         entries.push(e);

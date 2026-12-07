@@ -8,27 +8,21 @@ use rustix::fs::{flock, FlockOperation};
 use std::{
     fmt::Debug,
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
-    ops::RangeBounds,
+    io::{self, BufReader, Seek, SeekFrom},
+    ops::{Bound, RangeBounds},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+mod journal;
+use journal::{Boundary, Span};
 
-// Reference control lane: deliberately refuse to purge or grow without bound.
-// This rewrites the small whole image; not the production bulk-frame WAL.
-const LIMIT: usize = 8 * 1024 * 1024;
-#[derive(Clone, Serialize, Deserialize)]
-struct Image {
-    domain: Domain,
-    node: u64,
-    vote: Option<Vote<u64>>,
-    committed: Option<Id>,
-    log: Vec<E>,
-}
 struct Disk {
     dir: PathBuf,
     _owner: File,
-    image: Image,
+    entries: File,
+    binding: blake3::Hasher,
+    boundary: Boundary,
+    log: Vec<Span>,
     fenced: bool,
 }
 #[derive(Clone)]
@@ -36,23 +30,68 @@ pub struct LogStore(Arc<Mutex<Disk>>);
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "invalid pool log image or identity",
+        "invalid pool log or voter identity",
     )
 }
 impl Disk {
-    fn save(&self, image: &Image) -> io::Result<()> {
-        let data = serde_json::to_vec(image)?;
-        if data.len() > LIMIT {
-            return Err(io::Error::other("control log full"));
+    fn publish(&mut self, next: Boundary) -> io::Result<()> {
+        if next != self.boundary {
+            next.publish(&self.dir)?;
+            self.boundary = next;
         }
-        let tmp = self.dir.join("image.next");
-        let mut file = File::create(&tmp)?;
-        file.write_all(b"TIDERA01")?;
-        file.write_all(blake3::hash(&data).as_bytes())?;
-        file.write_all(&data)?;
-        file.sync_all()?;
-        fs::rename(tmp, self.dir.join("image"))?;
-        File::open(&self.dir)?.sync_all()
+        Ok(())
+    }
+    fn id_at(&self, index: u64) -> Option<Id> {
+        self.log.get(usize::try_from(index).ok()?).map(|s| s.id)
+    }
+    fn append(&mut self, entries: impl IntoIterator<Item = E>) -> io::Result<()> {
+        let mut offset = self.boundary.end;
+        let mut last = self.log.last().map(|r| r.id);
+        let mut spans = Vec::new();
+        self.entries.seek(SeekFrom::Start(offset))?;
+        for entry in entries {
+            if entry.log_id.index != last.map_or(0, |i| i.index + 1)
+                || last.is_some_and(|i| i.leader_id.term > entry.log_id.leader_id.term)
+            {
+                return Err(invalid());
+            }
+            let row = journal::write(
+                &mut self.entries,
+                &self.binding,
+                &self.boundary.domain,
+                &entry,
+                offset,
+            )?;
+            last = Some(row.id);
+            offset = row.end;
+            spans.push(row);
+        }
+        if !spans.is_empty() {
+            self.entries.sync_data()?;
+            self.publish(Boundary {
+                end: offset,
+                ..self.boundary.clone()
+            })?;
+            self.log.extend(spans);
+        }
+        Ok(())
+    }
+    fn truncate(&mut self, index: u64) -> io::Result<()> {
+        if self.boundary.committed.is_some_and(|c| index <= c.index) {
+            return Err(invalid());
+        }
+        if let Some(row) = usize::try_from(index).ok().and_then(|i| self.log.get(i)) {
+            let row = *row;
+            // Publish the shorter boundary before reclaiming bytes. A crash
+            // between the two cannot expose a suffix a later append replaces.
+            self.publish(Boundary {
+                end: row.start,
+                ..self.boundary.clone()
+            })?;
+            self.log.truncate(index as usize);
+            self.entries.set_len(row.start)?;
+        }
+        Ok(())
     }
 }
 impl LogStore {
@@ -69,89 +108,89 @@ impl LogStore {
             .open(dir.join("owner"))?;
         flock(&owner, FlockOperation::NonBlockingLockExclusive)?;
         owner.sync_all()?;
-        let d = Disk {
-            dir: dir.into(),
-            _owner: owner,
-            image: Image {
-                domain,
-                node,
-                vote: None,
-                committed: None,
-                log: vec![],
-            },
-            fenced: false,
+        let entries = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(dir.join("entries"))?;
+        entries.sync_all()?;
+        let boundary = Boundary {
+            domain,
+            node,
+            vote: None,
+            committed: None,
+            end: 0,
         };
-        d.save(&d.image)?;
+        boundary.publish(dir)?;
         File::open(dir.parent().ok_or_else(invalid)?)?.sync_all()?;
-        Ok(Self(Arc::new(Mutex::new(d))))
+        Ok(Self::opened(dir, owner, entries, boundary, vec![]))
     }
     pub fn reopen_node(dir: &Path, domain: &Domain, node: u64) -> io::Result<Self> {
         let owner = OpenOptions::new().write(true).open(dir.join("owner"))?;
         flock(&owner, FlockOperation::NonBlockingLockExclusive)?;
-        let mut bytes = Vec::new();
-        File::open(dir.join("image"))?
-            .take((LIMIT + 41) as u64)
-            .read_to_end(&mut bytes)?;
-        if !(40..=LIMIT + 40).contains(&bytes.len())
-            || &bytes[..8] != b"TIDERA01"
-            || blake3::hash(&bytes[40..]).as_bytes() != &bytes[8..40]
-        {
+        let boundary = Boundary::read(dir)?;
+        if !(1..=3).contains(&node) || boundary.node != node || &boundary.domain != domain {
             return Err(invalid());
         }
-        let image: Image = serde_json::from_slice(&bytes[40..])?;
-        if !(1..=3).contains(&node)
-            || image.node != node
-            || image.domain != *domain
-            || image.log.len() > MAX_ENTRIES
-            || image
-                .log
-                .windows(2)
-                .any(|p| p[0].log_id.leader_id.term > p[1].log_id.leader_id.term)
-            || image
-                .log
-                .iter()
-                .enumerate()
-                .any(|(i, e)| e.log_id.index != i as u64 || !domain.valid_entry(e))
-            || image
-                .committed
-                .is_some_and(|id| image.log.get(id.index as usize).map(|e| e.log_id) != Some(id))
-        {
+        let mut entries = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.join("entries"))?;
+        if entries.metadata()?.len() < boundary.end {
             return Err(invalid());
         }
-        Ok(Self(Arc::new(Mutex::new(Disk {
+        let binding = boundary.log_binding();
+        let mut input = BufReader::new(&mut entries);
+        let mut log: Vec<Span> = Vec::new();
+        let mut offset = 0;
+        while offset < boundary.end {
+            let (row, _) = journal::read(&mut input, &binding, domain, offset, boundary.end)?;
+            if row.id.index != log.len() as u64
+                || log
+                    .last()
+                    .is_some_and(|prev| prev.id.leader_id.term > row.id.leader_id.term)
+            {
+                return Err(invalid());
+            }
+            offset = row.end;
+            log.push(row);
+        }
+        if boundary.committed.is_some_and(|id| {
+            usize::try_from(id.index)
+                .ok()
+                .and_then(|i| log.get(i))
+                .map(|r| r.id)
+                != Some(id)
+        }) {
+            return Err(invalid());
+        }
+        Ok(Self::opened(dir, owner, entries, boundary, log))
+    }
+    fn opened(dir: &Path, owner: File, entries: File, boundary: Boundary, log: Vec<Span>) -> Self {
+        Self(Arc::new(Mutex::new(Disk {
             dir: dir.into(),
             _owner: owner,
-            image,
+            entries,
+            binding: boundary.log_binding(),
+            boundary,
+            log,
             fenced: false,
-        }))))
+        })))
     }
-    #[allow(clippy::result_large_err)] // Raft storage trait error, returned unchanged
-    fn read<T>(&self, f: impl FnOnce(&Image) -> T) -> Result<T, ErrStore> {
-        let d = self
-            .0
-            .lock()
-            .map_err(|_| failure(ErrorVerb::Read, "poisoned"))?;
+    #[allow(clippy::result_large_err)]
+    fn access<T>(
+        &self,
+        verb: ErrorVerb,
+        f: impl FnOnce(&mut Disk) -> io::Result<T>,
+    ) -> Result<T, ErrStore> {
+        let mut d = self.0.lock().map_err(|_| failure(verb, "poisoned"))?;
         if d.fenced {
-            return Err(failure(ErrorVerb::Read, "fenced"));
+            return Err(failure(verb, "fenced"));
         }
-        Ok(f(&d.image))
-    }
-    #[allow(clippy::result_large_err)] // Raft storage trait error, returned unchanged
-    fn change(&self, f: impl FnOnce(&mut Image) -> io::Result<()>) -> Result<(), ErrStore> {
-        let mut d = self
-            .0
-            .lock()
-            .map_err(|_| failure(ErrorVerb::Write, "poisoned"))?;
-        if d.fenced {
-            return Err(failure(ErrorVerb::Write, "fenced"));
-        }
-        let mut n = d.image.clone();
-        if let Err(e) = f(&mut n).and_then(|_| d.save(&n)) {
+        f(&mut d).map_err(|e| {
             d.fenced = true;
-            return Err(failure(ErrorVerb::Write, e));
-        }
-        d.image = n;
-        Ok(())
+            failure(verb, e)
+        })
     }
 }
 impl RaftLogReader<Types> for LogStore {
@@ -159,11 +198,24 @@ impl RaftLogReader<Types> for LogStore {
         &mut self,
         range: R,
     ) -> Result<Vec<E>, ErrStore> {
-        self.read(|s| {
-            s.log
+        self.access(ErrorVerb::Read, |d| {
+            let start = match range.start_bound() {
+                Bound::Unbounded => 0,
+                Bound::Included(&n) => n,
+                Bound::Excluded(&n) => n.saturating_add(1),
+            };
+            let end = match range.end_bound() {
+                Bound::Unbounded => d.log.len() as u64,
+                Bound::Included(&n) => n.saturating_add(1),
+                Bound::Excluded(&n) => n,
+            }
+            .min(d.log.len() as u64);
+            if start >= end {
+                return Ok(vec![]);
+            }
+            d.log[start as usize..end as usize]
                 .iter()
-                .filter(|e| range.contains(&e.log_id.index))
-                .cloned()
+                .map(|&row| journal::entry_at(&mut d.entries, &d.boundary, &d.binding, row))
                 .collect()
         })
     }
@@ -171,41 +223,48 @@ impl RaftLogReader<Types> for LogStore {
 impl RaftLogStorage<Types> for LogStore {
     type LogReader = Self;
     async fn get_log_state(&mut self) -> Result<LogState<Types>, ErrStore> {
-        self.read(|s| LogState {
-            last_purged_log_id: None,
-            last_log_id: s.log.last().map(|e| e.log_id),
+        self.access(ErrorVerb::Read, |d| {
+            Ok(LogState {
+                last_purged_log_id: None,
+                last_log_id: d.log.last().map(|r| r.id),
+            })
         })
     }
     async fn get_log_reader(&mut self) -> Self {
         self.clone()
     }
-    async fn save_vote(&mut self, v: &Vote<u64>) -> Result<(), ErrStore> {
-        self.change(|s| {
-            if s.vote
+    async fn save_vote(&mut self, vote: &Vote<u64>) -> Result<(), ErrStore> {
+        self.access(ErrorVerb::Write, |d| {
+            if d.boundary
+                .vote
                 .as_ref()
-                .is_some_and(|prev| !(v.partial_cmp(prev).is_some_and(|o| o.is_ge())))
+                .is_some_and(|v| !vote.partial_cmp(v).is_some_and(|o| o.is_ge()))
             {
                 return Err(invalid());
             }
-            s.vote = Some(*v);
-            Ok(())
+            d.publish(Boundary {
+                vote: Some(*vote),
+                ..d.boundary.clone()
+            })
         })
     }
     async fn read_vote(&mut self) -> Result<Option<Vote<u64>>, ErrStore> {
-        self.read(|s| s.vote)
+        self.access(ErrorVerb::Read, |d| Ok(d.boundary.vote))
     }
     async fn read_committed(&mut self) -> Result<Option<Id>, ErrStore> {
-        self.read(|s| s.committed)
+        self.access(ErrorVerb::Read, |d| Ok(d.boundary.committed))
     }
     async fn save_committed(&mut self, id: Option<Id>) -> Result<(), ErrStore> {
-        self.change(|s| {
-            if s.committed.map(|i| i.index) > id.map(|i| i.index)
-                || id.is_some_and(|i| s.log.get(i.index as usize).map(|e| e.log_id) != Some(i))
+        self.access(ErrorVerb::Write, |d| {
+            if d.boundary.committed.map(|i| i.index) > id.map(|i| i.index)
+                || id.is_some_and(|i| d.id_at(i.index) != Some(i))
             {
                 return Err(invalid());
             }
-            s.committed = id;
-            Ok(())
+            d.publish(Boundary {
+                committed: id,
+                ..d.boundary.clone()
+            })
         })
     }
     async fn append<I>(&mut self, entries: I, cb: LogFlushed<Types>) -> Result<(), ErrStore>
@@ -213,22 +272,7 @@ impl RaftLogStorage<Types> for LogStore {
         I: IntoIterator<Item = E> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
-        let res = self.change(|s| {
-            for e in entries {
-                if e.log_id.index != s.log.len() as u64 || s.log.len() >= MAX_ENTRIES {
-                    return Err(invalid());
-                }
-                if !s.domain.valid_entry(&e)
-                    || s.log
-                        .last()
-                        .is_some_and(|p| p.log_id.leader_id.term > e.log_id.leader_id.term)
-                {
-                    return Err(invalid());
-                }
-                s.log.push(e);
-            }
-            Ok(())
-        });
+        let res = self.access(ErrorVerb::Write, |d| d.append(entries));
         cb.log_io_completed(
             res.as_ref()
                 .map(|_| ())
@@ -237,13 +281,7 @@ impl RaftLogStorage<Types> for LogStore {
         res
     }
     async fn truncate(&mut self, id: Id) -> Result<(), ErrStore> {
-        self.change(|s| {
-            if s.committed.is_some_and(|c| id.index <= c.index) {
-                return Err(invalid());
-            }
-            s.log.truncate(id.index as usize);
-            Ok(())
-        })
+        self.access(ErrorVerb::Delete, |d| d.truncate(id.index))
     }
     async fn purge(&mut self, _: Id) -> Result<(), ErrStore> {
         Err(failure(
@@ -258,6 +296,68 @@ mod tests {
     use super::*;
     use openraft::{storage::RaftLogStorageExt, CommittedLeaderId, EntryPayload, Membership};
     use std::collections::BTreeSet;
+
+    #[tokio::test]
+    async fn unpublished_tail_never_replaces_published_prefix() {
+        use std::io::Write;
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("voter");
+        let domain = Domain::empty_volume([11; 16], [12; 16]);
+        let mut s = LogStore::create_node(&dir, domain.clone(), 1).unwrap();
+        let id = |term, index| Id::new(CommittedLeaderId::new(term, 0), index);
+        s.blocking_append([
+            E {
+                log_id: id(0, 0),
+                payload: EntryPayload::Membership(Membership::new(
+                    vec![BTreeSet::from([1, 2, 3])],
+                    (),
+                )),
+            },
+            E {
+                log_id: id(1, 1),
+                payload: EntryPayload::Blank,
+            },
+        ])
+        .await
+        .unwrap();
+        s.save_committed(Some(id(1, 1))).await.unwrap();
+        let tail = Boundary::read(&dir).unwrap().end;
+        fs::create_dir(dir.join("image.next")).unwrap();
+        assert!(s
+            .blocking_append([E {
+                log_id: id(2, 2),
+                payload: EntryPayload::Blank
+            }])
+            .await
+            .is_err());
+        assert!(s.read_committed().await.is_err());
+        drop(s);
+        assert!(fs::metadata(dir.join("entries")).unwrap().len() > tail);
+        fs::remove_dir(dir.join("image.next")).unwrap();
+
+        let mut s = LogStore::reopen_node(&dir, &domain, 1).unwrap();
+        assert_eq!(s.get_log_state().await.unwrap().last_log_id, Some(id(1, 1)));
+        s.blocking_append([E {
+            log_id: id(3, 2),
+            payload: EntryPayload::Blank,
+        }])
+        .await
+        .unwrap();
+        s.save_committed(Some(id(3, 2))).await.unwrap();
+        assert_eq!(
+            s.try_get_log_entries(2..).await.unwrap()[0].log_id,
+            id(3, 2)
+        );
+        drop(s);
+
+        let path = dir.join("entries");
+        let mut log = OpenOptions::new().write(true).open(path).unwrap();
+        log.seek(SeekFrom::Start(tail + 4)).unwrap();
+        log.write_all(&[0; 32]).unwrap();
+        log.sync_all().unwrap();
+        assert!(LogStore::reopen_node(&dir, &domain, 1).is_err());
+    }
+
     #[tokio::test]
     async fn truncate_only_the_uncommitted_suffix_and_fence_on_uncertain_io() {
         let t = tempfile::tempdir().unwrap();

@@ -10,7 +10,6 @@ mod volume;
 pub mod write_rpc;
 pub use volume::{PendingWrite, WriteReply, WriteRequest, VOLUME_BYTES};
 const MAX_BATCH: usize = 16;
-const MAX_ENTRIES: usize = 1024;
 const MAX_PAYLOAD: usize = 20 * 1024;
 mod disk;
 mod machine;
@@ -32,6 +31,9 @@ pub struct Record {
 }
 impl Domain {
     fn valid_entry(&self, e: &E) -> bool {
+        if e.log_id.index == u64::MAX {
+            return false;
+        }
         match &e.payload {
             openraft::EntryPayload::Membership(m) => {
                 e.log_id.index == 0

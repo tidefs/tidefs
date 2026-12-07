@@ -57,10 +57,14 @@ impl Voter {
     ) -> io::Result<Self> {
         let applied = Machine::from_genesis(domain.clone());
         let config = Config {
-            // Independent tick cadences in the fixed trio avoid synchronized
-            // re-elections after a split vote. Election/lease bounds stay equal.
-            heartbeat_interval: [22, 34, 46][node as usize - 1],
+            // OpenRaft 0.9 also uses this interval as the deadline for a
+            // complete TLS AppendEntries, including the follower's durable sync.
+            heartbeat_interval: [100, 120, 140][node as usize - 1],
+            election_timeout_min: 420,
+            election_timeout_max: 720,
             max_payload_entries: crate::MAX_BATCH as u64,
+            // This log retains every prefix; no snapshot is available to send.
+            replication_lag_threshold: u64::MAX,
             snapshot_policy: SnapshotPolicy::Never,
             ..Config::default()
         }
