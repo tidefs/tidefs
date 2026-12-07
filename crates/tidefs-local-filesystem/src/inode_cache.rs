@@ -37,13 +37,13 @@ use crate::types::*;
 //   B2  – ghost (inode_id, weight) for entries evicted from T2
 
 /// A cached inode entry: the inode record and optionally its directory listing.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct CachedInode {
     pub inode: InodeRecord,
     pub directory: Option<BTreeMap<Vec<u8>, NamespaceEntry>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct ArcEntry {
     inode_id: InodeId,
     cached: CachedInode,
@@ -358,8 +358,8 @@ impl InodeCache {
     }
 
     // ── Public API ──────────────────────────────────────────────────────
-    #[allow(dead_code)] // INTENT: inode cache types for planned hot-inode lookup acceleration
-    pub(crate) fn get(&mut self, inode_id: InodeId) -> Option<CachedInode> {
+    /// Promote a cache hit and let the caller copy only the fields it needs.
+    pub(crate) fn get(&mut self, inode_id: InodeId) -> Option<&CachedInode> {
         let now = self.next_counter();
 
         if let Some(idx) = self.t1.iter().position(|e| e.inode_id == inode_id) {
@@ -367,9 +367,8 @@ impl InodeCache {
             entry.header.last_hit_counter = now;
             self.t1_hits = self.t1_hits.saturating_add(1);
             self.hits = self.hits.saturating_add(1);
-            let cached = entry.cached.clone();
             self.t2.insert(0, entry);
-            return Some(cached);
+            return Some(&self.t2[0].cached);
         }
 
         if let Some(idx) = self.t2.iter().position(|e| e.inode_id == inode_id) {
@@ -377,9 +376,8 @@ impl InodeCache {
             entry.header.last_hit_counter = now;
             self.t2_hits = self.t2_hits.saturating_add(1);
             self.hits = self.hits.saturating_add(1);
-            let cached = entry.cached.clone();
             self.t2.insert(0, entry);
-            return Some(cached);
+            return Some(&self.t2[0].cached);
         }
 
         if let Some(idx) = self.b1.iter().position(|(k, _w)| *k == inode_id) {

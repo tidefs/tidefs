@@ -10134,7 +10134,7 @@ impl PoolDatasetOwner {
             return record.clone();
         }
         if let Some(cached) = self.filesystem.inode_cache.borrow_mut().get(inode_id) {
-            return cached.inode;
+            return cached.inode.clone();
         }
         adjusted_record.clone()
     }
@@ -10147,7 +10147,7 @@ impl PoolDatasetOwner {
             return Ok(record.clone());
         }
         if let Some(cached) = self.filesystem.inode_cache.borrow_mut().get(inode_id) {
-            return Ok(cached.inode);
+            return Ok(cached.inode.clone());
         }
         if !self.filesystem.state.known_inode_ids.contains(&inode_id) && inode_id != ROOT_INODE_ID {
             return Err(FileSystemError::CorruptState {
@@ -16948,7 +16948,7 @@ impl PoolDatasetOwner {
     fn inode(&self, inode_id: InodeId) -> Result<InodeRecord> {
         // 1. Check ARC metadata cache.
         if let Some(cached) = self.filesystem.inode_cache.borrow_mut().get(inode_id) {
-            return Ok(self.adjust_for_write_buffer(inode_id, cached.inode));
+            return Ok(self.adjust_for_write_buffer(inode_id, cached.inode.clone()));
         }
         // 2. Check in-memory BTreeMap (holds inodes loaded during writes).
         if let Some(inode) = self.filesystem.state.inodes.get(&inode_id) {
@@ -17058,8 +17058,8 @@ impl PoolDatasetOwner {
     ) -> Result<BTreeMap<Vec<u8>, NamespaceEntry>> {
         // Check ARC cache first.
         if let Some(cached) = self.filesystem.inode_cache.borrow_mut().get(inode_id) {
-            if let Some(dir) = cached.directory {
-                return Ok(dir);
+            if let Some(dir) = &cached.directory {
+                return Ok(dir.clone());
             }
         }
         // Check in-memory BTreeMap.
@@ -17084,8 +17084,8 @@ impl PoolDatasetOwner {
             });
         }
         if let Some(cached) = self.filesystem.inode_cache.borrow_mut().get(inode_id) {
-            if let Some(dir) = cached.directory {
-                return Ok(dir);
+            if let Some(dir) = &cached.directory {
+                return Ok(dir.clone());
             }
         }
         Err(FileSystemError::NotDirectory {
