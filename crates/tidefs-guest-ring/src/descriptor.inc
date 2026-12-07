@@ -1,0 +1,1 @@
+match (first, more, writable) { (true, true, false) if len == 16 => Some(Role::Header), (false, true, false) if len > 0 => Some(Role::InputData), (false, true, true) if len > 0 => Some(Role::OutputData), (false, false, true) if len == 1 => Some(Role::Status), _ => None, }

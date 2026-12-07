@@ -1,0 +1,22 @@
+[package]
+name = "tidefs-guest-block"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+authors.workspace = true
+description = "Single-queue vhost-user export of a verified canonical TideFS volume"
+
+[dependencies]
+tidefs-local-member = { path = "../tidefs-local-member" }
+rustix = { version = "1", features = ["net", "event", "process", "time"] }
+vm-memory = { version = "=0.18.0", default-features = false, features = ["backend-mmap"] }
+tidefs-guest-ring = { path = "../tidefs-guest-ring" }
+tidefs-guest-volume = { path = "../tidefs-guest-volume" }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -62,6 +62,15 @@ pub enum PoolCommand {
         /// Allow regular files as pool devices (development only)
         #[arg(long = "file-devices", hide = true)]
         file_devices: bool,
+
+        /// Create a canonical pool on one new file. Pool and member IDs are 32 hex digits.
+        /// Requires --file-devices and --member-bytes. Never formats an existing path.
+        #[arg(long, requires_all = ["file_devices", "member_bytes"], conflicts_with_all = ["redundancy", "feature_flags", "encryption_envelope"])]
+        canonical_member: Option<String>,
+
+        /// Exact new member file size in bytes, including both label areas.
+        #[arg(long, requires = "canonical_member")]
+        member_bytes: Option<u64>,
     },
 
     /// Scan devices for pool labels (discovery)
@@ -69,6 +78,10 @@ pub enum PoolCommand {
         /// Devices to scan for pool labels
         #[arg(short = 'd', long = "devices", required = true, num_args = 1..)]
         devices: Vec<PathBuf>,
+
+        /// Read both canonical identity labels; does not verify roots or import a member.
+        #[arg(long)]
+        canonical: bool,
 
         /// Output as JSON
         #[arg(long = "json")]
@@ -88,6 +101,18 @@ pub enum PoolCommand {
         #[arg(short = 'd', long = "devices", num_args = 1..)]
         devices: Option<Vec<PathBuf>>,
 
+        /// Inspect an offline canonical member file; pool name must be its 32-hex ID.
+        #[arg(long, requires = "devices")]
+        canonical_member: Option<String>,
+        /// Reject a selected root older than this independently known generation.
+        #[arg(long, requires = "canonical_member")]
+        minimum_generation: Option<u64>,
+        /// Confirm that the selected canonical root matches this inspected digest.
+        #[arg(long, requires = "canonical_member")]
+        expected_root_digest: Option<blake3::Hash>,
+        /// Scan the canonical free suffix for abandoned writes and calculate takeover space.
+        #[arg(long, requires = "canonical_member")]
+        check_append_space: bool,
         /// Output as JSON
         #[arg(long = "json")]
         json: bool,
@@ -163,6 +188,19 @@ pub enum PoolCommand {
     Mount {
         /// Pool name
         pool_name: String,
+
+        /// Mount one canonical member. Pool and --filesystem are raw 32-hex IDs.
+        #[arg(long, requires_all=["devices","filesystem"], conflicts_with_all=["rebuild_only","relatime","encryption_envelope","encryption_passphrase","encryption_salt"])]
+        canonical_member: Option<String>,
+        /// Mount the bounded canonical filesystem for exclusive editing.
+        #[arg(long, requires = "canonical_member", conflicts_with = "read_only")]
+        canonical_edit: bool,
+        /// Refuse a recovered canonical root below this independently known generation.
+        #[arg(long, requires = "canonical_member")]
+        minimum_generation: Option<u64>,
+        /// Require this pool-status root_digest before exposing a view or taking ownership.
+        #[arg(long, requires = "canonical_member")]
+        expected_root_digest: Option<blake3::Hash>,
 
         /// Mountpoint directory
         mountpoint: PathBuf,
@@ -325,11 +363,23 @@ pub enum PoolCommand {
         json: bool,
     },
 
-    /// Repair one receipt-authorized corrupt replica through the live Pool owner
+    /// Repair a replica through its live owner, or root descriptor copies on an offline canonical member
     Repair {
-        /// Pool name. A reachable local-mounted owner is required.
+        /// Pool name, or its 32-digit hexadecimal ID for canonical descriptor repair
         #[arg(value_parser = parse_pool_name)]
         pool: String,
+
+        /// Repair root descriptors only, on one offline canonical member with this 32-hex ID.
+        #[arg(long, requires_all = ["devices", "expected_root_digest"])]
+        canonical_member: Option<String>,
+
+        /// Path of the regular file holding that member.
+        #[arg(short = 'd', long = "devices", requires = "canonical_member")]
+        devices: Option<PathBuf>,
+
+        /// Exact 64-hex digest of the root to preserve, as reported by pool status.
+        #[arg(long, requires = "canonical_member")]
+        expected_root_digest: Option<blake3::Hash>,
 
         /// Output the completed or refused repair report as JSON
         #[arg(long = "json")]
@@ -408,15 +458,33 @@ pub fn handle_pool(cmd: PoolCommand) {
             encryption_envelope,
             json,
             file_devices,
-        } => handle_pool_create(
-            pool_name,
-            devices,
-            redundancy,
-            feature_flags,
-            encryption_envelope,
-            json,
-            file_devices,
-        ),
+            canonical_member,
+            member_bytes,
+        } => {
+            let _guard = super::authz::require_local_only("pool create");
+            if let Some(member) = canonical_member {
+                if let Err(e) = create_canonical_member(
+                    &pool_name,
+                    &member,
+                    &devices,
+                    member_bytes.expect("required by clap"),
+                    json,
+                ) {
+                    eprintln!("tidefsctl pool create: {e}");
+                    process::exit(1);
+                }
+            } else {
+                handle_pool_create(
+                    pool_name,
+                    devices,
+                    redundancy,
+                    feature_flags,
+                    encryption_envelope,
+                    json,
+                    file_devices,
+                )
+            }
+        }
 
         PoolCommand::Import {
             pool_name,
@@ -436,9 +504,45 @@ pub fn handle_pool(cmd: PoolCommand) {
         PoolCommand::Status {
             pool_name,
             devices,
+            canonical_member,
+            minimum_generation,
+            expected_root_digest,
+            check_append_space,
             json,
-        } => handle_pool_status(pool_name, devices, json),
-        PoolCommand::Scan { devices, json } => handle_pool_scan(devices, json),
+        } => {
+            if let Some(member) = canonical_member {
+                if let Err(e) = canonical_status(
+                    &pool_name,
+                    &member,
+                    devices.as_deref().unwrap_or(&[]),
+                    tidefs_local_member::RootExpectation {
+                        minimum_generation: minimum_generation.unwrap_or(0),
+                        expected_digest: expected_root_digest.map(|d| *d.as_bytes()),
+                    },
+                    check_append_space,
+                    json,
+                ) {
+                    eprintln!("tidefsctl pool status: {e}");
+                    process::exit(1);
+                }
+            } else {
+                handle_pool_status(pool_name, devices, json)
+            }
+        }
+        PoolCommand::Scan {
+            devices,
+            canonical,
+            json,
+        } => {
+            if canonical {
+                if let Err(e) = scan_canonical_labels(&devices, json) {
+                    eprintln!("tidefsctl pool scan: {e}");
+                    process::exit(1);
+                }
+            } else {
+                handle_pool_scan(devices, json)
+            }
+        }
         PoolCommand::List => handle_removed_pool_list(),
         PoolCommand::Export {
             pool_name,
@@ -453,6 +557,10 @@ pub fn handle_pool(cmd: PoolCommand) {
             json,
         } => handle_pool_destroy(pool_name, devices, force, zero_superblock, json),
         PoolCommand::Mount {
+            canonical_member,
+            canonical_edit,
+            minimum_generation,
+            expected_root_digest,
             pool_name,
             mountpoint,
             read_only,
@@ -483,6 +591,59 @@ pub fn handle_pool(cmd: PoolCommand) {
             #[cfg(feature = "cluster")]
             cluster_trusted_vfs_rpc_peer_identity,
         } => {
+            // Never ignore an explicit root precondition on another mount path.
+            if expected_root_digest.is_some() && canonical_member.is_none() {
+                eprintln!("tidefsctl: --expected-root-digest requires --canonical-member");
+                process::exit(1);
+            }
+            if let Some(member_id) = canonical_member {
+                let result = (|| -> Result<(), String> {
+                    #[cfg(feature = "cluster")]
+                    if cluster
+                        || cluster_client
+                        || cluster_authority_addr.is_some()
+                        || !cluster_vfs_rpc_addr.is_empty()
+                        || cluster_pool_guid.is_some()
+                        || cluster_vfs_rpc_bind.is_some()
+                        || cluster_node_credential.is_some()
+                        || cluster_trusted_authority_identity.is_some()
+                        || !cluster_trusted_vfs_rpc_peer_identity.is_empty()
+                    {
+                        return Err("canonical mount cannot attach a cluster".into());
+                    }
+                    if read_only == canonical_edit
+                        || rebuild_only
+                        || relatime
+                        || runtime != Default::default()
+                        || encryption_envelope.is_some()
+                        || encryption_passphrase.is_some()
+                        || encryption_salt.is_some()
+                    {
+                        return Err("choose --read-only or --canonical-edit; other runtime and encryption options are not admitted".into());
+                    }
+                    let Some([path]) = devices.as_deref() else {
+                        return Err("canonical mount requires exactly one --devices path".into());
+                    };
+                    let config = tidefs_posix_filesystem_adapter_daemon::CanonicalMount::new(
+                        path.clone(),
+                        mountpoint.clone(),
+                        &pool_name,
+                        &member_id,
+                        &filesystem,
+                        tidefs_local_member::RootExpectation {
+                            minimum_generation: minimum_generation.unwrap_or(0),
+                            expected_digest: expected_root_digest.map(|d| *d.as_bytes()),
+                        },
+                        canonical_edit,
+                    )?;
+                    tidefs_posix_filesystem_adapter_daemon::run_mount(config)
+                })();
+                if let Err(e) = result {
+                    eprintln!("tidefsctl: {e}");
+                    process::exit(1);
+                }
+                return;
+            }
             crate::commands::mount::handle_mount(crate::commands::mount::PoolMountArgs {
                 pool_name,
                 mount_point: mountpoint,
@@ -526,7 +687,31 @@ pub fn handle_pool(cmd: PoolCommand) {
             handle_pool_integrity_check(pool, backing_dir, json, max_records, max_bytes, devices);
         }
         PoolCommand::Scrub { pool, json } => handle_pool_scrub(pool, json),
-        PoolCommand::Repair { pool, json } => handle_pool_repair(pool, json),
+        PoolCommand::Repair {
+            pool,
+            canonical_member,
+            devices,
+            expected_root_digest,
+            json,
+        } => {
+            let _guard = super::authz::require_local_only("pool repair");
+            let result = match (canonical_member, devices, expected_root_digest) {
+                (Some(member), Some(path), Some(digest)) => {
+                    repair_canonical_roots(&pool, &member, &path, digest, json)
+                }
+                (None, None, None) => super::live_owner::route_unique_reachable_owner_with_format(
+                    "pool", "repair", &pool, json,
+                ),
+                _ => Err(
+                    "canonical repair requires a member ID, file path and expected root digest"
+                        .into(),
+                ),
+            };
+            if let Err(e) = result {
+                eprintln!("tidefsctl pool repair: {e}");
+                process::exit(1);
+            }
+        }
         PoolCommand::RotateKey(args) => super::dataset::handle_pool_rotate_key(args),
         PoolCommand::Get {
             property,
@@ -550,9 +735,29 @@ fn handle_pool_scrub(pool: String, json: bool) -> ! {
     super::live_owner::route_with_format("pool", "scrub", &pool, json)
 }
 
-fn handle_pool_repair(pool: String, json: bool) -> ! {
-    let _guard = super::authz::require_local_only("pool repair");
-    super::live_owner::route_unique_reachable_owner_with_format("pool", "repair", &pool, json)
+fn repair_canonical_roots(
+    pool: &str,
+    member: &str,
+    path: &std::path::Path,
+    digest: blake3::Hash,
+    json: bool,
+) -> Result<(), String> {
+    use tidefs_local_member::{LocalPool, MemberIdentity};
+    let id = MemberIdentity {
+        pool: canonical_id(pool)?,
+        member: canonical_id(member)?,
+    };
+    let (stamp, repaired) =
+        LocalPool::repair_root_copies(path, id, *digest.as_bytes()).map_err(|e| e.to_string())?;
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"format":"canonical-member-v1", "pool_id":canonical_hex(id.pool), "member_id":canonical_hex(id.member), "generation":stamp.generation.get(), "root_digest":digest.to_hex().as_str(), "repaired_root_copies":repaired})
+        );
+    } else {
+        println!("Repaired {repaired} root descriptor copies on member {member}; preserved generation {} ({digest})", stamp.generation);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -569,8 +774,6 @@ fn handle_pool_create(
     json: bool,
     file_devices: bool,
 ) {
-    let _guard = super::authz::require_local_only("pool create");
-
     // encryption is a pool-level feature; all other feature flags are
     // per-filesystem (set via `tidefsctl filesystem set-strategy`).
     let encrypt_pool = feature_flags.contains("encryption");
@@ -916,6 +1119,39 @@ fn pool_scan_capability_lines(entry: &tidefs_pool_scan::DeviceScanEntry) -> [Str
         ),
         format!("discard_capability={}", entry.discard_capability.as_str()),
     ]
+}
+
+fn scan_canonical_labels(devices: &[PathBuf], json: bool) -> Result<(), String> {
+    use tidefs_local_member::MemberReader;
+    // Do not emit a partial inventory if a later path cannot be identified.
+    let rows = devices
+        .iter()
+        .map(|path| {
+            let id = MemberReader::scan_identity(path).map_err(|e| format!("{path:?}: {e}"))?;
+            Ok::<_, String>((path, canonical_hex(id.pool), canonical_hex(id.member)))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if json {
+        let devices = rows
+            .into_iter()
+            .map(|(path, pool, member)| {
+                let path = path.to_str().ok_or_else(|| {
+                    format!("{path:?}: cannot represent a non-UTF-8 path in JSON")
+                })?;
+                Ok::<_, String>(serde_json::json!({"path":path,"pool_id":pool,"member_id":member}))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        println!(
+            "{}",
+            serde_json::json!({"format":"canonical-member-v1","verification":"identity-labels-only","devices":devices})
+        );
+    } else {
+        println!("Canonical identity labels (roots not checked):");
+        for (path, pool, member) in rows {
+            println!("  {path:?}: pool {pool}, member {member}");
+        }
+    }
+    Ok(())
 }
 
 fn handle_pool_scan(devices: Vec<PathBuf>, json: bool) {
@@ -2076,6 +2312,49 @@ mod tests {
     }
 
     #[test]
+    fn mount_expected_root_requires_canonical_member_and_valid_digest() {
+        use clap::Parser;
+        let hex = "aa".repeat(32);
+        let parse = |mode, digest| {
+            PoolCommand::try_parse_from([
+                "pool",
+                "mount",
+                "tank",
+                "/point",
+                mode,
+                "--expected-root-digest",
+                digest,
+                "--canonical-member",
+                "aa",
+                "--filesystem",
+                "bb",
+                "--devices",
+                "member",
+            ])
+        };
+        assert!(
+            matches!(parse("--read-only", &hex), Ok(PoolCommand::Mount { canonical_edit:false, expected_root_digest:Some(d), .. }) if *d.as_bytes()==[0xaa;32])
+        );
+        assert!(PoolCommand::try_parse_from([
+            "pool",
+            "mount",
+            "tank",
+            "/point",
+            "--read-only",
+            "--expected-root-digest",
+            &hex
+        ])
+        .is_err());
+        let nonhex = "g0".repeat(32);
+        for bad in ["", "00", nonhex.as_str()] {
+            assert!(parse("--canonical-edit", bad).is_err());
+        }
+        assert!(
+            matches!(parse("--canonical-edit",&hex),Ok(PoolCommand::Mount{canonical_edit:true,expected_root_digest:Some(d),..}) if *d.as_bytes()==[0xaa;32])
+        );
+    }
+
+    #[test]
     fn pool_list_is_hidden_removed_surface_with_clear_error() {
         use clap::Parser;
         let cmd = PoolCommand::try_parse_from(["pool", "list"]).expect("parse hidden removal");
@@ -2308,7 +2587,185 @@ mod tests {
             .expect("parse pool repair");
         assert!(matches!(
             command,
-            PoolCommand::Repair { pool, json: true } if pool == "tank"
+            PoolCommand::Repair { pool, json: true, canonical_member: None, .. } if pool == "tank"
         ));
     }
+}
+
+fn create_canonical_member(
+    pool: &str,
+    member: &str,
+    devices: &[PathBuf],
+    size: u64,
+    json: bool,
+) -> Result<(), String> {
+    use tidefs_local_member::{LocalPool, MemberIdentity};
+    let [path] = devices else {
+        return Err("canonical create requires exactly one new member path".into());
+    };
+    let id = MemberIdentity {
+        pool: canonical_id(pool)?,
+        member: canonical_id(member)?,
+    };
+    let owner = LocalPool::create_new(path, id, size).map_err(|e| e.to_string())?;
+    let stamp = owner.view().map_err(|e| e.to_string())?.stamp();
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "format": "canonical-member-v1", "pool_id": pool.to_ascii_lowercase(),
+                "member_id": member.to_ascii_lowercase(), "member_bytes": size,
+                "generation": stamp.generation.get(), "root_digest": blake3::Hash::from_bytes(stamp.digest).to_hex().as_str()
+            })
+        );
+    } else {
+        println!(
+            "Created canonical pool {pool} on member {member} ({size} bytes), generation {}",
+            stamp.generation
+        );
+    }
+    Ok(())
+}
+
+fn canonical_status(
+    pool: &str,
+    member: &str,
+    devices: &[PathBuf],
+    expectation: tidefs_local_member::RootExpectation,
+    check_append_space: bool,
+    json: bool,
+) -> Result<(), String> {
+    use tidefs_local_member::{DatasetInventory, MemberIdentity, MemberReader, RootCopy};
+    let [path] = devices else {
+        return Err("canonical status requires exactly one member path".into());
+    };
+    let id = MemberIdentity {
+        pool: canonical_id(pool)?,
+        member: canonical_id(member)?,
+    };
+    let reader = MemberReader::open(path, id).map_err(|e| e.to_string())?;
+    let view = reader
+        .inspect_inventory(expectation, check_append_space)
+        .map_err(|e| e.to_string())?;
+    let recovery = view.recovery;
+    fn slot(copy: RootCopy) -> serde_json::Value {
+        match copy {
+            RootCopy::Blank => serde_json::json!({"state":"blank"}),
+            RootCopy::Damaged => serde_json::json!({"state":"damaged"}),
+            RootCopy::Valid(g) => serde_json::json!({"state":"valid","generation":g.get()}),
+        }
+    }
+    let stamp = view.stamp;
+    let digest = blake3::Hash::from_bytes(stamp.digest).to_hex();
+    let pairs = view.pairs;
+    let missing = view.missing_root_copies;
+    let datasets = view
+        .datasets
+        .into_iter()
+        .map(|(id, spec)| (canonical_hex(id.0), spec));
+    if json {
+        let rows: Vec<_> = datasets.map(|(id, spec)| match spec {
+            DatasetInventory::Filesystem { names, files, logical_bytes } => serde_json::json!({
+                "dataset_id":id,"type":"filesystem","filesystem_names":names,
+                "filesystem_files":files,"filesystem_logical_bytes":logical_bytes
+            }),
+            DatasetInventory::Volume { capacity, mapped_bytes, hole_bytes } => serde_json::json!({"dataset_id":id,"type":"volume","volume_capacity_bytes":capacity,"volume_mapped_bytes":mapped_bytes,"volume_hole_bytes":hole_bytes}),
+        }).collect();
+        let retired:Vec<_>=view.retired.iter().map(|(id,r)|serde_json::json!({"dataset_id":canonical_hex(id.0),"type":r.kind.name(),"generation":r.generation.get(),"transition_observed":r.transition_observed})).collect();
+        let slots: Vec<_> = pairs.into_iter().enumerate().map(|(parity,p)| {
+            serde_json::json!({"parity":parity, "primary":slot(p.primary), "backup":slot(p.backup)})
+        }).collect();
+        let repair = match missing {
+            Some(0) => serde_json::json!({"state":"not-needed","copies":0}),
+            Some(n) => serde_json::json!({"state":"copies-missing","copies":n}),
+            None => serde_json::json!({"state":"rotation-in-progress"}),
+        };
+        let mut report = serde_json::json!({
+            "format":"canonical-member-v1",
+            "pool_id":pool.to_ascii_lowercase(), "member_id":member.to_ascii_lowercase(),
+            "generation":stamp.generation.get(), "root_digest":digest.as_str(),
+            "root_copies_match":missing == Some(0), "root_slots":slots, "root_copy_repair":repair,
+            "member_bytes":view.member_bytes, "committed_append_bytes":view.remaining_append_bytes, "datasets":rows,"retired_datasets":retired
+        });
+        if let Some(space) = recovery {
+            report["append_recovery"] = serde_json::json!({
+                "abandoned_prefix_bytes":space.abandoned_prefix_bytes,
+                "post_takeover_append_bytes":space.post_takeover_append_bytes,
+            });
+        }
+        println!("{report}");
+    } else {
+        println!("Canonical member {member} of pool {pool} (offline, read-only)\nVerified generation: {}\nRoot digest: {}",stamp.generation,digest);
+        println!(
+            "Member size: {} bytes\nCommitted append space: {} bytes (before writable recovery)",
+            view.member_bytes, view.remaining_append_bytes
+        );
+        if let Some(space) = recovery {
+            println!("Abandoned prefix: {} bytes", space.abandoned_prefix_bytes);
+            match space.post_takeover_append_bytes {
+                Some(n) => println!("Append space after takeover: {n} bytes (space check only)"),
+                None => println!("No room for the takeover allocator"),
+            }
+        }
+        println!("Datasets: {}", datasets.len());
+        for (id, spec) in datasets {
+            match spec {
+                DatasetInventory::Filesystem {names, files, logical_bytes} => println!(
+                    "  filesystem {id}: names: {names}, regular files: {files}, logical bytes: {logical_bytes}"
+                ),
+                DatasetInventory::Volume {
+                    capacity,
+                    mapped_bytes,
+                    hole_bytes,
+                } => {
+                    println!("  volume {id}: {capacity} logical bytes ({mapped_bytes} mapped, {hole_bytes} holes)")
+                }
+            }
+        }
+        for (id, r) in &view.retired {
+            println!(
+                "  retired {} {} at generation {} ({})",
+                r.kind.name(),
+                canonical_hex(id.0),
+                r.generation,
+                if r.transition_observed {
+                    "transition observed"
+                } else {
+                    "already present in oldest retained root"
+                }
+            );
+        }
+        if !view.retired.is_empty() {
+            println!(
+                "Live filesystems and volumes can be attached read-only. Writable import refuses this catalog."
+            );
+        }
+        match missing {
+            Some(0) => println!("Root descriptor repair: not needed"),
+            Some(n) => println!(
+                "Root descriptor repair: {n} missing {}",
+                if n == 1 { "copy" } else { "copies" }
+            ),
+            None => println!("Root descriptor repair: blocked by an interrupted rotation"),
+        }
+        for (i, p) in pairs.iter().enumerate() {
+            println!("Parity {i}: primary {}, backup {}", p.primary, p.backup);
+        }
+    }
+    Ok(())
+}
+fn canonical_hex(id: [u8; 16]) -> String {
+    format!("{:032x}", u128::from_be_bytes(id))
+}
+
+/// A canonical ID is not a pool name or a comma-separated device list.
+pub(super) fn canonical_id(s: &str) -> Result<[u8; 16], String> {
+    if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("expected a 32-hex ID".into());
+    }
+    let mut b = [0; 16];
+    for (i, out) in b.iter_mut().enumerate() {
+        *out = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|e| e.to_string())?;
+    }
+    Ok(b)
 }

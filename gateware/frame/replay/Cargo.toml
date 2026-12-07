@@ -1,0 +1,21 @@
+[package]
+name = "tidefs-frame-rtl-replay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+description = "Clocked single-slot RTL replay against regular-file storage and guest queues"
+
+[dev-dependencies]
+blake3 = { version = "=1.5.5", default-features = false, features = ["pure"] }
+tempfile.workspace = true
+tidefs-canonical-frame = { path = "../../../crates/tidefs-canonical-frame" }
+tidefs-local-member = { path = "../../../crates/tidefs-local-member" }
+tidefs-guest-ring = { path = "../../../crates/tidefs-guest-ring", features = ["canonical-lookup"] }
+tidefs-guest-volume = { path = "../../../crates/tidefs-guest-volume" }
+vm-memory = { version = "=0.18.0", default-features = false, features = ["backend-mmap"] }
+
+[[example]]
+name = "rtl_join"
+path = "rtl_join.rs"

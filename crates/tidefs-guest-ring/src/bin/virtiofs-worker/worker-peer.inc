@@ -1,0 +1,1 @@
+{ let ok = socket_domain(&peer)? == AddressFamily::UNIX && socket_type(&peer)? == SocketType::STREAM && !socket_acceptconn(&peer)? && peer.peer_addr().is_ok() && !fcntl_getfl(&peer)?.contains(OFlags::NONBLOCK); if !ok { return Err(invalid("expected a connected blocking Unix stream")); } }

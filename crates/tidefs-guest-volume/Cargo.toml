@@ -1,0 +1,22 @@
+[package]
+name = "tidefs-guest-volume"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+authors.workspace = true
+description = "Admitted read-only guest operations on a verified canonical volume"
+
+[dependencies]
+tidefs-guest-ring = { path = "../tidefs-guest-ring" }
+tidefs-local-member = { path = "../tidefs-local-member" }
+blake3 = { version = "=1.5.5", default-features = false, features = ["pure"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+zstd = { version = "0.13", default-features = false }
+vm-memory = { version = "=0.18.0", default-features = false, features = ["backend-mmap"] }

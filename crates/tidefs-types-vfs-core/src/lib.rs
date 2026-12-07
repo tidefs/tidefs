@@ -8,6 +8,9 @@
 //! records so the `environment_boundary` split between `core` and `alloc` stays explicit.
 extern crate alloc;
 
+mod canonical_attrs;
+mod canonical_directory;
+pub use canonical_directory::{read_root_directory, DirectoryPageError};
 pub mod contract;
 
 pub use contract::*;

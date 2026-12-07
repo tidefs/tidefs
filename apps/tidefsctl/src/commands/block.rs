@@ -45,6 +45,20 @@ impl PendingClusterLease {
     }
 }
 
+/// Canonical attachment mode and recovered-root preconditions.
+#[derive(clap::Args, Debug)]
+pub struct CanonicalAttachOptions {
+    /// Expose a read-only canonical device without repairing roots or taking writer ownership.
+    #[arg(long, requires = "canonical_member")]
+    read_only: bool,
+    /// Reject a recovered root older than this generation.
+    #[arg(long, requires = "canonical_member")]
+    minimum_generation: Option<u64>,
+    /// Require the committed pool root digest (64 hex digits) reported by pool status.
+    #[arg(long, requires = "canonical_member", value_name = "HEX")]
+    expected_root_digest: Option<blake3::Hash>,
+}
+
 /// Subcommands for the `tidefsctl block` group.
 #[derive(Subcommand, Debug)]
 pub enum BlockCommand {
@@ -52,6 +66,11 @@ pub enum BlockCommand {
     Attach {
         /// Named volume target in <pool>/<volume> form.
         target: String,
+        /// Use the canonical file-member format. Target is POOL_ID/VOLUME_ID (32 hex each).
+        #[arg(long, requires = "devices")]
+        canonical_member: Option<String>,
+        #[command(flatten)]
+        canonical: CanonicalAttachOptions,
 
         /// Offline pool member devices. Omit only for a reachable live owner.
         #[arg(long, value_name = "DEVICE", num_args = 1..)]
@@ -100,6 +119,42 @@ pub enum BlockCommand {
         cluster_trusted_authority_identity: Option<PathBuf>,
     },
 
+    /// Serve one read-only canonical volume to one local vhost-user-blk VMM.
+    #[cfg(all(target_os = "linux", target_endian = "little"))]
+    GuestReadOnly {
+        /// Exact POOL_ID/VOLUME_ID (32 hex digits each).
+        target: String,
+        #[arg(long)]
+        canonical_member: String,
+        #[arg(long)]
+        device: PathBuf,
+        /// Fresh socket name in an operator-owned private directory.
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        minimum_generation: u64,
+        /// Require the recovered pool root digest (64 hex digits) before publishing the socket.
+        #[arg(long, value_name = "HEX")]
+        expected_root_digest: Option<blake3::Hash>,
+    },
+    /// Exclusively serve a fixed canonical volume with stable-on-write guest I/O.
+    #[cfg(all(target_os = "linux", target_endian = "little"))]
+    GuestWritable {
+        /// POOL_ID/VOLUME_ID; a snapshot is never a writable target.
+        target: String,
+        #[arg(long)]
+        canonical_member: String,
+        #[arg(long)]
+        device: PathBuf,
+        /// Fresh socket name in an operator-owned private directory.
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        minimum_generation: u64,
+        /// Expected committed pool root before exclusive takeover.
+        #[arg(long)]
+        expected_root_digest: blake3::Hash,
+    },
     /// Detach a ublk block device by its numeric device ID
     Detach {
         /// Numeric ublk device ID (e.g. 0 for /dev/ublkb0)
@@ -115,6 +170,8 @@ pub fn handle_block(cmd: BlockCommand) {
     match cmd {
         BlockCommand::Attach {
             target,
+            canonical_member,
+            canonical,
             devices,
             nr_hw_queues,
             queue_depth,
@@ -128,6 +185,33 @@ pub fn handle_block(cmd: BlockCommand) {
             #[cfg(feature = "cluster")]
             cluster_trusted_authority_identity,
         } => {
+            if let Some(member) = canonical_member {
+                let result = (|| -> Result<(), String> {
+                    let _guard = super::authz::require_local_only("block attach");
+                    #[cfg(feature = "cluster")]
+                    if cluster
+                        || cluster_authority_addr.is_some()
+                        || cluster_node_credential.is_some()
+                        || cluster_trusted_authority_identity.is_some()
+                    {
+                        return Err("canonical block attach refuses cluster options".into());
+                    }
+                    attach_canonical(
+                        &target,
+                        &member,
+                        &devices,
+                        nr_hw_queues,
+                        queue_depth,
+                        drain_deadline_secs,
+                        canonical,
+                    )
+                })();
+                if let Err(e) = result {
+                    eprintln!("tidefsctl block attach: {e}");
+                    process::exit(1);
+                }
+                return;
+            }
             if let Err(err) = handle_attach(
                 &target,
                 &devices,
@@ -147,6 +231,73 @@ pub fn handle_block(cmd: BlockCommand) {
                 process::exit(1);
             }
         }
+        #[cfg(all(target_os = "linux", target_endian = "little"))]
+        BlockCommand::GuestReadOnly {
+            target,
+            canonical_member,
+            device,
+            socket,
+            minimum_generation,
+            expected_root_digest,
+        } => {
+            let _guard = super::authz::require_local_only("block guest-read-only");
+            let serve = || -> Result<(), String> {
+                use super::pool::canonical_id as id;
+                let (p, v) = target.split_once('/').ok_or("expected POOL_ID/VOLUME_ID")?;
+                tidefs_guest_block::serve_readonly(
+                    &socket,
+                    &device,
+                    tidefs_local_member::MemberIdentity {
+                        pool: id(p)?,
+                        member: id(&canonical_member)?,
+                    },
+                    tidefs_local_member::DatasetId(id(v)?),
+                    tidefs_local_member::RootExpectation {
+                        minimum_generation,
+                        expected_digest: expected_root_digest.map(|d| *d.as_bytes()),
+                    },
+                )
+                .map_err(|e| e.to_string())
+            };
+            if let Err(e) = serve() {
+                eprintln!("tidefsctl block guest-read-only: {e}");
+                process::exit(1);
+            }
+        }
+        #[cfg(all(target_os = "linux", target_endian = "little"))]
+        BlockCommand::GuestWritable {
+            target,
+            canonical_member,
+            device,
+            socket,
+            minimum_generation,
+            expected_root_digest,
+        } => {
+            let _guard = super::authz::require_local_only("block guest-writable");
+            let serve = || -> Result<(), String> {
+                use super::pool::canonical_id as id;
+                let (p, v) = target.split_once('/').ok_or("expected POOL_ID/VOLUME_ID")?;
+                if v.contains('@') {
+                    return Err("cannot export a snapshot for writing".into());
+                }
+                tidefs_guest_block::serve_writable(
+                    &socket,
+                    &device,
+                    tidefs_local_member::MemberIdentity {
+                        pool: id(p)?,
+                        member: id(&canonical_member)?,
+                    },
+                    tidefs_local_member::DatasetId(id(v)?),
+                    minimum_generation,
+                    *expected_root_digest.as_bytes(),
+                )
+                .map_err(|e| e.to_string())
+            };
+            if let Err(e) = serve() {
+                eprintln!("tidefsctl block guest-writable: {e}");
+                process::exit(1);
+            }
+        }
         BlockCommand::Detach { device_id } => {
             if let Err(err) = handle_detach(device_id) {
                 eprintln!("tidefsctl block detach: {err}");
@@ -160,6 +311,65 @@ pub fn handle_block(cmd: BlockCommand) {
 }
 
 // ── Attach ────────────────────────────────────────────────────────────
+
+fn attach_canonical(
+    target: &str,
+    member: &str,
+    devices: &[PathBuf],
+    nr_hw_queues: u16,
+    queue_depth: u16,
+    drain_deadline_secs: u64,
+    canonical: CanonicalAttachOptions,
+) -> Result<(), String> {
+    let [path] = devices else {
+        return Err("canonical attach requires exactly one --devices path".into());
+    };
+    if nr_hw_queues != 1
+        || !(1..=64).contains(&queue_depth)
+        || !(1..=300).contains(&drain_deadline_secs)
+    {
+        return Err(
+            "canonical attach requires one queue, depth 1..64, and a drain deadline of 1..300 seconds"
+                .into(),
+        );
+    }
+    let (p, v) = target.split_once('/').ok_or("expected POOL_ID/VOLUME_ID")?;
+    use super::pool::canonical_id as id;
+    use daemon::storage_backend::CanonicalVolumeBackend;
+    use tidefs_block_volume_adapter_daemon as daemon;
+    let open = if canonical.read_only {
+        CanonicalVolumeBackend::open_read_only
+    } else {
+        CanonicalVolumeBackend::open
+    };
+    let mut backend = open(
+        path,
+        id(p)?,
+        id(member)?,
+        id(v)?,
+        tidefs_local_member::RootExpectation {
+            minimum_generation: canonical.minimum_generation.unwrap_or(0),
+            expected_digest: canonical.expected_root_digest.map(|d| *d.as_bytes()),
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let signals = daemon::signal_shutdown::install_signal_shutdown_thread(
+        "canonical block attach",
+        Arc::clone(&shutdown),
+    )?;
+    let res = daemon::ublk_control_open::run_ublk_live_device(
+        None,
+        &mut backend,
+        shutdown,
+        false,
+        1,
+        queue_depth,
+        drain_deadline_secs,
+    );
+    signals.finish();
+    res.map(|_| ()).map_err(|e| e.to_string())
+}
 
 fn handle_attach(
     raw_target: &str,

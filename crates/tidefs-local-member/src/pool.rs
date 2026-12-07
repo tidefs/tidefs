@@ -1,0 +1,1873 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Single-member, append-only allocation. No reclamation,
+//! snapshots or intent replay. Reject trees outside the supported leaf profile.
+use crate::leaf::{decode_ref, push_ref, u64_at, Tree};
+use crate::receipt::JoinedMember;
+use crate::{
+    Error, FramePlacement, FreshMember, MemberIdentity, MemberReader, PoolTree, RecoveredRoot,
+    RootExpectation, RootSet, RootStamp, BLOCK, LABEL_AREA_BYTES,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
+    path::Path,
+};
+use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
+
+#[path = "mount_selection.rs"]
+mod mount_selection;
+#[path = "retired_inventory.rs"]
+mod retired_inventory;
+use retired_inventory::Retirements;
+pub use retired_inventory::{PoolInventory, RetiredKind, Retirement};
+#[derive(Clone, Copy)]
+enum CatalogUse {
+    Ordinary,
+    VerifyRetirements,
+}
+#[path = "namespace.rs"]
+mod namespace;
+#[path = "volume_resize.rs"]
+mod volume_resize;
+#[path = "volume_usage.rs"]
+mod volume_usage;
+pub use namespace::{
+    AttachedNamespace, DirectoryEntries, FileHandle, FileRegion, NamedFile, ReadOnlyNamespace,
+    RenameMode,
+};
+use namespace::{Filesystem, OpenFiles};
+
+const CHUNK: u64 = MAX_PAYLOAD as u64;
+const MAX_IO: usize = 128 * 1024;
+type Catalog = BTreeMap<[u8; 16], Dataset>;
+/// Dataset type and logical geometry. Volume capacity is not allocated space.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum DatasetSpec {
+    Filesystem,
+    Volume { capacity: u64 },
+}
+impl DatasetSpec {
+    fn creation_frames(self) -> u64 {
+        // Dataset leaves plus the catalog and allocator for the new root.
+        match self {
+            Self::Filesystem => 5,
+            Self::Volume { .. } => 3,
+        }
+    }
+    fn admit(self, catalog: &Catalog, pool: [u8; 16], id: DatasetId) -> Result<(), Error> {
+        if let Self::Volume { capacity } = self {
+            valid_capacity(capacity)?;
+        }
+        if id.0 == pool {
+            return Err(match self {
+                Self::Filesystem => Error::InvalidNamespace,
+                Self::Volume { .. } => Error::InvalidVolume,
+            });
+        }
+        if catalog.contains_key(&id.0) {
+            return Err(match self {
+                Self::Filesystem => Error::DatasetExists,
+                Self::Volume { .. } => Error::VolumeExists,
+            });
+        }
+        if catalog.len() >= Tree::Catalog.limit() {
+            return Err(Error::ProfileLimit);
+        }
+        Ok(())
+    }
+}
+#[derive(Clone)]
+enum Dataset {
+    Volume(Volume),
+    Filesystem(Filesystem),
+}
+
+impl Dataset {
+    fn spec(&self) -> DatasetSpec {
+        match self {
+            Self::Filesystem(_) => DatasetSpec::Filesystem,
+            Self::Volume(v) => DatasetSpec::Volume {
+                capacity: v.capacity,
+            },
+        }
+    }
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Filesystem(fs) => fs.is_empty(),
+            Self::Volume(v) => v.chunks.is_empty(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Volume {
+    capacity: u64,
+    manifest: FramePlacement,
+    chunks: BTreeMap<u64, FramePlacement>,
+}
+
+// The frontends supply byte ranges. Only the storage service decides what to
+// keep, stage or unmap, and whether a successor root is necessary.
+#[derive(Clone, Copy)]
+enum VolumeUpdate<'a> {
+    Write(&'a [u8]),
+    Zero(usize),
+    Discard(usize),
+}
+
+fn key(id: DatasetId, kind: Kind, ordinal: u64, ver: NonZeroU64) -> FrameKey {
+    let tag = match kind {
+        Kind::Metadata => *b"TIDE:VOL:MAP:v1\0",
+        Kind::Data => *b"TIDE:VOL:RAW:v1\0",
+    };
+    FrameKey {
+        dataset: id,
+        object: ObjectId(tag),
+        kind,
+        version: ver.get(),
+        ordinal,
+    }
+}
+fn valid_capacity(n: u64) -> Result<(), Error> {
+    if n == 0 || n % BLOCK != 0 {
+        Err(Error::InvalidVolume)
+    } else {
+        Ok(())
+    }
+}
+fn chunk_len(capacity: u64, ordinal: u64) -> Result<usize, Error> {
+    let start = ordinal
+        .checked_mul(CHUNK)
+        .filter(|n| *n < capacity)
+        .ok_or(Error::InvalidVolume)?;
+    Ok((capacity - start).min(CHUNK) as usize)
+}
+fn range(capacity: u64, offset: u64, len: usize) -> Result<u64, Error> {
+    if len > MAX_IO {
+        return Err(Error::ProfileLimit);
+    }
+    offset
+        .checked_add(len as u64)
+        .filter(|end| *end <= capacity)
+        .ok_or(Error::InvalidVolume)
+}
+fn encode_catalog(catalog: &Catalog) -> Result<Vec<u8>, Error> {
+    let mut rows = Vec::new();
+    for (id, dataset) in catalog {
+        let (tag, capacity, manifest) = match dataset {
+            Dataset::Volume(v) => (2u64, v.capacity, &v.manifest),
+            Dataset::Filesystem(fs) => (1u64, 0, &fs.manifest),
+        };
+        rows.extend_from_slice(&tag.to_le_bytes());
+        rows.extend_from_slice(id);
+        rows.extend_from_slice(&capacity.to_le_bytes());
+        push_ref(&mut rows, manifest);
+    }
+    Tree::Catalog.encode(&rows)
+}
+fn encode_map(chunks: &BTreeMap<u64, FramePlacement>) -> Result<Vec<u8>, Error> {
+    let mut rows = Vec::new();
+    for (ordinal, p) in chunks {
+        rows.extend_from_slice(&ordinal.to_le_bytes());
+        push_ref(&mut rows, p);
+    }
+    Tree::Volume.encode(&rows)
+}
+fn encode_allocator(start: u64, end: u64) -> Result<Vec<u8>, Error> {
+    if start == end {
+        return Tree::Free.encode(&[]);
+    }
+    let len = end.checked_sub(start).ok_or(Error::NoSpace)?;
+    let mut row = start.to_le_bytes().to_vec();
+    row.extend_from_slice(&len.to_le_bytes());
+    Tree::Free.encode(&row)
+}
+fn free_start(reader: &MemberReader, root: RecoveredRoot) -> Result<u64, Error> {
+    let bytes = reader.read_frame(&root.roots.allocator)?;
+    let mut rows = Tree::Free.rows(&bytes)?;
+    let end = reader.layout.backup();
+    if let Some(row) = rows.next() {
+        let start = u64_at(row, 0);
+        let len = u64_at(row, 8);
+        if rows.next().is_some()
+            || !reader.layout.contains_frame(start)
+            || start.checked_add(len) != Some(end)
+        {
+            return Err(Error::InvalidAllocation);
+        }
+        Ok(start)
+    } else {
+        Ok(end)
+    }
+}
+
+/// Space accounting for the current byte image, not authorization to take ownership.
+#[derive(Clone, Copy, Debug)]
+pub struct AppendRecovery {
+    /// Includes gaps before the last nonzero byte in the committed free suffix.
+    pub abandoned_prefix_bytes: u64,
+    /// None if the changed allocator cannot itself fit. Some(0) is a full
+    /// member whose takeover does not need another free frame afterwards.
+    pub post_takeover_append_bytes: Option<u64>,
+}
+
+/// Facts about one dataset at a verified root, not a provisioning request.
+#[derive(Clone, Copy, Debug)]
+pub enum DatasetInventory {
+    Filesystem {
+        names: u64,
+        files: u64,
+        logical_bytes: u64,
+    },
+    Volume {
+        capacity: u64,
+        mapped_bytes: u64,
+        hole_bytes: u64,
+    },
+}
+
+/// The verified live view is tied to the reader that supplied it. Do not mix
+/// a recovered map with a file opened for another member or generation.
+pub struct PoolView<'a> {
+    missing_root_copies: Option<u8>,
+    pairs: [crate::RootPair; 2],
+    reader: &'a MemberReader,
+    root: RecoveredRoot,
+    first_free: u64,
+    catalog: Catalog,
+}
+impl PoolView<'_> {
+    // Selection in a verified mixed catalog is not writable admission.
+    fn live_volume(&self, id: DatasetId, retired: &Retirements) -> Result<&Volume, Error> {
+        if let Some(record) = retired.get(&id.0) {
+            return Err(record.refusal(id));
+        }
+        mount_selection::volume(&self.catalog, id)
+    }
+
+    // Recovery already checked both catalogs and the parent/child relation.
+    // Compare every previous ID. New IDs and changes to live contents are OK.
+    fn check_live_successor(&self, catalog: &Catalog, current: NonZeroU64) -> Result<(), Error> {
+        for (id, prior) in &self.catalog {
+            let next = catalog.get(id);
+            if !include!("live_catalog.inc") {
+                return Err(Error::LiveDatasetDiscontinuity {
+                    dataset: DatasetId(*id),
+                    previous: self.stamp().generation,
+                    current,
+                });
+            }
+        }
+        Ok(())
+    }
+    /// Even and odd root pairs, observed while verifying this view, without repair.
+    pub fn root_pairs(&self) -> [crate::RootPair; 2] {
+        self.pairs
+    }
+    /// Number of descriptor copies missing at this verified root. None means
+    /// a pair contains two valid generations: descriptor repair cannot proceed.
+    /// A shared reader does not establish write custody.
+    pub fn missing_root_copies(&self) -> Option<u8> {
+        self.missing_root_copies
+    }
+    pub fn stamp(&self) -> RootStamp {
+        self.root.stamp
+    }
+    /// Full member length, including both label areas.
+    pub fn member_bytes(&self) -> u64 {
+        self.reader.layout.size
+    }
+    /// Dataset inventory at this verified root, in ascending raw ID order.
+    pub fn datasets(&self) -> impl ExactSizeIterator<Item = (DatasetId, DatasetSpec)> + '_ {
+        self.catalog
+            .iter()
+            .map(|(id, d)| (DatasetId(*id), d.spec()))
+    }
+    /// Current linked files and logical volume coverage, not physical usage.
+    /// Recovery has verified name-to-inode coverage, volume extents and file data.
+    pub fn dataset_inventory(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (DatasetId, DatasetInventory)> + '_ {
+        self.catalog.iter().map(|(id, d)| {
+            let row = match d {
+                Dataset::Filesystem(fs) => fs.inventory(),
+                Dataset::Volume(volume) => volume_usage::inventory(volume),
+            };
+            (DatasetId(*id), row)
+        })
+    }
+    /// Committed suffix size, not writable admission or post-crash reuse authority.
+    pub fn remaining_append_bytes(&self) -> u64 {
+        self.reader.layout.backup() - self.first_free
+    }
+    /// Scan the committed free suffix without publishing a takeover or changing the member.
+    pub fn inspect_append_recovery(&self) -> Result<AppendRecovery, Error> {
+        self.append_frontier().map(|(_, budget)| budget)
+    }
+    fn append_frontier(&self) -> Result<(u64, AppendRecovery), Error> {
+        append_frontier(self.reader, self.first_free)
+    }
+    pub fn volume_capacity(&self, id: DatasetId) -> Option<u64> {
+        match self.catalog.get(&id.0)? {
+            Dataset::Volume(v) => Some(v.capacity),
+            _ => None,
+        }
+    }
+    pub fn read_volume(&self, id: DatasetId, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
+        read_published_range(self.reader, self.root, &self.catalog, id, offset, len)
+    }
+}
+
+/// The selected catalog binds the volume's capacity and manifest. Authenticated
+/// bytes must agree with the cache before an absent entry can supply zeros.
+fn read_published_range(
+    reader: &MemberReader,
+    root: RecoveredRoot,
+    catalog: &Catalog,
+    id: DatasetId,
+    offset: u64,
+    len: usize,
+) -> Result<Vec<u8>, Error> {
+    let Some(Dataset::Volume(v)) = catalog.get(&id.0) else {
+        return Err(Error::VolumeNotFound);
+    };
+    read_bound_range(reader, root, &encode_catalog(catalog)?, v, offset, len)
+}
+// Check the full catalog, including rows outside this volume, then verify the
+// map before serving a hole or following a data placement. Writers supply
+// their live catalog encoding; shared readers pin the exact verified bytes.
+fn read_bound_range(
+    reader: &MemberReader,
+    root: RecoveredRoot,
+    catalog_bytes: &[u8],
+    v: &Volume,
+    offset: u64,
+    len: usize,
+) -> Result<Vec<u8>, Error> {
+    let end = range(v.capacity, offset, len)?;
+    if !include!("volume_read_binding.inc") {
+        return Err(Error::InvalidVolume);
+    }
+    include!("volume_range.inc")
+}
+
+/// A live writer requires both copies of its own tip; recovery may use one.
+fn verify_held_tip(
+    held: RecoveredRoot,
+    observed: RecoveredRoot,
+    pairs: [crate::RootPair; 2],
+) -> Result<(), Error> {
+    let g = held.stamp.generation;
+    let pair = pairs[(g.get() % 2) as usize];
+    let tip = crate::RootCopy::Valid(g);
+    if observed != held || pair.primary != tip || pair.backup != tip {
+        return Err(Error::AmbiguousRoots);
+    }
+    Ok(())
+}
+
+type KeyTuple = ([u8; 16], [u8; 16], u64, u64, u8);
+#[derive(Default)]
+struct Retained {
+    places: BTreeMap<u64, FramePlacement>,
+    identities: BTreeMap<KeyTuple, ([u8; 32], u32)>,
+}
+struct Walk<'a> {
+    reader: &'a MemberReader,
+    frontier: u64,
+    seen: BTreeSet<u64>,
+    previous: &'a BTreeSet<u64>,
+    previous_frontier: u64,
+    retained: &'a mut Retained,
+}
+impl Walk<'_> {
+    fn live(&mut self, p: FramePlacement) -> Result<(), Error> {
+        if p.offset >= self.frontier
+            || (p.offset < self.previous_frontier && !self.previous.contains(&p.offset))
+            || !self.seen.insert(p.offset)
+        {
+            return Err(Error::InvalidAllocation);
+        }
+        if self
+            .retained
+            .places
+            .insert(p.offset, p)
+            .is_some_and(|prior| prior != p)
+        {
+            return Err(Error::InvalidAllocation);
+        }
+        let k = p.frame.key;
+        let identity = (
+            k.dataset.0,
+            k.object.0,
+            k.version,
+            k.ordinal,
+            if k.kind == Kind::Data { 1 } else { 2 },
+        );
+        let contents = (p.frame.digest, p.frame.payload_len);
+        if self
+            .retained
+            .identities
+            .insert(identity, contents)
+            .is_some_and(|prior| prior != contents)
+        {
+            return Err(Error::InvalidLeaf);
+        }
+        Ok(())
+    }
+    fn volume(
+        &mut self,
+        id: DatasetId,
+        capacity: u64,
+        manifest: FramePlacement,
+    ) -> Result<Volume, Error> {
+        self.live(manifest)?;
+        let bytes = self.reader.read_frame(&manifest)?;
+        let mut chunks = BTreeMap::new();
+        for row in Tree::Volume.rows(&bytes)? {
+            let ordinal = u64_at(row, 0);
+            if chunks.last_key_value().is_some_and(|(k, _)| *k >= ordinal) {
+                return Err(Error::InvalidVolume);
+            }
+            let p = decode_ref(
+                &row[8..],
+                self.reader.identity,
+                manifest.frame.key.version,
+                |v| key(id, Kind::Data, ordinal, v),
+            )?;
+            if p.frame.payload_len as usize != chunk_len(capacity, ordinal)? {
+                return Err(Error::InvalidVolume);
+            }
+            self.live(p)?;
+            self.reader.read_frame(&p)?;
+            chunks.insert(ordinal, p);
+        }
+        Ok(Volume {
+            capacity,
+            manifest,
+            chunks,
+        })
+    }
+    fn catalog(
+        &mut self,
+        root: RecoveredRoot,
+        usage: CatalogUse,
+    ) -> Result<(Catalog, Retirements), Error> {
+        for p in root.roots.refs() {
+            self.live(p)?;
+        }
+        let lifecycle = self.reader.read_frame(&root.roots.lifecycle)?;
+        if Tree::Lifecycle.rows(&lifecycle)?.next().is_some() {
+            return Err(Error::InvalidLeaf);
+        }
+        let bytes = self.reader.read_frame(&root.roots.catalog)?;
+        let mut datasets = Catalog::new();
+        let mut records = Retirements::new();
+        let mut last = None;
+        for row in Tree::Catalog.rows(&bytes)? {
+            let tag = u64_at(row, 0);
+            let id = DatasetId(row[8..24].try_into().unwrap());
+            if id.0 == self.reader.identity.pool || last.is_some_and(|k| k >= id.0) {
+                return Err(Error::InvalidVolume);
+            }
+            last = Some(id.0);
+            let capacity = u64_at(row, 24);
+            let revision = root.roots.catalog.frame.key.version;
+            let dataset = match tag {
+                2 => {
+                    valid_capacity(capacity)?;
+                    let manifest = decode_ref(&row[32..], self.reader.identity, revision, |v| {
+                        key(id, Kind::Metadata, 0, v)
+                    })?;
+                    Dataset::Volume(self.volume(id, capacity, manifest)?)
+                }
+                1 if capacity == 0 => {
+                    let manifest = decode_ref(&row[32..], self.reader.identity, revision, |v| {
+                        namespace::meta_key(id, Tree::FsRoot, v)
+                    })?;
+                    Dataset::Filesystem(self.filesystem(id, manifest)?)
+                }
+                _ => {
+                    let record = Retirement::decode(tag, row, revision)?;
+                    if let CatalogUse::Ordinary = usage {
+                        return Err(record.refusal(id));
+                    }
+                    records.insert(id.0, record);
+                    continue;
+                }
+            };
+            datasets.insert(id.0, dataset);
+        }
+        Ok((datasets, records))
+    }
+}
+impl MemberReader {
+    /// Validate every retained root, including its transitive volume data. A
+    /// later descriptor cannot declare the predecessor's allocations free.
+    pub fn recover_pool(
+        &self,
+        expectation: impl Into<RootExpectation>,
+    ) -> Result<PoolView<'_>, Error> {
+        self.inspect_pool(expectation.into()).map(|(_, view)| view)
+    }
+    // Return the same scan for the writer's repair plan. The optional digest
+    // confirms the tip of this verified view; it never chooses the tip.
+    fn inspect_pool(
+        &self,
+        expectation: RootExpectation,
+    ) -> Result<(crate::root::RetainedRoots, PoolView<'_>), Error> {
+        self.inspect_catalog(expectation, CatalogUse::Ordinary)
+            .map(|(scan, view, _)| (scan, view))
+    }
+    fn inspect_catalog(
+        &self,
+        expectation: RootExpectation,
+        usage: CatalogUse,
+    ) -> Result<(crate::root::RetainedRoots, PoolView<'_>, Retirements), Error> {
+        let scanned = self.retained_roots(expectation.minimum_generation)?;
+        let (view, records) = self.walk_retained(&scanned, usage)?;
+        expectation.confirm(view.stamp())?;
+        Ok((scanned, view, records))
+    }
+    fn verify_retained(&self, scanned: &crate::root::RetainedRoots) -> Result<PoolView<'_>, Error> {
+        self.walk_retained(scanned, CatalogUse::Ordinary)
+            .map(|(view, _)| view)
+    }
+    fn walk_retained(
+        &self,
+        scanned: &crate::root::RetainedRoots,
+        usage: CatalogUse,
+    ) -> Result<(PoolView<'_>, Retirements), Error> {
+        let mut retired = Retirements::new();
+        let mut retained = Retained::default();
+        let mut frontier = LABEL_AREA_BYTES;
+        let mut previous = BTreeSet::new();
+        let mut view: Option<PoolView<'_>> = None;
+        for &root in &scanned.roots {
+            let start = free_start(self, root)?;
+            if start < frontier {
+                return Err(Error::InvalidAllocation);
+            }
+            let mut walk = Walk {
+                reader: self,
+                frontier: start,
+                previous: &previous,
+                previous_frontier: frontier,
+                seen: BTreeSet::new(),
+                retained: &mut retained,
+            };
+            let (catalog, mut records) = walk.catalog(root, usage)?;
+            if let Some(prior) = &view {
+                retired_inventory::check_successor(
+                    prior,
+                    &retired,
+                    &catalog,
+                    &mut records,
+                    root,
+                    start,
+                )?;
+            }
+            retired = records;
+            previous = walk.seen;
+            frontier = start;
+            view = Some(PoolView {
+                missing_root_copies: scanned.missing_copies(),
+                pairs: scanned.pairs,
+                reader: self,
+                root,
+                first_free: start,
+                catalog,
+            });
+        }
+        Ok((view.ok_or(Error::NoPublishedRoot)?, retired))
+    }
+}
+
+// A successor is built from the recovered catalog, not the attachment's
+// lookup cache. The only other constructor is the initial empty pool.
+struct PoolEdit {
+    generation: NonZeroU64,
+    catalog: Catalog,
+}
+/// Writer for a newly created or exclusively imported local pool. Only this typed transaction path
+/// establishes the leaf/allocator invariants checked by `recover_pool`.
+pub struct LocalPool {
+    member: JoinedMember,
+    catalog: Catalog,
+    handles: OpenFiles,
+}
+// Keep the verified selection and the same exclusive member lock between
+// inspection and mutation. An unchanged offline request may drop this value
+// without queue reservation, owner publication or descriptor repair.
+struct PendingTakeover {
+    member: MemberReader,
+    scanned: crate::root::RetainedRoots,
+    root: RecoveredRoot,
+    first_free: u64,
+}
+impl PendingTakeover {
+    fn inspect<T>(
+        path: &Path,
+        id: MemberIdentity,
+        expectation: RootExpectation,
+        select: impl FnOnce(&PoolView<'_>) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
+        let member = MemberReader::open_exclusive_synced(path, id)?;
+        let (scanned, view) = member.inspect_pool(expectation)?;
+        let selected = select(&view)?;
+        let root = view.root;
+        let first_free = view.first_free;
+        drop(view);
+        Ok((
+            Self {
+                member,
+                scanned,
+                root,
+                first_free,
+            },
+            selected,
+        ))
+    }
+    fn finish<T>(
+        self,
+        mutation_frames: u64,
+        reserve: impl FnOnce() -> Result<T, Error>,
+        join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
+        publish: impl FnOnce(&mut JoinedMember, RootSet) -> Result<RootStamp, Error>,
+    ) -> Result<(LocalPool, T), Error> {
+        let Self {
+            member,
+            scanned,
+            root,
+            first_free,
+        } = self;
+        let id = member.identity;
+        let g = root.stamp.generation;
+        let generation =
+            takeover_generation(g, mutation_frames).ok_or(Error::RootGenerationExhausted)?;
+        let end = member.layout.backup();
+        let (next, space) = append_frontier(&member, first_free)?;
+        if !takeover_fits(space.post_takeover_append_bytes, mutation_frames) {
+            return Err(Error::NoSpace);
+        }
+        // Finish caller preparation after storage admission but before the first
+        // possible repair. Keep its guard alive through publication and readback.
+        let prepared = reserve()?;
+        let mut writer = join(FreshMember {
+            member,
+            next,
+            head: Some((root.stamp, root.roots)),
+            fenced: false,
+            owner_pid: std::process::id(),
+        })?;
+        // Neither reservation nor port refusal may repair a descriptor.
+        writer.reader().prepare_takeover(&scanned)?;
+        let mut roots = root.roots;
+        if space.abandoned_prefix_bytes != 0 {
+            let free = encode_allocator(next + BLOCK, end)?;
+            roots.allocator =
+                writer.persist_frame(PoolTree::Allocator.key(id.pool, generation), &free)?;
+        }
+        // The takeover generation also consumes the abandoned writer's next
+        // logical revision. Never return an owner before both slots acknowledge it.
+        let stamp = publish(&mut writer, roots)?;
+        // Descriptor readback attests sectors, not the children they reference.
+        // Final verification is read-only. Never roll back a visible successor.
+        let verify = || {
+            let after = writer.reader().retained_roots(generation.get())?;
+            after.check_takeover(&scanned, RecoveredRoot { stamp, roots })?;
+            let view = writer.reader().verify_retained(&after)?;
+            if view.first_free != writer.next {
+                return Err(Error::InvalidAllocation);
+            }
+            Ok(view.catalog)
+        };
+        let catalog = verify().map_err(|cause| Error::TakeoverUnverified {
+            published: stamp,
+            cause: Box::new(cause),
+        })?;
+        Ok((
+            LocalPool {
+                member: writer,
+                catalog,
+                handles: OpenFiles::default(),
+            },
+            prepared,
+        ))
+    }
+}
+// Reserve the takeover generation and, when requested, the following dataset
+// publication. Return the first generation, not the end of the reservation.
+fn takeover_generation(g: NonZeroU64, frames: u64) -> Option<NonZeroU64> {
+    include!("takeover_generation.inc")
+}
+fn takeover_budget(first: u64, next: u64, end: u64) -> Option<AppendRecovery> {
+    include!("takeover_budget.inc")
+}
+fn append_frontier(reader: &MemberReader, first: u64) -> Result<(u64, AppendRecovery), Error> {
+    let end = reader.layout.backup();
+    let next = crate::import::after_abandoned(&reader.file, first, end)?;
+    let budget = takeover_budget(first, next, end).ok_or(Error::InvalidAllocation)?;
+    Ok((next, budget))
+}
+fn takeover_fits(post: Option<u64>, frames: u64) -> bool {
+    include!("takeover_fits.inc")
+}
+impl LocalPool {
+    /// Repair only missing copies of retained, verified roots. Does not publish
+    /// a root, reserve append space, or take ownership of the pool.
+    pub fn repair_root_copies(
+        path: &Path,
+        id: MemberIdentity,
+        expected_digest: [u8; 32],
+    ) -> Result<(RootStamp, usize), Error> {
+        let expectation = RootExpectation {
+            minimum_generation: 0,
+            expected_digest: Some(expected_digest),
+        };
+        let member = MemberReader::open_exclusive_synced(path, id)?;
+        // Unlike takeover, this operation only needs the verified descriptors.
+        // Never feed the live-only projection into a catalog publisher.
+        let inspect = || {
+            let (scan, view, _) =
+                member.inspect_catalog(expectation, CatalogUse::VerifyRetirements)?;
+            Ok::<_, Error>((scan, view.stamp()))
+        };
+        let (before, _) = inspect()?;
+        let repaired = member.repair_missing(&before)?;
+        // Re-read every descriptor and verify the graph while still holding the
+        // same exclusive lock. A successful write is not itself a repair receipt.
+        inspect()
+            .and_then(|(after, stamp)| {
+                after.check_repair(&before)?;
+                Ok((stamp, repaired))
+            })
+            .map_err(|e| before.incomplete_repair(repaired, e))
+    }
+    pub fn create_new(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
+        Self::create_using(path, id, size, JoinedMember::new)
+    }
+
+    /// Initialize a fresh file pool using an exclusively owned synchronous
+    /// port for every data and metadata Join, including the initial root leaves.
+    /// This does not select a PCIe device or change the on-disk format.
+    pub fn create_new_with_file_port(
+        path: &Path,
+        id: MemberIdentity,
+        size: u64,
+        port: Box<dyn crate::FileJoinPort>,
+    ) -> Result<Self, Error> {
+        Self::create_using(path, id, size, |writer| {
+            JoinedMember::with_port(writer, port)
+        })
+    }
+
+    fn create_using(
+        path: &Path,
+        id: MemberIdentity,
+        size: u64,
+        join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
+    ) -> Result<Self, Error> {
+        // Check before creating anything; three root leaves are mandatory.
+        super::Layout::new(size)?;
+        if size < 2 * LABEL_AREA_BYTES + 3 * BLOCK {
+            return Err(Error::NoSpace);
+        }
+        let mut p = Self {
+            member: join(FreshMember::create_new(path, id, size)?)?,
+            catalog: Catalog::new(),
+            handles: OpenFiles::default(),
+        };
+        p.commit(PoolEdit {
+            catalog: Catalog::new(),
+            generation: NonZeroU64::MIN,
+        })?;
+        Ok(p)
+    }
+    /// Borrow the current verified view without acquiring a competing shared lock.
+    pub fn view(&self) -> Result<PoolView<'_>, Error> {
+        self.member.require_writer()?;
+        self.member.reader().recover_pool(0)
+    }
+
+    /// Open an existing regular-file pool on one host. The owner must control
+    /// the inode and directory and exclude noncooperating I/O and network mounts.
+    pub fn import(path: &Path, id: MemberIdentity, minimum: u64) -> Result<Self, Error> {
+        Self::import_checked(path, id, minimum, 0, |_| Ok(())).map(|(pool, ())| pool)
+    }
+    /// Writable takeover using a fresh, private synchronous file port. No
+    /// prior physical device or outstanding DMA may address this member.
+    /// A dirty free suffix requires a checked allocator Join before publication.
+    pub fn import_with_file_port(
+        path: &Path,
+        id: MemberIdentity,
+        minimum: u64,
+        port: Box<dyn crate::FileJoinPort>,
+    ) -> Result<Self, Error> {
+        Self::import_using(
+            path,
+            id,
+            minimum,
+            0,
+            |_| Ok(()),
+            Ok,
+            |w| JoinedMember::with_port(w, port),
+            JoinedMember::publish_root,
+        )
+        .map(|(pool, ())| pool)
+    }
+
+    /// Validate creation under the same exclusive lock as takeover and publication.
+    /// Admission errors must not publish even an ownership-only root.
+    pub fn create_dataset_offline(
+        path: &Path,
+        member: MemberIdentity,
+        expectation: impl Into<RootExpectation>,
+        id: DatasetId,
+        new: DatasetSpec,
+    ) -> Result<RootStamp, Error> {
+        let (mut writer, ()) = Self::import_checked(
+            path,
+            member,
+            expectation,
+            new.creation_frames(),
+            |catalog| new.admit(catalog, member.pool, id),
+        )?;
+        let published = writer.publish_offline_edit(|w| match new {
+            DatasetSpec::Filesystem => w.create_filesystem(id),
+            DatasetSpec::Volume { capacity } => w.create_volume(id, capacity),
+        })?;
+        writer.confirm_creation(published, id, new)
+    }
+
+    // Called only after verified takeover. Capture its acknowledged stamp before
+    // the edit: a failed publication can leave its successor visible on disk.
+    // Keep final readback outside this boundary so that it reports the edit stamp.
+    fn publish_offline_edit(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<RootStamp, Error>,
+    ) -> Result<RootStamp, Error> {
+        let (takeover, _) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+        edit(self).map_err(|cause| Error::DatasetChangeUnconfirmed {
+            takeover,
+            cause: Box::new(cause),
+        })
+    }
+
+    // Consume this offline writer even on failure. Publication already returned;
+    // this readback neither repairs nor advances the root, and cannot undo the edit.
+    fn confirm_creation(
+        self,
+        published: RootStamp,
+        id: DatasetId,
+        request: DatasetSpec,
+    ) -> Result<RootStamp, Error> {
+        let check = || {
+            let view = self.recover_held()?;
+            let observed = view
+                .catalog
+                .get(&id.0)
+                .filter(|row| row.is_empty())
+                .map(Dataset::spec);
+            if include!("creation_receipt.inc") {
+                Ok(view.stamp())
+            } else {
+                Err(Error::ReadbackMismatch)
+            }
+        };
+        check().map_err(|cause| Error::CreationUnconfirmed {
+            published,
+            cause: Box::new(cause),
+        })
+    }
+
+    // Carry the value admitted under the exclusive lock through publication.
+    // No second catalog lookup (and no new admission failure) after takeover.
+    fn import_checked<T>(
+        path: &Path,
+        id: MemberIdentity,
+        expectation: impl Into<RootExpectation>,
+        mutation_frames: u64,
+        admit: impl FnOnce(&Catalog) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
+        Self::import_using(
+            path,
+            id,
+            expectation,
+            mutation_frames,
+            |view| admit(&view.catalog),
+            Ok,
+            JoinedMember::new,
+            JoinedMember::publish_root,
+        )
+    }
+
+    fn import_using<S, T>(
+        path: &Path,
+        id: MemberIdentity,
+        expectation: impl Into<RootExpectation>,
+        mutation_frames: u64,
+        admit: impl FnOnce(&PoolView<'_>) -> Result<S, Error>,
+        reserve: impl FnOnce(S) -> Result<T, Error>,
+        join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
+        publish: impl FnOnce(&mut JoinedMember, RootSet) -> Result<RootStamp, Error>,
+    ) -> Result<(Self, T), Error> {
+        let (pending, selected) = PendingTakeover::inspect(path, id, expectation.into(), admit)?;
+        pending.finish(mutation_frames, || reserve(selected), join, publish)
+    }
+
+    fn revision(&self) -> Result<NonZeroU64, Error> {
+        self.member.require_writer()?;
+        self.member
+            .head
+            .and_then(|(s, _)| s.generation.checked_add(1))
+            .ok_or(Error::RootGenerationExhausted)
+    }
+    /// Reconstruct the graph that this writer is authorized to extend. Ordinary
+    /// read-only recovery can use a surviving root copy; the writer cannot.
+    fn recover_held(&self) -> Result<PoolView<'_>, Error> {
+        let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+        let view = self.member.reader().recover_pool(stamp.generation.get())?;
+        verify_held_tip(RecoveredRoot { stamp, roots }, view.root, view.pairs)?;
+        if view.first_free != self.member.next {
+            return Err(Error::InvalidAllocation);
+        }
+        Ok(view)
+    }
+    fn begin_edit(&mut self) -> Result<PoolEdit, Error> {
+        let generation = self.revision()?;
+        let result = self.recover_held().and_then(|view| {
+            // Publication overwrites the predecessor's backup first. If that
+            // write tears, a matching primary must remain at its parity. A
+            // damaged backup is fine here; a missing primary is not.
+            if !crate::root::may_rotate(view.stamp().generation, &view.pairs) {
+                return Err(Error::AmbiguousRoots);
+            }
+            Ok(PoolEdit {
+                generation,
+                catalog: view.catalog,
+            })
+        });
+        result.inspect_err(|_| self.member.fence())
+    }
+    /// Recheck the acknowledged pool after this host sync, including the
+    /// caller's specific dataset or open file. Never publish or repair here.
+    fn sync_held(
+        &mut self,
+        check: impl FnOnce(&PoolView<'_>) -> Result<(), Error>,
+    ) -> Result<RootStamp, Error> {
+        let result = (|| {
+            self.member.sync_backing()?;
+            let view = self.recover_held()?;
+            check(&view)?;
+            Ok(view.stamp())
+        })();
+        result.inspect_err(|_| self.member.fence())
+    }
+    fn reserve(&self, frames: u64) -> Result<(), Error> {
+        self.member.require_writer()?;
+        if frames > (self.member.member.layout.backup() - self.member.next) / BLOCK {
+            Err(Error::NoSpace)
+        } else {
+            Ok(())
+        }
+    }
+    fn commit(&mut self, edit: PoolEdit) -> Result<RootStamp, Error> {
+        let PoolEdit {
+            catalog,
+            generation: g,
+        } = edit;
+        let pool = self.member.member.identity.pool;
+        let cat = encode_catalog(&catalog)?;
+        self.reserve(if self.member.head.is_none() { 3 } else { 2 })?;
+        let catalog_ref = self
+            .member
+            .persist_frame(PoolTree::Catalog.key(pool, g), &cat)?;
+        let lifecycle = match self.member.head {
+            Some((_, r)) => r.lifecycle,
+            None => self.member.persist_frame(
+                PoolTree::Lifecycle.key(pool, g),
+                &Tree::Lifecycle.encode(&[])?,
+            )?,
+        };
+        let free = encode_allocator(self.member.next + BLOCK, self.member.member.layout.backup())?;
+        let allocator = self
+            .member
+            .persist_frame(PoolTree::Allocator.key(pool, g), &free)?;
+        let stamp = self.member.publish_root(RootSet {
+            catalog: catalog_ref,
+            allocator,
+            lifecycle,
+        })?;
+        self.catalog = catalog;
+        Ok(stamp)
+    }
+    pub fn create_volume(&mut self, id: DatasetId, capacity: u64) -> Result<RootStamp, Error> {
+        let mut edit = self.begin_edit()?;
+        let g = edit.generation;
+        let new = DatasetSpec::Volume { capacity };
+        new.admit(&edit.catalog, self.member.member.identity.pool, id)?;
+        self.reserve(new.creation_frames())?;
+        let manifest = self
+            .member
+            .persist_frame(key(id, Kind::Metadata, 0, g), &Tree::Volume.encode(&[])?)?;
+        edit.catalog.insert(
+            id.0,
+            Dataset::Volume(Volume {
+                capacity,
+                manifest,
+                chunks: BTreeMap::new(),
+            }),
+        );
+        self.commit(edit)
+    }
+    /// One bounded, all-or-none logical range update in this profile. Does not
+    /// expose device-sector/FUA flags or implement a block frontend by itself.
+    pub fn write_volume(
+        &mut self,
+        id: DatasetId,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<RootStamp, Error> {
+        self.update_volume(id, offset, VolumeUpdate::Write(data))
+    }
+    /// Clear a logical range. A verified no-change discard spends no append
+    /// space. Unmapping does not free frames from this append-only member.
+    pub fn discard_volume(
+        &mut self,
+        id: DatasetId,
+        offset: u64,
+        len: usize,
+    ) -> Result<RootStamp, Error> {
+        self.update_volume(id, offset, VolumeUpdate::Discard(len))
+    }
+    fn update_volume(
+        &mut self,
+        id: DatasetId,
+        offset: u64,
+        update: VolumeUpdate<'_>,
+    ) -> Result<RootStamp, Error> {
+        self.member.require_writer()?;
+        let Some(Dataset::Volume(held)) = self.catalog.get(&id.0) else {
+            return Err(Error::VolumeNotFound);
+        };
+        let capacity = held.capacity;
+        let len = match update {
+            VolumeUpdate::Write(data) => data.len(),
+            VolumeUpdate::Zero(len) | VolumeUpdate::Discard(len) => len,
+        };
+        let zero_write = matches!(update, VolumeUpdate::Zero(_));
+        let discard = matches!(update, VolumeUpdate::Discard(_));
+        let end = range(capacity, offset, len)?;
+        if len == 0 {
+            return Ok(self.member.head.expect("initialized pool").0);
+        }
+        // A Join can prove a newly written frame stable, not that the source
+        // root is still authoritative. Check before reserving or appending,
+        // then use the recovered map (including other datasets), not a clone
+        // of the writer cache, as the basis for the successor.
+        let mut edit = self.begin_edit()?;
+        let g = edit.generation;
+        let v = match edit.catalog.get_mut(&id.0) {
+            Some(Dataset::Volume(v)) if v.capacity == capacity => v,
+            _ => {
+                self.member.fence();
+                return Err(Error::InvalidVolume);
+            }
+        };
+        let first = offset / CHUNK;
+        let last = (end - 1) / CHUNK;
+        // Keep verified placements in this private map until their replacement
+        // is known. A carried placement still counts against the row limit.
+        enum Change {
+            Hole,
+            Carry,
+            Stage,
+        }
+        let mut removed = false;
+        let mut updates = Vec::new();
+        let mut pos = offset;
+        for ord in first..=last {
+            let placement = v.chunks.get(&ord);
+            let present = placement.is_some();
+            let mut bytes = match placement {
+                Some(p) => self
+                    .member
+                    .member
+                    .read_frame(p)
+                    .inspect_err(|_| self.member.fence())?,
+                None => vec![0; chunk_len(v.capacity, ord)?],
+            };
+            let within = (pos % CHUNK) as usize;
+            let take = (bytes.len() - within).min((end - pos) as usize);
+            let i = (pos - offset) as usize;
+            let window = &mut bytes[within..within + take];
+            let same = match update {
+                VolumeUpdate::Write(data) => {
+                    let input = &data[i..i + take];
+                    let same = window == input;
+                    if !same {
+                        window.copy_from_slice(input);
+                    }
+                    same
+                }
+                VolumeUpdate::Zero(_) | VolumeUpdate::Discard(_) => {
+                    let same = window.iter().all(|&b| b == 0);
+                    if !same {
+                        window.fill(0);
+                    }
+                    same
+                }
+            };
+            pos += take as u64;
+            let nonzero = include!("sparse_store.inc");
+            let keep_mapping = include!("zero_mapping.inc");
+            match include!("chunk_change.inc") {
+                Change::Carry => (),
+                Change::Hole => {
+                    removed |= v.chunks.remove(&ord).is_some();
+                }
+                Change::Stage => {
+                    v.chunks.remove(&ord);
+                    updates.push((ord, bytes));
+                }
+            }
+        }
+        if !include!("trim_publish.inc") {
+            return Ok(self.member.head.expect("initialized pool").0);
+        }
+        // The remaining entries are untouched or carried. Even an identical write
+        // publishes the map, catalog and allocator before returning success.
+        if updates.len() > Tree::Volume.limit() - v.chunks.len() {
+            return Err(Error::ProfileLimit);
+        }
+        self.reserve(updates.len() as u64 + 3)?;
+        for (ord, bytes) in updates {
+            v.chunks.insert(
+                ord,
+                self.member
+                    .persist_frame(key(id, Kind::Data, ord, g), &bytes)?,
+            );
+        }
+        v.manifest = self
+            .member
+            .persist_frame(key(id, Kind::Metadata, 0, g), &encode_map(&v.chunks)?)?;
+        self.commit(edit)
+    }
+}
+
+/// A fixed volume in one verified root, pinned by a shared member lock.
+/// No takeover, repair or publication on this path.
+pub struct ReadOnlyVolume {
+    reader: MemberReader,
+    root: RecoveredRoot,
+    catalog_bytes: Vec<u8>,
+    volume: Volume,
+}
+impl ReadOnlyVolume {
+    pub fn open(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        expectation: impl Into<RootExpectation>,
+    ) -> Result<Self, Error> {
+        let reader = MemberReader::open(path, identity)?;
+        let (view, records) = reader.read_verified_catalog(expectation.into())?;
+        let volume = view.live_volume(id, &records)?.clone();
+        let root = view.root;
+        let catalog_bytes = reader.read_frame(&root.roots.catalog)?;
+        Ok(Self {
+            reader,
+            root,
+            volume,
+            catalog_bytes,
+        })
+    }
+    pub fn capacity(&self) -> u64 {
+        self.volume.capacity
+    }
+    pub fn stamp(&self) -> RootStamp {
+        self.root.stamp
+    }
+    pub fn read(&self, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
+        // Unlike a writer, read-only recovery can use a surviving copy.
+        let scanned = self
+            .reader
+            .retained_roots(self.root.stamp.generation.get())?;
+        if scanned.roots.last() != Some(&self.root) {
+            return Err(Error::AmbiguousRoots);
+        }
+        read_bound_range(
+            &self.reader,
+            self.root,
+            &self.catalog_bytes,
+            &self.volume,
+            offset,
+            len,
+        )
+    }
+}
+
+/// Exclusive fixed-size export. No reopen/replay of old kernel requests.
+pub struct AttachedVolume {
+    owner: LocalPool,
+    id: DatasetId,
+    capacity: u64,
+}
+impl AttachedVolume {
+    pub const MAX_IO_BYTES: usize = MAX_IO;
+    pub fn open(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        expectation: impl Into<RootExpectation>,
+    ) -> Result<Self, Error> {
+        Self::open_reserved(path, identity, id, expectation, |_| Ok(()), Ok).map(|(disk, ())| disk)
+    }
+    /// Attach an existing volume to a fresh synchronous file port. Dataset
+    /// admission and taking ownership use the same lock as subsequent writes.
+    pub fn open_with_file_port(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        minimum: u64,
+        port: Box<dyn crate::FileJoinPort>,
+    ) -> Result<Self, Error> {
+        Self::open_using(
+            path,
+            identity,
+            id,
+            minimum,
+            |_| Ok(()),
+            |_| Ok(()),
+            Ok,
+            |w| JoinedMember::with_port(w, port),
+        )
+        .map(|(disk, ())| disk)
+    }
+    /// Check the exact tip (if required) and frontend geometry while the same
+    /// exclusive lock protects selection, repair and takeover publication.
+    pub fn open_admitted<T>(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        minimum: u64,
+        digest: Option<[u8; 32]>,
+        admit: impl FnOnce(u64) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
+        Self::open_reserved(
+            path,
+            identity,
+            id,
+            RootExpectation {
+                minimum_generation: minimum,
+                expected_digest: digest,
+            },
+            admit,
+            Ok,
+        )
+    }
+    /// Reserve a caller-owned resource under the same lock, after all admission
+    /// checks but before repair or takeover. On later failure the resource drops.
+    pub fn open_reserved<S, T>(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        expectation: impl Into<RootExpectation>,
+        admit: impl FnOnce(u64) -> Result<S, Error>,
+        reserve: impl FnOnce(S) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
+        Self::open_using(
+            path,
+            identity,
+            id,
+            expectation,
+            |_| Ok(()),
+            admit,
+            reserve,
+            JoinedMember::new,
+        )
+    }
+    /// Admit frontend geometry and an exact root before arming a private file
+    /// port. Reuse the locked member for takeover and later volume I/O.
+    pub fn open_admitted_with_file_port<T>(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        root: RootStamp,
+        port: Box<dyn crate::FileJoinPort>,
+        admit: impl FnOnce(u64) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
+        Self::open_reserved_with_file_port(path, identity, id, root, port, admit, Ok)
+    }
+    /// Reserve frontend resources only after the exact root, volume and space
+    /// have passed admission, and before the supplied port is armed.
+    pub fn open_reserved_with_file_port<S, T>(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        root: RootStamp,
+        port: Box<dyn crate::FileJoinPort>,
+        admit: impl FnOnce(u64) -> Result<S, Error>,
+        reserve: impl FnOnce(S) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
+        Self::open_using(
+            path,
+            identity,
+            id,
+            root.generation.get(),
+            |stamp| root.confirm_exact(stamp),
+            admit,
+            reserve,
+            |writer| JoinedMember::with_port(writer, port),
+        )
+    }
+    fn open_using<S, T>(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        expectation: impl Into<RootExpectation>,
+        check_root: impl FnOnce(RootStamp) -> Result<(), Error>,
+        admit: impl FnOnce(u64) -> Result<S, Error>,
+        reserve: impl FnOnce(S) -> Result<T, Error>,
+        join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
+    ) -> Result<(Self, T), Error> {
+        let (owner, (capacity, geometry)) = LocalPool::import_using(
+            path,
+            identity,
+            expectation,
+            0,
+            |view| {
+                check_root(view.stamp())?;
+                let capacity = mount_selection::volume(&view.catalog, id)?.capacity;
+                Ok((capacity, admit(capacity)?))
+            },
+            |(capacity, selected)| Ok((capacity, reserve(selected)?)),
+            join,
+            JoinedMember::publish_root,
+        )?;
+        Ok((
+            Self {
+                owner,
+                id,
+                capacity,
+            },
+            geometry,
+        ))
+    }
+    pub fn capacity(&self) -> u64 {
+        self.capacity
+    }
+    pub fn read(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
+        self.owner.member.require_writer()?;
+        range(self.capacity, offset, len)?;
+        let result = (|| {
+            let (stamp, roots) = self.owner.member.head.ok_or(Error::NoPublishedRoot)?;
+            let held = RecoveredRoot { stamp, roots };
+            let reader = self.owner.member.reader();
+            let scan = reader.retained_roots(stamp.generation.get())?;
+            verify_held_tip(
+                held,
+                *scan.roots.last().ok_or(Error::NoPublishedRoot)?,
+                scan.pairs,
+            )?;
+            read_published_range(reader, held, &self.owner.catalog, self.id, offset, len)
+        })();
+        result.inspect_err(|_| self.owner.member.fence())
+    }
+    pub fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<RootStamp, Error> {
+        self.owner.write_volume(self.id, offset, bytes)
+    }
+    /// Write zeroes without turning a mapped chunk into a hole. Already absent
+    /// chunks stay absent; as with an ordinary write, a nonempty request commits.
+    pub fn write_zeroes(&mut self, offset: u64, len: usize) -> Result<RootStamp, Error> {
+        self.owner
+            .update_volume(self.id, offset, VolumeUpdate::Zero(len))
+    }
+    pub fn discard(&mut self, offset: u64, len: usize) -> Result<RootStamp, Error> {
+        self.owner.discard_volume(self.id, offset, len)
+    }
+    pub fn flush(&mut self) -> Result<RootStamp, Error> {
+        let (id, capacity) = (self.id, self.capacity);
+        self.owner.sync_held(|view| match view.volume_capacity(id) {
+            Some(found) if found == capacity => Ok(()),
+            _ => Err(Error::InvalidVolume),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_live_ids_accept_growth_but_not_omission_or_kind_change() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let volume = DatasetId([2; 16]);
+        let fs = DatasetId([1; 16]);
+        let mut owner =
+            LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 48 * BLOCK).unwrap();
+        owner.create_volume(volume, BLOCK).unwrap();
+        owner.create_filesystem(fs).unwrap();
+        drop(owner);
+        let reader = MemberReader::open(&path, id).unwrap();
+        let old = reader.recover_pool(0).unwrap();
+        let g = old.stamp().generation;
+        let child = g.checked_add(1).unwrap();
+        // Use decoded observations only. Do not construct a damaged on-disk root.
+        for target in [fs, volume] {
+            let other = if target == fs { volume } else { fs };
+            let mut observed = old.catalog.clone();
+            observed.remove(&target.0);
+            for replace in [false, true] {
+                if replace {
+                    observed.insert(target.0, old.catalog[&other.0].clone());
+                }
+                let err = old
+                    .check_live_successor(&observed, child)
+                    .expect_err("lost or rebound live ID");
+                assert!(
+                    matches!(err,Error::LiveDatasetDiscontinuity{dataset,previous,current} if dataset==target && previous==g && current==child)
+                );
+            }
+        }
+        let mut grown = old.catalog.clone();
+        let Some(Dataset::Volume(v)) = grown.get_mut(&volume.0) else {
+            unreachable!()
+        };
+        v.capacity += BLOCK;
+        grown.insert([3; 16], old.catalog[&fs.0].clone());
+        old.check_live_successor(&grown, child).unwrap();
+    }
+    #[test]
+    fn malformed_catalog_rows_are_not_retirement_evidence() {
+        for (tag, generation, reserved) in
+            [(3, 0u64, 0), (4, 1, 0), (3, 6, 0), (4, 5, 1), (5, 5, 0)]
+        {
+            let mut row = [0; 96];
+            row[24..32].copy_from_slice(&generation.to_le_bytes());
+            row[95] = reserved;
+            assert!(matches!(
+                Retirement::decode(tag, &row, 5),
+                Err(Error::InvalidLeaf)
+            ));
+        }
+    }
+
+    use crate::VIRGIN;
+    use tidefs_canonical_frame::{encode_into, FRAME_BYTES};
+    #[test]
+    fn repair_receipt_refuses_a_lost_predecessor_copy_even_if_the_tip_still_recovers() {
+        use std::{fs::OpenOptions, os::unix::fs::FileExt};
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let size = 2 * LABEL_AREA_BYTES + 20 * BLOCK;
+        let mut pool = LocalPool::create_new(&path, id, size).unwrap();
+        let tip = pool.create_volume(DatasetId([4; 16]), BLOCK).unwrap();
+        drop(pool);
+        let raw = OpenOptions::new().write(true).open(&path).unwrap();
+        raw.write_all_at(&[0; FRAME_BYTES], BLOCK).unwrap();
+        raw.sync_all().unwrap();
+        let expectation = RootExpectation {
+            minimum_generation: tip.generation.get(),
+            expected_digest: Some(tip.digest),
+        };
+        let (locked, ()) = PendingTakeover::inspect(&path, id, expectation, |_| Ok(())).unwrap();
+        assert_eq!(locked.member.repair_missing(&locked.scanned).unwrap(), 1);
+        // Per-copy sync and readback have finished. Losing an unrelated copy
+        // still invalidates the operator's final repair receipt.
+        raw.write_all_at(&[0; FRAME_BYTES], size - LABEL_AREA_BYTES + 2 * BLOCK)
+            .unwrap();
+        raw.sync_all().unwrap();
+        let (after, view) = locked.member.inspect_pool(expectation).unwrap();
+        assert_eq!(view.stamp(), tip);
+        assert!(matches!(
+            after.check_repair(&locked.scanned),
+            Err(Error::ReadbackMismatch)
+        ));
+    }
+    #[test]
+    fn refused_port_drops_reservation_without_repairing_missing_descriptor() {
+        use std::{fs, io, os::unix::fs::FileExt};
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let volume = DatasetId([4; 16]);
+        let mut p = LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 20 * BLOCK).unwrap();
+        let tip = p.create_volume(volume, BLOCK).unwrap();
+        drop(p);
+        let raw = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        raw.write_all_at(&[0; FRAME_BYTES], (1 + tip.generation.get() % 2) * BLOCK)
+            .unwrap();
+        raw.sync_all().unwrap();
+        drop(raw);
+        let damaged = fs::read(&path).unwrap();
+        let reservation = t.path().join("reserved");
+        // Inject refusal at the same constructor boundary as a failed port arm.
+        let refused = LocalPool::import_using(
+            &path,
+            id,
+            tip.generation.get(),
+            0,
+            |view| {
+                assert_eq!(view.stamp(), tip);
+                Ok(())
+            },
+            |()| {
+                let guard = tempfile::Builder::new()
+                    .prefix("reserved")
+                    .rand_bytes(0)
+                    .tempdir_in(t.path())?;
+                assert_eq!(guard.path(), reservation);
+                Ok(guard)
+            },
+            |_| {
+                assert!(reservation.is_dir());
+                Err(io::Error::other("port refused").into())
+            },
+            |_, _| panic!("published after port refusal"),
+        );
+        assert!(matches!(refused,Err(Error::Io(e)) if e.to_string()=="port refused"));
+        assert!(!reservation.exists());
+        assert!(
+            fs::read(&path).unwrap() == damaged,
+            "port refusal changed a descriptor"
+        );
+        let reader = MemberReader::open(&path, id).unwrap();
+        assert_eq!(reader.recover_pool(0).unwrap().stamp(), tip);
+    }
+    #[test]
+    fn visible_takeover_is_not_authority_to_open_a_corrupt_filesystem() {
+        use std::{fs, os::unix::fs::FileExt};
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let dataset = DatasetId([4; 16]);
+        let mut pool = LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 48 * BLOCK).unwrap();
+        pool.create_filesystem(dataset).unwrap();
+        let marker = b"final-check-file-payload";
+        let prior = pool.create_file(dataset, b"retained", marker).unwrap();
+        drop(pool);
+        let before = fs::read(&path).unwrap();
+        let mut hits = before
+            .windows(marker.len())
+            .enumerate()
+            .filter(|(_, b)| *b == marker);
+        let (byte, _) = hits.next().unwrap();
+        assert!(hits.next().is_none());
+        let mut successor = None;
+        let result = LocalPool::import_using(
+            &path,
+            id,
+            prior.generation.get(),
+            0,
+            |_| Ok(()),
+            Ok,
+            JoinedMember::new,
+            |w, r| {
+                let stamp = w.publish_root(r)?;
+                successor = Some(stamp);
+                // File-backed fault after both descriptor receipts, before returning the writer.
+                w.reader().file.write_all_at(b"!", byte as u64)?;
+                w.reader().file.sync_all()?;
+                Ok(stamp)
+            },
+        );
+        let stamp = successor.unwrap();
+        assert!(
+            matches!(result, Err(Error::TakeoverUnverified { published, cause })
+            if published == stamp && matches!(*cause, Error::Frame(tidefs_canonical_frame::FrameError::DigestMismatch))),
+            "a corrupt graph must refuse the writer and name only the published stamp"
+        );
+        let reader = MemberReader::open(&path, id).unwrap();
+        assert_eq!(
+            reader.recover_root(stamp.generation.get()).unwrap().stamp,
+            stamp
+        );
+        assert!(matches!(
+            reader.recover_pool(stamp.generation.get()),
+            Err(Error::Frame(
+                tidefs_canonical_frame::FrameError::DigestMismatch
+            ))
+        ));
+        if let Some(dst) = std::env::var_os("TIDEFS_TEST_REFUSED_TAKEOVER_IMAGE") {
+            let mut out = fs::File::create_new(dst).unwrap();
+            std::io::copy(&mut fs::File::open(&path).unwrap(), &mut out).unwrap();
+            out.sync_all().unwrap();
+        }
+    }
+    #[test]
+    fn loss_of_either_descriptor_after_publication_refuses_ownership_not_read_recovery() {
+        use std::{fs, os::unix::fs::FileExt};
+        let t = tempfile::tempdir().unwrap();
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let original = t.path().join("healthy");
+        let size = 2 * LABEL_AREA_BYTES + 20 * BLOCK;
+        let mut pool = LocalPool::create_new(&original, id, size).unwrap();
+        let prior = pool.create_volume(DatasetId([4; 16]), 8192).unwrap();
+        drop(pool);
+        for (role, g) in [
+            ("prior", prior.generation.get()),
+            ("successor", prior.generation.get() + 1),
+        ] {
+            for base in [0, size - LABEL_AREA_BYTES] {
+                let p = t.path().join(format!("{role}-{base}"));
+                fs::copy(&original, &p).unwrap();
+                let off = base + (1 + g % 2) * BLOCK;
+                let result = LocalPool::import_using(
+                    &p,
+                    id,
+                    prior.generation.get(),
+                    0,
+                    |_| Ok(()),
+                    Ok,
+                    JoinedMember::new,
+                    |w, r| {
+                        let written = w.publish_root(r)?;
+                        w.reader().file.write_all_at(&[0; FRAME_BYTES], off)?;
+                        w.reader().file.sync_all()?;
+                        Ok(written)
+                    },
+                );
+                let reader = MemberReader::open(&p, id).unwrap();
+                let view = reader.recover_pool(prior.generation.get() + 1).unwrap();
+                assert!(
+                    matches!(result, Err(Error::TakeoverUnverified { published, cause })
+                    if published == view.stamp() && matches!(*cause, Error::AmbiguousRoots)),
+                    "{role}, base {base}"
+                );
+                assert_eq!(view.stamp().generation.get(), prior.generation.get() + 1);
+                assert_eq!(view.volume_capacity(DatasetId([4; 16])), Some(8192));
+                let mut missing = [1; FRAME_BYTES];
+                reader.file.read_exact_at(&mut missing, off).unwrap();
+                assert_eq!(
+                    missing, [0; FRAME_BYTES],
+                    "refusal repaired {role}, base {base}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn creation_receipt_requires_the_exact_published_stamp_and_empty_requested_row() {
+        let t = tempfile::tempdir().unwrap();
+        let identity = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([3; 16]);
+        let volume = DatasetSpec::Volume { capacity: BLOCK };
+        // Every case uses ordinary writer operations and a recoverable graph.
+        for case in ["stamp", "id", "kind", "capacity", "allocated", "populated"] {
+            let path = t.path().join(case);
+            let mut owner =
+                LocalPool::create_new(&path, identity, 2 * LABEL_AREA_BYTES + 48 * BLOCK).unwrap();
+            let (mut published, mut requested, mut row) = (
+                match case {
+                    "populated" => {
+                        owner.create_filesystem(id).unwrap();
+                        owner.create_file(id, b"entry", b"bytes").unwrap()
+                    }
+                    "allocated" => {
+                        owner.create_volume(id, BLOCK).unwrap();
+                        owner.write_volume(id, 0, b"bytes").unwrap()
+                    }
+                    _ => owner.create_volume(id, BLOCK).unwrap(),
+                },
+                volume,
+                id,
+            );
+            let actual = published;
+            match case {
+                "stamp" => published.digest[0] ^= 1,
+                "id" => row = DatasetId([4; 16]),
+                "kind" | "populated" => requested = DatasetSpec::Filesystem,
+                "capacity" => {
+                    requested = DatasetSpec::Volume {
+                        capacity: 2 * BLOCK,
+                    }
+                }
+                _ => {}
+            }
+            let before = std::fs::read(&path).unwrap();
+            let e = owner
+                .confirm_creation(published, row, requested)
+                .unwrap_err();
+            assert!(
+                matches!(e,Error::CreationUnconfirmed {published:p,ref cause} if p==published && matches!(**cause,Error::ReadbackMismatch)),
+                "{case}: {e}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{case}");
+            let reader = MemberReader::open(&path, identity).unwrap();
+            assert_eq!(
+                reader
+                    .recover_pool(actual.generation.get())
+                    .unwrap()
+                    .stamp(),
+                actual
+            );
+        }
+    }
+    #[test]
+    fn confirmed_frame_with_wrong_receipt_cannot_publish_through_attached_volume() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let vol = DatasetId([3; 16]);
+        let size = 2 * LABEL_AREA_BYTES + 32 * BLOCK;
+        let mut pool = LocalPool::create_new(&path, id, size).unwrap();
+        pool.create_volume(vol, BLOCK).unwrap();
+        pool.write_volume(vol, 0, b"old").unwrap();
+        drop(pool);
+        let mut attached = AttachedVolume::open(&path, id, vol, 0).unwrap();
+        let prior = attached.flush().unwrap();
+        let offset = attached.owner.member.next;
+        // The adapter executes the real file write, sync and readback. Change
+        // only the delivered handle between the receipt FIFO and its consumer.
+        attached.owner.member.corrupt_next_delivery = true;
+        assert!(matches!(
+            attached.write(0, b"new"),
+            Err(Error::InvalidReceiptTransfer)
+        ));
+        assert!(matches!(attached.flush(), Err(Error::WriterFenced)));
+        assert!(matches!(
+            attached.write(0, b"retry"),
+            Err(Error::WriterFenced)
+        ));
+        drop(attached);
+        let reader = MemberReader::open(&path, id).unwrap();
+        let view = reader.recover_pool(prior.generation.get()).unwrap();
+        assert_eq!(view.stamp(), prior);
+        assert_eq!(view.read_volume(vol, 0, 3).unwrap(), b"old");
+        let mut data = vec![0; MAX_PAYLOAD];
+        data[..3].copy_from_slice(b"new");
+        let frame = encode_into(
+            key(vol, Kind::Data, 0, prior.generation.checked_add(1).unwrap()),
+            &data,
+            &mut [0; FRAME_BYTES],
+        )
+        .unwrap();
+        let abandoned = FramePlacement {
+            identity: id,
+            offset,
+            allocation_generation: VIRGIN,
+            frame,
+        };
+        assert_eq!(reader.read_frame(&abandoned).unwrap(), data);
+        drop(reader);
+        let mut reopened = AttachedVolume::open(&path, id, vol, prior.generation.get()).unwrap();
+        assert_eq!(reopened.read(0, 3).unwrap(), b"old");
+        reopened.write(0, b"safe").unwrap();
+        assert_eq!(reopened.read(0, 4).unwrap(), b"safe");
+        drop(reopened);
+        assert_eq!(
+            MemberReader::open(&path, id)
+                .unwrap()
+                .read_frame(&abandoned)
+                .unwrap(),
+            data
+        );
+    }
+
+    #[test]
+    fn checksum_valid_allocator_cannot_free_a_transitive_data_frame() {
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let vol = DatasetId([3; 16]);
+        let g = NonZeroU64::MIN;
+        let t = tempfile::tempdir().unwrap();
+        for (start, valid) in [(4, false), (5, true)] {
+            let path = t.path().join(format!("member-{start}"));
+            let size = 2 * LABEL_AREA_BYTES + 8 * BLOCK;
+            let mut w = FreshMember::create_new(&path, id, size).unwrap();
+            // Deliberately put the data frame AFTER all three direct roots.
+            let pos = LABEL_AREA_BYTES + 4 * BLOCK;
+            let mut image = [0; FRAME_BYTES];
+            let data = [42; MAX_PAYLOAD];
+            let expected = FramePlacement {
+                identity: id,
+                offset: pos,
+                allocation_generation: VIRGIN,
+                frame: encode_into(key(vol, Kind::Data, 0, g), &data, &mut image).unwrap(),
+            };
+            let lifecycle = w
+                .persist_frame(
+                    PoolTree::Lifecycle.key(id.pool, g),
+                    &Tree::Lifecycle.encode(&[]).unwrap(),
+                )
+                .unwrap();
+            let allocator = w
+                .persist_frame(
+                    PoolTree::Allocator.key(id.pool, g),
+                    &encode_allocator(LABEL_AREA_BYTES + start * BLOCK, size - LABEL_AREA_BYTES)
+                        .unwrap(),
+                )
+                .unwrap();
+            let chunks = BTreeMap::from([(0, expected)]);
+            let manifest = w
+                .persist_frame(
+                    key(vol, Kind::Metadata, 0, g),
+                    &encode_map(&chunks).unwrap(),
+                )
+                .unwrap();
+            let volumes = BTreeMap::from([(
+                vol.0,
+                Dataset::Volume(Volume {
+                    capacity: BLOCK,
+                    manifest,
+                    chunks,
+                }),
+            )]);
+            let catalog = w
+                .persist_frame(
+                    PoolTree::Catalog.key(id.pool, g),
+                    &encode_catalog(&volumes).unwrap(),
+                )
+                .unwrap();
+            assert_eq!(
+                w.persist_frame(expected.frame.key, &data).unwrap(),
+                expected
+            );
+            w.publish_root(RootSet {
+                catalog,
+                allocator,
+                lifecycle,
+            })
+            .unwrap();
+            drop(w);
+            let m = MemberReader::open(&path, id).unwrap();
+            assert!(m.recover_root(1).is_ok());
+            if valid {
+                assert_eq!(
+                    m.recover_pool(1).unwrap().read_volume(vol, 0, 2).unwrap(),
+                    [42; 2]
+                );
+            } else {
+                assert!(matches!(m.recover_pool(1), Err(Error::InvalidAllocation)));
+            }
+        }
+    }
+}

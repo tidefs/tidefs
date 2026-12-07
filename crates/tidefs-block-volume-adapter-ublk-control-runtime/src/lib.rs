@@ -486,6 +486,9 @@ pub const UBLK_DATA_QUEUE_FETCH_REQ_RING_ENTRIES: u32 = 64;
 pub const UBLK_DATA_QUEUE_RUNTIME_RING_ENTRIES: u32 = UBLK_DATA_QUEUE_FETCH_REQ_RING_ENTRIES;
 /// Ublk Data Queue Path Template.
 pub const UBLK_DATA_QUEUE_PATH_TEMPLATE: &str = "/dev/ublkcN";
+/// No crash-time request reissue or resizing for the fixed, fresh-device profile.
+pub const TIDEFS_UBLK_FIXED_FEATURES: UblkFeatureFlags =
+    UblkFeatureFlags::CMD_IOCTL_ENCODE.union(UblkFeatureFlags::USER_COPY);
 /// Tidefs Ublk Add Dev Required Features.
 pub const TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES: UblkFeatureFlags =
     UblkFeatureFlags::CMD_IOCTL_ENCODE
@@ -1015,7 +1018,13 @@ pub fn build_add_dev_info(
         nr_hw_queues: input.nr_hw_queues,
         queue_depth: input.queue_depth,
         max_io_buf_bytes: input.max_io_buf_bytes,
-        dev_id: 0, // Use explicit dev_id=0 (kernel compat: UNASSIGNED sentinel not supported by VM kernel)
+        // A fresh fixed export must not collide with or rebind a crashed
+        // predecessor. Legacy explicit-zero behavior remains unchanged.
+        dev_id: if input.flags == TIDEFS_UBLK_FIXED_FEATURES {
+            TIDEFS_UBLK_ADD_DEV_AUTO_DEV_ID
+        } else {
+            0
+        },
         flags: input.flags.bits(),
         ..UblkSrvCtrlDevInfo::default()
     })
@@ -1024,6 +1033,7 @@ pub fn build_add_dev_info(
 /// Build Add Dev Ctrl Cmd.
 pub fn build_add_dev_ctrl_cmd(dev_info: &mut UblkSrvCtrlDevInfo) -> UblkSrvCtrlCmd {
     UblkSrvCtrlCmd {
+        dev_id: dev_info.dev_id,
         queue_id: u16::MAX,
         len: core::mem::size_of::<UblkSrvCtrlDevInfo>() as u16,
         addr: (dev_info as *mut UblkSrvCtrlDevInfo) as usize as u64,
@@ -4798,7 +4808,9 @@ const fn validate_add_dev_input(
     if input.max_io_buf_bytes == 0 {
         return Err(UblkControlAddDevError::ZeroMaxIoBufferBytes);
     }
-    if !input.flags.contains(TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES) {
+    if input.flags.bits() != TIDEFS_UBLK_FIXED_FEATURES.bits()
+        && !input.flags.contains(TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES)
+    {
         return Err(UblkControlAddDevError::MissingRequiredFeatureFlag(
             TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES,
         ));

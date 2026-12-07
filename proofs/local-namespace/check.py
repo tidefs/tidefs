@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Check namespace proofs and compare emitted expressions with the ones used by Rust."""
+import argparse
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+here = Path(__file__).resolve().parent
+destination = here.parents[1] / 'crates/tidefs-local-member/src'
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--write', action='store_true', help='replace the checked-in expression after verification')
+args = parser.parse_args()
+
+with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
+    work = Path(tmp)
+    for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'LastLink', 'EmitLastLink', 'PinSweep', 'HandleSerial',
+                 'OpenIssue', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'VolumeRange', 'EmitVolumeRange', 'LiveDirectory', 'EmitLiveDirectory', 'LiveLookup', 'EmitLiveLookup',
+                 'PinBinding', 'EmitPinBinding', 'FileWindow', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero', 'VolumeResize'):
+        src = unit + '.v'
+        shutil.copyfile(here / src, work / src)
+        subprocess.run(['rocq', 'c', '-q', '-output-directory', '.', src], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'EmitLastLink', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'EmitVolumeRange', 'EmitLiveDirectory', 'EmitLiveLookup', 'EmitPinBinding', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero', 'VolumeResize'], cwd=work, check=True)
+    theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
+                'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
+                'table_domain', 'detached_open', 'unlink_covered', 'rename_covered', 'link_covered', 'run_prune_refines',
+                'live_pin_preserved', 'idle_detached_released', 'file_ref_exact', 'serial_exact', 'strictly_fresh',
+                'no_room_no_prepare', 'failed_prepare_no_issue', 'success_installs_once', 'preserves_session',
+                'VolumeRange.range_exact', 'VolumeRange.range_fault', 'VolumeRange.hole_bytes',
+                'LiveDirectory.resolve_exact', 'LiveDirectory.resolve_local', 'LiveDirectory.capture_exact', 'LiveDirectory.capture_local', 'LiveDirectory.directory_exact',
+                'LiveLookup.missing_exact', 'LiveLookup.found_exact', 'LiveLookup.hit_fault',
+                'PinBinding.linked_exact', 'PinBinding.detached_exact', 'PinBinding.fault_not_unlink', 'FileWindow.window_exact', 'FileWindow.slice_exact',
+                'FileWindow.unverified_fault', 'FileWindow.empty_exact', 'FileWindow.fetch_within', 'DenseSeek.program_exact',
+                'DenseResize.keep_exact', 'DenseResize.plan_bytes', 'DenseResize.resize_length', 'DenseResize.regrow_prefix',
+                'DenseSeek.dense_data', 'DenseSeek.only_hole', 'DenseSeek.past_end',
+                'SparseWrite.hole_exact', 'SparseWrite.stored_exact', 'SparseWrite.reads_exactly', 'SparseWrite.partial_zero_stored',
+                'CarryWrite.overlay_exact', 'CarryWrite.absent_source_never_carried', 'CarryWrite.cost_exact', 'CarryWrite.budget_exact',
+                'TrimWrite.trim_exact', 'TrimWrite.stable_trim', 'TrimWrite.write_publishes', 'TrimWrite.trim_receipt', 'TrimWrite.wire_exact',
+                'MappedZero.ordinary_exact', 'MappedZero.zero_mapping', 'MappedZero.zero_present_exact', 'MappedZero.zero_hole_exact',
+                'VolumeResize.last_sufficient', 'VolumeResize.noop_no_mutation', 'VolumeResize.protected_no_mutation',
+                'VolumeResize.changed_budget', 'VolumeResize.growth_preserves',
+                'VolumeResize.observe_exact', 'VolumeResize.mixed_no_writer', 'VolumeResize.change_requires_clean']
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects LastLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding FileWindow DenseSeek DenseResize SparseWrite CarryWrite TrimWrite MappedZero VolumeResize.\n' + ''.join(
+        f'Print Assumptions {name}.\n' for name in theorems))
+    audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
+    if audit.splitlines() != ['Closed under the global context'] * len(theorems):
+        raise SystemExit('unexpected proof assumptions:\n' + audit)
+    # Strip only Rocq's display wrapper. Never translate or repair the payload.
+    adapter = here.parents[1] / 'apps/tidefs-posix-filesystem-adapter-daemon/src'
+    for rendered, artifact in [('rename-policy', destination / 'rename_policy.inc'),
+                               ('rename-edits', destination / 'rename_edits.inc'),
+                               ('last-link', destination / 'last_link.inc'),
+                               ('volume-range', destination / 'volume_range.inc'),
+                               ('live-directory', destination / 'live_directory.inc'),
+                               ('held-filesystem', destination / 'held_filesystem.inc'),
+                               ('live-lookup', destination / 'live_lookup.inc'),
+                               ('pin-binding', destination / 'pin_binding.inc'),
+                               ('pin-read', destination / 'pin_read.inc'),
+                               ('dense-seek', destination / 'dense_seek.inc'),
+                               ('resize-verified', destination / 'resize_verified.inc'),
+                               ('sparse-store', destination / 'sparse_store.inc'),
+                               ('chunk-change', destination / 'chunk_change.inc'),
+                               ('trim-publish', destination / 'trim_publish.inc'),
+                               ('zero-mapping', destination / 'zero_mapping.inc'),
+                               ('volume-resize', destination / 'volume_resize.inc'),
+                               ('resize-admission', destination / 'resize_admission.inc'),
+                               ('pin-sweep', destination / 'pin_sweep.inc'),
+                               ('handle-serial', destination / 'handle_serial.inc'),
+                               ('pin-external', adapter / 'pin_external.inc'),
+                               ('open-issue', adapter / 'canonical_mount/open_issue.inc')]:
+        output = (work / (rendered + '.out')).read_text(encoding='ascii')
+        expr = re.fullmatch(r'\s*=\s*"([^"]+)"\s*:\s*string\s*', output)
+        if not expr:
+            raise SystemExit('unexpected Rocq output; refusing to generate policy')
+        expected = ('// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note\n'
+                    '// Generated by proofs/local-namespace/check.py --write.\n'
+                    + expr[1] + '\n').encode('ascii')
+        if args.write:
+            artifact.write_bytes(expected)
+        elif artifact.read_bytes() != expected:
+            raise SystemExit(f'{artifact.name} differs from checked model')
+    print(f'{len(theorems)} closed theorems; production namespace expressions match')

@@ -1,0 +1,58 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+# PID 1 in a disposable ARM64 guest. Write only in the opt-in crash test.
+set -eu
+export PATH=/bin
+trap 'rc=$?; echo "guest-block probe exit=$rc"; /bin/busybox poweroff -f' EXIT
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+mount -t sysfs sysfs /sys
+if [ -f /load-virtio ]; then sh /load-virtio; fi
+sys=/sys/class/block/vda
+wait_disk() {
+    for delay in 1 2 3 4 5; do
+        if [ -b /dev/vda ] && [ -d "$sys" ]; then return 0; fi
+        sleep 1
+    done
+    return 1
+}
+observe() {
+    [ "$(readlink -f "$sys/device")" = "$device" ]
+    [ "$(readlink -f "$device/driver")" = "$driver" ]
+    sectors=$(cat "$sys/size")
+    [ "$sectors" -gt 0 ] && [ "$sectors" -le 8192 ] || exit 1
+    block=$(cat "$sys/queue/logical_block_size"); ro=$(cat "$sys/ro")
+    size_max=$(cat "$sys/queue/max_segment_size"); seg_max=$(cat "$sys/queue/max_segments")
+    serial=
+    if [ -r "$sys/serial" ]; then serial=$(cat "$sys/serial"); fi
+    result=$(sha256sum /dev/vda)
+    printf 'guest-block %s sectors=%s block=%s ro=%s size_max=%s seg_max=%s sha256=%s serial=%s\n' \
+        "$1" "$sectors" "$block" "$ro" "$size_max" "$seg_max" "${result%% *}" "$serial"
+}
+wait_disk
+device=$(readlink -f "$sys/device"); id=$(basename "$device")
+driver=$(readlink -f "$device/driver")
+[ "$driver" = /sys/bus/virtio/drivers/virtio_blk ]
+if [ "${tidefs_probe:-read-only}" = cut-writer ]; then
+    # The writer test boots only a disposable copy. Verify the selected device
+    # and known source page before issuing OUT. Keep the disk open: no last-close sync.
+    [ "$driver" = /sys/bus/virtio/drivers/virtio_blk ]
+    [ "$(cat "$sys/ro")" = 0 ] && [ "$(cat "$sys/size")" = 256 ] || exit 1
+    [ "$(cat "$sys/serial")" = "$tidefs_serial" ]
+    exec 7<>/dev/vda
+    /bin/busybox dd if=/dev/vda of=/payload bs=4096 skip=3 count=1 iflag=direct
+    digest=$(sha256sum /payload); [ "${digest%% *}" = "$tidefs_source" ]
+    set -- $(cat "$sys/stat"); [ "$#" -ge 17 ]; flushes=${16}
+    /bin/busybox dd if=/payload of=/dev/vda bs=4096 seek=8 count=1 oflag=direct conv=notrunc
+    set -- $(cat "$sys/stat"); [ "${16}" = "$flushes" ]
+    echo "guest-block direct-write-completed serial=$tidefs_serial sha256=${digest%% *}"
+    # The test supervisor kills the backend at this marker, not after poweroff.
+    while :; do sleep 60; done
+fi
+observe before
+printf '%s' "$id" >"$driver/unbind"
+[ ! -e "$device/driver" ] && [ ! -e "$sys" ] && [ ! -b /dev/vda ] || exit 1
+echo 'guest-block unbound'
+printf '%s' "$id" >"$driver/bind"
+wait_disk
+observe after

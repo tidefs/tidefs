@@ -1,0 +1,542 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#![forbid(unsafe_code)]
+#![cfg(unix)]
+
+//! Local member I/O on regular files. Requires exclusive operator custody of the
+//! file and its containing directory: the label checks identity, not ownership.
+//! Writable reimport is limited to the validated local, append-only leaf profile.
+
+mod command;
+mod completion;
+pub use command::JoinCommand;
+pub use completion::{CompletionRecord, JoinCompletion, JoinStatus};
+mod import;
+mod leaf;
+mod mount_space;
+pub use mount_space::MountSpace;
+mod pool;
+mod pool_join;
+pub use pool_join::{FileJoinPort, JoinEdge};
+mod receipt;
+mod receipt_queue;
+pub use receipt_queue::{ReceiptOffer, ReceiptPositions};
+mod root;
+pub use pool::{
+    AppendRecovery, AttachedNamespace, AttachedVolume, DatasetInventory, DatasetSpec,
+    DirectoryEntries, FileHandle, FileRegion, LocalPool, NamedFile, PoolInventory, PoolView,
+    ReadOnlyNamespace, ReadOnlyVolume, RenameMode, RetiredKind, Retirement,
+};
+// Keep the provisioning API spelling; observations and creation share one type.
+pub use pool::DatasetSpec as NewDataset;
+pub use receipt::{
+    CompletionTransfer, JoinRegistration, LocalReceipt, PreparedFrame, ReceiptSession,
+    ResolvedJoin, SubmittedFrame, VerifyInput, VerifyOffer, WriteBinding,
+};
+pub use root::{PoolTree, RecoveredRoot, RootCopy, RootExpectation, RootPair, RootSet, RootStamp};
+pub use tidefs_canonical_frame::DatasetId;
+
+use std::fmt;
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::num::NonZeroU64;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::path::Path;
+use tidefs_canonical_frame::{encode_into, verify, FrameError, FrameKey, FrameRef, FRAME_BYTES};
+
+const BLOCK: u64 = FRAME_BYTES as u64;
+pub const LABEL_AREA_BYTES: u64 = 1 << 20;
+const LABEL_DIGEST: usize = FRAME_BYTES - 32;
+const VIRGIN: NonZeroU64 = NonZeroU64::MIN;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MemberIdentity {
+    pub pool: [u8; 16],
+    pub member: [u8; 16],
+}
+
+/// Exact sector count for Linux block exports with 4 KiB logical blocks.
+/// The end-of-device byte offset must fit in a signed 64-bit offset. This
+/// is an export restriction, not a limit on the sparse on-disk volume.
+pub fn linux_block_sectors(bytes: u64) -> Option<u64> {
+    include!("linux_block_sectors.inc")
+}
+
+/// A candidate manifest entry, not proof of a committed root. On read this
+/// entire reference must come from an independently trusted parent or caller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FramePlacement {
+    pub identity: MemberIdentity,
+    pub offset: u64,
+    pub allocation_generation: NonZeroU64,
+    pub frame: FrameRef,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Io(io::Error),
+    Frame(FrameError),
+    NotRegularFile,
+    InvalidCapacity,
+    LabelMismatch {
+        offset: u64,
+    },
+    WrongMember,
+    UnsupportedAllocationGeneration,
+    InvalidOffset,
+    NoSpace,
+    WriterFenced,
+    ReceiptIdExhausted,
+    ReceiptBindingMismatch,
+    ReceiptSlotsFull,
+    ReceiptQueueFull,
+    InvalidReceiptTransfer,
+    ReceiptNotAdmitted,
+    ReceiptSessionQuarantined,
+    ReceiptSessionDraining,
+    ReceiptUnavailable,
+    InvalidJoinTransfer,
+    InvalidJoinCommand,
+    CommandNotAtHead,
+    CompletionQueueFull,
+    CompletionPositionExhausted,
+    InvalidJoinCompletion,
+    JoinFailed(JoinStatus),
+    ReadbackMismatch,
+    /// Root publication returned this stamp, but the final check did not admit a writer.
+    TakeoverUnverified {
+        published: RootStamp,
+        cause: Box<Error>,
+    },
+    /// The caller obtained a verified writer, but its dataset edit did not return
+    /// a publication receipt. A newer root may already be visible on recovery.
+    DatasetChangeUnconfirmed {
+        takeover: RootStamp,
+        cause: Box<Error>,
+    },
+    CreationUnconfirmed {
+        published: RootStamp,
+        cause: Box<Error>,
+    },
+    MemberBusy,
+    UnsupportedBacking,
+    NoPublishedRoot,
+    InvalidRoot,
+    InvalidLeaf,
+    InvalidRetirementHistory,
+    LiveDatasetDiscontinuity {
+        dataset: DatasetId,
+        previous: NonZeroU64,
+        current: NonZeroU64,
+    },
+    UnsupportedRetirementRecord {
+        dataset: DatasetId,
+        kind: &'static str,
+        generation: u64,
+    },
+    InvalidAllocation,
+    InvalidVolume,
+    VolumeTailAllocated,
+    ResizeUnconfirmed {
+        published: RootStamp,
+        cause: Box<Error>,
+    },
+    InvalidNamespace,
+    InvalidName,
+    NameExists,
+    NameNotFound,
+    DatasetExists,
+    FilesystemNotFound,
+    ExpectedFilesystem,
+    ExpectedVolume,
+    StaleHandle,
+    ReadOnly,
+    FileTooLarge,
+    DetachedWrite,
+    VolumeExists,
+    VolumeNotFound,
+    ProfileLimit,
+    AmbiguousRoots,
+    UnwitnessedRootPair {
+        odd: bool,
+        observed: RootPair,
+    },
+    RootBelowFloor,
+    RootDigestMismatch,
+    RootStampMismatch,
+    RepairUnconfirmed {
+        inspected: RootStamp,
+        confirmed: usize,
+        cause: Box<Error>,
+    },
+    RootRotationInProgress {
+        primary: NonZeroU64,
+        backup: NonZeroU64,
+    },
+    RootGenerationExhausted,
+    RootReadback {
+        offset: u64,
+    },
+}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+impl From<FrameError> for Error {
+    fn from(e: FrameError) -> Self {
+        Self::Frame(e)
+    }
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "member I/O: {e}"),
+            Self::LiveDatasetDiscontinuity {dataset, previous, current} => write!(f,
+                "live dataset {:032x} disappeared or changed type between retained generations {previous} and {current}", u128::from_be_bytes(dataset.0)),
+            Self::InvalidRetirementHistory => f.write_str("inconsistent dataset retirement between retained catalog roots"),
+            Self::UnsupportedRetirementRecord { dataset, kind, generation } => write!(f,
+                "{kind} {:032x} has a retirement record at generation {generation}; use pool status to inspect the retained catalog history", u128::from_be_bytes(dataset.0)),
+            Self::ExpectedFilesystem => {
+                f.write_str("requested dataset is a volume, not a filesystem")
+            }
+            Self::ExpectedVolume => f.write_str("requested dataset is a filesystem, not a volume"),
+            Self::UnwitnessedRootPair { odd, observed } => write!(f,"member storage: AmbiguousRoots: {} root pair has no valid copy (primary: {}, backup: {})",if *odd {"odd"} else {"even"},observed.primary,observed.backup),
+            Self::RepairUnconfirmed { inspected, confirmed, cause } => write!(f,
+                "repair incomplete for inspected generation {} ({}); descriptor copies confirmed: {confirmed}; {cause}; run pool status before retrying",
+                inspected.generation, blake3::Hash::from_bytes(inspected.digest).to_hex()),
+            Self::RootRotationInProgress { primary, backup } => write!(f,"member storage: RootRotationInProgress: {} root pair is mid-rotation (primary: generation {primary}, backup: generation {backup}); no descriptor copies repaired",if primary.get()%2==1 {"odd"} else {"even"}),
+            Self::TakeoverUnverified { published, cause } => write!(f,
+                "takeover root published at generation {} ({}), but final verification failed: {cause}; no writer opened; run pool status before retrying",
+                published.generation, blake3::Hash::from_bytes(published.digest).to_hex()),
+            Self::DatasetChangeUnconfirmed { takeover, cause } => write!(f,
+                "writer takeover confirmed at generation {} ({}); dataset change not confirmed: {cause}; inspect the member before retrying",
+                takeover.generation, blake3::Hash::from_bytes(takeover.digest).to_hex()),
+            Self::ResizeUnconfirmed { published,cause } => write!(f,"volume resize published generation {} ({}), but readback failed: {cause}; inspect the member before retrying",published.generation,blake3::Hash::from_bytes(published.digest).to_hex()),
+            Self::CreationUnconfirmed { published, cause } => write!(f, "dataset creation published generation {} ({}), but readback failed: {cause}; inspect the member before retrying", published.generation, blake3::Hash::from_bytes(published.digest).to_hex()),
+            other => write!(f, "member storage: {other:?}"),
+        }
+    }
+}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            Self::RepairUnconfirmed { cause, .. }
+            | Self::CreationUnconfirmed { cause, .. }
+            | Self::TakeoverUnverified { cause, .. }
+            | Self::DatasetChangeUnconfirmed { cause, .. }
+            | Self::ResizeUnconfirmed { cause, .. } => Some(cause.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    size: u64,
+}
+
+impl Layout {
+    fn new(size: u64) -> Result<Self, Error> {
+        if size < 2 * LABEL_AREA_BYTES + BLOCK || size > i64::MAX as u64 || size % BLOCK != 0 {
+            return Err(Error::InvalidCapacity);
+        }
+        Ok(Self { size })
+    }
+
+    fn backup(self) -> u64 {
+        self.size - LABEL_AREA_BYTES
+    }
+
+    fn contains_frame(self, offset: u64) -> bool {
+        offset % BLOCK == 0 && (LABEL_AREA_BYTES..self.backup()).contains(&offset)
+    }
+}
+
+// Identity sector v1. This is not a root slot or a topology vote. Remainder of
+// each 1 MiB label area is reserved for roots and topology transitions.
+fn identity_label(id: MemberIdentity, layout: Layout) -> [u8; FRAME_BYTES] {
+    let mut label = [0; FRAME_BYTES];
+    label[..8].copy_from_slice(b"TIDEMEM\0");
+    label[8..10].copy_from_slice(&1u16.to_le_bytes());
+    label[16..32].copy_from_slice(&id.pool);
+    label[32..48].copy_from_slice(&id.member);
+    label[48..56].copy_from_slice(&layout.size.to_le_bytes());
+    let digest = blake3::hash(&label[..LABEL_DIGEST]);
+    label[LABEL_DIGEST..].copy_from_slice(digest.as_bytes());
+    label
+}
+
+fn read_labels(
+    file: &File,
+    layout: Layout,
+    expected_id: Option<MemberIdentity>,
+) -> Result<MemberIdentity, Error> {
+    let mut bytes = [0; FRAME_BYTES];
+    file.read_exact_at(&mut bytes, 0)?;
+    let id = expected_id.unwrap_or_else(|| MemberIdentity {
+        pool: bytes[16..32].try_into().unwrap(),
+        member: bytes[32..48].try_into().unwrap(),
+    });
+    // Re-encode even during discovery: two identical sectors need not be
+    // valid labels, belong to this format, or describe the opened file size.
+    let expected = identity_label(id, layout);
+    if bytes != expected {
+        return Err(Error::LabelMismatch { offset: 0 });
+    }
+    let offset = layout.backup();
+    file.read_exact_at(&mut bytes, offset)?;
+    if bytes != expected {
+        return Err(Error::LabelMismatch { offset });
+    }
+    Ok(id)
+}
+
+/// Read-only frame access. Reads never trust an on-media payload length, promote
+/// a staging write to committed state, or repair a damaged label implicitly.
+pub struct MemberReader {
+    file: File,
+    identity: MemberIdentity,
+    layout: Layout,
+}
+
+impl MemberReader {
+    pub fn open(path: &Path, expected: MemberIdentity) -> Result<Self, Error> {
+        Self::open_locked(path, expected, false)
+    }
+
+    // Settle earlier I/O under exclusive custody before examining the roots.
+    fn open_exclusive_synced(path: &Path, expected: MemberIdentity) -> Result<Self, Error> {
+        let member = Self::open_locked(path, expected, true)?;
+        member.file.sync_all()?;
+        Ok(member)
+    }
+
+    fn open_locked(path: &Path, expected: MemberIdentity, writer: bool) -> Result<Self, Error> {
+        let (file, layout) = Self::lock_file(path, writer)?;
+        read_labels(&file, layout, Some(expected))?;
+        Ok(Self {
+            file,
+            identity: expected,
+            layout,
+        })
+    }
+
+    /// Discover a candidate identity from matching canonical labels. This
+    /// checks neither the root graph nor freshness and never grants a writer.
+    pub fn scan_identity(path: &Path) -> Result<MemberIdentity, Error> {
+        let (file, layout) = Self::lock_file(path, false)?;
+        read_labels(&file, layout, None)
+    }
+
+    fn lock_file(path: &Path, writer: bool) -> Result<(File, Layout), Error> {
+        // Do not block opening a FIFO or follow a replaced final symlink before
+        // checking the opened object's type. Ancestor custody is still required.
+        let file = OpenOptions::new()
+            .read(true)
+            .write(writer)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(Error::NotRegularFile);
+        }
+        import::local_backing(&file)?;
+        import::lock(&file, writer)?;
+        // Re-read size under the lock: creation may have overlapped the first stat.
+        let layout = Layout::new(file.metadata()?.len())?;
+        Ok((file, layout))
+    }
+
+    fn check_placement(&self, reference: &FramePlacement) -> Result<(), Error> {
+        if reference.identity != self.identity {
+            return Err(Error::WrongMember);
+        }
+        if reference.allocation_generation != VIRGIN {
+            return Err(Error::UnsupportedAllocationGeneration);
+        }
+        if !self.layout.contains_frame(reference.offset) {
+            return Err(Error::InvalidOffset);
+        }
+        Ok(())
+    }
+    pub fn read_frame(&self, reference: &FramePlacement) -> Result<Vec<u8>, Error> {
+        self.check_placement(reference)?;
+        let mut bytes = [0; FRAME_BYTES];
+        self.file.read_exact_at(&mut bytes, reference.offset)?;
+        Ok(verify(&reference.frame, &bytes)?.to_vec())
+    }
+}
+
+/// Fresh, sequentially allocated member. No destructive format-existing API and
+/// no rewind/reuse. A failed initialization may leave a file for inspection.
+pub struct FreshMember {
+    member: MemberReader,
+    next: u64,
+    head: Option<(RootStamp, RootSet)>,
+    fenced: bool,
+    owner_pid: u32,
+}
+
+impl FreshMember {
+    fn require_owner(&self) -> Result<(), Error> {
+        if self.owner_pid != std::process::id() {
+            Err(Error::WriterFenced)
+        } else {
+            Ok(())
+        }
+    }
+    fn require_writer(&self) -> Result<(), Error> {
+        self.require_owner()?;
+        if self.fenced {
+            Err(Error::WriterFenced)
+        } else {
+            Ok(())
+        }
+    }
+    /// A quiescent read through the writer's own locked open description.
+    pub fn reader(&self) -> &MemberReader {
+        &self.member
+    }
+
+    pub fn create_new(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
+        let layout = Layout::new(size)?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(parent)?;
+        import::local_backing(&directory)?;
+        let file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)?;
+        import::local_backing(&file)?;
+        import::lock(&file, true)?;
+        file.set_len(size)?;
+        let label = identity_label(id, layout);
+        file.write_all_at(&label, layout.backup())?;
+        file.write_all_at(&label, 0)?;
+        file.sync_all()?;
+        read_labels(&file, layout, Some(id))?;
+        directory.sync_all()?;
+        Ok(Self {
+            member: MemberReader {
+                file,
+                identity: id,
+                layout,
+            },
+            next: LABEL_AREA_BYTES,
+            head: None,
+            fenced: false,
+            owner_pid: std::process::id(),
+        })
+    }
+
+    /// Write one new immutable frame, sync this file and verify readback.
+    /// A returned placement covers this member only, not a file/volume transaction.
+    /// An error after I/O starts leaves the outcome unknown and fences this handle.
+    pub fn persist_frame(
+        &mut self,
+        key: FrameKey,
+        payload: &[u8],
+    ) -> Result<FramePlacement, Error> {
+        let mut bytes = [0; FRAME_BYTES];
+        let placement = self.prepare_image(key, payload, &mut bytes)?;
+        self.write_prepared(placement, &bytes, File::sync_all)
+    }
+
+    fn prepare_image(
+        &self,
+        key: FrameKey,
+        payload: &[u8],
+        bytes: &mut [u8; FRAME_BYTES],
+    ) -> Result<FramePlacement, Error> {
+        self.require_writer()?;
+        if !self.member.layout.contains_frame(self.next) {
+            return Err(Error::NoSpace);
+        }
+        Ok(FramePlacement {
+            identity: self.member.identity,
+            offset: self.next,
+            allocation_generation: VIRGIN,
+            frame: encode_into(key, payload, bytes)?,
+        })
+    }
+
+    fn write_prepared(
+        &mut self,
+        placement: FramePlacement,
+        image: &[u8; FRAME_BYTES],
+        sync: impl FnOnce(&File) -> io::Result<()>,
+    ) -> Result<FramePlacement, Error> {
+        include!("write_prepared.inc")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tidefs_canonical_frame::{DatasetId, Kind, ObjectId, HEADER_BYTES};
+
+    #[test]
+    fn lost_flush_result_fences_writer_even_if_bytes_reached_the_backing_file() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [1; 16],
+            member: [2; 16],
+        };
+        let writer = FreshMember::create_new(&path, id, 2 * LABEL_AREA_BYTES + 2 * BLOCK).unwrap();
+        let key = FrameKey {
+            kind: Kind::Data,
+            object: ObjectId([3; 16]),
+            version: 1,
+            ordinal: 0,
+            dataset: DatasetId([4; 16]),
+        };
+        // Complete the real file sync but report an error to the writer. It
+        // must not issue a receipt, retry the slot, or assume missing bytes.
+        let mut session = writer.receipt_session(NonZeroU64::MIN).unwrap();
+        let confirmed = session.prepare(key, b"known").unwrap();
+        let first = confirmed.binding();
+        let submitted = confirmed.submit();
+        let first_command = submitted.command();
+        let confirmed = submitted.persist().unwrap();
+        let prepared = session.prepare(key, b"maybe").unwrap();
+        let uncertain = prepared.binding();
+        let submitted = prepared.submit();
+        let uncertain_command = submitted.command();
+        let err = submitted.persist_with(|file| {
+            file.sync_all()?;
+            Err(io::Error::other("injected lost barrier outcome"))
+        });
+        assert!(matches!(err, Err(Error::Io(_))));
+        // Fencing writes doesn't discard the live table. Suppress the failed
+        // write, but allow an earlier independent confirmation to drain.
+        session.request_abort(&uncertain).unwrap();
+        session
+            .observe_start(&first_command, 4, &first.join_start(), 2)
+            .unwrap();
+        session
+            .observe_start(&uncertain_command, 4, &uncertain.join_start(), 2)
+            .unwrap();
+        session.post_receipt(&first, &confirmed).unwrap();
+        assert!(matches!(
+            session.prepare(key, b"other"),
+            Err(Error::WriterFenced)
+        ));
+        let mut data = [0; 5];
+        File::open(path)
+            .unwrap()
+            .read_exact_at(&mut data, uncertain.placement.offset + HEADER_BYTES as u64)
+            .unwrap();
+        assert_eq!(&data, b"maybe");
+    }
+}

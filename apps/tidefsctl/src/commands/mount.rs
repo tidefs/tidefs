@@ -30,7 +30,7 @@ use tidefs_vfs_engine::LivePoolAdminArg;
 /// These are mounted-filesystem choices, not alternate storage paths. Fault
 /// injection and validation artifact destinations deliberately remain library
 /// inputs and are not exposed by `tidefsctl`.
-#[derive(Args, Debug)]
+#[derive(Args, Debug, PartialEq, Eq)]
 pub struct PoolMountRuntimeArgs {
     /// Source name reported for the FUSE mount
     #[arg(long = "fs-name", default_value = "tidefs")]

@@ -1,0 +1,32 @@
+[package]
+name = "tidefs-guest-ring"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+authors.workspace = true
+description = "Synchronous split-ring completion on a pinned guest mapping"
+
+[features]
+canonical-lookup = ["dep:tidefs-local-member", "dep:rustix", "dep:tidefs-types-vfs-core"]
+
+[dependencies]
+tidefs-types-vfs-core = { workspace = true, optional = true }
+tidefs-local-member = { path = "../tidefs-local-member", optional = true }
+tidefs-guest-queue = { path = "../tidefs-guest-queue" }
+vm-memory = { version = "=0.18.0", default-features = false, features = ["backend-mmap"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["event", "fs", "net"], optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "tidefs-virtiofs-worker"
+path = "src/bin/virtiofs-worker/main.rs"
+required-features = ["canonical-lookup"]

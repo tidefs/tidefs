@@ -1,0 +1,12 @@
+[package]
+name = "tidefs-guest-queue"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+authors.workspace = true
+description = "Verified lifetime rules for a synchronous guest block queue"

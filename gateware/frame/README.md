@@ -1,0 +1,710 @@
+# Canonical frame checker
+
+`FrameCheck.v` contains three combinational Kôika circuits: `header_error`,
+`padding_error` and `verdict`. On each accepted 256-bit beat, the caller feeds
+back the first two outputs as sticky errors. Byte 0 occupies bits 7:0. The
+first two beats must match the independent manifest header exactly. On later
+beats, a nonzero byte at or beyond `64 + payload_len` sets the padding error.
+Lengths above 4032 fail independently of the padding calculation.
+
+After the final beat, the caller evaluates `verdict` with the **updated**
+flags. In priority order its codes are 1 (wrong received size), 2 (payload
+too large), 3 (header or kind), 4 (noncanonical padding), 6 (hash not ready),
+5 (digest mismatch), and 0 (matched). These are internal datapath codes,
+not completion descriptors. Code 0 does not certify storage or durability.
+
+## Standalone frame-check RTL
+
+[`rtl/tidefs_frame_check.sv`](rtl/tidefs_frame_check.sv) implements the three
+combinational outputs above. It has no clock: the caller holds the beat
+index and sticky flags and supplies both digests. The hash engine, receipt
+latch, and storage adapter are **not** in this module.
+
+[`rtl/EmitFrameCheck.v`](rtl/EmitFrameCheck.v) walks the same three typed
+gate trees used by `FrameVerify`. Constants, slices, and additions retain
+their finite widths; an unsupported node fails generation. `check.sh` compares
+the generated source byte-for-byte with the checked-in module. To regenerate
+it alone, run `gateware/frame/rtl/emit.sh "$KOIKA_COQ_DIR"` and redirect
+stdout to a file in a private build directory.
+
+To simulate the checked-in RTL from the repository root, put Icarus Verilog
+(`iverilog` and `vvp`, tested with 13.0) on `PATH` and run:
+
+```sh
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+cargo run --quiet --locked -p tidefs-canonical-frame --example circuit_vectors > "$scratch/vectors.v" &&
+  python3 gateware/frame/rtl/replay.py "$scratch/vectors.v"
+```
+
+The simulation compares terminal status with the production Rust verifier's
+replay vectors and checks both sticky outputs on each sampled beat. Separate
+pin tests cover all 32 padding boundaries and fault priority when several
+errors coexist. This tests the emitted block; it is not an equivalence proof
+for SystemVerilog, a synthesis result, or a board test.
+
+### BLAKE3 compression round
+
+[`rtl/tidefs_hash_round.sv`](rtl/tidefs_hash_round.sv) takes a 512-bit mix
+state and a 512-bit message. It returns the state after one column and one
+diagonal mixing step, and the permuted message for the next round. Word 0
+occupies bits 31:0 of each port. The module has no clock or command state.
+[`rtl/EmitHashRound.v`](rtl/EmitHashRound.v) emits the typed `one_round` and
+`permute` expressions that `FrameHash.mix` uses, retaining a wire for each
+local binding. To regenerate this module, use `rtl/emit.sh "$KOIKA_COQ_DIR" round`
+from the `gateware/frame` directory.
+
+### Clocked frame hash engine
+
+[`rtl/tidefs_frame_hash.sv`](rtl/tidefs_frame_hash.sv) drives the emitted round
+with a handwritten controller. After synchronous reset, it accepts a start
+and 128 ordered 32-byte beats on the [Exchange port](#fixed-frame-hash-engine).
+It sequences the leaf blocks and three tree merges internally. It holds the
+256-bit digest until the caller takes it or resets the engine. Reset invalidates
+the operation; it does not erase the datapath registers.
+
+The replay command above sends beats, not compression blocks or tree nodes.
+For each complete frame it checks the engine's digest against Rust BLAKE3,
+then uses that digest for the frame verdict. It tests short and long inputs
+for size rejection without submitting them to the fixed-size hash engine.
+
+`check.sh` also runs a cycle comparison. [`HashClockTrace.v`](rtl/HashClockTrace.v)
+steps the Kôika rule and records the complete pre-edge offer. Icarus replays
+the same commands and compares every ready bit, result-valid bit, and digest,
+including the final idle offer. The trace resets after half a block and on
+the last root round; it then completes two frames, consuming one result and
+resetting the other. The comparison covers these histories, not all possible
+traces. Neither the engine nor this test handles storage receipts or DMA.
+
+### File-backed Join through clocked RTL
+
+[`rtl/tidefs_frame_verify.sv`](rtl/tidefs_frame_verify.sv) implements one
+`VerifyIO` slot. It captures the manifest and command identity, then sends each
+accepted word both to the representation checks and to the clocked hash engine.
+A clean frame in Join mode stays pending until the receipt-valid bit is set
+with the captured session, operation, ticket, binding handle **and** digest.
+An addressed abort suppresses a receipt on the same edge. An offered result
+stays unchanged until reset or take.
+
+[`rtl/tidefs_join_dispatch.sv`](rtl/tidefs_join_dispatch.sv) connects that
+slot to the file transport's 128-byte Join descriptor. The file session uses
+the queue position to supply the canonical registration (expected descriptor,
+dataset and logical payload length). Separately, `stored_match` confirms that
+the proposed bytes equal the **raw** descriptor stored at that position. If
+they differ, the dispatcher refuses the observation without starting a read
+or producing a completion. This also prevents a corrected copy from starting
+a write whose stored descriptor is malformed.
+
+The slot owns `command_consumer`, the absolute 64-bit position of its next
+command. The file adapter looks up a record at that position without consuming
+it. A descriptor response carries its absolute position, **not** permission to
+advance the producer. Position 64 and position 0 use the same ring cell but
+are not interchangeable.
+
+To publish submitted records, the host snapshots the session and one-past
+producer with `ReceiptSession::command_publication`. It writes two full
+32-bit words to the [command producer port](rtl/tidefs_ring_cursor.sv):
+
+| Offset | Effect for the addressed open session |
+|---|---|
+| `0x050` | Stage the low word. No new command is visible. |
+| `0x054` | Combine this high word with the staged low word and commit the pair. Write it even if the high word is unchanged. |
+
+A commit cannot move backward or put the producer more than 64 entries ahead
+of the consumer. Repeating the current position is harmless. A high-word
+attempt consumes its staged low word even when the value or byte mask is
+invalid; retry with a complete pair. Reset and session replacement discard
+the staged word. A descriptor racing a commit sees the old producer until
+the next edge. These are synchronous write-port checks, not PCIe posting,
+DMA ordering, or a full MMIO register bank.
+
+The command and receipt producers and the completion consumer use the same
+[generated cursor](rtl/tidefs_ring_cursor.sv). Its [Rocq proof](../../proofs/frame-join/RingCursor.v)
+compares every write acknowledgement and the final cursor state with a
+specification that remembers only the published position and an optional low
+word. Run `gateware/frame/rtl/check-ring-cursor.sh` to check the proof and
+compare freshly emitted RTL with the module used by the dispatcher.
+
+Both positions start at zero in a fresh session. A valid admission advances
+the consumer on the start edge; a malformed stored head keeps its position
+until its error completion transfers. An out-of-order record spends neither
+read nor completion credit. The slot cannot close admission while a committed
+head remains unconsumed. A closed slot cannot publish new work. These positions
+are separate from operation IDs.
+
+To read the device consumer, `ReceiptSession::read_command_consumer` reads
+`0x05c` (high), `0x058` (low), then `0x05c` again. If the high word advances,
+the host discards the low word and starts another triple. The observed high
+is a lower bound for that retry. Three carries return `WouldBlock`; a high
+word that decreases within or between attempts returns `InvalidData` without
+another read. On a non-wrapping counter in one incarnation, a successful
+sample equals the full position at the middle read.
+A refused read is an error, not a cursor of zero. Reads are allowed for the
+addressed session while open or draining, but not after release or reset.
+
+The host's register offsets and the [read decoder](rtl/tidefs_position_read.sv)
+come from the same [word map](../../proofs/frame-join/PositionRead.v). An invalid
+address, reserved lifecycle value, or read coincident with arm, close, release,
+reset, or a register write returns no acknowledgement and zero data. Run
+`gateware/frame/rtl/check-position-read.sh` to check the decoder, host offsets, and generated sampling loop.
+
+The file adapter uses the sampled position to look up a descriptor. Reading
+it does not advance the file queue, authorize a staging read, or prove that
+a command completed. Those transitions still require the corresponding
+admission or completion transfer. The register checks assume ordered reads
+and a fresh ID for each session; they do not establish PCIe ordering.
+
+**Admission position (`0x10c` low, `0x110` high).** This is the one-past
+ring position of the last command the slot accepted or rejected as a stored
+malformed head. It is zero in a fresh session. It counts entries, not
+operation IDs; a dropped preparation can leave a gap in IDs without moving
+this position. Read it with the same high/low/high retry as the consumer.
+
+For example, if entry 7 is malformed, the admission position becomes 8
+while the consumer stays at 7. When the `Invalid` completion transfers,
+the consumer catches up to 8. The admission position does not move again.
+An altered copy of a queued descriptor does not move either register.
+
+For a successful start, `ReceiptSession::observe_rtl_start` requires both a
+matching start-edge sample and an admission position exactly one past the
+file head. A lost register read leaves the head and its receipt untouched.
+The single-slot adapter can retry with the saved edge in the same live
+session; it must not dispatch another command in between. Reading either
+position alone does not establish admission or durable storage.
+
+**Abort an admitted Join.** `ReceiptSession::write_abort` suppresses new
+storage receipts for that binding and sends three ordered, full 32-bit writes
+for the addressed session: operation low at `0x100`, operation high at `0x104`,
+then `1` at `0x108`. A single control writer must serialize each sequence.
+A partial word, missing low/high pair, zero operation, or invalid trigger value
+cannot cancel a command. After a refused write, retry from the low word in
+the same live session. Reset and release discard staged aborts.
+
+A trigger is consumed once. It affects only a matching, already pending Join;
+a stale operation or a command with a held result gets no new completion.
+Abort remains available while admission is closed for drain. If a valid
+trigger and matching receipt arrive together, abort wins. Neither a register
+acknowledgement nor the auxiliary input's abort bit retires a file write: the
+host waits for the completion record. Outstanding reads still have to return.
+
+Reset leaves the slot disarmed. A trusted controller installs a nonzero
+`control_session` on a separate idle edge (`arm` and `armed_now`, no command or
+reset). A descriptor cannot install a session. An armed slot refuses another
+installation, even while idle. For each confirmed head, the registered owner
+must name that session and have an unsigned operation ID strictly greater
+than the last one consumed. Gaps are allowed; IDs need not match ring
+positions. Admission and a stored malformed head each consume the owner's
+ID. A replay, a foreign session, or an unconfirmed proposal gets no read or
+completion and does not change the stored ID. After the maximum ID, no
+further operation qualifies in that session.
+
+**Clean handover uses no reset.** `ReceiptSession::begin_drain` stops new
+preparations but leaves submitted commands in order. When the last queued
+head advances, the host requests `close_req` for that session. An acknowledged
+close wins over a simultaneous command: it prevents new admission without
+cancelling the current read, receipt, abort or held completion.
+
+Closing admission does not release the session. The host waits until all its
+slots and queues are empty, including unread completions and stale receipts.
+Only then does it send `release_req`. The closed slot acknowledges on a later
+idle edge, after both published rings (receipts and completions) have drained
+and every issued staging read has received its tagged response.
+An idle verifier alone is not enough. After observing the acknowledgement, the
+host can return the locked writer and install a fresh ID. The slot refuses
+immediate reuse of the released ID; the controller remains responsible for
+freshness across all incarnations.
+
+If the slot enters its reserved lifecycle encoding, it stops issuing staging
+reads, exposing completions, and accepting ring traffic. A clock edge in that
+state quarantines the slot until reset; returning the state bits to `OPEN` or
+`DRAINING` does not restore service. An already-issued read still owes its
+matching return. The slot accounts for that return without forwarding its bytes.
+
+The [fault replay](rtl/lifecycle_fault_tb.sv) checks these cases and refuses
+clean release even from an otherwise idle quarantined slot. In the file-pool
+replay, the same fault hides an allocator's held `StableLocal` result before
+transfer. Neither the overwrite nor a failed writable takeover publishes a
+successor root. This tests the reserved encoding, not arbitrary state corruption.
+
+Reset is destructive: it forgets the session and does not drain queues,
+cancel DMA or resolve writes. The file adapter quarantines live work on
+reset. The clean release handshake does not establish physical DMA containment.
+
+For a fresh, confirmed owner, the dispatcher checks the entire descriptor against the
+registration, including the v1 fields and 16-page staging window. A valid
+head starts the verifier. For an invalid head, RTL captures the registered
+session, operation and ticket, never the identity in the malformed bytes.
+It holds an `Invalid` completion with a zero digest until transfer or reset.
+Neither path accepts another command while busy. The file adapter supplies
+both the registration and `stored_match` for the current queue position;
+this port does not fetch queue entries or implement DMA.
+
+[`rtl/tidefs_stage_reader.sv`](rtl/tidefs_stage_reader.sv) issues one 32-byte
+read at a time for the active Join. The 193-bit offer consists
+of valid, the 128-bit operation/session tag, and the 64-bit byte address, high
+to low. A read issues on a valid/ready edge. A response on a later edge must
+echo both the tag and address. A nonmatching response is discarded; the read
+stays outstanding. The reader advances after a matching full beat and sets
+LAST on beat 127. A short response reports its actual byte count to the
+verifier and stops the reader. The auxiliary bus cannot inject data or LAST.
+
+The reader keeps two entries for issued reads, each holding its tag and
+address until a matching response arrives. Aborting a Join stops forwarding
+bytes to the verifier but does not erase its entry. One remaining entry lets
+a later Join read while the first reply is delayed. When both entries are
+occupied, no further read issues. A reply for a retired Join frees its entry
+without producing a frame beat or a second completion. If a reply never
+arrives, clean release stays blocked. Reset discards the bookkeeping and
+requires quarantine; it is not evidence that the read returned.
+
+The stage reader instantiates [`tidefs_read_credits`](rtl/tidefs_read_credits.sv).
+Its [Rocq model](../../proofs/frame-join/ReadCredits.v) proves that the two
+entries contain exactly the issued reads still owed a response since reset,
+counting repetitions. A single reply cannot clear two entries, even if they
+hold the same token. To check the proof and compare the RTL with freshly generated
+output, run `gateware/frame/rtl/check-read-credits.sh` from the repository root.
+The proof covers the credit equations, not the surrounding reader, the
+SystemVerilog emitter or a physical DMA engine.
+
+The file adapter answers each request from the admitted operation's immutable
+staging image. It rejects reads before admission or after retirement, and
+unaligned or out-of-page addresses. While a read is outstanding, an addressed
+abort cancels the reader, **not** any external storage activity. In the replay,
+an aborted operation's first response arrives after the same page address has
+been issued for a new operation in the same session. Its old tag prevents that
+beat from reaching the verifier.
+
+[`rtl/tidefs_join_completion.sv`](rtl/tidefs_join_completion.sv) formats the
+held Join result as the 64-byte v1 completion record. Bit 512 is valid; bits
+511:0 are the record, with byte 0 in the low bits. The verifier retains the
+record until the sink asserts `completion_ready` for the installed session and
+the current absolute producer position. A response for another ring lap cannot
+take the slot. On a matching edge the sink gets the record, the producer
+advances, and the slot becomes idle.
+Reset suppresses both valid and take, even if the consumer is ready.
+
+The file session compares the transferred bytes with the captured binding,
+status and computed digest before queuing those same bytes for polling. A
+corrupt transfer quarantines the session; returning to idle does not authorize
+a replacement completion. For rejection before admission, the file session
+also checks that the binding owns the current queue head and that its stored
+bytes differ from the canonical descriptor. Only then does it advance the
+queue and publish the transferred `Invalid` record.
+
+From the repository root, run `gateware/frame/rtl/check-join.sh` with Icarus
+Verilog on `PATH` and `TMPDIR` on a filesystem admitted by the file member.
+A directed port test crosses bit 63, consumes operation `0xffffffffffffffff`,
+and refuses a duplicate, zero and one without a completion. The Rust
+`rtl_join` example writes, syncs and reads back real temporary file
+placements. It drives the simulated port and passes the actual sampled offers
+to the file session's admission and completion code. The run exercises early
+and late receipts, a receipt racing an abort, a damaged data beat despite an
+earlier valid receipt, and a 17-byte response to a 32-byte read. Another queue
+entry contains the exact descriptor of its predecessor. It completes once
+for its original owner without a staging read. The run closes admission while
+the final Join of the first session still needs its frame. After the abort,
+polling the completion and discarding the stale receipt allow release. The
+returned writer then completes a `StableLocal` Join in a fresh session on
+the same member, without resetting the slot. All eight placements reopen. The damaged data beat changes the wire bytes, not the stored bytes.
+
+Separate runs reset the slot as the consumer signals ready for a `StableLocal`
+or a pre-admission `Invalid`, or change a reserved bit after a `StableLocal`
+transfer. None publishes a result. Each retains both unresolved bindings,
+rejects replay, and reopens the stored bytes without a committed pool root.
+`StableLocal` here denotes the file adapter's local fence. The handwritten
+RTL is not covered by the Kôika compiler proof; this test has no PCIe, DMA,
+or physical storage target.
+
+## Single-frame verifier
+
+`FrameVerify.v` captures the expected manifest and `(session, operation)` tag
+when it accepts a start. Its scheduled rule samples one input bus per tick.
+On each accepted beat the header and padding checks see the same data as the
+hash engine. The rule counts beats internally. No transfer occurs while the
+sink is not ready, even if the caller changes the data or asserts `last`.
+The caller supplies 128 ordered, 32-byte beats, with `last` on beat 128 only.
+A short beat, early `last`, or missing final `last` terminates the operation
+with code 1 and a zero digest. Silence stalls the operation; it is not an end
+marker. If the hash engine requests more data after all 128 beats, the
+verifier treats another valid beat as a size error rather than incrementing
+the counter. `BeatBoundary.v` tests this by forcing ready at counts 128 and
+255. After an error, the caller must discard the rest of that stream.
+
+| Internal `VerifyIO` port | Fields, least significant first |
+| --- | --- |
+| Caller to verifier | beat (256 bits), take result (1), beat valid (1), start (1), reset (1), last (1), byte count (6), manifest (688), tag (128), join (1), ticket (64), binding (64), receipt valid (1), receipt (512), abort (1) |
+| Manifest at start | kind (16), payload length (32), object (128), version (64), ordinal (64), dataset (128), expected digest (256) |
+| Verifier to caller | computed digest (256), status (3), captured tag (128), result valid (1), beat ready (1), start ready (1), stable local (1), captured join ticket (64) |
+
+The result stays valid until taken or reset. Reset wins over every transfer
+on its tick. A terminal status of 0 means the frame matched; **stable local**
+also requires a matching receipt. A completed hash is returned even on a
+header, padding or digest mismatch. A framing error has no complete digest.
+
+### Join with a local write
+
+Verify uses ticket zero; Join needs a nonzero session, operation, ticket and
+binding handle. The tag packs session low, operation high. For Join, the rule
+compares the entire receipt against the captured session, operation, ticket,
+handle and expected digest. A receipt can arrive on any tick **after** admission
+while the command is pending. Capture clears the receipt latch, even for an
+identical command word; a receipt on the start tick is ignored. A mismatch
+on a later tick is ignored. A match is remembered,
+but cannot override bad frame bytes. When hashing succeeds first, the slot waits
+without exposing a result, even if the caller asserts `take`. It cannot accept
+another command while waiting. The storage adapter, not this slot, earns the
+receipt. With no receipt or abort the slot can wait indefinitely.
+
+An addressed abort uses the input tag: it ends a pending command with status
+7 and returns its computed digest only if one was complete. A terminal result
+is immutable under further aborts or receipts. A refused command returns valid
+status 6 (distinct from *not valid* with status 6). Destructive reset discards
+the slot; it does not cancel DMA or decide an unknown storage outcome. The
+session authority must drain old I/O, authenticate commands and prevent tag
+reuse. This one-slot engine does not implement that authority or a PCIe ring.
+
+**Software Join in the local pool.** The [synchronous software participant](../../crates/tidefs-local-member/src/software_join.rs)
+serves the regular-file pool's volume and namespace writes, including their
+metadata frames. It uses the same command, receipt and completion records as
+the verifier replay, without synthesizing clock or port observations. It hashes
+the registered canonical frame against the original reference and compares
+the queued receipt with the captured command IDs, storage handle and computed
+digest. Only a matching polled completion returns a placement to the transaction.
+If the file write succeeded but the receipt does not match, the writer is
+fenced. Reopen still selects the published root, not the abandoned frame.
+This path is software only; it does not dispatch to a physical FPGA. Raw
+`FreshMember` writes remain available below the pool transaction boundary.
+
+**Clocked Join in a regular-file pool.** `LocalPool::create_new_with_file_port`
+uses an exclusively owned synchronous port instead of the default software
+Join. The pool still owns the locked file, writes and syncs each candidate
+frame, and checks its readback. The port supplies clock observations; it cannot
+submit a placement or publish a root. The [pool driver](../../crates/tidefs-local-member/src/pool_join.rs)
+requires a checked `StableLocal` completion for every new data or metadata
+frame and returns completion credit before giving the placement to the transaction.
+
+`rtl/check-join.sh` creates a volume through this path and overwrites it.
+It then fails a second overwrite on its allocator leaf, either by losing the
+post-take producer read or by changing a staging beat before hashing. Both
+cases fence the writer. Reopening recovers the previous root and volume bytes,
+even though the replacement data can be read directly from the abandoned extent.
+
+A callback can also unwind after the RTL accepts the final completion credit
+but before the writer gets the placement. Catching that unwind does not make
+the write successful: reads, retries, and flushes on the same attached volume
+return `WriterFenced`. The replay reopens the prior root and finds the four
+frames from the interrupted overwrite outside its allocation frontier.
+
+`LocalPool::import_with_file_port` opens an existing pool for writing;
+`AttachedVolume::open_with_file_port` selects an existing volume under the same
+exclusive lock. Import verifies the retained graph, checks the requested volume
+(if any), and scans the free suffix before arming the port. A refused arm leaves
+the member unchanged, even if a descriptor copy needs repair. Once armed, import
+can repair a copy of the old root without publishing a successor.
+
+If the suffix contains abandoned frames, takeover writes a replacement allocator
+after them and requires its `StableLocal` completion before publishing the new
+root. If that Join fails, the next import must skip the failed allocator too.
+A clean takeover reuses the existing allocator. The replay covers both cases
+and reopens a subsequent volume write. Each import owns a fresh private simulator;
+these checks do not establish physical DMA containment or power-loss durability.
+
+`AttachedNamespace::writable_exact_with_file_port` opens a filesystem only if
+both the generation and digest match the selected root. The same lock covers
+this check, dataset selection, and writable takeover. In the namespace replay,
+replacing a name leaves the displaced inode readable through its existing pin;
+it cannot be written through that pin. Losing the catalog completion during a
+later name exchange fences the writer. Read-only reopen sees neither half of
+the exchange. A fresh writer can repeat it and publish both names together.
+This exercises the filesystem attachment, not a mounted FUSE or guest session.
+
+`FileExport::open_with_file_port` binds the guest file queue to an exact root,
+explicit edit grants, and a private file port selected by the supervisor. It
+checks the initial used indices before taking writer custody. The Linux
+`serve_authorized_edits_peer_with_file_port` entry point also requires the usual
+memory-window, ring, and eventfd checks. The command-line worker is unchanged.
+
+The [split-ring replay](replay/rtl_join/guest.rs)
+sends FUSE INIT, LOOKUP, OPEN, WRITE, and FSYNC through a shared mapping. After
+one acknowledged write it loses the catalog completion on the next write. The
+reply and used entry both report 16 bytes: an `EIO` header, no write count, and
+no change to the reply body. A retry and FSYNC return `EIO`; reopening the member
+recovers the acknowledged bytes. This replay runs without a mounted guest or a
+physical FPGA.
+
+For block exports, `StableExport::open_with_file_port` checks the root stamp,
+selected volume, and Linux sector geometry before arming the port. The Linux
+`serve_writable_with_file_port` entry point reserves the private socket before
+writable takeover; the existing command-line backend still uses software Join.
+The [block-ring replay](replay/rtl_join/block.rs) writes across two canonical
+chunks. If the allocator Join detects an integrity mismatch on an overwrite,
+OUT returns `VIRTIO_BLK_S_IOERR`. A subsequent IN returns only the status byte
+and leaves its data buffer unchanged. Reopening retains both committed chunks.
+OUT is stable without FLUSH; a negotiated FLUSH fails once the writer is fenced.
+These checks use shared ring memory and a simulated slot, not a Linux guest.
+
+The [regular-file adapter](../../crates/tidefs-local-member/src/receipt.rs)
+provides a read-only view of the prepared bytes and an immutable binding to the
+member, pool, frame offset, fixed placement generation, allocation generation
+and expected reference. Dropping a preparation burns its operation number, not
+its extent. `submit()` records the binding; `persist()` returns a confirmation
+after write, `sync_all` and verified readback through the locked member.
+
+The file transport emits the 128-byte little-endian v1 Join record from the
+submitted binding. Its 16 staging pages have simulated addresses; they are
+not file offsets, host pointers or DMA mappings. The session owns each 4096-byte
+image until terminal take. The file write and `resolve_join` use that same
+image. Both lookup and admission check every descriptor byte against the live
+registration. Dataset and logical length come from the binding, not the
+frame header. A stale record cannot select a new occupant of the same page.
+
+The 64-entry command queue publishes on submission, not preparation. Its
+positions count entries, not operation IDs. A dropped preparation consumes an
+operation ID but no entry. Only the head can supply start pins. A busy tick,
+a stale observation or a duplicate start cannot advance the consumer. A
+malformed head is rejected without fetching a frame: the file adapter posts
+one `Invalid` completion for the original registration, even when the bytes
+are identical to a different live command. A storage receipt alone cannot
+undo that rejection. Requesting an abort does not skip an earlier command.
+
+The session releases the 64-byte record only after observing admission. This is the
+file backend's fence, not a physical power-loss qualification or a committed
+namespace update. This synchronous path permits one outstanding preparation
+and requires a fresh session ID from its caller. The session owns the locked
+writer. `try_finish` returns it only after every submitted command has been
+taken or rejected, every completion was polled, and neither the session nor
+the writer was fenced. Reset quarantines the
+whole session; timeout or link loss must be reported through `quarantine`.
+
+**Receipt delivery in the file transport.** After admission, `post_receipt`
+puts the generated 64-byte record into an independent 64-entry FIFO. On full,
+the caller keeps the confirmation and can retry it. Reading the head does not
+consume it. To publish, the driver writes the session's one-past receipt
+position (`receipt_publication`) to `0x090` (low) and `0x094` (high). Only a
+full high-word commit makes the new entries visible, starting on the next
+edge. This register pair remains writable after command admission closes so
+an in-flight Join can receive its receipt. It cannot move backwards or expose
+more than 64 entries beyond the device consumer.
+
+The file adapter confirms the head's absolute position and all 64 bytes. RTL
+also requires that position to equal its receipt consumer and lie below its
+committed producer. On a matching verifier acknowledgement, RTL advances its
+consumer and `observe_rtl_receipt` reconciles the file head. The driver reads
+the device cursor at `0x09c/0x098/0x09c` (high/low/high). A receipt transfer
+is not success: the adapter still needs the stable-local completion.
+
+If abort wins the receipt edge, the head remains queued. After terminal
+transfer the adapter may request a discard for the same head. RTL checks
+retirement before advancing the cursor; it neither presents discarded bytes
+to the verifier nor emits another completion. `observe_rtl_discard` spends
+the stale file head only on that acknowledgement. A reported transfer that
+does not reconcile quarantines the session. Release requires the published
+receipt ring to be empty. This is a synchronous transport, not PCIe DMA.
+
+**Completion delivery in the file transport.** Before submission the host
+reserves one of 64 entries for each live operation. The single RTL slot also
+checks for space before admission, including before taking responsibility for
+a malformed stored head. A full ring stalls admission without fetching data.
+
+After an addressed sink transfer, `observe_rtl_completion` reads the device
+producer (`0x0d4/0x0d0/0x0d4`, high/low/high). It must equal the expected
+destination plus one. Only then can the checked record enter the file queue.
+A lost or inconsistent read after take quarantines the session; do not retry
+the transfer. A record becoming pollable says nothing about a pool root.
+
+Polling frees a file entry. To return its device credit, the host commits the
+one-past polled position at `0x0d8/0x0dc` (low/high). The consumer cannot go
+backward or pass the producer. Reads of the same words return the committed
+consumer, never the staged low word. Before returning a placement, the pool
+reads high/low/high and checks the absolute position against its polled count.
+If the high write is dropped, the readback is lost, or the sampled high word
+regresses, the pool fences its writer without publishing the candidate root.
+These cases are exercised on volume
+overwrite and writable takeover. Clean release waits for the committed consumer
+to catch up; polling alone cannot release the device. These synchronous checks
+do not establish DMA ordering.
+
+The v1 file transport uses little-endian status codes 2 (verified-stable-local),
+3 (invalid size, length or refused command), 4 (header, padding or digest
+mismatch), and 5 (aborted). Code 1 is reserved for Verify-only; zero is not
+success. The digest is the one offered by the verifier, not a reconstruction
+from the expected digest. This queue uses exclusive Rust access, not PCIe DMA
+barriers or interrupts. A stable-local completion does not publish a pool root.
+
+The [receipt substep proof](../../proofs/frame-join/README.md) applies to the
+`ReceiptMatch.receipt_next` expression which writes `ReceiptSeen`. Its pins
+are the sampled bus and captured fields. `ReceiptOrigin.compiled_receipt_origin`
+checks the whole scheduled tick: a newly set latch requires a valid reply
+matching the captured tag, ticket, binding and digest. `file_receipt_edge`
+connects this transition to the file producer under intact delivery and the
+file-fence coverage assumption. Starting with a clear latch,
+`ReceiptLifetime.stable_receipt_history` shows that no capture, reset or
+accepted result separates the matching receipt from a stable-local offer.
+`SlotVerdict.port_stable_iff`
+connects the outgoing stable bit to the actual receipt latch, Join mode,
+terminal hash and frame checks. This describes the registers at the port,
+not how a write became durable. A separate theorem checks the
+compiled command register across the entire scheduled tick: it holds its old
+word or captures the whole new word on a firing idle, non-reset start.
+The completion proof checks the tag and ticket on the offered word and shows
+that no compiled register changes while valid is set and take and reset are
+clear. On a valid take or a reset the compiled slot clears its receipt latch
+and offers only the idle word on the next tick. A simultaneous start is not
+admitted. Reset takes precedence over transfer. This does not prove that
+every admission completes or that every transfer implements the abstract
+return event.
+
+`BeatHistory.stable_after_capture` proves that a stable-local offer requires
+128 committed 32-byte input words since the latest capture. The proof checks
+the external ready, valid, length and final-marker bits. Starting in the
+low-word phase, `HashPair.compiled_block_pair` proves that two successive
+accepted words enter the compression message in transfer order. Quiet ticks
+preserve the saved low half; after a gap the high-word phase is required.
+`LeafStart.compiled_leaf_start` checks the compression setup on that same
+high-word tick: leaf mode, round 0, chaining value or IV, chunk counter,
+64-byte length and flags. These checks use the current block and chunk
+registers. `RoundHistory.leaf_final_round_words` follows that block through
+six uninterrupted, committed round steps. It checks all 16 message lanes at
+entry to the final round, without assuming one step per elapsed clock.
+`MixLayer.round_executes` separately checks the lowered arithmetic for a
+whole round, for arbitrary state and message words. `MixCycle.compiled_mix_step`
+proves that a nonfinal round writes that result to `MixState` using the old
+registers. `leaf_final_round_state` follows those writes from the accepted
+high word to the start of round 6. `FoldHistory.ordinary_leaf_block` also
+covers round 6 for blocks 0–14 of a chunk: the verifier writes the folded
+256-bit chaining value, increments the block number and returns to the
+low-word input phase. For block 15, `ChunkHistory.chunk_ending_leaf_block`
+checks both destinations: chunks 0 and 2 save their chaining value; chunks
+1 and 3 start a parent with the saved child in the low half of its message
+and the new child in the high half. `ChunkStream.accepted_pair` connects each parent's message to the 64 accepted
+words in its two chunks. Any finite number of input-pause ticks may precede
+either half of a block: with data-valid, reset and abort clear and no result
+offered, changing the data pins cannot change the hash or count as input. `ParentHistory.parent_block`
+checks that the first completed parent is saved and the second starts the root.
+`final_parent_to_digest` follows the second parent through all seven root
+rounds to the 256-bit digest in `CV`. `CapturedDigest.captured_frame_digest`
+starts at valid command capture and proves that `CV` holds the fixed-frame
+BLAKE3 digest of the 4096 accepted bytes for the completed traces described
+above. If the hash finishes first, the slot keeps the digest and command while
+waiting for a receipt; a premature take cannot consume a pending result.
+`ReceiptOffer.late_receipt_offer` proves the timing at this boundary. With
+result-valid low and no reset or addressed abort, a matching valid receipt
+raises both result-valid and stable-local on the very next offer. If the
+receipt is absent or mismatched, both stay low.
+`FrameTransfer.captured_frame_transfer` ties the transfer to the command
+sampled at start. The accepted bytes match its header and padding rules, and
+the computed digest, returned tag and returned ticket match its fields. The
+receipt must also match its binding handle, whether it arrives before or
+after the hash finishes. It assumes a stable offer and an uninterrupted wait,
+not eventual delivery. A take with reset clear leaves the slot idle on the next
+tick. These results do not validate a physical device.
+
+`JoinReplay.v` drives the scheduled slot with an actual file adapter receipt
+and with a receipt for identical bytes written to a second extent. While the
+file session is still open, `StartReplay.v` independently packs the expected
+command records and checks the resolved start pins before driving them. It
+runs scheduled start transactions and returns the input and both complete
+output offers of each tick to Rust. The
+host withholds receipts for a refused start, a busy slot, or a start with a
+different dataset. The host hands off the first receipt;
+the verifier must consume it with the frame, offer the exact stable result,
+and accept a take before the second start can succeed. Holding the result
+or resetting to idle does not let the host retire the first command. A late
+abort request cannot undo its stable result; an addressed abort on the second
+command returns `Aborted`, not `StableLocal`. No reset separates the two
+commands. On the third command, reset wins over a take while a framing error
+is held. The host rejects both a delayed file receipt and a stale take. The
+third command and another queued write remain unresolved; the first two do
+not reappear. This tests the simulator boundary, not a physical board.
+
+The early
+receipt arrives with the first data word; block halves then arrive on
+consecutive ticks. A second case sends the receipt between block halves while
+data-valid is clear, the length is one byte and LAST is asserted. The receipt
+counts; the bogus word does not. The late-receipt case inserts a pause before
+every input word. After hashing,
+a foreign receipt arrives with take, start and data asserted. The driver then
+presents the matching record on two consecutive ticks, changing only
+receipt-valid from low to high. The first leaves the slot pending; the second
+makes the complete stable result available on the following tick. In both
+orders the consumer checks the entire offered word on take and verifies that
+the next command starts with no receipt. On a mismatch it withholds take and
+reset, so a reset cannot masquerade as retirement. The replay also checks
+changed receipt fields, a damaged frame, abort and reset/reuse. A two-write
+case uses the same slot and identical frame bytes for two extents. It injects
+the first receipt after the second start; only the second write’s receipt
+allows transfer with the second tag and ticket.
+`VerifyReplay.v` tests the combined rule at that port, including command
+changes after start and cancellation before the last root round.
+`VerifyCircuit.v` checks the compiler's one-step correspondence theorem for
+the combined rule. `FlagHistory.stable_frame_layout` checks the two embedded
+header and padding comparators against the history of accepted words. On a
+stable-local offer the header matches the captured manifest and every byte
+after the payload is zero. This is a proof about these comparator instances,
+not a general correctness theorem for `embed` or the hash engine.
+
+## Fixed-frame hash engine
+
+`FrameHash.v` is the scheduled Kôika engine. It consumes 128 ordered beats,
+compressing each pair as one 64-byte block. One round datapath serves all 64
+leaf blocks, the two parents of adjacent chunks, and the final root. The root
+uses the `PARENT | ROOT` flags; an ordinary parent chaining value is not the
+frame digest. Input counters, flags, and chaining values are internal. No caller
+can supply a candidate digest to the engine.
+
+The engine samples one `Exchange` port per tick. The two buses use the
+following bit assignments; bits 255:0 carry the earliest byte in bits 7:0.
+
+| Direction | Control bits (high to low) | Bits 255:0 |
+| --- | --- | --- |
+| Engine to caller | 258 ready for start, 257 ready for beat, 256 result valid | Digest if valid, otherwise zero |
+| Caller to engine | 259 reset, 258 start, 257 beat valid, 256 take result | Beat if accepted |
+
+Reset wins over every transfer on that tick. Outside reset, a transfer needs
+both signals (e.g. beat valid **and** ready). Start does not transfer a beat
+on the same tick. The engine stalls on missing input, ignores new commands
+while busy, and holds the result until taken or reset. Reset invalidates the
+context; it does not erase every register or cancel DMA. The caller must not
+resume an old stream after reset. The engine has no operation ID and does
+not establish storage identity or fence completion.
+
+`HashReplay.v` drives the actual scheduled rule and supplies its result to
+the frame-checker testbench. Cases cover a partial last block, stalls, reset
+one round before root completion, reuse with a different frame, an altered
+payload and nonzero padding. `HashCircuit.v` applies the pinned compiler
+theorem to this rule and the constant-propagated next-register circuits.
+It establishes one-step correspondence, not correctness of BLAKE3 for every
+input. The clocked SystemVerilog controller is checked by differential simulation,
+not by this theorem. The multi-slot controller and board integration remain
+separate obligations.
+
+## Recheck
+
+Use Python 3, Icarus Verilog (`iverilog` and `vvp`), the repository's Rust toolchain, Coq 8.20.1 (`coqc` and `coqchk`), and
+Kôika `mit-plv/koika` at `8921e30434d9e351c49df84c9aa14e72b0456ad0`.
+`KOIKA_COQ_DIR` must contain `CircuitSemantics.vo`, `TypeInference.vo`,
+`Parsing.vo`, `Desugaring.vo`, `TypedSemantics.vo`,
+`CompilerCorrectness/Correctness.vo` and their dependencies, compiled with
+that Coq and the logical path `-R . Koika`. Only those modules are required;
+the full Kôika frontend is not used. From the TideFS root:
+
+```sh
+set -eu
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$scratch/target}"
+cargo run --quiet --locked -p tidefs-canonical-frame --example circuit_vectors \
+  > "$scratch/FrameVectors.v"
+# TMPDIR must be on a filesystem admitted by the local file member.
+gateware/frame/check.sh "$KOIKA_COQ_DIR" "$scratch/FrameVectors.v"
+```
+
+The generated examples compare the interpreted circuits with the production
+Rust verifier on completed hashes, including malformed frames with matching
+hashes. Pending-hash examples check that neither equality nor inequality
+is terminal success before the producer signals completion. The scheduled
+hash and verifier traces are executable build assertions, not serialized proofs of individual
+runs. The script rechecks the comparator examples and general theorem proof
+objects with `coqchk`. The lane reduction and decision theorems quantify over
+all pin assignments; they do not prove that the Rust verifier and an entire
+FPGA participant refine one another.

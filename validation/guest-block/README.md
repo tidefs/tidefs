@@ -1,0 +1,58 @@
+# Canonical volumes over vhost-user-blk
+
+On little-endian Linux, build `tidefsctl` with `--features block-volume`. Choose a canonical member file, the pool, member and volume IDs (32 hex digits each), and a minimum acceptable root generation. The command serves one VMM and exits on disconnect:
+
+```sh
+socket_dir=$(mktemp -d)
+tidefsctl block guest-read-only "$pool_id/$volume_id" \
+  --canonical-member "$member_id" --device "$member_file" \
+  --minimum-generation "$floor" --socket "$socket_dir/volume.sock"
+```
+
+To verify a particular committed root, add `--expected-root-digest "$root_digest"`, using `root_digest` from canonical `pool status --json`. The export checks that digest under its shared member lock before creating the socket. A stale digest returns `RootDigestMismatch` even when the generation floor passes. This option checks the recovered tip; it does not select a historical snapshot.
+
+Run the VMM as the same user. The directory must be private, its ancestors must be trusted, and the socket name must be unused. The VMM must keep its single shared RAM mapping and backing file valid for the session. The export holds shared custody of the member and refuses a concurrent TideFS writer. It does not repair or advance the root. A member below the requested generation floor, a wrong volume, or damaged reachable data at open prevents the socket from being created. Live migration, reconnect and writable guest disks are not supported by this command.
+
+## Writable export
+
+To give a guest exclusive write access, specify the digest of the committed root you intend to take over. Opening the writer changes the member even before the guest writes: it publishes the ownership generation. Use `guest-read-only` instead for inspection.
+
+```sh
+tidefsctl block guest-writable "$pool_id/$volume_id" \
+  --canonical-member "$member_id" --device "$member_file" \
+  --minimum-generation "$floor" --expected-root-digest "$root_digest" \
+  --socket "$socket_dir/writer.sock"
+```
+
+The writer checks the digest, generation floor, volume type, Linux capacity and takeover budget under one exclusive member lock. A stale digest refuses the export without even briefly creating a socket. After admission the writer reserves the socket name, then takes over the member. An occupied name leaves the existing listener and the member unchanged. For a supervisor-supplied file port, both the generation and digest must match before the socket is bound. The port is armed after the bind and before descriptor repair. If it refuses to arm, the backend removes the new socket and leaves the member unchanged. A new socket name alone does not mean the backend is ready to accept the guest. If takeover returns an error, the backend removes its reservation. That cleanup does not roll back a root that was already published. A successful write means the host writer acknowledged the new root; the guest does not need a later flush to make that write survive backend process loss. A negotiated flush rechecks the held root. An error or lost reply does **not** prove the write was rolled back. After a backend crash, use a fresh socket name and inspect the recovered root before opening another writer.
+
+## Reproduce the driver test
+
+Use a disposable Linux host or VM with working ublk, io_uring, `prlimit`, an ext4 scratch directory for `TMPDIR`, and **no existing ublk exports**. QEMU needs `qemu-system-aarch64` with TCG and `vhost-user-blk-pci`. Supply an ARM64 kernel with initramfs, PL011 console, devtmpfs, sysfs, PCI and virtio-blk support, and a matching static ARM64 BusyBox. If drivers are modules, pass the matching uncompressed `.ko` files to `mkinitrd.sh` after BusyBox in dependency order. The builder needs `cpio` and `gzip`; the host probe uses `timeout` and `sha256sum`.
+
+```sh
+work=$(mktemp -d)
+validation/guest-block/mkinitrd.sh "$busybox" > "$work/probe.cpio.gz"  # built-in drivers
+export TIDEFS_TEST_GUEST_KERNEL="$kernel" TIDEFS_TEST_GUEST_INITRD="$work/probe.cpio.gz"
+export TIDEFS_TEST_GUEST_PROBE="$PWD/validation/guest-block/probe.sh"
+export TIDEFS_TEST_CUT_IMAGE="$work/fresh-member.img" TIDEFS_TEST_ISOLATED_UBLK=1
+cargo test --locked -p tidefsctl --features block-volume --test canonical_block \
+  acknowledged_block_write_survives_server_loss_and_torn_takeover -- --exact --ignored
+cargo test --locked -p tidefsctl --features block-volume --test canonical_guest_block \
+  fresh_ublk_cut_reopens_on_the_guest_driver -- --exact --ignored --nocapture
+```
+
+The producer writes and flushes through Linux ublk, loses the server, and captures an interrupted takeover. The consumer checks the floor refusal and a stale digest on a separately advanced copy. It watches the directory for even transient socket creation, then opens the original capture with the digest reported by `pool status`. The booted guest has no raw disk fallback: it checks the driver for `/dev/vda`, reports the serial, geometry, queue limits and read-only flag, and hashes all bytes. It unbinds `virtio_blk`, checks that both the disk and driver binding disappear, then binds the same device and repeats the read. The host checks both observations against the ublk producer’s expected hash and serial, not against each other. The test also checks that the backend exits, removes the socket and leaves the member byte-for-byte unchanged.
+
+The [transport proof check](../../proofs/guest-queue/check-block-transport.py) covers the abstract queue start and stop rules, representable sector capacity and aggregate transfer limits. It does not verify the VMM, ancillary FD handling, the kernel or storage hardware.
+
+To check the probe’s verdict without booting a guest, run `python3 proofs/guest-block-driver-rebind/check.py`. It checks that a missing removal, an out-of-order marker or a wrong second digest fails. This tests the verdict, not the device.
+
+To test writer loss with the same disposable setup, run the following **after the ublk producer**. The test takes a private copy of the captured member. An ARM64 guest copies one 4 KiB page to a previously sparse offset using direct I/O, with the disk held open and no `fsync`. After the completion marker, the host kills the backend while the guest is still attached. A second boot reads the recovered volume through a fresh read-only export and compares its full hash to the independently expected image.
+
+The host then takes the volume back through ublk. While the guest writer still holds the member, a host attach must report `MemberBusy`. After the backend exits, the guest’s original root digest must report `RootDigestMismatch` without changing the member. The test attaches with the digest from offline `pool status --json`, checks the full volume through the host block device, and writes and flushes a different page. After a clean device shutdown, both pages must survive reopen. This tests backend process loss, not a power cut or a physical FPGA.
+
+```sh
+cargo test --locked -p tidefsctl --features block-volume --test canonical_guest_block \
+  completed_guest_write_survives_backend_kill_without_guest_flush -- --exact --ignored --nocapture
+```

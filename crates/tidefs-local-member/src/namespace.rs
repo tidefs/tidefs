@@ -1,0 +1,787 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Bounded single-directory filesystem. Names and file identities live in
+//! separate leaves, so replacement does not retarget an open description.
+use super::*;
+use std::sync::{Arc, Weak};
+#[path = "attachment.rs"]
+mod attachment;
+#[path = "filesystem_usage.rs"]
+mod filesystem_usage;
+pub use attachment::AttachedNamespace;
+/// Region sought in a regular file. Zero bytes in a dense frame are data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileRegion {
+    Data,
+    Hole,
+}
+/// Rename semantics for two names in the same canonical directory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenameMode {
+    Replace,
+    NoReplace,
+    Exchange,
+}
+// The pure selector comes from the Rocq rename model; see proofs/local-namespace.
+enum Action {
+    Missing,
+    Exists,
+    Keep,
+    Move,
+    Swap,
+}
+fn rename_action(mode: RenameMode, source: NonZeroU64, target: Option<NonZeroU64>) -> Action {
+    include!("rename_policy.inc")
+}
+type Names = BTreeMap<Vec<u8>, NonZeroU64>;
+enum RenameEffect {
+    Keep,
+    Publish(Option<NonZeroU64>),
+}
+// Only the private PoolEdit directory is mutable here. The emitted edit program
+// returns a last-link candidate, never permission to erase a still-linked inode.
+fn stage_rename(
+    names: &mut Names,
+    from: &[u8],
+    to: &[u8],
+    source: NonZeroU64,
+    mode: RenameMode,
+) -> Result<RenameEffect, Error> {
+    let target = names.get(to).copied();
+    include!("rename_edits.inc")
+}
+type Inodes = BTreeMap<NonZeroU64, FramePlacement>;
+fn prune_last_link(names: &Names, inodes: &mut Inodes, candidate: Option<NonZeroU64>) -> bool {
+    include!("last_link.inc")
+}
+#[derive(Clone)]
+pub(super) struct Filesystem {
+    pub(super) manifest: FramePlacement,
+    dir: FramePlacement,
+    table: FramePlacement,
+    names: Names,
+    inodes: Inodes,
+}
+impl Filesystem {
+    pub(super) fn inventory(&self) -> DatasetInventory {
+        filesystem_usage::inventory(self)
+    }
+    pub(super) fn has_mount_root_collision(&self) -> bool {
+        self.inodes.contains_key(&NonZeroU64::MIN)
+    }
+    pub(super) fn is_empty(&self) -> bool {
+        self.names.is_empty() && self.inodes.is_empty()
+    }
+    fn lookup(&self, name: &[u8]) -> Result<(NonZeroU64, FramePlacement), Error> {
+        valid_name(name)?;
+        let n = *self.names.get(name).ok_or(Error::NameNotFound)?;
+        Ok((n, *self.inodes.get(&n).ok_or(Error::InvalidNamespace)?))
+    }
+}
+fn fs(c: &Catalog, id: DatasetId) -> Result<&Filesystem, Error> {
+    match c.get(&id.0) {
+        Some(Dataset::Filesystem(s)) => Ok(s),
+        _ => Err(Error::FilesystemNotFound),
+    }
+}
+impl PoolEdit {
+    fn filesystem(&mut self, id: DatasetId) -> Result<&mut Filesystem, Error> {
+        match self.catalog.get_mut(&id.0) {
+            Some(Dataset::Filesystem(s)) => Ok(s),
+            _ => Err(Error::FilesystemNotFound),
+        }
+    }
+}
+fn valid_name(name: &[u8]) -> Result<(), Error> {
+    if name.is_empty()
+        || name.len() > 255
+        || name == b"."
+        || name == b".."
+        || name.contains(&0)
+        || name.contains(&b'/')
+    {
+        Err(Error::InvalidName)
+    } else {
+        Ok(())
+    }
+}
+pub(super) fn meta_key(id: DatasetId, role: Tree, v: NonZeroU64) -> FrameKey {
+    let mut obj = [0; 16];
+    obj[..10].copy_from_slice(b"TIDE:FS:v1");
+    obj[15] = role as u8;
+    FrameKey {
+        dataset: id,
+        object: ObjectId(obj),
+        version: v.get(),
+        kind: Kind::Metadata,
+        ordinal: 0,
+    }
+}
+fn data_key(id: DatasetId, inode: NonZeroU64, v: NonZeroU64) -> FrameKey {
+    let mut obj = [0; 16];
+    obj[..8].copy_from_slice(b"TIDEINO\0");
+    obj[8..].copy_from_slice(&inode.get().to_le_bytes());
+    FrameKey {
+        dataset: id,
+        object: ObjectId(obj),
+        version: v.get(),
+        kind: Kind::Data,
+        ordinal: 0,
+    }
+}
+fn encode_names(names: &Names) -> Result<Vec<u8>, Error> {
+    let mut rows = Vec::new();
+    for (name, inode) in names {
+        valid_name(name)?;
+        let mut r = [0; 272];
+        r[..2].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        r[8..8 + name.len()].copy_from_slice(name);
+        r[264..].copy_from_slice(&inode.get().to_le_bytes());
+        rows.extend_from_slice(&r);
+    }
+    Tree::Names.encode(&rows)
+}
+fn encode_inodes(inodes: &Inodes) -> Result<Vec<u8>, Error> {
+    let mut rows = Vec::new();
+    for (ino, p) in inodes {
+        rows.extend_from_slice(&ino.get().to_le_bytes());
+        push_ref(&mut rows, p);
+    }
+    Tree::Inodes.encode(&rows)
+}
+fn encode_fsroot(dir: FramePlacement, table: FramePlacement) -> Result<Vec<u8>, Error> {
+    let mut row = Vec::new();
+    push_ref(&mut row, &dir);
+    push_ref(&mut row, &table);
+    Tree::FsRoot.encode(&row)
+}
+fn filesystem_leaves(
+    reader: &MemberReader,
+    id: DatasetId,
+    manifest: FramePlacement,
+) -> Result<(FramePlacement, FramePlacement), Error> {
+    let desc = reader.read_frame(&manifest)?;
+    let mut rows = Tree::FsRoot.rows(&desc)?;
+    let root = rows.next().ok_or(Error::InvalidNamespace)?;
+    if rows.next().is_some() {
+        return Err(Error::InvalidNamespace);
+    }
+    let edge = |role, raw: &[u8]| {
+        decode_ref(raw, reader.identity, manifest.frame.key.version, |v| {
+            meta_key(id, role, v)
+        })
+    };
+    let dir = edge(Tree::Names, &root[..64])?;
+    let table = edge(Tree::Inodes, &root[64..])?;
+    Ok((dir, table))
+}
+fn read_names(reader: &MemberReader, dir: FramePlacement) -> Result<Names, Error> {
+    let mut names = Names::new();
+    for row in Tree::Names.rows(&reader.read_frame(&dir)?)? {
+        let len = u16::from_le_bytes(row[..2].try_into().unwrap()) as usize;
+        if len > 255 || row[2..8].iter().chain(&row[8 + len..264]).any(|b| *b != 0) {
+            return Err(Error::InvalidNamespace);
+        }
+        let name = &row[8..8 + len];
+        valid_name(name)?;
+        if names
+            .last_key_value()
+            .is_some_and(|(k, _)| k.as_slice() >= name)
+        {
+            return Err(Error::InvalidNamespace);
+        }
+        let inode = NonZeroU64::new(u64_at(row, 264)).ok_or(Error::InvalidNamespace)?;
+        if inode.get() > dir.frame.key.version {
+            return Err(Error::InvalidNamespace);
+        }
+        names.insert(name.to_vec(), inode);
+    }
+    Ok(names)
+}
+// Verify inode metadata and its link back to the names table. Traversal into
+// file contents belongs to full recovery or file I/O, not a name lookup.
+fn read_inodes(
+    reader: &MemberReader,
+    id: DatasetId,
+    table: FramePlacement,
+    names: &Names,
+) -> Result<Inodes, Error> {
+    let mut linked: BTreeSet<_> = names.values().copied().collect();
+    let mut inodes = Inodes::new();
+    for r in Tree::Inodes.rows(&reader.read_frame(&table)?)? {
+        let n = NonZeroU64::new(u64_at(r, 0)).ok_or(Error::InvalidNamespace)?;
+        if !linked.remove(&n) || inodes.last_key_value().is_some_and(|(last, _)| *last >= n) {
+            return Err(Error::InvalidNamespace);
+        }
+        let data = decode_ref(&r[8..], reader.identity, table.frame.key.version, |v| {
+            data_key(id, n, v)
+        })?;
+        if n.get() > data.frame.key.version {
+            return Err(Error::InvalidNamespace);
+        }
+        inodes.insert(n, data);
+    }
+    if !linked.is_empty() {
+        return Err(Error::InvalidNamespace);
+    }
+    Ok(inodes)
+}
+// A pin outside the current inode table is usable only by its original writer.
+// This profile never reuses a frame. Checking the locator is not a payload read.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PinBinding {
+    Linked,
+    Detached,
+}
+fn bind_pin(
+    reader: &MemberReader,
+    id: DatasetId,
+    inode: NonZeroU64,
+    pin: FramePlacement,
+    current: Option<&FramePlacement>,
+    writer: Option<(NonZeroU64, u64)>,
+) -> Result<PinBinding, Error> {
+    include!("pin_binding.inc")
+}
+fn detached_pin(
+    reader: &MemberReader,
+    id: DatasetId,
+    inode: NonZeroU64,
+    pin: FramePlacement,
+    generation: NonZeroU64,
+    frontier: u64,
+) -> Result<PinBinding, Error> {
+    let v = NonZeroU64::new(pin.frame.key.version).ok_or(Error::InvalidNamespace)?;
+    if v < inode
+        || v > generation
+        || pin.frame.key != data_key(id, inode, v)
+        || pin.offset >= frontier
+        || pin.frame.payload_len as usize > MAX_PAYLOAD
+    {
+        return Err(Error::InvalidNamespace);
+    }
+    reader.check_placement(&pin)?;
+    Ok(PinBinding::Detached)
+}
+fn live_links(names: &Names, inode: NonZeroU64) -> u32 {
+    names.values().filter(|v| **v == inode).count() as u32
+}
+// A namespace operation can obtain this value only after checking the inode
+// table against the held pin (including the verified-detached case).
+struct ObservedPin {
+    placement: FramePlacement,
+    links: u32,
+}
+impl ObservedPin {
+    fn info(&self) -> (u32, u32) {
+        (self.placement.frame.payload_len, self.links)
+    }
+    fn read_at(&self, reader: &MemberReader, offset: u64, size: u32) -> Result<Vec<u8>, Error> {
+        let file_bytes = self.placement.frame.payload_len;
+        include!("pin_read.inc")
+    }
+}
+/// Metadata needed for a positive lookup, all from one pinned manifest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NamedFile {
+    pub inode: NonZeroU64,
+    pub size: u32,
+    pub links: u32,
+}
+/// Ordered raw names and inode identities captured by one successful directory open.
+pub type DirectoryEntries = Vec<(Vec<u8>, NonZeroU64)>;
+impl Filesystem {
+    fn directory(
+        &self,
+        reader: &MemberReader,
+        id: DatasetId,
+    ) -> Result<(Names, FramePlacement), Error> {
+        include!("live_directory.inc")
+    }
+    fn entries(&self, reader: &MemberReader, id: DatasetId) -> Result<DirectoryEntries, Error> {
+        Ok(self.directory(reader, id)?.0.into_iter().collect())
+    }
+    fn observe_pin(
+        &self,
+        reader: &MemberReader,
+        id: DatasetId,
+        inode: NonZeroU64,
+        pin: FramePlacement,
+        writer: Option<(NonZeroU64, u64)>,
+    ) -> Result<ObservedPin, Error> {
+        let (names, table) = self.directory(reader, id)?;
+        let inodes = read_inodes(reader, id, table, &names)?;
+        bind_pin(reader, id, inode, pin, inodes.get(&inode), writer)?;
+        Ok(ObservedPin {
+            placement: pin,
+            links: live_links(&names, inode),
+        })
+    }
+    fn probe(
+        &self,
+        reader: &MemberReader,
+        id: DatasetId,
+        name: &[u8],
+    ) -> Result<Option<NamedFile>, Error> {
+        include!("live_lookup.inc")
+    }
+}
+impl Walk<'_> {
+    pub(super) fn filesystem(
+        &mut self,
+        id: DatasetId,
+        manifest: FramePlacement,
+    ) -> Result<Filesystem, Error> {
+        self.live(manifest)?;
+        let (dir, table) = filesystem_leaves(self.reader, id, manifest)?;
+        self.live(dir)?;
+        self.live(table)?;
+        let names = read_names(self.reader, dir)?;
+        let inodes = read_inodes(self.reader, id, table, &names)?;
+        for data in inodes.values() {
+            self.live(*data)?;
+            self.reader.read_frame(data)?;
+        }
+        Ok(Filesystem {
+            manifest,
+            dir,
+            table,
+            names,
+            inodes,
+        })
+    }
+}
+/// Local session token, not a Linux FD or an on-media identifier.
+#[derive(Debug)]
+pub struct FileHandle {
+    dataset: DatasetId,
+    inode: NonZeroU64,
+    session: Weak<()>,
+    serial: u64,
+}
+#[derive(Default)]
+pub(super) struct OpenFiles {
+    session: Arc<()>,
+    last: u64,
+    pins: BTreeMap<u64, FramePlacement>,
+}
+impl OpenFiles {
+    const LIMIT: usize = 128;
+    fn next_serial(&self) -> Result<u64, Error> {
+        include!("handle_serial.inc").ok_or(Error::ProfileLimit)
+    }
+    fn pin(
+        &mut self,
+        serial: u64,
+        dataset: DatasetId,
+        inode: NonZeroU64,
+        p: FramePlacement,
+    ) -> FileHandle {
+        self.last = serial;
+        self.pins.insert(serial, p);
+        FileHandle {
+            dataset,
+            inode,
+            serial,
+            session: Arc::downgrade(&self.session),
+        }
+    }
+    fn placement(&self, h: &FileHandle) -> Result<FramePlacement, Error> {
+        if !Weak::ptr_eq(&h.session, &Arc::downgrade(&self.session)) {
+            return Err(Error::StaleHandle);
+        }
+        self.pins.get(&h.serial).copied().ok_or(Error::StaleHandle)
+    }
+}
+/// A recovered read-only filesystem, with the shared member lock held for the
+/// entire attachment. Reads always use the authenticated placement, never a path.
+pub struct ReadOnlyNamespace {
+    reader: MemberReader,
+    fs: Filesystem,
+    dataset: DatasetId,
+    root: RecoveredRoot,
+    first_free: u64,
+}
+impl ReadOnlyNamespace {
+    pub fn open(
+        path: &Path,
+        identity: MemberIdentity,
+        dataset: DatasetId,
+        minimum: u64,
+    ) -> Result<Self, Error> {
+        Self::open_checked(path, identity, dataset, minimum, |_| Ok(()))
+    }
+
+    fn open_checked(
+        path: &Path,
+        identity: MemberIdentity,
+        dataset: DatasetId,
+        expectation: impl Into<RootExpectation>,
+        admit: impl FnOnce(&Catalog) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
+        let reader = MemberReader::open(path, identity)?;
+        let (mut recovered, records) = reader.read_verified_catalog(expectation.into())?;
+        if let Some(record) = records.get(&dataset.0) {
+            return Err(record.refusal(dataset));
+        }
+
+        admit(&recovered.catalog)?;
+        let Some(Dataset::Filesystem(fs)) = recovered.catalog.remove(&dataset.0) else {
+            return Err(Error::FilesystemNotFound);
+        };
+        let (root, first_free) = (recovered.root, recovered.first_free);
+        Ok(Self {
+            reader,
+            fs,
+            dataset,
+            root,
+            first_free,
+        })
+    }
+    pub fn stamp(&self) -> RootStamp {
+        self.root.stamp
+    }
+    pub fn entries(&self) -> Result<DirectoryEntries, Error> {
+        self.fs.entries(&self.reader, self.dataset)
+    }
+    pub fn lookup(&self, name: &[u8]) -> Result<NonZeroU64, Error> {
+        valid_name(name)?;
+        Ok(self
+            .fs
+            .probe(&self.reader, self.dataset, name)?
+            .ok_or(Error::NameNotFound)?
+            .inode)
+    }
+    fn pinned(&self, n: NonZeroU64) -> Result<&FramePlacement, Error> {
+        self.fs.inodes.get(&n).ok_or(Error::NameNotFound)
+    }
+    fn observe_pin(&self, n: NonZeroU64) -> Result<ObservedPin, Error> {
+        self.fs
+            .observe_pin(&self.reader, self.dataset, n, *self.pinned(n)?, None)
+    }
+    pub fn file_info(&self, n: NonZeroU64) -> Result<(u32, u32), Error> {
+        Ok(self.observe_pin(n)?.info())
+    }
+    pub fn read_at(&self, n: NonZeroU64, offset: u64, size: u32) -> Result<Vec<u8>, Error> {
+        self.observe_pin(n)?.read_at(&self.reader, offset, size)
+    }
+}
+impl PoolView<'_> {
+    pub fn read_named_file(&self, id: DatasetId, name: &[u8]) -> Result<Vec<u8>, Error> {
+        let (_, p) = fs(&self.catalog, id)?.lookup(name)?;
+        self.reader.read_frame(&p)
+    }
+}
+impl LocalPool {
+    fn stage_fs(
+        &mut self,
+        id: DatasetId,
+        g: NonZeroU64,
+        tree: Tree,
+        payload: &[u8],
+    ) -> Result<FramePlacement, Error> {
+        self.member.persist_frame(meta_key(id, tree, g), payload)
+    }
+    fn finish_fs(&mut self, id: DatasetId, mut edit: PoolEdit) -> Result<RootStamp, Error> {
+        let g = edit.generation;
+        let s = edit.filesystem(id)?;
+        s.manifest = self.stage_fs(id, g, Tree::FsRoot, &encode_fsroot(s.dir, s.table)?)?;
+        self.commit(edit)
+    }
+    pub fn create_filesystem(&mut self, id: DatasetId) -> Result<RootStamp, Error> {
+        let mut edit = self.begin_edit()?;
+        let new = DatasetSpec::Filesystem;
+        new.admit(&edit.catalog, self.member.member.identity.pool, id)?;
+        self.reserve(new.creation_frames())?;
+        let g = edit.generation;
+        let dir = self.stage_fs(id, g, Tree::Names, &Tree::Names.encode(&[])?)?;
+        let table = self.stage_fs(id, g, Tree::Inodes, &Tree::Inodes.encode(&[])?)?;
+        let manifest = self.stage_fs(id, g, Tree::FsRoot, &encode_fsroot(dir, table)?)?;
+        edit.catalog.insert(
+            id.0,
+            Dataset::Filesystem(Filesystem {
+                manifest,
+                dir,
+                table,
+                names: Names::new(),
+                inodes: Inodes::new(),
+            }),
+        );
+        self.commit(edit)
+    }
+    /// Create a regular file. Names are raw bytes, not UTF-8 paths. One birth per transaction.
+    pub fn create_file(
+        &mut self,
+        id: DatasetId,
+        name: &[u8],
+        bytes: &[u8],
+    ) -> Result<RootStamp, Error> {
+        self.insert_file(id, name, bytes).map(|(stamp, _)| stamp)
+    }
+    fn insert_file(
+        &mut self,
+        id: DatasetId,
+        name: &[u8],
+        bytes: &[u8],
+    ) -> Result<(RootStamp, FramePlacement), Error> {
+        valid_name(name)?;
+        let mut edit = self.begin_edit()?;
+        let g = edit.generation;
+        let s = edit.filesystem(id)?;
+        if s.names.contains_key(name) {
+            return Err(Error::NameExists);
+        }
+        if bytes.len() > MAX_PAYLOAD
+            || s.names.len() >= Tree::Names.limit()
+            || s.inodes.len() >= Tree::Inodes.limit()
+        {
+            return Err(Error::ProfileLimit);
+        }
+        self.reserve(6)?;
+        let p = self.member.persist_frame(data_key(id, g, g), bytes)?;
+        s.names.insert(name.to_vec(), g);
+        s.inodes.insert(g, p);
+        s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;
+        s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
+        Ok((self.finish_fs(id, edit)?, p))
+    }
+    /// Replace the bytes of a linked regular file, retaining its object identity.
+    pub fn set_file_contents(
+        &mut self,
+        id: DatasetId,
+        name: &[u8],
+        bytes: &[u8],
+    ) -> Result<RootStamp, Error> {
+        valid_name(name)?;
+        let mut edit = self.begin_edit()?;
+        let (n, _) = edit.filesystem(id)?.lookup(name)?;
+        self.replace_in_edit(edit, id, n, bytes)
+    }
+    fn replace_inode(
+        &mut self,
+        id: DatasetId,
+        n: NonZeroU64,
+        bytes: &[u8],
+    ) -> Result<RootStamp, Error> {
+        let edit = self.begin_edit()?;
+        self.replace_in_edit(edit, id, n, bytes)
+    }
+    fn replace_in_edit(
+        &mut self,
+        mut edit: PoolEdit,
+        id: DatasetId,
+        n: NonZeroU64,
+        bytes: &[u8],
+    ) -> Result<RootStamp, Error> {
+        let g = edit.generation;
+        let s = edit.filesystem(id)?;
+        let old = *s.inodes.get(&n).ok_or(Error::DetachedWrite)?;
+        if bytes.len() > MAX_PAYLOAD {
+            return Err(Error::ProfileLimit);
+        }
+        self.reserve(5)?;
+        let p = self.member.persist_frame(data_key(id, n, g), bytes)?;
+        s.inodes.insert(n, p);
+        s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
+        let stamp = self.finish_fs(id, edit)?;
+        for pin in self.handles.pins.values_mut() {
+            if *pin == old {
+                *pin = p;
+            }
+        }
+        Ok(stamp)
+    }
+    pub fn rename_file(
+        &mut self,
+        id: DatasetId,
+        from: &[u8],
+        to: &[u8],
+    ) -> Result<RootStamp, Error> {
+        self.rename_file_with(id, from, to, RenameMode::Replace)
+    }
+    pub fn rename_file_with(
+        &mut self,
+        id: DatasetId,
+        from: &[u8],
+        to: &[u8],
+        mode: RenameMode,
+    ) -> Result<RootStamp, Error> {
+        valid_name(from)?;
+        valid_name(to)?;
+        let mut edit = self.begin_edit()?;
+        let s = edit.filesystem(id)?;
+        let (source, _) = s.lookup(from)?;
+        match stage_rename(&mut s.names, from, to, source, mode)? {
+            RenameEffect::Keep => Ok(self.member.head.ok_or(Error::NoPublishedRoot)?.0),
+            RenameEffect::Publish(displaced) => self.publish_names(id, edit, displaced),
+        }
+    }
+    fn link_inode(
+        &mut self,
+        id: DatasetId,
+        n: NonZeroU64,
+        name: &[u8],
+    ) -> Result<RootStamp, Error> {
+        valid_name(name)?;
+        let mut edit = self.begin_edit()?;
+        let s = edit.filesystem(id)?;
+        // A detached inode may still have an open pin, but not a nameable link.
+        if !s.inodes.contains_key(&n) {
+            return Err(Error::NameNotFound);
+        }
+        if s.names.contains_key(name) {
+            return Err(Error::NameExists);
+        }
+        if s.names.len() >= Tree::Names.limit() {
+            return Err(Error::NoSpace);
+        }
+        s.names.insert(name.to_vec(), n);
+        self.publish_names(id, edit, None)
+    }
+    fn unlink_file(&mut self, id: DatasetId, name: &[u8]) -> Result<RootStamp, Error> {
+        valid_name(name)?;
+        let mut edit = self.begin_edit()?;
+        let s = edit.filesystem(id)?;
+        let old = s.names.remove(name).ok_or(Error::NameNotFound)?;
+        self.publish_names(id, edit, Some(old))
+    }
+    fn publish_names(
+        &mut self,
+        id: DatasetId,
+        mut edit: PoolEdit,
+        displaced: Option<NonZeroU64>,
+    ) -> Result<RootStamp, Error> {
+        let g = edit.generation;
+        let s = edit.filesystem(id)?;
+        let table_changed = prune_last_link(&s.names, &mut s.inodes, displaced);
+        self.reserve(if table_changed { 5 } else { 4 })?;
+        s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;
+        if table_changed {
+            s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
+        }
+        self.finish_fs(id, edit)
+    }
+    pub fn open_file(&mut self, id: DatasetId, name: &[u8]) -> Result<FileHandle, Error> {
+        self.member.require_writer()?;
+        let (inode, p) = fs(&self.catalog, id)?.lookup(name)?;
+        let serial = self.handles.next_serial()?;
+        Ok(self.handles.pin(serial, id, inode, p))
+    }
+    fn with_pin<T>(
+        &mut self,
+        h: &FileHandle,
+        use_pin: impl FnOnce(ObservedPin, &MemberReader) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.member.require_writer()?;
+        // Bad caller tokens do not fence the writer. Errors verifying the
+        // namespace or fetching bytes from the selected placement do.
+        let p = self.handles.placement(h)?;
+        let result = (|| {
+            let (stamp, _) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+            let reader = self.member.reader();
+            let observed = fs(&self.catalog, h.dataset)?.observe_pin(
+                reader,
+                h.dataset,
+                h.inode,
+                p,
+                Some((stamp.generation, self.member.next)),
+            )?;
+            use_pin(observed, reader)
+        })();
+        result.inspect_err(|_| self.member.fence())
+    }
+    pub fn read_handle(&mut self, h: &FileHandle) -> Result<Vec<u8>, Error> {
+        // Callers replacing or truncating a file need the entire prior frame
+        // authenticated, even for an empty file. This is not a range read.
+        self.with_pin(h, |p, r| r.read_frame(&p.placement))
+    }
+    pub fn close_file(&mut self, h: FileHandle) -> Result<(), Error> {
+        self.member.require_writer()?;
+        self.handles.placement(&h)?;
+        self.handles.pins.remove(&h.serial);
+        Ok(())
+    }
+    pub fn sync_file(&mut self, h: &FileHandle) -> Result<RootStamp, Error> {
+        self.member.require_writer()?;
+        let p = self.handles.placement(h)?; // reject a stale caller token without fencing
+        self.sync_namespace(h.dataset, Some((h.inode, p)))
+    }
+    pub fn sync_directory(&mut self, id: DatasetId) -> Result<RootStamp, Error> {
+        self.member.require_writer()?;
+        fs(&self.catalog, id)?;
+        self.sync_namespace(id, None)
+    }
+    fn sync_namespace(
+        &mut self,
+        id: DatasetId,
+        pin: Option<(NonZeroU64, FramePlacement)>,
+    ) -> Result<RootStamp, Error> {
+        self.sync_held(|view| {
+            let dataset = fs(&view.catalog, id)?;
+            if let Some((inode, p)) = pin {
+                // The walk has already checked linked file contents. A detached
+                // open may be older than *both* retained namespace roots.
+                let writer = Some((view.stamp().generation, view.first_free));
+                if bind_pin(
+                    view.reader,
+                    id,
+                    inode,
+                    p,
+                    dataset.inodes.get(&inode),
+                    writer,
+                )? == PinBinding::Detached
+                {
+                    view.reader.read_frame(&p)?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn matching_digests_do_not_make_a_dangling_name_or_an_orphan_inode_valid() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let id = DatasetId([4; 16]);
+        for dangling in [false, true] {
+            let path = t.path().join(if dangling { "dangling" } else { "orphan" });
+            let mut p =
+                LocalPool::create_new(&path, owner, 2 * LABEL_AREA_BYTES + BLOCK * 30).unwrap();
+            p.create_filesystem(id).unwrap();
+            p.create_file(id, b"file", b"bytes").unwrap();
+            let mut edit = p.begin_edit().unwrap();
+            let g = edit.generation;
+            let s = edit.filesystem(id).unwrap();
+            if dangling {
+                s.inodes.clear();
+                s.table = p
+                    .stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes).unwrap())
+                    .unwrap();
+            } else {
+                s.names.clear();
+                s.dir = p
+                    .stage_fs(id, g, Tree::Names, &encode_names(&s.names).unwrap())
+                    .unwrap();
+            }
+            p.finish_fs(id, edit).unwrap();
+            drop(p);
+            let reader = MemberReader::open(&path, owner).unwrap();
+            assert!(reader.recover_root(g.get()).is_ok());
+            assert!(matches!(
+                reader.recover_pool(g.get()),
+                Err(Error::InvalidNamespace)
+            ));
+            drop(reader);
+            assert!(matches!(
+                LocalPool::import(&path, owner, g.get()),
+                Err(Error::InvalidNamespace)
+            ));
+        }
+    }
+}
