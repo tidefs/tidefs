@@ -24,7 +24,6 @@ mod plan_registry;
 mod planner;
 mod rebalance;
 mod runtime;
-mod shard_dispatch;
 mod types;
 
 pub use budget::*;
@@ -34,7 +33,6 @@ pub use plan_registry::*;
 pub use planner::*;
 pub use rebalance::*;
 pub use runtime::*;
-pub use shard_dispatch::*;
 pub use types::*;
 
 /// Gate constant for the placement runtime.
