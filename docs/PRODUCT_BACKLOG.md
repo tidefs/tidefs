@@ -181,6 +181,16 @@ covered by the successful sync and the untouched guards, then exported
 cleanly. Fix write admission for both orders without treating an unsynced
 write as durable or charging the same dirty range twice.
 
+### Shared Pool read cost
+
+**Taken — Pool cache delivery:** measure backend I/O and latency for repeated
+4 KiB reads through an ordinary named ublk volume, including two readers
+that share a Pool, against a matched OpenZFS zvol. Separate immutable map
+loads, data amplification, and owner-lock wait before changing the read
+path. Preserve snapshot and clone reads, exact digest checks, and corruption
+refusal. This does not claim FUSE close, Pool write publication, reclaim,
+canonical cluster attachment, or voter transport work.
+
 ### Clustered block: durable recovery and write cost
 
 **Taken — release integration agent:** bind replicated canonical Pool roots
