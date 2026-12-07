@@ -635,6 +635,16 @@ build plan needs 5,843 MiB of unpacked uncached dependencies before kernel
 compilation; the development guest has 2.2 GiB free. No benchmark or
 exact-package release pass is claimed by this Ubuntu handoff.
 
+### M3: native VFS read-only handoff with a neighboring volume
+
+**Taken — release integration agent:** reopen a closed canonical FUSE dataset
+through native VFS when the same member also contains a named volume. Use
+the shared retained graph verifier for every volume (indexed as well as
+flat); refuse a corrupt unselected volume rather than skipping it. This is
+read-only admission, not ordinary Pool writes, locking changes, or repair.
+The baseline Linux VM passed the filesystem-only handoff, then returned
+`EOPNOTSUPP` on the same workflow with a separately created named volume.
+
 ### M3: ublk-to-native block on the same canonical member
 
 **Taken — release integration agent:** reopen a closed canonical ublk
