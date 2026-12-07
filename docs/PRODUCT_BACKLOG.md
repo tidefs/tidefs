@@ -272,9 +272,20 @@ refuses a present member that recovered less than the recorded prefix;
 existing record and placement checks still provide payload verification. On
 `cb4bbc6c`, the cold refusal regression, mounted snapshot recovery after
 owner loss, and both ordinary named ublk recovery tests passed. This check
-still uses the single contiguous scanner, does not select independent
-extents or authorize reuse, and is not a power-cut test. The changed Pool-root
+does not authorize reuse and is not a power-cut test. The changed Pool-root
 encoding replaces the previous development layout in place.
+
+`be8fad4f` seals append spans on ordinary raw Pool members. It first syncs
+the old prefix and an empty successor, then writes and syncs the seal without
+changing the old terminator. The raw-media regression on `144130e1` refuses
+a successor behind a missing, torn, or foreign seal. The real two-member FUSE
+exhaustion test returned `ENOSPC`, then exported and reopened with all 97 MiB
+of acknowledged files intact. Both ordinary ublk recovery tests passed,
+including exact recovery of the last flushed page and its guard after owner
+loss. These tests do not cut kernel or device power. A span is not free just
+because it sealed. The next step is a durable placement/extent selector
+outside the spans it can retire, so recovery need not follow seals through
+reused space.
 
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
