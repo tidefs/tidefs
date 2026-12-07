@@ -273,3 +273,15 @@ export; it is not a hole and the reader does not try the old member address.
 Older formats do not accept this option. This read path does not provision,
 relocate, repair, retire or grant space. Do not substitute an auxiliary pack
 copy or an S3 mirror for the authoritative file.
+
+`block guest-writable` can take over an existing format-4 volume with the same
+`--authoritative-pack-dir` and a required `--expected-root-digest`. The writer
+locks the member and pack directory exclusively, opens the pack inode read-only,
+and syncs that inode and its directory. It verifies both retained roots, the
+expected tip, and the volume geometry before reserving the socket or repairing
+any descriptor. Foreground writes publish through the member writer. Its node
+cleaner can reuse dead **member** slots; it cannot overwrite or retire the
+sealed pack. No file is created in the pack directory. Generic offline import,
+repair, and writable exports without explicit pack custody remain unavailable
+for format 4. A cooperating local filesystem and operator custody of directory
+names remain prerequisites; this is not cluster fencing.

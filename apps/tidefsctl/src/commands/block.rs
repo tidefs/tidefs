@@ -177,6 +177,9 @@ pub enum BlockCommand {
         canonical_member: String,
         #[arg(long)]
         device: PathBuf,
+        /// Hold the already sealed format-4 pack under exclusive directory custody.
+        #[arg(long)]
+        authoritative_pack_dir: Option<PathBuf>,
         /// Fresh socket name in an operator-owned private directory.
         #[arg(long)]
         socket: PathBuf,
@@ -308,6 +311,7 @@ pub fn handle_block(cmd: BlockCommand) {
             target,
             canonical_member,
             device,
+            authoritative_pack_dir,
             socket,
             minimum_generation,
             expected_root_digest,
@@ -319,7 +323,7 @@ pub fn handle_block(cmd: BlockCommand) {
                 if v.contains('@') {
                     return Err("cannot export a snapshot for writing".into());
                 }
-                tidefs_guest_block::serve_writable(
+                tidefs_guest_block::serve_writable_with_pack(
                     &socket,
                     &device,
                     tidefs_local_member::MemberIdentity {
@@ -329,6 +333,7 @@ pub fn handle_block(cmd: BlockCommand) {
                     tidefs_local_member::DatasetId(id(v)?),
                     minimum_generation,
                     *expected_root_digest.as_bytes(),
+                    authoritative_pack_dir.as_deref(),
                 )
                 .map_err(|e| e.to_string())
             };

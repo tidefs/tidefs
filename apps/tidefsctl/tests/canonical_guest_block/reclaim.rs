@@ -62,27 +62,7 @@ fn guest_writer_reuses_slots_on_the_original_linux_block_fd() {
         assert!(backend.0.try_wait().unwrap().is_none() && Instant::now() < end);
         thread::sleep(Duration::from_millis(10));
     }
-    let c = guest_vmm(
-        &socket,
-        &format!("tidefs_probe=reclaim tidefs_serial={serial}"),
-    );
-    let r = Command::new("timeout")
-        .args(["-k", "5", "90"])
-        .arg(c.get_program())
-        .args(c.get_args())
-        .output()
-        .unwrap();
-    let out = String::from_utf8_lossy(&r.stdout);
-    let err = String::from_utf8_lossy(&r.stderr);
-    assert!(
-        r.status.success() && out.lines().any(|l| l == "guest-block probe exit=0"),
-        "{out}\n{err}"
-    );
-    let marker = out
-        .lines()
-        .find(|l| l.starts_with("guest reclaim: 64 overwrites,"))
-        .expect("direct FD evidence");
-    eprintln!("{marker}");
+    run_direct_probe(&socket, "reclaim", serial);
     let end = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(status) = backend.0.try_wait().unwrap() {
@@ -109,4 +89,28 @@ fn guest_writer_reuses_slots_on_the_original_linux_block_fd() {
     image[..4096].fill(0x5b);
     assert!(v.read_volume_snapshot(volume, snap, 0, 131072).unwrap() == image);
     eprintln!("guest writer reused occupied member offset {reused}; recovered both 128 KiB images");
+}
+
+pub(super) fn run_direct_probe(socket: &Path, probe: &str, serial: &str) {
+    let c = guest_vmm(
+        socket,
+        &format!("tidefs_probe={probe} tidefs_serial={serial}"),
+    );
+    let r = Command::new("timeout")
+        .args(["-k", "5", "90"])
+        .arg(c.get_program())
+        .args(c.get_args())
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&r.stdout);
+    let err = String::from_utf8_lossy(&r.stderr);
+    assert!(
+        r.status.success() && out.lines().any(|l| l == "guest-block probe exit=0"),
+        "{out}\n{err}"
+    );
+    let marker = out
+        .lines()
+        .find(|l| l.starts_with("guest reclaim: 64 overwrites,"))
+        .expect("direct FD evidence");
+    eprintln!("{marker}");
 }

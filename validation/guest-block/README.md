@@ -92,3 +92,12 @@ Use a private `TMPDIR` on a local filesystem with fs-verity enabled and put
 test restores private fixtures, checks refusal before socket publication, then
 reads the complete disk before and after rebinding the guest driver. No root
 permissions or raw devices are needed once the filesystem is available.
+
+`authority::inherited_pack_stays_pinned_during_live_guest_writer_reuse` uses the
+same captured format-4 member and fs-verity setup. Include the direct writer
+probe in the initrd as for the pressure test. The guest keeps one descriptor,
+overwrites the first page 64 times, and reads the page backed by the sealed
+pack after each successful write. The host checks refusal before socket
+publication, exclusive custody, fixed member size, reuse of occupied slots,
+unchanged pack bytes, and exact final live and snapshot contents. This checks
+reuse while carrying a packed row, not publication of a new packed row.

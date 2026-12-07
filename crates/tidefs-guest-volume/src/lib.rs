@@ -141,7 +141,18 @@ impl StableExport {
         digest: [u8; 32],
         reserve: impl FnOnce() -> io::Result<R>,
     ) -> Result<(Self, R), Error> {
-        let (bound, (sectors, resource), worker) = AttachedVolume::open_scheduled_reserved(
+        Self::open_reserved_with_pack(path, id, volume, minimum, digest, None, reserve)
+    }
+    pub fn open_reserved_with_pack<R>(
+        path: &Path,
+        id: MemberIdentity,
+        volume: DatasetId,
+        minimum: u64,
+        digest: [u8; 32],
+        pack: Option<&Path>,
+        reserve: impl FnOnce() -> io::Result<R>,
+    ) -> Result<(Self, R), Error> {
+        let (bound, (sectors, resource), worker) = AttachedVolume::open_scheduled_with_pack(
             path,
             id,
             volume,
@@ -149,6 +160,7 @@ impl StableExport {
                 minimum_generation: minimum,
                 expected_digest: Some(digest),
             },
+            pack,
             linux_sectors,
             |sectors| Ok((sectors, reserve()?)),
         )?;

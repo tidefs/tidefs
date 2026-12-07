@@ -19,10 +19,23 @@ use tidefs_local_member::{
 mod ublk;
 use ublk::Server;
 fn serve(member: &Path, socket: &Path, floor: u64, volume: DatasetId) -> Command {
+    guest_server(member, socket, floor, volume, false)
+}
+fn guest_server(
+    member: &Path,
+    socket: &Path,
+    floor: u64,
+    volume: DatasetId,
+    writable: bool,
+) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
     c.args([
         "block",
-        "guest-read-only",
+        if writable {
+            "guest-writable"
+        } else {
+            "guest-read-only"
+        },
         &format!("{}/{:032x}", "07".repeat(16), u128::from_be_bytes(volume.0)),
         "--canonical-member",
         &"08".repeat(16),

@@ -33,12 +33,14 @@ wait_disk
 device=$(readlink -f "$sys/device"); id=$(basename "$device")
 driver=$(readlink -f "$device/driver")
 [ "$driver" = /sys/bus/virtio/drivers/virtio_blk ]
-if [ "${tidefs_probe:-read-only}" = reclaim ]; then
-    [ "$(cat "$sys/ro")" = 0 ] && [ "$(cat "$sys/size")" = 256 ] || exit 1
+case "${tidefs_probe:-read-only}" in
+reclaim|sealed-pack)
+    if [ "$tidefs_probe" = sealed-pack ]; then sectors=40; set -- sealed-pack; else sectors=256; set --; fi
+    [ "$(cat "$sys/ro")" = 0 ] && [ "$(cat "$sys/size")" = "$sectors" ] || exit 1
     [ "$(cat "$sys/serial")" = "$tidefs_serial" ]
-    /bin/reclaim
-    exit 0
-fi
+    /bin/reclaim "$@"
+    exit 0;;
+esac
 if [ "${tidefs_probe:-read-only}" = cut-writer ]; then
     # The writer test boots only a disposable copy. Verify the selected device
     # and known source page before issuing OUT. Keep the disk open: no last-close sync.

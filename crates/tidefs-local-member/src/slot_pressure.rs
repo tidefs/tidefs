@@ -440,9 +440,26 @@ impl AttachedVolume {
         admit: impl FnOnce(u64) -> Result<S, Error>,
         reserve: impl FnOnce(S) -> Result<T, Error>,
     ) -> Result<(Owner, T, Option<ReclaimWorker>), Error> {
+        Self::open_scheduled_with_pack(path, identity, id, expectation.into(), None, admit, reserve)
+    }
+    /// A named pack is accepted only with an operator-pinned root. The same
+    /// locked descriptions flow through graph admission, takeover and all I/O.
+    pub fn open_scheduled_with_pack<S, T>(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        expectation: RootExpectation,
+        pack: Option<&Path>,
+        admit: impl FnOnce(u64) -> Result<S, Error>,
+        reserve: impl FnOnce(S) -> Result<T, Error>,
+    ) -> Result<(Owner, T, Option<ReclaimWorker>), Error> {
+        let named = pack.is_some();
+        let pinned = expectation.expected_digest.is_some();
+        if !include!("pack_takeover.in") {
+            return Err(Error::RootDigestMismatch);
+        }
         Self::schedule_using(
-            path,
-            identity,
+            MemberReader::open_writer_synced(path, identity, pack)?,
             id,
             expectation,
             |_| Ok(()),
@@ -461,8 +478,7 @@ impl AttachedVolume {
         reserve: impl FnOnce(S) -> Result<T, Error>,
     ) -> Result<(Owner, T, Option<ReclaimWorker>), Error> {
         Self::schedule_using(
-            path,
-            identity,
+            MemberReader::open_exclusive_synced(path, identity)?,
             id,
             root.generation.get(),
             |stamp| root.confirm_exact(stamp),
@@ -472,8 +488,7 @@ impl AttachedVolume {
         )
     }
     fn schedule_using<S, T>(
-        path: &Path,
-        identity: MemberIdentity,
+        member: MemberReader,
         id: DatasetId,
         expectation: impl Into<RootExpectation>,
         check_root: impl FnOnce(RootStamp) -> Result<(), Error>,
@@ -482,19 +497,17 @@ impl AttachedVolume {
         join: impl FnOnce(crate::FreshMember) -> Result<JoinedMember, Error>,
     ) -> Result<(Owner, T, Option<ReclaimWorker>), Error> {
         let (mut v, (geometry, worker)) = Self::open_using(
-            path,
-            identity,
+            member,
             id,
             expectation,
             check_root,
             |n, f| Ok((admit(n)?, f)),
             |(g, f): (S, MemberFormat)| {
-                Ok((
-                    reserve(g)?,
-                    f.supports_reuse()
-                        .then(ReclaimWorker::reserve)
-                        .transpose()?,
-                ))
+                let worker = f
+                    .supports_reuse()
+                    .then(ReclaimWorker::reserve)
+                    .transpose()?;
+                Ok((reserve(g)?, worker))
             },
             join,
         )?;
