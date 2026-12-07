@@ -426,6 +426,8 @@ pub struct PoolRuntime {
     root: CanonicalPoolRoot,
     pending_metadata: Option<PoolMetadataCandidate>,
     publication_requires_reopen: bool,
+    #[cfg(feature = "root-sync-fault")]
+    next_root_sync_failure: Option<std::io::Error>,
     external_mutation_deadline: Option<ExternalMutationDeadline>,
     last_volume_reclaim: VolumeReclaimOutcome,
     active_volume_exports: Arc<ActiveVolumeExports>,
@@ -454,6 +456,8 @@ impl PoolRuntime {
             root,
             pending_metadata: None,
             publication_requires_reopen: false,
+            #[cfg(feature = "root-sync-fault")]
+            next_root_sync_failure: None,
             external_mutation_deadline: None,
             last_volume_reclaim: VolumeReclaimOutcome::default(),
             active_volume_exports: Arc::new(ActiveVolumeExports::default()),
@@ -1880,12 +1884,32 @@ impl PoolRuntime {
             self.publication_requires_reopen = true;
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
-        if let Err(error) = self.pool.sync_all() {
+        if let Err(error) = self.sync_written_root() {
             self.publication_requires_reopen = true;
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
         self.root = next;
         Ok(())
+    }
+
+    /// Fail just the next sync of this owner's written canonical root. Semantic
+    /// object writes and earlier barriers still use the real store unchanged.
+    #[cfg(feature = "root-sync-fault")]
+    #[doc(hidden)]
+    pub fn fail_next_root_sync_for_test(&mut self, error: std::io::Error) {
+        self.next_root_sync_failure = Some(error);
+    }
+
+    fn sync_written_root(&mut self) -> tidefs_local_object_store::Result<()> {
+        #[cfg(feature = "root-sync-fault")]
+        if let Some(source) = self.next_root_sync_failure.take() {
+            return Err(StoreError::Io {
+                operation: "sync written canonical root",
+                path: self.pool.raw_primary_store().root().to_owned(),
+                source,
+            });
+        }
+        self.pool.sync_all()
     }
 
     fn ensure_metadata_candidate(&mut self) {

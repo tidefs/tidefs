@@ -12,6 +12,10 @@ authors.workspace = true
 
 description = "Canonical TideFS Pool-backed catalog, dataset-root, and local volume runtime"
 
+[features]
+# Used by the filesystem regression at the post-write canonical-root sync.
+root-sync-fault = []
+
 [dependencies]
 blake3 = "=1.5.5"
 tidefs-dataset-catalog = { workspace = true }

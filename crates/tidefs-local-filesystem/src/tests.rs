@@ -4684,16 +4684,23 @@ fn pre_publish_sync_failure_rolls_back_live_state() {
 
 #[test]
 fn root_sync_failure_requires_reopen_before_further_mutation() {
-    let root = temp_root("root-sync-failure-requires-reopen");
-    let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
+    let root = tempfile::tempdir().unwrap();
+    let key = RootAuthenticationKey::demo_key();
+    let open = || LocalFileSystem::open_with_root_authentication_key(root.path(), options(), key);
+    let mut fs = open().unwrap();
     fs.create_file("/stable.txt", 0o644)
         .expect("create stable file");
     fs.write_file("/stable.txt", 0, b"stable")
         .expect("write stable file");
     fs.sync_all().expect("sync stable state");
-    let committed_generation = fs.stats().filesystem_generation;
+    let committed = fs
+        .selected_current_root_summary()
+        .expect("authenticated baseline root");
+    assert!(!fs.store.publication_requires_reopen());
 
-    inject_next_sync_failure_after_boundary(FilesystemCommitBoundary::RootCommitWritten);
+    let eio = i32::from(tidefs_types_vfs_core::Errno::EIO.0);
+    fs.store
+        .fail_next_root_sync_for_test(std::io::Error::from_raw_os_error(eio));
     let err = fs
         .create_file("/uncertain.txt", 0o644)
         .expect_err("root sync should report an uncertain publish");
@@ -4701,7 +4708,9 @@ fn root_sync_failure_requires_reopen_before_further_mutation() {
         FileSystemError::PublishOutcomeUncertain {
             completed_boundary,
             recovery_expectation,
-            live_state_reconciled,
+            source: StoreError::Io {
+                operation, source, ..
+            },
             ..
         } => {
             assert_eq!(
@@ -4712,15 +4721,14 @@ fn root_sync_failure_requires_reopen_before_further_mutation() {
                 recovery_expectation,
                 CrashRecoveryExpectation::OldOrNewCommittedRoot
             );
-            assert!(live_state_reconciled);
+            assert_eq!(operation, "sync written canonical root");
+            assert_eq!(source.raw_os_error(), Some(eio));
         }
         other => panic!("unexpected publish error: {other:?}"),
     }
 
-    let uncertain_generation = committed_generation.saturating_add(1);
-    assert_eq!(fs.stats().filesystem_generation, uncertain_generation);
-    assert!(fs.lookup("/uncertain.txt").is_ok());
-    assert!(fs.transaction_superblock_exists_for_test(uncertain_generation));
+    assert!(fs.store.publication_requires_reopen());
+    let fenced_generation = fs.stats().filesystem_generation;
     assert_eq!(
         fs.read_file("/stable.txt")
             .expect("read-only access remains available"),
@@ -4743,20 +4751,36 @@ fn root_sync_failure_requires_reopen_before_further_mutation() {
         err,
         FileSystemError::MutationRequiresReopen { .. }
     ));
-    assert_eq!(fs.stats().filesystem_generation, uncertain_generation);
+    assert_eq!(fs.stats().filesystem_generation, fenced_generation);
     assert!(matches!(
         fs.lookup("/after.txt"),
         Err(FileSystemError::NotFound { .. })
     ));
 
     drop(fs);
-    let mut reopened = LocalFileSystem::open_with_options(&root, options()).expect("reopen fs");
+    let mut reopened = open().expect("reopen and authenticate selected filesystem root");
+    let selected = reopened.selected_current_root_summary().unwrap();
+    assert!(reopened.transaction_superblock_exists_for_test(selected.transaction_id));
+    if selected == committed {
+        assert!(matches!(
+            reopened.lookup("/uncertain.txt"),
+            Err(FileSystemError::NotFound { .. })
+        ));
+    } else {
+        assert_eq!(selected.generation, committed.generation + 1);
+        reopened
+            .lookup("/uncertain.txt")
+            .expect("complete candidate root");
+    }
+    assert_eq!(reopened.read_file("/stable.txt").unwrap(), b"stable");
     reopened
         .create_file("/after.txt", 0o644)
-        .expect("reopen clears the mutation fence");
-    assert!(reopened.lookup("/after.txt").is_ok());
+        .expect("new owner can publish again");
     drop(reopened);
-    cleanup(&root);
+    open()
+        .unwrap()
+        .lookup("/after.txt")
+        .expect("unfaulted publication survives reopen");
 }
 
 #[test]
