@@ -4189,10 +4189,11 @@ mod tests {
         let payload_key = intent_log_data_object_key(0);
         IntentLogRawStateAuthority::write_data_payload(&mut store, 0, b"prewritten", log.keyspace)
             .expect("store a payload before its entry is flushed");
+        assert!(!store.contains_key(log.keyspace.intent_log_head()));
         let tombstones_before = store.stats().tombstone_count;
 
         log.clear(&mut store).expect("clear");
-        assert_eq!(store.stats().tombstone_count - tombstones_before, 2);
+        assert_eq!(store.stats().tombstone_count - tombstones_before, 1);
         assert!(!store.contains_key(payload_key));
         assert!(log.is_empty());
         assert_eq!(log.pending_flush_count(), 0);
