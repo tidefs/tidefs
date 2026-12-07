@@ -23,6 +23,18 @@ No other document, issue, prototype, crate, daemon, command, test, or automation
 may imply a user-facing mode or surface. Changes to the final shape must update
 this section in the same review.
 
+### On-disk changes before the first release
+
+TideFS has not shipped a release and is not close to release-ready. Until the
+first release, **change TideFS-owned on-disk layouts in place. Do not increment
+format or schema version numbers**, including versions embedded in magic strings,
+for changes to pools, filesystems, volumes, packs, logs, or other stored records.
+Update writers, readers (including recovery and kernel paths), tests, and
+fixtures together. Do not add a reader or migration for a superseded development
+layout. Transaction generations, object revisions, and fencing epochs still
+advance: they identify changes to data or ownership, not changes to its encoding.
+See `docs/UNRELEASED_AUTHORITY_POLICY.md` for external boundaries.
+
 ### Canonical Shape
 
 TideFS is installable host storage software. The finished product manages

@@ -326,33 +326,17 @@ This section records the authority boundaries relevant to TFR-005.
 | Committed roots / intent log     | version discriminant         | V1      | Source behavior plus TFR-005/TFR-008 review register |
 | Content dedup redirects          | `CONTENT_DEDUP_REDIRECT_FORMAT_VERSION` | 1 | `encoding.rs` constants                        |
 
-### 4.2 Version Bump Rules
+### 4.2 Pre-release encoding changes
 
-A format version in the local filesystem family (`FILESYSTEM_FORMAT_VERSION`)
-is incremented when:
+Change the existing record layout in place, including required fields, framing,
+and integrity checks. Do not increment `FILESYSTEM_FORMAT_VERSION` or another
+on-disk version. The TideFS-wide rule is in the README Product Contract.
 
-- The serialized layout of `InodeRecord`, `ContentManifest`, `ContentChunk`,
-  or `ChangedRecordExport` changes (field additions, reordering, type width
-  changes).
-- A new required header field is added to the record framing.
-- The checksum or digest algorithm for record integrity changes.
-- A magic number or framing marker changes.
+### 4.3 Decode compatibility
 
-A format version is **not** incremented for:
-
-- Adding an optional TLV extension field that older code can skip.
-- Changing in-memory-only structures.
-- Adding a feature gated behind a dataset feature flag.
-
-### 4.3 Decode Compatibility Window
-
-- **Current**: `FILESYSTEM_FORMAT_VERSION = 6`
-- **Compatibility window**: `FORMAT_COMPAT_WINDOW_MIN = 1` (all known
-  versions are accepted by the current decoder)
-- **Pre-release note**: Per `docs/UNRELEASED_AUTHORITY_POLICY.md`, version
-  < 5 inode records produce a clean decode error. This was enacted in issue
-  #330 to remove the `legacy_from_versions` shortcut. Pre-release format
-  artifacts are not product compatibility commitments.
+The constants above describe existing implementations, not a compatibility
+promise. A decoder must validate the current record; an older number in a
+fixture does not entitle it to be accepted.
 
 ### 4.4 Refusal Behavior
 
@@ -367,7 +351,7 @@ A format version is **not** incremented for:
 
 ### 4.5 Timestamp/Version Fields Under Format Change
 
-When `FILESYSTEM_FORMAT_VERSION` is incremented:
+When the current on-disk layout is edited:
 
 - POSIX timestamp fields (`atime_ns`, `mtime_ns`, `ctime_ns`, `btime_ns`)
   maintain their `i64` nanoseconds-since-epoch representation unless a
