@@ -65,12 +65,17 @@ impl<'a> Pool<'a> {
         success(ctl().args(["pool", "export", &self.name]).output().unwrap());
     }
 
-    fn mount_again(&mut self) {
+    fn mount_again(&mut self, options: &[&str]) {
+        if let Some(mut child) = self.child.take() {
+            assert!(child.wait().unwrap().success());
+        }
+        fs::create_dir_all(&self.mount).unwrap();
         let log = File::create(self.temp.join("remount.log")).unwrap();
         self.child = Some(
             ctl()
                 .args(["pool", "mount", &self.name])
                 .arg(&self.mount)
+                .args(options)
                 .arg("--devices")
                 .arg(&self.member)
                 .stdout(Stdio::from(log.try_clone().unwrap()))
@@ -149,6 +154,16 @@ fn create_mounts_and_unqualified_inventory_follows_live_owners() {
         assert_eq!(created["state"], "ACTIVE");
         assert_eq!(created["mountpoint"], a.mount.to_str().unwrap());
         assert!(created["owner_pid"].as_u64().unwrap() > 0);
+        let live = json(ctl().args(["pool", "status", &a.name]));
+        let total = live["physical_capacity"]["total_bytes"].as_u64().unwrap();
+        let stats = rustix::fs::statvfs(&a.mount).unwrap();
+        assert_eq!(stats.f_blocks, total / stats.f_frsize);
+        assert!(stats.f_bavail * stats.f_frsize > 64 << 20);
+        let extent = File::create(a.mount.join("larger-than-old-limit")).unwrap();
+        rustix::fs::fallocate(&extent, rustix::fs::FallocateFlags::empty(), 0, 80 << 20).unwrap();
+        extent.sync_all().unwrap();
+        assert_eq!(extent.metadata().unwrap().len(), 80 << 20);
+        drop(extent);
         let created = json(&mut b.create());
         assert_eq!(created["state"], "ACTIVE");
         b.mount = PathBuf::from(created["mountpoint"].as_str().unwrap());
@@ -218,10 +233,72 @@ fn create_mounts_and_unqualified_inventory_follows_live_owners() {
             .unwrap()
             .iter()
             .all(|row| row["pool"] != a.name));
-        a.mount_again();
+        a.mount_again(&[]);
         assert_eq!(fs::read(a.mount.join("fixture")).unwrap(), b"persisted");
         a.export();
         b.export();
+    }
+    fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn default_mount_adds_a_missing_root_and_preserves_a_named_filesystem() {
+    let work = tempfile::tempdir().unwrap().keep();
+    {
+        let mut pool = Pool::new(&work, "legacy");
+        assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+        let play = format!("{}/play", pool.name);
+        success(
+            ctl()
+                .args(["filesystem", "create", &play, "--devices"])
+                .arg(&pool.member)
+                .output()
+                .unwrap(),
+        );
+        pool.mount_again(&["--filesystem", "play"]);
+        fs::write(pool.mount.join("named-data"), b"kept").unwrap();
+        File::open(pool.mount.join("named-data"))
+            .unwrap()
+            .sync_all()
+            .unwrap();
+        pool.export();
+        for (flag, key) in [
+            (Some("--read-only"), "42".repeat(32)),
+            (None, "43".repeat(32)),
+        ] {
+            let refused = ctl()
+                .args(["pool", "mount", &pool.name])
+                .arg(&pool.mount)
+                .args(flag)
+                .arg("--devices")
+                .arg(&pool.member)
+                .env(KEY, key)
+                .output()
+                .unwrap();
+            assert!(!refused.status.success(), "{refused:?}");
+        }
+        pool.mount_again(&[]);
+        let datasets = json(ctl().args(["dataset", "list", "--pool", &pool.name]));
+        let rows = datasets["items"].as_array().unwrap();
+        assert!(rows
+            .iter()
+            .any(|row| row["path"] == "root" && row["mountpoint"] == pool.mount.to_str().unwrap()));
+        assert!(rows
+            .iter()
+            .any(|row| row["path"] == "play" && row["mountpoint"].is_null()));
+        assert!(!pool.mount.join("named-data").exists());
+        pool.export();
+        pool.mount_again(&[
+            "--filesystem",
+            "play",
+            "--content-capacity-bytes",
+            "33554432",
+        ]);
+        assert_eq!(fs::read(pool.mount.join("named-data")).unwrap(), b"kept");
+        let stats = rustix::fs::statvfs(&pool.mount).unwrap();
+        assert_eq!(stats.f_blocks * stats.f_frsize, 32 << 20);
+        pool.export();
     }
     fs::remove_dir_all(work).unwrap();
 }
