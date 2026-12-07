@@ -439,7 +439,7 @@ fn create_mounts_and_unqualified_inventory_follows_live_owners() {
         );
         let listed = json(ctl().args(["pool", "list"]));
         let status = json(ctl().args(["pool", "status"]));
-        let dataset = json(ctl().args(["dataset", "list"]));
+        let dataset = json(ctl().args(["ds", "ls"]));
         for pool in [&a, &b] {
             assert!(listed["pools"]
                 .as_array()
@@ -467,7 +467,7 @@ fn create_mounts_and_unqualified_inventory_follows_live_owners() {
             .unwrap()
             .iter()
             .any(|row| row["pool_name"] == offline.name));
-        let volumes = json(ctl().args(["volume", "list"]));
+        let volumes = json(ctl().args(["vol", "ls"]));
         assert!(volumes["items"]
             .as_array()
             .unwrap()

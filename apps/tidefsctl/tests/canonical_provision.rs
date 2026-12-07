@@ -747,9 +747,9 @@ fn offline_dataset_creation_checks_admission_before_takeover() {
         &flags,
     ]
     .concat()));
-    let create_fs = [&["filesystem", "create", &fs_target][..], &flags].concat();
+    let create_fs = [&["dataset", "create", "filesystem", &fs_target][..], &flags].concat();
     let create_volume = [
-        &["volume", "create", &vol_target, "--size", "8192"][..],
+        &["ds", "mk", "vol", &vol_target, "--size", "8192"][..],
         &flags,
     ]
     .concat();
