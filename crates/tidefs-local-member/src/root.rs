@@ -2,6 +2,7 @@
 //! Format 1 single-member root descriptors. No mirror voting.
 use super::{Error, FramePlacement, FreshMember, Layout, MemberIdentity, MemberReader, BLOCK};
 use std::{fs::File, num::NonZeroU64, os::unix::fs::FileExt};
+use tidefs_canonical_frame::root_history::{self, ChainError, PairError};
 use tidefs_canonical_frame::root_wire::{self, Decoded, Descriptor, Reference, CHECKSUM};
 use tidefs_canonical_frame::{
     DatasetId, FrameKey, FrameRef, Kind, ObjectId, FRAME_BYTES, MAX_PAYLOAD,
@@ -103,46 +104,48 @@ struct Record {
     parent: [u8; 32],
 }
 impl Record {
+    fn generation(&self) -> NonZeroU64 {
+        self.root.stamp.generation
+    }
+
+    fn linked(&self, next: &Self) -> bool {
+        root_history::linked(
+            self.generation(),
+            next.generation(),
+            &self.root.stamp.digest,
+            &next.parent,
+            || follows(self.root.roots, next.root.roots, next.generation()),
+        )
+    }
+
     fn confirm_successor(self, b: Self) -> Result<(), Error> {
-        let a = self;
-        if include!("root_link.inc") {
+        if self.linked(&b) {
             Ok(())
         } else {
             Err(Error::BrokenRootLink {
-                previous: a.root.stamp.generation,
-                current: b.root.stamp.generation,
+                previous: self.generation(),
+                current: b.generation(),
             })
         }
     }
 }
-#[derive(Clone, Copy)]
-enum Slot {
-    Blank,
-    Damaged,
-    Valid(Record),
-}
+type Slot = root_history::Slot<Record>;
+type RetainedPair = root_history::RetainedPair<Record>;
 
-// A mirror is stronger than one surviving record: takeover requires both.
-enum RetainedPair {
-    Unused,
-    Single(Record),
-    Mirror(Record),
-    Rotation(Record, Record),
-}
 #[derive(Clone, Copy)]
 struct Rotation {
     primary: NonZeroU64,
     backup: NonZeroU64,
 }
-impl RetainedPair {
-    // There are just two slot pairs. Once a rotation is seen, no later pair
-    // can make an in-place descriptor repair admissible.
+trait RepairAssessment {
+    fn assess_repair(&self, plan: Result<u8, Rotation>) -> Result<u8, Rotation>;
+}
+
+impl RepairAssessment for RetainedPair {
+    // Once a rotation is seen, no later pair can make an in-place repair admissible.
     fn assess_repair(&self, plan: Result<u8, Rotation>) -> Result<u8, Rotation> {
         include!("repair_status.inc")
     }
-}
-fn retain_pair(primary: Slot, backup: Slot, odd: bool) -> Result<RetainedPair, Error> {
-    include!("retain_pair.inc")
 }
 
 /// Observation of one descriptor copy. A damaged checksum supplies no usable generation.
@@ -175,13 +178,11 @@ pub(super) fn may_rotate(tip: NonZeroU64, pairs: &[RootPair; 2]) -> bool {
     };
     rotation_guard::guard(tip.get(), primary_generation(&pairs[0]), primary_generation(&pairs[1]))
 }
-impl Slot {
-    fn observation(self) -> RootCopy {
-        match self {
-            Self::Blank => RootCopy::Blank,
-            Self::Damaged => RootCopy::Damaged,
-            Self::Valid(r) => RootCopy::Valid(r.root.stamp.generation),
-        }
+fn observation(slot: Slot) -> RootCopy {
+    match slot {
+        Slot::Blank => RootCopy::Blank,
+        Slot::Damaged => RootCopy::Damaged,
+        Slot::Valid(r) => RootCopy::Valid(r.generation()),
     }
 }
 pub(super) struct RetainedRoots {
@@ -293,10 +294,11 @@ fn check_refs(
 // A revision may retain/relocate unchanged contents; it cannot rebind the same
 // immutable tree identity to different bytes or revive an old tree as a new edit.
 fn follows(old: RootSet, new: RootSet, generation: NonZeroU64) -> bool {
-    old.refs()
-        .into_iter()
-        .zip(new.refs())
-        .all(|(a, b)| include!("root_tree_follows.inc"))
+    root_history::trees_follow(
+        old.refs().map(|p| p.frame),
+        new.refs().map(|p| p.frame),
+        generation,
+    )
 }
 
 fn descriptor_hash(s: &[u8]) -> [u8; 32] {
@@ -494,7 +496,7 @@ impl MemberReader {
         for (i, &offset) in offsets.iter().enumerate() {
             self.file.read_exact_at(&mut copies[i], offset)?;
             let slot = decode(&copies[i], self.identity, self.layout, parity)?;
-            if slot.observation() != expected[i] {
+            if observation(slot) != expected[i] {
                 return Err(Error::AmbiguousRoots);
             }
             if let Slot::Valid(r) = slot {
@@ -566,10 +568,17 @@ impl MemberReader {
             let primary = load(rel)?;
             let backup = load(self.layout.backup() + rel)?;
             *pair = RootPair {
-                primary: primary.observation(),
-                backup: backup.observation(),
+                primary: observation(primary),
+                backup: observation(backup),
             };
-            let retained = retain_pair(primary, backup, index == 1)?;
+            let retained = root_history::retain_pair(primary, backup, Record::generation)
+                .map_err(|error| match error {
+                    PairError::Conflict => Error::AmbiguousRoots,
+                    PairError::NoWitness => Error::UnwitnessedRootPair {
+                        odd: index == 1,
+                        observed: *pair,
+                    },
+                })?;
             repair_plan = retained.assess_repair(repair_plan);
             match retained {
                 RetainedPair::Unused => (),
@@ -582,7 +591,16 @@ impl MemberReader {
             }
         }
         records.sort_by_key(|r| r.root.stamp.generation);
-        let tip = include!("retained_chain.inc");
+        let tip = *root_history::select_chain(&records, minimum, Record::generation, Record::linked)
+            .map_err(|error| match error {
+                ChainError::Unpublished => Error::NoPublishedRoot,
+                ChainError::Ambiguous => Error::AmbiguousRoots,
+                ChainError::Broken(previous, current) => Error::BrokenRootLink {
+                    previous,
+                    current,
+                },
+                ChainError::BelowFloor => Error::RootBelowFloor,
+            })?;
         Ok(RetainedRoots {
             repair_plan,
             tip,

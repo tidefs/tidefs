@@ -8,6 +8,7 @@
 pub mod member_label;
 mod pack_count;
 pub use pack_count::pack_frame_count;
+pub mod root_history;
 pub mod root_wire;
 mod wire;
 pub use wire::{

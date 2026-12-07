@@ -415,6 +415,14 @@ not the named volume. Both M3 carrier handoffs are still open. Earlier
 working-branch experiments are implementation inputs, not evidence on
 `master`; bring over only the native path that verifies the current format.
 
+The current member label, descriptor and retained-root decisions now live in
+shared `no_std` code. Userspace still owns graph verification and the native
+handoff is not enabled. The compact descriptor check and retained chain use
+the checked Rocq equations; mounted FUSE/ublk still recover after VM cuts and
+torn roots and refuse reachable corruption. The next check is exclusive
+custody of the actual backing inode during native graph admission: a
+read-only loop device does not exclude a writer opening that inode directly.
+
 ### Clustered block: durable recovery and write cost
 
 The voter now owns the labelled Pool in data mode. Its journal and authenticated

@@ -39,11 +39,11 @@ Proof. apply tree_exact;auto. Qed.
 End Link.
 Local Open Scope string_scope.
 Definition tree_code := tree_with (fun a b=>a++" || "++b)
- "b.frame.key.version == generation.get()" "a.frame == b.frame".
+ "b.key.version == generation.get()" "a == b".
 Definition link_code := link_with (fun a b=>a++" && "++b)
- "a.root.stamp.generation.checked_add(1) == Some(b.root.stamp.generation)"
- "a.root.stamp.digest == b.parent"
- "follows(a.root.roots, b.root.roots, b.root.stamp.generation)".
+ "previous.checked_add(1) == Some(current)"
+ "digest == parent"
+ "trees_follow()".
 Set Printing Width 1000.
 Redirect "root-tree-follows" Eval vm_compute in tree_code.
 Redirect "root-link" Eval vm_compute in link_code.

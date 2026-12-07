@@ -61,10 +61,10 @@ Qed.
 End Chain.
 Local Open Scope string_scope.
 Definition code := "{ " ++ select_with
- (fun k=>"let tip = *records.last().ok_or(Error::NoPublishedRoot)?; "++k "tip")
- (fun t next=>"if records.len() > 3 || (records.len() == 1 && "++t++".root.stamp.generation.get() != 1) { return Err(Error::AmbiguousRoots); } "++next)
- (fun next=>"for pair in records.windows(2) { pair[0].confirm_successor(pair[1])?; } "++next)
- (fun t next=>"if "++t++".root.stamp.generation.get() < minimum { return Err(Error::RootBelowFloor); } "++next)
- (fun t=>t) ++ " }".
+ (fun k=>"let tip = records.last().ok_or(ChainError::Unpublished)?; "++k "tip")
+ (fun t next=>"if records.len() > 3 || (records.len() == 1 && generation("++t++").get() != 1) { return Err(ChainError::Ambiguous); } "++next)
+ (fun next=>"for pair in records.windows(2) { if !linked(&pair[0], &pair[1]) { return Err(ChainError::Broken(generation(&pair[0]), generation(&pair[1]))); } } "++next)
+ (fun t next=>"if generation("++t++").get() < minimum { return Err(ChainError::BelowFloor); } "++next)
+ (fun t=>"Ok("++t++")") ++ " }".
 Set Printing Width 2000.
 Redirect "retained-chain" Eval vm_compute in code.
