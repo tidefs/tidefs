@@ -29,6 +29,7 @@ use crate::error::{
 use crate::fs_io_error;
 use crate::object_keys::*;
 use crate::persist_transaction_objects;
+use crate::persistence::get_pool_transaction_manifest_payload;
 use crate::receive_merge_planner::{locate_common_ancestor, ReceiveMergeStreamLineageManifest};
 use crate::receive_persistence::should_import_object;
 use crate::records::*;
@@ -150,11 +151,21 @@ pub(crate) fn export_incremental_changed_records(
     let from_root_commit = root_commit_from_summary(from_root);
     let from_manifest_key = transaction_manifest_object_key(from_root_commit.transaction_id);
     let from_manifest_bytes =
-        pool.raw_primary_store()
-            .get(from_manifest_key)?
-            .ok_or(FileSystemError::CorruptState {
+        get_pool_transaction_manifest_payload(pool, from_manifest_key, &from_root_commit)?.ok_or(
+            FileSystemError::CorruptState {
                 reason: "incremental send: from_root is missing its transaction manifest",
-            })?;
+            },
+        )?;
+    let authentication =
+        validate_root_authentication_record(&from_root_commit, root_authentication_key)?;
+    if checksum64(&from_manifest_bytes) != from_root_commit.manifest_checksum
+        || root_authentication_digest(ROOT_AUTHENTICATION_MANIFEST_DOMAIN, &from_manifest_bytes)
+            != authentication.manifest_digest
+    {
+        return Err(FileSystemError::CorruptState {
+            reason: "incremental send base manifest does not match authenticated root",
+        });
+    }
     let from_manifest = decode_transaction_manifest(&from_manifest_bytes)?;
     let from_object_set: BTreeSet<(ObjectKey, IntegrityDigest64)> = from_manifest
         .entries
@@ -256,15 +267,18 @@ pub(crate) fn export_changed_record_root(
     let _validated_state =
         crate::recovery::load_state_from_transaction_pool(pool, &root, root_authentication_key)?;
     let manifest_key = transaction_manifest_object_key(root.transaction_id);
-    let manifest_bytes =
-        pool.raw_primary_store()
-            .get(manifest_key)?
-            .ok_or(FileSystemError::CorruptState {
-                reason: "send/receive export root is missing its transaction manifest",
-            })?;
-    if checksum64(&manifest_bytes) != root.manifest_checksum {
+    let manifest_bytes = get_pool_transaction_manifest_payload(pool, manifest_key, &root)?.ok_or(
+        FileSystemError::CorruptState {
+            reason: "send/receive export root is missing its transaction manifest",
+        },
+    )?;
+    let authentication = validate_root_authentication_record(&root, root_authentication_key)?;
+    if checksum64(&manifest_bytes) != root.manifest_checksum
+        || root_authentication_digest(ROOT_AUTHENTICATION_MANIFEST_DOMAIN, &manifest_bytes)
+            != authentication.manifest_digest
+    {
         return Err(FileSystemError::CorruptState {
-            reason: "send/receive export manifest checksum does not match root",
+            reason: "send/receive export manifest does not match authenticated root",
         });
     }
     let manifest = decode_transaction_manifest(&manifest_bytes)?;

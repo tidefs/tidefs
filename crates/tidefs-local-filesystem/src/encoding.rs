@@ -47,6 +47,14 @@ pub(crate) fn root_authentication_record_for_bytes(
     }
 }
 
+fn root_commit_encoding_version(authentication: Option<&RootAuthenticationRecord>) -> u16 {
+    if authentication.is_some_and(|auth| auth.policy_epoch == PAGED_MANIFEST_POLICY_EPOCH) {
+        PAGED_MANIFEST_ROOT_VERSION
+    } else {
+        FILESYSTEM_FORMAT_VERSION
+    }
+}
+
 pub(crate) fn root_authentication_code(
     root: &RootCommitRecord,
     authentication: &RootAuthenticationRecord,
@@ -54,7 +62,7 @@ pub(crate) fn root_authentication_code(
 ) -> RootAuthenticationCode {
     let mut hasher = blake3::Hasher::new_keyed(&key.as_bytes32());
     hasher.update(ROOT_AUTHENTICATION_ROOT_DOMAIN);
-    hasher.update(&FILESYSTEM_FORMAT_VERSION.to_le_bytes());
+    hasher.update(&root_commit_encoding_version(Some(authentication)).to_le_bytes());
     hasher.update(&authentication.record_version.to_le_bytes());
     hasher.update(&authentication.algorithm_suite_id.to_le_bytes());
     hasher.update(&authentication.policy_epoch.to_le_bytes());
@@ -105,7 +113,10 @@ pub(crate) fn validate_root_authentication_record(
             reason: "root authentication algorithm suite is not supported",
         });
     }
-    if authentication.policy_epoch != ROOT_AUTHENTICATION_POLICY_EPOCH {
+    if !matches!(
+        authentication.policy_epoch,
+        ROOT_AUTHENTICATION_POLICY_EPOCH | PAGED_MANIFEST_POLICY_EPOCH
+    ) {
         return Err(FileSystemError::CorruptState {
             reason: "root authentication policy epoch is not supported",
         });
@@ -122,7 +133,10 @@ pub(crate) fn validate_root_authentication_record(
 pub(crate) fn encode_root_commit(root: &RootCommitRecord) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&ROOT_COMMIT_MAGIC);
-    push_u16(&mut out, FILESYSTEM_FORMAT_VERSION);
+    push_u16(
+        &mut out,
+        root_commit_encoding_version(root.root_authentication.as_ref()),
+    );
     push_u16(&mut out, ROOT_COMMIT_RESERVED);
     push_u64(&mut out, root.slot);
     push_u64(&mut out, root.transaction_id);
@@ -148,7 +162,17 @@ pub(crate) fn decode_root_commit(bytes: &[u8]) -> Result<RootCommitRecord> {
     let mut decoder = Decoder::new("local filesystem root commit", bytes);
     decoder.expect_magic(ROOT_COMMIT_MAGIC)?;
     let version = decoder.read_u16()?;
-    if version != FILESYSTEM_FORMAT_VERSION {
+    if version > PAGED_MANIFEST_ROOT_VERSION {
+        return Err(FileSystemError::FormatVersionIncompatible {
+            running_version: PAGED_MANIFEST_ROOT_VERSION,
+            filesystem_min: version,
+            filesystem_max: version,
+        });
+    }
+    if !matches!(
+        version,
+        FILESYSTEM_FORMAT_VERSION | PAGED_MANIFEST_ROOT_VERSION
+    ) {
         return Err(FileSystemError::Decode {
             object: "local filesystem root commit",
             reason: "unsupported format version",
@@ -198,6 +222,12 @@ pub(crate) fn decode_root_commit(bytes: &[u8]) -> Result<RootCommitRecord> {
         };
         (manifest_checksum, manifest_entry_count, root_authentication)
     };
+    if version != root_commit_encoding_version(root_authentication.as_ref()) {
+        return Err(FileSystemError::Decode {
+            object: "local filesystem root commit",
+            reason: "root format version does not match authenticated policy epoch",
+        });
+    }
     decoder.finish()?;
     Ok(RootCommitRecord {
         slot,

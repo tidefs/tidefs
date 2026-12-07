@@ -30,8 +30,9 @@ use crate::intent_log::{
 use crate::merge_allocation_entries;
 use crate::object_keys::*;
 use crate::persistence::{
-    next_mounted_commit_transaction_id, persist_state_with_pool_at_transaction,
-    persist_state_with_runtime_at_transaction, root_slot_for_transaction,
+    manifest_page_keys, next_mounted_commit_transaction_id, persist_state_with_pool_at_transaction,
+    persist_state_with_runtime_at_transaction, read_transaction_manifest_payload,
+    root_slot_for_transaction,
 };
 use crate::read_content_from_store;
 use crate::read_content_layout_from_store;
@@ -1592,6 +1593,7 @@ fn pool_object_keys_for_committed_root_summary_in_keyspace(
     let mut keys = BTreeSet::new();
     keys.insert(keyspace.transaction_superblock(root.transaction_id));
     keys.insert(keyspace.transaction_manifest(root.transaction_id));
+    keys.extend(candidate.manifest_page_keys);
     keys.extend(
         candidate
             .manifest
@@ -1787,18 +1789,29 @@ fn expand_data_retaining_snapshot_roots<S: CommittedRootRecoverySource>(
     Ok(())
 }
 
+fn read_primary_retention_bytes(
+    store: &LocalObjectStore,
+    key: ObjectKey,
+) -> Result<Option<Vec<u8>>> {
+    store
+        .location_of(key)
+        .map(|location| {
+            store
+                .read_location_from_store(0, location)
+                .map_err(FileSystemError::from)
+        })
+        .transpose()
+}
+
 fn require_primary_retention_bytes(
     store: &LocalObjectStore,
     key: ObjectKey,
     expected_checksum: IntegrityDigest64,
     missing_reason: &'static str,
 ) -> Result<Vec<u8>> {
-    let location = store
-        .location_of(key)
-        .ok_or(FileSystemError::CorruptState {
-            reason: missing_reason,
-        })?;
-    let bytes = store.read_location_from_store(0, location)?;
+    let bytes = read_primary_retention_bytes(store, key)?.ok_or(FileSystemError::CorruptState {
+        reason: missing_reason,
+    })?;
     if checksum64(&bytes) != expected_checksum {
         return Err(FileSystemError::CorruptState {
             reason: "retention planner: primary protected object checksum changed",
@@ -1834,12 +1847,27 @@ fn object_keys_for_validated_root_candidate<S: CommittedRootRecoverySource>(
             candidate.root.superblock_checksum,
             "retention planner: primary cannot preserve the protected transaction superblock",
         )?;
-        require_primary_retention_bytes(
-            source.raw_store(),
-            transaction_manifest_object_key(candidate.root.transaction_id),
-            candidate.root.manifest_checksum,
-            "retention planner: primary cannot preserve the protected transaction manifest",
+        let key = transaction_manifest_object_key(candidate.root.transaction_id);
+        let store = source.raw_store();
+        let stored =
+            read_primary_retention_bytes(store, key)?.ok_or(FileSystemError::CorruptState {
+                reason:
+                    "retention planner: primary cannot preserve the protected transaction manifest",
+            })?;
+        let primary_pages =
+            manifest_page_keys(key, &stored, Some(candidate.root.manifest_entry_count))?
+                .map(|(_, keys)| keys.collect::<Vec<_>>())
+                .unwrap_or_default();
+        let bytes = read_transaction_manifest_payload(
+            key,
+            stored,
+            Some(candidate.root.manifest_entry_count),
+            |page| read_primary_retention_bytes(store, page),
         )?;
+        let authentication =
+            validate_root_authentication_record(&candidate.root, root_authentication_key)?;
+        validate_root_transaction_manifest_bytes(&candidate.root, &authentication, &bytes)?;
+        keys.extend(primary_pages);
     }
 
     for entry in &transaction.manifest.entries {
@@ -1986,25 +2014,27 @@ pub(crate) fn object_keys_for_committed_root_summary_in_keyspace(
     if root.has_manifest() {
         let manifest_key = keyspace.transaction_manifest(root.transaction_id);
         keys.insert(manifest_key);
-        let manifest_bytes = store
-            .get(manifest_key)?
-            .ok_or(FileSystemError::CorruptState {
+        let manifest_bytes = read_primary_retention_bytes(store, manifest_key)?.ok_or(
+            FileSystemError::CorruptState {
                 reason: "retention planner: committed root manifest is missing",
-            })?;
-        if checksum64(&manifest_bytes) != root.manifest_checksum {
-            return Err(FileSystemError::CorruptState {
-                reason: "retention planner: committed root manifest checksum changed",
-            });
+            },
+        )?;
+        if let Some((_, pages)) = manifest_page_keys(
+            manifest_key,
+            &manifest_bytes,
+            Some(root.manifest_entry_count),
+        )? {
+            keys.extend(pages);
         }
-        let manifest = decode_transaction_manifest(&manifest_bytes)?;
-        if manifest.transaction_id != root.transaction_id
-            || manifest.generation != root.generation
-            || manifest.entries.len() as u64 != root.manifest_entry_count
-        {
-            return Err(FileSystemError::CorruptState {
-                reason: "retention planner: manifest does not match committed root summary",
-            });
-        }
+        let manifest_bytes = read_transaction_manifest_payload(
+            manifest_key,
+            manifest_bytes,
+            Some(root.manifest_entry_count),
+            |key| read_primary_retention_bytes(store, key),
+        )?;
+        let authentication = validate_root_authentication_record(&root, root_authentication_key)?;
+        let manifest =
+            validate_root_transaction_manifest_bytes(&root, &authentication, &manifest_bytes)?;
         for entry in &manifest.entries {
             keys.insert(entry.object_key);
         }
@@ -2420,7 +2450,7 @@ fn decode_quorum_root_candidate(physical_slot: u64, bytes: &[u8]) -> Result<Root
     if bytes.get(..ROOT_COMMIT_MAGIC.len()) == Some(ROOT_COMMIT_MAGIC.as_slice()) {
         if let Some(version_bytes) = bytes.get(ENCODED_VERSION_OFFSET..ENCODED_VERSION_END) {
             let version = u16::from_le_bytes([version_bytes[0], version_bytes[1]]);
-            if version > FILESYSTEM_FORMAT_VERSION {
+            if version > PAGED_MANIFEST_ROOT_VERSION {
                 const RESERVED_END: usize = ENCODED_VERSION_END + 2;
                 const SLOT_END: usize = RESERVED_END + 8;
                 const TRANSACTION_END: usize = SLOT_END + 8;
@@ -2450,7 +2480,7 @@ fn decode_quorum_root_candidate(physical_slot: u64, bytes: &[u8]) -> Result<Root
                     });
                 }
                 return Err(FileSystemError::FormatVersionIncompatible {
-                    running_version: FILESYSTEM_FORMAT_VERSION,
+                    running_version: PAGED_MANIFEST_ROOT_VERSION,
                     filesystem_min: version,
                     filesystem_max: version,
                 });
@@ -4020,10 +4050,27 @@ fn read_pool_transaction_candidate_objects(
     }
 
     let manifest_key = keyspace.transaction_manifest(root.transaction_id);
-    let manifest_bytes = read_pool_transaction_object(
-        pool,
+    let stored_manifest = pool
+        .get_with_current_receipt(DeviceIoClass::Metadata, manifest_key)?
+        .ok_or(FileSystemError::CorruptState {
+            reason: "canonical filesystem root has no receipt-backed transaction manifest",
+        })?
+        .0;
+    let manifest_page_keys = manifest_page_keys(
         manifest_key,
-        "canonical filesystem root has no receipt-backed transaction manifest",
+        &stored_manifest,
+        Some(root.manifest_entry_count),
+    )?
+    .map_or_else(Vec::new, |(_, keys)| keys.collect());
+    let manifest_bytes = read_transaction_manifest_payload(
+        manifest_key,
+        stored_manifest,
+        Some(root.manifest_entry_count),
+        |key| {
+            Ok(pool
+                .get_with_current_receipt(DeviceIoClass::Metadata, key)?
+                .map(|(bytes, _)| bytes))
+        },
     )?;
     let manifest =
         validate_root_transaction_manifest_bytes(root, &root_authentication, &manifest_bytes)?;
@@ -4068,6 +4115,7 @@ fn read_pool_transaction_candidate_objects(
     Ok(TransactionCandidateObjects {
         superblock_bytes,
         manifest,
+        manifest_page_keys,
         objects,
     })
 }
@@ -4137,7 +4185,84 @@ fn read_candidate_object_by_checksum(
 struct TransactionCandidateObjects {
     superblock_bytes: Vec<u8>,
     manifest: TransactionManifestRecord,
+    manifest_page_keys: Vec<ObjectKey>,
     objects: BTreeMap<ObjectKey, Vec<u8>>,
+}
+
+fn read_candidate_transaction_manifest(
+    store: &LocalObjectStore,
+    supporting_store_indices: &BTreeSet<usize>,
+    key: ObjectKey,
+    root: &RootCommitRecord,
+    authentication: &RootAuthenticationRecord,
+) -> Result<TransactionManifestRecord> {
+    if authentication.policy_epoch != PAGED_MANIFEST_POLICY_EPOCH {
+        // Pre-fence compatible roots can have an inline manifest or (for
+        // a test/upgrade image) the same authenticated bytes in pages.
+        match read_candidate_object_by_checksum(
+            store,
+            supporting_store_indices,
+            key,
+            root.manifest_checksum,
+            Some((
+                ROOT_AUTHENTICATION_MANIFEST_DOMAIN,
+                authentication.manifest_digest,
+            )),
+            "root candidate has no authenticated transaction manifest on its supporting stores",
+        ) {
+            Ok(bytes) => {
+                return validate_root_transaction_manifest_bytes(root, authentication, &bytes)
+            }
+            Err(error) if !is_skippable_recovery_error(&error) => return Err(error),
+            Err(_) => {}
+        }
+    }
+    let mut first_io = None;
+    let locations = store.version_locations_across_stores(key);
+    for &index in supporting_store_indices {
+        let Some(location) = locations.get(index).and_then(|versions| versions.last()) else {
+            continue;
+        };
+        let marker = match store.read_location_from_store(index, *location) {
+            Ok(bytes) => bytes,
+            Err(error) if is_skippable_store_error(&error) => continue,
+            Err(error) if is_candidate_local_store_io(&error) => {
+                first_io.get_or_insert(FileSystemError::from(error));
+                continue;
+            }
+            Err(error) => return Err(FileSystemError::from(error)),
+        };
+        let Ok(Some(_)) = manifest_page_keys(key, &marker, Some(root.manifest_entry_count)) else {
+            continue;
+        };
+        // A single supporting replica must supply the entire candidate.
+        // Don't combine unverified pages across replicas.
+        let result = read_transaction_manifest_payload(
+            key,
+            marker,
+            Some(root.manifest_entry_count),
+            |page| {
+                let locations = store.version_locations_across_stores(page);
+                let Some(location) = locations.get(index).and_then(|versions| versions.last())
+                else {
+                    return Ok(None);
+                };
+                Ok(Some(store.read_location_from_store(index, *location)?))
+            },
+        )
+        .and_then(|bytes| validate_root_transaction_manifest_bytes(root, authentication, &bytes));
+        match result {
+            Ok(manifest) => return Ok(manifest),
+            Err(error) if is_skippable_recovery_error(&error) => {}
+            Err(FileSystemError::Store(error)) if is_candidate_local_store_io(&error) => {
+                first_io.get_or_insert(FileSystemError::from(error));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(first_io.unwrap_or(FileSystemError::CorruptState {
+        reason: "root candidate has no authenticated transaction manifest on its supporting stores",
+    }))
 }
 
 fn read_transaction_candidate_objects(
@@ -4168,19 +4293,13 @@ fn read_transaction_candidate_objects(
         "root candidate has no authenticated transaction superblock on its supporting stores",
     )?;
     let manifest_key = transaction_manifest_object_key(root.transaction_id);
-    let manifest_bytes = read_candidate_object_by_checksum(
+    let manifest = read_candidate_transaction_manifest(
         store,
         supporting_store_indices,
         manifest_key,
-        root.manifest_checksum,
-        Some((
-            ROOT_AUTHENTICATION_MANIFEST_DOMAIN,
-            root_authentication.manifest_digest,
-        )),
-        "root candidate has no authenticated transaction manifest on its supporting stores",
+        root,
+        &root_authentication,
     )?;
-    let manifest =
-        validate_root_transaction_manifest_bytes(root, &root_authentication, &manifest_bytes)?;
 
     let mut objects = BTreeMap::new();
     objects.insert(superblock_key, superblock_bytes.clone());
@@ -4220,6 +4339,7 @@ fn read_transaction_candidate_objects(
     Ok(TransactionCandidateObjects {
         superblock_bytes,
         manifest,
+        manifest_page_keys: Vec::new(),
         objects,
     })
 }
@@ -4466,10 +4586,13 @@ fn validate_root_transaction_manifest_in_keyspace(
     root_authentication: &RootAuthenticationRecord,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<TransactionManifestRecord> {
-    let manifest_bytes = store
-        .get(keyspace.transaction_manifest(root.transaction_id))?
-        .ok_or(FileSystemError::CorruptState {
-            reason: "root commit references a missing transaction manifest",
+    let key = keyspace.transaction_manifest(root.transaction_id);
+    let stored = store.get(key)?.ok_or(FileSystemError::CorruptState {
+        reason: "root commit references a missing transaction manifest",
+    })?;
+    let manifest_bytes =
+        read_transaction_manifest_payload(key, stored, Some(root.manifest_entry_count), |page| {
+            Ok(store.get(page)?)
         })?;
     validate_root_transaction_manifest_bytes(root, root_authentication, &manifest_bytes)
 }
@@ -4991,6 +5114,12 @@ fn load_state_from_superblock_with_content_validation(
             // Load current snapshot records from transaction manifest entries.
             let manifest_key = keyspace.transaction_manifest(cg_id);
             if let Some(manifest_bytes) = store.get(manifest_key)? {
+                let manifest_bytes = read_transaction_manifest_payload(
+                    manifest_key,
+                    manifest_bytes,
+                    None,
+                    |page| Ok(store.get(page)?),
+                )?;
                 let manifest = decode_transaction_manifest(&manifest_bytes)?;
                 for entry in manifest.entries {
                     if entry.role == TransactionManifestObjectRole::TransactionExtentMap {
@@ -5128,6 +5257,10 @@ pub(crate) fn load_state_from_superblock_incremental(
         dir_key_map = None;
         let manifest_key = transaction_manifest_object_key(transaction_id);
         if let Some(manifest_bytes) = store.get(manifest_key)? {
+            let manifest_bytes =
+                read_transaction_manifest_payload(manifest_key, manifest_bytes, None, |page| {
+                    Ok(store.get(page)?)
+                })?;
             let manifest = decode_transaction_manifest(&manifest_bytes)?;
             for entry in manifest.entries {
                 if entry.role == TransactionManifestObjectRole::TransactionSnapshotCatalogEntry {
@@ -5929,13 +6062,50 @@ mod selection_authority_tests {
     }
 
     #[test]
+    fn paged_transaction_manifest_root_has_a_fenced_wire_version() {
+        let key = RootAuthenticationKey::demo_key();
+        let legacy = root_for_transaction(2, 2);
+        let mut paged = root_for_transaction(3, 3);
+        paged.root_authentication = Some(root_authentication_record_for_bytes(
+            b"superblock",
+            Some(b"manifest"),
+        ));
+        paged.root_authentication.as_mut().unwrap().policy_epoch = PAGED_MANIFEST_POLICY_EPOCH;
+        let paged = sign_root_commit(&paged, key).unwrap();
+        let mut bytes = encode_root_commit(&paged);
+        let version_range = ROOT_COMMIT_MAGIC.len()..ROOT_COMMIT_MAGIC.len() + 2;
+        assert_eq!(
+            &bytes[version_range.clone()],
+            &PAGED_MANIFEST_ROOT_VERSION.to_le_bytes()
+        );
+        assert_eq!(
+            decode_quorum_root_candidate(paged.slot, &bytes).unwrap(),
+            paged
+        );
+        let summary_roundtrip = root_commit_from_summary(&paged.summary());
+        assert_eq!(encode_root_commit(&summary_roundtrip), bytes);
+        validate_root_authentication_record(&summary_roundtrip, key).unwrap();
+        bytes[version_range.clone()].copy_from_slice(&FILESYSTEM_FORMAT_VERSION.to_le_bytes());
+        assert!(decode_quorum_root_candidate(paged.slot, &bytes).is_err());
+        let legacy_bytes = encode_root_commit(&legacy);
+        assert_eq!(
+            &legacy_bytes[version_range],
+            &FILESYSTEM_FORMAT_VERSION.to_le_bytes()
+        );
+        assert_eq!(
+            decode_quorum_root_candidate(legacy.slot, &legacy_bytes).unwrap(),
+            legacy
+        );
+    }
+
+    #[test]
     fn quorum_future_root_version_is_terminal_before_older_fallback() {
         let (root, mut source) = scripted_source("future-version-terminal");
         let older = root_for_transaction(2, 2);
         let future = root_for_transaction(3, 3);
         append_root_bytes(&mut source, older.slot, &encode_root_commit(&older));
         let mut future_bytes = encode_root_commit(&future);
-        let future_version = FILESYSTEM_FORMAT_VERSION.checked_add(1).unwrap();
+        let future_version = PAGED_MANIFEST_ROOT_VERSION.checked_add(1).unwrap();
         future_bytes[ROOT_COMMIT_MAGIC.len()..ROOT_COMMIT_MAGIC.len() + 2]
             .copy_from_slice(&future_version.to_le_bytes());
         append_root_bytes(&mut source, future.slot, &future_bytes);
@@ -5946,7 +6116,7 @@ mod selection_authority_tests {
                 RootAuthenticationKey::demo_key()
             ),
             Err(FileSystemError::FormatVersionIncompatible {
-                running_version: FILESYSTEM_FORMAT_VERSION,
+                running_version: PAGED_MANIFEST_ROOT_VERSION,
                 filesystem_min,
                 filesystem_max,
             }) if filesystem_min == future_version && filesystem_max == future_version
@@ -5990,7 +6160,7 @@ mod selection_authority_tests {
         let mut inadmissible = root_for_transaction(0, 3);
         inadmissible.slot = root_slot_for_transaction(0);
         let mut inadmissible_bytes = encode_root_commit(&inadmissible);
-        let future_version = FILESYSTEM_FORMAT_VERSION.checked_add(1).unwrap();
+        let future_version = PAGED_MANIFEST_ROOT_VERSION.checked_add(1).unwrap();
         inadmissible_bytes[ROOT_COMMIT_MAGIC.len()..ROOT_COMMIT_MAGIC.len() + 2]
             .copy_from_slice(&future_version.to_le_bytes());
         append_root_bytes(&mut source, inadmissible.slot, &inadmissible_bytes);
