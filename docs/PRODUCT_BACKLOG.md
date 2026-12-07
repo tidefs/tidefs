@@ -1343,6 +1343,13 @@ enrolled writer then received explicit busy and gained neither a device nor
 a socket. Same CLI SHA-256 as the healthy eight-block smoke. This does not
 recover the retained grant or qualify physical RNIC DMA.
 
+**Taken — session nine (within #2728):** connect an explicit operator writer
+handoff to the implemented quorum queue/withdrawal RPCs. Preserve ordinary
+try-attach and its refusal contract. Test writer-initiated recall and exact
+separate source/sink retirement on the existing Linux/RXE carrier. No new
+voter protocol, durable formats, provisioner, performance or force-fencing
+ownership in this slice.
+
 ### Unreleased cutover and removal of unused paths
 
 **Taken — cleanup agent:** Remove the unused fio CRC32C wrapper in
