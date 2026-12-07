@@ -79,28 +79,7 @@ impl LocalPool {
             JoinedMember::new,
             JoinedMember::publish_root,
         )?;
-        let mut edit = owner.begin_edit()?;
-        let Some(Dataset::Volume(v)) = edit.catalog.get_mut(&id.0) else {
-            return Err(Error::ReadbackMismatch);
-        };
-        if v.resize_plan(capacity)? != Some(change) {
-            return Err(Error::ReadbackMismatch);
-        }
-        if let Change::Extend { ordinal, len } = change {
-            let placement = v.chunks.get(&ordinal).ok_or(Error::InvalidVolume)?;
-            let mut bytes = owner.member.reader().read_frame(placement)?;
-            bytes.resize(len, 0);
-            let g = edit.generation;
-            let p = owner
-                .member
-                .persist_frame(key(id, Kind::Data, ordinal, g), &bytes)?;
-            v.chunks.insert(ordinal, p);
-            v.manifest = owner
-                .member
-                .persist_frame(key(id, Kind::Metadata, 0, g), &encode_map(&v.chunks)?)?;
-        }
-        v.capacity = capacity;
-        let published = owner.commit(edit)?;
+        let published = owner.publish_offline_edit(|w| w.publish_resize(id, capacity, change))?;
         let checked = owner.recover_held().and_then(|v| {
             if v.stamp() == published && v.volume_capacity(id) == Some(capacity) {
                 Ok(published)
@@ -112,5 +91,35 @@ impl LocalPool {
             published,
             cause: Box::new(cause),
         })
+    }
+
+    fn publish_resize(
+        &mut self,
+        id: DatasetId,
+        capacity: u64,
+        change: Change,
+    ) -> Result<RootStamp, Error> {
+        let mut edit = self.begin_edit()?;
+        let Some(Dataset::Volume(v)) = edit.catalog.get_mut(&id.0) else {
+            return Err(Error::ReadbackMismatch);
+        };
+        if v.resize_plan(capacity)? != Some(change) {
+            return Err(Error::ReadbackMismatch);
+        }
+        if let Change::Extend { ordinal, len } = change {
+            let placement = v.chunks.get(&ordinal).ok_or(Error::InvalidVolume)?;
+            let mut bytes = self.member.reader().read_frame(placement)?;
+            bytes.resize(len, 0);
+            let g = edit.generation;
+            let p = self
+                .member
+                .persist_frame(key(id, Kind::Data, ordinal, g), &bytes)?;
+            v.chunks.insert(ordinal, p);
+            v.manifest = self
+                .member
+                .persist_frame(key(id, Kind::Metadata, 0, g), &encode_map(&v.chunks)?)?;
+        }
+        v.capacity = capacity;
+        self.commit(edit)
     }
 }

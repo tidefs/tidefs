@@ -827,11 +827,25 @@ impl LocalPool {
             new.creation_frames(),
             |catalog| new.admit(catalog, member.pool, id),
         )?;
-        let published = match new {
-            DatasetSpec::Filesystem => writer.create_filesystem(id),
-            DatasetSpec::Volume { capacity } => writer.create_volume(id, capacity),
-        }?;
+        let published = writer.publish_offline_edit(|w| match new {
+            DatasetSpec::Filesystem => w.create_filesystem(id),
+            DatasetSpec::Volume { capacity } => w.create_volume(id, capacity),
+        })?;
         writer.confirm_creation(published, id, new)
+    }
+
+    // Called only after verified takeover. Capture its acknowledged stamp before
+    // the edit: a failed publication can leave its successor visible on disk.
+    // Keep final readback outside this boundary so that it reports the edit stamp.
+    fn publish_offline_edit(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<RootStamp, Error>,
+    ) -> Result<RootStamp, Error> {
+        let (takeover, _) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+        edit(self).map_err(|cause| Error::DatasetChangeUnconfirmed {
+            takeover,
+            cause: Box::new(cause),
+        })
     }
 
     // Consume this offline writer even on failure. Publication already returned;

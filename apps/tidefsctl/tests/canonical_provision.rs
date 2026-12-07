@@ -1612,3 +1612,112 @@ fn resize_can_confirm_but_not_change_a_live_volume_beside_a_retirement() {
     fs::write(&path, &image).unwrap();
     refusal(resize(&live, 16384, generation, digest), "DigestMismatch");
 }
+
+#[test]
+#[ignore = "requires util-linux prlimit and TMPDIR on an admitted local filesystem"]
+fn offline_dataset_change_names_the_confirmed_takeover_after_a_cut() {
+    use tidefs_local_member::LABEL_AREA_BYTES;
+    for (kind, operation) in [
+        ("filesystem", "create"),
+        ("volume", "create"),
+        ("volume", "resize"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("member");
+        let flags = [
+            "--devices",
+            "member",
+            "--canonical-member",
+            MEMBER,
+            "--json",
+        ];
+        let run = |args: &[&str]| cli(dir.path(), &[args, &flags].concat());
+        let size = 2 * LABEL_AREA_BYTES + 32 * 4096;
+        let seed = report(run(&[
+            "pool",
+            "create",
+            POOL,
+            "--member-bytes",
+            &size.to_string(),
+            "--file-devices",
+        ]));
+        let dataset = format!("{POOL}/{}", "dd".repeat(16));
+        let before = if operation == "resize" {
+            report(run(&["volume", "create", &dataset, "--size", "8192"]))
+        } else {
+            seed
+        };
+        let g = before["generation"].as_u64().unwrap();
+        let old = before["root_digest"].as_str().unwrap();
+        assert_eq!(g % 2, 1);
+        let mut args = vec![kind, operation, &dataset];
+        if kind == "volume" {
+            args.extend(["--size", "16384"]);
+        }
+        let cut = |limit: u64| {
+            let out = Command::new("sh")
+                .current_dir(dir.path())
+                .args(["-c", "trap '' XFSZ; exec prlimit \"$@\"", "sh"])
+                .arg(format!("--fsize={limit}:{limit}"))
+                .arg("--")
+                .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+                .args(&args)
+                .args(flags)
+                .args(["--expected-root-digest", old])
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(row["ok"], false);
+            assert!(row.get("generation").is_none() && row.get("root_digest").is_none());
+            row["error"].as_str().unwrap().to_owned()
+        };
+        let backup = size - LABEL_AREA_BYTES;
+        let original = fs::read(&path).unwrap();
+        // First cut denies the even takeover descriptor itself. No progress to report.
+        let early = cut(backup + 4096);
+        assert!(
+            early.contains("File too large") && !early.contains("writer takeover confirmed"),
+            "{early}"
+        );
+        assert!(fs::read(&path).unwrap() == original);
+        // Now let the even takeover finish, but deny the following odd edit descriptor.
+        let late = cut(backup + 8192);
+        let status = report(run(&["pool", "status", POOL]));
+        assert_eq!(status["generation"], g + 1);
+        let pin = status["root_digest"].as_str().unwrap();
+        assert_ne!(pin, old);
+        assert!(
+            late.contains(&format!(
+                "writer takeover confirmed at generation {} ({pin})",
+                g + 1
+            )) && late.contains("dataset change not confirmed")
+                && late.contains("File too large")
+                && late.contains("inspect the member before retrying"),
+            "{kind} {operation}: {late}"
+        );
+        if operation == "resize" {
+            assert_eq!(status["datasets"][0]["volume_capacity_bytes"], 8192);
+        } else {
+            assert_eq!(status["datasets"], serde_json::json!([]));
+        }
+        let cut_image = fs::read(&path).unwrap();
+        let retry = |pin: &str| run(&[&args[..], &["--expected-root-digest", pin]].concat());
+        let stale = retry(old);
+        assert!(!stale.status.success());
+        let err: Value = serde_json::from_slice(&stale.stdout).unwrap();
+        assert!(err["error"]
+            .as_str()
+            .unwrap()
+            .contains("RootDigestMismatch"));
+        assert!(fs::read(&path).unwrap() == cut_image);
+        let done = report(retry(pin));
+        let after = report(run(&["pool", "status", POOL]));
+        assert_eq!(done["generation"], g + 3);
+        assert_eq!(done["root_digest"], after["root_digest"]);
+        assert_eq!(after["datasets"][0]["type"], kind);
+        if kind == "volume" {
+            assert_eq!(after["datasets"][0]["volume_capacity_bytes"], 16384);
+        }
+    }
+}
