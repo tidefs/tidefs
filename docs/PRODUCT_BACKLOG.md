@@ -1514,6 +1514,9 @@ Pool format, or member allocation work in this slice.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused segment cleaner candidate list
+and its dependencies. Keep the receipt-bound snapshot pin check.
+
 Removed the unused segment cleaner victim selector. The driver's selector
 and receipt-bound reclaim path are unchanged.
 
