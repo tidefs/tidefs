@@ -969,12 +969,10 @@ initialized filesystem root; the selector change does not remove that dependency
 
 The [Pool writeback and reuse design](design/pool-writeback-and-reuse.md) orders changes to the common path. A narrower writeback win cannot qualify stable physical space or shared admission.
 
-**Taken — live-packs delivery agent:** close the durable 4 KiB write gap on
-ordinary named `tidefsctl block attach` (Linux ublk). This covers the named
-volume flush and the shared Pool checkpoint it publishes, cold recovery
-through ordinary import, and the paired OpenZFS run. Keep the existing
-durability contract. This does not claim FUSE-only work, raw span allocation,
-cluster quorum recovery, the native kernel path, or S3 integration.
+Ordinary named `tidefsctl block attach` (Linux ublk) still needs OpenZFS
+throughput and p95 parity at the existing durable-write contract. The cold
+checkpoint repair below does not change write acknowledgment or supply
+sustained block reuse.
 
 A local final-map batching candidate passed the two ordinary named ublk
 recovery regressions but did not close the durable-write gap. On Linux
@@ -1021,13 +1019,13 @@ allocator. Neither cut demonstrates live physical reuse.
 The named ublk recovery fix makes ordinary import select the exact bytes
 named by the current verified Pool receipt, even when a newer raw append
 shadows them. A cold writable retry uses those bytes for rollback if the
-indexed replacement fails its payload checksum. On `89f16643` with the
-single-copy volume batch, three disposable Linux guest cuts recovered the
-expected live page, guard and snapshot through normal `pool mount` and
-named `block attach`. They cut before the replacement receipt, after
-acknowledgment, and before the receipt with 16 bytes of the replacement
-payload deliberately damaged after stopping the guest. The raw framing
-was left intact. Each cold recovery could make another durable write.
+indexed replacement fails its payload checksum. On `38ec2cfa` with 4 KiB
+range writes and shared immutable preparation, three disposable Linux guest
+cuts recovered the expected live page, guard and snapshot through normal
+`pool mount` and named `block attach`. They cut before the replacement
+receipt, after acknowledgment, and before the receipt with 16 bytes of the
+replacement payload deliberately damaged after stopping the guest. The raw
+framing was left intact. Each cold recovery could make another durable write.
 Receipt-copy divergence and sustained block reuse were not exercised.
 
 **Taken — session six:** ensure ordinary FUSE commits and exports at the
