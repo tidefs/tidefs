@@ -101,7 +101,6 @@
 //! - [`QuotaTable`] — per-inode reserve → commit → release lifecycle with
 //!   hard-limit enforcement. Entries are lazily created on first access and
 //!   pruned when both reserved and committed counts reach zero.
-//! - [`Statfs`] — allocator-local block counters, not mounted capacity.
 //! - [`BlockAllocator`] — single public entry-point wrapping the bitmap,
 //!   quota table, device topology registry, spacemap, and TRIM machinery
 //!   behind an `Arc<RwLock<AllocatorInner>>`.
@@ -139,7 +138,7 @@
 //! A single `Arc<RwLock<AllocatorInner>>` guards all mutable state (bitmap,
 //! quota table, device topologies, spacemap, TRIM sink, and stats). The write
 //! path (`alloc`/`free`/`flush`/`reserve`/`commit`/`release`/`uncommit`)
-//! takes a write lock; `allocator_statfs`, `topology_for`, `free_count`, `block_count`,
+//! takes a write lock; `topology_for`, `free_count`, `block_count`,
 //! and `quota_counts` take a read lock. [`BlockAllocator`] is `Clone` (cheap
 //! `Arc` clone), making it safe to share across threads. Contention is
 //! expected to be low because the lock is held only for bitmap/table mutation,
@@ -177,7 +176,6 @@
 pub mod bitmap;
 pub mod error;
 pub mod quota;
-pub mod statfs;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::RwLock;
@@ -185,7 +183,6 @@ use std::sync::RwLock;
 pub use bitmap::{FreeBlockBitmap, FreeExtentIter};
 pub use error::AllocError;
 pub use quota::QuotaTable;
-pub use statfs::Statfs;
 pub use tidefs_commit_group::{CommitGroupEpochFence, CommitGroupId};
 
 use tidefs_spacemap_allocator::SegmentFreeMap;
@@ -556,8 +553,7 @@ struct AllocatorInner {
     /// Device topology for sector-aligned allocation (default, used when
     /// no per-device topology is registered for the target offset).
     topology: AllocatorTopology,
-    /// Root-reserve block count: these blocks are subtracted from `f_bavail`
-    /// and withheld from public allocation until privilege-aware admission exists.
+    /// Blocks withheld from public allocation until privilege-aware admission exists.
     root_reserve: u64,
     /// Per-device topologies keyed by DeviceId.
     device_topologies: HashMap<DeviceId, DeviceTopology>,
@@ -892,8 +888,7 @@ impl BlockAllocator {
 
     /// Create a new block allocator with an explicit root reserve.
     ///
-    /// `root_reserve` is subtracted from `f_bavail` and public allocation
-    /// rejects requests that would consume it.
+    /// Public allocation rejects requests that would consume `root_reserve`.
     ///
     /// Uses default [`AllocatorTopology`] (512-byte sectors, zero offset).
     #[must_use]
@@ -2027,23 +2022,6 @@ impl BlockAllocator {
         self.inner.read().unwrap().quotas.counts(inode)
     }
 
-    /// Return allocator-local block statistics for isolated allocator tests.
-    ///
-    /// Production statfs authority lives in
-    /// `tidefs_local_filesystem::capacity_authority::CapacityAuthority`; this
-    /// helper reports only the free-block bitmap counters maintained by this
-    /// allocator.
-    #[must_use]
-    pub fn allocator_statfs(&self) -> Statfs {
-        let inner = self.inner.read().unwrap();
-        let total = inner.bitmap.block_count();
-        let free = inner.bitmap.free_count();
-        let avail = free.saturating_sub(inner.root_reserve);
-        let mut s = Statfs::new(u64::from(inner.block_size));
-        s.set_blocks(total, free, avail);
-        s
-    }
-
     /// Return the raw bitmap words for persisting to disk.
     ///
     /// The caller is responsible for writing these to the reserved region.
@@ -2262,105 +2240,42 @@ mod tests {
     #[test]
     fn allocation_respects_root_reserve_exact_fit_boundary() {
         let ba = BlockAllocator::with_root_reserve(8, 4096, region(8), 2);
-        let initial = ba.allocator_statfs();
-
-        assert_eq!(initial.f_bfree, 8);
-        assert_eq!(initial.f_bavail, 6);
         assert_eq!(ba.alloc_any(7), Err(AllocError::NoSpace));
         assert_eq!(ba.free_count(), 8);
-        assert_eq!(ba.allocator_statfs().f_bavail, 6);
 
         let exact_blocks = ba.alloc_any(6).unwrap();
         assert_eq!(exact_blocks.len(), 6);
         assert_eq!(ba.free_count(), 2);
 
-        let exact = ba.allocator_statfs();
-        assert_eq!(exact.f_bfree, 2);
-        assert_eq!(exact.f_bavail, 0);
         assert_eq!(ba.alloc(1), Err(AllocError::NoSpace));
         assert_eq!(ba.alloc_any(1), Err(AllocError::NoSpace));
         assert_eq!(ba.alloc_contiguous(1), Err(AllocError::NoSpace));
 
         ba.free(&exact_blocks);
 
-        let restored = ba.allocator_statfs();
-        assert_eq!(restored.f_bfree, 8);
-        assert_eq!(restored.f_bavail, 6);
         assert_eq!(ba.free_count(), 8);
+        assert_eq!(ba.alloc_any(6).unwrap().len(), 6);
     }
 
     #[test]
-    fn statfs_allocation_exhaustion_recovers_after_free() {
+    fn allocation_exhaustion_recovers_after_free() {
         let ba = BlockAllocator::new(64, 4096, region(64));
         let blocks = ba.alloc_any(64).unwrap();
 
-        let exhausted = ba.allocator_statfs();
-        assert_eq!(exhausted.f_blocks, 64);
-        assert_eq!(exhausted.f_bfree, 0);
-        assert_eq!(exhausted.f_bavail, 0);
+        assert_eq!(ba.block_count(), 64);
         assert_eq!(ba.free_count(), 0);
 
         ba.free(&blocks);
 
-        let restored = ba.allocator_statfs();
-        assert_eq!(restored.f_blocks, 64);
-        assert_eq!(restored.f_bfree, 64);
-        assert_eq!(restored.f_bavail, 64);
-        assert_eq!(ba.free_count(), 64)
+        assert_eq!(ba.free_count(), 64);
+        assert_eq!(ba.alloc_any(64).unwrap().len(), 64);
     }
 
     #[test]
-    fn statfs_reflects_usage() {
-        let ba = BlockAllocator::with_root_reserve(1000, 4096, region(1000), 100);
-        let s = ba.allocator_statfs();
-        assert_eq!(s.f_blocks, 1000);
-        assert_eq!(s.f_bfree, 1000);
-        assert_eq!(s.f_bavail, 900); // 1000 - 100 root reserve
-        assert_eq!(s.f_bsize, 4096);
-        assert_eq!(s.f_frsize, 4096);
-        assert_eq!(s.f_files, 0); // zeroed
-    }
-
-    #[test]
-    fn statfs_after_alloc() {
-        let ba = BlockAllocator::with_root_reserve(1000, 4096, region(1000), 50);
-        ba.alloc_any(30).unwrap();
-        let s = ba.allocator_statfs();
-        assert_eq!(s.f_bfree, 970);
-        assert_eq!(s.f_bavail, 920); // 970 - 50
-    }
-
-    #[test]
-    fn root_reserve_exact_fit_allocation_recovers_after_free() {
-        let ba = BlockAllocator::with_root_reserve(8, 4096, region(8), 2);
-        let blocks = ba.alloc_any(6).unwrap();
-
-        let exact_fit = ba.allocator_statfs();
-        assert_eq!(exact_fit.f_blocks, 8);
-        assert_eq!(exact_fit.f_bfree, 2);
-        assert_eq!(exact_fit.f_bavail, 0);
-        assert_eq!(ba.free_count(), 2);
-
-        ba.free(&blocks);
-
-        let restored = ba.allocator_statfs();
-        assert_eq!(restored.f_blocks, 8);
-        assert_eq!(restored.f_bfree, 8);
-        assert_eq!(restored.f_bavail, 6);
-        assert_eq!(ba.free_count(), 8);
-    }
-
-    #[test]
-    fn statfs_bavail_saturates_when_root_reserve_exceeds_free() {
+    fn root_reserve_beyond_pool_rejects_allocation() {
         let ba = BlockAllocator::with_root_reserve(100, 4096, region(100), 120);
-
-        let s = ba.allocator_statfs();
-
-        assert_eq!(s.f_blocks, 100);
-        assert_eq!(s.f_bfree, 100);
-        assert_eq!(s.f_bavail, 0);
-        assert_eq!(s.f_bsize, 4096);
-        assert_eq!(s.f_frsize, 4096);
+        assert_eq!(ba.alloc_any(1), Err(AllocError::NoSpace));
+        assert_eq!(ba.free_count(), 100);
     }
 
     #[test]

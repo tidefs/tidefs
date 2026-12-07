@@ -84,12 +84,9 @@ fn root_reserve_preserved_through_persistence() {
     let ba2 = BlockAllocator::from_persisted_with_root_reserve(128, 4096, region(128), words, 16);
     assert_eq!(ba2.free_count(), 108);
 
-    let s = ba2.allocator_statfs();
-    assert_eq!(s.f_bfree, 108);
-    assert_eq!(s.f_bavail, 92);
-
     assert!(ba2.alloc_any(93).is_err());
-    assert!(ba2.alloc_any(92).is_ok());
+    assert_eq!(ba2.alloc_any(92).unwrap().len(), 92);
+    assert_eq!(ba2.free_count(), 16);
 }
 
 #[test]

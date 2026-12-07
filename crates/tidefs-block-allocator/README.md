@@ -48,8 +48,6 @@ Internal components:
   per-device physical geometry (logical/physical sector size, min I/O size,
   alignment offset). The allocator resolves the correct topology at allocation
   time and rejects cross-device requests.
-- [`Statfs`](src/statfs.rs) — allocator-local Linux-shaped block counters for
-  isolated allocator reporting; mounted `statfs` is derived above this crate.
 - `TrimSink` — optional TRIM/UNMAP dispatch (file-backed `fallocate` or
   block-device `BLKDISCARD`). Coalesces adjacent freed ranges and enforces a
   configurable `min_discard_bytes` threshold.
@@ -104,7 +102,7 @@ already-committed allocation.
 
 A single `Arc<RwLock<AllocatorInner>>` guards all mutable state. The write
 path (`alloc`/`free`/`flush`/`reserve`/`commit`/`release`/`uncommit`) takes a
-write lock; read-only operations (`statfs`, `free_count`, `block_count`,
+write lock; read-only operations (`free_count`, `block_count`,
 `topology_for`, `quota_counts`) take a read lock. Contention is expected to be
 low because the lock is held only for bitmap/table mutation, not for I/O.
 
@@ -180,7 +178,6 @@ The free-block bitmap is the allocator's persistent state. Format notes:
 |---|---|
 | [`bitmap`](src/bitmap.rs) | `FreeBlockBitmap` with bit-level alloc/free, first-fit/best-fit/scattered strategies, `FreeExtentIter`, invariant checks, and fenced-device allocation variants |
 | [`quota`](src/quota.rs) | `QuotaTable` — allocator-local per-inode reserve/commit/release/uncommit lifecycle with hard-limit enforcement |
-| [`statfs`](src/statfs.rs) | `Statfs` struct mirroring Linux-shaped allocator-local block fields; inode fields zeroed for namespace-layer merge |
 | [`error`](src/error.rs) | `AllocError` enum: 10 variants covering ENOSPC, quota, alignment, device topology, and I/O failures |
 | [`lib`](src/lib.rs) | `BlockAllocator` public entry-point, `AllocatorTopology`, `DeviceTopology`, `DeviceId`, `Region`, `BitmapFlushSink`, `TrimSink`, `TrimRequest`, `TrimStats`, and device registry |
 
@@ -189,4 +186,4 @@ The free-block bitmap is the allocator's persistent state. Format notes:
 11 test files under `tests/` exercise allocation, deallocation, fragmentation,
 concurrency, persistence round-trip, space accounting, edge cases, and
 property-based allocation via `proptest`. The inline `#[cfg(test)] mod tests`
-in `bitmap.rs`, `quota.rs`, and `statfs.rs` cover unit-level invariants.
+in `bitmap.rs` and `quota.rs` cover unit-level invariants.

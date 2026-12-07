@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Space accounting tests for tidefs-block-allocator.
 //!
-//! Verifies that free_count, block_count, statfs, and derived byte-level
+//! Verifies that free_count, block_count, and derived byte-level
 //! counters stay consistent across single-block alloc, multi-block alloc,
 //! aligned/unaligned byte allocations, near-full-pool edge cases, and
 //! root-reserve withholding.
@@ -156,76 +156,11 @@ fn near_full_pool_one_block_remaining() {
     assert_eq!(ba.free_count(), 0);
     assert_eq!(allocated(&ba), 64);
 
-    let s = ba.allocator_statfs();
-    assert_eq!(s.f_bfree, 0);
-    assert_eq!(s.f_blocks, 64);
+    assert_eq!(ba.block_count(), 64);
 
     ba.free(&large);
     ba.free(&last);
     assert_eq!(ba.free_count(), 64);
-}
-
-// ─── statfs consistency ───────────────────────────────────────────────
-
-#[test]
-fn statfs_reports_correct_block_counts() {
-    let ba = BlockAllocator::new(256, 4096, region(256));
-    let s = ba.allocator_statfs();
-    assert_eq!(s.f_blocks, 256);
-    assert_eq!(s.f_bfree, 256);
-    assert_eq!(s.f_bavail, 256);
-    assert_eq!(s.f_bsize, 4096);
-    assert_eq!(s.f_frsize, 4096);
-
-    let a = ba.alloc_any(50).unwrap();
-    let s = ba.allocator_statfs();
-    assert_eq!(s.f_blocks, 256);
-    assert_eq!(s.f_bfree, 206);
-    assert_eq!(s.f_bavail, 206);
-
-    let b = ba.alloc_any(206).unwrap();
-    let s = ba.allocator_statfs();
-    assert_eq!(s.f_bfree, 0);
-    assert_eq!(s.f_bavail, 0);
-
-    ba.free(&a);
-    ba.free(&b);
-    let s = ba.allocator_statfs();
-    assert_eq!(s.f_bfree, 256);
-}
-
-#[test]
-fn statfs_with_root_reserve() {
-    let ba = BlockAllocator::with_root_reserve(100, 4096, region(100), 20);
-    let s = ba.allocator_statfs();
-    assert_eq!(s.f_blocks, 100);
-    assert_eq!(s.f_bfree, 100);
-    assert_eq!(s.f_bavail, 80);
-
-    let a = ba.alloc_any(80).unwrap();
-    let s = ba.allocator_statfs();
-    assert_eq!(s.f_bfree, 20);
-    assert_eq!(s.f_bavail, 0);
-
-    assert_eq!(ba.alloc(1), Err(AllocError::NoSpace));
-
-    ba.free(&a);
-    let s = ba.allocator_statfs();
-    assert_eq!(s.f_bfree, 100);
-    assert_eq!(s.f_bavail, 80);
-}
-
-#[test]
-fn statfs_free_bytes_equals_free_count_times_block_size() {
-    let ba = BlockAllocator::new(128, 4096, region(128));
-    let s = ba.allocator_statfs();
-    assert_eq!(s.f_bfree * s.f_bsize, 128 * 4096);
-
-    let a = ba.alloc(30).unwrap();
-    let s = ba.allocator_statfs();
-    assert_eq!(s.f_bfree * s.f_bsize, 98 * 4096);
-
-    ba.free(&a);
 }
 
 // ─── Byte-level allocation accounting ─────────────────────────────────
@@ -287,11 +222,6 @@ fn accounting_survives_persist_restore_roundtrip() {
     assert_eq!(ba2.free_count(), free_before);
     assert_eq!(ba2.block_count(), 128);
 
-    let s1 = ba.allocator_statfs();
-    let s2 = ba2.allocator_statfs();
-    assert_eq!(s1.f_blocks, s2.f_blocks);
-    assert_eq!(s1.f_bfree, s2.f_bfree);
-
     ba.free(&a);
     ba.free(&b);
 }
@@ -321,26 +251,21 @@ fn all_three_alloc_paths_consistent_accounting() {
 // ─── Root-reserve accounting edge ─────────────────────────────────────
 
 #[test]
-fn root_reserve_exceeds_pool_size() {
+fn root_reserve_equal_to_pool_size_rejects_allocation() {
     let ba = BlockAllocator::with_root_reserve(16, 4096, region(16), 16);
-    let s = ba.allocator_statfs();
-    assert_eq!(s.f_bfree, 16);
-    assert_eq!(s.f_bavail, 0);
     assert_eq!(ba.alloc(1), Err(AllocError::NoSpace));
+    assert_eq!(ba.free_count(), 16);
 }
 
 #[test]
 fn root_reserve_zero_behaves_normally() {
     let ba = BlockAllocator::with_root_reserve(64, 4096, region(64), 0);
-    let s = ba.allocator_statfs();
-    assert_eq!(s.f_bfree, 64);
-    assert_eq!(s.f_bavail, 64);
     ba.alloc_any(64).unwrap();
     assert_eq!(ba.free_count(), 0);
 }
 
 #[test]
-fn total_committed_summary_in_statfs_context() {
+fn total_committed_summary_tracks_quota_blocks() {
     let ba = BlockAllocator::new(128, 4096, region(128));
     // total_committed tracks committed quota blocks across inodes.
     // It starts at 0 with no inode activity.

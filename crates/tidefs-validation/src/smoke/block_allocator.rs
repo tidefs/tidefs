@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Block allocator smoke: deterministic allocation, quota, statfs, and flush
+//! Block allocator smoke: deterministic allocation, quota, and flush
 //! behavior checks over `tidefs-block-allocator`.
 //!
 //! Gated on `feature = "storage-core"`.
@@ -34,7 +34,7 @@ pub fn run_block_allocator_smoke() -> SmokeHarness {
     let mut h = SmokeHarness::new();
 
     h.scenario_begin("block_allocator/smoke");
-    smoke_allocation_and_statfs(&mut h);
+    smoke_allocation_and_root_reserve(&mut h);
     smoke_quota_lifecycle(&mut h);
     smoke_flush_and_restore(&mut h);
     smoke_error_variants(&mut h);
@@ -54,7 +54,7 @@ pub fn run_block_allocator_smoke() -> SmokeHarness {
     h
 }
 
-fn smoke_allocation_and_statfs(h: &mut SmokeHarness) {
+fn smoke_allocation_and_root_reserve(h: &mut SmokeHarness) {
     let allocator = BlockAllocator::with_root_reserve(16, 4096, region(16), 2);
     record_allocator_op(h, "allocator.new", 0, encode_region(region(16)));
 
@@ -66,11 +66,6 @@ fn smoke_allocation_and_statfs(h: &mut SmokeHarness) {
         allocator.bitmap_region(),
         region(16),
     );
-
-    let initial = allocator.allocator_statfs();
-    h.assert_eq_ev("statfs reports total blocks", initial.f_blocks, 16);
-    h.assert_eq_ev("statfs reports public root reserve", initial.f_bavail, 14);
-    h.assert_eq_ev("statfs keeps inode counters zero", initial.f_files, 0);
 
     record_allocator_op(h, "allocator.alloc", 0, b"4".to_vec());
     let allocated = allocator.alloc(4).expect("alloc should succeed");
@@ -101,22 +96,20 @@ fn smoke_allocation_and_statfs(h: &mut SmokeHarness) {
     allocator.free(&allocated);
     h.assert_eq_ev("free is idempotent", allocator.free_count(), 13);
 
-    let after_alloc = allocator.allocator_statfs();
-    h.assert_eq_ev(
-        "statfs tracks free blocks after allocation",
-        after_alloc.f_bfree,
-        13,
-    );
-    h.assert_eq_ev(
-        "statfs tracks root-reserved available blocks after allocation",
-        after_alloc.f_bavail,
-        11,
-    );
-
     h.assert_eq_ev(
         "root reserve rejects allocation past public availability",
         allocator.alloc_any(12),
         Err(AllocError::NoSpace),
+    );
+    h.assert_eq_ev(
+        "allocation fits exactly outside the root reserve",
+        allocator.alloc_any(11).map(|blocks| blocks.len()),
+        Ok(11),
+    );
+    h.assert_eq_ev(
+        "allocation leaves the root reserve free",
+        allocator.free_count(),
+        2,
     );
 }
 
