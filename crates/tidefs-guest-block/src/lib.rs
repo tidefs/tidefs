@@ -54,9 +54,25 @@ pub fn serve_readonly(
     dataset: DatasetId,
     expectation: impl Into<RootExpectation>,
 ) -> Result<()> {
+    serve_readonly_with_pack(socket, member, id, dataset, expectation.into(), None)
+}
+pub fn serve_readonly_with_pack(
+    socket: &Path,
+    member: &Path,
+    id: MemberIdentity,
+    dataset: DatasetId,
+    expectation: RootExpectation,
+    pack: Option<&Path>,
+) -> Result<()> {
     private_dir(socket)?;
-    let disk =
-        ReadOnlyExport::open(member, id, dataset, expectation, false).map_err(io::Error::other)?;
+    use tidefs_local_member::MemberReader;
+    let reader = match pack {
+        Some(dir) => MemberReader::open_with_authoritative_pack(member, id, dir),
+        None => MemberReader::open(member, id),
+    }
+    .map_err(io::Error::other)?;
+    let disk = ReadOnlyExport::from_member(reader, dataset, expectation, false)
+        .map_err(io::Error::other)?;
     let listener = UnixListener::bind(socket)?;
     let _cleanup = Cleanup(socket);
     accept(listener, Disk::Pinned(disk))

@@ -83,3 +83,12 @@ The guest verifies the last acknowledged page on every refusal and reads back
 all 64 overwrites through one direct descriptor. The host checks a previously
 occupied slot, fixed member size, exactly 64 write publications after takeover,
 and every byte of the live and captured volumes after the guest disconnects.
+
+To check recovery from the captured format-4 image after member slot reuse,
+run `authority::cold_pack_is_required_before_publishing_the_guest_disk` in the
+same `canonical_guest_block` test binary with `--ignored --exact --nocapture`.
+Use a private `TMPDIR` on a local filesystem with fs-verity enabled and put
+`fsverity` on `PATH`. The kernel/initrd variables are the same as above. The
+test restores private fixtures, checks refusal before socket publication, then
+reads the complete disk before and after rebinding the guest driver. No root
+permissions or raw devices are needed once the filesystem is available.

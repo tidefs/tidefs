@@ -259,3 +259,17 @@ and captured generation. Use `--minimum-generation` or `--expected-root-digest`
 to reject an unexpected pool root.
 Snapshot deletion, filesystem rollback and capture through a serving writer
 are not part of this path.
+
+### Read a volume that depends on a sealed local pack
+
+On Linux, `block guest-read-only` accepts `--authoritative-pack-dir DIR` for a
+format-4 member. Supply an operator-owned directory on a supported local
+filesystem containing `tidefs-authority-1.tpack`, a permanent two-page pack
+protected by fs-verity. The backend holds shared locks on the member and the
+directory and keeps the verified pack inode open until the VMM disconnects.
+A format-4 external volume row selects the frame by its canonical identity,
+length and digest. An absent, unsealed, foreign or damaged pack refuses the
+export; it is not a hole and the reader does not try the old member address.
+Older formats do not accept this option. This read path does not provision,
+relocate, repair, retire or grant space. Do not substitute an auxiliary pack
+copy or an S3 mirror for the authoritative file.

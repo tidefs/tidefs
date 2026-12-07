@@ -439,6 +439,9 @@ impl Walk<'_> {
         {
             return Err(Error::InvalidAllocation);
         }
+        self.logical(p)
+    }
+    fn logical(&mut self, p: FramePlacement) -> Result<(), Error> {
         let k = p.frame.key;
         let identity = (
             k.dataset.0,
@@ -472,16 +475,20 @@ impl Walk<'_> {
             if chunks.last_key_value().is_some_and(|(k, _)| *k >= ordinal) {
                 return Err(Error::InvalidVolume);
             }
-            let p = decode_ref(
+            let p = crate::leaf::decode_using(
                 &row[8..],
                 self.reader.identity,
                 manifest.frame.key.version,
                 |v| key(id, Kind::Data, ordinal, v),
+                Some(self.reader.layout),
             )?;
             if p.frame.payload_len as usize != chunk_len(capacity, ordinal)? {
                 return Err(Error::InvalidVolume);
             }
-            if self.shared_frame(p)? {
+            if self.reader.layout.external(&p) {
+                self.logical(p)?;
+                self.reader.read_frame(&p)?;
+            } else if self.shared_frame(p)? {
                 self.reader.read_frame(&p)?;
             }
             chunks.insert(ordinal, p);
@@ -1356,8 +1363,14 @@ impl ReadOnlyVolume {
         id: DatasetId,
         expectation: impl Into<RootExpectation>,
     ) -> Result<Self, Error> {
-        let reader = MemberReader::open(path, identity)?;
-        let (view, records) = reader.read_verified_catalog(expectation.into())?;
+        Self::from_member(MemberReader::open(path, identity)?, id, expectation.into())
+    }
+    pub fn from_member(
+        reader: MemberReader,
+        id: DatasetId,
+        expectation: RootExpectation,
+    ) -> Result<Self, Error> {
+        let (view, records) = reader.read_verified_catalog(expectation)?;
         let volume = view.live_volume(id, &records)?.clone();
         let root = view.root;
         let catalog_bytes = reader.read_frame(&root.roots.catalog)?;
