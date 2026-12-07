@@ -61,7 +61,8 @@ than using rounded zero-second results.
 
 Alternate the filesystems for at least three measured runs each. Record the
 revisions, configuration, commands, individual timings, medians, ratios, and
-workload throughput/p95 in the issue or review. Keep mount types distinct:
+workload throughput and p95 latency with the run results. Summarize the
+outcome and open gaps in the [product backlog](PRODUCT_BACKLOG.md). Keep mount types distinct:
 a native result does not qualify FUSE, or vice versa. A missing, noisy, or
 unmatched baseline does not qualify the path for richer features. A fix may land below target if it preserves correctness and reports
 the remaining gap; it does not qualify the next feature.

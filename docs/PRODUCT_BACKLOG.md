@@ -184,7 +184,13 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ## Candidate code from closed pull requests
 
-These are source pointers, not accepted or merged changes. Keep the existing branches; compare each head to `master`, then port only still-needed changes and run the relevant carrier checks above.
+Keep the original branches. For each candidate, compare its head to `master`
+and port only still-needed changes. Run the relevant carrier checks above.
+Two candidates already have implementations on `master`: #2763 (buffered
+truncate and regrow, head `e2654f8e67a5d1722f9a83c4ff5caf9362a86f94`) and
+#2765 (immutable root batching, head `5eb9ad171ff0388fe52f823f9d6a26c46f3085b2`).
+The #2760 and #2755 rows record their carrier checks; neither pull request
+was merged.
 
 | Origin | Candidate | Head commit |
 | --- | --- | --- |
