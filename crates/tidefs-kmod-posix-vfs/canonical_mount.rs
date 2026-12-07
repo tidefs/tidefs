@@ -27,7 +27,8 @@ mod volume_wire;
 #[path = "../tidefs-canonical-frame/src/wire.rs"]
 mod wire;
 
-use fs_graph::{GraphError, Request, Workspace, MAX_MARKS};
+use fs_graph::{GraphError, Request, Workspace, MAX_MARKS, VOLUME_SECTORS};
+use kernel::prelude::KVVec;
 use leaf_wire::{Edge, Tree};
 use wire::{DatasetId, FrameRef, FRAME_BYTES};
 type Sector = [u8; FRAME_BYTES];
@@ -46,18 +47,15 @@ unsafe extern "C" {
 }
 
 fn hash(buf: &[u8]) -> [u8; 32] {
-    *crate::blake3::hash(buf).as_bytes()
+    *crate::blake3::hash_sector(buf).as_bytes()
 }
 
 fn import(ctx: *mut c_void, capacity: u64, req: Request) -> Result<()> {
     // Do not put media or the retained-placement arena on the kernel stack.
-    let mut buf = KVec::from_elem(0u8, 3 * FRAME_BYTES, GFP_KERNEL)?;
-    let sectors: &mut [Sector; 3] = buf
-        .as_mut_slice()
-        .as_chunks_mut::<FRAME_BYTES>()
-        .0
-        .try_into()
-        .unwrap();
+    let mut buf = KVVec::from_elem(0u8, (3 + VOLUME_SECTORS) * FRAME_BYTES, GFP_KERNEL)?;
+    let (main, map) = buf.as_mut_slice().split_at_mut(3 * FRAME_BYTES);
+    let map_sectors = map.as_chunks_mut::<FRAME_BYTES>().0.try_into().unwrap();
+    let sectors: &mut [Sector; 3] = main.as_chunks_mut::<FRAME_BYTES>().0.try_into().unwrap();
     let mut marks = KVec::from_elem(None, MAX_MARKS, GFP_KERNEL)?;
     let read = |off, s: &mut Sector| {
         kernel::error::to_result(unsafe { tidefs_canon_sector(ctx, off, s.as_mut_ptr()) })
@@ -69,6 +67,7 @@ fn import(ctx: *mut c_void, capacity: u64, req: Request) -> Result<()> {
             sectors,
             marks: marks.as_mut_slice(),
         },
+        map_sectors,
         |off, s| read(off, s).map_err(|_| GraphError::Io),
         hash,
     )

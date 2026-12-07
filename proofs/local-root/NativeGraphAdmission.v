@@ -114,3 +114,31 @@ Theorem native_write_receipt_exact staged dependencies backup primary checked :
   write_receipt staged dependencies backup primary checked = true <->
     staged=true /\ dependencies=true /\ backup=true /\ primary=true /\ checked=true.
 Proof. unfold write_receipt. rewrite !andb_true_iff. tauto. Qed.
+
+(* The selected filesystem is a projection of the retained catalog. It does
+   not narrow the set of checked trees, including unselected volume maps. *)
+Section MixedCatalog.
+Context {Root Dataset : Type}.
+Variable catalog : Root -> list Dataset.
+Variable checked_tree : Root -> Dataset -> bool.
+Definition mixed_root_valid r := forallb (checked_tree r) (catalog r).
+Definition mixed_catalog_valid roots := forallb mixed_root_valid roots.
+
+Theorem native_mixed_catalog_exact roots :
+  mixed_catalog_valid roots = true <->
+    forall r d, In r roots -> In d (catalog r) -> checked_tree r d = true.
+Proof.
+  unfold mixed_catalog_valid, mixed_root_valid. rewrite forallb_forall.
+  split.
+  - intros H r d R D. specialize (H r R). rewrite forallb_forall in H. exact (H d D).
+  - intros H r R. apply forallb_forall. intros d D. now apply H.
+Qed.
+
+Theorem native_mixed_bad_neighbor_refuses roots r d :
+  In r roots -> In d (catalog r) -> checked_tree r d = false ->
+  mixed_catalog_valid roots = false.
+Proof.
+  intros R D B. destruct (mixed_catalog_valid roots) eqn:E; auto.
+  pose proof ((proj1 (native_mixed_catalog_exact roots) E) r d R D). congruence.
+Qed.
+End MixedCatalog.

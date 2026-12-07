@@ -27,6 +27,13 @@ def stage(opts, dst):
         (out / 'bin/sh').symlink_to('busybox')
         sp.run(['cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static',
                 HERE / 'corrupt.c', '-o', out / 'bin' / 'corrupt'], check=True)
+        if opts.neighbor_ublk is not None:
+            (out / 'neighbor-ublk').touch()
+            if opts.neighbor_ublk != 'builtin':
+                shutil.copyfile(opts.neighbor_ublk, out / 'ublk.ko')
+            for name in ('indexed', 'damage'):
+                sp.run(['cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static',
+                        HERE.parent / 'ublk-to-native' / (name + '.c'), '-o', out / 'bin' / name], check=True)
         for source in runtime(opts.cli):
             lib = out / source.relative_to('/')
             lib.parent.mkdir(parents=True, exist_ok=True)
@@ -44,6 +51,8 @@ def main():
     for name in ('cli', 'kernel', 'busybox', 'module', 'artifacts'):
         p.add_argument(name, type=lambda s: Path(s).resolve())
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
+    p.add_argument('--neighbor-ublk', type=lambda s: s if s == 'builtin' else Path(s).resolve(),
+                   help="exercise a populated indexed neighbor using the given ublk module or 'builtin'")
     opts = p.parse_args()
     dst = opts.artifacts
     if ',' in str(dst):
@@ -70,6 +79,9 @@ def main():
     markers = ('M3:stale-digest-refused', 'M3:absent-dataset-refused', 'M3:active-writer-refused',
                'M3:native-reopened-with-hard-link-and-immutable-backing',
                'M3:unselected-reachable-corruption-refused', 'M3:reachable-corruption-refused', 'M3:exit=0')
+    markers += ('M3:created-neighbor-volume',)
+    if opts.neighbor_ublk is not None:
+        markers += ('M3:ublk-indexed-neighbor-verified', 'M3:unselected-volume-corruption-refused')
     if (any(lines.count(m) != 1 for m in markers) or
             any(any(bad in line for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall'))
                 for line in lines)):
@@ -79,7 +91,10 @@ def main():
             print(line)
     print(f'fixture boot through shutdown: {time.monotonic() - start:.3f}s')
     with (dst / 'sha256.txt').open('x') as out:
-        for image in (opts.cli, opts.kernel, opts.module, console):
+        inputs = [opts.cli, opts.kernel, opts.module, console]
+        if isinstance(opts.neighbor_ublk, Path):
+            inputs.append(opts.neighbor_ublk)
+        for image in inputs:
             with image.open('rb') as src:
                 print(hashlib.file_digest(src, 'sha256').hexdigest(), image, file=out)
 

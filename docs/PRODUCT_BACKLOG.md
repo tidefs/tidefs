@@ -645,8 +645,8 @@ Linux CLI handoff (serial SHA-256
 This checks source completeness, not a Nix kernel or package install.
 
 This fixes the read-only, append-only, filesystem-only handoff, not full M3.
-The current native profile refuses mixed volume catalogs, snapshots and
-other member profiles rather than skipping those graphs. Packaging both
+The original profile refused mixed volume catalogs as well as snapshots.
+The mixed-catalog read-only fix below does not add snapshot admission. Packaging both
 artifacts into one install, wider native semantics, native block mapping,
 and matched performance acceptance remain open. The pinned Nix VFS module
 build plan needs 5,843 MiB of unpacked uncached dependencies before kernel
@@ -655,13 +655,20 @@ exact-package release pass is claimed by this Ubuntu handoff.
 
 ### M3: native VFS read-only handoff with a neighboring volume
 
-**Taken — release integration agent:** reopen a closed canonical FUSE dataset
-through native VFS when the same member also contains a named volume. Use
-the shared retained graph verifier for every volume (indexed as well as
-flat); refuse a corrupt unselected volume rather than skipping it. This is
-read-only admission, not ordinary Pool writes, locking changes, or repair.
-The baseline Linux VM passed the filesystem-only handoff, then returned
-`EOPNOTSUPP` on the same workflow with a separately created named volume.
+Native VFS now opens the closed canonical FUSE dataset even when the member
+also contains a named volume. Before publishing the mount it verifies the
+entire retained graph with the same bounded map traversal as native block.
+The prior module refused the mixed catalog with `EOPNOTSUPP`.
+
+Linux KVM passed with a flat volume and with an indexed volume populated and
+verified through ublk. The test read the original FUSE bytes and hard-link
+identity and then observed `EIO` for damage reachable only through the
+unselected volume. Both native block indexed readback and native-write
+recovery through ublk after QEMU SIGKILL still passed. Run
+`validation/fuse-to-native/run.py --help` for the indexed option. Indexed
+console SHA-256: `aa970b37baadba8ada90c3b146c1490abb7cb7b66d0c843e38fec69e780c66b3`.
+The checked profile remains read-only, append-only and snapshot-free. No
+pinned-package, performance or wider lifecycle acceptance is implied.
 
 ### M3: ublk-to-native block on the same canonical member
 

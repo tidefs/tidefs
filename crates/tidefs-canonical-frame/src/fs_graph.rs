@@ -204,10 +204,11 @@ pub fn inspect(
     capacity: u64,
     req: Request,
     work: Workspace<'_>,
+    map_sectors: &mut [Sector; VOLUME_SECTORS],
     read: impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
     hash: impl Fn(&[u8]) -> [u8; 32],
 ) -> Result<Namespace, GraphError> {
-    match inspect_member(capacity, req, work, None, read, hash)?.view {
+    match inspect_member(capacity, req, work, map_sectors, read, hash)?.view {
         View::Filesystem(fs) => Ok(fs),
         View::Volume(_) => Err(GraphError::MissingFilesystem),
     }
@@ -223,7 +224,7 @@ pub fn inspect_volume(
     read: impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
     hash: impl Fn(&[u8]) -> [u8; 32],
 ) -> Result<Volume, GraphError> {
-    match inspect_member(capacity, req, work, Some(map_sectors), read, hash)?.view {
+    match inspect_member(capacity, req, work, map_sectors, read, hash)?.view {
         View::Volume(v) => Ok(v),
         View::Filesystem(_) => Err(GraphError::MissingFilesystem),
     }
@@ -274,7 +275,7 @@ fn inspect_member(
     capacity: u64,
     req: Request,
     work: Workspace<'_>,
-    volume_sectors: Option<&mut [Sector; VOLUME_SECTORS]>,
+    volume_sectors: &mut [Sector; VOLUME_SECTORS],
     mut read: impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
     hash: impl Fn(&[u8]) -> [u8; 32],
 ) -> Result<Inspection, GraphError> {
@@ -318,7 +319,7 @@ fn traverse(
     marks: &mut [Option<Edge>],
     candidates: &mut [Option<Record>],
     mirrored: bool,
-    mut volume_sectors: Option<&mut [Sector; VOLUME_SECTORS]>,
+    volume_sectors: &mut [Sector; VOLUME_SECTORS],
     read: &mut impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
     hash: &impl Fn(&[u8]) -> [u8; 32],
 ) -> Result<Inspection, GraphError> {
@@ -421,9 +422,6 @@ fn traverse(
                     )?)
                 }
                 2 if volume_capacity != 0 && volume_capacity % BLOCK == 0 => {
-                    let scratch = volume_sectors
-                        .as_deref_mut()
-                        .ok_or(GraphError::UnsupportedProfile)?;
                     let manifest = row_err(leaf_wire::decode_ref(
                         &row[32..],
                         stamp,
@@ -436,7 +434,7 @@ fn traverse(
                         catalog,
                         manifest,
                     };
-                    inspect_map(volume, scratch, read, hash, &mut mark)?;
+                    inspect_map(volume, volume_sectors, read, hash, &mut mark)?;
                     View::Volume(volume)
                 }
                 _ => return Err(GraphError::InvalidGraph),

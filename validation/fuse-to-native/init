@@ -16,7 +16,13 @@ m=08080808080808080808080808080808
 ds=04040404040404040404040404040404
 f=/work/fs.member
 neighbor=05050505050505050505050505050505
-tidefsctl pool create "$p" --canonical-member "$m" --file-devices --member-bytes 8388608 --devices "$f"
+member_bytes=8388608
+volume_bytes=131072
+if [ -f /neighbor-ublk ]; then
+    member_bytes=33554432
+    volume_bytes=2097152
+fi
+tidefsctl pool create "$p" --canonical-member "$m" --file-devices --member-bytes "$member_bytes" --devices "$f"
 tidefsctl filesystem create "$p/$ds" --canonical-member "$m" --devices "$f"
 tidefsctl filesystem create "$p/$neighbor" --canonical-member "$m" --devices "$f"
 open_fuse() {
@@ -52,6 +58,26 @@ fuse_ino=$($bb stat -c %i /mnt/live)
 $bb umount /mnt
 wait "$pid"
 echo "M3:fuse-published-ino=$fuse_ino"
+volume=09090909090909090909090909090909
+tidefsctl volume create "$p/$volume" --size "$volume_bytes" --canonical-member "$m" --devices "$f"
+echo M3:created-neighbor-volume
+if [ -f /neighbor-ublk ]; then
+    if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
+    [ -c /dev/ublk-control ]
+    tidefsctl block attach "$p/$volume" --canonical-member "$m" --queue-depth 8 --devices "$f" > /ublk.log 2>&1 &
+    vol_pid=$!
+    i=0
+    until [ -b /dev/ublkb0 ] && $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /ublk.log; do
+        i=$((i+1)); [ "$i" -lt 600 ] && kill -0 "$vol_pid" || { $bb cat /ublk.log; exit 1; }
+        $bb sleep 0.05
+    done
+    indexed write /dev/ublkb0
+    indexed verify /dev/ublkb0
+    kill -TERM "$vol_pid"
+    wait "$vol_pid"
+    [ ! -e /sys/class/block/ublkb0 ]
+    echo M3:ublk-indexed-neighbor-verified
+fi
 root=$(tidefsctl pool status "$p" --canonical-member "$m" --devices "$f" | $bb sed -n 's/^Root digest: //p')
 [ "${#root}" -eq 64 ] && [ "${#old}" -eq 64 ] && [ "$old" != "$root" ]
 $bb insmod /vfs.ko
@@ -98,6 +124,14 @@ $bb cp "$f" /work/bad-neighbor.member
 refuse_native 5 /work/bad-neighbor.member "$root"
 ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
 echo M3:unselected-reachable-corruption-refused
+$bb rm /work/bad-neighbor.member
+if [ -f /neighbor-ublk ]; then
+    $bb cp "$f" /work/bad-neighbor-volume.member
+    damage /work/bad-neighbor-volume.member
+    refuse_native 5 /work/bad-neighbor-volume.member "$root"
+    ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+    echo M3:unselected-volume-corruption-refused
+fi
 /bin/corrupt "$f" 'published through FUSE'
 refuse_native 5 "$f" "$root"
 ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo

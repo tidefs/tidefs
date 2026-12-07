@@ -78,7 +78,7 @@ fn inspect(
             sectors: work.graph.sectors,
             marks: work.graph.marks,
         },
-        Some(work.map),
+        work.map,
         |off, out| p.read(off, out),
         hash,
     )
@@ -489,7 +489,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
                 sectors: work.graph.sectors,
                 marks: work.graph.marks,
             },
-            Some(work.map),
+            work.map,
             |o, out| {
                 if o == primary || o == end + primary {
                     out.copy_from_slice(candidate);

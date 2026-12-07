@@ -50,6 +50,7 @@ with tempfile.TemporaryDirectory() as work:
               'MountCustody.host_admits_exact', 'MountCustody.reader_excludes_writer', 'MountCustody.stale_after_release',
               'NativeFileCustody.writer_excludes_native_pin', 'NativeFileCustody.native_pin_excludes_writer',
               'NativeFileCustody.second_pin_survives_first_release', 'NativeFileCustody.last_pin_release_reopens_writer',
+              'NativeGraphAdmission.native_mixed_catalog_exact', 'NativeGraphAdmission.native_mixed_bad_neighbor_refuses',
               'NativeGraphAdmission.native_graph_exact', 'NativeGraphAdmission.any_retained_failure_refuses',
               'NativeGraphAdmission.native_clean_takeover_exact', 'NativeGraphAdmission.native_dirty_suffix_has_no_grant',
               'NativeGraphAdmission.native_fenced_cannot_ack', 'NativeGraphAdmission.native_ack_exact',
