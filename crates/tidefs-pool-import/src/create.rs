@@ -1936,10 +1936,19 @@ mod tests {
         pool.sync_all().unwrap();
         drop(pool);
 
-        assert!(matches!(
-            PoolCreator::create_pool(&[dev], &config),
-            Err(CreateError::Store(StoreError::InvalidOptions { .. }))
-        ));
+        let before = std::fs::read(&dev).unwrap();
+        let result = PoolCreator::create_pool(std::slice::from_ref(&dev), &config);
+        assert!(
+            matches!(
+                &result,
+                Err(CreateError::Store(StoreError::InvalidOptions { .. }))
+            ) || matches!(&result, Err(CreateError::AmbiguousMedia { reason, .. }) if reason.contains("label has unexpected extension bytes")),
+            "{result:?}"
+        );
+        assert!(
+            std::fs::read(&dev).unwrap() == before,
+            "refusal modified a used member"
+        );
     }
 
     #[test]
