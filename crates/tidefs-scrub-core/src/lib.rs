@@ -17,7 +17,6 @@
 
 #[cfg(any(feature = "distributed-repair", test))]
 pub mod cross_replica_comparison;
-pub mod detector;
 pub mod integrity_verifier;
 #[cfg(any(feature = "distributed-repair", test))]
 pub mod multi_node_scrub;

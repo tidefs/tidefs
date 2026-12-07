@@ -1724,8 +1724,8 @@ This does not cover recovery of those grants or warm-cache reads in minority.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused scrub corruption collector.
-Keep the scrub worker and durable suspect log.
+Removed the unused scrub corruption collector. The scrub worker and durable
+suspect log are unchanged.
 
 Removed the unused membership seed-discovery helper. Configured peer
 connections and the join flow are unchanged.
