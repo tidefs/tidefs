@@ -313,11 +313,21 @@ A separate kernel syscall trace on `59238192` observed 288 member reads
 requesting 8,463,392 bytes for eight exact 4 KiB reads. All eight 1 MiB
 record tails came from the same offset. These are userspace read requests,
 not physical media traffic. The ublk server drained, flushed and stopped.
-The first read-cost fix is scoped to the ordinary raw-member foreground
-decoder: return the already allocated payload buffer after verifying the
-record instead of copying the payload into a second allocation. Keep the
-same byte checks, placement authority, replay and corruption refusal. This
-does not claim the rest of the measured gap or add a new cache tier.
+An ordinary raw-reader candidate removed one full-record copy, but noisy
+results on `5ee455c0` did not establish a win. The installed base and clone
+both refused direct reads after damage outside the requested sector and
+returned exact bytes after restoration. Interleaved two-reader medians were
+74.7 vs. 85.9 aggregate IOPS, with 21–34% guest CPU steal and substantial
+within-build variation. The candidate is not on master. On the unmodified
+build, separate CPU sampling attributed 67% of sampled userspace CPU to
+the BLAKE3 bulk hash routine; that includes several different digest checks.
+
+**Taken — Pool cache delivery:** avoid hashing the same ordinary Pool bytes
+twice when an immutable volume reference and a placement receipt both need
+the unkeyed payload digest. Compare against both authorities, retain the
+raw fallback and erasure checks, and leave the domain-separated record
+digests and their execution path unchanged. This does not claim per-record
+checksum scheduling, write publication, or any new cache tier.
 
 ### Clustered block: durable recovery and write cost
 
