@@ -89,25 +89,22 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
-**Taken — session two:** reserve space for concurrent named volume writes in
-`tidefs-pool-runtime` and report that reservation through mounted FUSE free
-space. The acceptance check uses one Pool owner, two ublk attachments and
-both sync orders. This does not claim per-member reclaim or volume flush
-performance work.
+`f45da156` reserves each named volume's uncommitted writes against the same
+Pool append space. Before this change, two volumes could each accept 56 MiB
+on one 96 MiB member, and the second `fsync` would fail. In the mounted
+regression (`66278ec3`), the first volume still accepts 56 MiB. The second
+now gets `ENOSPC` on the excess write without changing the refused range.
+Both volumes sync in either order. After killing the owner, a fresh mount
+and two new ublk attachments read both prefixes, the zero guards and a
+separately synced regular file. Both runs exported cleanly. The same check
+on two replicated members of 64 and 96 MiB admitted 40 and 20 MiB in both
+sync orders. Neither check simulates a hardware power cut or member loss.
 
-On `7da98386`, two ordinary named ublk volumes attached to the same FUSE
-owner accepted 56 MiB per volume of distinct direct writes on one 96 MiB
-member before either client called `fsync`. The first sync succeeded. The
-second returned `ENOSPC`. After killing the owner, a fresh mount and two new
-attachments recovered every byte covered by the successful sync, an
-independently synced file, and both untouched block guards. No durability
-claim follows from the second volume's writes alone.
-
-For pool-wide admission, repeat that sequence with the filesystem still
-mounted. Refuse the excess at write admission without changing the refused
-range. Verify the admitted prefixes after sync and fresh import. Check both
-flush orders and release of an abandoned claim. A passing small-member test
-does not qualify near-full metadata progress, redundancy or sustained load.
+`bfe1a370` also deducts pending volume writes from mounted available space.
+On the single member, 40 MiB of direct writes lowered `statvfs` from 23,664
+to 13,291 available 4 KiB blocks before sync; after sync it reported 13,333.
+Dropping an uncommitted writer releases only its own reservation. Write
+admission is not a durability acknowledgement.
 
 **Taken — session two:** make uncommitted regular-file payload visible to a
 sibling named volume's Pool admission. This is the cross-dataset reservation,
@@ -117,10 +114,11 @@ With the volume reservation candidate on `7505fcef`, a direct writer put
 56 MiB in an existing sparse mounted file. Mounted available space did not
 fall. A named volume on the same 96 MiB member then accepted another 56 MiB.
 The volume's `fsync` succeeded; the file's `fsync` returned `ENOSPC`.
-The file writes were not a durability acknowledgement. Check that the second
-writer encounters the limit before either sync, neither publication spends
-its sibling's reservation, and only successfully synced bytes are promised
-after owner loss. Exercise both writer orders.
+Reversing the writer and sync orders made the file sync succeed and the
+volume sync fail instead. In both runs, a fresh owner recovered every byte
+covered by the successful sync and the untouched guards, then exported
+cleanly. Fix write admission for both orders without treating an unsynced
+write as durable or charging the same dirty range twice.
 
 ### Clustered block: durable recovery and write cost
 
