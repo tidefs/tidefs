@@ -1633,11 +1633,21 @@ is `e02d1bfba2bc0011ddb91dbcb5119dea7ea1f936917bfa7a4c6bc8fb9a7ec2cc`.
 This covers reads after election, not availability during lost quorum or
 physical RNICs.
 
-**Taken — session nine:** run the 1,024-block all-voter KVM cut and exact RXE
-readback from one integrated clustered CLI revision with its own seed. Use
-that result to separate correctness and capacity from the remaining matched
-OpenZFS and package gates. No local FUSE, Pool write-path or journal tuning
-ownership in this run.
+The full RXE recovery run passed on `00069985b` using the tracked runner,
+Linux `7.0.0-44-generic` and the CLI and seed built from the same commit.
+The 64 MiB volume used three 1,536 MiB members. A Linux ublk writer flushed
+and verified all 1,024 distinct 4 KiB blocks and returned at index 1028.
+After all three voter kernels were killed, a lone voter refused attachment.
+With quorum restored on the original members, a fresh read-only ublk guest
+verified all 1,024 blocks, the final hole and the past-end error. The private
+link carried 32,896 source-to-reader and 2,056 reverse RoCEv2 datagrams.
+The reader and source returned at indices 1032 and 1034. CLI SHA-256:
+`6c04f727148a7f7ea84210463de1352f93c8199b21904175711001743c81331f`;
+console archive SHA-256:
+`7d5294632bef311b2f9a073bcee81d30242a2473f5b043de5b37f60dd993f1d9`.
+The backing files were on QA-host tmpfs with QEMU caching disabled. This
+covers guest-kernel restart after a clean writer return, not host power loss,
+an interrupted write, installed package, matched OpenZFS or physical RNICs.
 
 ### Unreleased cutover and removal of unused paths
 
