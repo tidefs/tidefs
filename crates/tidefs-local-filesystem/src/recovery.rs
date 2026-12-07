@@ -1996,40 +1996,23 @@ pub(crate) fn reclaim_protected_content_keys_pool(
             true,
         )?);
     }
-    protected_keys.extend(object_keys_for_committed_root_summary_in_keyspace(
-        pool.raw_primary_store_mut(),
+    protected_keys.extend(pool_object_keys_for_committed_root_summary_in_keyspace(
+        pool,
         current_root,
         root_authentication_key,
         keyspace,
     )?);
-    protected_keys.extend(snapshot_protected_content_keys_pool(
-        pool,
-        root_authentication_key,
-        state,
-    )?);
-    Ok(protected_keys)
-}
-
-/// Collect objects reachable from live snapshot roots without requiring the
-/// captured root to remain the newest physical version in its two-slot ring.
-/// Canonical typed snapshot roots keep the exact immutable source reference;
-/// the filesystem transaction graph remains validated from that summary.
-fn snapshot_protected_content_keys_pool(
-    pool: &mut Pool,
-    root_authentication_key: RootAuthenticationKey,
-    state: &FileSystemState,
-) -> Result<BTreeSet<ObjectKey>> {
-    let keyspace = FilesystemObjectKeyspace::new(state.dataset_id());
-    let mut keys = BTreeSet::new();
     for summary in snapshot_retained_roots(state) {
-        keys.extend(object_keys_for_committed_root_summary_in_keyspace(
-            pool.raw_primary_store_mut(),
-            &summary,
-            root_authentication_key,
-            keyspace,
-        )?);
+        if &summary != current_root {
+            protected_keys.extend(pool_object_keys_for_committed_root_summary_in_keyspace(
+                pool,
+                &summary,
+                root_authentication_key,
+                keyspace,
+            )?);
+        }
     }
-    Ok(keys)
+    Ok(protected_keys)
 }
 
 pub(crate) fn object_keys_for_committed_root_summary_in_keyspace(
