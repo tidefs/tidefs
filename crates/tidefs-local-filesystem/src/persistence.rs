@@ -571,6 +571,14 @@ pub(crate) fn persist_state_with_pool_at_transaction(
     Ok(())
 }
 
+/// Cold lifecycle copies need a new identity even after a partial staging
+/// attempt. Ordinary commits keep their original exact-retry behavior.
+pub(crate) enum TransactionIdentity {
+    Exact(u64),
+    VacantSnapshotSource(u64),
+    VacantRingSuccessor(u64),
+}
+
 /// Persist filesystem transaction objects, then publish the authenticated
 /// filesystem semantic root together with any staged Pool metadata.
 pub(crate) fn persist_state_with_runtime_at_transaction(
@@ -583,7 +591,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction(
         persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
             runtime,
             state,
-            transaction_id,
+            TransactionIdentity::Exact(transaction_id),
             root_authentication_key,
             &BTreeMap::new(),
         )?
@@ -602,19 +610,19 @@ pub(crate) fn persist_state_with_runtime_at_transaction(
 pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     runtime: &mut PoolRuntime,
     state: &FileSystemState,
-    transaction_id: u64,
+    identity: TransactionIdentity,
     root_authentication_key: RootAuthenticationKey,
     expected_snapshot_predecessors: &BTreeMap<DatasetId, tidefs_pool_runtime::SnapshotRoot>,
 ) -> Result<FilesystemStatePublication> {
     let source_dataset_id = state.dataset_id();
     let prior_manifest =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
-    let signed = prepare_state_with_pool_at_transaction_reusing_manifest(
+    let signed = prepare_state_with_pool_at_transaction_inner(
         runtime.pool_mut(),
         state,
-        transaction_id,
+        identity,
         root_authentication_key,
-        &prior_manifest,
+        Some(&prior_manifest),
     )?;
     let successor_manifest = validate_prepared_runtime_successor(
         runtime.pool(),
@@ -705,36 +713,42 @@ pub(crate) fn prepare_state_with_pool_at_transaction(
     prepare_state_with_pool_at_transaction_inner(
         pool,
         state,
-        transaction_id,
+        TransactionIdentity::Exact(transaction_id),
         root_authentication_key,
         None,
     )
 }
 
-fn prepare_state_with_pool_at_transaction_reusing_manifest(
+/// Prepare a new snapshot source without using an occupied transaction.
+pub(crate) fn prepare_vacant_snapshot_transaction(
     pool: &mut Pool,
     state: &FileSystemState,
-    transaction_id: u64,
+    floor: u64,
     root_authentication_key: RootAuthenticationKey,
-    prior_manifest: &TransactionManifestRecord,
 ) -> Result<RootCommitRecord> {
     prepare_state_with_pool_at_transaction_inner(
         pool,
         state,
-        transaction_id,
+        TransactionIdentity::VacantSnapshotSource(floor),
         root_authentication_key,
-        Some(prior_manifest),
+        None,
     )
 }
 
 fn prepare_state_with_pool_at_transaction_inner(
     pool: &mut Pool,
     state: &FileSystemState,
-    transaction_id: u64,
+    identity: TransactionIdentity,
     root_authentication_key: RootAuthenticationKey,
     prior_manifest: Option<&TransactionManifestRecord>,
 ) -> Result<RootCommitRecord> {
-    if transaction_id < state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID) {
+    let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
+    let (mut transaction_id, stride) = match identity {
+        TransactionIdentity::Exact(id) => (id, None),
+        TransactionIdentity::VacantSnapshotSource(floor) => (floor.max(minimum), Some(1)),
+        TransactionIdentity::VacantRingSuccessor(id) => (id, Some(FILESYSTEM_ROOT_SLOT_COUNT)),
+    };
+    if transaction_id < minimum {
         return Err(FileSystemError::CorruptState {
             reason: "mounted transaction id precedes filesystem state generation",
         });
@@ -745,17 +759,35 @@ fn prepare_state_with_pool_at_transaction_inner(
         .transpose()?;
     let content_entries =
         pool_content_manifest_entries_for_state(pool, state, prior_index.as_ref())?;
-    let mut batch = PoolTransactionMetadataBatch::new(pool);
-    let root = persist_transaction_objects_with_precomputed_content(
-        &mut batch,
-        state,
-        transaction_id,
-        &content_entries,
-        keyspace,
-        prior_index.as_ref(),
-    )?;
-    batch.finish()?;
-    sign_root_commit(&root, root_authentication_key)
+    loop {
+        let mut batch = PoolTransactionMetadataBatch::new(pool);
+        let root = persist_transaction_objects_with_precomputed_content(
+            &mut batch,
+            state,
+            transaction_id,
+            &content_entries,
+            keyspace,
+            prior_index.as_ref(),
+        )?;
+        if let Some(stride) = stride {
+            // Probe the exact staged batch, including any independently
+            // durable manifest page of a previously interrupted attempt.
+            if !batch
+                .pool
+                .prepublication_metadata_keys_are_vacant(batch.pending.keys().copied())?
+            {
+                transaction_id =
+                    transaction_id
+                        .checked_add(stride)
+                        .ok_or(FileSystemError::CorruptState {
+                            reason: "device lifecycle transaction id space is exhausted",
+                        })?;
+                continue;
+            }
+        }
+        batch.finish()?;
+        return sign_root_commit(&root, root_authentication_key);
+    }
 }
 
 pub(crate) fn persist_state_with_pool_until_boundary(

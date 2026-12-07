@@ -1,0 +1,79 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool List Lia PeanoNat.
+Import ListNotations.
+
+(* One source filesystem keyspace, held by its exclusive Pool writer. The
+   occupancy predicate is true if any transaction key it would write is
+   already present (including a receipt or a partial preparation). This
+   model assumes the carrier probes these keys without losing read errors. *)
+Fixpoint first_absent (occupied : nat -> bool) (candidate stride fuel : nat)
+    : option nat :=
+  match fuel with
+  | 0 => None
+  | S remaining =>
+      if occupied candidate
+      then first_absent occupied (candidate + stride) stride remaining
+      else Some candidate
+  end.
+
+Theorem selection_is_absent_and_advances :
+  forall occupied fuel start stride selected,
+    first_absent occupied start stride fuel = Some selected ->
+    occupied selected = false /\ exists steps, selected = start + steps * stride.
+Proof.
+  intros occupied fuel. induction fuel as [|fuel IH]; intros start stride selected H.
+  - discriminate.
+  - cbn in H. destruct (occupied start) eqn:E.
+    + specialize (IH _ _ _ H) as [Absent [steps At]]. split; [exact Absent|].
+      exists (S steps). cbn. lia.
+    + injection H as <-. split; [exact E|]. exists 0. cbn. lia.
+Qed.
+
+Definition transaction_floor (generation : nat) (sources : list nat) : nat :=
+  fold_left (fun floor source => Nat.max floor (S source)) sources generation.
+
+Theorem transaction_floor_covers_sources : forall sources generation,
+  generation <= transaction_floor generation sources /\
+  (forall source, In source sources -> source < transaction_floor generation sources).
+Proof.
+  induction sources as [|s l IH]; intros generation.
+  - cbn. split; [lia|contradiction].
+  - change (generation <= transaction_floor (Nat.max generation (S s)) l /\
+            (forall source, s = source \/ In source l ->
+                            source < transaction_floor (Nat.max generation (S s)) l)).
+    specialize (IH (Nat.max generation (S s))) as [Bound Members].
+    pose proof (Nat.le_max_l generation (S s)).
+    pose proof (Nat.le_max_r generation (S s)).
+    split; [lia|]. intros source [<-|InTail]; [lia|now apply Members].
+Qed.
+
+(* Starting at the ring placement of the floor, retrying by an entire
+   ring never skips a logical root slot. In Rust, checked addition refuses
+   overflow instead of permitting wrap; the finite model may return None. *)
+Theorem canonical_selection_preserves_ring_and_follows_retained_sources :
+  forall occupied sources generation fuel start selected,
+    transaction_floor generation sources <= start ->
+    first_absent occupied start 4 fuel = Some selected ->
+    occupied selected = false /\ selected mod 4 = start mod 4 /\
+    (forall source, In source sources -> source < selected).
+Proof.
+  intros occupied sources generation fuel start selected Floor Pick.
+  apply selection_is_absent_and_advances in Pick as [Free [steps At]].
+  split; [exact Free|]. split.
+  - rewrite At.
+    apply Nat.Div0.mod_add.
+  - intros source Member.
+    pose proof (proj2 (transaction_floor_covers_sources sources generation) source Member). lia.
+Qed.
+
+Example skip_occupied_snapshot_successor :
+  first_absent (fun tx => tx =? 4) 4 1 2 = Some 5.
+Proof. reflexivity. Qed.
+
+Example fail_closed_when_no_candidate_was_checked_free :
+  first_absent (fun _ => true) 4 1 2 = None.
+Proof. reflexivity. Qed.
+
+Print Assumptions selection_is_absent_and_advances.
+Print Assumptions transaction_floor_covers_sources.
+Print Assumptions canonical_selection_preserves_ring_and_follows_retained_sources.

@@ -15635,7 +15635,7 @@ impl PoolDatasetOwner {
             let publication = match persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                 &mut self.store,
                 &self.filesystem.state,
-                transaction_id,
+                persistence::TransactionIdentity::Exact(transaction_id),
                 self.filesystem.root_authentication_key,
                 &self.filesystem.pending_snapshot_root_rewrites,
             ) {

@@ -7249,6 +7249,37 @@ impl Pool {
         )
     }
 
+    /// Test whether an immutable staging batch can use entirely new keys.
+    /// A receipt, indexed payload, or pending deletion occupies its key,
+    /// even if the ordinary logical read would hide it. Call only while
+    /// holding exclusive Pool writer authority through subsequent staging.
+    pub fn prepublication_metadata_keys_are_vacant(
+        &self,
+        keys: impl IntoIterator<Item = ObjectKey>,
+    ) -> Result<bool> {
+        if self.locked {
+            return Err(StoreError::InvalidOptions {
+                reason: "pool is locked: encryption key required for I/O",
+            });
+        }
+        let class = IoClass::Metadata;
+        let indices = self.class_map.get(class);
+        if indices.is_empty() {
+            return Err(StoreError::InvalidOptions {
+                reason: "pool has no devices for this I/O class",
+            });
+        }
+        for key in keys {
+            if self.pending_deletion_for_subject(class, key).is_some()
+                || self.load_current_placement_receipt_strict(indices, key)?.is_some()
+                || self.logical_raw_payload_visible(indices, key)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Durably publish one immutable filesystem-metadata transaction batch.
     ///
     /// Every key is strictly preflighted before the first mutation. Exact

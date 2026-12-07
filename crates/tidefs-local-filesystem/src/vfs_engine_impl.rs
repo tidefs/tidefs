@@ -5043,22 +5043,14 @@ impl PoolDatasetOwner {
                     snapshot.captured_state.dataset_id(),
                     &obsolete_manifests,
                 )?;
-                let transaction_id = self.next_absent_snapshot_source_transaction_id(
-                    &snapshot.captured_state,
-                    next_snapshot_transaction_id,
-                )?;
-                next_snapshot_transaction_id =
-                    transaction_id
-                        .checked_add(1)
-                        .ok_or(FileSystemError::CorruptState {
-                            reason: "mounted snapshot transaction id space is exhausted",
-                        })?;
-                let signed_root = crate::prepare_state_with_pool_at_transaction(
+                let signed_root = crate::persistence::prepare_vacant_snapshot_transaction(
                     self.store.pool_mut(),
                     &snapshot.captured_state,
-                    transaction_id,
+                    next_snapshot_transaction_id,
                     self.filesystem.root_authentication_key,
                 )?;
+                next_snapshot_transaction_id =
+                    Self::after_lifecycle_transaction(signed_root.transaction_id)?;
                 let root_bytes = crate::encoding::encode_root_commit(&signed_root);
                 let source_reference = self.store.prepare_snapshot_source_root(
                     snapshot.captured_state.dataset_id(),
@@ -5198,15 +5190,14 @@ impl PoolDatasetOwner {
                     return Ok(0);
                 }
 
-                let transaction_id = crate::next_mounted_commit_transaction_id(
-                    filesystem.state.generation,
-                    &filesystem.root.summary(),
-                )?;
+                let floor = Self::transaction_floor_above_retained_snapshots(&filesystem.state)?;
+                let ring_successor =
+                    crate::next_mounted_commit_transaction_id(floor, &filesystem.root.summary())?;
                 filesystem.root =
                     crate::persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                         &mut self.store,
                         &filesystem.state,
-                        transaction_id,
+                        crate::persistence::TransactionIdentity::VacantRingSuccessor(ring_successor),
                         self.filesystem.root_authentication_key,
                         &snapshot_rewrites,
                     )?
@@ -5236,6 +5227,13 @@ impl PoolDatasetOwner {
         &mut self,
         filesystem: &mut DeviceLifecycleFilesystemState,
     ) -> crate::Result<(BTreeMap<DatasetId, tidefs_pool_runtime::SnapshotRoot>, u64)> {
+        // A snapshot stores a filesystem transaction in its source dataset's
+        // keyspace. Its old transaction's successor slot can already hold a
+        // different retained or current root, so do not allocate from it.
+        let source_floor = Self::transaction_floor_above_retained_snapshots(&filesystem.state)?
+            .max(Self::after_lifecycle_transaction(
+                filesystem.root.transaction_id,
+            )?);
         let mut migrated = Vec::new();
         let mut total_replacements = 0_u64;
         for snapshot in &mut filesystem.snapshots {
@@ -5252,14 +5250,13 @@ impl PoolDatasetOwner {
                 snapshot.captured_state.dataset_id(),
                 &obsolete_manifests,
             )?;
-            let transaction_id = crate::next_mounted_commit_transaction_id(
-                snapshot.captured_state.generation,
-                &snapshot.captured_root.summary(),
-            )?;
-            let signed_root = crate::prepare_state_with_pool_at_transaction(
+            let floor = source_floor.max(Self::after_lifecycle_transaction(
+                snapshot.captured_root.transaction_id,
+            )?);
+            let signed_root = crate::persistence::prepare_vacant_snapshot_transaction(
                 self.store.pool_mut(),
                 &snapshot.captured_state,
-                transaction_id,
+                floor,
                 self.filesystem.root_authentication_key,
             )?;
             let root_bytes = crate::encoding::encode_root_commit(&signed_root);
@@ -26190,57 +26187,21 @@ impl PoolDatasetOwner {
         Ok(())
     }
 
-    fn next_absent_snapshot_source_transaction_id(
-        &self,
-        state: &FileSystemState,
-        transaction_floor: u64,
-    ) -> crate::Result<u64> {
-        let keyspace = crate::FilesystemObjectKeyspace::new(state.dataset_id());
-        let mut transaction_id = transaction_floor
-            .max(state.generation)
-            .max(crate::types::ROOT_COMMIT_MIN_TRANSACTION_ID);
+    fn after_lifecycle_transaction(id: u64) -> crate::Result<u64> {
+        id.checked_add(1).ok_or(FileSystemError::CorruptState {
+            reason: "device lifecycle transaction id space is exhausted",
+        })
+    }
 
-        loop {
-            let mut prospective_keys = BTreeSet::new();
-            prospective_keys.insert(keyspace.transaction_superblock(transaction_id));
-            prospective_keys.insert(keyspace.transaction_manifest(transaction_id));
-            for inode in state.inodes.values() {
-                prospective_keys.insert(keyspace.transaction_inode(transaction_id, inode.inode_id));
-                if inode.carries_child_namespace() {
-                    prospective_keys
-                        .insert(keyspace.transaction_directory(transaction_id, inode.inode_id));
-                }
-                if inode.is_file_like() {
-                    prospective_keys
-                        .insert(keyspace.transaction_extent_map(transaction_id, inode.inode_id));
-                }
-            }
-            for snapshot in state.snapshots.values() {
-                prospective_keys
-                    .insert(keyspace.transaction_snapshot(transaction_id, &snapshot.name));
-            }
-
-            let mut occupied = false;
-            for key in prospective_keys {
-                let receipt = self
-                    .store
-                    .pool()
-                    .placement_receipt_for_key(DeviceIoClass::Metadata, key)?;
-                let payload = self.store.pool().get(DeviceIoClass::Metadata, key)?;
-                if receipt.is_some() || payload.is_some() {
-                    occupied = true;
-                    break;
-                }
-            }
-            if !occupied {
-                return Ok(transaction_id);
-            }
-            transaction_id =
-                transaction_id
-                    .checked_add(1)
-                    .ok_or(FileSystemError::CorruptState {
-                        reason: "mounted snapshot transaction id space is exhausted",
-                    })?;
-        }
+    fn transaction_floor_above_retained_snapshots(state: &FileSystemState) -> crate::Result<u64> {
+        state
+            .snapshots
+            .values()
+            .filter(|snapshot| crate::snapshot::snapshot_record_retains_data(snapshot))
+            .try_fold(state.generation, |floor, snapshot| {
+                Ok(floor.max(Self::after_lifecycle_transaction(
+                    snapshot.root.transaction_id,
+                )?))
+            })
     }
 }
