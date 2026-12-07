@@ -308,10 +308,6 @@ does not claim the rest of the measured gap or add a new cache tier.
 
 ### Clustered block: durable recovery and write cost
 
-**Taken — release integration agent:** rerun the installed clustered ublk
-all-voter cut on the exact default package. This does not claim journal
-write-cost work, RDMA frame serving, or physical extent reuse.
-
 The voter now owns the labelled Pool in data mode. Its journal and authenticated
 peer stream bind the seed and volume geometry; control-only peers cannot join
 that domain. Reopen verifies the selected Pool data and compares the applied
@@ -352,7 +348,23 @@ This run used one 1,536 MiB member per voter for a 64 MiB volume. With
 192 MiB members, the CLI failed the 184th write before the cut and each
 member had allocated roughly 186 MiB. The append path stores a full 1 MiB
 chunk per write; the larger test members do not fix that amplification.
-Exact-package qualification and the performance comparison remain open.
+The matched OpenZFS performance comparison remains open.
+
+The default Nix package from `5670024d061b0f50c433de0ce17cd55b0b819aea`
+installed into a clean profile as `tidefsctl 0.421.0`. The CLI SHA-256 was
+`0258242dd2b3da693764acde178f9b389cdddf47e8bce0bda03d0bd67739e059`.
+The same 1,024-block machine-cut test passed with the installed binary:
+47.761 s to write and flush, 5.903 s to verify before the cut and 5.953 s to
+verify after all three voters reopened. The single returning voter could
+not grant an attachment. The [local cut](../validation/power-cut/README.md)
+also passed with that executable: FUSE rename and ublk flush recovered after
+abrupt stops and torn root writes, and the corrupt frame was refused.
+Console SHA-256: clustered
+`36c19e8824921bc2b631f9cf4175c283c0c617c74f78f03adaee13dac3eb10aa`;
+local `37b27963c1be9ebca8187eace9b85eec63914b9859a8a5f584868c8b8377c89f`.
+These checks cover this package and the named VM histories only. They do
+not qualify lost replies with this installed CLI, the remaining carrier
+matrix, physical power loss or the board.
 
 A voter can now check an existing ordinary Pool volume before opening its
 journal. The CLI test accepted a populated 64 MiB volume at the expected
@@ -1009,7 +1021,7 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 | #2713 | Opener-aware delegated stop landed in `d31538c7`; real ublk refused new I/O and held the successor until a separate opener closed. |
 | #2719 | **Taken — session nine:** wire the quorum-authorized RDMA frame source from tidefsctl. The source now distinguishes refusal before SEND from an uncertain provider post, which retains the grant. In two five-kernel RXE runs after leader loss, recall before post sent no RoCEv2 packets; in the other run a timed-out SEND kept the source pinned until it polled the same completion queue. The writer waited for both returns. Coordinate launcher integration with the installed canonical attach owner. This does not cover voter provisioning, writer attachment, or voter transport scheduling; physical RNICs remain unqualified. |
 | #2724 | Managed descriptor custody landed in `098ef91e`/`89937a32`; real ublk recalled a partial client before the successor read exact data. |
-| #2728 | Full CLI routes clustered ublk to the voter quorum. The 1,024-block machine cut passed with the Cargo-built CLI; repeat on the exact default package. |
+| #2728 | Full CLI routes clustered ublk to the voter quorum. The 1,024-block all-voter machine cut passed on the installed `5670024d0` default package. |
 | #2729 | Avoid rescanning all receipts on a monotonic Pool generation reservation |
 | #2735 | **Taken — session nine:** archived canonical candidate passed the 1,024-block readback before and after the all-voter kernel restart with bounded fresh-majority transport and typed RPC deadlines. Verify on the integrated carrier. Own transport/readcheck failure diagnosis, not canonical Pool provisioning, voter journal format, or installed writer attachment. |
 | #2737 | Numeric `block detach` refuses a quorum-managed ublk slot. Linux tests verify exact I/O after refusal, clean handoff, and successful numeric detach after the same slot is reused for an ordinary device. |
