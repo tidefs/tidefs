@@ -1,4 +1,4 @@
-# Local FUSE read progress during a held write barrier
+# Local FUSE read and write overlap
 
 Run this test only as root in a disposable Linux FUSE guest. It needs a
 normal dynamically linked `tidefsctl`, a C compiler, Python 3, `/dev/fuse`,
@@ -9,6 +9,7 @@ operator's mount as scratch.
 ```sh
 python3 validation/local-read-progress/run.py /path/to/tidefsctl /var/tmp same
 python3 validation/local-read-progress/run.py /path/to/tidefsctl /var/tmp child
+python3 validation/local-read-progress/run.py /path/to/tidefsctl /var/tmp child --read-first --require-overlap
 ```
 
 The fixture first commits exact content and exports normally. After a cold
@@ -19,8 +20,16 @@ process. The reader uses an aligned `O_DIRECT` read so neither a warm kernel
 page nor a blocked `open` or `close` can decide the outcome. The `child`
 case starts the read on a different FUSE session attached to the same Pool.
 
-The baseline prints `read blocked until release` in both cases. Add
-`--require-overlap` to require exact bytes before release, with the writer
-still waiting. Both modes also verify the new bytes after the real member
-barrier returns. This test does not simulate power loss or claim support for
-all direct I/O, degraded, or same-file concurrency cases.
+In the default (write-first) order, both cases still print `read blocked
+until release`: the reader needs the owner to select and authorize its range.
+
+With `--read-first`, the interposer instead holds the first payload-sized
+positioned read on that member. In the `child` case, the parent mount can now
+write and complete `fsync` while the child read is still held. The baseline
+prints `write blocked until release`; the fixed build prints `write completed
+during stall`. Both directions verify exact bytes. `--require-overlap` fails
+if the unrelated operation does not complete before release.
+
+The read-first case covers plain, multi-chunk direct reads on an independently
+attached child of a single-raw-member Pool. It does not simulate power loss or
+qualify same-session, same-file, transformed, or degraded I/O.

@@ -223,13 +223,25 @@ The [held member barrier regression](../validation/local-read-progress/README.md
 reproduced the wait on release build `08b2f32f9`: an unrelated cold direct
 read waited both on the same FUSE session and on a child session on the
 same Pool. Both readers returned exact bytes after the writer's barrier was
-released. Independent read progress is not implemented yet.
+released. A reader still needs the Pool lock to select and authorize its range.
 
 An experimental direct-read lane copied validated encoded bytes under the
 Pool lock and decoded them after releasing it. Matched Zstd and LZ4 reads
 returned exact bytes, but 512 KiB Zstd reads regressed at the median (2.8 to
 7.6 ms) and LZ4 p95 regressed (22 to 51 ms). That prototype did not remove
 the blocked member-read dependency and is not shipped.
+
+After selecting the range under the owner lock, eligible plain direct reads
+on independently attached children now do member I/O on a two-worker read
+lane. One bounded lease per single-raw-member Pool prevents physical reuse
+until those reads complete; it does not stop appends. A held child read no
+longer stops an unrelated parent write from completing its real member
+barrier. Reversing the order still blocks the child's read selection. In
+three matched runs of 512 KiB reads (`08d8f1241` vs. `75a7e5e50`), median
+run p50 was 42.1 vs. 39.5 ms and p95 was 123.2 vs. 124.8 ms. The runs
+varied substantially; this is overlap evidence, not OpenZFS parity or a
+general read performance claim. Same-session, transformed and degraded
+reads stay on their existing paths.
 
 The complete-file write lane now grows from eligible chunk demand under
 `perf.write-workers` (durable Pool property, default four) and
