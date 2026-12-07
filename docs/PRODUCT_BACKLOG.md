@@ -348,9 +348,18 @@ reached 0.389/0.406/0.366 MiB/s versus OpenZFS at 1.203/1.174/1.396 MiB/s.
 Median p95 was 14.4 versus 10.1 ms. The candidate still misses parity. The
 kernel cut followed a clean holder return, not an interrupted append. In the
 storage test, a boundary that persisted ahead of its bytes fenced the voter
-instead of reopening a shorter history. Qualify an interrupted append on
-the integrated carrier, including whether the surviving voters can form a
-majority; do not turn a damaged boundary into an older vote.
+instead of reopening a shorter history.
+
+A separate five-kernel run on `1ffd187d` injected that ordering on one
+voter: it withheld one 8 KiB journal record, synced the selector, and killed
+the voter kernel before the sync could return to Raft. The other two voters
+acknowledged the writer's original 4 KiB write. After restarting on the same
+members, the damaged voter refused before listening and a successor on Linux
+ublk verified the new block and an older guard. Offline inspection found the
+record zeroed only on the damaged voter, whose selector still named it.
+This shows one damaged voter need not stop service. It does not show that a
+majority can reopen after simultaneous damage, or qualify the installed
+carrier. Do not recover a damaged voter by selecting an older vote.
 
 ## Work carried forward
 
