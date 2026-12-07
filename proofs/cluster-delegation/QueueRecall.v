@@ -53,3 +53,20 @@ Proof. intro H. rewrite H. assert (forall x,retired_attempt x ->
 Theorem withdrawal_after_issue_identifies_same_grant p g :
  queue_step p Withdraw = Issued g <-> p=Issued g.
 Proof. destruct p; simpl; intuition congruence. Qed.
+
+(* The launcher admits the kernel attachment only from a grant reply while
+   still waiting. On stop it performs withdrawal; an issued serial learned
+   by withdrawal is used only to return an unused grant. A missing reply
+   authorizes nothing, even when a queue or activation committed. *)
+Inductive launcher_reply := LiveOffer (g:nat) | WaitingTicket | Refused |
+                            Withdrawn | HistoricalSerial (g:nat) | Missing.
+Definition attach_after_response stopping reply :=
+ match stopping,reply with false,LiveOffer g => Some g | _,_ => None end.
+Theorem handoff_attachment_needs_live_offer stopping reply grant :
+ attach_after_response stopping reply = Some grant ->
+ stopping=false /\ reply=LiveOffer grant.
+Proof. destruct stopping,reply; simpl; try discriminate. intros [= <-]; auto. Qed.
+Theorem handoff_withdrawal_cannot_attach stopping phase historical :
+ queue_step phase Withdraw = Issued historical ->
+ phase = Issued historical /\ attach_after_response stopping (HistoricalSerial historical) = None.
+Proof. intro H. split; [now apply withdrawal_after_issue_identifies_same_grant|now destruct stopping]. Qed.

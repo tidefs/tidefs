@@ -1,19 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! The holder never imports Pool media. Its sole consumer endpoint owns a
 //! verified direct ublk descriptor, and a clean device close alone is not a return.
-use super::super::quorum_holder::{acquire, return_grant, Credential, PeerConfig, Quorum};
+use super::super::quorum_holder::{
+    acquire, return_grant, return_serial, route, Credential, PeerConfig, Quorum,
+};
 use crate::commands::cluster::quorum::read_der;
 use serde::Deserialize;
 use std::{
     io,
     num::NonZeroU64 as Nz,
     path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
 };
 use tidefs_block_volume_adapter_daemon::{
     delegated_device::ManagedEndpoint, signal_shutdown::install_signal_shutdown_thread,
 };
-use tidefs_delegation_rpc::Access;
+use tidefs_delegation_rpc::{Access, GrantOffer, Holder};
+use tidefs_pool_log::write_rpc::{Client, QueueResult};
+use tokio::time::{sleep, timeout_at, Instant};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,7 +38,7 @@ struct WriterConfig {
     socket: PathBuf,
 }
 
-pub(super) fn attach(target: &str, path: &Path) -> Result<(), String> {
+pub(super) fn attach(target: &str, path: &Path, handoff: Option<u64>) -> Result<(), String> {
     let result = (|| {
         let config: WriterConfig = serde_json::from_slice(&read_der(path, true)?)?;
         let quorum = Quorum {
@@ -58,7 +66,15 @@ pub(super) fn attach(target: &str, path: &Path) -> Result<(), String> {
             .map_err(io::Error::other)?;
         let result = (|| {
             let (client, holder) = owner.start()?;
-            let (id, offer) = rt.block_on(acquire(&client, &holder, Access::Write, 1))?;
+            let (id, offer) = match handoff {
+                None => rt.block_on(acquire(&client, &holder, Access::Write, 1))?,
+                Some(seconds) => rt.block_on(wait_for_handoff(
+                    &client,
+                    &holder,
+                    &shutdown,
+                    Duration::from_secs(seconds),
+                ))?,
+            };
             endpoint.run_writer(&client, &holder, offer, id, shutdown)?;
             let committed = rt.block_on(return_grant(&client, &holder, offer, id))?;
             eprintln!("cluster block attach: writer grant returned at committed index {committed}");
@@ -68,6 +84,102 @@ pub(super) fn attach(target: &str, path: &Path) -> Result<(), String> {
         result
     })();
     result.map_err(|e: io::Error| e.to_string())
+}
+
+async fn wait_for_handoff(
+    client: &Client,
+    holder: &Holder,
+    stop: &AtomicBool,
+    budget: Duration,
+) -> io::Result<(u64, GrantOffer)> {
+    const POLL: Duration = Duration::from_millis(100);
+    const CLEANUP: Duration = Duration::from_secs(12);
+    let deadline = Instant::now() + budget;
+    let mut slot = 1;
+    let mut ticket = None;
+    let waiting = async {
+        loop {
+            if stop.load(Ordering::Acquire) {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            // Every retry, including an interrupted attempt, uses the same
+            // sequence and enrollment. Only a granted offer admits ublk.
+            match route(slot, async |id| {
+                client.queue_writer(id, holder, Nz::MIN).await
+            })
+            .await
+            {
+                Ok((id, QueueResult::Granted(offer))) => return Ok((id, offer)),
+                Ok((id, QueueResult::Waiting(t))) => {
+                    slot = id;
+                    if ticket.is_none() {
+                        eprintln!("cluster block attach: queued writer ticket {t}; waiting for grant returns");
+                        ticket = Some(t);
+                    }
+                }
+                Ok((_, QueueResult::Busy)) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "another writer owns the queue",
+                    ))
+                }
+                Ok((_, _)) => {
+                    return Err(io::Error::other("writer handoff attempt is no longer live"))
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::InvalidInput
+                            | io::ErrorKind::InvalidData
+                            | io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    return Err(e)
+                }
+                Err(_) => (),
+            }
+            sleep(POLL).await;
+        }
+    };
+    let (refusal, unused) = match timeout_at(deadline, waiting).await {
+        Ok(Ok((id, offer))) if !stop.load(Ordering::Acquire) => return Ok((id, offer)),
+        Ok(Ok((id, offer))) => (
+            io::Error::from(io::ErrorKind::Interrupted),
+            Some((id, offer.serial)),
+        ),
+        Ok(Err(e)) => (e, None),
+        Err(_) => (io::Error::from(io::ErrorKind::TimedOut), None),
+    };
+    let cleanup = async {
+        if let Some((id, serial)) = unused {
+            return_serial(client, holder, serial, id).await?;
+            return Ok("unused grant returned");
+        }
+        // A final lost reply might have created a ticket or issued this grant.
+        // Withdraw the same sequence, never a new attempt or another ticket.
+        let (id, outcome) = route(slot, async |id| {
+            client.withdraw_writer(id, holder, Nz::MIN).await
+        })
+        .await?;
+        match outcome {
+            QueueResult::Cancelled => Ok("withdrawal committed"),
+            QueueResult::Issued(serial) => {
+                return_serial(client, holder, serial, id).await?;
+                Ok("unused grant returned")
+            }
+            QueueResult::Busy => Ok("attempt refused as busy"),
+            _ => Err(io::Error::other("unexpected withdrawal decision")),
+        }
+    };
+    let cleanup = tokio::time::timeout(CLEANUP, cleanup).await;
+    let status = match cleanup {
+        Ok(Ok(status)) => status.to_owned(),
+        Ok(Err(err)) => format!("withdrawal or return unconfirmed: {err}"),
+        Err(_) => "withdrawal or return unconfirmed: timed out".to_owned(),
+    };
+    Err(io::Error::other(format!(
+        "writer handoff refused: {refusal}; {status}; no device attached"
+    )))
 }
 
 #[derive(Deserialize)]

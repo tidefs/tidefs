@@ -202,6 +202,13 @@ The socket tests additionally delay an actual grant reply through a committed
 return, and reopen three voter stores after discarding both a waiting reply
 and a withdrawal acknowledgement.
 
+`handoff_attachment_needs_live_offer` models the CLI accepting only a live
+queue grant before stopping. `handoff_withdrawal_cannot_attach` distinguishes
+a historical serial returned by withdrawal from authority to attach a device.
+These checks assume the RPC authenticates replies and the launcher stops
+retrying the original queue on withdrawal. The cross-kernel ublk gate tests
+recall of both live RXE endpoints and withdrawal with a pinned source.
+
 `RecallWorker.v` models an observer for one grant. Pauses and inconclusive
 polls preserve its state. A newer drained permit cannot regress the recall
 index, term or configuration. A report names an exact committed return from

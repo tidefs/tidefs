@@ -216,10 +216,18 @@ pub(super) async fn return_grant(
     offer: GrantOffer,
     first: u64,
 ) -> io::Result<u64> {
-    let (id, permit) = route(first, async |id| {
-        client.prepare_return(id, h, offer.serial).await
-    })
-    .await?;
+    return_serial(client, h, offer.serial, first).await
+}
+
+/// During withdrawal, an already-issued grant can be returned without an
+/// installed offer: this activation never attached a device or began I/O.
+pub(super) async fn return_serial(
+    client: &Client,
+    h: &Holder,
+    grant: Nz,
+    first: u64,
+) -> io::Result<u64> {
+    let (id, permit) = route(first, async |id| client.prepare_return(id, h, grant).await).await?;
     let permit =
         permit.ok_or_else(|| io::Error::other("holder has not drained; grant not returned"))?;
     let (_, committed) = route(id, async |id| client.finish_return(id, &permit).await).await?;

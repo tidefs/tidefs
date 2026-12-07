@@ -112,6 +112,11 @@ pub enum BlockCommand {
         #[cfg(feature = "cluster")]
         #[arg(long, requires = "cluster", value_name = "PATH")]
         cluster_config: Option<PathBuf>,
+
+        /// Request recall and wait up to this many seconds for all grants to return.
+        #[cfg(feature = "cluster")]
+        #[arg(long, requires = "cluster", value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=600))]
+        handoff_timeout: Option<u64>,
     },
 
     /// Attach a fresh managed read-only clustered volume; cold blocks require native RDMA.
@@ -212,6 +217,8 @@ pub fn handle_block(cmd: BlockCommand) {
             cluster,
             #[cfg(feature = "cluster")]
             cluster_config,
+            #[cfg(feature = "cluster")]
+            handoff_timeout,
         } => {
             #[cfg(feature = "cluster")]
             if cluster {
@@ -219,6 +226,7 @@ pub fn handle_block(cmd: BlockCommand) {
                 if let Err(e) = quorum::attach(
                     &target,
                     cluster_config.as_deref().expect("required by clap"),
+                    handoff_timeout,
                 ) {
                     eprintln!("tidefsctl block attach: {e}");
                     process::exit(1);
