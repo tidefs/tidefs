@@ -827,6 +827,42 @@ fn create_mounts_and_unqualified_inventory_follows_live_owners() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_owner_process_label_names_the_pool() {
+    let work = tempfile::tempdir().unwrap();
+    let mut automatic = Pool::new(work.path(), "process-title-long");
+    let created = json(automatic.create().arg("--mountpoint").arg(&automatic.mount));
+    let pid = created["owner_pid"].as_u64().unwrap();
+    let args = fs::read(format!("/proc/{pid}/cmdline")).unwrap();
+    assert_eq!(
+        args.split(|&byte| byte == 0).next().unwrap(),
+        format!("tidefsd {}", automatic.name).as_bytes(),
+    );
+    assert_eq!(
+        fs::read_to_string(format!("/proc/{pid}/comm")).unwrap(),
+        format!("tidefsd {}\n", &automatic.name[..7]),
+    );
+    automatic.export();
+
+    let mut manual = Pool::new(work.path(), "process-title-short");
+    manual.name = format!("t{:06x}", std::process::id());
+    json(manual.create().arg("--no-mount"));
+    manual.mount_again(&[]);
+    let pid = manual.child.as_ref().unwrap().id().to_string();
+    let label = success(
+        Command::new("ps")
+            .args(["-p", &pid, "-o", "comm="])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        String::from_utf8(label).unwrap().trim(),
+        format!("tidefsd {}", manual.name),
+    );
+    manual.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "names");
