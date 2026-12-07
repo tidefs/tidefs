@@ -21777,6 +21777,21 @@ mod tests {
     }
 
     #[test]
+    fn map_errno_distinguishes_pool_capacity_refusal_from_uncertain_publication() {
+        let capacity = FileSystemError::from(PoolRuntimeError::Store(StoreError::NoSpace));
+        assert_eq!(map_errno(&capacity), Errno::ENOSPC);
+        let physical = FileSystemError::from(PoolRuntimeError::PhysicalNoSpace {
+            requested_bytes: 4096,
+            available_bytes: 0,
+        });
+        assert_eq!(map_errno(&physical), Errno::ENOSPC);
+        let uncertain = FileSystemError::from(PoolRuntimeError::PublicationOutcomeUncertain(
+            StoreError::NoSpace,
+        ));
+        assert_eq!(map_errno(&uncertain), Errno::EIO);
+    }
+
+    #[test]
     fn map_errno_converts_store_nospace_to_enospc() {
         // StoreError::NoSpace wrapped as FileSystemError::Store must map to
         // ENOSPC, not EIO. This is the key fix for issue #4957.
