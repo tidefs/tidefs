@@ -92,6 +92,15 @@ impl JoinedMember {
         Ok(member)
     }
 
+    pub(crate) fn install_free_slots(&mut self, slots: Vec<u64>) -> Result<(), Error> {
+        self.require_writer()?;
+        if !self.session.drained() {
+            self.fence();
+            return Err(Error::ReceiptUnavailable);
+        }
+        self.session.writer.recycled = slots;
+        Ok(())
+    }
     pub(crate) fn fence(&mut self) {
         self.session.writer.fenced = true;
     }

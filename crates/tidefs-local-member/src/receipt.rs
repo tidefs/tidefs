@@ -71,7 +71,8 @@ pub struct ReceiptSession {
 }
 
 /// Trusted host binding. Not a media receipt. The file adapter admits one
-/// fixed topology (generation 1), one 4 KiB extent and no allocation reuse.
+/// fixed topology (placement generation 1) and a 4 KiB extent. The separate
+/// allocation generation in the physical placement is bound to the exact write.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WriteBinding {
     pub session: NonZeroU64,

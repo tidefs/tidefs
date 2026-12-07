@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Single-member, append-only allocation. No reclamation,
-//! snapshots or intent replay. Reject trees outside the supported leaf profile.
+//! Single-member, bounded leaf profile. Format 1 appends; format 2 can reuse
+//! verified unreferenced slots. No snapshots or intent replay in this carrier.
 use crate::leaf::{decode_ref, push_ref, u64_at, Tree};
 use crate::receipt::JoinedMember;
 use crate::{
@@ -405,13 +405,18 @@ struct Walk<'a> {
     frontier: u64,
     seen: BTreeSet<u64>,
     previous: &'a BTreeSet<u64>,
+    generation: NonZeroU64,
     previous_frontier: u64,
     retained: &'a mut Retained,
 }
 impl Walk<'_> {
     fn live(&mut self, p: FramePlacement) -> Result<(), Error> {
         if p.offset >= self.frontier
-            || (p.offset < self.previous_frontier && !self.previous.contains(&p.offset))
+            || !self.reader.layout.accepts(&p)
+            || (p.offset < self.previous_frontier
+                && !self.previous.contains(&p.offset)
+                && !(self.reader.layout.format.supports_reuse()
+                    && p.allocation_generation == self.generation))
             || !self.seen.insert(p.offset)
         {
             return Err(Error::InvalidAllocation);
@@ -566,8 +571,15 @@ impl MemberReader {
         scanned: &crate::root::RetainedRoots,
         usage: CatalogUse,
     ) -> Result<(PoolView<'_>, Retirements), Error> {
+        self.walk_marked(scanned, usage, &mut Retained::default())
+    }
+    fn walk_marked(
+        &self,
+        scanned: &crate::root::RetainedRoots,
+        usage: CatalogUse,
+        retained: &mut Retained,
+    ) -> Result<(PoolView<'_>, Retirements), Error> {
         let mut retired = Retirements::new();
-        let mut retained = Retained::default();
         let mut frontier = LABEL_AREA_BYTES;
         let mut previous = BTreeSet::new();
         let mut view: Option<PoolView<'_>> = None;
@@ -582,7 +594,8 @@ impl MemberReader {
                 previous: &previous,
                 previous_frontier: frontier,
                 seen: BTreeSet::new(),
-                retained: &mut retained,
+                generation: root.stamp.generation,
+                retained,
             };
             let (catalog, mut records) = walk.catalog(root, usage)?;
             if let Some(prior) = &view {
@@ -684,6 +697,8 @@ impl PendingTakeover {
         let mut writer = join(FreshMember {
             member,
             next,
+            recycled: Vec::new(),
+            spent_at: None,
             head: Some((root.stamp, root.roots)),
             fenced: false,
             owner_pid: std::process::id(),
@@ -749,6 +764,13 @@ impl LocalPool {
         id: MemberIdentity,
         expected_digest: [u8; 32],
     ) -> Result<(RootStamp, usize), Error> {
+        Self::repair_labeled(path, id, expected_digest).map(|(r, n)| (r.stamp, n))
+    }
+    pub fn repair_labeled(
+        path: &Path,
+        id: MemberIdentity,
+        expected_digest: [u8; 32],
+    ) -> Result<(crate::LabeledRoot, usize), Error> {
         let expectation = RootExpectation {
             minimum_generation: 0,
             expected_digest: Some(expected_digest),
@@ -768,12 +790,24 @@ impl LocalPool {
         inspect()
             .and_then(|(after, stamp)| {
                 after.check_repair(&before)?;
-                Ok((stamp, repaired))
+                Ok((
+                    crate::LabeledRoot {
+                        stamp,
+                        format: member.format(),
+                    },
+                    repaired,
+                ))
             })
             .map_err(|e| before.incomplete_repair(repaired, e))
     }
     pub fn create_new(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
-        Self::create_using(path, id, size, JoinedMember::new)
+        Self::create_using(
+            path,
+            id,
+            size,
+            crate::MemberFormat::AppendOnly,
+            JoinedMember::new,
+        )
     }
 
     /// Initialize a fresh file pool using an exclusively owned synchronous
@@ -785,24 +819,36 @@ impl LocalPool {
         size: u64,
         port: Box<dyn crate::FileJoinPort>,
     ) -> Result<Self, Error> {
-        Self::create_using(path, id, size, |writer| {
+        Self::create_using(path, id, size, crate::MemberFormat::AppendOnly, |writer| {
             JoinedMember::with_port(writer, port)
         })
     }
 
+    /// Create a new opt-in member. No conversion of an existing inode.
+    pub fn create_reclaimable(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
+        Self::create_using(
+            path,
+            id,
+            size,
+            crate::MemberFormat::Reclaimable,
+            JoinedMember::new,
+        )
+    }
     fn create_using(
         path: &Path,
         id: MemberIdentity,
         size: u64,
+        format: crate::MemberFormat,
         join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
     ) -> Result<Self, Error> {
         // Check before creating anything; three root leaves are mandatory.
-        super::Layout::new(size)?;
+        let mut layout = super::Layout::new(size)?;
+        layout.format = format;
         if size < 2 * LABEL_AREA_BYTES + 3 * BLOCK {
             return Err(Error::NoSpace);
         }
         let mut p = Self {
-            member: join(FreshMember::create_new(path, id, size)?)?,
+            member: join(FreshMember::create_with_layout(path, id, layout)?)?,
             catalog: Catalog::new(),
             handles: OpenFiles::default(),
         };
@@ -811,6 +857,9 @@ impl LocalPool {
             generation: NonZeroU64::MIN,
         })?;
         Ok(p)
+    }
+    pub fn format(&self) -> crate::MemberFormat {
+        self.member.reader().format()
     }
     /// Borrow the current verified view without acquiring a competing shared lock.
     pub fn view(&self) -> Result<PoolView<'_>, Error> {
@@ -854,6 +903,15 @@ impl LocalPool {
         id: DatasetId,
         new: DatasetSpec,
     ) -> Result<RootStamp, Error> {
+        Self::create_dataset_labeled(path, member, expectation, id, new).map(|r| r.stamp)
+    }
+    pub fn create_dataset_labeled(
+        path: &Path,
+        member: MemberIdentity,
+        expectation: impl Into<RootExpectation>,
+        id: DatasetId,
+        new: DatasetSpec,
+    ) -> Result<crate::LabeledRoot, Error> {
         let (mut writer, ()) = Self::import_checked(
             path,
             member,
@@ -865,7 +923,10 @@ impl LocalPool {
             DatasetSpec::Filesystem => w.create_filesystem(id),
             DatasetSpec::Volume { capacity } => w.create_volume(id, capacity),
         })?;
-        writer.confirm_creation(published, id, new)
+        let format = writer.member.reader().format();
+        writer
+            .confirm_creation(published, id, new)
+            .map(|stamp| crate::LabeledRoot { stamp, format })
     }
 
     // Called only after verified takeover. Capture its acknowledged stamp before
@@ -992,9 +1053,45 @@ impl LocalPool {
         })();
         result.inspect_err(|_| self.member.fence())
     }
+    /// Mark every retained descriptor and live file handle under the exclusive
+    /// writer. The grant is volatile, bounded, and cannot be replayed after loss.
+    pub fn reclaim_live_frames(&mut self, limit: u16) -> Result<usize, Error> {
+        self.member.require_writer()?;
+        let reader = self.member.reader();
+        if !reader.layout.format.supports_reuse() {
+            return Err(Error::UnsupportedAllocationGeneration);
+        }
+        let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+        if self.member.recycled.len() >= usize::from(limit) || self.member.spent_at == Some(stamp) {
+            return Ok(self.member.recycled.len());
+        }
+        let marked = (|| {
+            let scanned = reader.retained_roots(stamp.generation.get())?;
+            let mut retained = Retained::default();
+            let (view, _) = reader.walk_marked(&scanned, CatalogUse::Ordinary, &mut retained)?;
+            verify_held_tip(RecoveredRoot { stamp, roots }, view.root, view.pairs)?;
+            if view.first_free != self.member.next
+                || !crate::root::may_rotate(stamp.generation, &view.pairs)
+            {
+                return Err(Error::InvalidAllocation);
+            }
+            let pinned = self.handles.pinned_offsets().collect::<BTreeSet<_>>();
+            Ok((LABEL_AREA_BYTES..view.first_free)
+                .step_by(BLOCK as usize)
+                .filter(|s| include!("eligible.in"))
+                .take(usize::from(limit))
+                .collect::<Vec<_>>())
+        })();
+        let mut slots = marked.inspect_err(|_| self.member.fence())?;
+        slots.reverse();
+        self.member.install_free_slots(slots)?;
+        Ok(self.member.recycled.len())
+    }
     fn reserve(&self, frames: u64) -> Result<(), Error> {
         self.member.require_writer()?;
-        if frames > (self.member.member.layout.backup() - self.member.next) / BLOCK {
+        if frames.saturating_sub(self.member.recycled.len() as u64)
+            > (self.member.member.layout.backup() - self.member.next) / BLOCK
+        {
             Err(Error::NoSpace)
         } else {
             Ok(())
@@ -1018,7 +1115,13 @@ impl LocalPool {
                 &Tree::Lifecycle.encode(&[])?,
             )?,
         };
-        let free = encode_allocator(self.member.next + BLOCK, self.member.member.layout.backup())?;
+        let after = self.member.next
+            + if self.member.recycled.is_empty() {
+                BLOCK
+            } else {
+                0
+            };
+        let free = encode_allocator(after, self.member.member.layout.backup())?;
         let allocator = self
             .member
             .persist_frame(PoolTree::Allocator.key(pool, g), &free)?;
@@ -1247,6 +1350,9 @@ pub struct AttachedVolume {
     capacity: u64,
 }
 impl AttachedVolume {
+    pub fn reclaim_live_frames(&mut self, limit: u16) -> Result<usize, Error> {
+        self.owner.reclaim_live_frames(limit)
+    }
     pub const MAX_IO_BYTES: usize = MAX_IO;
     pub fn open(
         path: &Path,

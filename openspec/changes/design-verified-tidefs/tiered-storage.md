@@ -125,3 +125,26 @@ the member. A stale or bad response cannot supply zeros, mix old and new rows,
 or bypass a failed binding check. Detach counts used remote frames and unused
 or failed probes separately. `RemoteRead.v` emits the response and completion
 guards; it assumes the canonical frame verifier and the writer’s root checks.
+
+### Live member-slot reuse (userspace, format 2)
+
+`pool create --canonical-member … --member-bytes … --file-devices --reclaimable`
+creates a **new** format-2 member. Omitting `--reclaimable` still creates the
+append-only format. There is no in-place conversion. Both identity sectors must
+agree. Neither format identification nor a free-space report grants a slot.
+
+The exclusive pool owner can mark slots with `reclaim_live_frames(limit)` while
+its volume and file handles remain open. It walks every retained root, verifies
+the held tip and rotation preconditions, and excludes detached file descriptions.
+`SlotReuse.v` emits the exclusion rule. A grant is volatile, bounded by `limit`,
+and never derived from pack or S3 receipts. Losing the owner loses its grants.
+The ordinary Join writes and verifies each reused slot before root publication;
+its allocation generation matches the new frame revision. Spending a prefix slot
+does not rewind the append frontier. Unknown I/O or Join completion fences the
+writer. This step reuses fixed-size member slots; it does not shrink the member
+file or extend its address space.
+
+The current mark is synchronous and the caller must retry an allocation that
+failed. Block-export pressure scheduling, snapshots, native-kernel reuse and
+cluster handoff are separate integration steps; an opt-in label does not enable
+them. Recovery at torn descriptor boundaries is tested separately from live churn.
