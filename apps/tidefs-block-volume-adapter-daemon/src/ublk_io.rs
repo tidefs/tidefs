@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+mod descriptor_window;
+
 use tidefs_block_volume_adapter_core::{
-    BlockRangeRecord, BlockVolumeDurabilityClass, BlockVolumeGeometryRecord,
-    BlockVolumeRequestClass,
+    BlockVolumeDurabilityClass, BlockVolumeGeometryRecord, BlockVolumeRequestClass,
 };
 use tidefs_ublk_abi::{
     UblkSrvIoDesc, UBLK_IO_F_FUA, UBLK_IO_OP_DISCARD, UBLK_IO_OP_FLUSH, UBLK_IO_OP_READ,
@@ -9,8 +10,6 @@ use tidefs_ublk_abi::{
     UBLK_IO_OP_ZONE_APPEND, UBLK_IO_OP_ZONE_CLOSE, UBLK_IO_OP_ZONE_FINISH, UBLK_IO_OP_ZONE_OPEN,
     UBLK_IO_OP_ZONE_RESET, UBLK_IO_OP_ZONE_RESET_ALL,
 };
-
-use crate::LINUX_SECTOR_SIZE_BYTES;
 
 pub const DEMO_BUFFER_ADDR: u64 = 0x1000_0000;
 const SUPPORTED_RAW_FLAGS: u32 = UBLK_IO_F_FUA;
@@ -40,7 +39,7 @@ const fn descriptor_class(
     }
 }
 
-const fn classify_descriptor(
+fn classify_descriptor(
     descriptor: UblkSrvIoDesc,
 ) -> Result<UblkDescriptorClass, UblkIoDescriptorError> {
     match descriptor.op() {
@@ -52,7 +51,18 @@ const fn classify_descriptor(
             true,
         )),
         UBLK_IO_OP_WRITE => {
-            let durability_class = if descriptor.op_flags & UBLK_IO_F_FUA != 0 {
+            use tidefs_block_volume_adapter_ublk_control_runtime::write_route::{route, Route};
+            let fua = descriptor.op_flags & UBLK_IO_F_FUA != 0;
+            let data = match route(
+                descriptor.count_or_zones == 0,
+                fua,
+                descriptor.start_sector == 0,
+            ) {
+                Route::Barrier => false,
+                Route::Ordinary if descriptor.count_or_zones != 0 => true,
+                _ => return Err(UblkIoDescriptorError::ZeroLengthDataOperation),
+            };
+            let durability_class = if fua {
                 BlockVolumeDurabilityClass::FuaRequired
             } else {
                 BlockVolumeDurabilityClass::None
@@ -60,9 +70,9 @@ const fn classify_descriptor(
             Ok(descriptor_class(
                 BlockVolumeRequestClass::Write,
                 durability_class,
-                true,
-                true,
-                true,
+                data,
+                data,
+                data,
             ))
         }
         UBLK_IO_OP_FLUSH => Ok(descriptor_class(
@@ -96,35 +106,6 @@ const fn classify_descriptor(
         | UBLK_IO_OP_REPORT_ZONES => Err(UblkIoDescriptorError::UnsupportedZonedOperation),
         _ => Err(UblkIoDescriptorError::UnsupportedOperation),
     }
-}
-
-fn project_range(
-    geometry: BlockVolumeGeometryRecord,
-    descriptor: UblkSrvIoDesc,
-) -> Result<BlockRangeRecord, UblkIoDescriptorError> {
-    let sectors_per_block = geometry.block_size_bytes / LINUX_SECTOR_SIZE_BYTES;
-    if sectors_per_block == 0 {
-        return Err(UblkIoDescriptorError::BlockSizeBelowLinuxSector);
-    }
-    let start_sector = usize::try_from(descriptor.start_sector)
-        .map_err(|_| UblkIoDescriptorError::RangeOverflow)?;
-    let sector_count = usize::try_from(descriptor.count_or_zones)
-        .map_err(|_| UblkIoDescriptorError::RangeOverflow)?;
-    if sector_count == 0 {
-        return Err(UblkIoDescriptorError::ZeroLengthDataOperation);
-    }
-    if start_sector % sectors_per_block != 0 || sector_count % sectors_per_block != 0 {
-        return Err(UblkIoDescriptorError::SectorRangeNotBlockAligned);
-    }
-    let start_block = start_sector / sectors_per_block;
-    let block_count = sector_count / sectors_per_block;
-    let end_block = start_block
-        .checked_add(block_count)
-        .ok_or(UblkIoDescriptorError::RangeOverflow)?;
-    if end_block > geometry.block_count {
-        return Err(UblkIoDescriptorError::OutOfRange);
-    }
-    Ok(BlockRangeRecord::new(start_block, block_count))
 }
 
 pub const fn io_desc(
@@ -196,10 +177,8 @@ impl UblkIoDescriptorError {
 /// and returns the byte count (for reads and writes) or unit for
 /// non-data operations.
 ///
-/// # Safety
-///
-/// The caller must ensure `dst` or `src` buffer lifetimes outlive
-/// the I/O operation.
+/// Data operations borrow only the descriptor-sized prefix. If the slice is
+/// too small, dispatch returns before issuing I/O or flushing a FUA write.
 pub fn dispatch_ublk_io_descriptor(
     dispatcher: &mut crate::ublk_io_uring::UblkIoUringDispatcher,
     descriptor: UblkSrvIoDesc,
@@ -219,28 +198,24 @@ pub fn dispatch_ublk_io_descriptor(
     }
 
     let range = if class.expects_range {
-        let block_range = project_range(geometry, descriptor)?;
-        let range_bytes = block_range
-            .block_count
-            .checked_mul(geometry.block_size_bytes)
-            .ok_or(UblkIoDispatchError::RangeByteOverflow)?;
-        Some((block_range, range_bytes))
+        Some(crate::block_projection::project(
+            geometry.block_size_bytes,
+            geometry.block_count,
+            descriptor.start_sector,
+            descriptor.count_or_zones,
+        )?)
     } else {
-        if descriptor.start_sector != 0 || descriptor.count_or_zones != 0 {
-            return Err(UblkIoDispatchError::RangeOnFlush);
-        }
         None
     };
 
     match class.request_class {
         BlockVolumeRequestClass::Read => {
-            let (range, range_bytes) = range.ok_or(UblkIoDispatchError::MissingRange)?;
-            let dst = src_or_dst.ok_or(UblkIoDispatchError::MissingBuffer)?;
-            let byte_offset = (range.start_block as u64)
-                .checked_mul(geometry.block_size_bytes as u64)
-                .ok_or(UblkIoDispatchError::RangeByteOverflow)?;
+            let span = range.ok_or(UblkIoDispatchError::MissingRange)?;
+            let range_bytes =
+                usize::try_from(span.len).map_err(|_| UblkIoDispatchError::RangeByteOverflow)?;
+            let dst = descriptor_window::borrow(src_or_dst, range_bytes)?;
             let n = dispatcher
-                .read_at(byte_offset, dst)
+                .read_at(span.offset, dst)
                 .map_err(UblkIoDispatchError::IoUring)?;
             if n < range_bytes {
                 return Err(UblkIoDispatchError::ShortRead {
@@ -250,14 +225,19 @@ pub fn dispatch_ublk_io_descriptor(
             }
             Ok(n)
         }
+        BlockVolumeRequestClass::Write if !class.expects_range => {
+            dispatcher
+                .flush_write_barrier()
+                .map_err(UblkIoDispatchError::IoUring)?;
+            Ok(0)
+        }
         BlockVolumeRequestClass::Write => {
-            let (range, range_bytes) = range.ok_or(UblkIoDispatchError::MissingRange)?;
-            let src = src_or_dst.ok_or(UblkIoDispatchError::MissingBuffer)?;
-            let byte_offset = (range.start_block as u64)
-                .checked_mul(geometry.block_size_bytes as u64)
-                .ok_or(UblkIoDispatchError::RangeByteOverflow)?;
+            let span = range.ok_or(UblkIoDispatchError::MissingRange)?;
+            let range_bytes =
+                usize::try_from(span.len).map_err(|_| UblkIoDispatchError::RangeByteOverflow)?;
+            let src = descriptor_window::borrow(src_or_dst, range_bytes)?;
             let n = dispatcher
-                .write_at(byte_offset, src)
+                .write_at(span.offset, src)
                 .map_err(UblkIoDispatchError::IoUring)?;
             if n < range_bytes {
                 return Err(UblkIoDispatchError::ShortWrite {
@@ -271,26 +251,32 @@ pub fn dispatch_ublk_io_descriptor(
             Ok(n)
         }
         BlockVolumeRequestClass::Flush => {
+            use tidefs_block_volume_adapter_ublk_control_runtime::flush_descriptor::{
+                validate, Error,
+            };
+            validate(
+                descriptor.start_sector,
+                descriptor.count_or_zones,
+                descriptor.addr,
+            )
+            .map_err(|why| match why {
+                Error::Range => UblkIoDispatchError::RangeOnFlush,
+                Error::BufferAddress => UblkIoDispatchError::UnexpectedBufferAddress,
+            })?;
             dispatcher.flush().map_err(UblkIoDispatchError::IoUring)?;
             Ok(0)
         }
         BlockVolumeRequestClass::Discard => {
-            let (range, range_bytes) = range.ok_or(UblkIoDispatchError::MissingRange)?;
-            let byte_offset = (range.start_block as u64)
-                .checked_mul(geometry.block_size_bytes as u64)
-                .ok_or(UblkIoDispatchError::RangeByteOverflow)?;
+            let span = range.ok_or(UblkIoDispatchError::MissingRange)?;
             dispatcher
-                .discard_at(byte_offset, range_bytes as u64)
+                .discard_at(span.offset, span.len)
                 .map_err(UblkIoDispatchError::IoUring)?;
             Ok(0)
         }
         BlockVolumeRequestClass::WriteZeroes => {
-            let (range, range_bytes) = range.ok_or(UblkIoDispatchError::MissingRange)?;
-            let byte_offset = (range.start_block as u64)
-                .checked_mul(geometry.block_size_bytes as u64)
-                .ok_or(UblkIoDispatchError::RangeByteOverflow)?;
+            let span = range.ok_or(UblkIoDispatchError::MissingRange)?;
             dispatcher
-                .write_zeroes_at(byte_offset, range_bytes as u64)
+                .write_zeroes_at(span.offset, span.len)
                 .map_err(UblkIoDispatchError::IoUring)?;
             Ok(0)
         }
@@ -312,8 +298,10 @@ pub enum UblkIoDispatchError {
     RangeByteOverflow,
     OutOfRange,
     RangeOnFlush,
+    UnexpectedBufferAddress,
     MissingRange,
     MissingBuffer,
+    BufferTooSmall { expected: usize, available: usize },
     ShortRead { expected: usize, got: usize },
     ShortWrite { expected: usize, got: usize },
     IoUring(crate::ublk_io_uring::UblkIoUringDispatcherError),
@@ -334,11 +322,26 @@ impl UblkIoDispatchError {
             Self::RangeByteOverflow => "range_byte_overflow",
             Self::OutOfRange => "out_of_range",
             Self::RangeOnFlush => "range_on_flush",
+            Self::UnexpectedBufferAddress => "unexpected_buffer_address",
             Self::MissingRange => "missing_range",
             Self::MissingBuffer => "missing_buffer",
+            Self::BufferTooSmall { .. } => "buffer_too_small",
             Self::ShortRead { .. } => "short_read",
             Self::ShortWrite { .. } => "short_write",
             Self::IoUring(_) => "io_uring_error",
+        }
+    }
+}
+
+impl From<crate::block_projection::Error> for UblkIoDispatchError {
+    fn from(err: crate::block_projection::Error) -> Self {
+        use crate::block_projection::Error as Projection;
+        match err {
+            Projection::BlockSizeBelowLinuxSector => Self::BlockSizeBelowLinuxSector,
+            Projection::SectorRangeNotBlockAligned => Self::SectorRangeNotBlockAligned,
+            Projection::ZeroLengthDataOperation => Self::ZeroLengthDataOperation,
+            Projection::RangeOverflow => Self::RangeOverflow,
+            Projection::OutOfRange => Self::OutOfRange,
         }
     }
 }
@@ -364,7 +367,7 @@ impl From<UblkIoDescriptorError> for UblkIoDispatchError {
             },
             UblkIoDescriptorError::UnexpectedPayload => Self::MissingBuffer,
             UblkIoDescriptorError::MissingBufferAddress => Self::MissingBuffer,
-            UblkIoDescriptorError::UnexpectedBufferAddress => Self::MissingBuffer,
+            UblkIoDescriptorError::UnexpectedBufferAddress => Self::UnexpectedBufferAddress,
             UblkIoDescriptorError::SubmissionContextRefused => Self::UnsupportedOperation,
             UblkIoDescriptorError::QueueRuntimeUnavailable => Self::UnsupportedOperation,
         }
@@ -395,7 +398,7 @@ mod tests {
     use super::*;
     use crate::ublk_io_uring::UblkIoUringDispatcher;
     use std::io::Write;
-    use std::os::fd::AsRawFd;
+    use std::os::fd::AsFd;
     use tidefs_block_volume_adapter_core::BlockVolumeId;
     use tidefs_ublk_abi::{UBLK_IO_F_FAILFAST_DEV, UBLK_IO_F_NOUNMAP};
 
@@ -620,7 +623,7 @@ mod tests {
             .expect("create dispatch test file");
         f.set_len(4096 * 64).expect("set_len");
         f.flush().expect("flush");
-        let fd = f.as_raw_fd();
+        let fd = f.as_fd();
         let dispatcher = UblkIoUringDispatcher::new(fd).expect("dispatcher");
         (dir, f, dispatcher)
     }
@@ -682,7 +685,7 @@ mod tests {
                 .expect("create persist test file");
             f.set_len(4096 * 64).expect("set_len");
             f.flush().expect("flush");
-            let fd = f.as_raw_fd();
+            let fd = f.as_fd();
             let mut dispatcher = UblkIoUringDispatcher::new(fd).expect("dispatcher");
 
             let mut payload: Vec<u8> = (0..4096u16).map(|i| (i % 251) as u8).collect();
@@ -706,7 +709,7 @@ mod tests {
             .write(true)
             .open(&path)
             .expect("reopen persist test file");
-        let fd = f.as_raw_fd();
+        let fd = f.as_fd();
         let mut dispatcher = UblkIoUringDispatcher::new(fd).expect("dispatcher");
 
         let mut read_buf = vec![0u8; 4096];

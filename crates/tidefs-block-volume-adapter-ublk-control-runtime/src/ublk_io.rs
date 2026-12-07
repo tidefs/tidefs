@@ -6,17 +6,17 @@
 //! a pluggable [`UblkIoBackend`] trait, and posts COMMIT_AND_FETCH_REQ
 //! completions back to the ublk kernel driver.
 
+use crate::runtime_byte_span::{self, span};
 use std::fmt;
 use std::io;
 
 use tidefs_ublk_abi::{
     UblkSrvIoCmd, UblkSrvIoDesc, UBLK_IO_F_FUA, UBLK_IO_OP_DISCARD, UBLK_IO_OP_FLUSH,
     UBLK_IO_OP_READ, UBLK_IO_OP_WRITE, UBLK_IO_OP_WRITE_SAME, UBLK_IO_OP_WRITE_ZEROES,
-    UBLK_IO_RES_ABORT, UBLK_IO_RES_OK,
 };
 
 use crate::{
-    decode_fetch_req_user_data, is_fetch_req_user_data,
+    backend_receipt, decode_fetch_req_user_data, is_fetch_req_user_data,
     submit_runtime_commit_and_fetch_without_wait, UblkDataQueueCommitAndFetchError,
     UblkDataQueueCommitAndFetchInput, UblkDataQueueCommitAndFetchReadiness, UblkDataQueueRuntime,
 };
@@ -142,7 +142,7 @@ impl UblkIoDescriptor {
     /// Uses 512-byte Linux sector size.
     #[must_use]
     pub const fn sector_bytes(self) -> u64 {
-        self.sector_count as u64 * 512
+        self.sector_count as u64 * runtime_byte_span::SECTOR_BYTES
     }
 }
 
@@ -188,38 +188,25 @@ impl UblkIoDispatchResult {
     #[must_use]
     pub const fn to_ublk_result(self) -> i32 {
         match self {
-            Self::Completed { byte_count: _ } => UBLK_IO_RES_OK,
+            Self::Completed { byte_count } => self.to_ublk_result_checked(byte_count as u64),
             Self::Refused { errno } | Self::IoError { errno } => {
-                if errno == -libc::ENODEV {
-                    UBLK_IO_RES_ABORT
-                } else {
-                    -errno
-                }
+                crate::completion_errno::either(errno)
             }
         }
     }
 
-    /// Convert into a ublk completion result code, detecting short I/O
-    /// when the backend returned fewer bytes than requested.
-    ///
-    /// Returns `UBLK_IO_RES_NEED_GET_DATA` (1) when a read/write
-    /// completed but the actual byte count is less than `requested_bytes`.
+    /// Return the exact signed byte count, or `-EIO` if it does not match the request.
     #[must_use]
     pub const fn to_ublk_result_checked(self, requested_bytes: u64) -> i32 {
         match self {
             Self::Completed { byte_count } => {
-                if (byte_count as u64) < requested_bytes {
-                    1 // UBLK_IO_RES_NEED_GET_DATA
-                } else {
-                    UBLK_IO_RES_OK
+                match backend_receipt::count(requested_bytes, byte_count) {
+                    Some(n) => n,
+                    None => -libc::EIO,
                 }
             }
             Self::Refused { errno } | Self::IoError { errno } => {
-                if errno == -libc::ENODEV {
-                    UBLK_IO_RES_ABORT
-                } else {
-                    -errno
-                }
+                crate::completion_errno::either(errno)
             }
         }
     }
@@ -264,11 +251,7 @@ impl UblkIoDispatchResult {
         submit_runtime_commit_and_fetch_without_wait(runtime, input, readiness)
     }
 
-    /// Post a COMMIT_AND_FETCH_REQ completion with short-I/O detection.
-    ///
-    /// When `requested_bytes` is greater than the actual completion byte
-    /// count, the ublk result is set to `UBLK_IO_RES_NEED_GET_DATA` (1)
-    /// so the kernel block layer can retry the remainder.
+    /// Post the exact data count or a negative error for this request.
     pub fn submit_completion_checked(
         self,
         runtime: &mut UblkDataQueueRuntime,
@@ -309,6 +292,12 @@ pub trait UblkIoBackend {
     /// Flush pending writes to durable storage.
     fn flush(&mut self) -> io::Result<()>;
 
+    /// Flush on behalf of a payload-free write. A backend must enforce write
+    /// permission before flushing; an ordinary flush alone does not establish it.
+    fn flush_write_barrier(&mut self) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP))
+    }
+
     /// Discard (unmap/hole-punch) the given byte range. May be a no-op.
     fn discard(&mut self, byte_offset: u64, byte_len: u64) -> io::Result<()>;
 
@@ -327,10 +316,26 @@ pub enum UblkIoHandlerError {
     ZeroLengthDataOperation,
     /// Data operations (read/write) require a buffer address.
     MissingBufferAddress,
+    /// An ordinary flush cannot name a data buffer.
+    UnexpectedBufferAddress,
     /// Non-data ops (flush) must not carry range information.
     RangeOnFlush,
+    /// The exclusive end is outside the signed file-offset range.
+    ByteRangeOverflow,
+    /// A data transfer exceeds the completion field or the guest slot.
+    TransferTooLarge,
     /// Backend I/O error.
     BackendIoError(i32),
+}
+
+impl From<runtime_byte_span::Error> for UblkIoHandlerError {
+    fn from(error: runtime_byte_span::Error) -> Self {
+        match error {
+            runtime_byte_span::Error::Empty => Self::ZeroLengthDataOperation,
+            runtime_byte_span::Error::EndOverflow => Self::ByteRangeOverflow,
+            runtime_byte_span::Error::TooLarge => Self::TransferTooLarge,
+        }
+    }
 }
 
 impl UblkIoHandlerError {
@@ -342,8 +347,11 @@ impl UblkIoHandlerError {
             Self::FuaOnlyValidForWrite
             | Self::ZeroLengthDataOperation
             | Self::MissingBufferAddress
-            | Self::RangeOnFlush => libc::EINVAL,
-            Self::BackendIoError(errno) => errno,
+            | Self::UnexpectedBufferAddress
+            | Self::RangeOnFlush
+            | Self::TransferTooLarge => libc::EINVAL,
+            Self::ByteRangeOverflow => libc::EOVERFLOW,
+            Self::BackendIoError(errno) => -crate::completion_errno::raw(Some(errno)),
         }
     }
 }
@@ -364,11 +372,28 @@ pub fn dispatch_io(
     }
 
     match desc.op {
-        UblkIoOp::Read => dispatch_read(backend, desc, read_buf),
-        UblkIoOp::Write => dispatch_write(backend, desc, write_buf),
+        UblkIoOp::Read => {
+            let (offset, len) = span(desc.start_sector, desc.sector_count, i32::MAX as u64)?;
+            dispatch_read(backend, offset, len, read_buf)
+        }
+        UblkIoOp::Write => dispatch_write_sectors(
+            backend,
+            desc.start_sector,
+            desc.sector_count,
+            desc.fua,
+            write_buf,
+        ),
         UblkIoOp::Flush => dispatch_flush(backend, desc),
-        UblkIoOp::Discard => dispatch_discard(backend, desc),
-        UblkIoOp::WriteZeroes => dispatch_write_zeroes(backend, desc),
+        UblkIoOp::Discard | UblkIoOp::WriteZeroes => {
+            let (offset, len) = span(desc.start_sector, desc.sector_count, u64::MAX)?;
+            if desc.op == UblkIoOp::Discard {
+                backend.discard(offset, len)
+            } else {
+                backend.write_zeroes(offset, len)
+            }
+            .map_err(backend_error)?;
+            Ok(UblkIoDispatchResult::Completed { byte_count: 0 })
+        }
         UblkIoOp::WriteSame => Err(UblkIoHandlerError::UnsupportedOperation(
             UBLK_IO_OP_WRITE_SAME,
         )),
@@ -378,108 +403,77 @@ pub fn dispatch_io(
 
 fn dispatch_read(
     backend: &mut dyn UblkIoBackend,
-    desc: &UblkIoDescriptor,
+    offset: u64,
+    len: u64,
     read_buf: Option<&mut [u8]>,
 ) -> Result<UblkIoDispatchResult, UblkIoHandlerError> {
-    let byte_len = desc.sector_bytes() as usize;
+    let buf = read_buf
+        .and_then(|b| b.get_mut(..len as usize))
+        .ok_or(UblkIoHandlerError::MissingBufferAddress)?;
+    let n = backend.read(offset, buf).map_err(backend_error)?;
+    completed_data(len, n)
+}
 
-    if byte_len == 0 {
-        return Err(UblkIoHandlerError::ZeroLengthDataOperation);
-    }
-
-    let buf = read_buf.ok_or(UblkIoHandlerError::MissingBufferAddress)?;
-    if buf.len() < byte_len {
-        return Err(UblkIoHandlerError::MissingBufferAddress);
-    }
-
-    let byte_offset = desc.start_sector * 512;
-    match backend.read(byte_offset, &mut buf[..byte_len]) {
-        Ok(n) => Ok(UblkIoDispatchResult::Completed { byte_count: n }),
-        Err(e) => Err(UblkIoHandlerError::BackendIoError(
-            e.raw_os_error().unwrap_or(libc::EIO),
-        )),
+pub(crate) fn dispatch_write_sectors(
+    backend: &mut dyn UblkIoBackend,
+    start: u64,
+    count: u32,
+    fua: bool,
+    buf: Option<&[u8]>,
+) -> Result<UblkIoDispatchResult, UblkIoHandlerError> {
+    use crate::write_route::{route, Route};
+    match route(count == 0, fua, start == 0) {
+        Route::Barrier => {
+            backend.flush_write_barrier().map_err(backend_error)?;
+            Ok(UblkIoDispatchResult::Completed { byte_count: 0 })
+        }
+        Route::Invalid => Err(UblkIoHandlerError::ZeroLengthDataOperation),
+        Route::Ordinary => {
+            let (offset, len) = span(start, count, i32::MAX as u64)?;
+            dispatch_write(backend, offset, len, fua, buf)
+        }
     }
 }
 
 fn dispatch_write(
     backend: &mut dyn UblkIoBackend,
-    desc: &UblkIoDescriptor,
+    offset: u64,
+    len: u64,
+    fua: bool,
     write_buf: Option<&[u8]>,
 ) -> Result<UblkIoDispatchResult, UblkIoHandlerError> {
-    let byte_len = desc.sector_bytes() as usize;
-
-    if byte_len == 0 {
-        return Err(UblkIoHandlerError::ZeroLengthDataOperation);
+    let data = write_buf
+        .and_then(|b| b.get(..len as usize))
+        .ok_or(UblkIoHandlerError::MissingBufferAddress)?;
+    let n = backend.write(offset, data).map_err(backend_error)?;
+    let completed = completed_data(len, n)?;
+    if fua {
+        backend.flush().map_err(backend_error)?;
     }
+    Ok(completed)
+}
 
-    let data = write_buf.ok_or(UblkIoHandlerError::MissingBufferAddress)?;
-    if data.len() < byte_len {
-        return Err(UblkIoHandlerError::MissingBufferAddress);
-    }
-
-    let byte_offset = desc.start_sector * 512;
-    match backend.write(byte_offset, &data[..byte_len]) {
-        Ok(n) => {
-            if desc.fua {
-                match backend.flush() {
-                    Ok(()) => Ok(UblkIoDispatchResult::Completed { byte_count: n }),
-                    Err(e) => Err(UblkIoHandlerError::BackendIoError(
-                        e.raw_os_error().unwrap_or(libc::EIO),
-                    )),
-                }
-            } else {
-                Ok(UblkIoDispatchResult::Completed { byte_count: n })
-            }
-        }
-        Err(e) => Err(UblkIoHandlerError::BackendIoError(
-            e.raw_os_error().unwrap_or(libc::EIO),
-        )),
-    }
+fn backend_error(e: io::Error) -> UblkIoHandlerError {
+    UblkIoHandlerError::BackendIoError(-crate::completion_errno::raw(e.raw_os_error()))
+}
+fn completed_data(len: u64, n: usize) -> Result<UblkIoDispatchResult, UblkIoHandlerError> {
+    backend_receipt::count(len, n)
+        .map(|_| UblkIoDispatchResult::Completed { byte_count: n })
+        .ok_or(UblkIoHandlerError::BackendIoError(libc::EIO))
 }
 
 fn dispatch_flush(
     backend: &mut dyn UblkIoBackend,
     desc: &UblkIoDescriptor,
 ) -> Result<UblkIoDispatchResult, UblkIoHandlerError> {
-    if desc.start_sector != 0 || desc.sector_count != 0 {
-        return Err(UblkIoHandlerError::RangeOnFlush);
-    }
-
+    use crate::flush_descriptor::{validate, Error};
+    validate(desc.start_sector, desc.sector_count, desc.buffer_addr).map_err(|why| match why {
+        Error::Range => UblkIoHandlerError::RangeOnFlush,
+        Error::BufferAddress => UblkIoHandlerError::UnexpectedBufferAddress,
+    })?;
     match backend.flush() {
         Ok(()) => Ok(UblkIoDispatchResult::Completed { byte_count: 0 }),
-        Err(e) => Err(UblkIoHandlerError::BackendIoError(
-            e.raw_os_error().unwrap_or(libc::EIO),
-        )),
-    }
-}
-
-fn dispatch_discard(
-    backend: &mut dyn UblkIoBackend,
-    desc: &UblkIoDescriptor,
-) -> Result<UblkIoDispatchResult, UblkIoHandlerError> {
-    let byte_len = desc.sector_bytes();
-    let byte_offset = desc.start_sector * 512;
-
-    match backend.discard(byte_offset, byte_len) {
-        Ok(()) => Ok(UblkIoDispatchResult::Completed { byte_count: 0 }),
-        Err(e) => Err(UblkIoHandlerError::BackendIoError(
-            e.raw_os_error().unwrap_or(libc::EIO),
-        )),
-    }
-}
-
-fn dispatch_write_zeroes(
-    backend: &mut dyn UblkIoBackend,
-    desc: &UblkIoDescriptor,
-) -> Result<UblkIoDispatchResult, UblkIoHandlerError> {
-    let byte_len = desc.sector_bytes();
-    let byte_offset = desc.start_sector * 512;
-
-    match backend.write_zeroes(byte_offset, byte_len) {
-        Ok(()) => Ok(UblkIoDispatchResult::Completed { byte_count: 0 }),
-        Err(e) => Err(UblkIoHandlerError::BackendIoError(
-            e.raw_os_error().unwrap_or(libc::EIO),
-        )),
+        Err(e) => Err(backend_error(e)),
     }
 }
 
@@ -585,6 +579,35 @@ pub fn commit_io_and_fetch_next(
     result.submit_completion(runtime, q_id, tag, nr_hw_queues, queue_depth)
 }
 
+fn dispatch_slot(
+    runtime: &mut UblkDataQueueRuntime,
+    backend: &mut dyn UblkIoBackend,
+    desc: &UblkIoDescriptor,
+) -> Result<UblkIoDispatchResult, UblkIoHandlerError> {
+    if desc.sector_count == 0 || !matches!(desc.op, UblkIoOp::Read | UblkIoOp::Write) {
+        return dispatch_io(backend, desc, None, None);
+    }
+    if desc.fua && desc.op != UblkIoOp::Write {
+        return Err(UblkIoHandlerError::FuaOnlyValidForWrite);
+    }
+    let cap = (tidefs_ublk_abi::UBLK_IO_BUF_BITS_MASK + 1).min(i32::MAX as u64);
+    let (offset, len) = span(desc.start_sector, desc.sector_count, cap)?;
+    let mut buffer = vec![0; len as usize];
+    if desc.op == UblkIoOp::Write {
+        let n = runtime
+            .read_data_at(desc.q_id, desc.tag, &mut buffer)
+            .map_err(backend_error)?;
+        completed_data(len, n)?;
+        dispatch_write(backend, offset, len, desc.fua, Some(&buffer))
+    } else {
+        dispatch_read(backend, offset, len, Some(&mut buffer))?;
+        let n = runtime
+            .write_data_at(desc.q_id, desc.tag, &buffer)
+            .map_err(backend_error)?;
+        completed_data(len, n)
+    }
+}
+
 /// Process a batch of ublk IO descriptors through the backend, dispatching
 /// each and posting COMMIT_AND_FETCH_REQ completions.
 ///
@@ -607,58 +630,18 @@ pub fn process_io_batch(
     for desc in descriptors {
         processed += 1;
 
-        let dispatch_result = match desc.op {
-            UblkIoOp::Read => {
-                let byte_count = desc.sector_bytes();
-                let mut read_buf = vec![0u8; byte_count as usize];
-                match dispatch_io(backend, desc, Some(&mut read_buf), None) {
-                    Ok(r) => {
-                        if matches!(r, UblkIoDispatchResult::Completed { .. }) {
-                            if let Err(e) = runtime.write_data_at(desc.q_id, desc.tag, &read_buf) {
-                                UblkIoDispatchResult::Refused {
-                                    errno: e.raw_os_error().unwrap_or(libc::EIO),
-                                }
-                            } else {
-                                r
-                            }
-                        } else {
-                            r
-                        }
-                    }
-                    Err(e) => UblkIoDispatchResult::Refused {
-                        errno: e.to_linux_errno(),
-                    },
-                }
+        let dispatch_result = dispatch_slot(runtime, backend, desc).unwrap_or_else(|e| {
+            UblkIoDispatchResult::Refused {
+                errno: e.to_linux_errno(),
             }
-            UblkIoOp::Write => {
-                let byte_count = desc.sector_bytes();
-                let mut write_buf = vec![0u8; byte_count as usize];
-                match runtime.read_data_at(desc.q_id, desc.tag, &mut write_buf) {
-                    Ok(_) => match dispatch_io(backend, desc, None, Some(&write_buf)) {
-                        Ok(r) => r,
-                        Err(e) => UblkIoDispatchResult::Refused {
-                            errno: e.to_linux_errno(),
-                        },
-                    },
-                    Err(_) => UblkIoDispatchResult::Refused { errno: libc::EIO },
-                }
-            }
-            _ => match dispatch_io(backend, desc, None, None) {
-                Ok(r) => r,
-                Err(e) => UblkIoDispatchResult::Refused {
-                    errno: e.to_linux_errno(),
-                },
-            },
-        };
+        });
 
         let is_ok = matches!(dispatch_result, UblkIoDispatchResult::Completed { .. });
         if is_ok {
             succeeded += 1;
         }
 
-        // Use short-I/O-aware completion for read/write ops so the
-        // kernel sees UBLK_IO_RES_NEED_GET_DATA when the backend
-        // returned fewer bytes than requested.
+        // Data completions report the exact requested byte count.
         let requested_bytes = desc.sector_bytes();
         let _completion_result = if matches!(desc.op, UblkIoOp::Read | UblkIoOp::Write) {
             dispatch_result.submit_completion_checked(
@@ -726,6 +709,7 @@ mod tests {
         data: HashMap<u64, Vec<u8>>,
         capacity: u64,
         flush_count: u64,
+        flush_error: Option<i32>,
         discard_count: u64,
         write_zeroes_count: u64,
     }
@@ -736,6 +720,7 @@ mod tests {
                 data: HashMap::new(),
                 capacity,
                 flush_count: 0,
+                flush_error: None,
                 discard_count: 0,
                 write_zeroes_count: 0,
             }
@@ -806,7 +791,14 @@ mod tests {
 
         fn flush(&mut self) -> io::Result<()> {
             self.flush_count += 1;
-            Ok(())
+            match self.flush_error {
+                Some(n) => Err(io::Error::from_raw_os_error(n)),
+                None => Ok(()),
+            }
+        }
+
+        fn flush_write_barrier(&mut self) -> io::Result<()> {
+            self.flush()
         }
 
         fn discard(&mut self, _byte_offset: u64, _byte_len: u64) -> io::Result<()> {
@@ -994,10 +986,219 @@ mod tests {
 
     // ── UblkIoDispatchResult tests ───────────────────────────────────
 
+    fn test_ring_with_data_file(file: std::fs::File) -> UblkDataQueueRuntime {
+        UblkDataQueueRuntime {
+            data_queue_file: file,
+            ring: io_uring::IoUring::builder().build(16).unwrap(),
+            outcome: crate::UblkDataQueueRuntimeOpenOutcome {
+                dev_id: 0,
+                q_id: 0,
+                nr_hw_queues: 2,
+                queue_depth: 2,
+                data_queue_path: std::path::PathBuf::new(),
+                ring_entries: 16,
+                data_queue_fd_open: true,
+                io_uring_ready: true,
+                runtime_live: true,
+            },
+            cmd_buf_ptrs: Vec::new(),
+            cmd_buf_lens: Vec::new(),
+            io_buf_nr_hw_queues: 2,
+            io_buf_queue_depth: 2,
+            in_flight_counter: Default::default(),
+            nodrop_enabled: false,
+            cq_overflow_count: 0,
+        }
+    }
+
+    fn slot_copy_file() -> std::fs::File {
+        use std::os::fd::FromRawFd;
+        // SAFETY: the name is NUL terminated; a successful memfd returns an owned fd.
+        let fd = unsafe { libc::memfd_create(c"slot-copy".as_ptr(), libc::MFD_CLOEXEC) };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        unsafe { std::fs::File::from_raw_fd(fd) }
+    }
+
     #[test]
-    fn dispatch_result_completed_to_ublk_result_ok() {
+    fn typed_barrier_flushes_without_reading_a_guest_slot() {
+        let mut backend = TestBackend::new(4096);
+        let mut runtime = test_ring_with_data_file(std::fs::File::open("/dev/null").unwrap());
+        let mut desc = make_fua_write_desc(0, 0);
+        desc.q_id = u16::MAX;
+        desc.tag = u16::MAX;
+        desc.buffer_addr = 0;
+        assert_eq!(
+            dispatch_slot(&mut runtime, &mut backend, &desc),
+            Ok(UblkIoDispatchResult::Completed { byte_count: 0 })
+        );
+        assert_eq!(backend.flush_count, 1);
+        for invalid in [make_fua_write_desc(1, 0), make_write_desc(0, 0)] {
+            assert_eq!(
+                dispatch_slot(&mut runtime, &mut backend, &invalid),
+                Err(UblkIoHandlerError::ZeroLengthDataOperation)
+            );
+        }
+        assert_eq!(backend.flush_count, 1);
+        assert!(backend.data.is_empty());
+    }
+
+    #[test]
+    fn typed_barrier_reports_failed_flush_once_without_writing() {
+        let mut backend = TestBackend::new(4096);
+        backend.flush_error = Some(libc::ENOSPC);
+        let desc = make_fua_write_desc(0, 0);
+        assert_eq!(
+            dispatch_io(&mut backend, &desc, None, None),
+            Err(UblkIoHandlerError::BackendIoError(libc::ENOSPC))
+        );
+        assert_eq!(backend.flush_count, 1);
+        assert!(backend.data.is_empty());
+    }
+
+    #[test]
+    fn typed_barrier_capacity_wrappers_do_not_require_a_data_interval() {
+        let mut backend = TestBackend::new(4096);
+        let cap = crate::DeviceCapacity {
+            dev_id: 0,
+            sector_count: 0,
+            sector_size: 512,
+        };
+        let desc = make_fua_write_desc(0, 0);
+        for op in [crate::boundary::handle_write, crate::write::handle_write] {
+            assert_eq!(
+                op(&mut backend, &desc, &[], &cap),
+                UblkIoDispatchResult::Completed { byte_count: 0 }
+            );
+        }
+        assert_eq!(backend.flush_count, 2);
+        assert!(backend.data.is_empty());
+    }
+
+    #[test]
+    fn sector_span_refuses_end_overflow_before_backend_io() {
+        let last = i64::MAX as u64 / 512;
+        let mut backend = TestBackend::new(4096);
+        let mut dst = [0xa6; 512];
+        for start in [last, u64::MAX / 512 + 1, u64::MAX] {
+            for desc in [
+                make_read_desc(start, 1),
+                make_fua_write_desc(start, 1),
+                make_discard_desc(start, 1),
+                make_write_zeroes_desc(start, 1),
+            ] {
+                assert_eq!(
+                    dispatch_io(&mut backend, &desc, Some(&mut dst), Some(&[0x5c; 512]))
+                        .map_err(|e| e.to_linux_errno()),
+                    Err(libc::EOVERFLOW)
+                );
+            }
+        }
+        assert_eq!(dst, [0xa6; 512]);
+        assert!(backend.data.is_empty());
+        assert_eq!(
+            (
+                backend.discard_count,
+                backend.write_zeroes_count,
+                backend.flush_count
+            ),
+            (0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn sector_span_slot_limit_applies_only_to_data() {
+        let mut runtime = test_ring_with_data_file(slot_copy_file());
+        let mut backend = TestBackend::new(4096);
+        let slot = tidefs_ublk_abi::UBLK_IO_BUF_BITS_MASK + 1;
+        let sectors = (slot / 512) as u32;
+        assert_eq!(span(0, sectors, slot), Ok((0, slot)));
+        for desc in [
+            make_read_desc(0, sectors + 1),
+            make_fua_write_desc(0, sectors + 1),
+        ] {
+            assert_eq!(
+                dispatch_slot(&mut runtime, &mut backend, &desc),
+                Err(UblkIoHandlerError::TransferTooLarge)
+            );
+        }
+        assert_eq!(
+            dispatch_slot(
+                &mut runtime,
+                &mut backend,
+                &make_discard_desc(0, sectors + 1)
+            ),
+            Ok(UblkIoDispatchResult::Completed { byte_count: 0 })
+        );
+        assert_eq!(backend.discard_count, 1);
+        assert!(backend.data.is_empty());
+        assert_eq!(backend.flush_count, 0);
+        let last = i64::MAX as u64 / 512;
+        assert_eq!(span(last - 1, 1, 512), Ok(((last - 1) * 512, 512)));
+        assert_eq!(
+            span(last - 1, 2, 1024),
+            Err(runtime_byte_span::Error::EndOverflow)
+        );
+    }
+
+    #[test]
+    fn sector_span_empty_ranges_do_not_reach_backend() {
+        let mut backend = TestBackend::new(4096);
+        for desc in [make_discard_desc(0, 0), make_write_zeroes_desc(0, 0)] {
+            assert_eq!(
+                dispatch_io(&mut backend, &desc, None, None),
+                Err(UblkIoHandlerError::ZeroLengthDataOperation)
+            );
+        }
+        assert_eq!((backend.discard_count, backend.write_zeroes_count), (0, 0));
+    }
+
+    #[test]
+    fn backend_receipt_short_read_does_not_replace_queue_payload() {
+        use std::os::unix::fs::FileExt;
+        let mut r = test_ring_with_data_file(slot_copy_file());
+        let pos = r.io_buffer_file_offset(0, 0, 0).unwrap();
+        let mut backend = TestBackend::new(127);
+        backend.write_range(0, &[0x5c; 127]);
+        r.data_queue_file.write_all_at(&[0xa6; 4096], pos).unwrap();
+        let counts = process_io_batch(&mut r, &mut backend, &[make_read_desc(0, 8)], 2, 2);
+        let mut observed = [0; 4096];
+        r.data_queue_file.read_exact_at(&mut observed, pos).unwrap();
+        assert_eq!((counts, observed[0], observed[127]), ((1, 0), 0xa6, 0xa6));
+        assert!(observed.iter().all(|&b| b == 0xa6));
+    }
+
+    #[test]
+    fn backend_receipt_short_write_leaves_prefix_without_flushing() {
+        use std::os::unix::fs::FileExt;
+        let mut r = test_ring_with_data_file(slot_copy_file());
+        let pos = r.io_buffer_file_offset(0, 0, 0).unwrap();
+        r.data_queue_file.write_all_at(&[0x79; 4096], pos).unwrap();
+        let mut backend = TestBackend::new(127);
+        let counts = process_io_batch(&mut r, &mut backend, &[make_fua_write_desc(0, 8)], 2, 2);
+        let mut prefix = [0; 127];
+        backend.read_range(0, &mut prefix);
+        assert_eq!(prefix, [0x79; 127]);
+        assert_eq!((counts, backend.flush_count), ((1, 0), 0));
+    }
+
+    #[test]
+    fn backend_receipt_reports_exact_bytes_or_negative_errno() {
+        let completed = |n| UblkIoDispatchResult::Completed { byte_count: n };
+        assert_eq!(completed(4096).to_ublk_result_checked(4096), 4096);
+        for n in [0, 127, 4095, 4097, usize::MAX] {
+            assert_eq!(completed(n).to_ublk_result_checked(4096), -libc::EIO);
+        }
+        assert_eq!(
+            completed(i32::MAX as usize + 1).to_ublk_result_checked(i32::MAX as u64 + 1),
+            -libc::EIO
+        );
+        assert_eq!(completed(0).to_ublk_result_checked(0), 0);
+    }
+
+    #[test]
+    fn dispatch_result_completed_returns_its_byte_count() {
         let r = UblkIoDispatchResult::Completed { byte_count: 512 };
-        assert_eq!(r.to_ublk_result(), UBLK_IO_RES_OK);
+        assert_eq!(r.to_ublk_result(), 512);
     }
 
     #[test]
@@ -1013,7 +1214,7 @@ mod tests {
         let r = UblkIoDispatchResult::Refused {
             errno: libc::ENODEV,
         };
-        assert_eq!(r.to_ublk_result(), UBLK_IO_RES_ABORT);
+        assert_eq!(r.to_ublk_result(), tidefs_ublk_abi::UBLK_IO_RES_ABORT);
     }
 
     #[test]
@@ -1028,7 +1229,7 @@ mod tests {
         let cmd = r.to_io_cmd(3, 7);
         assert_eq!(cmd.q_id, 3);
         assert_eq!(cmd.tag, 7);
-        assert_eq!(cmd.result, UBLK_IO_RES_OK);
+        assert_eq!(cmd.result, 1024);
         assert_eq!(cmd.addr_or_zone_append_lba, 0);
     }
 
@@ -1130,6 +1331,36 @@ mod tests {
             UblkIoDispatchResult::Completed { byte_count: 0 }
         ));
         assert_eq!(backend.flush_count, 1);
+    }
+
+    #[test]
+    fn ordinary_flush_shape_runtime_counts_only_valid_descriptors() {
+        let mut backend = TestBackend::new(4096);
+        let mut results = Vec::new();
+        for (start, count, addr) in [
+            (0, 0, 0),
+            (u64::MAX, 0, 0),
+            (0, 0, 4096),
+            (u64::MAX, 0, 4096),
+            (1, 0, 0),
+            (u64::MAX, 1, 4096),
+        ] {
+            let d = make_desc(1, 7, UBLK_IO_OP_FLUSH, 0, start, count, addr);
+            let r = dispatch_io(&mut backend, &d, None, None);
+            results.push((r.map_err(|e| e.to_linux_errno()), backend.flush_count));
+        }
+        let good = UblkIoDispatchResult::Completed { byte_count: 0 };
+        assert_eq!(
+            results,
+            [
+                (Ok(good), 1),
+                (Ok(good), 2),
+                (Err(libc::EINVAL), 2),
+                (Err(libc::EINVAL), 2),
+                (Err(libc::EINVAL), 2),
+                (Err(libc::EINVAL), 2)
+            ]
+        );
     }
 
     #[test]
@@ -1438,5 +1669,32 @@ mod tests {
         // u32::MAX * 512 = 2_199_023_255_040 - 512 = fits in u64
         let bytes = desc.sector_bytes();
         assert!(bytes > 0);
+    }
+
+    #[test]
+    fn raw_backend_errors_and_signed_completions_obey_different_conventions() {
+        for (n, raw_magnitude, completion) in [
+            (-7, 5, -7),
+            (-4095, 5, -4095),
+            (1, 1, -1),
+            (i32::MAX, 5, -5),
+            (0, 5, -5),
+            (4096, 5, -5),
+            (-4096, 5, -5),
+            (i32::MIN, 5, -5),
+            (4095, 4095, -4095),
+        ] {
+            assert_eq!(
+                UblkIoHandlerError::BackendIoError(n).to_linux_errno(),
+                raw_magnitude
+            );
+            for r in [
+                UblkIoDispatchResult::IoError { errno: n },
+                UblkIoDispatchResult::Refused { errno: n },
+            ] {
+                assert_eq!(r.to_io_cmd(0, 0).result, completion);
+                assert_eq!(r.to_ublk_result_checked(4096), completion);
+            }
+        }
     }
 }

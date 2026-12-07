@@ -81,6 +81,76 @@ fn assert_completed(plan: &BlockVolumeRequestPlan, ctx: &str) {
     );
 }
 
+#[test]
+fn partial_replacement_partial_discard_and_write_zeroes_keep_untouched_blocks_in_the_next_flush() {
+    use tidefs_block_volume_adapter_daemon::storage_backend::BlockVolumeStorageBackend as Backend;
+    let b = TempBackingFile::new();
+    let geom = test_geometry();
+    let bs = geom.block_size_bytes;
+    let mut image = BlockVolumeFileImage::create_zeroed(b.path(), geom).unwrap();
+    let payload: Vec<_> = (0..12)
+        .flat_map(|i| std::iter::repeat_n(0x43 + i as u8, bs))
+        .collect();
+    let original = image
+        .write_blocks(0, &payload)
+        .unwrap()
+        .dirty_epoch_ref
+        .unwrap();
+    Backend::discard_blocks(&mut image, 4, 4, bs).unwrap();
+    assert_eq!(image.discard_intents[0].invalidated_epoch_ids, [original]);
+    // The following prefix replacement splits the surviving left-hand write again.
+    Backend::write_zeroes(&mut image, 0, 1, bs).unwrap();
+    let mut live: Vec<_> = image
+        .dirty_epochs
+        .iter()
+        .filter(|e| !e.invalidated_by_discard && !e.sealed_for_flush)
+        .map(|e| {
+            (
+                e.range.start_block,
+                e.range.block_count,
+                e.dirty_bytes,
+                e.epoch_id,
+            )
+        })
+        .collect();
+    live.sort_by_key(|e| e.0);
+    let ranges: Vec<_> = live
+        .iter()
+        .map(|(a, n, bytes, _)| (*a, *n, *bytes))
+        .collect();
+    assert_eq!(
+        ranges,
+        [(0, 1, bs), (1, 3, 3 * bs), (4, 4, 4 * bs), (8, 4, 4 * bs)],
+        "flush lost untouched blocks"
+    );
+    let ids: std::collections::BTreeSet<_> = live.iter().map(|e| e.3 .0).collect();
+    assert_eq!(ids.len(), 4);
+    assert!(!ids.contains(&original.0));
+    Backend::flush(&mut image).unwrap();
+    let covered = &image.flush_barriers[0].covered_epoch_ids;
+    assert_eq!(covered.len(), 4);
+    assert_eq!(
+        covered
+            .iter()
+            .map(|id| id.0)
+            .collect::<std::collections::BTreeSet<_>>(),
+        ids
+    );
+    drop(image);
+    let reopened = BlockVolumeFileImage::reopen_existing(b.path(), geom).unwrap();
+    let mut expected = payload;
+    expected[..bs].fill(0);
+    expected[4 * bs..8 * bs].fill(0);
+    assert_eq!(
+        reopened
+            .read_blocks(BlockRangeRecord::new(0, 12))
+            .unwrap()
+            .1
+            .unwrap(),
+        expected
+    );
+}
+
 // ── 1. Sequential read/write spanning multiple block boundaries ─────────
 
 #[test]

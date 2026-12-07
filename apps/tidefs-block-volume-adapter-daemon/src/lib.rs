@@ -19,7 +19,13 @@ pub mod kernel_check;
 pub mod signal_shutdown;
 
 // Re-export modules for integration tests
+mod temp_backing_file;
+mod queue_shape;
 mod block_device_validation;
+mod backing_access;
+mod backing_write_check;
+mod block_projection;
+mod flush_receipt;
 pub mod shutdown;
 pub mod storage_backend;
 pub mod ublk_completion;

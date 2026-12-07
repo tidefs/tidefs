@@ -8,8 +8,17 @@
 mod kernel_check;
 
 mod block_device_validation;
+mod command_tail;
+mod diagnostic_args;
+mod backing_access;
+mod backing_write_check;
+mod block_projection;
+mod flush_receipt;
+mod queue_shape;
+mod serve_preflight;
 mod shutdown;
-mod storage_backend;
+mod temp_backing_file;
+use temp_backing_file::TempBackingFile;
 mod ublk_completion;
 mod ublk_control_open;
 mod ublk_io;
@@ -21,11 +30,10 @@ use std::env;
 use std::error::Error;
 use std::fmt;
 use std::fs;
-use std::os::fd::AsFd;
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -45,8 +53,7 @@ use tidefs_block_volume_adapter_core::{
     BLOCK_VOLUME_QUEUE_ADMISSION_GATE_OW_301B, BLOCK_VOLUME_RESIZE_FENCE_GATE_OW_301F,
 };
 use tidefs_block_volume_adapter_ublk_control_runtime::{
-    enumerate_device_capacities, issue_update_size, resolve_resize_policy,
-    UblkControlUpdateSizeInput, UblkIoctlDispatch, BLOCK_VOLUME_UBLK_CONTROL_ADD_DEV_GATE_OW_301Q,
+    enumerate_device_capacities, BLOCK_VOLUME_UBLK_CONTROL_ADD_DEV_GATE_OW_301Q,
     BLOCK_VOLUME_UBLK_CONTROL_DEL_DEV_GATE_OW_301R,
     BLOCK_VOLUME_UBLK_CONTROL_READONLY_PROBE_GATE_OW_301P,
     BLOCK_VOLUME_UBLK_CONTROL_SET_PARAMS_GATE_OW_301S,
@@ -71,7 +78,8 @@ use tidefs_ublk_abi::{
 };
 
 use crate::block_device_validation::run_block_device_appearance_validation;
-use crate::storage_backend::BlockVolumeStorageBackend;
+// The daemon and tidefsctl use the library’s storage backends.
+use tidefs_block_volume_adapter_daemon::storage_backend;
 use crate::ublk_control_open::{
     run_ublk_acceptance_harness, run_ublk_control_add_del_dev_boundary,
     run_ublk_control_add_dev_boundary, run_ublk_control_open_preflight,
@@ -222,100 +230,37 @@ fn main() {
     }
 }
 
-/// Parse --nr-hw-queues <N> from CLI args, returning the value or `default`.
-/// Values outside 1..UBLK_MAX_NR_QUEUES are clamped to `default`.
-fn parse_nr_hw_queues_from_args(default: u16) -> u16 {
-    let args: Vec<String> = env::args().collect();
-    for i in 1..args.len().saturating_sub(1) {
-        if args[i] == "--nr-hw-queues" {
-            let parsed: u16 = args[i + 1].parse().unwrap_or(default);
-            if parsed == 0 || parsed > UBLK_MAX_NR_QUEUES {
-                return default;
-            }
-            return parsed;
-        }
+fn host_queue_default() -> u16 {
+    queue_shape::automatic(std::thread::available_parallelism().map_or(1, |n| n.get()))
+}
+
+fn parse_queue_count(value: &str) -> Result<u16, AppError> {
+    let n = parse_serve_number(value, "--nr-hw-queues")?;
+    if !queue_shape::valid(n) {
+        return Err(AppError::new(format!(
+            "--nr-hw-queues must be in 1..={UBLK_MAX_NR_QUEUES}, got {n}"
+        )));
     }
-    default
+    Ok(n)
+}
+
+fn unexpected_operand(command: &str, extra: &std::ffi::OsStr) -> Box<dyn Error> {
+    Box::new(AppError::new(format!(
+        "`{command}` takes no arguments; unexpected {extra:?}"
+    )))
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let io_uring_enabled = env::args().any(|arg| arg == "--io-uring");
-    let nr_hw_queues = parse_nr_hw_queues_from_args(4);
-    match env::args().nth(1).as_deref() {
-        None | Some("summary") => {
-            print_summary();
-            Ok(())
-        }
-        Some("preflight-host") => {
-            let report = run_host_preflight()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-abi-plan") => {
-            let report = build_ublk_abi_plan_report();
-            report.print();
-            Ok(())
-        }
-        Some("ublk-control-open" | "ublk-control-open-preflight") => {
-            let report = run_ublk_control_open_preflight()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-control-readonly-probe" | "ublk-control-get-features") => {
-            let report = run_ublk_control_readonly_probe()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-control-add-dev" | "ublk-add-dev-boundary") => {
-            let report = run_ublk_control_add_dev_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-control-add-del-dev" | "ublk-del-dev-cleanup-boundary") => {
-            let report = run_ublk_control_add_del_dev_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-control-set-params" | "ublk-set-params-boundary") => {
-            let report = run_ublk_control_set_params_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-control-start-dev" | "ublk-start-dev-boundary") => {
-            let report = run_ublk_control_start_dev_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-acceptance-harness" | "ublk-acceptance") => {
-            let report = run_ublk_acceptance_harness()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-data-queue-fetch-req" | "ublk-fetch-req-readiness-boundary") => {
-            let report = run_ublk_data_queue_fetch_req_readiness_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-data-queue-open" | "ublk-data-open-boundary") => {
-            let report = run_ublk_data_queue_open_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-data-queue-fetch-req-submit" | "ublk-fetch-req-submit-boundary") => {
-            let report = run_ublk_data_queue_fetch_req_submission_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some(
-            "ublk-data-queue-commit-and-fetch"
-            | "ublk-commit-fetch-boundary"
-            | "ublk-data-commit-fetch",
-        ) => {
-            let report = run_ublk_data_queue_commit_and_fetch_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-data-queue-io-loop" | "ublk-io-loop-boundary" | "ublk-data-io-loop") => {
+    let mut args = env::args_os().skip(1);
+    let name = args.next().unwrap_or_else(|| "summary".into());
+    let command = name
+        .to_str()
+        .ok_or_else(|| AppError::new(format!("unknown command {name:?}")))?;
+    // Serve and the queue diagnostic parse their own options. All other
+    // handlers wait until dispatch has checked that no operand follows.
+    let invoke: fn() -> Result<(), Box<dyn Error>> = match command {
+        "ublk-data-queue-io-loop" | "ublk-io-loop-boundary" | "ublk-data-io-loop" => {
+            let options = diagnostic_args::parse(args)?;
             let geometry =
                 BlockVolumeGeometryRecord::new(BlockVolumeId::new(301_092), 4096, 1024, 1);
             let backing = TempBackingFile::new()?;
@@ -323,56 +268,139 @@ fn run() -> Result<(), Box<dyn Error>> {
                 .map_err(|err| file_image_error("create zeroed backing file for io loop", err))?;
             let report = run_ublk_data_queue_io_loop_boundary(
                 None,
-                99999,
+                options.polls,
                 &mut image,
-                io_uring_enabled,
-                nr_hw_queues,
+                options.direct,
+                options.queues,
                 64,
                 30,
             )?;
             report.print();
             drop(image);
             let _ = backing.remove();
-            Ok(())
+            return Ok(());
         }
-        Some(
-            "ublk-device-appearance-validation" | "ublk-dev-appearance" | "ublk-block-device-check",
-        ) => {
-            let report = run_block_device_appearance_validation()?;
+        "ublk-serve" | "ublk-live" | "ublk-serve-device" => {
+            run_ublk_serve(host_queue_default())?;
+            return Ok(());
+        }
+
+        "summary" => || {
+            print_summary();
+            Ok(())
+        },
+        "preflight-host" => || {
+            let report = run_host_preflight()?;
             report.print();
             Ok(())
+        },
+        "ublk-abi-plan" => || {
+            let report = build_ublk_abi_plan_report();
+            report.print();
+            Ok(())
+        },
+        "ublk-control-open" | "ublk-control-open-preflight" => || {
+            let report = run_ublk_control_open_preflight()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-control-readonly-probe" | "ublk-control-get-features" => || {
+            let report = run_ublk_control_readonly_probe()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-control-add-dev" | "ublk-add-dev-boundary" => || {
+            let report = run_ublk_control_add_dev_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-control-add-del-dev" | "ublk-del-dev-cleanup-boundary" => || {
+            let report = run_ublk_control_add_del_dev_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-control-set-params" | "ublk-set-params-boundary" => || {
+            let report = run_ublk_control_set_params_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-control-start-dev" | "ublk-start-dev-boundary" => || {
+            let report = run_ublk_control_start_dev_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-ext4-smoke" => || {
+            ublk_control_open::run_ext4_smoke()?;
+            println!("ext4.reopen_verified=true");
+            Ok(())
+        },
+        "ublk-acceptance-harness" | "ublk-acceptance" => || {
+            let report = run_ublk_acceptance_harness()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-data-queue-fetch-req" | "ublk-fetch-req-readiness-boundary" => || {
+            let report = run_ublk_data_queue_fetch_req_readiness_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-data-queue-open" | "ublk-data-open-boundary" => || {
+            let report = run_ublk_data_queue_open_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-data-queue-fetch-req-submit" | "ublk-fetch-req-submit-boundary" => || {
+            let report = run_ublk_data_queue_fetch_req_submission_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-data-queue-commit-and-fetch"
+        | "ublk-commit-fetch-boundary"
+        | "ublk-data-commit-fetch" => || {
+            let report = run_ublk_data_queue_commit_and_fetch_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-device-appearance-validation" | "ublk-dev-appearance" | "ublk-block-device-check" => {
+            || {
+                let report = run_block_device_appearance_validation()?;
+                report.print();
+                Ok(())
+            }
         }
-        Some("ublk-enumerate-devices" | "ublk-device-enumerate") => {
+        "ublk-enumerate-devices" | "ublk-device-enumerate" => || {
             run_ublk_enumerate_devices()?;
             Ok(())
-        }
-        Some("ublk-serve" | "ublk-live" | "ublk-serve-device") => {
-            run_ublk_serve(io_uring_enabled, nr_hw_queues)?;
-            Ok(())
-        }
-        Some("backing-file-smoke") => {
+        },
+        "backing-file-smoke" => || {
             let report = run_backing_file_smoke()?;
             report.print();
             Ok(())
-        }
-        Some("resize-fence-file-smoke") => {
+        },
+        "resize-fence-file-smoke" => || {
             let report = run_resize_fence_file_smoke()?;
             report.print();
             Ok(())
-        }
-        Some("resize-smoke") => {
+        },
+        "resize-smoke" => || {
             let report = run_ublk_control_resize_smoke_boundary()?;
             report.print();
+            if !report.growth_verified() {
+                return Err(Box::new(AppError::new("online growth was not verified")));
+            }
             Ok(())
-        }
-        Some("help" | "--help" | "-h") => {
+        },
+        "help" | "--help" | "-h" => || {
             print_help();
             Ok(())
+        },
+        other => {
+            return Err(Box::new(AppError::new(format!(
+                "unknown command `{other}`"
+            ))))
         }
-        Some(other) => Err(Box::new(AppError::new(format!(
-            "unknown command `{other}`"
-        )))),
-    }
+    };
+    command_tail::dispatch(command, args.next(), invoke)
 }
 
 fn print_summary() {
@@ -435,6 +463,7 @@ fn print_summary() {
     println!("command.ublk_data_io_loop=ublk-data-queue-io-loop");
     println!("command.ublk_enumerate=ublk-enumerate-devices");
     println!("command.ublk_serve=ublk-serve");
+    println!("command.ext4_smoke=ublk-ext4-smoke");
     println!("command.ublk_acceptance_harness=ublk-acceptance-harness");
     println!("command.ublk_device_appearance_validation=ublk-device-appearance-validation");
 }
@@ -465,23 +494,28 @@ fn print_help() {
     println!("  ublk-commit-fetch-boundary  alias for ublk-data-queue-commit-and-fetch");
     println!("  ublk-data-commit-fetch  alias for ublk-data-queue-commit-and-fetch");
     println!(
-        "  ublk-data-queue-io-loop  run the live data-queue I/O loop boundary after START_DEV"
+        "  ublk-data-queue-io-loop [--io-uring] [--nr-hw-queues N] [--max-polls N]  poll at most N times after START_DEV (default: 99999)"
     );
     println!("  ublk-io-loop-boundary  alias for ublk-data-queue-io-loop");
     println!("  ublk-data-io-loop  alias for ublk-data-queue-io-loop");
     println!("  ublk-device-enumerate  alias for ublk-enumerate-devices");
     println!("  ublk-enumerate-devices  enumerate ublk devices and query capacity");
     println!("  ublk-serve  serve a live block device backed by a regular file or block device (SIGINT to stop)");
+    println!("    --create requires a new regular-file name; omit it to reopen an existing image");
+    println!("    SIGHUP keeps the current disk and size; SIGTERM or SIGINT stops the export");
+    println!("    --nr-hw-queues N requests exactly N queues; the default uses available parallelism, up to 4");
+    println!("    regular files allow multiple read-only exports or one writer, including through hard links");
     println!("  ublk-live  alias for ublk-serve");
     println!("  ublk-serve-device  alias for ublk-serve");
+    println!("  ublk-ext4-smoke  format a private image and verify its file on a fresh read-only export (isolated Linux guest only)");
     println!("  ublk-acceptance-harness  run the full ublk acceptance harness (ADD_DEV→IO→fio→DEL_DEV→durability re-verify)");
     println!("  ublk-acceptance  alias for ublk-acceptance-harness");
-    println!("  ublk-device-appearance-validation  validate /dev/ublkbN geometry and permissions after START_DEV");
+    println!("  ublk-device-appearance-validation  check the geometry, permissions, and first block of a temporary read-only disk while it is serving");
     println!("  ublk-dev-appearance  alias for ublk-device-appearance-validation");
     println!("  ublk-block-device-check  alias for ublk-device-appearance-validation");
     println!("  backing-file-smoke  run the durable userspace backing-file smoke check");
     println!("  resize-fence-file-smoke  run the OW-301F resize/fence file-image smoke check");
-    println!("  resize-smoke  run the OW-301F resize/fence acceptance smoke check");
+    println!("  resize-smoke  verify growth of a temporary disk; takes no device argument");
     println!("  help         print this help");
 }
 
@@ -925,48 +959,6 @@ impl FileBackingSmokeReport {
     }
 }
 
-#[derive(Debug)]
-struct TempBackingFile {
-    path: PathBuf,
-}
-
-impl TempBackingFile {
-    fn new() -> Result<Self, AppError> {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|err| AppError::new(format!("clock before unix epoch: {err}")))?
-            .as_nanos();
-        let mut path = env::temp_dir();
-        path.push(format!(
-            "tidefs-block-volume-file-backing-{}-{nonce}.img",
-            process::id()
-        ));
-        let _ = fs::remove_file(&path);
-        Ok(Self { path })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn remove(&self) -> Result<bool, AppError> {
-        match fs::remove_file(&self.path) {
-            Ok(()) => Ok(!self.path.exists()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
-            Err(err) => Err(AppError::new(format!(
-                "remove backing file `{}`: {err}",
-                self.path.display()
-            ))),
-        }
-    }
-}
-
-impl Drop for TempBackingFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct AppError {
     message: String,
@@ -992,16 +984,7 @@ impl fmt::Display for AppError {
 
 impl Error for AppError {}
 
-#[allow(unsafe_code)]
-/// Clamp nr_hw_queues to the valid range [1, UBLK_MAX_NR_QUEUES].
-const fn validate_nr_hw_queues(n: u16) -> u16 {
-    if n == 0 || n > UBLK_MAX_NR_QUEUES {
-        4 // fallback to default
-    } else {
-        n
-    }
-}
-
+const SERVE_QUEUE_DEPTH: u16 = 64;
 const UBLK_SERVE_USAGE: &str = "usage: ublk-serve (--backing-file <PATH> | --backing-block-device <PATH>) [--create] [--read-only] [--block-size <N>] [--block-count <N>] [--discard-granularity <N>] [--nr-hw-queues <N>] [--drain-deadline <SECONDS>]";
 const UBLK_SERVE_OBJECT_STORE_REFUSAL: &str = "--object-store is not a valid ublk-serve backing; use --backing-file <PATH> for a regular-file dev image or --backing-block-device <PATH> for a real block device";
 const UBLK_SERVE_SNAPSHOT_REFUSAL: &str = "--snapshot is not a valid ublk-serve backing mode; object-store snapshot export is no longer a live backing device";
@@ -1025,10 +1008,6 @@ impl UblkServeBacking {
             Self::BlockDevice(_) => "block-device",
         }
     }
-
-    fn resize_supported(&self) -> bool {
-        matches!(self, Self::RegularFile(_))
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1043,89 +1022,63 @@ struct UblkServeConfig {
     drain_deadline_secs: u64,
 }
 
+impl UblkServeConfig {
+    fn parameter_error(&self, why: crate::ublk_parameter_spec::UblkParameterSpecError) -> AppError {
+        AppError::new(format!(
+            "ublk-serve: invalid export parameters: {} (block-size={}, block-count={}, discard-granularity={})",
+            why.as_str(), self.block_size, self.block_count, self.discard_granularity
+        ))
+    }
+}
+
 fn parse_ublk_serve_args(
     args: &[String],
     cli_nr_hw_queues: u16,
 ) -> Result<UblkServeConfig, AppError> {
-    let mut backing_file: Option<PathBuf> = None;
-    let mut backing_block_device: Option<PathBuf> = None;
-    let mut object_store_path: Option<PathBuf> = None;
-    let mut snapshot_name: Option<String> = None;
+    let mut backing_file = None;
+    let mut backing_block_device = None;
+    let mut object_store_path = None;
+    let mut snapshot_name = None;
+    let mut block_size = None;
+    let mut block_count = None;
+    let mut discard_granularity = None;
+    let mut nr_hw_queues = None;
+    let mut drain_deadline = None;
     let mut create = false;
     let mut read_only = false;
-    let mut block_size: usize = 4096;
-    let mut block_count: usize = 262144;
-    let mut discard_granularity: usize = 1;
-    let mut nr_hw_queues: u16 = validate_nr_hw_queues(cli_nr_hw_queues);
-    let mut drain_deadline_secs: u64 = 30;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--backing-file" => {
-                backing_file = Some(PathBuf::from(next_ublk_serve_value(
-                    args,
-                    &mut i,
-                    "--backing-file",
-                )?));
+    let mut words = args.iter().map(String::as_str);
+    while let Some(flag) = words.next() {
+        let slot = match flag {
+            "--backing-file" => &mut backing_file,
+            "--backing-block-device" => &mut backing_block_device,
+            "--object-store" => &mut object_store_path,
+            "--snapshot" => &mut snapshot_name,
+            "--block-size" => &mut block_size,
+            "--block-count" => &mut block_count,
+            "--discard-granularity" => &mut discard_granularity,
+            "--nr-hw-queues" => &mut nr_hw_queues,
+            "--drain-deadline" => &mut drain_deadline,
+            "--create" => {
+                create = true;
+                continue;
             }
-            "--backing-block-device" => {
-                backing_block_device = Some(PathBuf::from(next_ublk_serve_value(
-                    args,
-                    &mut i,
-                    "--backing-block-device",
-                )?));
-            }
-            "--object-store" => {
-                object_store_path = Some(PathBuf::from(next_ublk_serve_value(
-                    args,
-                    &mut i,
-                    "--object-store",
-                )?));
-            }
-            "--snapshot" => {
-                snapshot_name =
-                    Some(next_ublk_serve_value(args, &mut i, "--snapshot")?.to_string());
-            }
-            "--create" => create = true,
-            "--read-only" => read_only = true,
-            "--block-size" => {
-                block_size = parse_ublk_serve_usize(
-                    next_ublk_serve_value(args, &mut i, "--block-size")?,
-                    "--block-size",
-                )?;
-            }
-            "--block-count" => {
-                block_count = parse_ublk_serve_usize(
-                    next_ublk_serve_value(args, &mut i, "--block-count")?,
-                    "--block-count",
-                )?;
-            }
-            "--discard-granularity" => {
-                discard_granularity = parse_ublk_serve_usize(
-                    next_ublk_serve_value(args, &mut i, "--discard-granularity")?,
-                    "--discard-granularity",
-                )?;
-            }
-            "--nr-hw-queues" => {
-                nr_hw_queues = validate_nr_hw_queues(parse_ublk_serve_u16(
-                    next_ublk_serve_value(args, &mut i, "--nr-hw-queues")?,
-                    "--nr-hw-queues",
-                )?);
-            }
-            "--drain-deadline" => {
-                drain_deadline_secs = parse_ublk_serve_u64(
-                    next_ublk_serve_value(args, &mut i, "--drain-deadline")?,
-                    "--drain-deadline",
-                )?;
+            "--read-only" => {
+                read_only = true;
+                continue;
             }
             other => {
                 return Err(AppError::new(format!(
                     "unknown ublk-serve option `{other}`; {UBLK_SERVE_USAGE}"
-                )));
+                )))
             }
-        }
-        i += 1;
+        };
+        // Consume an operand once, even when its spelling is another option name.
+        serve_preflight::bind(slot, words.next()).map_err(|why| match why {
+            serve_preflight::BindError::Duplicate => AppError::new(format!("duplicate {flag}")),
+            serve_preflight::BindError::Missing => {
+                AppError::new(format!("{flag} requires a value"))
+            }
+        })?;
     }
 
     if object_store_path.is_some() {
@@ -1139,6 +1092,14 @@ fn parse_ublk_serve_args(
             "choose exactly one of --backing-file or --backing-block-device",
         ));
     }
+    let block_size = serve_number_or(block_size, "--block-size", 4096)?;
+    let block_count = serve_number_or(block_count, "--block-count", 262144)?;
+    let discard_granularity = serve_number_or(discard_granularity, "--discard-granularity", 1)?;
+    let drain_deadline_secs = serve_number_or(drain_deadline, "--drain-deadline", 30)?;
+    let nr_hw_queues = nr_hw_queues
+        .map(parse_queue_count)
+        .transpose()?
+        .unwrap_or(cli_nr_hw_queues);
     if block_size == 0 || block_size % LINUX_SECTOR_SIZE_BYTES != 0 {
         return Err(AppError::new(format!(
             "block-size must be a positive multiple of 512, got {block_size}"
@@ -1148,7 +1109,7 @@ fn parse_ublk_serve_args(
         return Err(AppError::new("block-count must be positive"));
     }
 
-    let backing = if let Some(path) = backing_file {
+    let backing = if let Some(path) = backing_file.map(PathBuf::from) {
         if create && read_only {
             return Err(AppError::new(
                 "--create is incompatible with --read-only for regular-file backing",
@@ -1156,7 +1117,7 @@ fn parse_ublk_serve_args(
         }
         validate_regular_file_ublk_backing(&path, create)?;
         UblkServeBacking::RegularFile(path)
-    } else if let Some(path) = backing_block_device {
+    } else if let Some(path) = backing_block_device.map(PathBuf::from) {
         if create {
             return Err(AppError::new(
                 "--create is incompatible with --backing-block-device",
@@ -1182,33 +1143,24 @@ fn parse_ublk_serve_args(
     })
 }
 
-fn next_ublk_serve_value<'a>(
-    args: &'a [String],
-    index: &mut usize,
+fn parse_serve_number<T: std::str::FromStr>(value: &str, flag: &str) -> Result<T, AppError>
+where
+    T::Err: std::fmt::Display,
+{
+    value
+        .parse()
+        .map_err(|err| AppError::new(format!("parse {flag} value `{value}`: {err}")))
+}
+
+fn serve_number_or<T: std::str::FromStr>(
+    value: Option<&str>,
     flag: &str,
-) -> Result<&'a str, AppError> {
-    *index += 1;
-    args.get(*index)
-        .map(String::as_str)
-        .ok_or_else(|| AppError::new(format!("{flag} requires a value")))
-}
-
-fn parse_ublk_serve_usize(value: &str, flag: &str) -> Result<usize, AppError> {
-    value
-        .parse::<usize>()
-        .map_err(|err| AppError::new(format!("parse {flag} value `{value}`: {err}")))
-}
-
-fn parse_ublk_serve_u16(value: &str, flag: &str) -> Result<u16, AppError> {
-    value
-        .parse::<u16>()
-        .map_err(|err| AppError::new(format!("parse {flag} value `{value}`: {err}")))
-}
-
-fn parse_ublk_serve_u64(value: &str, flag: &str) -> Result<u64, AppError> {
-    value
-        .parse::<u64>()
-        .map_err(|err| AppError::new(format!("parse {flag} value `{value}`: {err}")))
+    default: T,
+) -> Result<T, AppError>
+where
+    T::Err: std::fmt::Display,
+{
+    value.map_or(Ok(default), |word| parse_serve_number(word, flag))
 }
 
 fn validate_regular_file_ublk_backing(path: &Path, create: bool) -> Result<(), AppError> {
@@ -1280,21 +1232,36 @@ fn open_ublk_serve_backing(
     read_only: bool,
     geometry: BlockVolumeGeometryRecord,
 ) -> Result<BlockVolumeFileImage, AppError> {
+    let regular_open_error = |context, err| match &err {
+        BlockVolumeFileImageError::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            AppError::new(format!("{context}: image is busy: {err}"))
+        }
+        _ => file_image_error(context, err),
+    };
     match backing {
         UblkServeBacking::RegularFile(path) if read_only => {
             eprintln!("tidefs ublk-serve: opening regular-file backing read-only");
             BlockVolumeFileImage::reopen_read_only(path, geometry)
-                .map_err(|err| file_image_error("ublk-serve reopen regular-file read-only", err))
+                .map_err(|err| regular_open_error("ublk-serve reopen regular-file read-only", err))
         }
         UblkServeBacking::RegularFile(path) if create => {
-            eprintln!("tidefs ublk-serve: creating zeroed regular-file backing");
-            BlockVolumeFileImage::create_zeroed(path, geometry)
-                .map_err(|err| file_image_error("ublk-serve create regular-file backing", err))
+            eprintln!("tidefs ublk-serve: creating a new zeroed regular-file backing");
+            BlockVolumeFileImage::create_zeroed(path, geometry).map_err(|err| match err {
+                BlockVolumeFileImageError::Io(e)
+                    if e.kind() == std::io::ErrorKind::AlreadyExists =>
+                {
+                    AppError::new(format!(
+                        "ublk-serve: backing `{}` already exists; omit --create to reopen it",
+                        path.display()
+                    ))
+                }
+                other => file_image_error("ublk-serve create regular-file backing", other),
+            })
         }
         UblkServeBacking::RegularFile(path) => {
             eprintln!("tidefs ublk-serve: reopening existing regular-file backing");
             BlockVolumeFileImage::reopen_existing(path, geometry)
-                .map_err(|err| file_image_error("ublk-serve reopen regular-file backing", err))
+                .map_err(|err| regular_open_error("ublk-serve reopen regular-file backing", err))
         }
         UblkServeBacking::BlockDevice(path) if read_only => {
             eprintln!("tidefs ublk-serve: opening block-device backing read-only");
@@ -1312,19 +1279,18 @@ fn open_ublk_serve_backing(
 fn run_ublk_enumerate_devices() -> Result<(), AppError> {
     let capacities = enumerate_device_capacities()
         .map_err(|e| AppError::new(format!("enumerate ublk devices: {e}")))?;
-    let dispatch = UblkIoctlDispatch::from_command_number(tidefs_ublk_abi::UBLK_CMD_GET_DEV_INFO);
     eprintln!(
-        "ublk device enumeration: {} device(s) found (dispatch {})",
-        capacities.len(),
-        dispatch.as_str(),
+        "ublk device enumeration: {} device(s) found",
+        capacities.len()
     );
     for cap in &capacities {
         eprintln!(
-            "  ublkb{}: {} sectors x {}B = {} MiB",
+            "  ublkb{}: {} sectors x 512B = {} bytes ({} MiB); logical block {}B",
             cap.dev_id,
             cap.sector_count,
-            cap.sector_size,
+            cap.total_bytes(),
             cap.total_mib(),
+            cap.sector_size,
         );
     }
     if capacities.is_empty() {
@@ -1333,8 +1299,7 @@ fn run_ublk_enumerate_devices() -> Result<(), AppError> {
     Ok(())
 }
 
-#[allow(unsafe_code)]
-fn run_ublk_serve(io_uring_enabled: bool, cli_nr_hw_queues: u16) -> Result<(), AppError> {
+fn run_ublk_serve(cli_nr_hw_queues: u16) -> Result<(), AppError> {
     let args: Vec<String> = std::env::args().collect();
     let config = parse_ublk_serve_args(&args[2..], cli_nr_hw_queues).inspect_err(|err| {
         eprintln!("tidefs ublk-serve: {}", err.message);
@@ -1365,225 +1330,34 @@ fn run_ublk_serve(io_uring_enabled: bool, cli_nr_hw_queues: u16) -> Result<(), A
         eprintln!("tidefs ublk-serve: read-only mode enabled");
     }
 
-    let resize_policy =
-        resolve_resize_policy(config.backing.resize_supported() && !config.read_only);
-    if let Some(reason) = resize_policy.reason {
-        eprintln!(
-            "tidefs ublk-serve: resize refused -- {} (guest errno: {})",
-            reason.as_str(),
-            reason.guest_errno()
-        );
-    }
-
-    let mut file_image =
-        open_ublk_serve_backing(&config.backing, config.create, config.read_only, geometry)?;
-    let nr_hw_queues = config.nr_hw_queues;
-    let drain_deadline_secs = config.drain_deadline_secs;
-
-    // Block SIGTERM, SIGINT, and SIGUSR1 in the main thread (and all threads
-    // spawned from it, since the signal mask is inherited). SIGTERM/SIGINT
-    // are caught by the dedicated sigwait thread. SIGUSR1 is used to unblock
-    // the sigwait thread for clean shutdown join.
-    {
-        // SAFETY: sigset_t is a C signal-set object; it is immediately
-        // initialized by sigemptyset before pthread_sigmask observes it.
-        let mut sigset: libc::sigset_t = unsafe { std::mem::zeroed() };
-        // SAFETY: sigemptyset/sigaddset mutate only the local sigset, and
-        // pthread_sigmask reads that initialized mask for this process thread.
-        unsafe {
-            libc::sigemptyset(&mut sigset);
-            libc::sigaddset(&mut sigset, libc::SIGINT);
-            libc::sigaddset(&mut sigset, libc::SIGTERM);
-            libc::sigaddset(&mut sigset, libc::SIGUSR1);
-            libc::sigaddset(&mut sigset, libc::SIGHUP);
-            libc::pthread_sigmask(libc::SIG_BLOCK, &sigset, std::ptr::null_mut());
-        }
-    }
-    let resize_requested = Arc::new(AtomicBool::new(false));
-    let resize_for_handler = resize_requested.clone();
-    let resize_refusal_reason = resize_policy.reason;
-
-    let shutdown_handle =
-        crate::shutdown::ShutdownHandle::new(std::time::Duration::from_secs(drain_deadline_secs));
-    let shutdown_for_handler = shutdown_handle.flag();
-
-    // Dedicated signal-handling thread using sigwait(3).
-    // Signals are already blocked by the inherited mask from the main thread;
-    // sigwait atomically unblocks and waits for them.
-    // SIGUSR1 is included so the main thread can unblock the sigwait thread
-    // after the I/O loop completes (by raising SIGUSR1 via pthread_kill or
-    // kill(2)). This allows us to join the thread before exit.
-    let signal_thread = std::thread::spawn(move || {
-        // SAFETY: sigset_t is a C signal-set object; it is initialized by
-        // sigemptyset/sigaddset before sigwait reads it.
-        let mut sigset: libc::sigset_t = unsafe { std::mem::zeroed() };
-        // SAFETY: the signal thread owns this stack sigset while constructing
-        // the exact mask passed to sigwait.
-        unsafe {
-            libc::sigemptyset(&mut sigset);
-            libc::sigaddset(&mut sigset, libc::SIGINT);
-            libc::sigaddset(&mut sigset, libc::SIGTERM);
-            libc::sigaddset(&mut sigset, libc::SIGUSR1);
-            libc::sigaddset(&mut sigset, libc::SIGHUP);
-        }
-        loop {
-            let mut caught_sig: libc::c_int = 0;
-            // SAFETY: sigwait reads the initialized mask and writes one c_int
-            // to the stack caught_sig slot.
-            let rc = unsafe { libc::sigwait(&sigset, &mut caught_sig) };
-            if rc != 0 {
-                continue;
-            }
-            if caught_sig == libc::SIGUSR1 {
-                // Main thread signalled us to exit after normal I/O loop completion
-                break;
-            }
-            if caught_sig == libc::SIGHUP {
-                if let Some(reason) = resize_refusal_reason {
-                    eprintln!(
-                        "tidefs ublk-serve: received SIGHUP, resize refused -- {} (guest errno: {})",
-                        reason.as_str(),
-                        reason.guest_errno()
-                    );
-                    continue;
-                }
-                eprintln!("tidefs ublk-serve: received SIGHUP, initiating resize");
-                resize_for_handler.store(true, Ordering::Relaxed);
-                shutdown_for_handler.store(true, Ordering::Relaxed);
-                break;
-            }
-            eprintln!("tidefs ublk-serve: received signal {caught_sig}, initiating shutdown");
-            shutdown_for_handler.store(true, Ordering::Relaxed);
-            break;
-        }
-    });
-
+    let mut image = serve_preflight::open(&config, geometry)?;
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let signals = tidefs_block_volume_adapter_daemon::signal_shutdown::install_serve_signals(
+        Arc::clone(&shutdown),
+    )
+    .map_err(AppError::new)?;
     eprintln!(
         "tidefs ublk-serve: starting live block device (pid={})",
-        std::process::id()
+        process::id()
     );
-
-    let backend: &mut dyn BlockVolumeStorageBackend = &mut file_image;
-
-    // This development carrier always creates its own fresh device. Pool-bound
-    // crash recovery belongs exclusively to `tidefsctl block attach`, which can
-    // prove Pool, volume, stale-lock, predecessor PID, and kernel-device identity.
-    let reconnect_for_io_loop: Option<(u32, u32)> = None;
-    // ── Live device I/O loop with resize restart ──
-    // Remember the dev_id for UPDATE_SIZE (set during first I/O loop run)
-    let mut saved_dev_id: u32 = 0;
-    let report = loop {
-        // Reset shutdown flag before each I/O loop run (so restart after
-        // resize does not immediately exit on a stale flag).
-        shutdown_handle.flag().store(false, Ordering::Relaxed);
-
-        let loop_report = run_ublk_live_device(
-            reconnect_for_io_loop,
-            backend,
-            shutdown_handle.flag(),
-            io_uring_enabled,
-            nr_hw_queues,
-            64,
-            drain_deadline_secs,
-        )?;
-
-        eprintln!("tidefs ublk-serve: device stopped");
-
-        // Capture dev_id from this run for potential UPDATE_SIZE later
-        if saved_dev_id == 0 {
-            if let Ok(caps) = enumerate_device_capacities() {
-                saved_dev_id = caps.first().map(|c| c.dev_id).unwrap_or(0);
-            }
-        }
-
-        // Check whether this exit was a resize request (file-backed only)
-        if resize_requested.load(Ordering::Relaxed) && resize_policy.reason.is_none() {
-            resize_requested.store(false, Ordering::Relaxed);
-
-            // Grow: double the backing file block count
-            let current_geom = backend.geometry();
-            let new_block_count = current_geom.block_count.saturating_mul(2);
-            let new_sectors = (new_block_count as u64)
-                .saturating_mul(current_geom.block_size_bytes as u64)
-                / crate::LINUX_SECTOR_SIZE_BYTES as u64;
-
-            eprintln!(
-                "tidefs ublk-serve: resize grow {} -> {} blocks ({} -> {} sectors)",
-                current_geom.block_count,
-                new_block_count,
-                current_geom.block_count * current_geom.block_size_bytes
-                    / crate::LINUX_SECTOR_SIZE_BYTES,
-                new_sectors,
-            );
-
-            if let Err(e) = backend.resize_to(new_block_count) {
-                eprintln!("tidefs ublk-serve: backend resize failed: {e}");
-                break loop_report;
-            }
-
-            // Issue UPDATE_SIZE to notify the kernel of the capacity change
-            if saved_dev_id > 0 {
-                let ctrl_path = std::path::Path::new(crate::ublk_control_open::UBLK_CONTROL_PATH);
-                match crate::ublk_control_open::open_control_device_file(ctrl_path) {
-                    Ok(ctrl_dev) => {
-                        let update_params = tidefs_ublk_abi::UblkParams {
-                            len: core::mem::size_of::<tidefs_ublk_abi::UblkParams>() as u32,
-                            types: tidefs_ublk_abi::UBLK_PARAM_TYPE_BASIC,
-                            basic: tidefs_ublk_abi::UblkParamBasic {
-                                dev_sectors: new_sectors,
-                                ..tidefs_ublk_abi::UblkParamBasic::default()
-                            },
-                            ..tidefs_ublk_abi::UblkParams::default()
-                        };
-                        let update_input =
-                            UblkControlUpdateSizeInput::from_kernel_dev_id_and_params(
-                                saved_dev_id,
-                                update_params,
-                            );
-                        match issue_update_size(ctrl_dev.as_fd(), update_input) {
-                            Ok(outcome) => {
-                                eprintln!(
-                                    "tidefs ublk-serve: UPDATE_SIZE ok dev={} new_sectors={}",
-                                    outcome.dev_id, outcome.params.basic.dev_sectors,
-                                );
-                            }
-                            Err(e) => {
-                                eprintln!("tidefs ublk-serve: UPDATE_SIZE failed: {}", e.as_str(),);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!(
-                            "tidefs ublk-serve: cannot open control device for UPDATE_SIZE: {e:?}"
-                        );
-                    }
-                }
-            } else {
-                eprintln!("tidefs ublk-serve: cannot determine dev_id for UPDATE_SIZE");
-            }
-
-            eprintln!("tidefs ublk-serve: resize complete, restarting I/O loop...");
-            continue;
-        }
-
-        break loop_report;
-    };
-
+    // The carrier owns this export only. A signal names neither a device nor a new size.
+    let result = run_ublk_live_device(
+        None,
+        &mut image,
+        shutdown,
+        serve_preflight::DIRECT_FILE_IO,
+        config.nr_hw_queues,
+        SERVE_QUEUE_DEPTH,
+        config.drain_deadline_secs,
+    );
+    signals.finish();
+    let report = result?;
     report.print();
 
     if report.ublk_device_pair_deleted {
         eprintln!("tidefs ublk-serve: device pair cleaned up");
     }
 
-    // Unblock the sigwait thread: SIGUSR1 is blocked in the main thread mask
-    // but included in the sigset watched by sigwait. Raising it unblocks
-    // sigwait so the thread can exit cleanly and we can join.
-    // SAFETY: raise(3) delivers SIGUSR1 to this process; the signal is part of
-    // the dedicated sigwait mask and carries no Rust references.
-    unsafe {
-        libc::raise(libc::SIGUSR1);
-    }
-    let _ = signal_thread.join();
     eprintln!("tidefs ublk-serve: resources cleaned up, exiting");
 
     Ok(())
@@ -1640,15 +1414,19 @@ fn run_resize_fence_file_smoke() -> Result<ResizeFenceFileSmokeReport, AppError>
     let grow_direction_tail = prepare_grow.affected_tail_range.map(|r| r.block_count);
     let grow_zero_visible = prepare_grow.zero_visible_range.is_some();
 
-    let commit_grow = runtime.commit_resize(prepare_grow.transition_id);
+    let commit_grow = runtime
+        .commit_file_resize(prepare_grow.transition_id, &mut image)
+        .map_err(|err| file_image_error("resize file image for grow", err))?;
     let grow_committed =
         commit_grow.outcome_class == BlockVolumeResizeTransitionOutcomeClass::Committed;
+    if !grow_committed {
+        return Err(AppError::new(format!(
+            "resize grow refused: {:?}",
+            commit_grow.outcome_class
+        )));
+    }
     runtime.lifecycle_runtime.resume_after_fence();
-
-    // Update file image geometry after grow
-    image
-        .resize_to(runtime.current_geometry)
-        .map_err(|err| file_image_error("resize file image for grow", err))?;
+    let post_grow_block_count = image.geometry.block_count;
 
     // Write to expanded area (block 12, beyond original 8-block capacity)
     let grow_write_data = [0x77_u8; 4096];
@@ -1670,6 +1448,11 @@ fn run_resize_fence_file_smoke() -> Result<ResizeFenceFileSmokeReport, AppError>
         grow_oob.unwrap().completion_class == BlockVolumeCompletionClass::RefusedOutOfBounds;
 
     // ── SHRINK: 16 → 12 blocks ──
+    // The post-grow write sits at block 12, the first block being removed.
+    let pre_shrink_flush = image
+        .flush()
+        .map_err(|err| file_image_error("flush before shrink", err))?;
+    let pre_shrink_flush_barrier = pre_shrink_flush.flush_barrier_ref.is_some();
     runtime
         .lifecycle_runtime
         .begin_quiesce(BlockVolumeExportTransitionClass::ResizeQuiesce);
@@ -1681,15 +1464,19 @@ fn run_resize_fence_file_smoke() -> Result<ResizeFenceFileSmokeReport, AppError>
         prepare_shrink.outcome_class == BlockVolumeResizeTransitionOutcomeClass::Prepared;
     let shrink_direction_tail = prepare_shrink.affected_tail_range.map(|r| r.block_count);
 
-    let commit_shrink = runtime.commit_resize(prepare_shrink.transition_id);
+    let commit_shrink = runtime
+        .commit_file_resize(prepare_shrink.transition_id, &mut image)
+        .map_err(|err| file_image_error("resize file image for shrink", err))?;
     let shrink_committed =
         commit_shrink.outcome_class == BlockVolumeResizeTransitionOutcomeClass::Committed;
+    if !shrink_committed {
+        return Err(AppError::new(format!(
+            "resize shrink refused: {:?}",
+            commit_shrink.outcome_class
+        )));
+    }
     runtime.lifecycle_runtime.resume_after_fence();
-
-    // Update file image geometry after shrink
-    image
-        .resize_to(runtime.current_geometry)
-        .map_err(|err| file_image_error("resize file image for shrink", err))?;
+    let post_shrink_block_count = image.geometry.block_count;
 
     // OOB after shrink (write at block 12, the new end)
     let shrink_oob = image.write_blocks(12, &[0xFF; 4096]);
@@ -1698,7 +1485,7 @@ fn run_resize_fence_file_smoke() -> Result<ResizeFenceFileSmokeReport, AppError>
 
     // Collect validation
     let lifecycle_transitions = runtime.lifecycle_runtime.transition_records.clone();
-    let resize_transitions = runtime.resize_records.clone();
+    let resize_transition_count = runtime.resize_records().len();
 
     drop(image);
     let path_removed = backing.remove()?;
@@ -1714,17 +1501,18 @@ fn run_resize_fence_file_smoke() -> Result<ResizeFenceFileSmokeReport, AppError>
         grow_direction_tail,
         grow_zero_visible,
         grow_committed,
-        post_grow_block_count: runtime.current_geometry.block_count,
+        post_grow_block_count,
         grow_write_ok,
         grow_oob_refused,
         shrink_fenced,
+        pre_shrink_flush_barrier,
         shrink_prepared,
         shrink_direction_tail,
         shrink_committed,
-        post_shrink_block_count: 12,
+        post_shrink_block_count,
         shrink_oob_refused,
         lifecycle_transition_count: lifecycle_transitions.len(),
-        resize_transition_count: resize_transitions.len(),
+        resize_transition_count,
         path_removed,
         non_claim_count: NON_CLAIMS.len(),
     })
@@ -1746,6 +1534,7 @@ struct ResizeFenceFileSmokeReport {
     grow_write_ok: bool,
     grow_oob_refused: bool,
     shrink_fenced: bool,
+    pre_shrink_flush_barrier: bool,
     shrink_prepared: bool,
     shrink_direction_tail: Option<usize>,
     shrink_committed: bool,
@@ -1791,6 +1580,10 @@ impl ResizeFenceFileSmokeReport {
         println!("resize.grow_write_ok={}", self.grow_write_ok);
         println!("resize.grow_oob_refused={}", self.grow_oob_refused);
         println!("resize.shrink_fenced={}", self.shrink_fenced);
+        println!(
+            "resize.pre_shrink_flush_barrier={}",
+            self.pre_shrink_flush_barrier
+        );
         println!("resize.shrink_prepared={}", self.shrink_prepared);
         println!(
             "resize.shrink_direction_tail={}",
@@ -1951,7 +1744,6 @@ mod tests {
         assert_eq!(config.block_size, 4096);
         assert_eq!(config.block_count, 8);
         assert_eq!(config.nr_hw_queues, 2);
-        assert!(config.backing.resize_supported());
         assert!(backing.remove().expect("remove"));
     }
 
@@ -2164,7 +1956,11 @@ mod tests {
         assert_eq!(report.params.discard.max_write_zeroes_sectors, 2048);
         assert_eq!(report.params.seg.max_segment_size, 1024 * 1024);
         assert_eq!(report.params.seg.max_segments, 1);
-        assert!((report.params.basic.attrs & UBLK_ATTR_FUA) != 0);
+        assert_ne!(
+            report.params.basic.attrs & tidefs_ublk_abi::UBLK_ATTR_VOLATILE_CACHE,
+            0
+        );
+        assert_eq!(report.params.basic.attrs & UBLK_ATTR_FUA, 0);
         assert!(!report.params_set_ioctl_issued);
     }
 

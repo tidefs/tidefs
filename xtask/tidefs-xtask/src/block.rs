@@ -1674,10 +1674,9 @@ pub fn check_block_volume_ublk_surface_source_markers_current_workspace(
         &[
             "UblkDeviceAppearanceReport",
             "run_block_device_appearance_validation",
-            "run_ublk_control_start_dev_boundary",
-            "run_ublk_data_queue_io_loop_boundary",
-            "block_device_present",
-            "device_permissions",
+            "inspect_read_only_image",
+            "block_device.present",
+            "block_device.permissions",
         ],
         &mut missing,
     );

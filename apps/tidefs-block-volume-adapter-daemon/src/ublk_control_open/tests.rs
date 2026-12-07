@@ -5383,18 +5383,22 @@ fn io_loop_report_print_includes_image_validation() {
 }
 
 #[test]
-fn resize_smoke_reports_policy_supported_without_device_mutation() {
-    let report = run_ublk_control_resize_smoke_boundary().expect("resize smoke report");
-
-    // With online resize now enabled (resolve_resize_policy(true)),
-    // the smoke proceeds past the policy check and reaches the host
-    // admission gate. On hosts without /dev/ublk-control (kernel < 7.0
-    // or ublk_drv not loaded), it correctly reports HostNotAdmitted.
-    // resize_supported is true and no refusal reason is set.
+fn resize_smoke_without_a_control_device_cannot_verify_growth() {
+    let mut inputs = ready_inputs();
+    inputs.control_open_result = None;
+    inputs.control_path_present = false;
+    inputs.control_path_is_char_device = false;
+    let report = resize_smoke::run_resize_smoke(inputs).unwrap();
     assert!(report.resize_supported);
     assert!(report.resize_refusal_reason.is_none());
-    assert!(report.resize_refusal_guest_errno.is_none());
-    // The smoke did not reach UPDATE_SIZE (no /dev/ublk-control)
-    assert!(!report.update_size_completed);
-    assert!(!report.ublk_device_pair_deleted);
+    assert_eq!(
+        report.failure_class,
+        resize_smoke::UblkControlResizeSmokeFailureClass::HostNotAdmitted
+    );
+    assert!(!report.update_size_attempted && !report.update_size_completed);
+    assert_eq!(
+        (report.observed_before, report.observed_after),
+        (None, None)
+    );
+    assert!(!report.ublk_device_pair_deleted && !report.growth_verified());
 }

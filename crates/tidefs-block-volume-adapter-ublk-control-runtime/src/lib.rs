@@ -114,12 +114,23 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
 pub mod device;
+pub mod block_sysfs;
+mod device_slot;
+pub mod fixed_receipt;
+pub mod mount_probe;
+mod resize_command;
 
 pub mod boundary;
 pub mod queue;
+pub mod backend_receipt;
+mod kernel_capacity;
+pub mod runtime_byte_span;
+pub mod completion_errno;
+pub mod flush_descriptor;
 pub mod queue_lifecycle;
 pub mod ublk_io;
 pub mod write;
+pub mod write_route;
 
 pub mod integrity_validation;
 pub mod target_reset_guard;
@@ -505,7 +516,7 @@ pub const TIDEFS_UBLK_ADD_DEV_DEFAULT_QUEUE_DEPTH: u16 = 64;
 /// Tidefs Ublk Add Dev Default Nr Hw Queues.
 pub const TIDEFS_UBLK_ADD_DEV_DEFAULT_NR_HW_QUEUES: u16 = 1;
 /// Tidefs Ublk Add Dev Auto Dev Id.
-pub const TIDEFS_UBLK_ADD_DEV_AUTO_DEV_ID: u32 = u32::MAX;
+pub const TIDEFS_UBLK_ADD_DEV_AUTO_DEV_ID: u32 = device_slot::ANY_FREE;
 // ── Resize policy (explicit refusal) ─────────────────────────────────
 
 /// Reason why ublk device resize is refused by the current TideFS release.
@@ -935,6 +946,13 @@ pub enum UblkControlAddDevError {
     CompletionMissing,
     /// Unexpectedcompletionuserdata.
     UnexpectedCompletionUserData(u64),
+    /// ADD_DEV returned the allocation sentinel or a different named slot.
+    UnexpectedDeviceId {
+        /// Slot in the submitted command.
+        requested: u32,
+        /// Slot in the returned device info.
+        returned: u32,
+    },
     /// Ublkcommanderrno.
     UblkCommandErrno(i32),
 }
@@ -958,6 +976,7 @@ impl UblkControlAddDevError {
             Self::IoUringSubmitMissingErrno => "io_uring_submit_missing_errno",
             Self::CompletionMissing => "completion_missing",
             Self::UnexpectedCompletionUserData(_) => "unexpected_completion_user_data",
+            Self::UnexpectedDeviceId { .. } => "add_dev_returned_unexpected_device_id",
             Self::UblkCommandErrno(_) => "ublk_command_errno",
         }
     }
@@ -1013,18 +1032,25 @@ pub fn build_add_dev_spec(
 pub fn build_add_dev_info(
     input: UblkControlAddDevInput,
 ) -> Result<UblkSrvCtrlDevInfo, UblkControlAddDevError> {
+    // Existing one-shot diagnostics use slot zero unless running the fixed profile.
+    let id = if input.flags == TIDEFS_UBLK_FIXED_FEATURES {
+        device_slot::ANY_FREE
+    } else {
+        0
+    };
+    add_dev_info_for(input, id)
+}
+
+fn add_dev_info_for(
+    input: UblkControlAddDevInput,
+    dev_id: u32,
+) -> Result<UblkSrvCtrlDevInfo, UblkControlAddDevError> {
     validate_add_dev_input(input)?;
     Ok(UblkSrvCtrlDevInfo {
         nr_hw_queues: input.nr_hw_queues,
         queue_depth: input.queue_depth,
         max_io_buf_bytes: input.max_io_buf_bytes,
-        // A fresh fixed export must not collide with or rebind a crashed
-        // predecessor. Legacy explicit-zero behavior remains unchanged.
-        dev_id: if input.flags == TIDEFS_UBLK_FIXED_FEATURES {
-            TIDEFS_UBLK_ADD_DEV_AUTO_DEV_ID
-        } else {
-            0
-        },
+        dev_id,
         flags: input.flags.bits(),
         ..UblkSrvCtrlDevInfo::default()
     })
@@ -1054,6 +1080,30 @@ pub fn issue_add_dev(
     fd: BorrowedFd<'_>,
     input: UblkControlAddDevInput,
 ) -> Result<UblkControlAddDevOutcome, UblkControlAddDevError> {
+    // One-shot diagnostic commands retain their existing slot policy.
+    let info = build_add_dev_info(input)?;
+    submit_add_dev(fd, input, info)
+}
+
+/// Start a fresh allocation without claiming any particular device number.
+/// The result contains the concrete kernel-assigned id, including a valid zero.
+///
+/// # Errors
+/// Returns an error on a failed allocation or a reply without a usable id.
+pub fn issue_fresh_add_dev(
+    fd: BorrowedFd<'_>,
+    input: UblkControlAddDevInput,
+) -> Result<UblkControlAddDevOutcome, UblkControlAddDevError> {
+    let info = add_dev_info_for(input, device_slot::ANY_FREE)?;
+    submit_add_dev(fd, input, info)
+}
+
+fn submit_add_dev(
+    fd: BorrowedFd<'_>,
+    input: UblkControlAddDevInput,
+    mut dev_info: UblkSrvCtrlDevInfo,
+) -> Result<UblkControlAddDevOutcome, UblkControlAddDevError> {
+    let requested = dev_info.dev_id;
     if let Some(err) = apply_add_dev_injection() {
         return Err(err);
     }
@@ -1061,7 +1111,6 @@ pub fn issue_add_dev(
     let mut ring = IoUring::<squeue::Entry128, cqueue::Entry>::builder()
         .build(UBLK_CONTROL_ADD_DEV_RING_ENTRIES)
         .map_err(map_add_dev_io_uring_setup_error)?;
-    let mut dev_info = build_add_dev_info(input)?;
     let command = build_add_dev_ctrl_cmd(&mut dev_info);
     let entry = opcode::UringCmd80::new(types::Fd(fd.as_raw_fd()), spec.request_raw)
         .cmd(encode_add_dev_cmd80(command))
@@ -1098,7 +1147,22 @@ pub fn issue_add_dev(
         ));
     }
 
-    Ok(UblkControlAddDevOutcome::from_dev_info(dev_info))
+    checked_add_dev_reply(requested, dev_info)
+}
+
+fn checked_add_dev_reply(
+    requested: u32,
+    info: UblkSrvCtrlDevInfo,
+) -> Result<UblkControlAddDevOutcome, UblkControlAddDevError> {
+    let wanted = (requested != device_slot::ANY_FREE).then_some(requested);
+    if device_slot::admits(wanted, info.dev_id) {
+        Ok(UblkControlAddDevOutcome::from_dev_info(info))
+    } else {
+        Err(UblkControlAddDevError::UnexpectedDeviceId {
+            requested,
+            returned: info.dev_id,
+        })
+    }
 }
 
 /// Ublk Control Del Dev Command.
@@ -1738,7 +1802,7 @@ impl UblkControlUpdateSizeSpec {
             request_raw: request.raw(),
             request_direction: request.direction(),
             request_size: request.size(),
-            params_len: core::mem::size_of::<UblkParams>(),
+            params_len: 0,
             control_queue_id: u16::MAX,
             uring_cmd_sqe_bytes: 128,
             mutates_control_state: true,
@@ -1855,16 +1919,14 @@ pub fn build_update_size_spec(
 ///
 /// Returns [`UblkControlUpdateSizeError`] on failure.
 pub fn build_update_size_ctrl_cmd(
-    input: &mut UblkControlUpdateSizeInput,
+    input: &UblkControlUpdateSizeInput,
 ) -> Result<UblkSrvCtrlCmd, UblkControlUpdateSizeError> {
     validate_update_size_input(*input)?;
-    Ok(UblkSrvCtrlCmd {
-        dev_id: input.dev_id,
-        queue_id: u16::MAX,
-        len: core::mem::size_of::<UblkParams>() as u16,
-        addr: (&mut input.params as *mut UblkParams) as usize as u64,
-        ..UblkSrvCtrlCmd::default()
-    })
+    // UPDATE_SIZE takes sectors inline, unlike SET_PARAMS.
+    Ok(resize_command::command(
+        input.dev_id,
+        input.params.basic.dev_sectors,
+    ))
 }
 
 /// Encode Update Size Cmd80.
@@ -1916,8 +1978,7 @@ pub fn issue_update_size(
     let mut ring = IoUring::<squeue::Entry128, cqueue::Entry>::builder()
         .build(UBLK_CONTROL_UPDATE_SIZE_RING_ENTRIES)
         .map_err(map_update_size_io_uring_setup_error)?;
-    let mut input = input;
-    let command = build_update_size_ctrl_cmd(&mut input)?;
+    let command = build_update_size_ctrl_cmd(&input)?;
     let entry = opcode::UringCmd80::new(types::Fd(fd.as_raw_fd()), spec.request_raw)
         .cmd(encode_update_size_cmd80(command))
         .build()
@@ -5742,6 +5803,13 @@ impl UblkControlGetDevInfo2Spec {
 pub enum UblkControlGetDevInfo2Error {
     /// Autodeviceid.
     AutoDeviceId,
+    /// GET_DEV_INFO2 returned an id other than the one requested.
+    UnexpectedDeviceId {
+        /// Concrete id in the lookup.
+        requested: u32,
+        /// Id reported by the kernel.
+        returned: u32,
+    },
     /// Iouringsetuperrno.
     IoUringSetupErrno(i32),
     /// Iouringsetupmissingerrno.
@@ -5766,6 +5834,7 @@ impl UblkControlGetDevInfo2Error {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::AutoDeviceId => "auto_device_id_not_concrete",
+            Self::UnexpectedDeviceId { .. } => "get_dev_info2_returned_unexpected_device_id",
             Self::IoUringSetupErrno(_) => "io_uring_setup_errno",
             Self::IoUringSetupMissingErrno => "io_uring_setup_missing_errno",
             Self::SubmissionQueueFull => "submission_queue_full",
@@ -5936,7 +6005,21 @@ pub fn issue_get_dev_info2(
         ));
     }
 
-    Ok(payload.dev_info())
+    checked_named_reply(dev_id, payload.dev_info())
+}
+
+fn checked_named_reply(
+    requested: u32,
+    info: UblkSrvCtrlDevInfo,
+) -> Result<UblkSrvCtrlDevInfo, UblkControlGetDevInfo2Error> {
+    if device_slot::admits(Some(requested), info.dev_id) {
+        Ok(info)
+    } else {
+        Err(UblkControlGetDevInfo2Error::UnexpectedDeviceId {
+            requested,
+            returned: info.dev_id,
+        })
+    }
 }
 
 fn map_get_dev_info2_io_uring_setup_error(error: io::Error) -> UblkControlGetDevInfo2Error {
@@ -6054,114 +6137,26 @@ pub struct DeviceCapacity {
     pub dev_id: u32,
     /// Number of 512-byte sectors reported by the device.
     pub sector_count: u64,
-    /// Logical block (sector) size in bytes (typically 512).
+    /// Logical block size in bytes. This is the alignment, not the unit of `sector_count`.
     pub sector_size: u32,
 }
 
 impl DeviceCapacity {
-    /// Total capacity in bytes.
+    /// Exact byte capacity for any `u64` Linux sector count.
     #[must_use]
-    pub const fn total_bytes(self) -> u64 {
-        self.sector_count * self.sector_size as u64
+    pub const fn total_bytes(self) -> u128 {
+        kernel_capacity::bytes(self.sector_count)
     }
 
     /// Capacity in MiB.
     #[must_use]
     pub const fn total_mib(self) -> u64 {
-        self.total_bytes() / (1024 * 1024)
+        kernel_capacity::mib(self.sector_count)
     }
 }
 
-// ── Device enumeration ───────────────────────────────────────────────
-
-/// On success, returns a list of `(block_device_path, dev_id)` for each
-/// ublk block device found under `/dev/ublkb*`.
-///
-/// The function is non-mutating: it only inspects the filesystem namespace.
-///
-/// # Errors
-///
-/// Returns `io::Error` if `/dev` cannot be read.
-pub fn enumerate_ublk_devices() -> io::Result<Vec<(std::path::PathBuf, u32)>> {
-    let mut devices = Vec::new();
-    let dev_dir = std::path::Path::new("/dev");
-    let entries = std::fs::read_dir(dev_dir)?;
-
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if let Some(num_str) = name.strip_prefix("ublkb") {
-                if let Ok(dev_id) = num_str.parse::<u32>() {
-                    devices.push((path.clone(), dev_id));
-                }
-            }
-        }
-    }
-    Ok(devices)
-}
-
-/// Query the capacity of a ublk block device from sysfs.
-///
-/// Reads `/sys/block/ublkbN/size` (sector count) and
-/// `/sys/block/ublkbN/queue/hw_sector_size` (sector size).
-///
-/// # Errors
-///
-/// Returns `io::Error` if the sysfs entries cannot be read.
-pub fn query_device_capacity(dev_id: u32) -> io::Result<DeviceCapacity> {
-    let size_path = format!("/sys/block/ublkb{dev_id}/size");
-    let sector_size_path = format!("/sys/block/ublkb{dev_id}/queue/hw_sector_size");
-
-    let sector_count_raw = std::fs::read_to_string(&size_path)
-        .map_err(|e| io::Error::new(e.kind(), format!("read {size_path}: {e}")))?;
-    let sector_count: u64 = sector_count_raw.trim().parse().map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("parse sector count: {e}"),
-        )
-    })?;
-
-    let sector_size_raw = std::fs::read_to_string(&sector_size_path)
-        .map_err(|e| io::Error::new(e.kind(), format!("read {sector_size_path}: {e}")))?;
-    let sector_size: u32 = sector_size_raw.trim().parse().map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("parse sector size: {e}"),
-        )
-    })?;
-
-    Ok(DeviceCapacity {
-        dev_id,
-        sector_count,
-        sector_size,
-    })
-}
-
-/// Enumerate all ublk devices and query their capacity from sysfs.
-///
-/// # Errors
-///
-/// Returns the first `io::Error` encountered during enumeration or
-/// capacity query, except `NotFound` which skips transient device entries.
-pub fn enumerate_device_capacities() -> io::Result<Vec<DeviceCapacity>> {
-    let devices = enumerate_ublk_devices()?;
-    let mut capacities = Vec::with_capacity(devices.len());
-    for (_path, dev_id) in devices {
-        match query_device_capacity(dev_id) {
-            Ok(cap) => capacities.push(cap),
-            Err(e) => {
-                // Skip devices whose sysfs entries are not available
-                // (e.g., device being torn down concurrently).
-                if e.kind() == io::ErrorKind::NotFound {
-                    continue;
-                }
-                return Err(e);
-            }
-        }
-    }
-    Ok(capacities)
-}
+mod capacity_inventory;
+pub use capacity_inventory::{enumerate_device_capacities, enumerate_ublk_devices, query_device_capacity};
 
 #[cfg(test)]
 mod tests {
@@ -6349,6 +6344,47 @@ mod tests {
         assert!(UblkFeatureFlags(info.flags).contains(UblkFeatureFlags::USER_COPY));
         assert!(UblkFeatureFlags(info.flags).contains(UblkFeatureFlags::USER_RECOVERY));
         assert!(UblkFeatureFlags(info.flags).contains(UblkFeatureFlags::USER_RECOVERY_REISSUE));
+    }
+
+    #[test]
+    fn fresh_slot_reply_must_be_concrete_and_named_reply_must_match() {
+        let any = TIDEFS_UBLK_ADD_DEV_AUTO_DEV_ID;
+        let info = |id| UblkSrvCtrlDevInfo {
+            dev_id: id,
+            ..UblkSrvCtrlDevInfo::default()
+        };
+        for id in [0, 1, 17, any - 1] {
+            assert_eq!(
+                checked_add_dev_reply(any, info(id))
+                    .unwrap()
+                    .dev_info
+                    .dev_id,
+                id
+            );
+            assert_eq!(
+                checked_add_dev_reply(id, info(id)).unwrap().dev_info.dev_id,
+                id
+            );
+            assert_eq!(checked_named_reply(id, info(id)).unwrap().dev_id, id);
+        }
+        for (requested, returned) in [(any, any), (0, any), (17, 0), (0, 17)] {
+            assert_eq!(
+                checked_add_dev_reply(requested, info(returned)).unwrap_err(),
+                UblkControlAddDevError::UnexpectedDeviceId {
+                    requested,
+                    returned
+                }
+            );
+        }
+        for (requested, returned) in [(any, any), (any, 0), (0, any), (17, 0), (0, 17)] {
+            assert_eq!(
+                checked_named_reply(requested, info(returned)).unwrap_err(),
+                UblkControlGetDevInfo2Error::UnexpectedDeviceId {
+                    requested,
+                    returned
+                }
+            );
+        }
     }
 
     #[test]
@@ -9844,7 +9880,7 @@ fn update_size_spec_from_input_binds_dev_sectors_and_params() {
     );
     assert_eq!(spec.request_direction, UblkIoctlDirection::ReadWrite);
     assert_eq!(usize::from(spec.request_size), size_of::<UblkSrvCtrlCmd>());
-    assert_eq!(spec.params_len, core::mem::size_of::<UblkParams>());
+    assert_eq!(spec.params_len, 0);
     assert_eq!(spec.control_queue_id, u16::MAX);
     assert_eq!(spec.uring_cmd_sqe_bytes, 128);
     assert!(spec.mutates_control_state);
@@ -9931,13 +9967,16 @@ fn update_size_outcome_preserves_target_device_and_params() {
 
 #[test]
 fn update_size_ctrl_cmd_encodes_into_uring_cmd80_payload() {
-    let mut input =
-        UblkControlUpdateSizeInput::from_kernel_dev_id_and_params(42, valid_update_size_params());
-    let command = build_update_size_ctrl_cmd(&mut input).unwrap();
-    let payload = encode_update_size_cmd80(command);
-
-    assert_eq!(usize::from(command.len), core::mem::size_of::<UblkParams>());
-    assert!(payload.len() >= 80);
+    // Exercise every byte of the inline word, not just small sector counts.
+    let mut params = valid_update_size_params();
+    params.basic.dev_sectors = 0x0102_0304_0506_0708;
+    let input = UblkControlUpdateSizeInput::from_kernel_dev_id_and_params(42, params);
+    let payload = encode_update_size_cmd80(build_update_size_ctrl_cmd(&input).unwrap());
+    assert_eq!(&payload[..4], &42u32.to_ne_bytes());
+    assert_eq!(&payload[4..6], &u16::MAX.to_ne_bytes());
+    assert_eq!(&payload[6..16], &[0; 10]); // no parameter buffer
+    assert_eq!(&payload[16..24], &params.basic.dev_sectors.to_ne_bytes());
+    assert_eq!(&payload[24..], &[0; 56]);
 }
 
 #[test]
@@ -10888,13 +10927,19 @@ fn device_capacity_large_device() {
 }
 
 #[test]
-fn device_capacity_non_standard_sector_size() {
+fn device_capacity_is_independent_of_logical_block_size() {
     let cap = DeviceCapacity {
         dev_id: 3,
         sector_count: 1000,
         sector_size: 4096,
     };
-    assert_eq!(cap.total_bytes(), 4_096_000);
+    assert_eq!(cap.total_bytes(), 512_000);
+    let max = DeviceCapacity {
+        sector_count: u64::MAX,
+        ..cap
+    };
+    assert_eq!(max.total_bytes(), u128::from(u64::MAX) * 512);
+    assert_eq!(max.total_mib(), u64::MAX / 2048);
 }
 
 #[test]

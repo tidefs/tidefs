@@ -218,9 +218,9 @@ fn smoke_file_image_read_write_flush_discard(h: &mut SmokeHarness) {
         discard.discard_intent_ref.is_some() && image.discard_intents.len() == 1,
     );
     h.assert_eq_ev(
-        "discard invalidates overlapping write epoch",
-        image.discard_intents[0].invalidated_epoch_ids.len(),
-        1usize,
+        "discard retires the original write receipt",
+        image.discard_intents[0].invalidated_epoch_ids.as_slice(),
+        &[write.dirty_epoch_ref.expect("original write receipt")][..],
     );
 
     let (_, after_discard) = image
@@ -250,7 +250,7 @@ fn smoke_file_image_read_write_flush_discard(h: &mut SmokeHarness) {
         flush.completion_class,
         BlockVolumeCompletionClass::Completed,
     );
-    h.assert_ev("flush records barrier", flush.flush_barrier_ref.is_some());
+
     h.assert_eq_ev(
         "file image has one flush barrier",
         image.flush_barriers.len(),
@@ -260,6 +260,38 @@ fn smoke_file_image_read_write_flush_discard(h: &mut SmokeHarness) {
         "flush barrier is satisfied",
         image.flush_barriers[0].barrier_class,
         BlockVolumeFlushBarrierClass::Satisfied,
+    );
+
+    let barrier = &image.flush_barriers[0];
+    h.assert_eq_ev(
+        "flush returns the recorded barrier",
+        flush.flush_barrier_ref,
+        Some(barrier.barrier_id),
+    );
+    // [1,3) minus [2,3) leaves block 1. Check what the barrier actually
+    // names: counting the entries alone would miss stale or duplicate IDs.
+    let mut coverage = Vec::new();
+    for id in &barrier.covered_epoch_ids {
+        let epoch = image
+            .dirty_epochs
+            .iter()
+            .find(|e| e.epoch_id == *id)
+            .expect("flush receipt refers to a known epoch");
+        h.assert_ev(
+            "covered epoch was sealed, not retired",
+            epoch.sealed_for_flush && !epoch.invalidated_by_discard,
+        );
+        coverage.push((
+            epoch.range.start_block,
+            epoch.range.block_count,
+            Some(*id) == discard.dirty_epoch_ref,
+        ));
+    }
+    coverage.sort_unstable();
+    h.assert_eq_ev(
+        "flush covers the surviving write and the replacement separately",
+        coverage,
+        vec![(1, 1, false), (2, 1, true)],
     );
 
     record_block_volume_op(
@@ -279,6 +311,17 @@ fn smoke_file_image_read_write_flush_discard(h: &mut SmokeHarness) {
     h.assert_ev("out-of-bounds read returns no payload", payload.is_none());
 
     drop(image);
+    let reopened =
+        BlockVolumeFileImage::reopen_existing(&path, geometry).expect("reopen flushed image");
+    let (_, bytes) = reopened
+        .read_blocks(BlockRangeRecord::new(1, 2))
+        .expect("read reopened image");
+    h.assert_eq_ev(
+        "reopened image preserves the flushed block contents",
+        bytes,
+        Some(after_discard),
+    );
+    drop(reopened);
     dir.close().ok();
 }
 

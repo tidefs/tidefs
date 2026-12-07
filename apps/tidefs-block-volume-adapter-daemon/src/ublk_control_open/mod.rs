@@ -68,6 +68,9 @@ mod add_del_dev;
 mod add_dev;
 mod commit_and_fetch;
 mod data_queue_io_loop;
+mod ext4_smoke;
+pub(crate) use ext4_smoke::run_ext4_smoke;
+mod poll_budget;
 mod data_queue_open;
 pub mod data_queue_worker;
 mod fetch_req;
@@ -89,6 +92,10 @@ enum UblkDataQueueIoLoopFailureClass {
     RequiredFeaturesMissing,
     AddDevFailed,
     AddDevDidNotReturnDeviceId,
+    QueueShapeMismatch {
+        requested: (u16, u16),
+        granted: (u16, u16),
+    },
     ParameterBuildFailed,
     SetParamsFailed,
     DataQueueOpenFailed,
@@ -108,6 +115,7 @@ impl UblkDataQueueIoLoopFailureClass {
             Self::RequiredFeaturesMissing => "required_features_missing",
             Self::AddDevFailed => "add_dev_failed",
             Self::AddDevDidNotReturnDeviceId => "add_dev_did_not_return_device_id",
+            Self::QueueShapeMismatch { .. } => "queue_shape_mismatch",
             Self::ParameterBuildFailed => "parameter_build_failed",
             Self::SetParamsFailed => "set_params_failed",
             Self::DataQueueOpenFailed => "data_queue_open_failed",
@@ -171,10 +179,12 @@ impl UblkDataQueueIoLoopReport {
             failures.push("ublk service loop did not start under daemon ownership".to_string());
         }
         if self.io_loop_failure_class != UblkDataQueueIoLoopFailureClass::None {
-            failures.push(format!(
-                "I/O loop failed with class {}",
-                self.io_loop_failure_class.as_str()
-            ));
+            failures.push(match self.io_loop_failure_class {
+                UblkDataQueueIoLoopFailureClass::QueueShapeMismatch {
+                    requested: (q, d), granted: (aq, ad),
+                } => format!("requested {q} queues of depth {d}, kernel granted {aq} queues of depth {ad}; refusing to start"),
+                other => format!("I/O loop failed with class {}", other.as_str()),
+            });
         }
         if !self.shutdown_graceful {
             failures.push("ublk service loop did not reach graceful shutdown".to_string());
@@ -310,6 +320,7 @@ pub use acceptance_harness::run_ublk_acceptance_harness;
 pub use add_del_dev::run_ublk_control_add_del_dev_boundary;
 pub use add_dev::run_ublk_control_add_dev_boundary;
 pub use commit_and_fetch::run_ublk_data_queue_commit_and_fetch_boundary;
+pub(crate) use data_queue_io_loop::inspect_read_only_image;
 pub use data_queue_io_loop::{run_ublk_data_queue_io_loop_boundary, run_ublk_live_device};
 pub use data_queue_open::run_ublk_data_queue_open_boundary;
 pub use data_queue_worker::{
@@ -569,6 +580,7 @@ enum UblkControlAddDevFailureClass {
     IoUringSubmitMissingErrno,
     CompletionMissing,
     UnexpectedCompletionUserData,
+    UnexpectedDeviceId,
     UblkCommandErrno,
 }
 
@@ -591,12 +603,14 @@ impl UblkControlAddDevFailureClass {
             Self::IoUringSubmitMissingErrno => "io_uring_submit_missing_errno",
             Self::CompletionMissing => "completion_missing",
             Self::UnexpectedCompletionUserData => "unexpected_completion_user_data",
+            Self::UnexpectedDeviceId => "add_dev_returned_unexpected_device_id",
             Self::UblkCommandErrno => "ublk_command_errno",
         }
     }
 
     const fn from_runtime_error(error: UblkControlAddDevError) -> Self {
         match error {
+            UblkControlAddDevError::UnexpectedDeviceId { .. } => Self::UnexpectedDeviceId,
             UblkControlAddDevError::UnsupportedCommand(_)
             | UblkControlAddDevError::ZeroHardwareQueues
             | UblkControlAddDevError::TooManyHardwareQueues
