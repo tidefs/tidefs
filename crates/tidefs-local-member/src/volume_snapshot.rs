@@ -23,11 +23,12 @@ impl Walk<'_> {
     // placement is an error, even when both roots name it.
     pub(super) fn shared_frame(&mut self, p: FramePlacement) -> Result<bool, Error> {
         if self.seen.contains(&p.offset) {
-            return if self.retained.places.get(&p.offset) == Some(&p) {
-                Ok(false)
-            } else {
-                Err(Error::InvalidAllocation)
-            };
+            let prior = self
+                .retained
+                .places
+                .get(&p.offset)
+                .ok_or(Error::InvalidAllocation)?;
+            return reuse_retained_slot(self.generation, prior, &p);
         }
         self.live(p)
     }
