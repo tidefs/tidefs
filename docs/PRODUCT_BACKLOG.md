@@ -274,6 +274,16 @@ Do not use it to attribute the warm gap. Repeat on the current ordinary
 Pool format and separate map, payload and owner-lock costs without stopping
 the userspace block queues.
 
+A separate kernel syscall trace on `59238192` observed 288 member reads
+requesting 8,463,392 bytes for eight exact 4 KiB reads. All eight 1 MiB
+record tails came from the same offset. These are userspace read requests,
+not physical media traffic. The ublk server drained, flushed and stopped.
+The first read-cost fix is scoped to the ordinary raw-member foreground
+decoder: return the already allocated payload buffer after verifying the
+record instead of copying the payload into a second allocation. Keep the
+same byte checks, placement authority, replay and corruption refusal. This
+does not claim the rest of the measured gap or add a new cache tier.
+
 ### Clustered block: durable recovery and write cost
 
 **Taken — release integration agent:** bind replicated canonical Pool roots
