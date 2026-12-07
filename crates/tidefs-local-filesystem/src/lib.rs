@@ -9047,8 +9047,7 @@ impl PoolDatasetOwner {
         if let Some(dir) = self.filesystem.state.directories.get(&parent_id) {
             return Ok(dir.get(name).cloned());
         }
-        let directory = self.directory(parent_id, path)?;
-        Ok(directory.get(name).cloned())
+        self.with_cold_directory(parent_id, path, |directory| directory.get(name).cloned())
     }
 
     /// Find the parent directory that contains a real entry for `child_id`.
@@ -17088,9 +17087,9 @@ impl PoolDatasetOwner {
                 directory.get(name).map(|entry| entry.inode_id)
             } else {
                 let prefix = render_path(&parts[..idx]);
-                self.directory(current, &prefix)?
-                    .get(name)
-                    .map(|entry| entry.inode_id)
+                self.with_cold_directory(current, &prefix, |directory| {
+                    directory.get(name).map(|entry| entry.inode_id)
+                })?
             };
             current = next.ok_or_else(|| FileSystemError::NotFound {
                 path: full_path.to_string(),
@@ -17260,12 +17259,13 @@ impl PoolDatasetOwner {
         // 2. Check in-memory BTreeMap (holds inodes loaded during writes).
         if let Some(inode) = self.filesystem.state.inodes.get(&inode_id) {
             let record = inode.clone();
-            let dir = self.filesystem.state.directories.get(&inode_id).cloned();
+            // The resident namespace already owns the child map. Admitting
+            // inode metadata must not clone or weigh that entire directory.
             self.filesystem.inode_cache.borrow_mut().insert(
                 inode_id,
                 CachedInode {
                     inode: record.clone(),
-                    directory: dir,
+                    directory: None,
                 },
             );
             return Ok(self.adjust_for_write_buffer(inode_id, record));
@@ -17363,25 +17363,26 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         path: &str,
     ) -> Result<BTreeMap<Vec<u8>, NamespaceEntry>> {
-        // Check ARC cache first.
-        if let Some(cached) = self.filesystem.inode_cache.borrow_mut().get(inode_id) {
-            if let Some(dir) = &cached.directory {
-                return Ok(dir.clone());
-            }
+        if let Some(directory) = self.filesystem.state.directories.get(&inode_id) {
+            return Ok(directory.clone());
         }
-        // Check in-memory BTreeMap.
-        if let Some(dir) = self.filesystem.state.directories.get(&inode_id) {
-            let directory = dir.clone();
-            if let Some(inode) = self.filesystem.state.inodes.get(&inode_id) {
-                self.filesystem.inode_cache.borrow_mut().insert(
-                    inode_id,
-                    CachedInode {
-                        inode: inode.clone(),
-                        directory: Some(directory.clone()),
-                    },
-                );
-            }
-            return Ok(directory);
+        self.with_cold_directory(inode_id, path, BTreeMap::clone)
+    }
+
+    fn with_cold_directory<T>(
+        &self,
+        inode_id: InodeId,
+        path: &str,
+        f: impl FnOnce(&BTreeMap<Vec<u8>, NamespaceEntry>) -> T,
+    ) -> Result<T> {
+        if let Some(directory) = self
+            .filesystem
+            .inode_cache
+            .borrow_mut()
+            .get(inode_id)
+            .and_then(|cached| cached.directory.as_ref())
+        {
+            return Ok(f(directory));
         }
         // Not in memory; the inode lookup will load the directory too.
         let inode = self.inode(inode_id)?;
@@ -17392,7 +17393,7 @@ impl PoolDatasetOwner {
         }
         if let Some(cached) = self.filesystem.inode_cache.borrow_mut().get(inode_id) {
             if let Some(dir) = &cached.directory {
-                return Ok(dir.clone());
+                return Ok(f(dir));
             }
         }
         Err(FileSystemError::NotDirectory {
