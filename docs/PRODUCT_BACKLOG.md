@@ -62,6 +62,13 @@ passes, plus a third pass after clean export/reopen. The mount took 294 s after
 owner loss; extraction plus fsyncs took 3,844 s. Neither performance parity
 nor power-loss recovery is established.
 
+Removing the page-cache index rebuild from clean eviction (`76e2803a`)
+reduced extraction of a 4,250-path TideFS source tree from 36–37 s to
+20–23 s on the same Linux guest and fresh single-member FUSE pools. Both
+candidate runs verified paths, metadata and file bytes after export and
+read-only reopen. This is a smaller workload, not a Linux-tree or OpenZFS
+comparison. Readback and recovery time still need separate measurements.
+
 ### Share the last free space across mounted datasets
 
 On `7da98386`, two ordinary named ublk volumes attached to the same FUSE
@@ -104,7 +111,7 @@ Each row names a concrete concern to check against current `master` before doing
 | #2738 | Stop rebuilding mounted dirty-page indexes for each inode at export |
 | #2739 | Resolve committed extent-map ownership once per inode during mount recovery |
 | #2744 | Restore the adapter regression gate and verify mounted writeback data behavior. Reported 36 adapter failures and a hang in a 950-test lane. Separate fixture lock lifetime from product errors; verify explicit writeback through mounted FUSE. |
-| #2746 | Avoid rebuilding page lifecycle indexes on automatic cache capacity eviction |
+| #2746 | Clean cache eviction now checks the candidate's flags and dirty index without rebuilding indexes for other pages. Bounded eviction and source-tree readback passed; measure other index rebuilds before changing them. |
 | #2755 | Receipt-verified immutable root batch landed in `170a6804`/`ac12689d`; the final Pool-wide prepublication sync stays. On `37750462`, ordinary mounted recovery passed with both writeback settings, and named ublk recovered two same-size pools without crossing their disk identities. |
 | #2759 | Deleted the obsolete mounted journal cleaner in `6acefbb2`. On `425ae9b9`, all seven FUSE lifecycle tests passed; the capacity run preserved 108 MiB of acknowledged files through export and read-only reopen. A separate run on two 64 MiB Linux loop members refused a file fsync with `ENOSPC` after 88 MiB; every acknowledged byte and live integrity passed, and both exports succeeded. At 80 MiB, `statvfs` still reported 47,529,984 available bytes. Reconcile reported capacity with what the pool can actually commit and repeat the two-member journey across exhaustion and recovery. |
 | #2760 | Buffered shrink followed by sparse extension landed in `1ade72f4`/`37750462`. Ordinary FUSE with writeback cache off and on passed exact readback after file and directory fsync, owner kill, and clean export/reopen. This is not a result for every copy/resize combination. |
