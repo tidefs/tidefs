@@ -7319,6 +7319,13 @@ impl LocalObjectStore {
             && self.options.replica_count() == 0
     }
 
+    #[cfg(any(feature = "distributed-repair", test))]
+    pub(crate) fn ec_cleanup_key_is_absent(&self, key: ObjectKey) -> bool {
+        self.supports_raw_retirement()
+            && !self.prepublication_tail_verification_deferred
+            && !self.index.contains_key(&key)
+    }
+
     pub(crate) fn delete_and_retire_raw_current(&mut self, key: ObjectKey) -> Result<bool> {
         if !self.supports_raw_retirement() {
             return Err(StoreError::InvalidOptions {

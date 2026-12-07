@@ -4514,6 +4514,11 @@ impl Device {
         self.delete_exact_logical_object_with_pool_authority(key, false)
     }
 
+    #[cfg(any(feature = "distributed-repair", test))]
+    pub(crate) fn ec_cleanup_key_is_absent(&self, key: ObjectKey) -> bool {
+        matches!(self, Self::Single(device) if device.store.ec_cleanup_key_is_absent(key))
+    }
+
     pub(crate) fn delete_exact_pool_internal_object(&mut self, key: ObjectKey) -> Result<bool> {
         self.delete_exact_logical_object_with_pool_authority(key, true)
     }

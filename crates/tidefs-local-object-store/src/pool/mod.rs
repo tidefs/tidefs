@@ -7411,13 +7411,22 @@ impl Pool {
             .collect();
         for idx in self.usable_candidates(indices) {
             let keep_shard = target_by_index.get(&idx).copied();
+            let device = &mut self.devices[idx];
+            // Immediate receipt publication has already synced these members.
+            // An absent key in a standalone raw index has no additional copy
+            // to hide. Keep the existing delete for real stale copies and for
+            // carriers where an index cannot establish absence.
             for shard_index in 0..receipt.targets.len() {
                 let shard_key = placement_shard_object_key(key, shard_index as u16);
-                if keep_shard != Some(shard_index as u16) {
-                    let _ = self.devices[idx].delete_pool_internal(shard_key);
+                if keep_shard != Some(shard_index as u16)
+                    && !device.ec_cleanup_key_is_absent(shard_key)
+                {
+                    let _ = device.delete_pool_internal(shard_key);
                 }
             }
-            let _ = self.devices[idx].delete(key);
+            if !device.ec_cleanup_key_is_absent(key) {
+                let _ = device.delete(key);
+            }
         }
     }
 
@@ -18319,6 +18328,60 @@ mod tests {
         assert!(reopened.pending_deletions.is_empty());
 
         let _ = std::fs::remove_dir_all(&erasure_root);
+    }
+
+    #[test]
+    fn raw_erasure_cleanup_only_appends_for_present_off_target_shards() {
+        let root = tempfile::tempdir().unwrap();
+        let config = PoolConfig {
+            name: "raw-erasure-cleanup".into(),
+            root_path: root.path().join("metadata"),
+            devices: (0..3)
+                .map(|i| regular_file_device_config(root.path().join(format!("member-{i}.img"))))
+                .collect(),
+        };
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::erasure(2, 1),
+            ..Default::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let key = ObjectKey::from_name(b"raw erasure cleanup");
+        let bytes = b"exact EC payload with an unaligned length";
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, bytes).unwrap();
+        let target = &receipt.targets[0];
+        let target_idx = pool.resolve_receipt_target(target).unwrap();
+        let stale_idx = (target_idx + 1) % 3;
+        let shard_key = placement_shard_object_key(key, target.shard_index);
+        pool.devices[stale_idx]
+            .put_pool_internal(shard_key, b"stale off-target shard")
+            .unwrap();
+        pool.sync_all().unwrap();
+        let before = pool.raw_member_next_records();
+        assert_eq!(before.len(), 3);
+
+        pool.cleanup_stale_erasure_shards(key, &[0, 1, 2], &receipt);
+        pool.sync_all().unwrap();
+        assert_eq!(pool.devices[stale_idx].get(shard_key).unwrap(), None);
+        let after = pool.raw_member_next_records();
+        assert!(after[&pool.device_guids[stale_idx]] > before[&pool.device_guids[stale_idx]]);
+        for &idx in &[0, 1, 2] {
+            if idx != stale_idx {
+                assert_eq!(after[&pool.device_guids[idx]], before[&pool.device_guids[idx]]);
+            }
+        }
+
+        pool.cleanup_stale_erasure_shards(key, &[0, 1, 2], &receipt);
+        pool.sync_all().unwrap();
+        assert_eq!(pool.raw_member_next_records(), after);
+        drop(pool);
+
+        let reopened = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(reopened.devices[stale_idx].get(shard_key).unwrap(), None);
+        assert_eq!(
+            reopened.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((bytes.to_vec(), receipt))
+        );
     }
 
     #[test]
