@@ -1855,11 +1855,13 @@ pub struct PreparedMemberReads {
 impl PreparedMemberReads {
     /// Execute exact positioned reads and check the same receipt copy again.
     /// Each result stays in request order, including when a record fails.
-    pub fn read(self, workers: Option<&rayon::ThreadPool>) -> Vec<Result<Vec<u8>>> {
+    pub fn read(self, workers: Option<&rayon::ThreadPool>) -> Option<Vec<Result<Vec<u8>>>> {
         use rayon::prelude::*;
 
         let read = |plan: &PreparedMemberRead| {
-            let payload = self.accounting.observe(self.lease.read(&plan.payload))?;
+            let Some(payload) = self.accounting.observe(self.lease.read(&plan.payload))? else {
+                return Ok(None);
+            };
             if payload.len() as u64 != plan.receipt.payload_len
                 || digest32(&payload) != plan.receipt.payload_digest
             {
@@ -1867,19 +1869,22 @@ impl PreparedMemberReads {
                     reason: "detached read payload disagrees with placement receipt",
                 });
             }
-            let copy = self.accounting.observe(self.lease.read(&plan.copy))?;
+            let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else {
+                return Ok(None);
+            };
             if PlacementReceipt::decode(&copy).as_ref() != Some(&plan.receipt) {
                 return Err(StoreError::InvalidOptions {
                     reason: "detached read placement receipt copy changed",
                 });
             }
-            Ok(payload)
+            Ok(Some(payload))
         };
-        if let Some(workers) = workers {
+        let rows: Vec<_> = if let Some(workers) = workers {
             workers.install(|| self.plans.par_iter().map(read).collect())
         } else {
             self.plans.iter().map(read).collect()
-        }
+        };
+        rows.into_iter().map(Result::transpose).collect()
     }
 }
 

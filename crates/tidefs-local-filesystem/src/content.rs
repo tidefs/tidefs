@@ -855,8 +855,13 @@ impl MemberReadPlan {
             .iter()
             .filter(|chunk| !chunk.is_hole())
             .map(|chunk| {
-                let key = content_chunk_object_key_for_version(inode_id, chunk.data_version, chunk.chunk_index);
-                let plain_len = CONTENT_CHUNK_MAGIC.len() as u64 + 2 * 2 + 4 * 8 + u64::from(chunk.len);
+                let key = content_chunk_object_key_for_version(
+                    inode_id,
+                    chunk.data_version,
+                    chunk.chunk_index,
+                );
+                let plain_len =
+                    CONTENT_CHUNK_MAGIC.len() as u64 + 2 * 2 + 4 * 8 + u64::from(chunk.len);
                 (reader.keyspace.scope(key), chunk.placement_receipt_generation, plain_len)
             })
             .collect();
@@ -872,9 +877,19 @@ impl MemberReadPlan {
 
     pub(crate) fn read(self, workers: Option<&rayon::ThreadPool>) -> Result<Option<Vec<u8>>> {
         let Self { manifest, read, offset, len } = self;
-        let output = read.read(workers);
-        // Redirects require a new selection using the current exact authority.
-        if output.iter().any(|result| result.as_ref().is_ok_and(|bytes| is_dedup_redirect(bytes))) {
+        let Some(output) = read.read(workers) else {
+            return Ok(None);
+        };
+        // Policy may have changed since the chunk was written. Redirects
+        // and compressed chunks must use the existing read path.
+        let algorithm = CONTENT_CHUNK_MAGIC.len() + 2;
+        if output.iter().any(|result| {
+            result.as_ref().is_ok_and(|bytes| {
+                is_dedup_redirect(bytes)
+                    || (bytes.starts_with(&CONTENT_CHUNK_MAGIC)
+                        && bytes.get(algorithm..algorithm + 2).is_some_and(|tag| tag != [0, 0]))
+            })
+        }) {
             return Ok(None);
         }
         let mut output = output.into_iter();

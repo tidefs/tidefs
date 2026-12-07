@@ -630,7 +630,7 @@ impl LeasedRawRecord {
 }
 
 impl RawReadLease {
-    pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Vec<u8>> {
+    pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
         let location = record.location;
         let combined = if crate::is_pool_placement_receipt_key(location.key) {
             LocalObjectStore::try_read_small_raw_receipt(
@@ -650,7 +650,11 @@ impl RawReadLease {
                 location,
             )
         })?;
-        let payload = LocalObjectStore::decode_location_payload(record.location, payload, compression)?;
+        // Historical data can use a transform even after policy changes.
+        // Do not run that decompressor within the plain-record budget.
+        if compression != 0 {
+            return Ok(None);
+        }
         if let Some(expected) = &record.checksum {
             let domain = DomainTag::ReadVerify.derive_key();
             if !expected.verify(&payload, &domain) {
@@ -661,7 +665,7 @@ impl RawReadLease {
                 });
             }
         }
-        Ok(payload)
+        Ok(Some(payload))
     }
 }
 
@@ -13215,7 +13219,7 @@ mod block_device_open_tests {
         let epoch = owner.raw_span.unwrap().epoch();
         assert_eq!(owner.checkpoint_raw_inventory(&[], false).unwrap(), (0, 0));
         assert_eq!(owner.raw_span.unwrap().epoch(), epoch);
-        assert_eq!(lease.read(&held).unwrap(), b"predecessor");
+        assert_eq!(lease.read(&held).unwrap().as_deref(), Some(&b"predecessor"[..]));
         disk.write_all_at(b"X", held.location.payload_offset).unwrap();
         assert!(lease.read(&held).is_err());
         disk.write_all_at(b"p", held.location.payload_offset).unwrap();
