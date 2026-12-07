@@ -296,6 +296,30 @@ mod tests {
     }
 
     #[test]
+    fn rm_aliases_resolve_to_the_same_commands_and_arguments() {
+        let forms: &[(&[&str], &str, &[&str])] = &[
+            (&["pool"], "destroy", &["tank", "--force", "--json"]),
+            (&["fs"], "destroy", &["tank/home", "--json"]),
+            (&["vol"], "destroy", &["tank/vol", "--force"]),
+            (&["device"], "remove", &["tank", "/dev/sdb"]),
+            (&["snap"], "destroy", &["tank/home@old"]),
+            (&["snap", "clone"], "delete", &["tank/clone"]),
+            (&["snap", "bookmark"], "delete", &["tank", "bookmark"]),
+        ];
+        for (prefix, canonical, operands) in forms {
+            let parse = |name| {
+                Cli::try_parse_from(
+                    ["tidefsctl"].into_iter().chain(prefix.iter().copied())
+                        .chain([name]).chain(operands.iter().copied()),
+                ).unwrap()
+            };
+            assert_eq!(format!("{:?}", parse("rm")), format!("{:?}", parse(canonical)));
+        }
+        assert!(Cli::try_parse_from(["tidefsctl", "fs", "rm"]).is_err());
+        assert!(Cli::try_parse_from(["tidefsctl", "rm", "tank"]).is_err());
+    }
+
+    #[test]
     fn global_units_accept_alias_prefix_and_leaf_override() {
         use output::UnitsArg;
         let parse = |args: &[&str]| Cli::try_parse_from(args).unwrap().units;

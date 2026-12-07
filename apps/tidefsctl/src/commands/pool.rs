@@ -149,6 +149,7 @@ pub enum PoolCommand {
     },
 
     /// Destroy a pool through its live owner, or offline with explicit devices
+    #[command(visible_alias = "rm")]
     Destroy {
         /// Pool name. Imported pools route to the live owner.
         pool_name: String,

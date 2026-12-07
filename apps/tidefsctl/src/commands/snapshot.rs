@@ -141,6 +141,7 @@ pub enum SnapshotCommand {
     #[command(name = "prune-scheduled")]
     PruneScheduled(SnapshotPruneScheduledArgs),
     /// Destroy a named snapshot, unpinning its object graph from GC
+    #[command(visible_alias = "rm")]
     Destroy(SnapshotDestroyArgs),
     /// Export a changed-record snapshot stream from the current filesystem root
     #[cfg(feature = "replication-io")]
@@ -246,6 +247,7 @@ pub enum SnapshotCloneCommand {
     #[command(visible_alias = "mk")]
     Create(SnapshotCloneCreateArgs),
     /// Delete an unpromoted writable volume clone
+    #[command(visible_alias = "rm")]
     Delete(SnapshotCloneDeleteArgs),
     /// Promote a writable volume clone to an independent volume
     Promote(SnapshotClonePromoteArgs),
@@ -350,6 +352,7 @@ pub enum SnapshotBookmarkCommand {
     #[command(visible_alias = "mk")]
     Create(SnapshotBookmarkCreateArgs),
     /// Delete a bookmark through bookmark lifecycle authority
+    #[command(visible_alias = "rm")]
     Delete(SnapshotBookmarkDeleteArgs),
 }
 

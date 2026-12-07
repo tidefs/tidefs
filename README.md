@@ -245,7 +245,8 @@ and still satisfy the command's alignment rules.
 `tidefsctl dataset create filesystem <pool>/<name>` and `tidefsctl dataset
 create volume <pool>/<name> --size <bytes>` use the same options as `filesystem
 create` and `volume create`. For interactive use, `fs`, `vol`, `ds`, and `snap`
-are short command names; `ls` and `mk` are aliases for `list` and `create`.
+are short command names. `ls` and `mk` are aliases for `list` and `create`;
+`rm` is an alias for the existing `destroy`, `delete`, or `remove` command.
 For example, `tidefsctl ds ls` lists datasets and `tidefsctl ds mk fs tank/home`
 creates a filesystem.
 

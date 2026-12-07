@@ -40,6 +40,7 @@ pub enum DeviceCommand {
     /// Remove a device from a pool.
     ///
     /// Routed to the live owner for receipt-backed evacuation and detach.
+    #[command(visible_alias = "rm")]
     Remove {
         /// Pool whose live-owner detach authority is required.
         pool_name: String,

@@ -69,6 +69,7 @@ pub enum FilesystemCommand {
     #[command(visible_alias = "ls")]
     List(DatasetListArgs),
     /// Destroy a filesystem, removing its catalog entry
+    #[command(visible_alias = "rm")]
     Destroy(DatasetDestroyArgs),
     /// Rename a filesystem, preserving its stable internal identity
     Rename(DatasetRenameArgs),
@@ -98,6 +99,7 @@ pub enum VolumeCommand {
     /// Resize one Pool-backed block volume
     Resize(DatasetResizeArgs),
     /// Destroy a volume, removing its catalog entry
+    #[command(visible_alias = "rm")]
     Destroy(DatasetDestroyArgs),
     /// Rename a volume, preserving its stable internal identity
     Rename(DatasetRenameArgs),

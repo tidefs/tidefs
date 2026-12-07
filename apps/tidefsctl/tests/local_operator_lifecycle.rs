@@ -148,6 +148,22 @@ impl Drop for Pool<'_> {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn rm_alias_preserves_live_volume_removal_and_refusals() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "rm");
+    json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let target = format!("{}/vol", pool.name);
+    success(ctl().args(["vol", "mk", &target, "--size", "1MiB"]).output().unwrap());
+    let wrong_type = ctl().args(["fs", "rm", &target]).output().unwrap();
+    assert!(!wrong_type.status.success(), "{wrong_type:?}");
+    success(ctl().args(["vol", "rm", &target]).output().unwrap());
+    let listed = json(ctl().args(["dataset", "list", "--pool", &pool.name]));
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1, "{listed}");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn administrative_mirror_member_survives_export_and_returns_online() {
     use std::io::Write;
 
