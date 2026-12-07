@@ -1,438 +1,302 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-#![allow(dead_code)]
-use std::fs;
-use std::path::PathBuf;
-
-use crate::ublk_control_open::{
-    run_ublk_control_add_del_dev_boundary, run_ublk_control_add_dev_boundary,
-    run_ublk_control_open_preflight, run_ublk_control_readonly_probe,
-    run_ublk_control_set_params_boundary, run_ublk_control_start_dev_boundary,
-    run_ublk_data_queue_commit_and_fetch_boundary,
-    run_ublk_data_queue_fetch_req_readiness_boundary,
-    run_ublk_data_queue_fetch_req_submission_boundary, run_ublk_data_queue_io_loop_boundary,
-    run_ublk_data_queue_open_boundary, UblkControlAddDelDevReport, UblkControlAddDevReport,
-    UblkControlOpenReport, UblkControlReadonlyProbeReport, UblkControlSetParamsReport,
-    UblkControlStartDevReport, UblkDataQueueCommitAndFetchReport, UblkDataQueueFetchReqReport,
-    UblkDataQueueFetchReqSubmissionReport, UblkDataQueueIoLoopReport, UblkDataQueueOpenReport,
+use crate::{
+    ublk_control_open::{
+        inspect_read_only_image, run_ublk_control_open_preflight, UblkControlOpenReport,
+        UblkDataQueueIoLoopReport,
+    },
+    AppError,
 };
-use crate::AppError;
-use std::env;
-use std::process;
-use std::time::SystemTime;
+use std::{
+    fs::{self, File},
+    io::{self, Seek, SeekFrom},
+    os::unix::fs::{FileExt, MetadataExt},
+    path::{Path, PathBuf},
+};
 use tidefs_block_volume_adapter_core::{
-    BlockRangeRecord, BlockVolumeFileImage, BlockVolumeGeometryRecord, BlockVolumeId,
+    BlockVolumeFileImage, BlockVolumeGeometryRecord, BlockVolumeId,
 };
+use tidefs_block_volume_adapter_ublk_control_runtime::{
+    block_sysfs::{self, read_attribute as attr},
+    fixed_receipt::FixedDeviceReceipt,
+    ublk_block_device_path,
+};
+#[path = "appearance_rule.rs"]
+mod rule;
 
-/// Gate label for the block-device appearance validation gate.
-pub const BLOCK_VOLUME_UBLK_DEVICE_APPEARANCE_GATE_OW_301Y: &str =
-    "OW-301Y block-volume adapter ublk device appearance validates /dev/ublkbN geometry and permissions";
+pub const BLOCK_VOLUME_UBLK_DEVICE_APPEARANCE_GATE_OW_301Y:&str="OW-301Y block-volume adapter ublk device appearance validates /dev/ublkbN geometry and permissions";
+const BLOCK: usize = 4096;
+const BLOCKS: usize = 1024;
+const SIZE: u64 = (BLOCK * BLOCKS) as u64;
 
-/// Result of block-device appearance validation.
-#[derive(Clone, Debug)]
-pub struct UblkDeviceAppearanceReport {
-    pub preflight: UblkControlOpenReport,
-    pub open_report: UblkControlOpenReport,
-    pub readonly_report: UblkControlReadonlyProbeReport,
-    pub add_dev_report: UblkControlAddDevReport,
-    pub add_del_dev_report: UblkControlAddDelDevReport,
-    pub set_params_report: UblkControlSetParamsReport,
-    pub start_dev_report: UblkControlStartDevReport,
-    pub fetch_req_report: UblkDataQueueFetchReqReport,
-    pub data_queue_open_report: UblkDataQueueOpenReport,
-    pub fetch_req_submission_report: UblkDataQueueFetchReqSubmissionReport,
-    pub commit_and_fetch_report: UblkDataQueueCommitAndFetchReport,
-    pub io_loop_report: UblkDataQueueIoLoopReport,
-    /// Whether /dev/ublkbN was found after START_DEV
-    pub block_device_present: bool,
-    /// The device path if found
-    pub block_device_path: Option<PathBuf>,
-    /// Size in bytes from sysfs
-    pub sysfs_size_bytes: Option<u64>,
-    /// Sector size from sysfs
-    pub sysfs_hw_sector_size: Option<u32>,
-    /// Whether the device is read-only (from sysfs)
-    pub sysfs_read_only: Option<bool>,
-    /// Whether discard is supported (from sysfs)
-    pub sysfs_discard_supported: Option<bool>,
-    /// Owner:group from stat
-    pub device_owner_uid: Option<u32>,
-    pub device_group_gid: Option<u32>,
-    /// Permission mode from stat
-    pub device_permissions: Option<u32>,
-    /// Image-backed IO validation: bytes read from backing image during IO loop.
-    pub image_bytes_read: u64,
-    /// Image-backed IO validation: bytes written to backing image during IO loop.
-    pub image_bytes_written: u64,
-    /// Image-backed IO validation: number of completed read ops in IO loop.
-    pub image_read_ops_completed: u64,
-    /// Image-backed IO validation: number of completed write ops in IO loop.
-    pub image_write_ops_completed: u64,
-    /// Image-backed IO validation: number of flush ops in IO loop.
-    pub image_flush_ops: u64,
-    /// Image-backed IO validation: number of discard ops in IO loop.
-    pub image_discard_ops: u64,
-    /// Image-backed IO validation: number of write-zeroes ops in IO loop.
-    pub image_write_zeroes_ops: u64,
-    /// Post-loop verification: backing image file size in bytes.
-    pub image_file_size_bytes: Option<u64>,
-    /// Post-loop verification: whether block 0 was re-readable after IO loop.
-    pub image_block_zero_readable: bool,
-    /// Post-loop verification: whether backing image size matches geometry.
-    pub image_size_matches_geometry: bool,
+struct Observation {
+    before: u64,
+    after: u64,
+    sysbytes: u64,
+    fdbytes: u64,
+    logical: u32,
+    ro: bool,
+}
+struct LiveDisk {
+    path: PathBuf,
+    diskseq: u64,
+    size: u64,
+    logical: u32,
+    hw: u32,
+    discard: bool,
+    uid: u32,
+    gid: u32,
+    mode: u32,
 }
 
+/// One observation on a checked disk, returned only after the service closes cleanly.
+pub struct UblkDeviceAppearanceReport {
+    host: UblkControlOpenReport,
+    disk: LiveDisk,
+    service: UblkDataQueueIoLoopReport,
+    image_size: u64,
+}
 impl UblkDeviceAppearanceReport {
     pub fn print(&self) {
+        let d = &self.disk;
+        let s = &self.service;
         println!("tidefs block volume adapter ublk device appearance validation");
         println!("gate={BLOCK_VOLUME_UBLK_DEVICE_APPEARANCE_GATE_OW_301Y}");
-        println!("host.kernel_release={}", self.open_report.kernel_release);
-        println!(
-            "host.observe_kernel_class={:?}",
-            self.open_report.kernel_class
-        );
-        println!("block_device.present={}", self.block_device_present);
-        if let Some(ref path) = self.block_device_path {
-            println!("block_device.path={}", path.display());
-        }
-        if let Some(size) = self.sysfs_size_bytes {
-            println!("block_device.size_bytes={size}");
-        }
-        if let Some(sector_size) = self.sysfs_hw_sector_size {
-            println!("block_device.hw_sector_size={sector_size}");
-        }
-        if let Some(ro) = self.sysfs_read_only {
-            println!("block_device.read_only={ro}");
-        }
-        if let Some(discard) = self.sysfs_discard_supported {
-            println!("block_device.discard_supported={discard}");
-        }
-        if let Some(uid) = self.device_owner_uid {
-            println!("block_device.owner_uid={uid}");
-        }
-        if let Some(gid) = self.device_group_gid {
-            println!("block_device.group_gid={gid}");
-        }
-        if let Some(mode) = self.device_permissions {
-            println!("block_device.permissions={mode:o}");
-        }
-        println!(
-            "io_loop.completed_iterations={}",
-            self.io_loop_report.io_loop_completed_iterations
-        );
-        println!(
-            "io_loop.cqes_processed={}",
-            self.io_loop_report.io_loop_cqes_processed
-        );
-        println!(
-            "io_loop.commit_and_fetch_submitted={}",
-            self.io_loop_report.io_loop_commit_and_fetch_submitted
-        );
+        println!("host.kernel_release={}", self.host.kernel_release);
+        println!("host.observe_kernel_class={:?}", self.host.kernel_class);
+        println!("block_device.present=true");
+        println!("block_device.path={}", d.path.display());
+        println!("block_device.diskseq={}", d.diskseq);
+        println!("block_device.size_bytes={}", d.size);
+        println!("block_device.logical_block_size={}", d.logical);
+        println!("block_device.hw_sector_size={}", d.hw);
+        println!("block_device.read_only=true");
+        println!("block_device.discard_supported={}", d.discard);
+        println!("block_device.owner_uid={}", d.uid);
+        println!("block_device.group_gid={}", d.gid);
+        println!("block_device.permissions={:o}", d.mode);
         println!(
             "start_dev.uring_cmd_completed={}",
-            self.start_dev_report.start_dev_uring_cmd_completed
-        );
-        println!("image_backed.bytes_read={}", self.image_bytes_read);
-        println!("image_backed.bytes_written={}", self.image_bytes_written);
-        println!("image_backed.read_ops={}", self.image_read_ops_completed);
-        println!("image_backed.write_ops={}", self.image_write_ops_completed);
-        println!("image_backed.flush_ops={}", self.image_flush_ops);
-        println!("image_backed.discard_ops={}", self.image_discard_ops);
-        println!(
-            "image_backed.write_zeroes_ops={}",
-            self.image_write_zeroes_ops
-        );
-        if let Some(size) = self.image_file_size_bytes {
-            println!("image_backed.file_size_bytes={size}");
-        }
-        println!(
-            "image_backed.block_zero_readable={}",
-            self.image_block_zero_readable
+            s.start_dev_uring_cmd_completed
         );
         println!(
-            "image_backed.size_matches_geometry={}",
-            self.image_size_matches_geometry
+            "io_loop.completed_iterations={}",
+            s.io_loop_completed_iterations
         );
+        println!("io_loop.cqes_processed={}", s.io_loop_cqes_processed);
+        println!(
+            "io_loop.commit_and_fetch_submitted={}",
+            s.io_loop_commit_and_fetch_submitted
+        );
+        println!("image_backed.bytes_read={}", s.image_bytes_read);
+        println!("image_backed.bytes_written={}", s.image_bytes_written);
+        println!("image_backed.read_ops={}", s.image_read_ops_completed);
+        println!("image_backed.write_ops={}", s.image_write_ops_completed);
+        println!("image_backed.flush_ops={}", s.image_flush_ops);
+        println!("image_backed.discard_ops={}", s.image_discard_ops);
+        println!("image_backed.write_zeroes_ops={}", s.image_write_zeroes_ops);
+        println!("image_backed.file_size_bytes={}", self.image_size);
+        println!("image_backed.block_zero_readable=true");
+        println!("image_backed.size_matches_geometry=true");
     }
 }
-
-/// Return the canonical ublk block-device name for `dev_id`:
-/// `ublkb{dev_id}` (matching the Linux ublk driver convention).
-fn ublk_block_device_name(dev_id: u32) -> String {
-    format!("ublkb{dev_id}")
-}
-
-/// Scan `/dev/ublkb*` for the first device matching `dev_id` by checking
-/// the device number in sysfs.
-///
-/// The ublk driver always names its block devices `ublkb{dev_id}`, so the
-/// direct path `/dev/ublkb{dev_id}` is checked first.  When that is absent
-/// (e.g. in a container with a remapped /dev), a scan of `/dev/ublkb*` with
-/// a sysfs dev-attribute match serves as the fallback.
-fn find_ublk_device(dev_id: u32) -> Option<PathBuf> {
-    // Direct path: the ublk driver uses predictable ublkbN names.
-    let dev_name = ublk_block_device_name(dev_id);
-    let direct = PathBuf::from(format!("/dev/{dev_name}"));
-    if direct.exists() {
-        return Some(direct);
+fn inspect(
+    mut disk: &File,
+    r: &FixedDeviceReceipt,
+    sys: &Path,
+    expected: &[u8; BLOCK],
+) -> io::Result<LiveDisk> {
+    let before = attr(sys, "diskseq")?;
+    let capacity = block_sysfs::read_capacity(sys, r.dev_id)?;
+    let sysbytes = u64::try_from(capacity.total_bytes())
+        .map_err(|_| io::Error::other("sysfs capacity exceeds u64"))?;
+    let logical = capacity.sector_size;
+    let hw = attr(sys, "queue/hw_sector_size")?;
+    let discard = attr::<u64>(sys, "queue/discard_max_bytes")? > 0;
+    let ro = attr::<u8>(sys, "ro")? == 1;
+    let fdbytes = disk.seek(SeekFrom::End(0))?;
+    let meta = disk.metadata()?;
+    let s = Observation {
+        before,
+        after: attr(sys, "diskseq")?,
+        sysbytes,
+        fdbytes,
+        logical,
+        ro,
+    };
+    if !rule::matches(&s, r.diskseq, SIZE, BLOCK as u32) {
+        return Err(io::Error::other(format!(
+            "unexpected disk sequence or geometry for ublkb{}",
+            r.dev_id
+        )));
     }
-
-    // Fallback scan: useful when /dev is remapped or device nodes are
-    // created with non-standard names.  Verify sysfs dev attribute matches.
-    for entry in fs::read_dir("/dev").ok()?.flatten() {
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if name_str.starts_with("ublkb") {
-            let path = entry.path();
-            let sysfs_dev_attr = PathBuf::from(format!("/sys/class/block/{name_str}/dev"));
-            if sysfs_dev_attr.exists() {
-                return Some(path);
-            }
-        }
-    }
-    None
-}
-
-/// Read a sysfs attribute for a ublk device identified by its ublk device
-/// number (`dev_id`).
-///
-/// The ublk driver exports block-device attributes under
-/// `/sys/class/block/ublkb{dev_id}/{attr}` and queue attributes under
-/// `/sys/class/block/ublkb{dev_id}/queue/{attr}`.  Both are tried before
-/// falling back to a directory scan.
-fn read_ublk_sysfs_attr(dev_id: u32, attr: &str) -> Option<String> {
-    let name = ublk_block_device_name(dev_id);
-
-    // Direct attribute path: /sys/class/block/ublkbN/{attr}
-    let direct = PathBuf::from(format!("/sys/class/block/{name}/{attr}"));
-    if direct.exists() {
-        return fs::read_to_string(&direct)
-            .ok()
-            .map(|s| s.trim().to_string());
-    }
-
-    // Queue-scoped attribute: /sys/class/block/ublkbN/queue/{attr}
-    let queue = PathBuf::from(format!("/sys/class/block/{name}/queue/{attr}"));
-    if queue.exists() {
-        return fs::read_to_string(&queue)
-            .ok()
-            .map(|s| s.trim().to_string());
-    }
-
-    // Fallback: scan /sys/class/block/ublkb* and match dev attribute.
-    for entry in fs::read_dir("/sys/class/block").ok()?.flatten() {
-        let entry_name = entry.file_name();
-        let entry_name_str = entry_name.to_string_lossy();
-        if entry_name_str.starts_with("ublkb") {
-            let dev_path = entry.path().join("dev");
-            if let Ok(dev_content) = fs::read_to_string(&dev_path) {
-                if dev_content.trim().is_empty() {
-                    continue;
-                }
-                let attr_path = entry.path().join(attr);
-                if attr_path.exists() {
-                    return fs::read_to_string(&attr_path)
-                        .ok()
-                        .map(|s| s.trim().to_string());
-                }
-                let queue_path = entry.path().join("queue").join(attr);
-                if queue_path.exists() {
-                    return fs::read_to_string(&queue_path)
-                        .ok()
-                        .map(|s| s.trim().to_string());
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Run the complete block-device appearance validation.
-///
-/// # Errors
-/// Returns `AppError` if any gate in the pipeline fails fatally.
-pub fn run_block_device_appearance_validation() -> Result<UblkDeviceAppearanceReport, AppError> {
-    let preflight = run_ublk_control_open_preflight()?;
-    let open_report = preflight.clone();
-    let readonly_report = run_ublk_control_readonly_probe()?;
-    let add_dev_report = run_ublk_control_add_dev_boundary()?;
-
-    // After add_dev, a device pair should be created.
-    // Try to find the ublk device before proceeding.
-    let add_del_dev_report = run_ublk_control_add_del_dev_boundary()?;
-    let set_params_report = run_ublk_control_set_params_boundary()?;
-    let start_dev_report = run_ublk_control_start_dev_boundary()?;
-    let fetch_req_report = run_ublk_data_queue_fetch_req_readiness_boundary()?;
-    let data_queue_open_report = run_ublk_data_queue_open_boundary()?;
-    let fetch_req_submission_report = run_ublk_data_queue_fetch_req_submission_boundary()?;
-    let commit_and_fetch_report = run_ublk_data_queue_commit_and_fetch_boundary()?;
-    let geometry = BlockVolumeGeometryRecord::new(BlockVolumeId::new(301_093), 4096, 1024, 1);
-    let backing_path = {
-        let nonce = SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|err| AppError::new(format!("clock before unix epoch: {err}")))?
-            .as_nanos();
-        let mut path = env::temp_dir();
-        path.push(format!(
-            "tidefs-block-volume-validation-{}-{nonce}.img",
-            process::id()
+    let mut actual = [0; BLOCK];
+    disk.read_exact_at(&mut actual, 0)?;
+    if &actual != expected {
+        return Err(io::Error::other(
+            "block zero differs from the private backing image",
         ));
-        path
-    };
-    let _ = std::fs::remove_file(&backing_path);
-    let mut image =
-        BlockVolumeFileImage::create_zeroed(&backing_path, geometry).map_err(|err| {
-            AppError::new(format!("create zeroed backing file for validation: {err}"))
-        })?;
-    let io_loop_report =
-        run_ublk_data_queue_io_loop_boundary(None, 5, &mut image, false, 1, 64, 30)?;
-
-    // Post-loop image verification: tie io_loop validation to backing image state
-    let image_bytes_read_ev = io_loop_report.image_bytes_read;
-    let image_bytes_written_ev = io_loop_report.image_bytes_written;
-    let image_read_ops_completed_ev = io_loop_report.image_read_ops_completed;
-    let image_write_ops_completed_ev = io_loop_report.image_write_ops_completed;
-    let image_flush_ops_ev = io_loop_report.image_flush_ops;
-    let image_discard_ops_ev = io_loop_report.image_discard_ops;
-    let image_write_zeroes_ops_ev = io_loop_report.image_write_zeroes_ops;
-
-    let image_file_size_bytes = std::fs::metadata(&backing_path).ok().map(|m| m.len());
-    let expected_bytes =
-        u64::try_from(geometry.block_count as u128 * geometry.block_size_bytes as u128).ok();
-    let image_size_matches_geometry = match (image_file_size_bytes, expected_bytes) {
-        (Some(actual), Some(expected)) => actual == expected,
-        _ => false,
-    };
-    let image_block_zero_readable = image.read_blocks(BlockRangeRecord::new(0, 1)).is_ok();
-
-    drop(image);
-    let _ = std::fs::remove_file(&backing_path);
-
-    // After START_DEV + io_loop, check for the block device.
-    // The actual dev_id comes from add_dev; use the start_dev target.
-    let dev_id = start_dev_report.start_dev_target_dev_id.unwrap_or(0);
-
-    let block_device_path = find_ublk_device(dev_id);
-    let block_device_present = block_device_path.is_some();
-
-    // Read sysfs attributes
-    let sysfs_size_bytes = read_ublk_sysfs_attr(dev_id, "size")
-        .and_then(|s| s.parse::<u64>().ok())
-        .map(|blocks| blocks * 512); // sysfs size is in 512-byte sectors
-
-    let sysfs_hw_sector_size = read_ublk_sysfs_attr(dev_id, "hw_sector_size")
-        .and_then(|s| s.parse::<u32>().ok())
-        .or_else(|| {
-            // Try queue/hw_sector_size
-            read_ublk_sysfs_attr(dev_id, "hw_sector_size").and_then(|s| s.parse::<u32>().ok())
-        });
-
-    let sysfs_read_only = read_ublk_sysfs_attr(dev_id, "ro").map(|s| s == "1");
-
-    let sysfs_discard_supported = read_ublk_sysfs_attr(dev_id, "discard_max_bytes")
-        .and_then(|s| s.parse::<u64>().ok())
-        .map(|max| max > 0);
-
-    // Device permissions via stat
-    let (device_owner_uid, device_group_gid, device_permissions) =
-        if let Some(ref path) = block_device_path {
-            match fs::metadata(path) {
-                Ok(metadata) => {
-                    use std::os::unix::fs::PermissionsExt;
-                    let mode = metadata.permissions().mode();
-                    // uid/gid via metadata on unix
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::MetadataExt;
-                        (
-                            Some(metadata.uid()),
-                            Some(metadata.gid()),
-                            Some(mode & 0o777),
-                        )
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        (None, None, Some(mode & 0o777))
-                    }
-                }
-                Err(_) => (None, None, None),
-            }
-        } else {
-            (None, None, None)
-        };
-
+    }
+    Ok(LiveDisk {
+        path: ublk_block_device_path(r.dev_id),
+        diskseq: r.diskseq,
+        size: fdbytes,
+        logical,
+        hw,
+        discard,
+        uid: meta.uid(),
+        gid: meta.gid(),
+        mode: meta.mode() & 0o777,
+    })
+}
+/// Observe the live read-only export of a private image, never an enumerated peer.
+pub fn run_block_device_appearance_validation() -> Result<UblkDeviceAppearanceReport, AppError> {
+    let host = run_ublk_control_open_preflight()?;
+    let dir = tempfile::tempdir()
+        .map_err(|e| AppError::new(format!("appearance probe directory: {e}")))?;
+    let path = dir.path().join("probe.img");
+    let geometry = BlockVolumeGeometryRecord::new(BlockVolumeId::new(301093), BLOCK, BLOCKS, 1);
+    // Seed a distinctive block in the private regular file, never through an unrelated disk.
+    let mut expected = [0u8; BLOCK];
+    for (i, b) in expected.iter_mut().enumerate() {
+        *b = (i % 251 + 1) as u8;
+    }
+    let source = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| AppError::new(format!("create appearance image: {e}")))?;
+    source
+        .set_len(SIZE)
+        .and_then(|_| source.write_all_at(&expected, 0))
+        .map_err(|e| AppError::new(format!("seed appearance image: {e}")))?;
+    let image_size = source
+        .metadata()
+        .map_err(|e| AppError::new(format!("stat appearance image: {e}")))?
+        .len();
+    drop(source);
+    if image_size != SIZE {
+        return Err(AppError::new("appearance image size differs from geometry"));
+    }
+    let image = BlockVolumeFileImage::reopen_read_only(&path, geometry)
+        .map_err(|e| AppError::new(format!("open appearance image: {e}")))?;
+    let (disk, service) = inspect_read_only_image(image, None, |f, r| {
+        inspect(f, r, &block_sysfs::directory(r.dev_id), &expected)
+    })?;
     Ok(UblkDeviceAppearanceReport {
-        preflight,
-        open_report,
-        readonly_report,
-        add_dev_report,
-        add_del_dev_report,
-        set_params_report,
-        start_dev_report,
-        fetch_req_report,
-        data_queue_open_report,
-        fetch_req_submission_report,
-        commit_and_fetch_report,
-        io_loop_report,
-        block_device_present,
-        block_device_path,
-        sysfs_size_bytes,
-        sysfs_hw_sector_size,
-        sysfs_read_only,
-        sysfs_discard_supported,
-        device_owner_uid,
-        device_group_gid,
-        device_permissions,
-        image_bytes_read: image_bytes_read_ev,
-        image_bytes_written: image_bytes_written_ev,
-        image_read_ops_completed: image_read_ops_completed_ev,
-        image_write_ops_completed: image_write_ops_completed_ev,
-        image_flush_ops: image_flush_ops_ev,
-        image_discard_ops: image_discard_ops_ev,
-        image_write_zeroes_ops: image_write_zeroes_ops_ev,
-        image_file_size_bytes,
-        image_block_zero_readable,
-        image_size_matches_geometry,
+        host,
+        disk,
+        service,
+        image_size,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     #[test]
-    fn test_ublk_block_device_name() {
-        assert_eq!(ublk_block_device_name(0), "ublkb0");
-        assert_eq!(ublk_block_device_name(7), "ublkb7");
-        assert_eq!(ublk_block_device_name(42), "ublkb42");
-    }
-
-    #[test]
-    fn test_sysfs_attr_direct_path_format() {
-        let name = ublk_block_device_name(3);
-        let direct = PathBuf::from(format!("/sys/class/block/{name}/size"));
-        let queue = PathBuf::from(format!("/sys/class/block/{name}/queue/hw_sector_size"));
-        assert_eq!(direct, PathBuf::from("/sys/class/block/ublkb3/size"));
-        assert_eq!(
-            queue,
-            PathBuf::from("/sys/class/block/ublkb3/queue/hw_sector_size")
+    fn a_stale_receipt_or_failed_observer_cannot_publish_appearance() {
+        if std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref() != Ok("1") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("probe.img");
+        File::create_new(&path).unwrap().set_len(SIZE).unwrap();
+        let geo = BlockVolumeGeometryRecord::new(BlockVolumeId::new(1), BLOCK, BLOCKS, 1);
+        let image = BlockVolumeFileImage::reopen_read_only(&path, geo).unwrap();
+        let mut node = None;
+        let result = inspect_read_only_image(image, None, |_, receipt| {
+            node = Some(ublk_block_device_path(receipt.dev_id));
+            for stale in [
+                FixedDeviceReceipt {
+                    boot_id: String::new(),
+                    ..receipt.clone()
+                },
+                FixedDeviceReceipt {
+                    diskseq: 0,
+                    ..receipt.clone()
+                },
+                FixedDeviceReceipt {
+                    server_pid: 0,
+                    ..receipt.clone()
+                },
+            ] {
+                assert_eq!(
+                    stale.open(false).unwrap_err().raw_os_error(),
+                    Some(libc::ESTALE)
+                );
+            }
+            Err::<(), _>(io::Error::other("observer refused the disk"))
+        });
+        let Err(error) = result else {
+            panic!("failed observation returned a report");
+        };
+        assert!(
+            error.to_string().contains("observer refused the disk"),
+            "{error}"
+        );
+        assert!(
+            !node.expect("probe started").exists(),
+            "probe device survived refusal"
         );
     }
 
     #[test]
-    fn test_find_device_direct_path_format() {
-        let name = ublk_block_device_name(5);
-        let direct = PathBuf::from(format!("/dev/{name}"));
-        assert_eq!(direct, PathBuf::from("/dev/ublkb5"));
-    }
-
-    #[test]
-    fn test_ublk_sysfs_attr_fallback_scan_parsing() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let blk_dir = tmp.path().join("ublkb0");
-        fs::create_dir(&blk_dir).expect("create dir");
-        fs::write(blk_dir.join("dev"), "252:0\n").expect("write dev");
-        let dev_content = fs::read_to_string(blk_dir.join("dev")).expect("read dev");
-        assert!(!dev_content.trim().is_empty());
+    fn appearance_refuses_unrelated_or_incomplete_observations() {
+        // Fixture for the evidence reader only. Receipt verification is exercised
+        // on a kernel block fd by the isolated command test.
+        let dir = tempfile::tempdir().unwrap();
+        let sys = dir.path().join("ublkb7");
+        fs::create_dir_all(sys.join("queue")).unwrap();
+        for (attr, value) in [
+            ("diskseq", "20"),
+            ("size", "8192"),
+            ("queue/logical_block_size", "4096"),
+            ("queue/hw_sector_size", "4096"),
+            ("queue/discard_max_bytes", "0"),
+            ("ro", "1"),
+        ] {
+            fs::write(sys.join(attr), value).unwrap();
+        }
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(SIZE).unwrap();
+        let marker = [0x79; BLOCK];
+        file.write_all_at(&marker, 0).unwrap();
+        let receipt = FixedDeviceReceipt {
+            dev_id: 7,
+            server_pid: 1,
+            boot_id: "fixture".into(),
+            diskseq: 20,
+        };
+        assert!(inspect(&file, &receipt, &sys, &marker).is_ok());
+        let absent = dir.path().join("ublkb8");
+        assert!(inspect(
+            &file,
+            &FixedDeviceReceipt {
+                dev_id: 8,
+                ..receipt.clone()
+            },
+            &absent,
+            &marker
+        )
+        .is_err());
+        for (name, old, bad) in [
+            ("diskseq", "20", "21"),
+            ("size", "8192", "4096"),
+            ("queue/logical_block_size", "4096", "512"),
+            ("ro", "1", "0"),
+            ("size", "8192", "unknown"),
+            ("size", "8192", "18446744073709551615"),
+        ] {
+            fs::write(sys.join(name), bad).unwrap();
+            assert!(
+                inspect(&file, &receipt, &sys, &marker).is_err(),
+                "{name}={bad}"
+            );
+            fs::write(sys.join(name), old).unwrap();
+        }
+        assert!(inspect(&file, &receipt, &sys, &[0x97; BLOCK]).is_err());
+        file.set_len(SIZE / 2).unwrap();
+        assert!(inspect(&file, &receipt, &sys, &marker).is_err());
     }
 }

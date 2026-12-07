@@ -39,6 +39,16 @@ pub const BLOCK_VOLUME_FILE_IMAGE_BACKING_GATE_OW_301N: &str =
     "OW-301N block-volume file-backed image surface binds block-volume image requests to durable userspace backing files without live ublk";
 
 pub mod boundary;
+mod drain_guard;
+mod epoch_remainder;
+mod file_resize_commit;
+mod image_barrier;
+mod image_create;
+mod image_lease;
+mod image_mode;
+use image_mode::Mode;
+mod image_resize;
+mod resize_prepare;
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct BlockVolumeId(pub u64);
 
@@ -845,7 +855,8 @@ pub struct BlockVolumeResizeFenceRuntime {
     pub current_geometry: BlockVolumeGeometryRecord,
     pub lifecycle_runtime: BlockVolumeExportLifecycleRuntime,
     pub cache_runtime: BlockVolumeCacheCoherencyRuntime,
-    pub resize_records: Vec<BlockVolumeResizeTransitionRecord>,
+    resize_records: Vec<BlockVolumeResizeTransitionRecord>,
+    prepares: resize_prepare::PrepareWindow,
     next_resize_counter: u64,
 }
 
@@ -1782,10 +1793,7 @@ impl BlockVolumeQueueRuntime {
         }
     }
 
-    fn publish_geometry(&mut self, geometry: BlockVolumeGeometryRecord) -> bool {
-        if geometry.block_count == 0 || self.queue_set.shard_count == 0 {
-            return false;
-        }
+    fn publish_geometry(&mut self, geometry: BlockVolumeGeometryRecord) {
         let shard_span_blocks = geometry.block_count.div_ceil(self.queue_set.shard_count);
         self.queue_set.block_count = geometry.block_count;
         self.queue_set.shard_span_blocks = shard_span_blocks;
@@ -1795,7 +1803,6 @@ impl BlockVolumeQueueRuntime {
             shard.covered_range =
                 BlockRangeRecord::new(start_block, end_block.saturating_sub(start_block));
         }
-        true
     }
 
     fn next_context_receipt(&mut self, salt: u64) -> BlockVolumeReceiptId {
@@ -2770,8 +2777,15 @@ impl BlockVolumeResizeFenceRuntime {
             lifecycle_runtime,
             cache_runtime: BlockVolumeCacheCoherencyRuntime::open(geometry.volume_id),
             resize_records: Vec::new(),
+            prepares: Default::default(),
             next_resize_counter: 1,
         })
+    }
+
+    /// Transition history in append order, including preparations no longer live.
+    #[must_use]
+    pub fn resize_records(&self) -> &[BlockVolumeResizeTransitionRecord] {
+        &self.resize_records
     }
 
     pub fn prepare_resize(
@@ -2800,7 +2814,7 @@ impl BlockVolumeResizeFenceRuntime {
         let outcome_class =
             if authority_anchor_ref != self.lifecycle_runtime.export_runtime.authority_anchor_ref {
                 BlockVolumeResizeTransitionOutcomeClass::RefusedNoAuthority
-            } else if target_block_count == 0 || target_block_count == from_geometry.block_count {
+            } else if !from_geometry.can_publish_resize(target_geometry) {
                 BlockVolumeResizeTransitionOutcomeClass::RefusedInvalidCapacity
             } else if self.lifecycle_runtime.export_runtime.export_phase_class
                 != BlockVolumeExportPhaseClass::Fenced
@@ -2834,12 +2848,44 @@ impl BlockVolumeResizeFenceRuntime {
         })
     }
 
+    /// Apply a prepared resize to the supplied image before publishing its new capacity.
+    /// A backing error leaves the preparation available for retry under the same fence.
+    pub fn commit_file_resize(
+        &mut self,
+        id: BlockVolumeReceiptId,
+        image: &mut BlockVolumeFileImage,
+    ) -> Result<BlockVolumeResizeTransitionRecord, BlockVolumeFileImageError> {
+        self.commit_resize_with(id, |old, next| {
+            if image.geometry != old {
+                return Err(BlockVolumeFileImageError::InvalidGeometry);
+            }
+            image.resize_to(next)
+        })
+    }
+
+    /// Commit adapter metadata only. File-backed callers must use `commit_file_resize`.
     pub fn commit_resize(
         &mut self,
         prepare_transition_id: BlockVolumeReceiptId,
     ) -> BlockVolumeResizeTransitionRecord {
-        let Some(prepared) = self
-            .resize_records
+        self.commit_resize_with(prepare_transition_id, |_, _| {
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .unwrap_or_else(|never| match never {})
+    }
+
+    fn commit_resize_with<E>(
+        &mut self,
+        prepare_transition_id: BlockVolumeReceiptId,
+        apply: impl FnOnce(BlockVolumeGeometryRecord, BlockVolumeGeometryRecord) -> Result<(), E>,
+    ) -> Result<BlockVolumeResizeTransitionRecord, E> {
+        // A receipt in the history is not sufficient: its position must still
+        // belong to the uncommitted part of this fence epoch.
+        let first = self
+            .prepares
+            .first(self.lifecycle_runtime.export_runtime.fence_epoch_ref)
+            .unwrap_or(self.resize_records.len());
+        let Some(prepared) = self.resize_records[first..]
             .iter()
             .find(|record| {
                 record.transition_id == prepare_transition_id
@@ -2848,7 +2894,7 @@ impl BlockVolumeResizeFenceRuntime {
             })
             .cloned()
         else {
-            return self.record_resize_transition(ResizeTransitionDraft {
+            return Ok(self.record_resize_transition(ResizeTransitionDraft {
                 transition_class: BlockVolumeResizeTransitionClass::Refuse,
                 outcome_class: BlockVolumeResizeTransitionOutcomeClass::RefusedMissingPrepare,
                 direction_class: None,
@@ -2860,19 +2906,35 @@ impl BlockVolumeResizeFenceRuntime {
                 requires_drain: false,
                 blockers: ResizeTransitionBlockers::default(),
                 authority_anchor_ref: self.lifecycle_runtime.export_runtime.authority_anchor_ref,
-            });
+            }));
         };
 
         let blockers = prepared
             .affected_tail_range
             .map(|range| self.overlapping_resize_blockers(range))
             .unwrap_or_default();
-        if self.lifecycle_runtime.export_runtime.export_phase_class
+        let refusal = if self.lifecycle_runtime.export_runtime.export_phase_class
             != BlockVolumeExportPhaseClass::Fenced
         {
-            return self.record_resize_transition(ResizeTransitionDraft {
+            Some(BlockVolumeResizeTransitionOutcomeClass::RefusedNotFenced)
+        } else if self.current_geometry != prepared.from_geometry
+            || self.lifecycle_runtime.queue_runtime.queue_set.shard_count == 0
+            || self.lifecycle_runtime.queue_runtime.queue_set.shard_count
+                != self.lifecycle_runtime.queue_runtime.shards.len()
+            || !self
+                .current_geometry
+                .can_publish_resize(prepared.target_geometry)
+        {
+            Some(BlockVolumeResizeTransitionOutcomeClass::RefusedInvalidCapacity)
+        } else if !blockers.is_empty() {
+            Some(BlockVolumeResizeTransitionOutcomeClass::RefusedDrainIncomplete)
+        } else {
+            None
+        };
+        if let Some(outcome_class) = refusal {
+            return Ok(self.record_resize_transition(ResizeTransitionDraft {
                 transition_class: BlockVolumeResizeTransitionClass::Refuse,
-                outcome_class: BlockVolumeResizeTransitionOutcomeClass::RefusedNotFenced,
+                outcome_class,
                 direction_class: prepared.direction_class,
                 from_geometry: self.current_geometry,
                 target_geometry: prepared.target_geometry,
@@ -2882,24 +2944,15 @@ impl BlockVolumeResizeFenceRuntime {
                 requires_drain: prepared.requires_drain,
                 blockers,
                 authority_anchor_ref: prepared.authority_anchor_ref,
-            });
+            }));
         }
-        if !blockers.is_empty() {
-            return self.record_resize_transition(ResizeTransitionDraft {
-                transition_class: BlockVolumeResizeTransitionClass::Refuse,
-                outcome_class: BlockVolumeResizeTransitionOutcomeClass::RefusedDrainIncomplete,
-                direction_class: prepared.direction_class,
-                from_geometry: self.current_geometry,
-                target_geometry: prepared.target_geometry,
-                post_resize_geometry: None,
-                affected_tail_range: prepared.affected_tail_range,
-                zero_visible_range: prepared.zero_visible_range,
-                requires_drain: prepared.requires_drain,
-                blockers,
-                authority_anchor_ref: prepared.authority_anchor_ref,
-            });
-        }
+        self.finish_resize(prepared, apply)
+    }
 
+    fn publish_resize(
+        &mut self,
+        prepared: BlockVolumeResizeTransitionRecord,
+    ) -> BlockVolumeResizeTransitionRecord {
         self.current_geometry = prepared.target_geometry;
         self.lifecycle_runtime
             .queue_runtime
@@ -2991,6 +3044,11 @@ impl BlockVolumeResizeFenceRuntime {
             issue_receipt_ref: self.next_resize_receipt(0x155E),
             close_receipt_ref,
         };
+        self.prepares.append(
+            self.lifecycle_runtime.export_runtime.fence_epoch_ref,
+            self.resize_records.len(),
+            record.outcome_class,
+        );
         self.resize_records.push(record.clone());
         record
     }
@@ -4280,6 +4338,27 @@ pub fn resume_block_volume_adapter_export_after_fence_or_failover(
         is_durable: succeeded,
     }
 }
+// Keep the original receipt in history; only its portions outside the change
+// need new receipts. New rows must not participate in this scan.
+fn retire_replaced_epochs(
+    epochs: &mut [BlockVolumeDirtyRangeEpochRecord],
+    changed: BlockRangeRecord,
+) -> (Vec<BlockVolumeReceiptId>, Vec<BlockRangeRecord>) {
+    let mut invalidated = Vec::new();
+    let mut survivors = Vec::new();
+    for epoch in epochs {
+        if epoch.sealed_for_flush || epoch.invalidated_by_discard {
+            continue;
+        }
+        if let Some(parts) = epoch_remainder::split(epoch.range, changed) {
+            epoch.invalidated_by_discard = true;
+            invalidated.push(epoch.epoch_id);
+            survivors.extend(parts.into_iter().filter(|part| part.block_count != 0));
+        }
+    }
+    (invalidated, survivors)
+}
+
 impl BlockVolumeImage {
     #[must_use]
     pub fn open_zeroed(geometry: BlockVolumeGeometryRecord) -> Option<Self> {
@@ -4301,7 +4380,21 @@ impl BlockVolumeImage {
     /// Grow extends with zeros; shrink truncates.
     /// Returns `None` if capacity overflows.
     pub fn resize_to(&mut self, new_geometry: BlockVolumeGeometryRecord) -> Option<()> {
-        let new_cap = new_geometry.capacity_bytes()?;
+        if !self.geometry.admits_resize(new_geometry) {
+            return None;
+        }
+        let new_cap = new_geometry.resize_bytes()?;
+        if drain_guard::needs_drain(
+            &self.dirty_epochs,
+            self.geometry.block_count,
+            new_geometry.block_count,
+        ) {
+            return None;
+        }
+
+        if new_cap > self.bytes.len() {
+            self.bytes.try_reserve(new_cap - self.bytes.len()).ok()?;
+        }
         self.bytes.resize(new_cap, 0);
         self.geometry = new_geometry;
         Some(())
@@ -4359,29 +4452,15 @@ impl BlockVolumeImage {
     }
 
     pub fn flush(&mut self) -> BlockVolumeRequestPlan {
-        let covered_epoch_ids: Vec<BlockVolumeReceiptId> = self
-            .dirty_epochs
-            .iter()
-            .filter(|epoch| !epoch.sealed_for_flush && !epoch.invalidated_by_discard)
-            .map(|epoch| epoch.epoch_id)
-            .collect();
+        let covered_epoch_ids = image_barrier::seal_pending(&mut self.dirty_epochs);
         if covered_epoch_ids.is_empty() {
             return self.completed_plan(BlockVolumeRequestClass::Flush, None, 0);
         }
 
-        for epoch in &mut self.dirty_epochs {
-            if covered_epoch_ids.contains(&epoch.epoch_id) {
-                epoch.sealed_for_flush = true;
-            }
-        }
-        let barrier_id = self.next_receipt();
-        let durability_receipt_ref = self.receipt_for(covered_epoch_ids.len() as u64, 0xF1A5);
-        self.flush_barriers.push(BlockVolumeFlushBarrierRecord {
-            barrier_id,
-            barrier_class: BlockVolumeFlushBarrierClass::Satisfied,
-            covered_epoch_ids,
-            durability_receipt_ref,
-        });
+        let barrier =
+            BlockVolumeFlushBarrierRecord::satisfied(covered_epoch_ids, || self.next_receipt());
+        let barrier_id = barrier.barrier_id;
+        self.flush_barriers.push(barrier);
 
         let mut plan = self.completed_plan(BlockVolumeRequestClass::Flush, None, 0);
         plan.flush_barrier_ref = Some(barrier_id);
@@ -4478,15 +4557,9 @@ impl BlockVolumeImage {
         &mut self,
         range: BlockRangeRecord,
     ) -> Vec<BlockVolumeReceiptId> {
-        let mut invalidated = Vec::new();
-        for epoch in &mut self.dirty_epochs {
-            if !epoch.sealed_for_flush
-                && !epoch.invalidated_by_discard
-                && block_ranges_overlap(epoch.range, range)
-            {
-                epoch.invalidated_by_discard = true;
-                invalidated.push(epoch.epoch_id);
-            }
+        let (invalidated, survivors) = retire_replaced_epochs(&mut self.dirty_epochs, range);
+        for part in survivors {
+            self.record_dirty_epoch(part, part.block_count * self.geometry.block_size_bytes);
         }
         invalidated
     }
@@ -4597,10 +4670,17 @@ impl From<io::Error> for BlockVolumeFileImageError {
 pub struct BlockVolumeFileImage {
     pub geometry: BlockVolumeGeometryRecord,
     file: File,
+    mode: Mode,
     pub dirty_epochs: Vec<BlockVolumeDirtyRangeEpochRecord>,
     pub flush_barriers: Vec<BlockVolumeFlushBarrierRecord>,
     pub discard_intents: Vec<BlockVolumeDiscardIntentRecord>,
     next_receipt_counter: u64,
+}
+
+impl std::os::fd::AsFd for BlockVolumeFileImage {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.file.as_fd()
+    }
 }
 
 impl BlockVolumeFileImage {
@@ -4612,26 +4692,32 @@ impl BlockVolumeFileImage {
         self.file.as_raw_fd()
     }
 
+    /// Publish a fresh, zero-filled regular file. An occupied name is never replaced.
+    /// Lock the new inode exclusively before publication, until its last descriptor closes.
+    /// A failed size operation leaves no partial image at the requested path.
+    /// This does not sync the image or its parent directory for crash durability.
+    ///
     /// # Errors
     ///
-    /// Returns [`BlockVolumeFileImageError::InvalidGeometry`] if the geometry record is invalid,
-    /// [`BlockVolumeFileImageError::CapacityTooLarge`] if the computed capacity overflows `u64`,
-    /// or [`BlockVolumeFileImageError::Io`] if the backing file cannot be created or truncated.
+    /// Returns an error for invalid geometry, a staging or sizing failure, or
+    /// a failed no-replace publication (including an existing symlink).
     pub fn create_zeroed(
         path: impl AsRef<Path>,
         geometry: BlockVolumeGeometryRecord,
     ) -> Result<Self, BlockVolumeFileImageError> {
-        let capacity_bytes = file_image_capacity_bytes(geometry)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(path)?;
-        file.set_len(capacity_bytes)?;
-        Ok(Self::new(file, geometry))
+        let capacity = file_image_capacity_bytes(geometry)?;
+        let path = path.as_ref();
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let file = image_create::publish(path, parent, capacity)?;
+        Ok(Self::new(file, geometry, Mode::Writer))
     }
 
+    /// Reopen an existing image for writing. Regular files require an exclusive,
+    /// nonblocking advisory lock on the descriptor used for I/O.
+    ///
     /// # Errors
     ///
     /// Returns [`BlockVolumeFileImageError::InvalidGeometry`] if the geometry record is invalid,
@@ -4643,47 +4729,52 @@ impl BlockVolumeFileImage {
         path: impl AsRef<Path>,
         geometry: BlockVolumeGeometryRecord,
     ) -> Result<Self, BlockVolumeFileImageError> {
-        let expected_bytes = file_image_capacity_bytes(geometry)?;
-        let path = path.as_ref();
-        let file = OpenOptions::new().read(true).write(true).open(path)?;
-        let actual_bytes = existing_backing_capacity_bytes(path, &file)?;
-        if actual_bytes != expected_bytes {
-            return Err(BlockVolumeFileImageError::BackingLengthMismatch {
-                expected_bytes,
-                actual_bytes,
-            });
-        }
-        Ok(Self::new(file, geometry))
+        Self::open(path.as_ref(), geometry, Mode::Writer)
     }
 
-    /// Reopen an existing backing file in read-only mode.
+    /// Reopen an existing backing file in read-only mode. For regular files,
+    /// readers share the inode lock and exclude writers until the last reader closes.
     ///
-    /// Opens the file with read-only permissions; write/flush/discard
-    /// operations will be rejected at the OS level. Suitable for
-    /// read-only ublk export and snapshot-backed devices.
+    /// Open with read-only permissions and refuse mutations before I/O or receipts.
     pub fn reopen_read_only(
         path: impl AsRef<Path>,
         geometry: BlockVolumeGeometryRecord,
     ) -> Result<Self, BlockVolumeFileImageError> {
+        Self::open(path.as_ref(), geometry, Mode::Reader)
+    }
+
+    /// Whether this image was opened without write access.
+    #[must_use]
+    pub const fn is_read_only(&self) -> bool {
+        !self.mode.writable()
+    }
+
+    fn open(
+        path: &Path,
+        geometry: BlockVolumeGeometryRecord,
+        mode: Mode,
+    ) -> Result<Self, BlockVolumeFileImageError> {
         let expected_bytes = file_image_capacity_bytes(geometry)?;
-        let path = path.as_ref();
-        let file = OpenOptions::new().read(true).write(false).open(path)?;
-        let actual_bytes = existing_backing_capacity_bytes(path, &file)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(mode.writable())
+            .open(path)?;
+        let actual_bytes = acquire_backing_and_read_capacity(path, &file, mode)?;
         if actual_bytes != expected_bytes {
             return Err(BlockVolumeFileImageError::BackingLengthMismatch {
                 expected_bytes,
                 actual_bytes,
             });
         }
-        Ok(Self::new(file, geometry))
+        Ok(Self::new(file, geometry, mode))
     }
 
     /// Resize the backing file to match `new_geometry`.
     ///
     /// Grow extends the file with zeros; shrink truncates the tail.
     /// Geometry is updated immediately so subsequent reads/writes see
-    /// the new bounds.  No dirty-epoch or flush-barrier state is
-    /// carried across the resize — callers must drain/fence first.
+    /// the new bounds. A shrink returns `EBUSY` if it would truncate a pending write.
+    /// Flush and retry; history and pending writes in the retained prefix stay intact.
     ///
     /// # Errors
     ///
@@ -4692,14 +4783,27 @@ impl BlockVolumeFileImage {
     /// [`BlockVolumeFileImageError::CapacityTooLarge`] if the computed
     /// capacity overflows `u64`,
     /// or [`BlockVolumeFileImageError::Io`] if the backing file
-    /// `set_len` fails.
+    /// `set_len` fails or a pending write overlaps the removed tail (`EBUSY`).
     pub fn resize_to(
         &mut self,
         new_geometry: BlockVolumeGeometryRecord,
     ) -> Result<(), BlockVolumeFileImageError> {
-        let new_cap = file_image_capacity_bytes(new_geometry)?;
+        self.mode.require_writer()?;
+        if !self.geometry.admits_resize(new_geometry) {
+            return Err(BlockVolumeFileImageError::InvalidGeometry);
+        }
+        let new_cap = new_geometry
+            .resize_bytes()
+            .ok_or(BlockVolumeFileImageError::CapacityTooLarge)?;
+        if drain_guard::needs_drain(
+            &self.dirty_epochs,
+            self.geometry.block_count,
+            new_geometry.block_count,
+        ) {
+            return Err(io::Error::from_raw_os_error(libc::EBUSY).into());
+        }
         self.file
-            .set_len(new_cap)
+            .set_len(new_cap as u64)
             .map_err(BlockVolumeFileImageError::Io)?;
         self.geometry = new_geometry;
         Ok(())
@@ -4743,6 +4847,7 @@ impl BlockVolumeFileImage {
         start_block: usize,
         payload: &[u8],
     ) -> Result<BlockVolumeRequestPlan, BlockVolumeFileImageError> {
+        self.mode.require_writer()?;
         if payload.is_empty() || payload.len() % self.geometry.block_size_bytes != 0 {
             return Ok(self.refusal_plan(
                 BlockVolumeRequestClass::Write,
@@ -4803,14 +4908,10 @@ impl BlockVolumeFileImage {
             }
         }
 
-        let barrier_id = self.next_receipt();
-        let durability_receipt_ref = self.receipt_for(epoch_id.0, 0xF0A5);
-        self.flush_barriers.push(BlockVolumeFlushBarrierRecord {
-            barrier_id,
-            barrier_class: BlockVolumeFlushBarrierClass::Satisfied,
-            covered_epoch_ids: vec![epoch_id],
-            durability_receipt_ref,
-        });
+        let barrier =
+            BlockVolumeFlushBarrierRecord::satisfied(vec![epoch_id], || self.next_receipt());
+        let barrier_id = barrier.barrier_id;
+        self.flush_barriers.push(barrier);
         plan.flush_barrier_ref = Some(barrier_id);
         Ok(plan)
     }
@@ -4819,30 +4920,17 @@ impl BlockVolumeFileImage {
     ///
     /// Returns [`BlockVolumeFileImageError::Io`] if `sync_all` on the backing file fails.
     pub fn flush(&mut self) -> Result<BlockVolumeRequestPlan, BlockVolumeFileImageError> {
+        self.mode.require_writer()?;
         self.file.sync_all()?;
-        let covered_epoch_ids: Vec<BlockVolumeReceiptId> = self
-            .dirty_epochs
-            .iter()
-            .filter(|epoch| !epoch.sealed_for_flush && !epoch.invalidated_by_discard)
-            .map(|epoch| epoch.epoch_id)
-            .collect();
+        let covered_epoch_ids = image_barrier::seal_pending(&mut self.dirty_epochs);
         if covered_epoch_ids.is_empty() {
             return Ok(self.completed_plan(BlockVolumeRequestClass::Flush, None, 0));
         }
 
-        for epoch in &mut self.dirty_epochs {
-            if covered_epoch_ids.contains(&epoch.epoch_id) {
-                epoch.sealed_for_flush = true;
-            }
-        }
-        let barrier_id = self.next_receipt();
-        let durability_receipt_ref = self.receipt_for(covered_epoch_ids.len() as u64, 0xF1A5);
-        self.flush_barriers.push(BlockVolumeFlushBarrierRecord {
-            barrier_id,
-            barrier_class: BlockVolumeFlushBarrierClass::Satisfied,
-            covered_epoch_ids,
-            durability_receipt_ref,
-        });
+        let barrier =
+            BlockVolumeFlushBarrierRecord::satisfied(covered_epoch_ids, || self.next_receipt());
+        let barrier_id = barrier.barrier_id;
+        self.flush_barriers.push(barrier);
 
         let mut plan = self.completed_plan(BlockVolumeRequestClass::Flush, None, 0);
         plan.flush_barrier_ref = Some(barrier_id);
@@ -4857,7 +4945,7 @@ impl BlockVolumeFileImage {
     /// this model implementation zero-fills the range.
     #[must_use]
     pub fn supports_discard(&self) -> bool {
-        self.geometry.admits_discard()
+        self.mode.writable() && self.geometry.admits_discard()
     }
 
     /// # Errors
@@ -4882,6 +4970,7 @@ impl BlockVolumeFileImage {
     /// Returns [`BlockVolumeFileImageError::Io`] if the backing file hole-punch
     /// or zero-fill fallback fails.
     pub fn trim_range(&self, offset: u64, length: u64) -> Result<(), BlockVolumeFileImageError> {
+        self.mode.require_writer()?;
         self.punch_hole_at(offset, length as usize)
     }
 
@@ -4896,10 +4985,11 @@ impl BlockVolumeFileImage {
         self.zero_or_discard_blocks(BlockVolumeRequestClass::WriteZeroes, range, false)
     }
 
-    const fn new(file: File, geometry: BlockVolumeGeometryRecord) -> Self {
+    const fn new(file: File, geometry: BlockVolumeGeometryRecord, mode: Mode) -> Self {
         Self {
             geometry,
             file,
+            mode,
             dirty_epochs: Vec::new(),
             flush_barriers: Vec::new(),
             discard_intents: Vec::new(),
@@ -4913,6 +5003,7 @@ impl BlockVolumeFileImage {
         range: BlockRangeRecord,
         require_discard_granularity: bool,
     ) -> Result<BlockVolumeRequestPlan, BlockVolumeFileImageError> {
+        self.mode.require_writer()?;
         if require_discard_granularity && !self.geometry.admits_discard() {
             return Ok(BlockVolumeRequestPlan {
                 request_class,
@@ -5047,15 +5138,9 @@ impl BlockVolumeFileImage {
         &mut self,
         range: BlockRangeRecord,
     ) -> Vec<BlockVolumeReceiptId> {
-        let mut invalidated = Vec::new();
-        for epoch in &mut self.dirty_epochs {
-            if !epoch.sealed_for_flush
-                && !epoch.invalidated_by_discard
-                && block_ranges_overlap(epoch.range, range)
-            {
-                epoch.invalidated_by_discard = true;
-                invalidated.push(epoch.epoch_id);
-            }
+        let (invalidated, survivors) = retire_replaced_epochs(&mut self.dirty_epochs, range);
+        for part in survivors {
+            self.record_dirty_epoch(part, part.block_count * self.geometry.block_size_bytes);
         }
         invalidated
     }
@@ -5532,15 +5617,25 @@ fn file_image_capacity_bytes(
     u64::try_from(capacity).map_err(|_| BlockVolumeFileImageError::CapacityTooLarge)
 }
 
-fn existing_backing_capacity_bytes(
+fn acquire_backing_and_read_capacity(
     path: &Path,
     file: &File,
+    mode: Mode,
 ) -> Result<u64, BlockVolumeFileImageError> {
     let metadata = file.metadata()?;
     if metadata.file_type().is_block_device() {
         return block_device_capacity_bytes(path, &metadata).map_err(BlockVolumeFileImageError::Io);
     }
-    Ok(metadata.len())
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "backing must be a regular file or block device",
+        )
+        .into());
+    }
+    image_lease::acquire(file, mode)?;
+    // A previous writer could resize between the type check and this grant.
+    Ok(file.metadata()?.len())
 }
 
 #[cfg(target_os = "linux")]
@@ -6456,6 +6551,171 @@ mod tests {
         assert!(flush.flush_barrier_ref.is_some());
         assert_eq!(read.completion_class, BlockVolumeCompletionClass::Completed);
         assert_eq!(bytes.as_deref(), Some(payload.as_slice()));
+    }
+
+    #[test]
+    fn partial_replacement_dirty_epoch_remainders_cover_each_needed_block_once() {
+        let geometry = file_geometry();
+        let count = geometry.block_count;
+        for start in 0..count {
+            for end in start + 1..=count {
+                for cut in 0..count {
+                    for stop in cut + 1..=count {
+                        let mut image = BlockVolumeImage::open_zeroed(geometry).unwrap();
+                        let id = image
+                            .write_blocks(
+                                start,
+                                &vec![0xab; (end - start) * geometry.block_size_bytes],
+                            )
+                            .dirty_epoch_ref
+                            .unwrap();
+                        let replacement =
+                            image.write_zeroes(BlockRangeRecord::new(cut, stop - cut));
+                        let retired = &image.discard_intents[0].invalidated_epoch_ids;
+                        let overlap = (start..end).any(|b| (cut..stop).contains(&b));
+                        assert_eq!(
+                            retired.as_slice(),
+                            if overlap {
+                                std::slice::from_ref(&id)
+                            } else {
+                                &[]
+                            }
+                        );
+                        let zero_id = replacement.dirty_epoch_ref.unwrap();
+                        let mut counts = vec![0; count];
+                        for e in image
+                            .dirty_epochs
+                            .iter()
+                            .filter(|e| !e.invalidated_by_discard && !e.sealed_for_flush)
+                        {
+                            assert!(e.range.block_count > 0);
+                            assert_eq!(
+                                e.dirty_bytes,
+                                e.range.block_count * geometry.block_size_bytes
+                            );
+                            let start = e.range.start_block;
+                            for (offset, covered) in counts[start..start + e.range.block_count]
+                                .iter_mut()
+                                .enumerate()
+                            {
+                                let block = start + offset;
+                                *covered += 1;
+                                assert_eq!(e.epoch_id == zero_id, (cut..stop).contains(&block));
+                            }
+                        }
+                        for (block, covered) in counts.into_iter().enumerate() {
+                            assert_eq!(
+                                covered,
+                                usize::from(
+                                    (start..end).contains(&block) || (cut..stop).contains(&block)
+                                )
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn image_flush_refs_distinguish_equal_size_batches_in_memory() {
+        let mut image = image();
+        let a = image.write_blocks(0, &[1; 4]).dirty_epoch_ref.unwrap();
+        let first = image.flush().flush_barrier_ref.unwrap();
+        assert!(image.flush().flush_barrier_ref.is_none());
+        let b = image.write_blocks(0, &[2; 4]).dirty_epoch_ref.unwrap();
+        let second = image.flush().flush_barrier_ref.unwrap();
+        assert_eq!(image.flush_barriers.len(), 2);
+        let records = &image.flush_barriers;
+        assert_eq!(
+            (records[0].barrier_id, records[1].barrier_id),
+            (first, second)
+        );
+        assert_eq!(records[0].covered_epoch_ids, [a]);
+        assert_eq!(records[1].covered_epoch_ids, [b]);
+        assert_unique_barrier_refs(records);
+    }
+
+    fn assert_unique_barrier_refs(barriers: &[BlockVolumeFlushBarrierRecord]) {
+        let mut seen = std::collections::HashSet::new();
+        for b in barriers {
+            for id in [b.barrier_id, b.durability_receipt_ref] {
+                assert!(seen.insert(id.0), "reused barrier reference: {id:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn image_flush_refs_distinguish_file_flushes_and_fua() {
+        let path = FileImagePath::new("distinct-barrier-refs");
+        let mut image = BlockVolumeFileImage::create_zeroed(&path.path, file_geometry()).unwrap();
+        let first = image
+            .write_blocks(0, &[1; 4])
+            .unwrap()
+            .dirty_epoch_ref
+            .unwrap();
+        image.flush().unwrap();
+        let second = image
+            .write_blocks_fua(0, &[2; 4])
+            .unwrap()
+            .dirty_epoch_ref
+            .unwrap();
+        assert!(image.flush().unwrap().flush_barrier_ref.is_none());
+        let third = image
+            .write_blocks(0, &[3; 4])
+            .unwrap()
+            .dirty_epoch_ref
+            .unwrap();
+        image.flush().unwrap();
+        assert_eq!(image.flush_barriers.len(), 3);
+        for (record, id) in image.flush_barriers.iter().zip([first, second, third]) {
+            assert_eq!(record.covered_epoch_ids, [id]);
+        }
+        assert_unique_barrier_refs(&image.flush_barriers);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn image_flush_refs_failed_sync_leaves_pending_epochs_for_retry() {
+        let path = FileImagePath::new("barrier-retry");
+        let mut image = BlockVolumeFileImage::create_zeroed(&path.path, file_geometry()).unwrap();
+        let old = image
+            .write_blocks(0, &[0x21; 4])
+            .unwrap()
+            .dirty_epoch_ref
+            .unwrap();
+        let zero = image
+            .write_zeroes(BlockRangeRecord::new(0, 1))
+            .unwrap()
+            .dirty_epoch_ref
+            .unwrap();
+        let write = image
+            .write_blocks(2, &[0x72; 4])
+            .unwrap()
+            .dirty_epoch_ref
+            .unwrap();
+        let before = image.dirty_epochs.clone();
+        let counter = image.next_receipt_counter;
+        // Linux rejects fsync on a socket. Restore the original image handle
+        // for the retry so only the sync outcome differs.
+        let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let socket = File::from(std::os::fd::OwnedFd::from(socket));
+        let original = std::mem::replace(&mut image.file, socket);
+        assert!(matches!(
+            image.flush(),
+            Err(BlockVolumeFileImageError::Io(_))
+        ));
+        assert_eq!(image.dirty_epochs, before);
+        assert_eq!(image.next_receipt_counter, counter);
+        assert!(image.flush_barriers.is_empty());
+        image.file = original;
+        let barrier = image.flush().unwrap().flush_barrier_ref.unwrap();
+        let record = &image.flush_barriers[0];
+        assert_eq!(record.barrier_id, barrier);
+        assert_eq!(record.covered_epoch_ids, [zero, write]);
+        assert!(!record.covered_epoch_ids.contains(&old));
+        assert!(image.flush().unwrap().flush_barrier_ref.is_none());
+        assert_eq!(image.flush_barriers.len(), 1);
     }
 
     #[test]

@@ -44,6 +44,217 @@ fn resize_geometry() -> BlockVolumeGeometryRecord {
 
 // ── File-image resize tests ────────────────────────────────────────────
 
+fn fenced_file_resize(
+    g: BlockVolumeGeometryRecord,
+) -> tidefs_block_volume_adapter_core::BlockVolumeResizeFenceRuntime {
+    use tidefs_block_volume_adapter_core::{
+        BlockVolumeExportTransitionClass::ResizeQuiesce, BlockVolumeResizeFenceRuntime,
+    };
+    let mut f = BlockVolumeResizeFenceRuntime::open(g, 4, 8, 65536).unwrap();
+    f.lifecycle_runtime.admit_export();
+    f.lifecycle_runtime.start_queues();
+    f.lifecycle_runtime.begin_quiesce(ResizeQuiesce);
+    f.lifecycle_runtime.fence_after_drain();
+    f
+}
+
+#[test]
+fn shrink_drain_fenced_retry_keeps_the_file_and_preparation_until_flush() {
+    use tidefs_block_volume_adapter_core::BlockVolumeResizeTransitionOutcomeClass as Outcome;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("disk");
+    let g = resize_geometry();
+    let bs = g.block_size_bytes;
+    let mut image = BlockVolumeFileImage::create_zeroed(&path, g).unwrap();
+    let mut fence = fenced_file_resize(g);
+    let prep = fence.prepare_resize(
+        4,
+        fence.lifecycle_runtime.export_runtime.authority_anchor_ref,
+    );
+    // The image write is not a queue ticket. Recheck at commit, not just at prepare.
+    let write = image
+        .write_blocks(3, &vec![0xb7; 2 * bs])
+        .unwrap()
+        .dirty_epoch_ref
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let epochs = image.dirty_epochs.clone();
+    let result = fence.commit_file_resize(prep.transition_id, &mut image);
+    assert!(
+        matches!(result,Err(BlockVolumeFileImageError::Io(e)) if e.raw_os_error()==Some(libc::EBUSY)),
+        "shrink discarded an unflushed write"
+    );
+    use tidefs_block_volume_adapter_daemon::storage_backend::{
+        BackendError, BlockVolumeStorageBackend,
+    };
+    assert!(
+        matches!(BlockVolumeStorageBackend::resize_to(&mut image,4),Err(BackendError::Io(e)) if e.raw_os_error()==Some(libc::EBUSY))
+    );
+    assert_eq!(image.geometry, g);
+    assert_eq!(fence.current_geometry, g);
+    assert_eq!(
+        fence.lifecycle_runtime.queue_runtime.queue_set.block_count,
+        8
+    );
+    assert_eq!(fence.resize_records().last(), Some(&prep));
+    assert_eq!(image.dirty_epochs, epochs);
+    assert!(image.flush_barriers.is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    image.flush().unwrap();
+    assert_eq!(image.flush_barriers[0].covered_epoch_ids, [write]);
+    // Dirty lower blocks are not a reason to block a shrink.
+    let low = image
+        .write_blocks(1, &vec![0x68; bs])
+        .unwrap()
+        .dirty_epoch_ref
+        .unwrap();
+    let commit = fence
+        .commit_file_resize(prep.transition_id, &mut image)
+        .unwrap();
+    assert_eq!(commit.outcome_class, Outcome::Committed);
+    assert_eq!(image.geometry, g.with_block_count(4));
+    assert_eq!(
+        fence.lifecycle_runtime.queue_runtime.queue_set.block_count,
+        4
+    );
+    image.flush().unwrap();
+    assert_eq!(image.flush_barriers[1].covered_epoch_ids, [low]);
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(bytes.len(), 4 * bs);
+    assert_eq!(&bytes[3 * bs..], &before[3 * bs..4 * bs]);
+    assert!(bytes[bs..2 * bs].iter().all(|b| *b == 0x68));
+}
+
+#[test]
+fn shrink_drain_old_fence_cannot_truncate_after_refencing() {
+    use tidefs_block_volume_adapter_core::{
+        BlockVolumeExportTransitionClass::ResizeQuiesce,
+        BlockVolumeResizeTransitionOutcomeClass as Outcome,
+    };
+    let (g, dir) = (resize_geometry(), tempfile::tempdir().unwrap());
+    let path = dir.path().join("disk");
+    let mut image = BlockVolumeFileImage::create_zeroed(&path, g).unwrap();
+    let mut fence = fenced_file_resize(g);
+    let auth = fence.lifecycle_runtime.export_runtime.authority_anchor_ref;
+    let prep = fence.prepare_resize(4, auth);
+    fence.lifecycle_runtime.resume_after_fence();
+    fence.lifecycle_runtime.begin_quiesce(ResizeQuiesce);
+    fence.lifecycle_runtime.fence_after_drain();
+    let fresh = fence.prepare_resize(4, auth);
+    assert_eq!(fresh.outcome_class, Outcome::Prepared);
+    assert_eq!(
+        fence
+            .commit_file_resize(prep.transition_id, &mut image)
+            .unwrap()
+            .outcome_class,
+        Outcome::RefusedMissingPrepare
+    );
+    assert_eq!(image.geometry, g);
+    assert_eq!(fence.current_geometry, g);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().len(),
+        (g.block_count * g.block_size_bytes) as u64
+    );
+    assert_eq!(
+        fence
+            .commit_file_resize(fresh.transition_id, &mut image)
+            .unwrap()
+            .outcome_class,
+        Outcome::Committed
+    );
+    assert_eq!(
+        fence
+            .commit_file_resize(fresh.transition_id, &mut image)
+            .unwrap()
+            .outcome_class,
+        Outcome::RefusedMissingPrepare
+    );
+}
+
+#[test]
+fn shrink_drain_file_refuses_surviving_fragment_until_flush() {
+    use tidefs_block_volume_adapter_daemon::storage_backend::{
+        BackendError, BlockVolumeStorageBackend as Backend,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("disk");
+    let g = resize_geometry();
+    let bs = g.block_size_bytes;
+    let mut image = BlockVolumeFileImage::create_zeroed(&path, g).unwrap();
+    image.write_blocks(2, &vec![0xb7; 4 * bs]).unwrap();
+    image.write_zeroes(BlockRangeRecord::new(3, 1)).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let epochs = image.dirty_epochs.clone();
+    let busy = matches!(Backend::resize_to(&mut image,4),Err(BackendError::Io(e)) if e.raw_os_error()==Some(libc::EBUSY));
+    assert_eq!(
+        (
+            busy,
+            image.geometry.block_count,
+            std::fs::metadata(&path).unwrap().len()
+        ),
+        (true, 8, (8 * bs) as u64)
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(image.dirty_epochs, epochs);
+    assert!(image.flush_barriers.is_empty());
+    image.flush().unwrap();
+    assert_eq!(image.flush_barriers[0].covered_epoch_ids.len(), 3);
+    image.write_blocks(1, &vec![0x5c; bs]).unwrap();
+    Backend::resize_to(&mut image, 4).unwrap();
+    let after = std::fs::read(&path).unwrap();
+    assert_eq!(after.len(), 4 * bs);
+    assert_eq!(after[2 * bs..], before[2 * bs..4 * bs]);
+    assert!(after[bs..2 * bs].iter().all(|b| *b == 0x5c));
+}
+
+#[test]
+fn shrink_drain_memory_refuses_pending_tail_and_allows_dirty_prefix() {
+    use tidefs_block_volume_adapter_core::BlockVolumeImage;
+    let g = resize_geometry();
+    let small = BlockVolumeGeometryRecord {
+        block_count: 4,
+        ..g
+    };
+    let mut image = BlockVolumeImage::open_zeroed(g).unwrap();
+    image.write_blocks(4, &vec![0xa7; g.block_size_bytes]);
+    let before = image.bytes.clone();
+    assert!(image.resize_to(small).is_none());
+    assert_eq!(image.geometry, g);
+    assert_eq!(image.bytes, before);
+    image
+        .resize_to(BlockVolumeGeometryRecord {
+            block_count: 12,
+            ..g
+        })
+        .unwrap();
+    image.flush();
+    image.write_blocks(3, &vec![0xbc; g.block_size_bytes]);
+    image.resize_to(small).unwrap();
+    assert_eq!(image.geometry, small);
+}
+
+#[test]
+fn shrink_drain_cannot_bypass_tail_check_by_changing_block_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unit");
+    let g = resize_geometry();
+    let mut image = BlockVolumeFileImage::create_zeroed(&path, g).unwrap();
+    image
+        .write_blocks(7, &vec![0xa7; g.block_size_bytes])
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let wrong = BlockVolumeGeometryRecord {
+        block_size_bytes: g.block_size_bytes / 2,
+        ..g
+    };
+    assert!(matches!(
+        image.resize_to(wrong),
+        Err(BlockVolumeFileImageError::InvalidGeometry)
+    ));
+    assert_eq!(image.geometry, g);
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
 #[test]
 fn file_image_grow_preserves_original_data() {
     let geometry = resize_geometry();

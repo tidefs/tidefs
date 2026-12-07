@@ -148,11 +148,20 @@ struct ServiceLoop {
     owned: bool,
     attempted: bool,
     completed_iterations: u64,
+    idle_poll_limit: Option<u32>,
     cqes_processed: u64,
     first_request_observation: String,
     first_request_serviced: bool,
     bounded_no_request_observed: bool,
     commit_and_fetch_submitted: u64,
+}
+
+impl ServiceLoop {
+    fn idle_window_complete(&self) -> bool {
+        self.completed_iterations > 0
+            && self.idle_poll_limit.map(u64::from) == Some(self.completed_iterations)
+            && self.cqes_processed == 0
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -317,6 +326,13 @@ fn validate_ublk_started_export_admission_artifact(
     {
         failures.push(
             "bounded_no_request_observed requires zero COMMIT_AND_FETCH submissions".to_string(),
+        );
+    }
+    if artifact.service_loop.bounded_no_request_observed
+        && !artifact.service_loop.idle_window_complete()
+    {
+        failures.push(
+            "idle observation requires a positive completed poll budget and zero CQEs".into(),
         );
     }
     if artifact.service_loop.first_request_serviced
@@ -598,6 +614,7 @@ fn request_observation_satisfied(artifact: &UblkStartedExportAdmissionArtifact) 
             && artifact.service_loop.first_request_observation == "serviced_request")
             || (artifact.service_loop.bounded_no_request_observed
                 && !artifact.service_loop.first_request_serviced
+                && artifact.service_loop.idle_window_complete()
                 && artifact.service_loop.commit_and_fetch_submitted == 0
                 && artifact.service_loop.first_request_observation == "bounded_no_request"))
 }
@@ -837,6 +854,33 @@ mod tests {
     fn rejects_incomplete_queue_tag_coverage() {
         let text = valid_artifact().replace(r#""last_tag": 1"#, r#""last_tag": 0"#);
         assert_invalid_contains(text, "configured queue/tag geometry");
+    }
+
+    #[test]
+    fn idle_claim_needs_a_full_positive_window_with_no_completions() {
+        let mut a: serde_json::Value = serde_json::from_str(&valid_artifact()).unwrap();
+        a["service_loop"]["first_request_serviced"] = false.into();
+        a["service_loop"]["first_request_observation"] = "bounded_no_request".into();
+        a["service_loop"]["bounded_no_request_observed"] = true.into();
+        a["service_loop"]["commit_and_fetch_submitted"] = 0.into();
+        a["admission_verifier"]["claim_state"] = "started_bounded_no_request".into();
+        for (limit, polls, cqes, valid) in [
+            (Some(3), 3, 0, true),
+            (None, 3, 0, false),
+            (Some(0), 0, 0, false),
+            (Some(3), 1, 0, false),
+            (Some(3), 3, 1, false),
+        ] {
+            a["service_loop"]["idle_poll_limit"] = serde_json::json!(limit);
+            a["service_loop"]["completed_iterations"] = polls.into();
+            a["service_loop"]["cqes_processed"] = cqes.into();
+            let text = a.to_string();
+            if valid {
+                validate_ublk_started_export_admission_artifact_json(&text).unwrap();
+            } else {
+                assert_invalid_contains(text, "positive completed poll budget");
+            }
+        }
     }
 
     #[test]

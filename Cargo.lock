@@ -2021,6 +2021,9 @@ dependencies = [
 name = "tidefs-block-volume-adapter-core"
 version = "0.421.0"
 dependencies = [
+ "libc",
+ "rustix",
+ "tempfile",
  "tidefs-block-allocator",
  "tidefs-types-vfs-core",
 ]
@@ -2053,6 +2056,7 @@ dependencies = [
  "blake3",
  "io-uring",
  "libc",
+ "tempfile",
  "tidefs-ublk-abi",
 ]
 

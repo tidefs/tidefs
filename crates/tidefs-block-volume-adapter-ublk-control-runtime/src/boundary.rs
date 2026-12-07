@@ -17,7 +17,7 @@ use crate::DeviceCapacity;
 pub enum UblkBoundaryError {
     /// Sector count is zero on a data operation.
     ZeroLength,
-    /// Non-512-byte sector size is unsupported.
+    /// Invalid logical block size or request not aligned to whole logical blocks.
     UnalignedSector,
     /// Start sector is at or beyond device capacity.
     StartPastEndOfDevice {
@@ -35,7 +35,7 @@ pub enum UblkBoundaryError {
         /// Total sectors in the device.
         device_sector_count: u64,
     },
-    /// start_sector + sector_count overflows u64.
+    /// The exclusive byte end exceeds the file-offset limit.
     SectorRangeOverflow {
         /// First sector of the request.
         start_sector: u64,
@@ -81,8 +81,8 @@ impl From<UblkBoundaryError> for UblkIoDispatchResult {
 ///
 /// Checks (in order):
 /// 1. Sector count must be non-zero.
-/// 2. Sector size must be 512 bytes (required by ublk kernel driver).
-/// 3. Overflow guard: `start_sector + sector_count` must not wrap `u64`.
+/// 2. Start and length in Linux sectors must align to the logical block size.
+/// 3. The exclusive byte end must fit a signed file offset.
 /// 4. Start sector must be within device bounds.
 /// 5. End sector (start + count) must not exceed device capacity.
 ///
@@ -98,16 +98,16 @@ pub fn validate_io_request(
         return Err(UblkBoundaryError::ZeroLength);
     }
 
-    if capacity.sector_size != 512 {
+    if !crate::kernel_capacity::aligned(capacity.sector_size, start_sector, sector_count) {
         return Err(UblkBoundaryError::UnalignedSector);
     }
 
-    let end_sector = start_sector.checked_add(sector_count as u64).ok_or(
-        UblkBoundaryError::SectorRangeOverflow {
+    let (offset, len) = crate::runtime_byte_span::span(start_sector, sector_count, u64::MAX)
+        .map_err(|_| UblkBoundaryError::SectorRangeOverflow {
             start_sector,
             sector_count,
-        },
-    )?;
+        })?;
+    let end_sector = (offset + len) / crate::runtime_byte_span::SECTOR_BYTES;
 
     if start_sector >= capacity.sector_count {
         return Err(UblkBoundaryError::StartPastEndOfDevice {
@@ -159,7 +159,7 @@ pub fn handle_read(
 
 /// Validate and dispatch a ublk discard descriptor.
 ///
-/// A zero-length discard is accepted (no-op). All other boundary checks apply.
+/// An ordinary zero-length discard completes locally. All other boundary checks apply.
 #[must_use]
 pub fn handle_discard(
     backend: &mut dyn UblkIoBackend,
@@ -172,11 +172,12 @@ pub fn handle_discard(
         };
     }
 
-    // Zero-length discard is a no-op, skip capacity checks.
-    if desc.sector_count > 0 {
-        if let Err(e) = validate_io_request(desc.start_sector, desc.sector_count, capacity) {
-            return UblkIoDispatchResult::from(e);
-        }
+    // This wrapper accepts an ordinary empty discard without issuing backend I/O.
+    if desc.sector_count == 0 && !desc.fua {
+        return UblkIoDispatchResult::Completed { byte_count: 0 };
+    }
+    if let Err(e) = validate_io_request(desc.start_sector, desc.sector_count, capacity) {
+        return UblkIoDispatchResult::from(e);
     }
 
     match crate::ublk_io::dispatch_io(backend, desc, None, None) {
@@ -230,8 +231,13 @@ pub fn handle_write(
         };
     }
 
-    if let Err(e) = validate_io_request(desc.start_sector, desc.sector_count, capacity) {
-        return UblkIoDispatchResult::from(e);
+    if !matches!(
+        crate::write_route::route(desc.sector_count == 0, desc.fua, desc.start_sector == 0),
+        crate::write_route::Route::Barrier
+    ) {
+        if let Err(e) = validate_io_request(desc.start_sector, desc.sector_count, capacity) {
+            return UblkIoDispatchResult::from(e);
+        }
     }
 
     match crate::ublk_io::dispatch_io(backend, desc, None, Some(write_buf)) {
@@ -250,12 +256,14 @@ mod tests {
     struct TestBackend {
         blocks: HashMap<u64, Vec<u8>>,
         capacity_bytes: u64,
+        discards: usize,
     }
 
     impl TestBackend {
         fn new(sector_count: u64) -> Self {
             Self {
                 blocks: HashMap::new(),
+                discards: 0,
                 capacity_bytes: sector_count * 512,
             }
         }
@@ -279,6 +287,7 @@ mod tests {
         }
 
         fn discard(&mut self, _byte_offset: u64, _byte_len: u64) -> std::io::Result<()> {
+            self.discards += 1;
             Ok(())
         }
 
@@ -322,6 +331,63 @@ mod tests {
         assert_eq!(
             validate_io_request(0, 0, &cap),
             Err(UblkBoundaryError::ZeroLength)
+        );
+    }
+
+    #[test]
+    fn logical_alignment_and_byte_limit_apply_to_reads_and_writes() {
+        use crate::write::{validate_write_request, UblkWriteRequest};
+        let cap = DeviceCapacity {
+            dev_id: 1,
+            sector_count: 24,
+            sector_size: 4096,
+        };
+        for (start, count, valid) in [
+            (0, 8, true),
+            (16, 8, true),
+            (1, 8, false),
+            (8, 7, false),
+            (16, 16, false),
+            (24, 8, false),
+            (0, 0, false),
+        ] {
+            let request = UblkWriteRequest {
+                q_id: 0,
+                tag: 0,
+                start_sector: start,
+                sector_count: count,
+                fua: false,
+            };
+            assert_eq!(validate_io_request(start, count, &cap).is_ok(), valid);
+            assert_eq!(validate_write_request(&request, &cap).is_ok(), valid);
+        }
+        for invalid in [0, 256, 513] {
+            assert_eq!(
+                validate_io_request(
+                    0,
+                    8,
+                    &DeviceCapacity {
+                        sector_size: invalid,
+                        ..cap
+                    }
+                ),
+                Err(UblkBoundaryError::UnalignedSector)
+            );
+        }
+        let start = 1u64 << 54;
+        assert_eq!(
+            validate_io_request(
+                start,
+                8,
+                &DeviceCapacity {
+                    sector_count: u64::MAX,
+                    ..cap
+                }
+            ),
+            Err(UblkBoundaryError::SectorRangeOverflow {
+                start_sector: start,
+                sector_count: 8
+            })
         );
     }
 
@@ -427,15 +493,26 @@ mod tests {
         let desc = make_desc(crate::ublk_io::UblkIoOp::Discard, 100, 16);
         let result = handle_discard(&mut backend, &desc, &cap);
         assert!(matches!(result, UblkIoDispatchResult::Completed { .. }));
+        assert_eq!(backend.discards, 1);
     }
 
     #[test]
-    fn handle_discard_zero_length_accepted() {
+    fn handle_discard_zero_length_accepted_without_backend_io() {
         let mut backend = TestBackend::new(4096);
         let cap = capacity(4096);
-        let desc = make_desc(crate::ublk_io::UblkIoOp::Discard, 0, 0);
-        let result = handle_discard(&mut backend, &desc, &cap);
-        assert!(matches!(result, UblkIoDispatchResult::Completed { .. }));
+        for start in [0, u64::MAX] {
+            let mut desc = make_desc(crate::ublk_io::UblkIoOp::Discard, start, 0);
+            assert_eq!(
+                handle_discard(&mut backend, &desc, &cap),
+                UblkIoDispatchResult::Completed { byte_count: 0 }
+            );
+            desc.fua = true;
+            assert_eq!(
+                handle_discard(&mut backend, &desc, &cap).to_ublk_result(),
+                -libc::EINVAL
+            );
+        }
+        assert_eq!(backend.discards, 0);
     }
 
     #[test]

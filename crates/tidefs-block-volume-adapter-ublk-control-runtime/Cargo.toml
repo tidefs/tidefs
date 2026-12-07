@@ -19,5 +19,8 @@ io-uring = "0.7.12"
 tidefs-ublk-abi = { workspace = true }
 blake3 = "1.5"
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [lints.clippy]
 unsafe_code = "allow"

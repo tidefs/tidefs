@@ -19,7 +19,11 @@ use tidefs_ublk_abi::{
     UBLK_IO_OP_WRITE_ZEROES, UBLK_IO_RES_OK,
 };
 
-struct UblkDataQueueIoLoopConfig {
+use tidefs_block_volume_adapter_ublk_control_runtime::fixed_receipt::FixedDeviceReceipt;
+type Notify<'a> = &'a mut dyn FnMut(FixedDeviceReceipt) -> io::Result<()>;
+struct UblkDataQueueIoLoopConfig<'a> {
+    ready: Option<Notify<'a>>,
+    initial_probe_blocks: Option<usize>,
     reconnect_device: Option<(u32, u32)>,
     max_iterations: Option<u32>,
     shutdown: Option<Arc<AtomicBool>>,
@@ -50,6 +54,9 @@ fn read_write_payload(
     tag: u16,
     buf: &mut [u8],
 ) -> io::Result<()> {
+    if buf.is_empty() {
+        return Ok(());
+    }
     match runtime.read_data_at(q, tag, buf)? {
         n if n == buf.len() => Ok(()),
         _ => Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
@@ -85,25 +92,69 @@ fn pop_data_cqe(
     Some(cqe)
 }
 
-fn submit_data_queue_and_wait(
-    data_queue_runtime: &mut tidefs_block_volume_adapter_ublk_control_runtime::UblkDataQueueRuntime,
-    timeout: Option<Duration>,
+// A timeout is a completed empty poll, not proof by itself that the whole
+// observation window was idle. Live loops use the same wait to check signals.
+fn poll_data_queue(
+    runtime: &mut tidefs_block_volume_adapter_ublk_control_runtime::UblkDataQueueRuntime,
 ) -> io::Result<usize> {
-    if let Some(timeout) = timeout {
-        let timeout = io_uring::types::Timespec::from(timeout);
-        let args = io_uring::types::SubmitArgs::new().timespec(&timeout);
-        match data_queue_runtime
-            .ring_mut()
-            .submitter()
-            .submit_with_args(1, &args)
-        {
-            Ok(completions) => Ok(completions),
-            Err(error) if error.raw_os_error() == Some(libc::ETIME) => Ok(0),
-            Err(error) => Err(error),
-        }
-    } else {
-        data_queue_runtime.ring_mut().submit_and_wait(1)
+    let ts = io_uring::types::Timespec::from(UBLK_DATA_QUEUE_SHUTDOWN_POLL);
+    let args = io_uring::types::SubmitArgs::new().timespec(&ts);
+    match runtime.ring_mut().submitter().submit_with_args(1, &args) {
+        Err(e) if e.raw_os_error() == Some(libc::ETIME) => Ok(0),
+        result => result,
     }
+}
+
+// Opening a block device can wait on partition I/O. Stop the diagnostic or
+// private probe on a control task while its queue owner retires remaining requests
+// without touching the image. Keep the control fd alive until STOP returns.
+fn stop_and_retire_tags(
+    control: std::os::fd::BorrowedFd<'_>,
+    id: u32,
+    runtime: &mut tidefs_block_volume_adapter_ublk_control_runtime::UblkDataQueueRuntime,
+    queues: u16,
+    depth: u16,
+) -> io::Result<()> {
+    std::thread::scope(|scope| {
+        let stop = scope.spawn(move || {
+            issue_stop_dev(control, UblkControlStopDevInput::from_kernel_dev_id(id))
+        });
+        while !stop.is_finished() {
+            poll_data_queue(runtime)?;
+            while let Some(cqe) = pop_data_cqe(runtime) {
+                if cqe.result() < 0 {
+                    continue;
+                }
+                let u = cqe.user_data();
+                let (q_id, tag) = if is_fetch_req_user_data(u) {
+                    decode_fetch_req_user_data(u)
+                } else if is_commit_and_fetch_user_data(u) {
+                    decode_commit_and_fetch_user_data(u)
+                } else {
+                    continue;
+                };
+                let command = UblkDataQueueCommitAndFetchInput {
+                    q_id,
+                    tag,
+                    nr_hw_queues: queues,
+                    queue_depth: depth,
+                    result: -libc::ENODEV,
+                    addr_or_zone_append_lba: 0,
+                };
+                let ready = UblkDataQueueCommitAndFetchReadiness {
+                    data_queue_runtime_live: true,
+                    fetched_request_available: true,
+                    completion_result_ready: true,
+                };
+                submit_runtime_commit_and_fetch_without_wait(runtime, command, ready)
+                    .map_err(|e| io::Error::other(format!("retire stopped disk tag: {e:?}")))?;
+            }
+        }
+        stop.join()
+            .map_err(|_| io::Error::other("STOP_DEV task failed"))?
+            .map(|_| ())
+            .map_err(|e| io::Error::other(format!("STOP_DEV: {e:?}")))
+    })
 }
 
 pub fn run_ublk_live_device(
@@ -118,6 +169,8 @@ pub fn run_ublk_live_device(
     let report = run_ublk_data_queue_io_loop_impl(
         backend,
         UblkDataQueueIoLoopConfig {
+            ready: None,
+            initial_probe_blocks: None,
             reconnect_device,
             max_iterations: None,
             shutdown: Some(shutdown),
@@ -133,6 +186,80 @@ pub fn run_ublk_live_device(
     Ok(report)
 }
 
+/// Run one private read-only probe; the observer opens the checked disk on a
+/// separate thread so the queue owner can service the partition scan and read.
+pub(crate) fn inspect_read_only_image<T: Send>(
+    image: BlockVolumeFileImage,
+    initial_probe_blocks: Option<usize>,
+    inspect: impl FnOnce(&std::fs::File, &FixedDeviceReceipt) -> io::Result<T> + Send,
+) -> Result<(T, UblkDataQueueIoLoopReport), AppError> {
+    if !image.is_read_only() {
+        return Err(AppError::new("read-only probe requires a read-only backing"));
+    }
+    inspect_private_image(image, initial_probe_blocks, inspect)
+}
+
+/// The observer receives only a checked descriptor, with the same access as the
+/// private image. The queue stays live until the observer releases that descriptor.
+pub(super) fn inspect_private_image<T: Send>(
+    mut image: BlockVolumeFileImage,
+    initial_probe_blocks: Option<usize>,
+    inspect: impl FnOnce(&std::fs::File, &FixedDeviceReceipt) -> io::Result<T> + Send,
+) -> Result<(T, UblkDataQueueIoLoopReport), AppError> {
+    let read_only = image.is_read_only();
+    if let Some(initial) = initial_probe_blocks {
+        if initial == 0 || initial > BlockVolumeStorageBackend::geometry(&image).block_count {
+            return Err(AppError::new(
+                "probe prefix is empty or exceeds its prepared backing",
+            ));
+        }
+    }
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    std::thread::scope(|scope| {
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let mut inspect = Some(inspect);
+        let mut observer = None;
+        let mut notify = |receipt: FixedDeviceReceipt| {
+            let inspect = inspect
+                .take()
+                .ok_or_else(|| io::Error::other("repeated disk notification"))?;
+            let stop = StopOnDrop(Arc::clone(&shutdown));
+            observer = Some(std::thread::Builder::new().spawn_scoped(scope, move || {
+                let _stop = stop;
+                inspect(&receipt.open(!read_only)?, &receipt)
+            })?);
+            Ok(())
+        };
+        let result = run_ublk_data_queue_io_loop_impl(
+            &mut image,
+            UblkDataQueueIoLoopConfig {
+                ready: Some(&mut notify),
+                initial_probe_blocks,
+                reconnect_device: None,
+                max_iterations: None,
+                shutdown: Some(Arc::clone(&shutdown)),
+                io_uring_enabled: false,
+                nr_hw_queues: 1,
+                queue_depth: 16,
+                drain_deadline_secs: 5,
+            },
+        );
+        let observation = observer.map(|handle| handle.join());
+        let service = result?;
+        service.clean_close_result(read_only).map_err(AppError::new)?;
+        let disk = observation
+            .ok_or_else(|| AppError::new("probe disk never started"))?
+            .map_err(|_| AppError::new("probe observer panicked"))?
+            .map_err(|e| AppError::new(format!("observe live block device: {e}")))?;
+        Ok((disk, service))
+    })
+}
+
 pub fn run_ublk_data_queue_io_loop_boundary(
     reconnect_device: Option<(u32, u32)>,
     max_iterations: u32,
@@ -145,6 +272,8 @@ pub fn run_ublk_data_queue_io_loop_boundary(
     run_ublk_data_queue_io_loop_impl(
         backend,
         UblkDataQueueIoLoopConfig {
+            ready: None,
+            initial_probe_blocks: None,
             reconnect_device,
             max_iterations: Some(max_iterations),
             shutdown: None,
@@ -158,9 +287,11 @@ pub fn run_ublk_data_queue_io_loop_boundary(
 
 fn run_ublk_data_queue_io_loop_impl(
     backend: &mut dyn BlockVolumeStorageBackend,
-    config: UblkDataQueueIoLoopConfig,
+    config: UblkDataQueueIoLoopConfig<'_>,
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
     let UblkDataQueueIoLoopConfig {
+        mut ready,
+        initial_probe_blocks,
         reconnect_device,
         max_iterations,
         shutdown,
@@ -173,7 +304,14 @@ fn run_ublk_data_queue_io_loop_impl(
     let mut inputs = UblkControlOpenInputs::read_host()?;
     let mut add_dev_input =
         UblkControlAddDevInput::from_nr_hw_queues_and_depth(nr_hw_queues, queue_depth);
-    let fixed = backend.fresh_only_max_io();
+    // Only private probes request a start notification here.
+    // It uses a fresh fixed disk and a single logical block per request.
+    let probing = ready.is_some();
+    let fixed = if probing {
+        Some(4096)
+    } else {
+        backend.fresh_only_max_io()
+    };
     if let Some(max) = fixed {
         if reconnect_device.is_some()
             || nr_hw_queues != 1
@@ -207,6 +345,7 @@ fn run_ublk_data_queue_io_loop_impl(
     let mut io_loop_failure_class = UblkDataQueueIoLoopFailureClass::HostNotAdmitted;
     let mut io_loop_errno = None;
     let mut writer_authority_loss = None;
+    let mut receipt_error = None;
     let mut shutdown_graceful = false;
     let mut drain_cqes_processed: u64 = 0;
     let mut drain_iterations: u64 = 0;
@@ -261,7 +400,6 @@ fn run_ublk_data_queue_io_loop_impl(
     let mut del_dev_errno = None;
 
     // ── Device ID tracking: supports reconnect to existing devices ──
-    let mut resolved_dev_id: Option<u32> = None;
     let mut from_reconnect = false;
     let mut reconnect_dev_info = None;
 
@@ -340,7 +478,6 @@ fn run_ublk_data_queue_io_loop_impl(
         add_dev_input = recovered_add_dev_input;
         completion_trace =
             UblkCompletionTrace::from_env(add_dev_input.nr_hw_queues, add_dev_input.queue_depth);
-        resolved_dev_id = Some(outcome.dev_id);
         reconnect_dev_info = Some(dev_info);
         from_reconnect = true;
     }
@@ -374,15 +511,39 @@ fn run_ublk_data_queue_io_loop_impl(
                         Ok(tidefs_block_volume_adapter_ublk_control_runtime::UblkControlAddDevOutcome::from_dev_info(
                             reconnect_dev_info.expect("named recovery retained GET_DEV_INFO2")
                         ))
+                    } else if shutdown.is_some() {
+                        tidefs_block_volume_adapter_ublk_control_runtime::issue_fresh_add_dev(
+                            control_device.as_fd(),
+                            add_dev_input,
+                        )
                     } else {
+                        // The bounded diagnostic keeps its existing slot policy.
                         issue_add_dev(control_device.as_fd(), add_dev_input)
                     };
                     if let Ok(add_outcome) = &current_add_dev_result {
                         add_dev_completed = true;
                         add_dev_dev_id = Some(add_outcome.dev_info.dev_id);
                         ublk_device_pair_created = true;
-                        let geometry = backend.geometry();
-                        if let Ok(mut parameter_report) =
+                        // Only the resize probe advertises a prefix of a prepared image.
+                        // Workers retain the full backing geometry when Linux grows the disk.
+                        let mut geometry = backend.geometry();
+                        if let Some(initial) = initial_probe_blocks {
+                            geometry.block_count = initial;
+                        }
+                        let requested = (add_dev_input.nr_hw_queues, add_dev_input.queue_depth);
+                        let granted = (
+                            add_outcome.dev_info.nr_hw_queues,
+                            add_outcome.dev_info.queue_depth,
+                        );
+                        if !crate::queue_shape::exact(requested, granted) {
+                            io_loop_failure_class =
+                                UblkDataQueueIoLoopFailureClass::QueueShapeMismatch {
+                                    requested,
+                                    granted,
+                                };
+                            start_dev_refusal_class =
+                                Some(io_loop_failure_class.as_str().to_string());
+                        } else if let Ok(mut parameter_report) =
                             build_ublk_parameter_spec_report_with_geometry(
                                 geometry,
                                 add_dev_input.nr_hw_queues,
@@ -488,7 +649,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                             start_dev_uring_cmd_attempted = true;
                                             let sd_result = if from_reconnect {
                                                 let end_input = tidefs_block_volume_adapter_ublk_control_runtime::UblkControlEndUserRecoveryInput::from_kernel_dev_id_and_daemon_pid(
-                                                    resolved_dev_id.unwrap_or(0),
+                                                    add_outcome.dev_info.dev_id,
                                                     daemon_pid,
                                                 );
                                                 match tidefs_block_volume_adapter_ublk_control_runtime::issue_end_user_recovery(control_device.as_fd(), end_input) {
@@ -510,6 +671,12 @@ fn run_ublk_data_queue_io_loop_impl(
                                             };
                                             if sd_result.is_ok() {
                                                 start_dev_uring_cmd_completed = true;
+                                                if shutdown.is_some() && !probing {
+                                                    eprintln!(
+                                                        "tidefs ublk carrier: serving /dev/ublkb{}",
+                                                        add_outcome.dev_info.dev_id
+                                                    );
+                                                }
                                                 start_dev_refusal_class = None;
                                                 io_loop_failure_class =
                                                     UblkDataQueueIoLoopFailureClass::None;
@@ -537,13 +704,27 @@ fn run_ublk_data_queue_io_loop_impl(
                                                 let mut io_uring_dispatcher: Option<
                                                     UblkIoUringDispatcher,
                                                 > = if io_uring_enabled {
-                                                    backend.as_raw_fd().and_then(|fd| {
+                                                    backend.direct_backing_fd().and_then(|fd| {
                                                         UblkIoUringDispatcher::new(fd).ok()
                                                     })
                                                 } else {
                                                     None
                                                 };
-                                                let mut iteration = 0u32;
+                                                if let Some(notify) = ready.take() {
+                                                    if let Err(e) =
+                                                        FixedDeviceReceipt::from_started(
+                                                            control_device.as_fd(),
+                                                            add_outcome.dev_info.dev_id,
+                                                        )
+                                                        .and_then(notify)
+                                                    {
+                                                        receipt_error = Some(e);
+                                                        if let Some(flag) = &shutdown {
+                                                            flag.store(true, Ordering::Relaxed);
+                                                        }
+                                                    }
+                                                }
+                                                let mut remaining = max_iterations;
                                                 'io_loop: loop {
                                                     if let Err(error) =
                                                         backend.maintain_writer_authority()
@@ -566,21 +747,15 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             break 'io_loop;
                                                         }
                                                     }
-                                                    if let Some(max) = max_iterations {
-                                                        if iteration >= max {
-                                                            break 'io_loop;
-                                                        }
+                                                    if !poll_budget::take(&mut remaining) {
+                                                        break 'io_loop;
                                                     }
-                                                    iteration += 1;
-                                                    io_loop_completed_iterations =
-                                                        u64::from(iteration);
-                                                    match submit_data_queue_and_wait(
-                                                        &mut data_queue_runtime,
-                                                        shutdown
-                                                            .as_ref()
-                                                            .map(|_| UBLK_DATA_QUEUE_SHUTDOWN_POLL),
-                                                    ) {
-                                                        Ok(_) => {}
+                                                    match poll_data_queue(&mut data_queue_runtime) {
+                                                        Ok(_) => {
+                                                            io_loop_completed_iterations =
+                                                                io_loop_completed_iterations
+                                                                    .saturating_add(1);
+                                                        }
                                                         Err(e) => {
                                                             io_loop_failure_class =
                                                                 UblkDataQueueIoLoopFailureClass::IoLoopErrno;
@@ -683,8 +858,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                 {
                                                                     io_uring_queue_processed = true;
                                                                     match io_desc.op() {
-                                                                        UBLK_IO_OP_READ => {
-                                                                            let byte_count = worker.read_buffer_size(&io_desc); // rounds to block boundary
+                                                                        UBLK_IO_OP_READ => worker.transfer_buffer_len(&io_desc, add_dev_input.max_io_buf_bytes).and_then(|byte_count| {
                                                                             let mut read_buf = vec![0u8; byte_count];
                                                                             let mut result = worker.process_one_io_uring(dispatcher, tag, &io_desc, Some(&mut read_buf), None);
                                                                             result = match result {
@@ -692,15 +866,14 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                                 other => other,
                                                                             };
                                                                         result
-                                                                        }
-                                                                        UBLK_IO_OP_WRITE => {
-                                                                            let byte_count = worker.read_buffer_size(&io_desc); // rounds to block boundary
+                                                                        }),
+                                                                        UBLK_IO_OP_WRITE => worker.transfer_buffer_len(&io_desc, add_dev_input.max_io_buf_bytes).and_then(|byte_count| {
                                                                             let mut write_buf = vec![0u8; byte_count];
                                                                             match read_write_payload(&data_queue_runtime,q_id,tag,&mut write_buf) {
                                                                                 Ok(_) => worker.process_one_io_uring(dispatcher, tag, &io_desc, None, Some(&write_buf)),
                                                                                 Err(_) => Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)),
                                                                             }
-                                                                        }
+                                                                        }),
                                                                         UBLK_IO_OP_FLUSH => worker
                                                                             .process_one_io_uring(
                                                                                 dispatcher, tag, &io_desc,
@@ -726,8 +899,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                     match io_desc
                                                                         .op()
                                                                     {
-                                                                        UBLK_IO_OP_READ => {
-                                                                            let byte_count = worker.read_buffer_size(&io_desc); // rounds to block boundary
+                                                                        UBLK_IO_OP_READ => worker.transfer_buffer_len(&io_desc, add_dev_input.max_io_buf_bytes).and_then(|byte_count| {
                                                                             let mut read_buf = vec![0u8; byte_count];
                                                                             let mut result = worker.process_one_with_buffers(backend, tag, &io_desc, Some(&mut read_buf), None);
                                                                             result = match result {
@@ -735,15 +907,14 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                                 other => other,
                                                                             };
                                                                         result
-                                                                        }
-                                                                        UBLK_IO_OP_WRITE => {
-                                                                            let byte_count = worker.read_buffer_size(&io_desc); // rounds to block boundary
+                                                                        }),
+                                                                        UBLK_IO_OP_WRITE => worker.transfer_buffer_len(&io_desc, add_dev_input.max_io_buf_bytes).and_then(|byte_count| {
                                                                             let mut write_buf = vec![0u8; byte_count];
                                                                             match read_write_payload(&data_queue_runtime,q_id,tag,&mut write_buf) {
                                                                                 Ok(_) => worker.process_one_with_buffers(backend, tag, &io_desc, None, Some(&write_buf)),
                                                                                 Err(_) => Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)),
                                                                             }
-                                                                        }
+                                                                        }),
                                                                         _ => worker
                                                                             .process_one_with_buffers(
                                                                                 backend, tag, &io_desc,
@@ -843,15 +1014,33 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                     .record_completion_submit_failed(
                                                                         q_id, tag, result,
                                                                     );
+                                                                io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopPrematureExit;
                                                                 break 'io_loop;
                                                             }
                                                         }
                                                     }
                                                     if !data_queue_path.exists() {
+                                                        io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopPrematureExit;
                                                         break 'io_loop;
                                                     }
                                                 }
 
+                                                // Stop before dropping the queue. Retire outstanding tags
+                                                // without starting another backend request after the last poll.
+                                                if max_iterations.is_some() {
+                                                    stop_dev_attempted = true;
+                                                    match stop_and_retire_tags(
+                                                        control_device.as_fd(), add_outcome.dev_info.dev_id,
+                                                        &mut data_queue_runtime, add_dev_input.nr_hw_queues,
+                                                        add_dev_input.queue_depth,
+                                                    ) {
+                                                        Ok(()) => stop_dev_uring_cmd_completed = true,
+                                                        Err(e) => {
+                                                            io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopPrematureExit;
+                                                            eprintln!("diagnostic STOP_DEV failed: {e}");
+                                                        }
+                                                    }
+                                                }
                                                 // ── Shutdown drain and final flush ──────────
                                                 if (shutdown_graceful
                                                     || writer_authority_loss.is_some())
@@ -861,7 +1050,13 @@ fn run_ublk_data_queue_io_loop_impl(
                                                     // for *future* work, not an accepted backend mutation.
                                                     // Stop admission before waiting for idle tags to retire.
                                                     // This server dispatches synchronously on one queue.
-                                                    if fixed.is_some() {
+                                                    if probing {
+                                                        stop_dev_attempted = true;
+                                                        match stop_and_retire_tags(control_device.as_fd(), add_outcome.dev_info.dev_id, &mut data_queue_runtime, add_dev_input.nr_hw_queues, add_dev_input.queue_depth) {
+                                                            Ok(()) => stop_dev_uring_cmd_completed = true,
+                                                            Err(e) => eprintln!("probe device stop failed: {e}"),
+                                                        }
+                                                    } else if fixed.is_some() {
                                                         stop_dev_attempted = true;
                                                         match issue_stop_dev(control_device.as_fd(),UblkControlStopDevInput::from_kernel_dev_id(add_outcome.dev_info.dev_id)){
                                                             Ok(_)=>stop_dev_uring_cmd_completed=true,
@@ -902,10 +1097,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             );
                                                             break 'drain;
                                                         }
-                                                        match submit_data_queue_and_wait(
-                                                            &mut data_queue_runtime,
-                                                            Some(UBLK_DATA_QUEUE_SHUTDOWN_POLL),
-                                                        ) {
+                                                        match poll_data_queue(&mut data_queue_runtime) {
                                                             Ok(_) => {
                                                                 drain_iterations += 1;
                                                             }
@@ -974,7 +1166,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             pending_tags
                                                         {
                                                             let mut result: i32;
-                                                            if let Some(ref mut worker) =
+                                                            if probing {
+                                                                result = -libc::ENODEV;
+                                                            } else if let Some(ref mut worker) =
                                                                 data_workers
                                                                     .get_mut(usize::from(q_id))
                                                             {
@@ -1300,11 +1494,13 @@ fn run_ublk_data_queue_io_loop_impl(
         && fetch_req_last_tag == Some(add_dev_input.queue_depth.saturating_sub(1))
         && data_queue_runtime_live_at_start;
     let first_request_serviced = io_loop_commit_and_fetch_submitted > 0;
-    let bounded_no_request_observed = start_dev_uring_cmd_completed
-        && io_loop_attempted
-        && max_iterations.is_some()
-        && io_loop_commit_and_fetch_submitted == 0
-        && io_loop_errno.is_none();
+    let bounded_no_request_observed = poll_budget::idle(
+        start_dev_uring_cmd_completed && io_loop_attempted,
+        max_iterations,
+        io_loop_completed_iterations,
+        io_loop_cqes_processed,
+        io_loop_failure_class == UblkDataQueueIoLoopFailureClass::None,
+    );
     let first_request_observation = if first_request_serviced {
         "serviced_request"
     } else if bounded_no_request_observed {
@@ -1373,6 +1569,7 @@ fn run_ublk_data_queue_io_loop_impl(
             && fetch_req_all_queue_tag_slots_covered,
         service_loop_attempted: io_loop_attempted,
         service_loop_completed_iterations: io_loop_completed_iterations,
+        idle_poll_limit: max_iterations.filter(|_| bounded_no_request_observed),
         service_loop_cqes_processed: io_loop_cqes_processed,
         first_request_observation,
         first_request_serviced,
@@ -1436,6 +1633,9 @@ fn run_ublk_data_queue_io_loop_impl(
         started_export_admission_artifact_path,
         started_export_admission_artifact_written,
     };
+    if let Some(e) = receipt_error {
+        return Err(AppError::new(format!("fixed device readiness: {e}")));
+    }
     if let Some(error) = writer_authority_loss {
         return Err(AppError::new(format!(
             "clustered writer authority lost after ublk teardown: {error}"
@@ -1521,18 +1721,16 @@ mod tests {
         let _ = dir.close();
     }
 
-    /// Verify that the live-device path passes the shutdown flag through
-    /// to the I/O loop. On a host without a real ublk control device the
-    /// call will fail early (HostNotAdmitted), which is fine: the test
-    /// ensures the code path compiles and links the flag.
     #[test]
-    fn live_device_path_passes_shutdown_flag_to_io_loop() {
-        let (dir, mut image) = test_image();
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let _report = run_ublk_live_device(None, &mut image, shutdown, false, 1, 16, 30);
-        // On hosts without /dev/ublk-control this returns Err; on real
-        // ublk hosts it returns Ok. Either is acceptable.
-        let _ = dir.close();
+    fn live_device_path_honors_a_pending_shutdown() {
+        if std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref() != Ok("1") {
+            return;
+        }
+        let (_dir, mut image) = test_image();
+        let shutdown = Arc::new(AtomicBool::new(true));
+        let report = run_ublk_live_device(None, &mut image, shutdown, false, 1, 16, 3)
+            .expect("start and close the isolated live device");
+        assert!(report.shutdown_graceful && report.ublk_device_pair_deleted);
     }
 
     #[test]

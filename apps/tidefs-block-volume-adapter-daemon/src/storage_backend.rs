@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use tidefs_block_volume_adapter_core::{
     BlockRangeRecord, BlockVolumeCompletionClass, BlockVolumeFileImage, BlockVolumeFileImageError,
-    BlockVolumeGeometryRecord,
+    BlockVolumeGeometryRecord, BlockVolumeRequestClass,
 };
 use tidefs_cluster::{
     cluster_lease_renewal_at, ClusterLeaseGrant, ClusterLeaseSession, PoolLeaseToken,
@@ -139,9 +139,6 @@ impl From<std::io::Error> for BackendError {
     }
 }
 
-#[path = "flush_receipt.rs"]
-pub(crate) mod flush_receipt;
-
 #[path = "canonical_volume.rs"]
 mod canonical_volume;
 pub use canonical_volume::CanonicalVolumeBackend;
@@ -219,9 +216,8 @@ pub trait BlockVolumeStorageBackend {
         ))
     }
 
-    /// Return the raw file descriptor for io_uring, if applicable.
-    #[allow(dead_code)]
-    fn as_raw_fd(&self) -> Option<std::os::fd::RawFd> {
+    /// Lend the backing file only if direct ring I/O is supported.
+    fn direct_backing_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         None
     }
 
@@ -236,37 +232,115 @@ pub trait BlockVolumeStorageBackend {
 
 // ── BlockVolumeFileImage backend ────────────────────────────────────────
 
+#[path = "image_write.rs"]
+mod image_write;
+
+fn write_image(
+    image: &mut BlockVolumeFileImage,
+    start: usize,
+    data: &[u8],
+    unit: usize,
+) -> std::io::Result<BackendWriteResult> {
+    let size = image.geometry.block_size_bytes;
+    if !image_write::admit(size, unit, data.len()) {
+        return Ok(BackendWriteResult {
+            completion_class: BlockVolumeCompletionClass::RefusedMisalignedRange,
+        });
+    }
+    let range = BlockRangeRecord::new(start, data.len() / size);
+    let previous = image.dirty_epochs.len();
+    let plan = image.write_blocks(start, data).map_err(|e| match e {
+        BlockVolumeFileImageError::Io(e) => e,
+        _ => std::io::Error::from_raw_os_error(libc::EIO),
+    })?;
+    if plan.completion_class == BlockVolumeCompletionClass::Completed
+        && !image_write::good(
+            range,
+            data.len(),
+            &plan,
+            image.dirty_epochs.get(previous..).unwrap_or(&[]),
+        )
+    {
+        return Err(std::io::Error::from_raw_os_error(libc::EIO));
+    }
+    Ok(BackendWriteResult {
+        completion_class: plan.completion_class,
+    })
+}
+
+#[path = "image_read.rs"]
+mod image_read;
+
+fn read_image(
+    image: &BlockVolumeFileImage,
+    range: BlockRangeRecord,
+    want: Option<usize>,
+) -> Result<BackendReadResult, BlockVolumeFileImageError> {
+    let (plan, payload) = image.read_blocks(range)?;
+    Ok(image_read::resolve(range, want, &plan, payload))
+}
+
+#[path = "image_range.rs"]
+mod image_range;
+
+fn apply_image_range(
+    image: &mut BlockVolumeFileImage,
+    op: BlockVolumeRequestClass,
+    range: BlockRangeRecord,
+    block_size: usize,
+) -> std::io::Result<()> {
+    if block_size == 0 || block_size != image.geometry.block_size_bytes {
+        return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    let intents = image.discard_intents.len();
+    let epochs = image.dirty_epochs.len();
+    let plan = match op {
+        BlockVolumeRequestClass::Discard => image.discard_blocks(range),
+        BlockVolumeRequestClass::WriteZeroes => image.write_zeroes(range),
+        _ => return Err(std::io::Error::from_raw_os_error(libc::EINVAL)),
+    }
+    .map_err(|e| match e {
+        BlockVolumeFileImageError::Io(e) => e,
+        _ => std::io::Error::from_raw_os_error(libc::EIO),
+    })?;
+    image_range::check(
+        op,
+        range,
+        &plan,
+        block_size,
+        image.discard_intents.get(intents..).unwrap_or(&[]),
+        image.dirty_epochs.get(epochs..).unwrap_or(&[]),
+    )
+}
+
 impl BlockVolumeStorageBackend for BlockVolumeFileImage {
     fn read_blocks(
         &self,
         start_block: usize,
         block_count: usize,
-        _block_size_bytes: usize,
+        block_size_bytes: usize,
     ) -> Result<BackendReadResult, BackendError> {
-        let range = BlockRangeRecord::new(start_block, block_count);
-        match self.read_blocks(range) {
-            Ok((_plan, payload)) => Ok(BackendReadResult {
-                completion_class: BlockVolumeCompletionClass::Completed,
-                payload,
-            }),
-            Err(BlockVolumeFileImageError::Io(e)) => Err(BackendError::Io(e)),
-            Err(_) => Err(BackendError::OutOfBounds),
+        if block_size_bytes == 0 || block_size_bytes != self.geometry.block_size_bytes {
+            return Err(BackendError::MisalignedRange);
         }
+        read_image(
+            self,
+            BlockRangeRecord::new(start_block, block_count),
+            block_count.checked_mul(block_size_bytes),
+        )
+        .map_err(|e| match e {
+            BlockVolumeFileImageError::Io(e) => BackendError::Io(e),
+            _ => BackendError::OutOfBounds,
+        })
     }
 
     fn write_blocks(
         &mut self,
         start_block: usize,
         payload: &[u8],
-        _block_size_bytes: usize,
+        block_size_bytes: usize,
     ) -> Result<BackendWriteResult, BackendError> {
-        match self.write_blocks(start_block, payload) {
-            Ok(plan) => Ok(BackendWriteResult {
-                completion_class: plan.completion_class,
-            }),
-            Err(BlockVolumeFileImageError::Io(e)) => Err(BackendError::Io(e)),
-            Err(_) => Err(BackendError::OutOfBounds),
-        }
+        write_image(self, start_block, payload, block_size_bytes).map_err(BackendError::Io)
     }
 
     fn flush(&mut self) -> Result<(), BackendError> {
@@ -281,14 +355,15 @@ impl BlockVolumeStorageBackend for BlockVolumeFileImage {
         &mut self,
         start_block: usize,
         block_count: usize,
-        _block_size_bytes: usize,
+        block_size_bytes: usize,
     ) -> Result<(), BackendError> {
-        let range = BlockRangeRecord::new(start_block, block_count);
-        self.discard_blocks(range).map_err(|e| match e {
-            BlockVolumeFileImageError::Io(io) => BackendError::Io(io),
-            _ => BackendError::Other("discard failed".into()),
-        })?;
-        Ok(())
+        apply_image_range(
+            self,
+            BlockVolumeRequestClass::Discard,
+            BlockRangeRecord::new(start_block, block_count),
+            block_size_bytes,
+        )
+        .map_err(BackendError::Io)
     }
 
     fn write_zeroes(
@@ -297,34 +372,34 @@ impl BlockVolumeStorageBackend for BlockVolumeFileImage {
         block_count: usize,
         block_size_bytes: usize,
     ) -> Result<(), BackendError> {
-        let _ = block_size_bytes;
-        let payload = vec![0u8; block_count * self.geometry.block_size_bytes];
-        // Use the concrete write_blocks which takes (start_block, payload) only.
-        self.write_blocks(start_block, &payload)
-            .map_err(|e| match e {
-                BlockVolumeFileImageError::Io(io) => BackendError::Io(io),
-                _ => BackendError::Other("write_zeroes failed".into()),
-            })?;
-        Ok(())
+        apply_image_range(
+            self,
+            BlockVolumeRequestClass::WriteZeroes,
+            BlockRangeRecord::new(start_block, block_count),
+            block_size_bytes,
+        )
+        .map_err(BackendError::Io)
     }
 
     fn geometry(&self) -> BlockDeviceGeometry {
         self.geometry.into()
     }
 
-    fn as_raw_fd(&self) -> Option<std::os::fd::RawFd> {
-        Some(BlockVolumeFileImage::as_raw_fd(self))
+    fn is_read_only(&self) -> bool {
+        BlockVolumeFileImage::is_read_only(self)
+    }
+
+    fn direct_backing_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        // Direct I/O bypasses the worker’s mutation checks.
+        (!self.is_read_only()).then(|| std::os::fd::AsFd::as_fd(self))
     }
 
     fn resize_to(&mut self, new_block_count: usize) -> Result<(), BackendError> {
-        let new_geometry = BlockVolumeGeometryRecord::new(
-            self.geometry.volume_id,
-            self.geometry.block_size_bytes,
-            new_block_count,
-            self.geometry.discard_granularity_blocks,
-        );
-        self.resize_to(new_geometry)
-            .map_err(|e| BackendError::Other(format!("resize file image: {e}")))?;
+        let new_geometry = self.geometry.with_block_count(new_block_count);
+        self.resize_to(new_geometry).map_err(|e| match e {
+            BlockVolumeFileImageError::Io(err) => BackendError::Io(err),
+            other => BackendError::Other(format!("resize file image: {other}")),
+        })?;
         Ok(())
     }
 }
@@ -903,13 +978,24 @@ impl UblkIoFileImageBackend {
 
     fn align_check(&self, byte_offset: u64, byte_len: u64) -> std::io::Result<()> {
         let bs = self.block_size();
-        if byte_offset % bs != 0 || byte_len % bs != 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "byte_offset and length must be block-aligned",
-            ));
+        if bs == 0 || byte_offset % bs != 0 || byte_len % bs != 0 {
+            return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
         }
         Ok(())
+    }
+    fn apply_range(
+        &mut self,
+        op: BlockVolumeRequestClass,
+        byte_offset: u64,
+        byte_len: u64,
+    ) -> std::io::Result<()> {
+        let bs = self.block_size();
+        self.align_check(byte_offset, byte_len)?;
+        let blocks = |bytes: u64| {
+            usize::try_from(bytes / bs).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))
+        };
+        let range = BlockRangeRecord::new(blocks(byte_offset)?, blocks(byte_len)?);
+        apply_image_range(&mut self.image, op, range, bs as usize)
     }
 }
 
@@ -917,27 +1003,30 @@ impl UblkIoBackend for UblkIoFileImageBackend {
     fn read(&mut self, byte_offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
         self.align_check(byte_offset, buf.len() as u64)?;
         let bs = self.block_size();
-        let start_block = (byte_offset / bs) as usize;
+        let start_block = usize::try_from(byte_offset / bs)
+            .map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
         let block_count = buf.len() / bs as usize;
         if block_count == 0 {
             return Ok(0);
         }
-        let range = BlockRangeRecord::new(start_block, block_count);
-        match self.image.read_blocks(range) {
-            Ok((_plan, Some(payload))) => {
-                let n = payload.len().min(buf.len());
-                buf[..n].copy_from_slice(&payload[..n]);
-                Ok(n)
-            }
-            Ok((_plan, None)) => {
-                buf.fill(0u8);
+        let result = read_image(
+            &self.image,
+            BlockRangeRecord::new(start_block, block_count),
+            Some(buf.len()),
+        )
+        .map_err(|e| match e {
+            BlockVolumeFileImageError::Io(e) => e,
+            _ => std::io::Error::from_raw_os_error(libc::EINVAL),
+        })?;
+        match (result.completion_class, result.payload) {
+            (BlockVolumeCompletionClass::Completed, Some(bytes)) => {
+                buf.copy_from_slice(&bytes);
                 Ok(buf.len())
             }
-            Err(BlockVolumeFileImageError::Io(e)) => Err(e),
-            Err(_) => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "read out of bounds",
-            )),
+            (BlockVolumeCompletionClass::RefusedOutOfBounds, _) => {
+                Err(std::io::Error::from_raw_os_error(libc::EINVAL))
+            }
+            _ => Err(std::io::Error::from_raw_os_error(libc::EIO)),
         }
     }
 
@@ -946,23 +1035,16 @@ impl UblkIoBackend for UblkIoFileImageBackend {
         if data.is_empty() {
             return Ok(0);
         }
-        let start_block = (byte_offset / self.block_size()) as usize;
-        match self.image.write_blocks(start_block, data) {
-            Ok(plan) => {
-                if plan.completion_class == BlockVolumeCompletionClass::Completed {
-                    Ok(data.len())
-                } else {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "write refused",
-                    ))
-                }
+        let unit = self.image.geometry.block_size_bytes;
+        let start = usize::try_from(byte_offset / self.block_size())
+            .map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
+        match write_image(&mut self.image, start, data, unit)?.completion_class {
+            BlockVolumeCompletionClass::Completed => Ok(data.len()),
+            BlockVolumeCompletionClass::RefusedOutOfBounds
+            | BlockVolumeCompletionClass::RefusedMisalignedRange => {
+                Err(std::io::Error::from_raw_os_error(libc::EINVAL))
             }
-            Err(BlockVolumeFileImageError::Io(e)) => Err(e),
-            Err(_) => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "write out of bounds",
-            )),
+            _ => Err(std::io::Error::from_raw_os_error(libc::EIO)),
         }
     }
 
@@ -974,48 +1056,18 @@ impl UblkIoBackend for UblkIoFileImageBackend {
         }
     }
 
+    fn flush_write_barrier(&mut self) -> std::io::Result<()> {
+        use std::os::fd::AsFd;
+        crate::backing_access::check(self.image.as_fd(), false)?;
+        self.flush()
+    }
+
     fn discard(&mut self, byte_offset: u64, byte_len: u64) -> std::io::Result<()> {
-        self.align_check(byte_offset, byte_len)?;
-        if byte_len == 0 {
-            return Ok(());
-        }
-        let bs = self.block_size();
-        let start_block = (byte_offset / bs) as usize;
-        let block_count = (byte_len / bs) as usize;
-        let range = BlockRangeRecord::new(start_block, block_count);
-        match self.image.discard_blocks(range) {
-            Ok(_plan) => Ok(()),
-            Err(BlockVolumeFileImageError::Io(io)) => Err(io),
-            Err(_) => Err(std::io::Error::other("discard failed")),
-        }
+        self.apply_range(BlockVolumeRequestClass::Discard, byte_offset, byte_len)
     }
 
     fn write_zeroes(&mut self, byte_offset: u64, byte_len: u64) -> std::io::Result<()> {
-        self.align_check(byte_offset, byte_len)?;
-        if byte_len == 0 {
-            return Ok(());
-        }
-        let bs = self.block_size();
-        let start_block = (byte_offset / bs) as usize;
-        let block_count = (byte_len / bs) as usize;
-        let zeroes = vec![0u8; block_count * bs as usize];
-        match self.image.write_blocks(start_block, &zeroes) {
-            Ok(plan) => {
-                if plan.completion_class == BlockVolumeCompletionClass::Completed {
-                    Ok(())
-                } else {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "write_zeroes refused",
-                    ))
-                }
-            }
-            Err(BlockVolumeFileImageError::Io(e)) => Err(e),
-            Err(_) => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "write_zeroes out of bounds",
-            )),
-        }
+        self.apply_range(BlockVolumeRequestClass::WriteZeroes, byte_offset, byte_len)
     }
 }
 
@@ -1024,7 +1076,7 @@ mod ublk_io_backend_tests {
     use super::*;
     use tidefs_block_volume_adapter_core::{BlockVolumeGeometryRecord, BlockVolumeId};
     use tidefs_block_volume_adapter_ublk_control_runtime::ublk_io::{
-        dispatch_io, UblkIoDescriptor,
+        dispatch_io, UblkIoDescriptor, UblkIoOp,
     };
     use tidefs_ublk_abi::{
         UBLK_IO_OP_DISCARD, UBLK_IO_OP_FLUSH, UBLK_IO_OP_READ, UBLK_IO_OP_WRITE,
@@ -1046,9 +1098,391 @@ mod ublk_io_backend_tests {
             op_flags: op as u32,
             count_or_zones: sector_count,
             start_sector,
-            addr: 0x1000_0000,
+            addr: if UblkIoOp::from_opcode(op).expects_buffer() {
+                0x1000_0000
+            } else {
+                0
+            },
         };
         UblkIoDescriptor::from_desc(0, 0, &raw)
+    }
+
+    #[test]
+    fn image_write_only_accepts_current_epoch_and_exact_operation() {
+        let (_dir, mut backend) = test_backend();
+        let range = BlockRangeRecord::new(1, 1);
+        let old = backend.image.write_blocks(1, &[0x41; 4096]).unwrap();
+        let plan = backend.image.write_blocks(1, &[0x42; 4096]).unwrap();
+        let epochs = &backend.image.dirty_epochs[1..];
+        assert!(image_write::good(range, 4096, &plan, epochs));
+        assert!(!image_write::good(range, 4096, &old, epochs));
+        let mut other = plan.clone();
+        other.request_class = BlockVolumeRequestClass::Read;
+        let mut phantom = plan.clone();
+        phantom.flush_barrier_ref = plan.dirty_epoch_ref;
+        for bad in [other, phantom] {
+            assert!(!image_write::good(range, 4096, &bad, epochs));
+        }
+        assert!(!image_write::good(
+            BlockRangeRecord::new(2, 1),
+            4096,
+            &plan,
+            epochs
+        ));
+        assert!(!image_write::good(range, 4095, &plan, epochs));
+        assert!(!image_write::good(range, 4096, &plan, &[]));
+        assert!(!image_write::good(
+            range,
+            4096,
+            &plan,
+            &backend.image.dirty_epochs
+        ));
+    }
+    #[test]
+    fn image_write_cross_end_preserves_errno_bytes_and_no_fua() {
+        let (_dir, mut b) = test_backend();
+        let end = b.image.geometry.block_count;
+        b.image.write_blocks(end - 1, &[0x6a; 4096]).unwrap();
+        let epochs = b.image.dirty_epochs.len();
+        let mut desc = make_io_desc(UBLK_IO_OP_WRITE, (end as u64 - 1) * 8, 16);
+        desc.fua = true;
+        assert_eq!(
+            dispatch_io(&mut b, &desc, None, Some(&[0x5c; 8192]))
+                .unwrap_err()
+                .to_linux_errno(),
+            libc::EINVAL
+        );
+        assert_eq!(b.image.dirty_epochs.len(), epochs);
+        assert!(b.image.flush_barriers.is_empty());
+        assert_eq!(
+            b.image
+                .read_blocks(BlockRangeRecord::new(end - 1, 1))
+                .unwrap()
+                .1
+                .unwrap(),
+            vec![0x6a; 4096]
+        );
+    }
+
+    #[test]
+    fn image_read_block_backend_preserves_a_core_refusal() {
+        let (_dir, backend) = test_backend();
+        let end = backend.image.geometry.block_count;
+        let (plan, bytes) = backend
+            .image
+            .read_blocks(BlockRangeRecord::new(end - 1, 2))
+            .unwrap();
+        assert_eq!(
+            plan.completion_class,
+            BlockVolumeCompletionClass::RefusedOutOfBounds
+        );
+        assert!(bytes.is_none());
+        let response =
+            BlockVolumeStorageBackend::read_blocks(&backend.image, end - 1, 2, 4096).unwrap();
+        assert_eq!(response.completion_class, plan.completion_class);
+        assert!(response.payload.is_none());
+    }
+
+    #[test]
+    fn image_read_malformed_or_refused_plans_never_supply_bytes() {
+        use BlockVolumeCompletionClass::{RefusedOutOfBounds, RefusedPayloadMismatch};
+        let (_dir, backend) = test_backend();
+        let range = BlockRangeRecord::new(1, 1);
+        let (mut plan, _) = backend.image.read_blocks(range).unwrap();
+        for (want, planned, payload) in [
+            (Some(4), 4, None),
+            (Some(4), 4, Some(vec![0; 3])),
+            (Some(4), 4, Some(vec![0; 5])),
+            (Some(4), 3, Some(vec![0; 4])),
+            (None, 4, Some(vec![0; 4])),
+        ] {
+            plan.payload_len = planned;
+            let response = image_read::resolve(range, want, &plan, payload);
+            assert_eq!(response.completion_class, RefusedPayloadMismatch);
+            assert!(response.payload.is_none());
+        }
+        plan.payload_len = 4;
+        for (op, target) in [
+            (BlockVolumeRequestClass::Write, Some(range)),
+            (
+                BlockVolumeRequestClass::Read,
+                Some(BlockRangeRecord::new(2, 1)),
+            ),
+            (BlockVolumeRequestClass::Read, None),
+        ] {
+            plan.request_class = op;
+            plan.range = target;
+            let response = image_read::resolve(range, Some(4), &plan, Some(vec![0x44; 4]));
+            assert_eq!(response.completion_class, RefusedPayloadMismatch);
+            assert!(response.payload.is_none());
+        }
+        plan.completion_class = RefusedOutOfBounds;
+        let response = image_read::resolve(range, Some(4), &plan, Some(vec![1; 4]));
+        assert_eq!(response.completion_class, RefusedOutOfBounds);
+        assert!(response.payload.is_none());
+    }
+
+    #[test]
+    fn image_read_truncated_backing_file_does_not_zero_the_destination() {
+        let (dir, mut backend) = test_backend();
+        let path = dir.path().join("ublk-backend-test.img");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(127)
+            .unwrap();
+        let mut buf = [0xa6; 4096];
+        let err = backend.read(0, &mut buf).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+        assert!(buf.iter().all(|&b| b == 0xa6));
+    }
+
+    #[test]
+    fn image_read_sparse_last_block_is_not_the_first_block_beyond_end() {
+        let (_dir, mut backend) = test_backend();
+        let end = backend.image.geometry.block_count as u64 * 8;
+        let mut buf = [0xa6; 4096];
+        let last = make_io_desc(UBLK_IO_OP_READ, end - 8, 8);
+        use tidefs_block_volume_adapter_ublk_control_runtime::ublk_io::UblkIoDispatchResult::Completed;
+        assert_eq!(
+            dispatch_io(&mut backend, &last, Some(&mut buf), None).unwrap(),
+            Completed { byte_count: 4096 }
+        );
+        assert!(buf.iter().all(|&b| b == 0));
+        buf.fill(0xa6);
+        let past = make_io_desc(UBLK_IO_OP_READ, end, 8);
+        let result = dispatch_io(&mut backend, &past, Some(&mut buf), None);
+        assert_eq!(
+            (
+                result
+                    .map(|r| match r {
+                        Completed { byte_count } => byte_count as i32,
+                        other => other.to_ublk_result(),
+                    })
+                    .unwrap_or_else(|e| -e.to_linux_errno()),
+                buf[0]
+            ),
+            (-libc::EINVAL, 0xa6)
+        );
+        assert!(buf.iter().all(|&b| b == 0xa6));
+    }
+
+    #[test]
+    fn partial_replacement_accepts_only_disjoint_pending_survivors_before_the_new_epoch() {
+        let (_dir, mut b) = test_backend();
+        let range = BlockRangeRecord::new(1, 1);
+        b.image.write_blocks(0, &[0x52; 3 * 4096]).unwrap();
+        let start = b.image.dirty_epochs.len();
+        let plan = b.image.write_zeroes(range).unwrap();
+        let epochs = &b.image.dirty_epochs[start..];
+        let check = |rows: &[_]| {
+            image_range::check(
+                BlockVolumeRequestClass::WriteZeroes,
+                range,
+                &plan,
+                4096,
+                &b.image.discard_intents,
+                rows,
+            )
+        };
+        assert_eq!(epochs.len(), 3);
+        check(epochs).unwrap();
+        for fault in 0..8 {
+            let mut rows = epochs.to_vec();
+            match fault {
+                0 => rows[0].range = range,
+                1 => rows[0].sealed_for_flush = true,
+                2 => rows[0].invalidated_by_discard = true,
+                3 => rows[0].dirty_bytes -= 1,
+                4 => rows[0].epoch_id = rows[2].epoch_id,
+                5 => rows.swap(0, 2),
+                6 => {
+                    rows[0].range = BlockRangeRecord::new(usize::MAX, 1);
+                }
+                _ => {
+                    rows[0].range = BlockRangeRecord::new(0, 0);
+                    rows[0].dirty_bytes = 0;
+                }
+            }
+            assert_eq!(
+                check(&rows).unwrap_err().raw_os_error(),
+                Some(libc::EIO),
+                "fault {fault}"
+            );
+        }
+        // Both adapters must consume the same receipt: a partial replacement
+        // must not be reported as a failure after it has already changed data.
+        b.write(0, &[0x41; 3 * 4096]).unwrap();
+        b.discard(4096, 4096).unwrap();
+        b.flush().unwrap();
+        let mut got = [0; 3 * 4096];
+        assert_eq!(b.read(0, &mut got).unwrap(), got.len());
+        assert_eq!(got[..4096], [0x41; 4096]);
+        assert_eq!(got[4096..8192], [0; 4096]);
+        assert_eq!(got[8192..], [0x41; 4096]);
+    }
+
+    #[test]
+    fn image_range_incomplete_or_unrelated_acknowledgements_are_io_errors() {
+        let (_dir, mut backend) = test_backend();
+        let range = BlockRangeRecord::new(1, 1);
+        let op = BlockVolumeRequestClass::WriteZeroes;
+        let old = backend.image.write_zeroes(range).unwrap();
+        let plan = backend.image.write_zeroes(range).unwrap();
+        let intents = &backend.image.discard_intents[1..];
+        let epochs = &backend.image.dirty_epochs[1..];
+        let check = |p: &tidefs_block_volume_adapter_core::BlockVolumeRequestPlan| {
+            image_range::check(op, range, p, 4096, intents, epochs)
+        };
+        assert!(check(&plan).is_ok());
+        let mut mixed = plan.clone();
+        mixed.dirty_epoch_ref = old.dirty_epoch_ref;
+        let mut wrong_op = plan.clone();
+        wrong_op.request_class = BlockVolumeRequestClass::Discard;
+        let mut wrong_range = plan.clone();
+        wrong_range.range = Some(BlockRangeRecord::new(0, 1));
+        for bad in [old, mixed, wrong_op, wrong_range] {
+            assert_eq!(check(&bad).unwrap_err().raw_os_error(), Some(libc::EIO));
+        }
+        for (i, e) in [
+            (intents, &epochs[..0]),
+            (&backend.image.discard_intents[..], epochs),
+            (&intents[..0], epochs),
+        ] {
+            assert_eq!(
+                image_range::check(op, range, &plan, 4096, i, e)
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(libc::EIO)
+            );
+        }
+        let mut wrong = epochs.to_vec();
+        wrong[0].dirty_bytes -= 1;
+        assert_eq!(
+            image_range::check(op, range, &plan, 4096, intents, &wrong)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EIO)
+        );
+    }
+
+    #[test]
+    fn image_range_dispatch_preserves_disabled_discard() {
+        let (_dir, mut backend) = test_backend();
+        backend.image.geometry.discard_granularity_blocks = 0;
+        backend.image.write_blocks(0, &[0x71; 4096]).unwrap();
+        let desc = make_io_desc(UBLK_IO_OP_DISCARD, 0, 8);
+        let reply = dispatch_io(&mut backend, &desc, None, None)
+            .map(|r| r.to_ublk_result())
+            .unwrap_or_else(|e| -e.to_linux_errno());
+        assert_eq!(
+            backend
+                .image
+                .read_blocks(BlockRangeRecord::new(0, 1))
+                .unwrap()
+                .1
+                .unwrap(),
+            vec![0x71; 4096]
+        );
+        assert_eq!(reply, -libc::EOPNOTSUPP);
+    }
+
+    #[test]
+    fn image_range_zeroes_does_not_acknowledge_a_range_crossing_the_end() {
+        let (_dir, mut backend) = test_backend();
+        let end = backend.image.geometry.block_count;
+        backend.image.write_blocks(end - 1, &[0x71; 4096]).unwrap();
+        let result = BlockVolumeStorageBackend::write_zeroes(&mut backend.image, end - 1, 2, 4096);
+        assert_eq!(
+            backend
+                .image
+                .read_blocks(BlockRangeRecord::new(end - 1, 1))
+                .unwrap()
+                .1
+                .unwrap(),
+            vec![0x71; 4096]
+        );
+        assert!(result.is_err());
+        assert!(backend.image.discard_intents.is_empty());
+    }
+
+    #[test]
+    fn image_range_zeroes_records_the_exact_range_for_both_adapters() {
+        for byte_adapter in [false, true] {
+            let (_dir, mut b) = test_backend();
+            b.image.write_blocks(0, &[0x79; 12288]).unwrap();
+            if byte_adapter {
+                b.write_zeroes(4096, 4096).unwrap();
+            } else {
+                BlockVolumeStorageBackend::write_zeroes(&mut b.image, 1, 1, 4096).unwrap();
+            }
+            let bytes = b
+                .image
+                .read_blocks(BlockRangeRecord::new(0, 3))
+                .unwrap()
+                .1
+                .unwrap();
+            assert_eq!(
+                (&bytes[..4096], &bytes[4096..8192], &bytes[8192..]),
+                (&[0x79; 4096][..], &[0; 4096][..], &[0x79; 4096][..])
+            );
+            assert_eq!(
+                b.image
+                    .discard_intents
+                    .iter()
+                    .map(|i| i.range)
+                    .collect::<Vec<_>>(),
+                [BlockRangeRecord::new(1, 1)]
+            );
+        }
+    }
+
+    #[test]
+    fn typed_barrier_file_access_is_checked_before_flushing() {
+        let (dir, mut writable) = test_backend();
+        let path = dir.path().join("ublk-backend-test.img");
+        // A clean image syncs without creating a receipt. Write a real block
+        // so the barrier must cover a specific outstanding dirty epoch.
+        assert_eq!(writable.write(0, &[0x5a; 4096]).unwrap(), 4096);
+        let dirty = writable.image.dirty_epochs[0].epoch_id;
+        assert!(!writable.image.dirty_epochs[0].sealed_for_flush);
+        let mut barrier = make_io_desc(UBLK_IO_OP_WRITE, 0, 0);
+        barrier.fua = true;
+        assert_eq!(
+            dispatch_io(&mut writable, &barrier, None, None)
+                .unwrap()
+                .to_ublk_result(),
+            0
+        );
+        assert_eq!(writable.image.flush_barriers.len(), 1);
+        assert_eq!(writable.image.flush_barriers[0].covered_epoch_ids, [dirty]);
+        assert!(writable.image.dirty_epochs[0].sealed_for_flush);
+        let geometry = writable.image.geometry;
+        drop(writable);
+        let mut read_only = UblkIoFileImageBackend::new(
+            BlockVolumeFileImage::reopen_read_only(&path, geometry).unwrap(),
+        );
+        assert_eq!(
+            dispatch_io(&mut read_only, &barrier, None, None)
+                .unwrap_err()
+                .to_linux_errno(),
+            libc::EBADF
+        );
+        assert!(read_only.image.flush_barriers.is_empty());
+        // Unlike a write barrier, a plain flush goes through the image mode guard.
+        assert_eq!(
+            dispatch_io(
+                &mut read_only,
+                &make_io_desc(UBLK_IO_OP_FLUSH, 0, 0),
+                None,
+                None
+            )
+            .unwrap_err()
+            .to_linux_errno(),
+            libc::EROFS
+        );
+        assert!(read_only.image.flush_barriers.is_empty());
     }
 
     #[test]
