@@ -295,8 +295,9 @@ The [Pool writeback and reuse design](design/pool-writeback-and-reuse.md) orders
 
 **Taken — live-packs delivery agent:** close the durable 4 KiB write gap on
 ordinary named `tidefsctl block attach` (Linux ublk). This covers the named
-volume flush and immutable map staging in `tidefs-pool-runtime`, the named
-ublk recovery checks, and the paired OpenZFS run. Keep the existing durability
+volume flush and immutable map staging in `tidefs-pool-runtime`, standalone
+named ublk recovery after host reboot, and the paired OpenZFS run. Keep the
+existing durability
 contract and verify exact recovery. This does not claim FUSE-only work, cluster
 quorum recovery, the native kernel path, or S3 integration.
 
@@ -317,6 +318,17 @@ flushes. The candidate is not on `master`. Retest against the new raw-span
 selector, then combine barriers only where recovery can select and validate
 the entire committed transition. Neither run tested guest power loss or
 physical reuse.
+
+The rebased local candidate `3d7892c6` still missed parity on the newer
+raw-span selector: 28.7 vs. 179.8 IOPS and median-run p95 of 54.3 vs. 10.0 ms.
+Two nested Linux 7.0.0-44 guest cuts on that exact build bracketed `fdatasync`.
+Fresh `pool mount` followed by named `block attach` through that owner recovered
+the expected live page, an unrelated guard, and exact snapshot bytes. A new
+durable write also succeeded. A direct standalone attach after reboot refused
+an `ACTIVE` label without a reachable owner before any bytes could be read.
+Preserve the same-boot exact disk check and recover standalone custody through
+the normal Pool import exclusion. These cuts did not interrupt publication
+inside `fdatasync` or exercise space reuse.
 
 **Taken — session six:** ensure ordinary FUSE commits and exports at the
 append limit. Reserve the per-member space needed to finish filesystem
