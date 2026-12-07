@@ -655,7 +655,7 @@ impl PoolRuntime {
             ));
         }
         let reference = make_dataset_root_ref(id, kind, semantic_generation, bytes);
-        self.write_semantic_root(reference, bytes)?;
+        self.stage_semantic_roots(&[(reference.object_key, bytes)])?;
         Ok(reference)
     }
 
@@ -812,7 +812,7 @@ impl PoolRuntime {
         }
         validate_catalog_dataset_type(&self.root.catalog, id, kind)?;
         let reference = make_dataset_root_ref(id, kind, semantic_generation, bytes);
-        self.write_semantic_root(reference, bytes)?;
+        self.stage_semantic_roots(&[(reference.object_key, bytes)])?;
 
         let mut next = self.root.clone();
         next.generation = next_generation(next.generation)?;
@@ -855,17 +855,11 @@ impl PoolRuntime {
                 update.semantic_generation,
                 update.bytes,
             );
-            encoded_updates.push((reference, update.bytes));
+            encoded_updates.push((reference.object_key, update.bytes));
             next.dataset_roots.insert(update.dataset_id, reference);
         }
         validate_catalog_root_types(&next.catalog, &next.dataset_roots)?;
-        for (reference, bytes) in encoded_updates {
-            self.pool
-                .put(DeviceIoClass::Data, reference.object_key, bytes)?;
-        }
-        if !updates.is_empty() {
-            self.pool.sync_all()?;
-        }
+        self.stage_semantic_roots(&encoded_updates)?;
         self.publish_root(next)?;
         self.pending_metadata = None;
         Ok(())
@@ -905,7 +899,7 @@ impl PoolRuntime {
         next.dataset_roots.insert(id, reference);
         next.generation = next_generation(next.generation)?;
 
-        self.write_semantic_root(reference, semantic_root)?;
+        self.stage_semantic_roots(&[(reference.object_key, semantic_root)])?;
         self.publish_root(next)?;
         Ok(reference)
     }
@@ -1866,9 +1860,20 @@ impl PoolRuntime {
         outcome
     }
 
-    fn write_semantic_root(&mut self, reference: DatasetRootRef, bytes: &[u8]) -> Result<()> {
+    fn stage_semantic_roots(&mut self, entries: &[(ObjectKey, &[u8])]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let staged_bytes = entries.iter().fold(0u64, |total, (_, bytes)| {
+            total.saturating_add(bytes.len() as u64)
+        });
         self.pool
-            .put(DeviceIoClass::Data, reference.object_key, bytes)?;
+            .check_write_admission(DeviceIoClass::Data, staged_bytes)?;
+        self.pool
+            .pool_store_mut()
+            .put_prepublication_data_batch(entries)?;
+        // The batch proves its own objects durable, not pending Pool-wide
+        // authority (for example the allocator's reclaim and pin records).
         self.pool.sync_all()?;
         Ok(())
     }
