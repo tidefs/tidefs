@@ -1972,20 +1972,7 @@ fn snapshot_protected_content_keys_pool(
     Ok(keys)
 }
 
-pub(crate) fn object_keys_for_committed_root_summary(
-    store: &mut LocalObjectStore,
-    summary: &CommittedRootSummary,
-    root_authentication_key: RootAuthenticationKey,
-) -> Result<BTreeSet<ObjectKey>> {
-    object_keys_for_committed_root_summary_in_keyspace(
-        store,
-        summary,
-        root_authentication_key,
-        FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
-    )
-}
-
-fn object_keys_for_committed_root_summary_in_keyspace(
+pub(crate) fn object_keys_for_committed_root_summary_in_keyspace(
     store: &mut LocalObjectStore,
     summary: &CommittedRootSummary,
     root_authentication_key: RootAuthenticationKey,

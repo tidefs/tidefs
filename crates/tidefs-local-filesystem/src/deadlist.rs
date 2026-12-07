@@ -11,7 +11,7 @@ use tidefs_local_object_store::ObjectKey;
 use tidefs_types_reclaim_queue_core::ObjectKey as ReclaimObjectKey;
 
 use crate::error::FileSystemError;
-use crate::recovery::object_keys_for_committed_root_summary;
+use crate::recovery::object_keys_for_committed_root_summary_in_keyspace;
 use crate::types::CommittedRootSummary;
 use crate::{LocalFileSystem, Result};
 
@@ -190,9 +190,23 @@ impl LocalFileSystem {
         input: DeadlistDerivationInput,
     ) -> Result<DeadlistDerivationReport> {
         let root_authentication_key = self.root_authentication_key;
+        let keyspace = self.object_keyspace();
         let store = self.store.pool_mut().raw_primary_store_mut();
         derive_released_root_deadlist_candidates_with(input, |root| {
-            object_keys_for_committed_root_summary(&mut *store, root, root_authentication_key)
+            let mut keys = object_keys_for_committed_root_summary_in_keyspace(
+                store,
+                root,
+                root_authentication_key,
+                keyspace,
+            )?;
+            // A canonical root names a slot but need not have written a slot
+            // record. Only a slot with put history on the queue-owning member
+            // can contribute physical work, even if its latest put is deleted.
+            let slot = keyspace.root_slot(root.slot);
+            if store.version_locations_of(slot).is_empty() {
+                keys.remove(&slot);
+            }
+            Ok(keys)
         })
     }
 
