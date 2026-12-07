@@ -37,6 +37,12 @@ walk and its owner-lock lifetime, plus a mounted read/recovery comparison.
 This does not cover raw reclaim queue publication, named-volume staging, or
 physical space reuse.
 
+**Taken — session five:** reduce live directory lookup and listing cost on
+ordinary local FUSE, preserving lookup identity and directory continuation.
+Scope: local namespace lookup, directory cache/projection and the mounted
+source-tree listing check. This does not cover idle reclaim, writeback, or
+physical space reuse.
+
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
 fresh empty test mount for each backend. Keep the archive and oracle outside
