@@ -72,8 +72,21 @@ mod linux {
     use tidefs_local_member::{AttachedNamespace, DirectoryEntries, Error, FileRegion, RenameMode};
     use tidefs_types_vfs_core::{read_root_directory, PosixAttrs, ROOT_INODE_ID};
     const ROOT: u64 = ROOT_INODE_ID.get();
+    struct View(std::sync::Arc<std::sync::Mutex<AttachedNamespace>>);
+    impl View {
+        fn with<T>(
+            &self,
+            f: impl FnOnce(&mut AttachedNamespace) -> Result<T, Error>,
+        ) -> Result<T, Error> {
+            let mut view = self.0.lock().map_err(|_| Error::WriterFenced)?;
+            f(&mut view)
+        }
+    }
     struct Adapter {
-        view: AttachedNamespace,
+        // Drop the job before the writer. No worker holds the FUSE handle table.
+        _worker: Option<tidefs_local_member::ReclaimWorker>,
+        view: View,
+        writable: bool,
         atomic_trunc: bool,
         last_issued: u64,
         lookups: BTreeMap<u64, u64>,
@@ -154,11 +167,11 @@ mod linux {
             let n = NonZeroU64::new(node)
                 .filter(|n| n.get() != ROOT)
                 .ok_or(libc::ENOENT)?;
-            self.view.check_file(n).map_err(errno)?;
+            self.view.with(|v| v.check_file(n)).map_err(errno)?;
             Ok(n)
         }
         fn remember(&mut self, ino: u64) {
-            if self.view.is_writable() {
+            if self.writable {
                 let refs = self.lookups.entry(ino).or_default();
                 *refs = refs.saturating_add(1);
             }
@@ -172,7 +185,7 @@ mod linux {
         fn barrier_file(&mut self, ino: u64, fh: u64, r: ReplyEmpty) {
             match self
                 .file(ino, fh)
-                .and_then(|(n, _)| self.view.barrier(Some(n)).map_err(errno))
+                .and_then(|(n, _)| self.view.with(|v| v.barrier(Some(n))).map_err(errno))
             {
                 Ok(_) => r.ok(),
                 Err(e) => r.error(e),
@@ -180,14 +193,14 @@ mod linux {
         }
         fn attr(&mut self, node: u64) -> Result<FileAttr, i32> {
             let owner = (self.uid, self.gid);
-            let writable = self.view.is_writable();
+            let writable = self.writable;
             let a = if node == ROOT {
-                self.view.check_root().map_err(errno)?;
+                self.view.with(|v| v.check_root()).map_err(errno)?;
                 PosixAttrs::canonical_root(owner, writable)
             } else {
                 let (size, links) = self
                     .view
-                    .info(NonZeroU64::new(node).ok_or(libc::ENOENT)?)
+                    .with(|v| v.info(NonZeroU64::new(node).ok_or(Error::NameNotFound)?))
                     .map_err(errno)?;
                 PosixAttrs::canonical_file(owner, writable, size, links)
             };
@@ -219,7 +232,7 @@ mod linux {
     }
     impl Filesystem for Adapter {
         fn init(&mut self, _: &Request<'_>, config: &mut fuser::KernelConfig) -> Result<(), i32> {
-            self.atomic_trunc = self.view.is_writable()
+            self.atomic_trunc = self.writable
                 && config
                     .add_capabilities(fuser::consts::FUSE_ATOMIC_O_TRUNC)
                     .is_ok();
@@ -231,12 +244,12 @@ mod linux {
             if parent != ROOT {
                 return r.error(libc::ENOTDIR);
             }
-            match self.view.lookup_entry(name.as_bytes()) {
+            match self.view.with(|v| v.lookup_entry(name.as_bytes())) {
                 Ok(file) => {
                     let ino = file.inode.get();
                     let attrs = PosixAttrs::canonical_file(
                         (self.uid, self.gid),
-                        self.view.is_writable(),
+                        self.writable,
                         file.size,
                         file.links,
                     );
@@ -266,7 +279,7 @@ mod linux {
             flags: i32,
             r: fuser::ReplyCreate,
         ) {
-            if !self.view.is_writable() {
+            if !self.writable {
                 return r.error(libc::EROFS);
             }
             if parent != ROOT {
@@ -287,7 +300,7 @@ mod linux {
             let (fh, node) =
                 match issue_handle(&mut self.last_issued, &mut self.handles, |handles| {
                     let ino = view
-                        .create(name.as_bytes(), |n| include!("pin_external.inc"))
+                        .with(|v| v.create(name.as_bytes(), |n| include!("pin_external.inc")))
                         .map_err(errno)?
                         .get();
                     Ok((
@@ -303,7 +316,7 @@ mod linux {
                 };
             let a = Self::file_attr(
                 node,
-                PosixAttrs::canonical_file((self.uid, self.gid), self.view.is_writable(), 0, 1),
+                PosixAttrs::canonical_file((self.uid, self.gid), self.writable, 0, 1),
             );
             self.remember(node);
             r.created(
@@ -338,7 +351,7 @@ mod linux {
             flags: Option<u32>,
             r: ReplyAttr,
         ) {
-            if !self.view.is_writable() {
+            if !self.writable {
                 return r.error(libc::EROFS);
             }
             // This profile stores neither timestamps nor ownership/mode bits.
@@ -374,7 +387,7 @@ mod linux {
                 None => self.inode(ino),
             };
             match target
-                .and_then(|n| self.view.resize(n, len).map_err(errno))
+                .and_then(|n| self.view.with(|v| v.resize(n, len)).map_err(errno))
                 .and_then(|_| self.attr(ino))
             {
                 Ok(a) => r.attr(&Duration::ZERO, &a),
@@ -383,7 +396,7 @@ mod linux {
         }
         fn open(&mut self, _: &Request<'_>, ino: u64, flags: i32, r: ReplyOpen) {
             let mode = flags & libc::O_ACCMODE;
-            if !self.view.is_writable() && (mode != libc::O_RDONLY || flags & libc::O_TRUNC != 0) {
+            if !self.writable && (mode != libc::O_RDONLY || flags & libc::O_TRUNC != 0) {
                 return r.error(libc::EROFS);
             }
             let truncate = flags & libc::O_TRUNC != 0;
@@ -403,7 +416,7 @@ mod linux {
             let view = &mut self.view;
             let fh = match issue_handle(&mut self.last_issued, &mut self.handles, |_| {
                 if truncate {
-                    view.resize(n, 0).map_err(errno)?;
+                    view.with(|v| v.resize(n, 0)).map_err(errno)?;
                 }
                 Ok((Open::File { ino, mode }, ()))
             }) {
@@ -433,7 +446,7 @@ mod linux {
             let Ok(off) = u64::try_from(off) else {
                 return r.error(libc::EINVAL);
             };
-            match self.view.seek(n, off, region) {
+            match self.view.with(|v| v.seek(n, off, region)) {
                 Ok(Some(pos)) => r.offset(pos as i64),
                 Ok(None) => r.error(libc::ENXIO),
                 Err(e) => r.error(errno(e)),
@@ -460,7 +473,7 @@ mod linux {
             let Ok(off) = u64::try_from(off) else {
                 return r.error(libc::EINVAL);
             };
-            match self.view.read(n, off, len) {
+            match self.view.with(|v| v.read(n, off, len)) {
                 Ok(b) => r.data(&b),
                 Err(e) => r.error(errno(e)),
             }
@@ -477,7 +490,7 @@ mod linux {
             _: Option<u64>,
             r: fuser::ReplyWrite,
         ) {
-            if !self.view.is_writable() {
+            if !self.writable {
                 return r.error(libc::EROFS);
             }
             let (n, mode) = match self.file(ino, fh) {
@@ -497,13 +510,13 @@ mod linux {
             let Ok(off) = u64::try_from(off) else {
                 return r.error(libc::EINVAL);
             };
-            match self.view.write(n, off, data) {
+            match self.view.with(|v| v.write(n, off, data)) {
                 Ok(()) => r.written(data.len() as u32),
                 Err(e) => r.error(errno(e)),
             }
         }
         fn link(&mut self, _: &Request<'_>, ino: u64, parent: u64, name: &OsStr, r: ReplyEntry) {
-            if !self.view.is_writable() {
+            if !self.writable {
                 return r.error(libc::EROFS);
             }
             if parent != ROOT {
@@ -517,7 +530,7 @@ mod linux {
             };
             match self
                 .view
-                .link(node, name.as_bytes())
+                .with(|v| v.link(node, name.as_bytes()))
                 .map_err(errno)
                 .and_then(|_| self.attr(ino))
             {
@@ -529,13 +542,13 @@ mod linux {
             }
         }
         fn unlink(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, r: ReplyEmpty) {
-            if !self.view.is_writable() {
+            if !self.writable {
                 return r.error(libc::EROFS);
             }
             if parent != ROOT {
                 return r.error(libc::ENOTDIR);
             }
-            match self.view.unlink(name.as_bytes()) {
+            match self.view.with(|v| v.unlink(name.as_bytes())) {
                 Ok(()) => r.ok(),
                 Err(e) => r.error(errno(e)),
             }
@@ -550,7 +563,7 @@ mod linux {
             flags: u32,
             r: ReplyEmpty,
         ) {
-            if !self.view.is_writable() {
+            if !self.writable {
                 return r.error(libc::EROFS);
             }
             if parent != ROOT || newparent != ROOT {
@@ -562,7 +575,10 @@ mod linux {
                 libc::RENAME_EXCHANGE => RenameMode::Exchange,
                 _ => return r.error(libc::EOPNOTSUPP),
             };
-            match self.view.rename(from.as_bytes(), to.as_bytes(), mode) {
+            match self
+                .view
+                .with(|v| v.rename(from.as_bytes(), to.as_bytes(), mode))
+            {
                 Ok(()) => r.ok(),
                 Err(e) => r.error(errno(e)),
             }
@@ -593,7 +609,7 @@ mod linux {
             }
             match issue_handle(&mut self.last_issued, &mut self.handles, |_| {
                 self.view
-                    .entries()
+                    .with(AttachedNamespace::entries)
                     .map(|names| (Open::Directory(names), ()))
                     .map_err(errno)
             }) {
@@ -608,7 +624,7 @@ mod linux {
             if ino != ROOT {
                 return r.error(libc::EBADF);
             }
-            if let Err(e) = self.view.check_directory() {
+            if let Err(e) = self.view.with(|v| v.check_directory()) {
                 return r.error(errno(e));
             }
             directory_page(names, offset, r)
@@ -622,7 +638,7 @@ mod linux {
         }
         fn statfs(&mut self, _: &Request<'_>, _: u64, reply: fuser::ReplyStatfs) {
             let block = tidefs_canonical_frame::FRAME_BYTES as u32;
-            match self.view.space() {
+            match self.view.with(|v| v.space()) {
                 Ok(s) => reply.statfs(
                     s.blocks,
                     s.free,
@@ -646,13 +662,13 @@ mod linux {
             if ino != ROOT || !matches!(self.handles.get(&fh), Some(Open::Directory(_))) {
                 return r.error(libc::EBADF);
             }
-            match self.view.barrier(None) {
+            match self.view.with(|v| v.barrier(None)) {
                 Ok(_) => r.ok(),
                 Err(e) => r.error(errno(e)),
             }
         }
         fn syncfs(&mut self, _: &Request<'_>, r: ReplyEmpty) {
-            match self.view.barrier(None) {
+            match self.view.with(|v| v.barrier(None)) {
                 Ok(_) => r.ok(),
                 Err(e) => r.error(errno(e)),
             }
@@ -671,15 +687,18 @@ mod linux {
                 "mountpoint must be an existing empty directory outside the member path".into(),
             );
         }
-        let op = if c.edit {
-            AttachedNamespace::writable
-        } else {
-            AttachedNamespace::read_only
-        };
-        let view = op(&c.member, c.identity, c.dataset, c.expectation)
-            .map_err(|e| format!("canonical mount admission: {e}"))?;
+        let (ns, worker) = AttachedNamespace::open_scheduled(
+            &c.member,
+            c.identity,
+            c.dataset,
+            c.expectation,
+            c.edit,
+        )
+        .map_err(|e| format!("canonical mount admission: {e}"))?;
         let adapter = Adapter {
-            view,
+            view: View(ns),
+            _worker: worker,
+            writable: c.edit,
             atomic_trunc: false,
             last_issued: 0,
             lookups: BTreeMap::new(),

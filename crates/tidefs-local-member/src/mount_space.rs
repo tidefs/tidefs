@@ -13,15 +13,16 @@ pub(crate) fn report(
     first: u64,
     end: u64,
     next: u64,
+    granted: u64,
     limit: u64,
     inodes: u64,
     can_publish: bool,
 ) -> MountSpace {
     MountSpace {
         blocks: (end).saturating_sub(first),
-        free: (end).saturating_sub(next),
+        free: ((end).saturating_sub(next)).saturating_add(granted),
         available: if can_publish {
-            (end).saturating_sub(next)
+            ((end).saturating_sub(next)).saturating_add(granted)
         } else {
             0
         },

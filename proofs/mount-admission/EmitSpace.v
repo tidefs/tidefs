@@ -3,8 +3,9 @@ From Stdlib Require Import Strings.String List.
 Require Import MountSpace.
 Import ListNotations.
 Local Open Scope string_scope.
-Definition name k := match k with First=>"first" | End=>"end" | Next=>"next" | InodeLimit=>"limit" | Inodes=>"inodes" end.
+Definition name k := match k with First=>"first" | End=>"end" | Next=>"next" | Granted=>"granted" | InodeLimit=>"limit" | Inodes=>"inodes" end.
 Fixpoint expr x := match x with Val k=>name k | Succ a=>"1 + " ++ expr a
+| Plus a b=>"(" ++ expr a ++ ").saturating_add(" ++ expr b ++ ")"
 | Minus a b=>"(" ++ expr a ++ ").saturating_sub(" ++ expr b ++ ")"
 | IfWriter a=>"if can_publish {" ++ expr a ++ "} else {0}" end.
 Definition field_name f:=match f with Blocks=>"blocks" | Free=>"free" | Available=>"available" | Files=>"files" | FilesFree=>"files_free" end.
@@ -15,7 +16,7 @@ Definition source:=List.concat [["// SPDX-License-Identifier: GPL-2.0-only WITH 
  "/// Pool data-area frames and this filesystem's reachable inode-table slots.";
  "#[derive(Clone, Copy, Debug, Eq, PartialEq)] pub struct MountSpace {"];
  map (fun f=>"pub " ++ field_name f ++ ":u64,") fields;
- ["}"; "pub(crate) fn report(first:u64,end:u64,next:u64,limit:u64,inodes:u64,can_publish:bool)->MountSpace{MountSpace{"];
+ ["}"; "pub(crate) fn report(first:u64,end:u64,next:u64,granted:u64,limit:u64,inodes:u64,can_publish:bool)->MountSpace{MountSpace{"];
  map assign fields;["}}"]].
 Ltac emit lines := lazymatch lines with nil=>idtac | ?line :: ?tail=>idtac line; emit tail end.
 Goal True. Proof. let lines := eval vm_compute in source in emit lines. exact I. Qed.

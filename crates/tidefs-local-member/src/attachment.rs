@@ -62,6 +62,7 @@ fn held_space(
     root: RecoveredRoot,
     id: DatasetId,
     cursor: u64,
+    granted: u64,
     can_publish: bool,
 ) -> Result<crate::MountSpace, Error> {
     let next = free_start(reader, root)?;
@@ -74,6 +75,7 @@ fn held_space(
         LABEL_AREA_BYTES / BLOCK,
         reader.layout.backup() / BLOCK,
         next / BLOCK,
+        granted,
         Tree::Inodes.limit() as u64,
         count as u64,
         can_publish,
@@ -104,7 +106,9 @@ impl AttachedNamespace {
             expectation,
             |_| Ok(()),
             JoinedMember::new,
+            |_| Ok(()),
         )
+        .map(|(ns, ())| ns)
     }
     /// Attach the supervisor-selected filesystem and root to a private synchronous
     /// file port. Check both under the exclusive member lock before arming it.
@@ -123,28 +127,34 @@ impl AttachedNamespace {
             root.generation.get(),
             |stamp| root.confirm_exact(stamp),
             |writer| JoinedMember::with_port(writer, port),
+            |_| Ok(()),
         )
+        .map(|(ns, ())| ns)
     }
-    fn open_writer(
+    pub(in crate::pool) fn open_writer<T>(
         path: &Path,
         identity: MemberIdentity,
         id: DatasetId,
         expectation: impl Into<RootExpectation>,
         check_root: impl FnOnce(RootStamp) -> Result<(), Error>,
         join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
-    ) -> Result<Self, Error> {
-        let (mut pool, names) = LocalPool::import_using(
+        reserve: impl FnOnce(crate::MemberFormat) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
+        let (mut pool, (names, resource)) = LocalPool::import_using(
             path,
             identity,
             expectation,
             0,
             |view| {
                 check_root(view.stamp())?;
-                Ok(mount_selection::filesystem(&view.catalog, id)?
-                    .names
-                    .clone())
+                Ok((
+                    mount_selection::filesystem(&view.catalog, id)?
+                        .names
+                        .clone(),
+                    view.reader.format(),
+                ))
             },
-            Ok,
+            |(names, format)| Ok((names, reserve(format)?)),
             join,
             JoinedMember::publish_root,
         )?;
@@ -154,7 +164,7 @@ impl AttachedNamespace {
                 e.insert(pool.open_file(id, &name)?);
             }
         }
-        Ok(Self(State::Edit { pool, id, pins }))
+        Ok((Self(State::Edit { pool, id, pins }), resource))
     }
     /// Authorize an edit only at the supervisor's exact root, under exclusive custody.
     pub fn writable_exact(
@@ -173,6 +183,12 @@ impl AttachedNamespace {
                 expected_digest: Some(digest),
             },
         )
+    }
+    pub(in crate::pool) fn writer_pool(&mut self) -> Result<&mut LocalPool, Error> {
+        match &mut self.0 {
+            State::Edit { pool, .. } => Ok(pool),
+            State::Read(_) => Err(Error::ReadOnly),
+        }
     }
     pub fn is_writable(&self) -> bool {
         matches!(self.0, State::Edit { .. })
@@ -214,7 +230,13 @@ impl AttachedNamespace {
     }
     /// Pool-wide frames, not a byte quota or a reservation for a future write.
     pub fn space(&mut self) -> Result<crate::MountSpace, Error> {
-        self.observe_root(held_space)
+        let granted = match &self.0 {
+            State::Read(_) => 0,
+            State::Edit { pool, .. } => pool.member.recycled.len() as u64,
+        };
+        self.observe_root(|reader, root, id, cursor, writable| {
+            held_space(reader, root, id, cursor, granted, writable)
+        })
     }
     // Only storage verification failures reach the writer fence. Invalid input
     // is rejected before the read; an authenticated absence returns Ok(None).
@@ -300,7 +322,11 @@ impl AttachedNamespace {
             .checked_add(data.len() as u64)
             .filter(|v| *v <= MAX_PAYLOAD as u64)
             .ok_or(Error::FileTooLarge)? as usize;
-        pool.reserve(5)?;
+        // An unscheduled writer can cheaply refuse here. Scheduled writers use
+        // replace_in_edit's verified mark and exact preflight before persistence.
+        if pool.pressure.is_none() {
+            pool.reserve(5)?;
+        }
         let mut bytes = pool.read_handle(h)?;
         bytes.resize(end.max(bytes.len()), 0);
         bytes[offset as usize..end].copy_from_slice(data);

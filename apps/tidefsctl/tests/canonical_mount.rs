@@ -1839,3 +1839,101 @@ fn mount_live_filesystem_read_only_beside_retirement() {
         assert!(fs::read(dir.path().join("member")).unwrap() == image);
     }
 }
+
+#[test]
+#[ignore = "requires isolated Linux /dev/fuse, fusermount and local TMPDIR"]
+fn full_mount_reuses_slots_while_an_unlinked_file_stays_open() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_local_member::MemberReader;
+    let t = tempfile::tempdir().unwrap();
+    let member = t.path().join("member");
+    let point = t.path().join("mounted");
+    fs::create_dir(&point).unwrap();
+    const B: u64 = 4096;
+    // Bootstrap 3, filesystem 5, two file creates 12, five overwrites 25,
+    // and mounted unlink 5. No append space remains for the first new write.
+    let size = 2 * LABEL_AREA_BYTES + 50 * B;
+    let mut pool = LocalPool::create_reclaimable(&member, ID, size).unwrap();
+    pool.create_filesystem(FS).unwrap();
+    pool.create_file(FS, b"old", b"must survive").unwrap();
+    pool.create_file(FS, b"current", &[0; 32]).unwrap();
+    for i in 1..=5 {
+        pool.set_file_contents(FS, b"current", &[i; 32]).unwrap();
+    }
+    let view = pool.view().unwrap();
+    assert_eq!(view.remaining_append_bytes(), 5 * B);
+    let floor = view.stamp().generation.get();
+    drop(pool);
+    let guard = mount(t, true, floor);
+    let old = fs::File::open(point.join("old")).unwrap();
+    let live = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(point.join("current"))
+        .unwrap();
+    let ino = old.metadata().unwrap().ino();
+    fs::remove_file(point.join("old")).unwrap();
+    assert_eq!(old.metadata().unwrap().nlink(), 0);
+    let capacity = || rustix::fs::statvfs(&point).unwrap();
+    assert_eq!(capacity().f_bavail, 0);
+    let mut saw_grant = false;
+    let mut previous = 5;
+    let mut refused = 0;
+    let mut prior = [0; 32];
+    for i in 6..=85u8 {
+        let until = Instant::now() + Duration::from_secs(8);
+        let mut full = false;
+        loop {
+            match live.write_at(&[i; 32], 0) {
+                Ok(32) => break,
+                Err(e) if e.raw_os_error() == Some(libc::ENOSPC) => {
+                    full = true;
+                    live.read_exact_at(&mut prior, 0).unwrap();
+                    assert_eq!(prior, [previous; 32]);
+                    assert!(Instant::now() < until, "no reclaim on live mount");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                other => panic!("unexpected mounted write: {other:?}"),
+            }
+        }
+        if i == 6 {
+            assert!(
+                full,
+                "first write succeeded without encountering the full arena"
+            );
+        }
+        refused += usize::from(full);
+        live.sync_all().unwrap();
+        live.read_exact_at(&mut prior, 0).unwrap();
+        assert_eq!(prior, [i; 32]);
+        previous = i;
+        let stat = capacity();
+        assert_eq!(stat.f_bavail, stat.f_bfree);
+        assert!(stat.f_bfree <= stat.f_blocks && stat.f_blocks == 50);
+        saw_grant |= stat.f_bavail > 0;
+        let mut detached = [0; 12];
+        old.read_exact_at(&mut detached, 0).unwrap();
+        assert_eq!(&detached, b"must survive");
+        old.sync_all().unwrap();
+    }
+    assert!(refused > 1 && saw_grant);
+    assert_eq!(old.metadata().unwrap().ino(), ino);
+    assert_eq!(fs::metadata(&member).unwrap().len(), size);
+    drop(old);
+    drop(live);
+    let _dir = unmount(guard);
+    let r = MemberReader::open(&member, ID).unwrap();
+    let view = r.recover_pool(floor + 82).unwrap();
+    assert_eq!(
+        view.stamp().generation.get(),
+        floor + 82,
+        "one takeover, unlink and eighty successful writes"
+    );
+    assert_eq!(view.remaining_append_bytes(), 0);
+    assert_eq!(view.read_named_file(FS, b"current").unwrap(), [85; 32]);
+    assert!(matches!(
+        view.read_named_file(FS, b"old"),
+        Err(tidefs_local_member::Error::NameNotFound)
+    ));
+    eprintln!("same FUSE file descriptors: 80 writes, {refused} ENOSPC episodes followed by success; detached inode {ino} preserved");
+}
