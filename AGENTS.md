@@ -5,6 +5,29 @@ integrates tested commits directly on `master`. Do not create GitHub issues
 or pull requests for TideFS work. The `README.md` Product Contract is the sole
 product-shape authority; claim support only from real product carriers.
 
+## At Every Design Step: Is This Good Enough?
+
+Run this thought experiment whenever you make a TideFS design choice, not just
+at the end. Take the choice through normal operation, saturation, failure and
+recovery. Ask what breaks first and whether a simpler choice does better.
+
+1. **Can this reliably outdo OpenZFS and Ceph?** Where does the advantage come
+   from at equal guarantees? Count the work done on the fast path and the work
+   deferred to background processing or recovery. A weaker guarantee is not
+   an advantage.
+2. **Will it run well on cheap hardware?** Imagine limited RAM, cores, disk
+   bandwidth and network capacity, with no RDMA or FPGA. What runs out first?
+   Can the software path still do useful work and recover safely?
+3. **Will it satisfy supercomputer needs too?** Imagine many clients streaming,
+   hitting the same metadata, checkpointing at once, or rebuilding under load.
+   What serializes? What grows with every node or request? What can run in
+   parallel without weakening the guarantee?
+
+Use the answers to improve the design now. Be explicit about assumptions and
+tradeoffs that change the choice. This is a way to think, not a checklist, an
+evidence requirement, or a reason to postpone judgment until benchmarks exist.
+Implementation and release validation remain separate.
+
 ## Read Before Changing The Repository
 
 The complete baseline for ordinary work is:
