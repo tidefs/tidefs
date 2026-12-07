@@ -11295,6 +11295,41 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn block_device_compact_retaining_refuses_unresolved_persisted_row() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let open = || {
+            LocalObjectStore::open_block_device_writable_unbound(&image, block_options(80 * 1024))
+                .unwrap()
+        };
+        let mut store = open();
+        let id =
+            ReclaimObjectKey(*ObjectKey::from_name(b"unresolved snapshot candidate").as_bytes());
+        store
+            .enqueue_snapshot_deadlist_candidate(SnapshotDeadObjectCandidate::new(
+                id, [0; 16], 1, 1,
+            ))
+            .unwrap();
+        store.sync_all().unwrap();
+        drop(store);
+        let before = std::fs::read(&image).unwrap();
+        let mut store = open();
+        assert!(store.dead_object_reclaim_queue.entry(&id).is_some());
+        assert!(matches!(
+            store.compact_retaining(&[], &[]),
+            Err(StoreError::InvalidDeadObjectReceipt {
+                reason: "block-device compaction cannot resolve pending reclaim lifetime"
+            })
+        ));
+        drop(store);
+        assert!(
+            std::fs::read(&image).unwrap() == before,
+            "refusal modified the member"
+        );
+        assert!(open().dead_object_reclaim_queue.entry(&id).is_some());
+    }
+
+    #[test]
     fn block_device_compact_retaining_preserves_pinned_physical_version() {
         let dir = tempdir().unwrap();
         let image = create_block_image(&dir);

@@ -6066,6 +6066,113 @@ fn retention_plan_uses_canonical_root_despite_invalid_raw_slot() {
 }
 
 #[test]
+fn safe_reclamation_after_releasing_either_snapshot() {
+    let payload = |tag: u8| {
+        (0..16384)
+            .map(|i| (i as u8).wrapping_add(tag))
+            .collect::<Vec<_>>()
+    };
+    for (deleted, surviving, tag, historical_slot) in [
+        ("a", "b", 2, false),
+        ("b", "a", 1, false),
+        ("a", "b", 2, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        std::fs::File::create(&image)
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
+        let open = || {
+            LocalFileSystem::open_with_block_devices(
+                dir.path().join("meta"),
+                std::slice::from_ref(&image),
+                options(),
+                RootAuthenticationKey::demo_key(),
+            )
+            .unwrap()
+        };
+        let mut fs = open();
+        fs.create_file("/shared", 0o644).unwrap();
+        fs.write_file("/shared", 0, &payload(9)).unwrap();
+        fs.create_file("/marker", 0o644).unwrap();
+        for (name, value) in [("a", 1), ("b", 2)] {
+            fs.write_file("/marker", 0, &payload(value)).unwrap();
+            fs.sync_all().unwrap();
+            fs.create_snapshot(name).unwrap();
+        }
+        fs.write_file("/marker", 0, &payload(3)).unwrap();
+        fs.unlink("/shared").unwrap();
+        fs.sync_all().unwrap();
+        fs.tick_background_services().unwrap();
+        drop(fs);
+
+        let mut fs = open();
+        let released = fs.snapshot_summary(deleted).unwrap().source_root;
+        let slot = fs.object_keyspace().root_slot(released.slot);
+        let slot_bytes = encode_root_commit(&root_commit_from_summary(&released));
+        let raw = fs.store.pool_mut().raw_primary_store_mut();
+        assert!(raw.version_locations_of(slot).is_empty());
+        if historical_slot {
+            // Legacy slot with no current index entry but real physical history.
+            raw.put(slot, &slot_bytes).unwrap();
+            assert!(raw.delete(slot).unwrap());
+            raw.sync_all().unwrap();
+            assert!(raw.location_of(slot).is_none());
+            assert_eq!(raw.version_locations_of(slot).len(), 1);
+        }
+        fs.delete_snapshot(deleted).unwrap();
+        let released = crate::deadlist::DeadlistReleasedRoot::snapshot_or_clone(released).unwrap();
+        let candidates = fs
+            .derive_released_root_deadlist_candidates_against_local_live_roots(released)
+            .unwrap();
+        assert_eq!(candidates.candidate_keys().contains(&slot), historical_slot);
+        fs.sync_all().unwrap();
+        drop(fs);
+        let mut fs = open();
+        let compacted = fs.safe_reclaim_unprotected_objects().unwrap();
+        if historical_slot {
+            assert!(compacted.store.exact_locations_preserved);
+        } else {
+            assert!(compacted.store.tombstoned_unprotected_keys > 0);
+        }
+        drop(fs);
+
+        let mut fs = open();
+        if historical_slot {
+            let raw = fs.store.pool().raw_primary_store();
+            assert!(raw.location_of(slot).is_none());
+            let history = raw.version_locations_of(slot);
+            assert_eq!(history.len(), 1);
+            assert_eq!(raw.get_at_location(history[0]).unwrap(), slot_bytes);
+        }
+        assert_eq!(fs.read_file("/marker").unwrap(), payload(3));
+        assert!(matches!(
+            fs.lookup("/shared"),
+            Err(FileSystemError::NotFound { .. })
+        ));
+        assert!(
+            matches!(fs.snapshot_summary(deleted), Err(FileSystemError::SnapshotNotFound {name}) if name == deleted)
+        );
+        assert_eq!(
+            fs.extract_snapshot_file_from_open_pool(surviving, "/shared")
+                .unwrap(),
+            payload(9)
+        );
+        assert_eq!(
+            fs.extract_snapshot_file_from_open_pool(surviving, "/marker")
+                .unwrap(),
+            payload(tag)
+        );
+        fs.create_file("/new", 0o644).unwrap();
+        fs.write_file("/new", 0, b"after compaction").unwrap();
+        fs.sync_all().unwrap();
+        drop(fs);
+        assert_eq!(open().read_file("/new").unwrap(), b"after compaction");
+    }
+}
+
+#[test]
 fn safe_reclamation_fails_closed_and_reopens_with_retained_roots() {
     let tmp = tempfile::tempdir().unwrap();
     let image = tmp.path().join("member.img");
