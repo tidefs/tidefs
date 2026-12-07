@@ -89,8 +89,38 @@ impl SoftwareBatch<'_> {
         writer.next + if writer.recycled.is_empty() { BLOCK } else { 0 }
     }
 
-    pub(crate) fn finish(mut self) -> Result<(), Error> {
-        self.finish_with(File::sync_all)
+    pub(crate) fn publish(mut self, roots: RootSet) -> Result<RootStamp, Error> {
+        let writer = &self.pending.writer.session.writer;
+        if writer.member.layout.format != crate::MemberFormat::Replayable {
+            self.finish_with(File::sync_all)?;
+            return self.pending.writer.publish_root(roots);
+        }
+        let seal = writer.draft_root(roots)?;
+        let stamp = seal.stamp();
+        let reader = &writer.member;
+        // This is the only carried root leaf in a volume edit. Its bytes
+        // were authenticated by begin_edit and it may not overlap the batch.
+        reader.verify_frame(&roots.lifecycle)?;
+        let digests: Vec<_> = self
+            .pending
+            .writer
+            .session
+            .slots
+            .iter()
+            .map(|slot| {
+                (
+                    slot.submitted.placement.offset,
+                    *blake3::hash(&*slot.image).as_bytes(),
+                )
+            })
+            .collect();
+        let encoded = seal.bind(&digests);
+        let backup = reader.layout.backup();
+        // persist_software_batch writes every new frame first, and publishes
+        // neither their Join receipts nor the head before this sync and readback.
+        self.finish_with(|file| encoded.write(file, backup))?;
+        self.pending.writer.session.writer.head = Some((stamp, roots));
+        Ok(stamp)
     }
 
     fn finish_with(&mut self, sync: impl FnOnce(&File) -> io::Result<()>) -> Result<(), Error> {
@@ -134,6 +164,9 @@ impl JoinedMember {
         writer: FreshMember,
         mut port: Box<dyn crate::FileJoinPort>,
     ) -> Result<Self, Error> {
+        if writer.member.layout.format == crate::MemberFormat::Replayable {
+            return Err(Error::UnsupportedBacking);
+        }
         let mut member = Self::new(writer)?;
         port.arm(member.session.id)?;
         member.port = Some(port);
@@ -162,7 +195,9 @@ impl JoinedMember {
         // the held chain and verifies the volume before returning its receipt.
         let plain_local = matches!(
             self.reader().layout.format,
-            crate::MemberFormat::AppendOnly | crate::MemberFormat::Reclaimable
+            crate::MemberFormat::AppendOnly
+                | crate::MemberFormat::Reclaimable
+                | crate::MemberFormat::Replayable
         );
         include!("held_needs_sync.inc");
         Ok(())

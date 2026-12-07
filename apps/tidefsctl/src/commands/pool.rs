@@ -87,6 +87,9 @@ pub enum PoolCommand {
         /// Use a new reclaimable member permitting live slot reuse; never converts existing files.
         #[arg(long, requires = "canonical_member")]
         reclaimable: bool,
+        /// Use the replayable local software root window on a new member only.
+        #[arg(long, requires = "canonical_member", conflicts_with_all = ["reclaimable", "external_volume", "external_pack_slots"])]
+        replayable: bool,
         /// New single-pack member for volumes with an authoritative local pack.
         #[arg(long, requires = "canonical_member", conflicts_with = "reclaimable")]
         external_volume: bool,
@@ -501,6 +504,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             canonical_member,
             member_bytes,
             reclaimable,
+            replayable,
             external_volume,
             external_pack_slots,
         } => {
@@ -512,6 +516,7 @@ pub fn handle_pool(cmd: PoolCommand) {
                     &devices,
                     member_bytes.expect("required by clap"),
                     reclaimable,
+                    replayable,
                     external_volume,
                     external_pack_slots,
                     json,
@@ -2720,6 +2725,7 @@ fn create_canonical_member(
     devices: &[PathBuf],
     size: u64,
     reclaimable: bool,
+    replayable: bool,
     external_volume: bool,
     external_pack_slots: Option<u8>,
     json: bool,
@@ -2734,6 +2740,8 @@ fn create_canonical_member(
     };
     let create = if external_volume {
         LocalPool::create_external_volume_member
+    } else if replayable {
+        LocalPool::create_replayable
     } else if reclaimable {
         LocalPool::create_reclaimable
     } else {

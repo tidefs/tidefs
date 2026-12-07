@@ -6,6 +6,10 @@ use tidefs_canonical_frame::{
     DatasetId, FrameKey, FrameRef, Kind, ObjectId, FRAME_BYTES, MAX_PAYLOAD,
 };
 
+#[path = "root_redo.rs"]
+mod redo;
+pub(super) use redo::Seal;
+
 type Sector = [u8; FRAME_BYTES];
 const CHECKSUM: usize = FRAME_BYTES - 32;
 const REF_START: usize = 136;
@@ -183,6 +187,7 @@ pub(super) struct RetainedRoots {
     mirrors: [Option<Record>; 2],
     pub roots: Vec<RecoveredRoot>,
     pub pairs: [RootPair; 2],
+    redo: Option<redo::Scan>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WitnessGoal {
@@ -397,13 +402,20 @@ impl FreshMember {
     /// Publish three already-stable metadata frames. The caller owns validation
     /// of their tree-specific contents and the durability of any children.
     pub fn publish_root(&mut self, roots: RootSet) -> Result<RootStamp, Error> {
+        if self.member.layout.format == super::MemberFormat::Replayable {
+            let seal = self.draft_root(roots)?;
+            self.fenced = true;
+            for p in roots.refs() {
+                self.member.verify_frame(&p)?;
+            }
+            seal.write(&self.member, &[])?;
+            self.head = Some((seal.stamp(), roots));
+            self.fenced = false;
+            return Ok(seal.stamp());
+        }
         self.publish_using(roots, store_copy)
     }
-    fn publish_using(
-        &mut self,
-        roots: RootSet,
-        mut store: impl FnMut(&File, u64, &Sector) -> Result<(), Error>,
-    ) -> Result<RootStamp, Error> {
+    pub(super) fn draft_root(&self, roots: RootSet) -> Result<Seal, Error> {
         self.require_writer()?;
         let (generation, parent) = match self.head {
             None => (NonZeroU64::MIN, [0; 32]),
@@ -422,11 +434,23 @@ impl FreshMember {
         if roots.refs().iter().any(|p| p.offset >= self.next) {
             return Err(Error::InvalidRoot);
         }
+        Ok(Seal {
+            bytes: encode(self.member.identity, generation, parent, roots),
+        })
+    }
+    fn publish_using(
+        &mut self,
+        roots: RootSet,
+        mut store: impl FnMut(&File, u64, &Sector) -> Result<(), Error>,
+    ) -> Result<RootStamp, Error> {
+        self.require_writer()?;
+        let seal = self.draft_root(roots)?;
+        let generation = seal.stamp().generation;
         self.fenced = true;
         for p in roots.refs() {
             self.member.read_frame(&p)?;
         }
-        let bytes = encode(self.member.identity, generation, parent, roots);
+        let bytes = seal.bytes;
         let offset = slot_offset(generation.get());
         let backup = self.member.layout.backup() + offset;
         let stamp = RootStamp {
@@ -450,6 +474,9 @@ impl MemberReader {
     /// the predecessor's primary before rotating its backup. No generation
     /// or graph is invented by either copy.
     pub(super) fn prepare_takeover(&self, scan: &RetainedRoots) -> Result<(), Error> {
+        if let Some(redo) = &scan.redo {
+            return redo.prepare(self);
+        }
         let mut roots = scan.roots.iter().rev();
         let tip = roots.next().ok_or(Error::NoPublishedRoot)?;
         self.ensure_witnesses(*tip, scan, WitnessGoal::TakeoverTip)?;
@@ -459,6 +486,9 @@ impl MemberReader {
         Ok(())
     }
     pub(super) fn repair_missing(&self, scan: &RetainedRoots) -> Result<usize, Error> {
+        if let Some(redo) = &scan.redo {
+            return redo.repair(self);
+        }
         // Preflight every parity before writing either one. Two valid unequal
         // records may describe interrupted publication; neither is damage.
         let count = scan
@@ -547,6 +577,9 @@ impl MemberReader {
     }
 
     pub(super) fn retained_roots(&self, minimum: u64) -> Result<RetainedRoots, Error> {
+        if self.layout.format == super::MemberFormat::Replayable {
+            return redo::scan(self, minimum);
+        }
         let mut records = Vec::with_capacity(4);
         let mut mirrors = [None; 2];
         let mut repair_plan = Ok(0);
@@ -588,6 +621,7 @@ impl MemberReader {
             mirrors,
             roots: records.into_iter().map(|r| r.root).collect(),
             pairs,
+            redo: None,
         })
     }
 }

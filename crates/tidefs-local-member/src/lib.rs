@@ -323,6 +323,7 @@ impl std::error::Error for Error {
 pub enum MemberFormat {
     AppendOnly,
     Reclaimable,
+    Replayable,
     ExternalVolume,
     PackBank,
 }
@@ -331,6 +332,7 @@ impl MemberFormat {
         match self {
             Self::AppendOnly => "canonical-member-append-only",
             Self::Reclaimable => "canonical-member-reclaimable",
+            Self::Replayable => "canonical-member-replayable",
             Self::ExternalVolume => "canonical-member-external-pack",
             Self::PackBank => "canonical-member-pack-bank",
         }
@@ -338,7 +340,7 @@ impl MemberFormat {
     pub fn supports_reuse(self) -> bool {
         matches!(
             self,
-            Self::Reclaimable | Self::ExternalVolume | Self::PackBank
+            Self::Reclaimable | Self::Replayable | Self::ExternalVolume | Self::PackBank
         )
     }
 }
@@ -422,6 +424,7 @@ fn identity_label(id: MemberIdentity, layout: Layout) -> [u8; FRAME_BYTES] {
     label[8..16].copy_from_slice(&member_profile::encode(
         layout.format.supports_reuse(),
         layout.pack_slots(),
+        layout.format == MemberFormat::Replayable,
     ));
     label[16..32].copy_from_slice(&id.pool);
     label[32..48].copy_from_slice(&id.member);
@@ -445,10 +448,11 @@ fn read_labels(
     // Re-encode even during discovery: two identical sectors need not be
     // valid labels, belong to this format, or describe the opened file size.
     layout.format = match member_profile::decode(bytes[8..16].try_into().unwrap()) {
-        Some((false, 0)) => MemberFormat::AppendOnly,
-        Some((true, 0)) => MemberFormat::Reclaimable,
-        Some((true, 1)) => MemberFormat::ExternalVolume,
-        Some((true, slots)) => {
+        Some((false, 0, false)) => MemberFormat::AppendOnly,
+        Some((true, 0, false)) => MemberFormat::Reclaimable,
+        Some((true, 1, false)) => MemberFormat::ExternalVolume,
+        Some((true, 0, true)) => MemberFormat::Replayable,
+        Some((true, slots, false)) => {
             layout.bank_slots = slots;
             MemberFormat::PackBank
         }

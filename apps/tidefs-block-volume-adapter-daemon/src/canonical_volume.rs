@@ -16,6 +16,7 @@ pub struct CanonicalVolumeBackend {
     _reclaim: Option<tidefs_local_member::ReclaimWorker>,
     volume: Volume,
     geometry: BlockDeviceGeometry,
+    writes_through: bool,
 }
 impl CanonicalVolumeBackend {
     pub fn open(
@@ -46,6 +47,8 @@ impl CanonicalVolumeBackend {
         )
         .map_err(map)?;
         let mut backend = Self::new(Volume::Writer(v), count);
+        let writes_through = backend.writer()?.writes_through();
+        backend.writes_through = writes_through;
         backend._reclaim = worker;
         Ok(backend)
     }
@@ -80,6 +83,7 @@ impl CanonicalVolumeBackend {
             },
             volume,
             _reclaim: None,
+            writes_through: false,
         }
     }
     fn writer(&self) -> Result<MutexGuard<'_, AttachedVolume>, BackendError> {
@@ -167,6 +171,9 @@ fn data_error(e: Error) -> BackendError {
 impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
     fn is_read_only(&self) -> bool {
         matches!(self.volume, Volume::Reader(_))
+    }
+    fn writes_through(&self) -> bool {
+        self.writes_through
     }
     fn fresh_only_max_io(&self) -> Option<u32> {
         Some(AttachedVolume::MAX_IO_BYTES as u32)

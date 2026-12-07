@@ -613,6 +613,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                 backend.is_read_only(),
                             )
                         {
+                            if backend.writes_through() {
+                                parameter_report.params.basic.attrs &= !tidefs_ublk_abi::UBLK_ATTR_VOLATILE_CACHE;
+                            }
                             if let Some(bytes) = fixed {
                                 parameter_report.params.basic.max_sectors = bytes / 512;
                                 parameter_report.params.basic.chunk_sectors = 0;

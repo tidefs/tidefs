@@ -876,6 +876,15 @@ impl LocalPool {
             JoinedMember::new,
         )
     }
+    pub fn create_replayable(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
+        Self::create_using(
+            path,
+            id,
+            size,
+            crate::MemberFormat::Replayable,
+            JoinedMember::new,
+        )
+    }
     pub fn create_external_volume_member(
         path: &Path,
         id: MemberIdentity,
@@ -1423,8 +1432,7 @@ impl LocalPool {
             )?;
             let free = encode_allocator(batch.allocator_frontier(), layout)?;
             let allocator = batch.stage(PoolTree::Allocator.key(pool, g), &free)?;
-            batch.finish()?;
-            let stamp = self.member.publish_root(RootSet {
+            let stamp = batch.publish(RootSet {
                 catalog,
                 lifecycle,
                 allocator,
@@ -1650,6 +1658,10 @@ impl AttachedVolume {
             },
             geometry,
         ))
+    }
+    /// Only the plain, software-owned redo profile opts into Linux write-through.
+    pub fn writes_through(&self) -> bool {
+        self.owner.format() == crate::MemberFormat::Replayable
     }
     pub fn capacity(&self) -> u64 {
         self.capacity

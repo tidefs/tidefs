@@ -155,6 +155,11 @@ pub trait BlockVolumeStorageBackend {
     fn fresh_only_max_io(&self) -> Option<u32> {
         None
     }
+    /// Every successful mutating request is already power-loss durable.
+    /// A Linux write-through device needs no separate flush for those writes.
+    fn writes_through(&self) -> bool {
+        false
+    }
     /// Maintain any external writer authority while the ublk owner is live.
     /// Implementations must fence their data path before returning an error.
     fn maintain_writer_authority(&mut self) -> Result<(), BackendError> {
