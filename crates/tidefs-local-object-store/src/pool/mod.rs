@@ -8659,6 +8659,66 @@ impl Pool {
         self.get_with_current_receipt_from_indices(class, key, &indices)
     }
 
+    /// Check whether a strictly read current receipt still authorizes a
+    /// chunk named by an older, authenticated filesystem manifest. Only the
+    /// recovery-only owner reopening the predecessor topology may use this
+    /// bridge: a newer generation alone does not establish payload identity.
+    pub fn missing_rebuild_preserves_read_generation(
+        &self,
+        current: &PlacementReceipt,
+        expected_generation: u64,
+    ) -> Result<bool> {
+        let Some(evidence) = self
+            .predecessor_replacement_resume_evidence()
+            .filter(|evidence| !evidence.old_member_present)
+        else {
+            return Ok(false);
+        };
+        let [survivor_index] = self.device_label_indices.as_slice() else {
+            return Ok(false);
+        };
+        let survivor_guid = self.device_guids[0];
+        let matches_mirror = |receipt: &PlacementReceipt, peer_guid| {
+            receipt.policy == (PoolRedundancyPolicy::Replicated { copies: 2 })
+                && receipt.targets.len() == 2
+                && receipt.targets.iter().any(|target| {
+                    target.device_guid == survivor_guid && target.device_index == *survivor_index
+                })
+                && receipt.targets.iter().any(|target| {
+                    target.device_guid == peer_guid
+                        && target.device_index as usize == evidence.device_index
+                })
+        };
+        if expected_generation == 0
+            || current.generation <= expected_generation
+            || current.epoch != evidence.topology_epoch
+            || !matches_mirror(current, evidence.new_device_guid)
+        {
+            return Ok(false);
+        }
+
+        let store = self.devices[0].store();
+        let receipt_key = placement_receipt_object_key(current.object_key);
+        for location in store.version_locations_of(receipt_key) {
+            let bytes = store.get_at_location(location)?;
+            let predecessor =
+                PlacementReceipt::decode(&bytes).ok_or(StoreError::InvalidOptions {
+                    reason: "missing-member rebuild found a corrupt historical placement receipt",
+                })?;
+            if predecessor.generation != expected_generation {
+                continue;
+            }
+            validate_strict_receipt_structure(&predecessor)?;
+            self.ensure_receipt_replay_authority(&predecessor)?;
+            return Ok(predecessor.object_key == current.object_key
+                && predecessor.epoch <= self.placement_epoch
+                && matches_mirror(&predecessor, evidence.old_device_guid)
+                && predecessor.payload_len == current.payload_len
+                && predecessor.payload_digest == current.payload_digest);
+        }
+        Ok(false)
+    }
+
     fn rebuild_has_detached_fenced_predecessor(&self, fenced_guid: [u8; 16]) -> bool {
         self.missing_member_rebuild_only
             && self.missing_member_rebuild_active

@@ -793,7 +793,11 @@ impl<'a> MountedContentReadAuthority<'a> {
                     object_key: key,
                     expected_generation,
                 })?;
-        if receipt.generation != expected_generation {
+        if receipt.generation != expected_generation
+            && !self
+                .pool
+                .missing_rebuild_preserves_read_generation(&receipt, expected_generation)?
+        {
             return Err(FileSystemError::ReceiptAuthorityStale {
                 object_key: key,
                 expected_generation,
