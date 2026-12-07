@@ -3804,7 +3804,6 @@ dependencies = [
  "tempfile",
  "tidefs-background-scheduler",
  "tidefs-checksum-tree",
- "tidefs-durability-layout",
  "tidefs-erasure-coding",
  "tidefs-local-object-store",
  "tidefs-locator-table",

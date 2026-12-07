@@ -22,7 +22,6 @@ tidefs-types-incremental-job-core = { workspace = true, optional = true }
 tidefs-erasure-coding = { workspace = true, optional = true }
 tidefs-checksum-tree = { workspace = true }
 tidefs-types-reclaim-queue-core = { workspace = true, optional = true }
-tidefs-durability-layout = { workspace = true, optional = true }
 tidefs-verification-engine = { workspace = true, optional = true }
 tidefs-replication-model = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
@@ -37,7 +36,6 @@ distributed-repair = [
     "dep:tidefs-types-incremental-job-core",
     "dep:tidefs-erasure-coding",
     "dep:tidefs-types-reclaim-queue-core",
-    "dep:tidefs-durability-layout",
     "dep:tidefs-verification-engine",
     "dep:tidefs-replication-model",
     "dep:serde",
@@ -52,7 +50,6 @@ tidefs-locator-table = { workspace = true }
 tidefs-types-incremental-job-core = { workspace = true }
 tidefs-erasure-coding = { workspace = true }
 tidefs-types-reclaim-queue-core = { workspace = true }
-tidefs-durability-layout = { workspace = true }
 tidefs-verification-engine = { workspace = true }
 tidefs-replication-model = { workspace = true }
 serde = { version = "1", features = ["derive"] }

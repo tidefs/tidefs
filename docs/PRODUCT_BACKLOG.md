@@ -1770,8 +1770,8 @@ of the journal or Pool write-path changes.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused scrub repair scheduler and its
-direct durability-layout dependency. Keep the existing scrub-to-repair path.
+Removed the unused scrub repair scheduler and its direct durability-layout
+dependency. Existing repair admission and execution are unchanged.
 
 Removed the unused scrub token-bucket limiter. Scheduler budgets and cursor
 behavior are unchanged.

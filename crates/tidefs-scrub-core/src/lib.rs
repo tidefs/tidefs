@@ -23,8 +23,6 @@ pub mod multi_node_scrub;
 pub mod object_scanner;
 #[cfg(any(feature = "distributed-repair", test))]
 pub mod repair_scheduling;
-#[cfg(any(feature = "distributed-repair", test))]
-pub mod scheduler;
 pub mod scrub_ledger;
 #[cfg(any(feature = "distributed-repair", test))]
 pub mod scrub_repair;
