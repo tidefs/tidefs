@@ -732,7 +732,6 @@ struct DataCacheInvalidationState {
     dataset_generation: u64,
     inode_generations: BTreeMap<u64, u64>,
     range_fences: BTreeMap<u64, Vec<DataCacheRangeFence>>,
-    read_cache_generations: BTreeMap<u64, u64>,
 }
 
 impl DataCacheInvalidationState {
@@ -747,7 +746,6 @@ impl DataCacheInvalidationState {
         let generation = self.next_generation();
         self.inode_generations.insert(ino, generation);
         self.range_fences.remove(&ino);
-        self.read_cache_generations.remove(&ino);
         generation
     }
 
@@ -756,7 +754,6 @@ impl DataCacheInvalidationState {
         self.dataset_generation = generation;
         self.inode_generations.clear();
         self.range_fences.clear();
-        self.read_cache_generations.clear();
         generation
     }
 
@@ -780,7 +777,6 @@ impl DataCacheInvalidationState {
             self.inode_generations.insert(ino, generation);
             self.range_fences.remove(&ino);
         }
-        self.read_cache_generations.remove(&ino);
         generation
     }
 
@@ -819,21 +815,6 @@ impl DataCacheInvalidationState {
         snapshot: DataCacheGenerationSnapshot,
     ) -> bool {
         snapshot.generation >= self.current_generation(ino, offset, length)
-    }
-
-    fn record_read_cache_fill(&mut self, ino: u64, snapshot: DataCacheGenerationSnapshot) {
-        self.read_cache_generations.insert(ino, snapshot.generation);
-    }
-
-    fn read_cache_allows_range(&self, ino: u64, offset: u64, length: u64) -> bool {
-        self.read_cache_generations
-            .get(&ino)
-            .copied()
-            .is_some_and(|generation| generation >= self.current_generation(ino, offset, length))
-    }
-
-    fn forget_read_cache_fill(&mut self, ino: u64) {
-        self.read_cache_generations.remove(&ino);
     }
 }
 
@@ -3139,6 +3120,7 @@ pub struct FuseVfsAdapter {
     /// When true, reply to opens with FOPEN_DIRECT_IO so reads and writes
     /// always cross the daemon boundary.
     force_direct_io: bool,
+    retain_local_read_cache: bool,
     /// Atime update policy: StrictAtime, RelativeAtime (default), or NoAtime.
     timestamp_policy: TimestampPolicy,
     /// Suppress automatic atime updates for directory lookup/read access.
@@ -3241,6 +3223,7 @@ impl FuseVfsAdapter {
             writeback_range_tracker: None,
             force_sync_writes: false,
             force_direct_io: false,
+            retain_local_read_cache: false,
             timestamp_policy,
             suppress_dir_atime: false,
             notifier: notifier.clone(),
@@ -3503,6 +3486,12 @@ impl FuseVfsAdapter {
     #[must_use]
     pub fn with_force_sync_writes(mut self) -> Self {
         self.force_sync_writes = true;
+        self
+    }
+
+    /// Reuse bounded daemon read entries across clean local read-only closes.
+    pub(crate) fn with_local_read_cache_retention(mut self) -> Self {
+        self.retain_local_read_cache = true;
         self
     }
 
@@ -3998,32 +3987,10 @@ impl FuseVfsAdapter {
             .snapshot_allows_range(ino, offset, length, snapshot)
     }
 
-    fn read_cache_hit_still_current(&self, ino: u64, offset: u64, length: u64) -> bool {
-        self.data_cache_invalidations
-            .lock()
-            .unwrap()
-            .read_cache_allows_range(ino, offset, length)
-    }
-
-    fn forget_read_cache_generation(&self, ino: u64) {
-        self.data_cache_invalidations
-            .lock()
-            .unwrap()
-            .forget_read_cache_fill(ino);
-    }
-
     fn invalidate_read_cache_entry(&self, ino: u64) {
         if let Ok(mut cache) = self.page_cache.lock() {
             cache.invalidate(ino);
         }
-        self.forget_read_cache_generation(ino);
-    }
-
-    fn record_read_cache_fill(&self, ino: u64, snapshot: DataCacheGenerationSnapshot) {
-        self.data_cache_invalidations
-            .lock()
-            .unwrap()
-            .record_read_cache_fill(ino, snapshot);
     }
 
     /// Best-effort kernel dentry invalidation with inotify notification
@@ -5611,6 +5578,13 @@ impl FuseVfsAdapter {
         .unwrap()
         {
             Ok((attr, fh)) => {
+                if engine_open_flags & libc::O_TRUNC as u32 != 0 {
+                    self.invalidate_daemon_caches_after_engine_data_mutation(
+                        attr.inode_id.get(),
+                        0,
+                        u64::MAX,
+                    );
+                }
                 self.record_dentry_child_mutation(parent, name);
                 self.dentry_invalidations
                     .lock()
@@ -5709,20 +5683,14 @@ impl FuseVfsAdapter {
         // volume adapter if available) and fills the cache after.
 
         if !fuse_direct_io && !writeback_write_only_cache_fill {
-            if self.read_cache_hit_still_current(ino, plan.offset, u64::from(plan.size)) {
-                let cached = self
-                    .page_cache
-                    .lock()
-                    .ok()
-                    .and_then(|cache| cache.get_range(ino, plan.offset, plan.size));
-                if let Some(data) = cached {
-                    if !data.is_empty() {
-                        self.finish_successful_read_atime(ino, ctx);
-                    }
-                    return Ok(data);
+            let cached = self.page_cache.lock().ok().and_then(|cache| {
+                cache.get_range(ino, plan.offset, plan.size, read_snapshot.generation)
+            });
+            if let Some(data) = cached {
+                if !data.is_empty() {
+                    self.finish_successful_read_atime(ino, ctx);
                 }
-            } else {
-                self.invalidate_read_cache_entry(ino);
+                return Ok(data);
             }
         }
 
@@ -5844,8 +5812,7 @@ impl FuseVfsAdapter {
                     {
                         if let Ok(mut cache) = self.page_cache.lock() {
                             if cache.can_admit_len(engine_data.len()) {
-                                cache.insert(ino, engine_data.clone());
-                                self.record_read_cache_fill(ino, read_snapshot);
+                                cache.insert(ino, engine_data.clone(), read_snapshot.generation);
                             }
                             drop(cache);
                         }
@@ -8130,14 +8097,19 @@ impl FuseVfsAdapter {
             }
         }
 
-        // Check whether the kernel wants to preserve cached data.
-        // FOPEN_KEEP_CACHE means the adapter's read cache should NOT be
-        // invalidated on close. Without it, evict stale cached data.
+        // Preserve the existing kernel writeback-cache policy. The local
+        // read-only exception below retains daemon entries, not kernel pages.
         let (keep_cache, release_read_open_flags) = {
             let fht = self.file_handles.lock().unwrap();
             match fht.handles.get(&fh) {
                 Some(handle) => (
-                    (handle.fuse_open_flags & fuser::consts::FOPEN_KEEP_CACHE) != 0,
+                    (handle.fuse_open_flags & fuser::consts::FOPEN_KEEP_CACHE) != 0
+                        || (self.retain_local_read_cache
+                            && !self.writeback_cache_enabled
+                            && self.timestamp_policy == TimestampPolicy::NoAtime
+                            && (handle.fuse_open_flags & fuser::consts::FOPEN_DIRECT_IO) == 0
+                            && (handle.engine_handle.open_flags & libc::O_ACCMODE as u32)
+                                == libc::O_RDONLY as u32),
                     Some(handle.engine_handle.open_flags),
                 ),
                 None => (false, None),
@@ -8154,7 +8126,7 @@ impl FuseVfsAdapter {
             .unwrap()
             .remove_for_file_handle(ino, fh);
 
-        // Invalidate the page cache unless the kernel asked to keep it.
+        // Retained daemon entries still have to pass each read's generation check.
         if !keep_cache {
             self.invalidate_read_cache_entry(ino);
         }
@@ -8780,7 +8752,11 @@ impl FuseVfsAdapter {
                 acl.as_deref(),
                 &mount_identity,
             )?;
-            e.open(InodeId::new(ino), engine_open_flags, ctx)?
+            let handle = e.open(InodeId::new(ino), engine_open_flags, ctx)?;
+            if engine_open_flags & libc::O_TRUNC as u32 != 0 {
+                self.invalidate_daemon_caches_after_engine_data_mutation(ino, 0, u64::MAX);
+            }
+            handle
         };
         let (adapter_fh, fuse_flags) = {
             let mut handles = self.file_handles.lock().unwrap();
@@ -12192,7 +12168,7 @@ mod tests {
 
         // Verify the read cache contains the file data
         let page_cache = fixture.adapter.page_cache.lock().unwrap();
-        let cached = page_cache.get_range(inode.get(), 0, size);
+        let cached = page_cache.get_range(inode.get(), 0, size, 0);
         assert_eq!(
             cached,
             Some(payload.to_vec()),
@@ -17975,14 +17951,14 @@ mod tests {
             .page_cache
             .lock()
             .unwrap()
-            .insert(ino, b"abcdef".to_vec());
+            .insert(ino, b"abcdef".to_vec(), 0);
         assert_eq!(
             fixture
                 .adapter
                 .page_cache
                 .lock()
                 .unwrap()
-                .get_range(ino, 0, 6),
+                .get_range(ino, 0, 6, 0),
             Some(b"abcdef".to_vec())
         );
 
@@ -18004,7 +17980,7 @@ mod tests {
                 .page_cache
                 .lock()
                 .unwrap()
-                .get_range(ino, 0, 6),
+                .get_range(ino, 0, 6, 0),
             None
         );
         assert!(
@@ -20690,7 +20666,7 @@ mod tests {
         {
             let cache = fixture.adapter.page_cache.lock().unwrap();
             assert!(
-                cache.get_range(inode.get(), 0, 512).is_some(),
+                cache.get_range(inode.get(), 0, 512, 0).is_some(),
                 "cache should contain data after first read"
             );
         }
@@ -20738,6 +20714,8 @@ mod tests {
     fn vfs_adapter_cache_flags_default_handle_uses_page_cache() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();
+        let payload = b"default-cache-test-data";
+        let size = payload.len() as u32;
         let (inode, adapter_fh, _efh) = create_adapter_file_handle(
             &fixture.adapter,
             &ctx,
@@ -20749,28 +20727,110 @@ mod tests {
             let efh = engine
                 .open(inode, libc::O_RDWR as u32, &ctx)
                 .expect("open for write");
-            engine
-                .write(&efh, 0, b"default-cache-test-data", &ctx)
-                .expect("write data");
+            engine.write(&efh, 0, payload, &ctx).expect("write data");
         }
 
         let data1 = fixture
             .adapter
-            .dispatch_read(&ctx, inode.get(), adapter_fh, 0, 22, None)
+            .dispatch_read(&ctx, inode.get(), adapter_fh, 0, size, None)
             .expect("first read");
-        assert_eq!(data1, b"default-cache-test-data");
+        assert_eq!(data1, payload);
 
         let data2 = fixture
             .adapter
-            .dispatch_read(&ctx, inode.get(), adapter_fh, 0, 22, None)
+            .dispatch_read(&ctx, inode.get(), adapter_fh, 0, size, None)
             .expect("second read");
-        assert_eq!(data2, b"default-cache-test-data");
+        assert_eq!(data2, payload);
+    }
+
+    #[test]
+    fn vfs_adapter_cache_flags_local_reader_retains_only_daemon_data() {
+        let mut fixture = adapter_fixture();
+        fixture.adapter.retain_local_read_cache = true;
+        fixture.adapter.timestamp_policy = TimestampPolicy::NoAtime;
+        let ctx = root_ctx();
+        let (inode, writer, _) = create_adapter_file_handle(
+            &fixture.adapter,
+            &ctx,
+            b"retained-read.txt",
+            libc::O_RDWR as u32,
+        );
+        let ino = inode.get();
+        fixture
+            .adapter
+            .dispatch_write(&ctx, ino, writer, 0, b"old!", 0)
+            .unwrap();
+        fixture
+            .adapter
+            .dispatch_flush(&ctx, ino, writer, 0)
+            .unwrap();
+        fixture
+            .adapter
+            .dispatch_release(ino, writer, 0, None, false)
+            .unwrap();
+        let read = fixture
+            .adapter
+            .dispatch_open_entry(&ctx, ino, libc::O_RDONLY as u32)
+            .unwrap();
+        assert_eq!(read.open_flags & fuser::consts::FOPEN_KEEP_CACHE, 0);
+        assert_eq!(
+            fixture
+                .adapter
+                .dispatch_read(&ctx, ino, read.adapter_fh, 0, 4, None)
+                .unwrap(),
+            b"old!"
+        );
+        fixture
+            .adapter
+            .dispatch_release(ino, read.adapter_fh, 0, None, false)
+            .unwrap();
+        assert_eq!(
+            fixture
+                .adapter
+                .page_cache
+                .lock()
+                .unwrap()
+                .get_range(ino, 0, 4, 0),
+            Some(b"old!".to_vec())
+        );
+        let write = fixture
+            .adapter
+            .dispatch_open_entry(&ctx, ino, libc::O_WRONLY as u32)
+            .unwrap();
+        fixture
+            .adapter
+            .dispatch_write(&ctx, ino, write.adapter_fh, 0, b"new!", 0)
+            .unwrap();
+        assert!(fixture
+            .adapter
+            .page_cache
+            .lock()
+            .unwrap()
+            .get_range(ino, 0, 4, 0)
+            .is_none());
+        fixture
+            .adapter
+            .dispatch_release(ino, write.adapter_fh, 0, None, false)
+            .unwrap();
+        let read = fixture
+            .adapter
+            .dispatch_open_entry(&ctx, ino, libc::O_RDONLY as u32)
+            .unwrap();
+        assert_eq!(
+            fixture
+                .adapter
+                .dispatch_read(&ctx, ino, read.adapter_fh, 0, 4, None)
+                .unwrap(),
+            b"new!"
+        );
     }
 
     #[test]
     fn vfs_adapter_cache_flags_release_without_keep_cache_invalidates_page_cache() {
         let mut fixture = adapter_fixture();
         let ctx = root_ctx();
+        let payload = b"release-inval-test";
+        let size = payload.len() as u32;
         let (inode, adapter_fh, _efh) = create_adapter_file_handle(
             &fixture.adapter,
             &ctx,
@@ -20782,20 +20842,18 @@ mod tests {
             let efh = engine
                 .open(inode, libc::O_RDWR as u32, &ctx)
                 .expect("open for write");
-            engine
-                .write(&efh, 0, b"release-inval-test", &ctx)
-                .expect("write data");
+            engine.write(&efh, 0, payload, &ctx).expect("write data");
         }
 
         let _ = fixture
             .adapter
-            .dispatch_read(&ctx, inode.get(), adapter_fh, 0, 17, None)
+            .dispatch_read(&ctx, inode.get(), adapter_fh, 0, size, None)
             .expect("read to fill cache");
 
         {
             let cache = fixture.adapter.page_cache.lock().unwrap();
             assert!(
-                cache.get_range(inode.get(), 0, 17).is_some(),
+                cache.get_range(inode.get(), 0, size, 0).is_some(),
                 "cache should contain data before release"
             );
         }
@@ -20808,7 +20866,7 @@ mod tests {
         {
             let cache = fixture.adapter.page_cache.lock().unwrap();
             assert!(
-                cache.get_range(inode.get(), 0, 17).is_none(),
+                cache.get_range(inode.get(), 0, size, 0).is_none(),
                 "cache should be invalidated after release without keep_cache"
             );
         }
@@ -20859,7 +20917,7 @@ mod tests {
         {
             let cache = fixture.adapter.page_cache.lock().unwrap();
             assert!(
-                cache.get_range(inode.get(), 0, 14).is_some(),
+                cache.get_range(inode.get(), 0, 14, 0).is_some(),
                 "cache should contain data before release"
             );
         }
@@ -20872,7 +20930,7 @@ mod tests {
         {
             let cache = fixture.adapter.page_cache.lock().unwrap();
             assert!(
-                cache.get_range(inode.get(), 0, 14).is_some(),
+                cache.get_range(inode.get(), 0, 14, 0).is_some(),
                 "cache should be preserved after release with keep_cache"
             );
         }
@@ -40633,9 +40691,8 @@ mod tests {
 
         {
             let mut cache = fixture.adapter.page_cache.lock().unwrap();
-            cache.insert(ino, original.clone());
+            cache.insert(ino, original.clone(), stale_snapshot.generation);
         }
-        fixture.adapter.record_read_cache_fill(ino, stale_snapshot);
 
         let after = fixture
             .adapter
@@ -41185,9 +41242,8 @@ mod tests {
 
         {
             let mut cache = fixture.adapter.page_cache.lock().unwrap();
-            cache.insert(ino, original.clone());
+            cache.insert(ino, original.clone(), stale_snapshot.generation);
         }
-        fixture.adapter.record_read_cache_fill(ino, stale_snapshot);
 
         let after = fixture
             .adapter
