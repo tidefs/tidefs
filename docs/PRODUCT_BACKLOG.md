@@ -217,6 +217,12 @@ Each row names a concrete concern to check against current `master` before doing
 
 ### Local pool lifecycle, retention and jobs
 
+**Taken — session five:** make ordinary local filesystem snapshot rollback
+safe against a live FUSE mount and verify the restored state on fresh reopen.
+Scope: `tidefsctl snapshot rollback`, the local rollback owner boundary, and
+its mounted check. This does not claim dataset naming or mount defaults,
+snapshot client cleanup, volume restore, or physical reuse.
+
 **Taken — local operator delivery:** expose the root filesystem under the
 bare pool name, preserve hierarchical dataset names, and mount newly created
 filesystems by default with the option to leave them unmounted. This covers
