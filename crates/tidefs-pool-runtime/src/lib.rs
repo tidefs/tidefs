@@ -3700,6 +3700,36 @@ mod tests {
     }
 
     #[test]
+    fn pool_root_binds_member_append_end_and_refuses_unrecoverable_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "vol", 7);
+        assert_eq!(owner.root.member_append_ends.len(), 1);
+        let expected = owner.root.member_append_ends.clone();
+        let owner = reopen(owner);
+        assert_eq!(owner.root.member_append_ends, expected);
+        let mut invalid = owner.root.clone();
+        *invalid.member_append_ends.values_mut().next().unwrap() = u64::MAX;
+        let mut pool = owner.pool;
+        pool.put(
+            DeviceIoClass::Data,
+            canonical_pool_root_key(),
+            &encode_pool_root(&invalid),
+        )
+        .unwrap();
+        pool.sync_all().unwrap();
+        let config = pool.config().clone();
+        drop(pool);
+        let pool = Pool::open(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
+        assert!(matches!(
+            PoolRuntime::open(pool),
+            Err(PoolRuntimeError::Store(StoreError::InvalidOptions {
+                reason: "committed Pool root references bytes outside the recovered member prefix"
+            }))
+        ));
+    }
+
+    #[test]
     fn filesystem_destroy_atomically_removes_catalog_and_typed_root() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
