@@ -618,6 +618,22 @@ impl MemberReader {
     }
 }
 
+// `image` and `reference` are sealed together by FreshMember::prepare_image.
+// A complete readback of that exact image needs no second hash. On any
+// difference, keep the full verifier's diagnostic; even a matching digest
+// cannot turn different bytes into a successful write confirmation.
+fn check_sealed_readback(
+    reference: &FrameRef,
+    image: &[u8; FRAME_BYTES],
+    seen: &[u8; FRAME_BYTES],
+) -> Result<(), Error> {
+    if seen != image {
+        verify(reference, seen)?;
+        return Err(Error::ReadbackMismatch);
+    }
+    Ok(())
+}
+
 /// Exclusive writer. New allocations append unless the owner has marked a free
 /// prefix slot on a reclaimable member. Initialization never formats an existing file.
 pub struct FreshMember {

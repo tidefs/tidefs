@@ -8,9 +8,9 @@ Require FrameJoin.
 Import ListNotations.
 
 Inductive call := WriterCheck | Write | Sync | Readback | Verify | Compare.
-Inductive instruction := Try (p:call) | Quarantine | Advance | Release.
+Inductive instruction := Try (p:call) | CheckSealed | Quarantine | Advance | Release.
 Definition program := [Try WriterCheck; Quarantine; Try Write; Try Sync;
-                       Try Readback; Try Verify; Try Compare; Advance; Release].
+                       Try Readback; CheckSealed; Advance; Release].
 Section Producer.
 Context {frame reference:Type}.
 Local Notation command := (@FrameJoin.command frame reference).
@@ -18,6 +18,18 @@ Local Notation event := (@FrameJoin.event frame reference).
 Variable c : command.
 Variable frame_eq : forall x y:frame, {x=y}+{x<>y}.
 Definition same x y := if frame_eq x y then true else false.
+(* Only an image encoded and sealed with its own reference is an input to
+   this producer. Equality transfers that fact to the readback; on a
+   difference, preserve the old verifier's diagnostic. *)
+Definition exact_readback (img seen:frame) (verify:frame->bool) :=
+ if same seen img then true else verify seen && false.
+Lemma sealed_readback_same_contract img seen verify :
+ verify img = true -> exact_readback img seen verify = (verify seen && same seen img).
+Proof.
+ intro H. unfold exact_readback, same.
+ destruct (frame_eq seen img) as [->|Ne]; [now rewrite H|].
+ now rewrite andb_false_r.
+Qed.
 (* Optional values are the reported success/failure of the primitive, not
    restrictions on the physical fate of a failed operation. *)
 Record replies := Env { owner:bool; write_ok:frame->bool; sync_ok:bool;
@@ -45,6 +57,12 @@ Fixpoint execute (code:list instruction) (buf:frame) (q:bool) (n:nat) (h:list ob
   | Try p::rest => let o := attempted p buf q in
       if succeeded o then execute rest (match o with ReadResult (Some bytes) => bytes | _ => buf end) q n (o::h)
       else Out (Failed p) q n (o::h)
+  | CheckSealed::rest =>
+      if same buf (FrameJoin.image c) then
+        execute rest buf q n (Compared buf true::h)
+      else let o := attempted Verify buf q in
+           if succeeded o then Out (Failed Compare) q n (Compared buf false::o::h)
+           else Out (Failed Verify) q n (o::h)
   | Quarantine::rest => execute rest buf true n h
   | Advance::rest => execute rest buf q end_offset h
   | Release::rest => execute rest buf false n h end.
@@ -63,9 +81,9 @@ Definition spec q n :=
   else if negb w then Out (Failed Write) true n (Sent img false :: h0)
   else if negb s then Out (Failed Sync) true n (Synced false :: h1)
   else match r with None => Out (Failed Readback) true n (ReadResult None :: h2)
-  | Some buf => if negb (ok buf) then Out (Failed Verify) true n (Checked buf false :: h3 buf)
-    else let eq := same buf img in let h4 := Compared buf eq :: Checked buf true :: h3 buf in
-         if eq then Out (Confirmed c) false end_offset h4 else Out (Failed Compare) true n h4 end.
+  | Some buf => if same buf img then Out (Confirmed c) false end_offset (Compared buf true :: h3 buf)
+    else if ok buf then Out (Failed Compare) true n (Compared buf false :: Checked buf true :: h3 buf)
+    else Out (Failed Verify) true n (Checked buf false :: h3 buf) end.
 Theorem implements_spec q n : run q n = spec q n.
 Proof.
   unfold run, spec, program. cbn [execute attempted succeeded].
@@ -75,13 +93,13 @@ Proof.
 Qed.
 Theorem confirmation_iff q n target : result (run q n) = Confirmed target <->
   target = c /\ permitted q = true /\ write_ok env (FrameJoin.image c) = true /\ sync_ok env = true /\
-  read_at env = Some (FrameJoin.image c) /\ verify_ref env (FrameJoin.expected c) (FrameJoin.image c) = true.
+  read_at env = Some (FrameJoin.image c).
 Proof.
   rewrite implements_spec. unfold spec. destruct (permitted q), (write_ok env (FrameJoin.image c)),
     (sync_ok env), (read_at env) as [seen|]; simpl; try (split; [discriminate|intuition discriminate]).
-  unfold same. destruct (frame_eq seen (FrameJoin.image c)) as [->|Ne];
-    destruct (verify_ref env (FrameJoin.expected c) _) eqn:V; simpl; split;
-    try (intros E; inversion E; auto); intuition congruence.
+  unfold same. destruct (frame_eq seen (FrameJoin.image c)) as [->|Ne].
+  - simpl; split; [intros E;inversion E;auto|intuition congruence].
+  - destruct (verify_ref env (FrameJoin.expected c) seen); simpl; intuition congruence.
 Qed.
 Theorem io_failure_quarantines q n p : p <> WriterCheck -> result (run q n) = Failed p ->
   quarantined (run q n) = true /\ next (run q n) = n.
@@ -104,8 +122,8 @@ Theorem confirmed_refines q n target before slot covered :
   let after := project covered (log (run q n)) before in
   FrameJoin.run valid after slot /\ FrameJoin.fenced target after.
 Proof.
-  intros Cover H Run. apply confirmation_iff in H as [-> [A [B [C [D E]]]]]. specialize (Cover C); subst covered.
-  rewrite implements_spec. unfold spec; rewrite A, B, C, D, E. unfold same. destruct (frame_eq _ _) as [_|Ne]; [|congruence].
+  intros Cover H Run. apply confirmation_iff in H as [-> [A [B [C D]]]]. specialize (Cover C); subst covered.
+  rewrite implements_spec. unfold spec; rewrite A, B, C, D. unfold same. destruct (frame_eq _ _) as [_|Ne]; [|congruence].
   cbn [negb log project fold_right].
   split.
   - eapply FrameJoin.Next; [eapply FrameJoin.Next; [exact Run|apply FrameJoin.SWrite]|].

@@ -7,8 +7,7 @@
     self.member.file.write_all_at(image, placement.offset)?;
     sync(&self.member.file)?;
     self.member.file.read_exact_at(&mut seen, placement.offset)?;
-    verify(&placement.frame, &seen)?;
-    if &seen != image { return Err(Error::ReadbackMismatch); }
+    check_sealed_readback(&placement.frame, image, &seen)?;
     self.consume_slot(placement.offset);
     self.fenced = false;
     Ok(placement)

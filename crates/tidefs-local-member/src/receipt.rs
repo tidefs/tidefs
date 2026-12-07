@@ -439,7 +439,6 @@ impl ReceiptSession {
         sync: impl FnOnce(&File) -> io::Result<()>,
     ) -> Result<Vec<(WriteBinding, LocalReceipt)>, Error> {
         use std::os::unix::fs::FileExt;
-        use tidefs_canonical_frame::verify;
         include!("write_software_batch.inc")
     }
 

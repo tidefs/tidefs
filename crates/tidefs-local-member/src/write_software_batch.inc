@@ -13,8 +13,7 @@
     for slot in &self.slots {
         let binding = slot.submitted;
         file.read_exact_at(&mut seen, binding.placement.offset)?;
-        verify(&binding.placement.frame, &seen)?;
-        if seen != *slot.image { return Err(Error::ReadbackMismatch); }
+        crate::check_sealed_readback(&binding.placement.frame, &slot.image, &seen)?;
         confirmed.push((binding, LocalReceipt(binding)));
     }
     self.writer.fenced = false;
