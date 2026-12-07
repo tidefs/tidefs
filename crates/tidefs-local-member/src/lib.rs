@@ -4,7 +4,7 @@
 
 //! Local member I/O on regular files. Requires exclusive operator custody of the
 //! file and its containing directory: the label checks identity, not ownership.
-//! Only format 2 permits verified live slot reuse in the local leaf profile.
+//! Formats 2 and 4 permit verified live slot reuse; format 4 can name a sealed pack.
 
 mod authority_pack;
 mod command;

@@ -32,6 +32,8 @@ pub(super) enum Op {
     Pause,
     Resume,
     Cancel,
+    /// Publish at most one member frame into the permanent local pack.
+    CompactOne,
 }
 impl Op {
     fn code(self) -> u8 {
@@ -40,6 +42,7 @@ impl Op {
             Self::Pause => 1,
             Self::Resume => 2,
             Self::Cancel => 3,
+            Self::CompactOne => 4,
         }
     }
 }
@@ -50,7 +53,7 @@ pub struct Args {
     /// Job socket specified when starting this canonical block writer.
     #[arg(long)]
     socket: PathBuf,
-    /// Attachment ID returned by status. Required for pause, resume, and cancel.
+    /// Attachment ID returned by status. Required for every change.
     #[arg(long,value_parser=super::super::pool::canonical_id)]
     instance: Option<[u8; 16]>,
     /// Export the live job observation as JSON.
@@ -279,6 +282,7 @@ fn serve_one(
         1 => Some(Action::Pause),
         2 => Some(Action::Resume),
         3 => Some(Action::Cancel),
+        4 => Some(Action::CompactOne),
         _ => None,
     };
     match op {

@@ -96,6 +96,7 @@ pub enum NodeJobAction {
     Pause,
     Resume,
     Cancel,
+    CompactOne,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum NodeReclaimState {
@@ -152,20 +153,39 @@ impl NodeJobControl {
     pub fn apply(&self, action: NodeJobAction) -> Result<NodeReclaimStatus, Error> {
         self.with_writer(|v| {
             let p = &mut v.owner;
+            let cut = if action == NodeJobAction::CompactOne {
+                if p.member.member.authority.is_none() {
+                    return Err(Error::UnsupportedBacking);
+                }
+                Some(Cut::current(p)?)
+            } else {
+                None
+            };
             let progress = if let Some(link) = &mut p.pressure {
                 let wake = link.wake.upgrade().ok_or(Error::WriterFenced)?;
                 match action {
+                    NodeJobAction::CompactOne => {
+                        if link.pending.is_some() || link.compact.is_some() {
+                            return Err(Error::MemberBusy);
+                        }
+                        link.compact = cut;
+                        link.progress.state = NodeReclaimState::Pending;
+                        if !link.progress.paused {
+                            let _ = wake.try_send(());
+                        }
+                    }
                     NodeJobAction::Status => (),
                     NodeJobAction::Pause => link.progress.paused = true,
                     NodeJobAction::Resume => {
                         link.progress.paused = false;
-                        if link.pending.is_some() {
+                        if link.pending.is_some() || link.compact.is_some() {
                             let _ = wake.try_send(());
                         }
                     }
                     NodeJobAction::Cancel => {
                         link.progress.paused = true;
                         link.pending = None;
+                        link.compact = None;
                         link.last = None;
                         link.progress.state = NodeReclaimState::Idle;
                     }
@@ -209,6 +229,7 @@ pub(super) struct Pressure {
     wake: Weak<SyncSender<()>>,
     last: Option<Cut>,
     pending: Option<SlotScan>,
+    compact: Option<Cut>,
 }
 impl LocalPool {
     pub(super) fn request_reclaim(&mut self, retained: Retained) -> Result<(), Error> {
@@ -274,7 +295,31 @@ impl BackgroundService for Service {
     fn tick(&mut self, b: &ServiceBudget) -> Result<TickReport, ServiceError> {
         let step = |p: &mut LocalPool| Self::scan(p, b);
         let result = match &self.owner {
-            Serving::Volume(w) => try_owner(w, |v| step(&mut v.owner)),
+            Serving::Volume(w) => try_owner(w, |v| {
+                let Some(link) = &mut v.owner.pressure else {
+                    return Ok(TickReport::default());
+                };
+                if !link.progress.paused {
+                    if let Some(cut) = link.compact.take() {
+                        link.progress.dispatches = link.progress.dispatches.saturating_add(1);
+                        let result = v.compact_one(cut.root);
+                        let link = v.owner.pressure.as_mut().expect("same owner");
+                        link.progress.state = match result {
+                            Ok(true) => NodeReclaimState::Complete,
+                            Ok(false) => NodeReclaimState::Blocked,
+                            Err(_) => NodeReclaimState::Failed,
+                        };
+                        return Ok(TickReport {
+                            items_consumed: 1,
+                            processed: u64::from(matches!(result, Ok(true))),
+                            errors: u64::from(result.is_err()),
+                            has_more: link.pending.is_some(),
+                            ..Default::default()
+                        });
+                    }
+                }
+                step(&mut v.owner)
+            }),
             Serving::Namespace(w) => try_owner(w, |n| step(n.writer_pool()?)),
         };
         let r = match result {
@@ -370,6 +415,7 @@ impl ReclaimWorker {
             progress: Progress::default(),
             last: None,
             pending: None,
+            compact: None,
         });
     }
     fn bind(&self, owner: Serving) {
@@ -580,6 +626,7 @@ mod tests {
             wake: Arc::downgrade(&tx),
             last: None,
             pending: None,
+            compact: None,
         });
         for i in 1..=4 {
             v.write(0, &[i]).unwrap();

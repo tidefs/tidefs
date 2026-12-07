@@ -1703,3 +1703,6 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
 
 #[path = "canonical_block/reuse_crash.rs"]
 mod reuse_crash;
+
+#[path = "canonical_block/authority_move.rs"]
+mod authority_move;

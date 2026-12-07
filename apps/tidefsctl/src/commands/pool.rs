@@ -83,6 +83,9 @@ pub enum PoolCommand {
         /// Use a new format-2 member permitting live slot reuse; never converts existing files.
         #[arg(long, requires = "canonical_member")]
         reclaimable: bool,
+        /// New format-4 member for volumes with an authoritative local pack.
+        #[arg(long, requires = "canonical_member", conflicts_with = "reclaimable")]
+        external_volume: bool,
     },
 
     /// Scan devices for pool labels (discovery)
@@ -480,6 +483,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             canonical_member,
             member_bytes,
             reclaimable,
+            external_volume,
         } => {
             let _guard = super::authz::require_local_only("pool create");
             if let Some(member) = canonical_member {
@@ -489,6 +493,7 @@ pub fn handle_pool(cmd: PoolCommand) {
                     &devices,
                     member_bytes.expect("required by clap"),
                     reclaimable,
+                    external_volume,
                     json,
                 ) {
                     eprintln!("tidefsctl pool create: {e}");
@@ -2672,6 +2677,7 @@ fn create_canonical_member(
     devices: &[PathBuf],
     size: u64,
     reclaimable: bool,
+    external_volume: bool,
     json: bool,
 ) -> Result<(), String> {
     use tidefs_local_member::{LocalPool, MemberIdentity};
@@ -2682,7 +2688,9 @@ fn create_canonical_member(
         pool: canonical_id(pool)?,
         member: canonical_id(member)?,
     };
-    let create = if reclaimable {
+    let create = if external_volume {
+        LocalPool::create_external_volume_member
+    } else if reclaimable {
         LocalPool::create_reclaimable
     } else {
         LocalPool::create_new

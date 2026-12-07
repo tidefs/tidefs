@@ -16,6 +16,8 @@ use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 
 #[path = "slot_pressure.rs"]
 mod slot_pressure;
+#[path = "volume_relocate.rs"]
+mod volume_relocate;
 pub use slot_pressure::{
     NodeJobAction, NodeJobControl, NodeReclaimState, NodeReclaimStatus, ReclaimWorker,
 };
@@ -863,6 +865,19 @@ impl LocalPool {
             JoinedMember::new,
         )
     }
+    pub fn create_external_volume_member(
+        path: &Path,
+        id: MemberIdentity,
+        size: u64,
+    ) -> Result<Self, Error> {
+        Self::create_using(
+            path,
+            id,
+            size,
+            crate::MemberFormat::ExternalVolume,
+            JoinedMember::new,
+        )
+    }
     fn create_using(
         path: &Path,
         id: MemberIdentity,
@@ -943,12 +958,30 @@ impl LocalPool {
         id: DatasetId,
         new: DatasetSpec,
     ) -> Result<crate::LabeledRoot, Error> {
-        let (mut writer, ()) = Self::import_checked(
-            path,
-            member,
-            expectation,
+        Self::create_dataset_with_pack(path, member, expectation.into(), id, new, None)
+    }
+    pub fn create_dataset_with_pack(
+        path: &Path,
+        member: MemberIdentity,
+        expectation: RootExpectation,
+        id: DatasetId,
+        new: DatasetSpec,
+        pack: Option<&Path>,
+    ) -> Result<crate::LabeledRoot, Error> {
+        if pack.is_some()
+            && (!matches!(new, DatasetSpec::Volume { .. }) || expectation.expected_digest.is_none())
+        {
+            return Err(Error::UnsupportedBacking);
+        }
+        let reader = MemberReader::open_writer_synced(path, member, pack)?;
+        let (pending, ()) = PendingTakeover::inspect_member(reader, expectation, |v| {
+            new.admit(&v.catalog, member.pool, id)
+        })?;
+        let (mut writer, ()) = pending.finish(
             new.creation_frames(),
-            |catalog| new.admit(catalog, member.pool, id),
+            || Ok(()),
+            JoinedMember::new,
+            JoinedMember::publish_root,
         )?;
         let published = writer.publish_offline_edit(|w| match new {
             DatasetSpec::Filesystem => w.create_filesystem(id),
