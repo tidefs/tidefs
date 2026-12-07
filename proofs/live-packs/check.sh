@@ -3,10 +3,10 @@
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
-cp "$here"/RawAdmission.v "$here"/PackLayout.v "$here"/PackRetire.v "$here"/MirrorCheck.v "$here"/MirrorRetry.v "$here"/RemoteRead.v "$here"/SlotReuse.v "$here"/SlotResume.v "$here"/JobInstance.v "$out/"
+cp "$here"/RawAdmission.v "$here"/PackLayout.v "$here"/PackRetire.v "$here"/MirrorCheck.v "$here"/MirrorRetry.v "$here"/RemoteRead.v "$here"/SlotReuse.v "$here"/SlotResume.v "$here"/JobInstance.v "$here"/SnapshotCapture.v "$out/"
 cd "$out"
-for unit in RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry RemoteRead SlotReuse SlotResume JobInstance; do rocq compile -q -output-directory . "$unit.v"; done
-rocq check -silent RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry RemoteRead SlotReuse SlotResume JobInstance
+for unit in RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry RemoteRead SlotReuse SlotResume JobInstance SnapshotCapture; do rocq compile -q -output-directory . "$unit.v"; done
+rocq check -silent RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry RemoteRead SlotReuse SlotResume JobInstance SnapshotCapture
 check() {
   { printf '%s\n' '// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note';
     sed -n 's/^ *=[[:space:]]*"\([^"\\]*\)"$/\1/p' "$1.out"; } > guard.in
@@ -25,3 +25,4 @@ check slot_guard crates/tidefs-local-member/src/eligible.in
 check slot_resume crates/tidefs-local-member/src/slot_resume.in
 check slot_install crates/tidefs-local-member/src/slot_install.in
 check instance_guard apps/tidefsctl/src/commands/job_instance.in
+check snapshot_capture crates/tidefs-local-member/src/snapshot_capture.in

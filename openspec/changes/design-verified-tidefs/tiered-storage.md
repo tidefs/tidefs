@@ -172,7 +172,7 @@ the job paused; it does not revoke slots the writer has already verified. A
 failed foreground request stays failed. After resume, retry it explicitly.
 A busy writer refuses a control request rather than delaying I/O. Status on
 a format-1 writer reports `disabled`; its append-only behavior is unchanged.
-These controls do not manage auxiliary pack copies or cluster jobs. Snapshots,
+These controls do not manage auxiliary pack copies or cluster jobs. Filesystem snapshots,
 native-kernel reuse and cluster handoff remain separate integration steps.
 
 The Linux `canonical_block` test
@@ -195,3 +195,21 @@ the FUSE handle table. Read-only and append-only mounts start no cleaner.
 slots a pending scan might find. `MountSpace.v` checks this accounting and emits
 the report; `SlotReuse.v` and `SlotResume.v` supply the exclusion and install
 checks for both carriers. The block job-control socket does not control mounts.
+
+### Volume snapshots during live member reuse
+
+On an exclusively available canonical member, `tidefsctl snapshot create
+POOL/VOLUME@SNAPSHOT --canonical-member MEMBER --devices PATH` captures the
+volume's capacity and immutable map. All four IDs are 32 hexadecimal digits.
+`pool status` reports the snapshot ID and captured generation. `snapshot
+rollback` with the same arguments publishes the captured map as a new root;
+it does not rewind the generation. Both commands accept `--minimum-generation`
+and `--expected-root-digest` and refuse a member held by another writer.
+
+A subsequent block export can clean without detaching. The retained-root walk
+includes snapshot maps and all their payloads, including pages that have long
+since disappeared from the live volume. Only an identical verified placement
+can be shared. Capture uses a bounded lifecycle leaf, distinct from catalog
+retirement records. Nonempty intent leaves are not interpreted as snapshots.
+This path does not yet create a snapshot through a serving writer, delete a
+snapshot, or snapshot a filesystem.

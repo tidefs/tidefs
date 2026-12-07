@@ -14,6 +14,7 @@ pub(super) enum Tree {
     FsRoot = 5,
     Names = 6,
     Inodes = 7,
+    VolumeSnapshots = 8,
 }
 impl Tree {
     pub fn stride(self) -> usize {
@@ -23,6 +24,7 @@ impl Tree {
             Self::Volume | Self::Inodes => 72,
             Self::Names => 272,
             Self::FsRoot => 128,
+            Self::VolumeSnapshots => 112,
         }
     }
     pub fn limit(self) -> usize {
