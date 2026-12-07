@@ -36,7 +36,8 @@ pub use tidefs_types_dataset_lifecycle_core::{
 };
 
 pub use tidefs_dataset_catalog::{
-    CatalogError, DatasetCatalog, DatasetFlags, DatasetId, DatasetType, SyncGuarantee,
+    operator_dataset_path, qualified_dataset_name, CatalogError, DatasetCatalog, DatasetFlags,
+    DatasetId, DatasetType, SyncGuarantee,
 };
 
 #[cfg(feature = "alloc")]

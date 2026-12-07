@@ -1703,7 +1703,22 @@ impl VfsLocalFileSystem {
             (DatasetType::Snapshot, _) => unreachable!(),
         };
 
-        let full_path = if parent == "root" {
+        // A bare child and an explicitly qualified child can both name
+        // `root` as their parent. Only the original target distinguishes
+        // `pool/child` from the exact catalog path `pool/root/child`.
+        let full_path = if let Some(target) = live_admin_optional_arg(args, "target") {
+            let Some((target_pool, path)) = target.split_once('/') else {
+                return live_admin_error(2, "dataset create requires a child of the pool");
+            };
+            let (target_parent, target_name) = path.rsplit_once('/').unwrap_or(("root", path));
+            if target_pool != pool || (target_parent, target_name) != (parent, name) {
+                return live_admin_error(
+                    2,
+                    "dataset create target does not match pool, parent and name",
+                );
+            }
+            path.to_string()
+        } else if parent == "root" {
             name.to_string()
         } else {
             format!("{parent}/{name}")
@@ -1711,11 +1726,11 @@ impl VfsLocalFileSystem {
         let dataset_id = dataset_id_from_name(&full_path);
 
         let mut fs = self.fs.borrow_mut();
-        if !fs.dataset_catalog().contains(parent) {
+        if fs.dataset_catalog().dataset_type(parent).ok() != Some(DatasetType::Filesystem) {
             return live_admin_error(
                 1,
                 format!(
-                    "{object_label} create: parent object '{parent}' does not exist in the catalog"
+                    "{object_label} create: parent object '{parent}' is not a filesystem in the catalog"
                 ),
             );
         }
@@ -1834,8 +1849,8 @@ impl VfsLocalFileSystem {
                     };
                     json!({
                         "pool": pool,
-                        "name": format!("{pool}/{path}"),
-                        "path": path,
+                        "name": tidefs_dataset_lifecycle::qualified_dataset_name(pool, path),
+                        "path": tidefs_dataset_lifecycle::operator_dataset_path(path),
                         "type": dataset_type.to_string(),
                         "used": row_used_bytes,
                         "available": row_available_bytes,
@@ -1882,7 +1897,7 @@ impl VfsLocalFileSystem {
             let _ = write!(
                 out,
                 "\n{:<40} {:<12} {:>14} {:>14} {}",
-                format!("{pool}/{path}"),
+                tidefs_dataset_lifecycle::qualified_dataset_name(pool, path),
                 dataset_type,
                 row_used_bytes
                     .map(|value| value.to_string())
@@ -5269,7 +5284,9 @@ impl PoolDatasetOwner {
                     crate::persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                         &mut self.store,
                         &filesystem.state,
-                        crate::persistence::TransactionIdentity::VacantRingSuccessor(ring_successor),
+                        crate::persistence::TransactionIdentity::VacantRingSuccessor(
+                            ring_successor,
+                        ),
                         self.filesystem.root_authentication_key,
                         &snapshot_rewrites,
                     )?
@@ -8711,7 +8728,7 @@ mod tests {
         assert_eq!(items.len(), 2, "filesystem list response: {listed}");
         let root = items
             .iter()
-            .find(|item| item["path"] == "root")
+            .find(|item| item["path"] == "" && item["name"] == "tank")
             .expect("mounted root filesystem row");
         let child = items
             .iter()
@@ -8747,7 +8764,7 @@ mod tests {
         let text = human["text"].as_str().expect("human filesystem list");
         let root = text
             .lines()
-            .find(|line| line.starts_with("tank/root"))
+            .find(|line| line.split_whitespace().next() == Some("tank"))
             .expect("human mounted root row")
             .split_whitespace()
             .collect::<Vec<_>>();
@@ -8789,7 +8806,7 @@ mod tests {
         let items = listed["json"]["items"].as_array().expect("filesystem rows");
         let root = items
             .iter()
-            .find(|item| item["path"] == "root")
+            .find(|item| item["path"] == "" && item["name"] == "tank")
             .expect("root filesystem row");
         let child = items
             .iter()
@@ -8808,7 +8825,7 @@ mod tests {
         let text = human["text"].as_str().expect("human filesystem list");
         let root = text
             .lines()
-            .find(|line| line.starts_with("tank/root"))
+            .find(|line| line.split_whitespace().next() == Some("tank"))
             .expect("human root row");
         let child = text
             .lines()

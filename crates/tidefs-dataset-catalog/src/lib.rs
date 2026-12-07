@@ -523,6 +523,26 @@ const MAX_PATH_LEN: usize = 4096;
 /// Maximum name component length in bytes.
 const MAX_NAME_LEN: usize = 255;
 
+/// The catalog keeps a reserved key for the root filesystem. In public
+/// names the root is the pool itself, not a child named `root`.
+pub fn operator_dataset_path(catalog_path: &str) -> &str {
+    if catalog_path == "root" {
+        ""
+    } else {
+        catalog_path
+    }
+}
+
+/// Format a pool-relative catalog key as a qualified operator name.
+pub fn qualified_dataset_name(pool: &str, catalog_path: &str) -> String {
+    let path = operator_dataset_path(catalog_path);
+    if path.is_empty() {
+        pool.to_string()
+    } else {
+        format!("{pool}/{path}")
+    }
+}
+
 /// Validate a dataset path.
 fn validate_path(path: &str) -> Result<(), CatalogError> {
     if path.is_empty() || path.len() > MAX_PATH_LEN {
@@ -723,6 +743,15 @@ impl DatasetCatalog {
     pub(crate) fn get_entry(&self, path: &str) -> Option<CatalogEntry> {
         validate_path(path).ok()?;
         self.tree.get(&path.to_string()).cloned()
+    }
+
+    /// Return the type of the dataset at an exact catalog path.
+    pub fn dataset_type(&self, path: &str) -> Result<DatasetType, CatalogError> {
+        validate_path(path)?;
+        self.tree
+            .get(&path.to_string())
+            .map(|entry| entry.dataset_type)
+            .ok_or(CatalogError::NotFound)
     }
 
     /// Get the typed property set for a dataset, deserialized from the

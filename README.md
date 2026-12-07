@@ -186,8 +186,10 @@ source, and the [product backlog](docs/PRODUCT_BACKLOG.md); publication claims
 do not select or block that work.
 
 On Linux, ordinary local `tidefsctl pool create <pool> --devices <dev>...`
-starts the FUSE owner and mounts the `root` filesystem before reporting
-success. With no explicit limit, a device-backed mount uses the pool's live
+starts the FUSE owner and mounts the root filesystem before reporting
+success. The bare pool name identifies that filesystem. Dataset paths after
+`<pool>/` preserve every supplied component: `<pool>/projects/app` and
+`<pool>/app` are distinct names. With no explicit limit, a device-backed mount uses the pool's live
 usable capacity rather than a fixed filesystem size. It prints the mountpoint. Set `TIDEFS_ROOT_AUTHENTICATION_KEY_HEX` first and keep
 that same key for later mounts. To choose the mountpoint, pass `--mountpoint`
 with a new directory path whose parent already exists. Use `--no-mount` to

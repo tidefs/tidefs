@@ -729,7 +729,18 @@ fn print_json_or_exit(value: serde_json::Value) {
     }
 }
 
-fn parse_target_or_exit(raw: &str, operation: &str, json: bool) -> DatasetTarget {
+fn parse_target_or_exit(
+    raw: &str,
+    operation: &str,
+    json: bool,
+    kind: DatasetTypeArg,
+) -> DatasetTarget {
+    if kind == DatasetTypeArg::Filesystem && !raw.contains('/') {
+        return DatasetTarget {
+            pool: parse_pool_or_exit(raw, operation, json),
+            dataset: "root".to_string(),
+        };
+    }
     parser::parse_dataset_target(raw).unwrap_or_else(|err| exit_dataset_error(operation, err, json))
 }
 
@@ -956,7 +967,7 @@ fn print_dataset_rows(pool: Option<&str>, rows: &[DatasetListRow], json: bool) {
     for row in rows {
         println!(
             "{:<40} {:<12} {:>14} {:>14} {}",
-            format!("{}/{}", row.pool, row.path),
+            tidefs_dataset_lifecycle::qualified_dataset_name(&row.pool, &row.path),
             row.dataset_type,
             optional_bytes(row.used_bytes),
             optional_bytes(row.available_bytes),
@@ -970,8 +981,8 @@ fn dataset_rows_json(rows: &[DatasetListRow]) -> Vec<serde_json::Value> {
         .map(|row| {
             serde_json::json!({
                 "pool": row.pool.as_str(),
-                "name": format!("{}/{}", row.pool, row.path),
-                "path": row.path.as_str(),
+                "name": tidefs_dataset_lifecycle::qualified_dataset_name(&row.pool, &row.path),
+                "path": tidefs_dataset_lifecycle::operator_dataset_path(&row.path),
                 "type": row.dataset_type.to_string(),
                 "used": row.used_bytes,
                 "available": row.available_bytes,
@@ -1214,7 +1225,7 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg) {
     let command = object_type.command("create");
     let _guard = super::authz::require_local_only(command);
 
-    let target = parse_target_or_exit(&args.target, command, args.json);
+    let target = parse_target_or_exit(&args.target, command, args.json, object_type);
     let devices_ref = args.devices.as_deref();
     let full_path = target.dataset.clone();
     let (parent, leaf) = create_parent_and_leaf(&full_path);
@@ -1433,7 +1444,7 @@ fn handle_list(args: DatasetListArgs, object_type: Option<DatasetTypeArg>) {
 fn handle_resize(args: DatasetResizeArgs) {
     let command = "volume resize";
     let _guard = super::authz::require_local_only("volume resize");
-    let target = parse_target_or_exit(&args.target, command, args.json);
+    let target = parse_target_or_exit(&args.target, command, args.json, DatasetTypeArg::Volume);
     if target.dataset == "root" {
         exit_dataset_error(command, "'root' filesystem is not a volume", args.json);
     }
@@ -2004,7 +2015,7 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
 
 fn handle_get(args: DatasetGetArgs, object_type: DatasetTypeArg) {
     let command = object_type.command("get");
-    let target = parse_target_or_exit(&args.target, command, args.json);
+    let target = parse_target_or_exit(&args.target, command, args.json, object_type);
     let property = parse_property_key_or_exit(&args.property, command, args.json);
     let fs = open_filesystem_with_live_args(
         &target.pool,
@@ -2076,7 +2087,7 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
     let command = object_type.command("set");
     let _guard = super::authz::require_local_only(command);
 
-    let target = parse_target_or_exit(&args.target, command, args.json);
+    let target = parse_target_or_exit(&args.target, command, args.json, object_type);
     let assignment = parse_property_assignment_or_exit(&args.assignment, command, args.json);
     let live_assignment = normalized_assignment(&assignment);
     let mut fs = open_filesystem_with_live_args(
@@ -2296,7 +2307,7 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
     let command = object_type.command("destroy");
     let _guard = super::authz::require_local_only(command);
 
-    let target = parse_target_or_exit(&args.target, command, args.json);
+    let target = parse_target_or_exit(&args.target, command, args.json, object_type);
     let name = target.dataset.clone();
 
     if name == "root" {
