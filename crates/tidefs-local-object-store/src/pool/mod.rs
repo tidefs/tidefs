@@ -8982,31 +8982,41 @@ impl Pool {
                     reason: "strict read could not resolve every replicated placement target",
                 });
             };
-            let mut payload = self.devices[idx]
+            let mut read = self.devices[idx]
                 .get(receipt.object_key)
+                .map(|payload| {
+                    payload.map(|bytes| {
+                        let digest = digest32(&bytes);
+                        (bytes, digest)
+                    })
+                });
+            if receipt.object_key == Self::canonical_root_key()
+                && target.stored_digest == receipt.payload_digest
+                && match &read {
+                    Ok(Some((bytes, digest))) => {
+                        bytes.len() != expected_len || *digest != receipt.payload_digest
+                    }
+                    Err(StoreError::ChecksumMismatch { .. }) => true,
+                    _ => false,
+                }
+            {
+                // Raw replay can index an unreceipted replacement by its intact
+                // framing even when its payload did not survive.
+                if let Some(predecessor) = self.devices[idx].read_receipted_append_predecessor(
+                    receipt.object_key,
+                    expected_len,
+                    &receipt.payload_digest,
+                )? {
+                    read = Ok(Some((predecessor, receipt.payload_digest)));
+                }
+            }
+            let (payload, payload_digest) = read
                 .map_err(|_| StoreError::InvalidOptions {
                     reason: "strict read could not read every replicated placement target",
                 })?
                 .ok_or(StoreError::InvalidOptions {
                     reason: "strict read found a missing replicated placement target",
                 })?;
-            let mut payload_digest = digest32(&payload);
-            if receipt.object_key == Self::canonical_root_key()
-                && target.stored_digest == receipt.payload_digest
-                && (payload.len() != expected_len || payload_digest != receipt.payload_digest)
-            {
-                // The receipt alone selects the checkpoint. An unreached
-                // receipt publication can leave its complete replacement
-                // payload indexed, but not yet authoritative.
-                if let Some(predecessor) = self.devices[idx].read_receipted_append_predecessor(
-                    receipt.object_key,
-                    expected_len,
-                    &receipt.payload_digest,
-                )? {
-                    payload = predecessor;
-                    payload_digest = receipt.payload_digest;
-                }
-            }
             if payload.len() != expected_len {
                 return Err(StoreError::InvalidOptions {
                     reason: "strict read found a wrong-length replicated placement target",
@@ -14032,6 +14042,7 @@ mod tests {
     use super::*;
     use crate::device::DeviceClass;
     use crate::ObjectKey;
+    use std::os::unix::fs::FileExt;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir(label: &str) -> PathBuf {
@@ -24831,9 +24842,22 @@ mod tests {
         // when it is not the newest indexed record.
         let report = pool.compact_retaining(&[key], &[]).unwrap();
         assert!(report.raw_checkpoint_bytes > 0);
+        let staged_location = pool.devices[0].store().location_of(key).unwrap();
+        let member = fs::OpenOptions::new()
+            .write(true)
+            .open(&config.devices[0].path)
+            .unwrap();
+        member
+            .write_all_at(&[staged[0] ^ 0xff], staged_location.payload_offset)
+            .unwrap();
+        member.sync_data().unwrap();
         drop(pool);
 
         let pool = Pool::open(config, properties, &options).unwrap();
+        assert!(matches!(
+            pool.devices[0].get(key),
+            Err(StoreError::ChecksumMismatch { .. })
+        ));
         assert_eq!(
             pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
             Some((successor.to_vec(), receipt))

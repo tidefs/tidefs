@@ -5906,7 +5906,10 @@ impl LocalObjectStore {
             if location.sequence >= current.sequence {
                 continue;
             }
-            let bytes = self.read_location(location)?;
+            let bytes = match self.read_location(location) {
+                Err(StoreError::ChecksumMismatch { .. }) => continue,
+                read => read?,
+            };
             if bytes.len() == len && blake3::hash(&bytes).as_bytes() == digest {
                 return Ok(Some(bytes));
             }

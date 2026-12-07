@@ -13,26 +13,30 @@ Context {Payload : Type}.
 Variable matches : Payload -> Payload -> bool.
 Hypothesis exact : forall named stored, matches named stored = true <-> stored = named.
 
-Definition read_checkpoint (named : Payload) (indexed : option Payload)
+Inductive indexed := Missing | Unreadable | Readable (payload : Payload).
+
+Definition read_checkpoint (named : Payload) (current : indexed)
     (prior : list Payload) : option Payload :=
-  match indexed with
-  | None => None
-  | Some latest => if matches named latest then Some latest else find (matches named) prior
+  match current with
+  | Missing => None
+  | Unreadable => find (matches named) prior
+  | Readable latest => if matches named latest then Some latest else find (matches named) prior
   end.
 
-Theorem only_receipted_bytes named indexed prior result :
-  read_checkpoint named indexed prior = Some result -> result = named.
+Theorem only_receipted_bytes named current prior result :
+  read_checkpoint named current prior = Some result -> result = named.
 Proof.
-  destruct indexed as [latest|]; cbn; try discriminate.
-  destruct (matches named latest) eqn:M.
-  - intros [= <-]. now apply exact.
-  - intro R. apply find_some in R as [_ M']. now apply exact.
+  destruct current as [| |latest]; cbn; try discriminate.
+  - intro R. apply find_some in R as [_ M]. now apply exact.
+  - destruct (matches named latest) eqn:M.
+    + intros [= <-]. now apply exact.
+    + intro R. apply find_some in R as [_ M']. now apply exact.
 Qed.
 
 Theorem replacement_payload_without_receipt named latest prior :
-  In named prior -> read_checkpoint named (Some latest) prior = Some named.
+  In named prior -> read_checkpoint named (Readable latest) prior = Some named.
 Proof.
-  intros Retained. destruct (read_checkpoint named (Some latest) prior) eqn:R.
+  intros Retained. destruct (read_checkpoint named (Readable latest) prior) eqn:R.
   - now apply only_receipted_bytes in R as ->.
   - simpl in R. destruct (matches named latest); try discriminate.
     apply (find_none _ _ R) in Retained.
@@ -40,8 +44,18 @@ Proof.
     congruence.
 Qed.
 
+Theorem unreadable_replacement_uses_receipted_predecessor named prior :
+  In named prior -> read_checkpoint named Unreadable prior = Some named.
+Proof.
+  intros Retained. simpl. destruct (find (matches named) prior) eqn:R.
+  - apply find_some in R as [_ M]. now apply exact in M as ->.
+  - apply (find_none _ _ R) in Retained.
+    assert (matches named named = true) by (apply exact; reflexivity).
+    congruence.
+Qed.
+
 Theorem replacement_receipt_selects_successor predecessor successor :
-  read_checkpoint successor (Some successor) [predecessor] = Some successor.
+  read_checkpoint successor (Readable successor) [predecessor] = Some successor.
 Proof.
   assert (matches successor successor = true) by (apply exact; reflexivity).
   simpl. now rewrite H.
