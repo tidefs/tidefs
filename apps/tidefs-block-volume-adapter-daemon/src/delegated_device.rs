@@ -197,4 +197,6 @@ pub use reader::{run_delegated_read_device, ReaderDevice};
 #[cfg(feature = "delegated-peer-reader")]
 mod peer_reader;
 #[cfg(feature = "delegated-peer-reader")]
-pub use peer_reader::{run_peer_read_device, PeerSource};
+pub use peer_reader::{
+    run_peer_read_device, serve_peer_read_device, PeerSource, StoppedPeerReader,
+};

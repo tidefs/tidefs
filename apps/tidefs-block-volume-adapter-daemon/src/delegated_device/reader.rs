@@ -84,6 +84,15 @@ pub fn run_delegated_read_device(
     fetch: impl Fn(FrameRef) -> io::Result<()>,
     confirm_consumers_gone: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
+    serve_reader_queue(spec, stop, fetch)?.finish_quiesced(confirm_consumers_gone)
+}
+// Return the still-pinned queue only after successful kernel teardown.
+// A kernel error must not reach consumer confirmation or release this pin.
+pub(super) fn serve_reader_queue<'a>(
+    spec: ReaderDevice<'a>,
+    stop: Arc<AtomicBool>,
+    fetch: impl Fn(FrameRef) -> io::Result<()>,
+) -> io::Result<ReaderQueue<'a>> {
     let ReaderDevice {
         client,
         holder,
@@ -101,5 +110,5 @@ pub fn run_delegated_read_device(
         fetch,
     };
     serve_observed(client, holder, offer, first, observer, &mut dev, stop)?;
-    dev.q.finish_quiesced(confirm_consumers_gone)
+    Ok(dev.q)
 }
