@@ -110,6 +110,17 @@ four requested frames from a voter under its own grant and sends them over
 RXE. B still fetches no payload from a voter. This is a cold *reader cache*
 check, not a physical disk cache or storage power-cycle test.
 
+### Read with no free sink endpoints
+
+Run `process_trio::two_guest::transfer::block_source` on A and
+`remote_reader::full_sink_slots` on B. After the consumer verifies block 5,
+B occupies all 16 local endpoint slots with idle queue pairs. A cold read of
+block 1 returns `EIO` and leaves all 4,096 destination bytes unchanged. The
+same descriptor still reads block 5 and a hole. B frees one slot, keeping the
+other 15 occupied; a new direct read of block 1 fetches its missing frame
+and verifies the block digest. This exercises the software slot limit, not
+physical RNIC memory exhaustion.
+
 ### Return the source while the sink is still reading
 
 With the same bundles and feature flags, run

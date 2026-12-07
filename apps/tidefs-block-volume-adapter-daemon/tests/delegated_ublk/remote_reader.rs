@@ -47,6 +47,41 @@ fn direct_consumer() {
         println!("owned read-only ublkb{n}: recalled direct read returned EIO and left all 4096 sentinel bytes unchanged");
         return;
     }
+    if Path::new("sink-slots.sock").exists() {
+        // Finish probing and warm the first block before the parent occupies
+        // the sink process's slots. Keep this same descriptor for the retry.
+        dev.read_exact_at(&mut b.0, 5 * 4096).unwrap();
+        let expected = fs::read("expected").unwrap();
+        assert_eq!(blake3::hash(&b.0).as_bytes(), expected.as_slice());
+        let mut ctl = std::os::unix::net::UnixStream::connect("sink-slots.sock").unwrap();
+        ctl.set_read_timeout(Some(WAIT)).unwrap();
+        let mut ack = [0];
+        ctl.read_exact(&mut ack).unwrap();
+        assert_eq!(ack, [1]);
+        b.0.fill(0x55);
+        assert_eq!(
+            dev.read_at(&mut b.0, 4096).unwrap_err().raw_os_error(),
+            Some(libc::EIO)
+        );
+        assert_eq!(b.0, [0x55; 4096]);
+        ctl.write_all(&[2]).unwrap();
+        ctl.read_exact(&mut ack).unwrap();
+        assert_eq!(ack, [2]);
+        assert_eq!(dev.read_at(&mut b.0, 5 * 4096).unwrap(), 4096);
+        assert_eq!(blake3::hash(&b.0).as_bytes(), expected.as_slice());
+        assert_eq!(dev.read_at(&mut b.0, 7 * 4096).unwrap(), 4096);
+        assert_eq!(b.0, [0; 4096]);
+        ctl.write_all(&[3]).unwrap();
+        ctl.read_exact(&mut ack).unwrap();
+        assert_eq!(ack, [3]);
+        assert_eq!(dev.read_at(&mut b.0, 4096).unwrap(), 4096);
+        assert_eq!(
+            blake3::hash(&b.0).as_bytes(),
+            fs::read("earlier").unwrap().as_slice()
+        );
+        println!("owned ublkb{n}: full sink slots refused one cold read; repeat and hole succeeded; one freed slot restored the cold block on the same descriptor");
+        return;
+    }
     let minority = std::env::var_os("TIDEFS_TEST_MINORITY").is_some();
     let disconnect = std::env::var_os("TIDEFS_TEST_PEER_DISCONNECT").is_some();
     if disconnect || minority || std::env::var_os("TIDEFS_TEST_RETIRED_SOURCE").is_some() {
@@ -119,6 +154,11 @@ async fn block_sink() {
     run_block_sink(Profile::Ordinary).await
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "two private RXE guests: exhaust and release the sink's native endpoint slots"]
+async fn full_sink_slots() {
+    run_block_sink(Profile::FullSlots).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "private Linux block device: recall before the second frame fetch"]
 async fn mid_read_sink() {
     run_block_sink(Profile::MidRead).await
@@ -159,6 +199,7 @@ fn request_writer() -> io::Result<()> {
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Profile {
     Ordinary,
+    FullSlots,
     MidRead,
     Retired,
     Minority,
@@ -276,12 +317,13 @@ async fn run_block_sink(profile: Profile) {
     let armed_calls = Arc::new(AtomicUsize::new(0));
     let (deleted, teardown) = mpsc::channel();
     let (confirmed, permit) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
     let srv = {
+        let stop = stop.clone();
         let (c, h, cache) = (c.clone(), h.clone(), cache.clone());
         let arm = tmp.path().join("recall-on-next-frame");
         let armed_calls = armed_calls.clone();
         thread::spawn(move || {
-            let stop = Arc::new(AtomicBool::new(false));
             let spec = ReaderDevice {
                 client: &c,
                 holder: &h,
@@ -382,6 +424,8 @@ async fn run_block_sink(profile: Profile) {
     if mid_read {
         command.env("TIDEFS_TEST_RECALL_MID_BLOCK", "1");
     }
+    let slots = (profile == Profile::FullSlots)
+        .then(|| tokio::net::UnixListener::bind(tmp.path().join("sink-slots.sock")).unwrap());
     let mut child = Consumer(
         command
             .args([
@@ -395,6 +439,30 @@ async fn run_block_sink(profile: Profile) {
             .spawn()
             .unwrap(),
     );
+    // Keep the remaining fifteen actual endpoints alive through the retry.
+    let mut held = Vec::new();
+    if let Some(listener) = slots {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        timeout(WAIT, async {
+            let (mut ctl, _) = listener.accept().await.unwrap();
+            for _ in 0..8 {
+                let (a, b) = tidefs_rdma_stage::Lane::local_pair().unwrap();
+                held.extend([a, b]);
+            }
+            ctl.write_u8(1).await.unwrap();
+            assert_eq!(ctl.read_u8().await.unwrap(), 2);
+            assert!(
+                !stop.load(Ordering::Acquire),
+                "sink slot pressure stopped the reader"
+            );
+            ctl.write_u8(2).await.unwrap();
+            assert_eq!(ctl.read_u8().await.unwrap(), 3);
+            drop(held.pop().unwrap());
+            ctl.write_u8(3).await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
     // A minority pass can spend a full timeout at each of three slots.
     let budget = if profile == Profile::Minority {
         Duration::from_secs(40)
@@ -412,6 +480,7 @@ async fn run_block_sink(profile: Profile) {
     .await
     .expect("direct consumer did not exit");
     assert!(status.success());
+    drop(held);
     if mid_read {
         assert_eq!(armed_calls.load(Ordering::Relaxed), 1)
     } else if !peer_failure {
