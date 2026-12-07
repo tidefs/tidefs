@@ -12228,6 +12228,86 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_member_recovers_only_a_valid_sealed_successor() {
+        let dir = tempdir().unwrap();
+        let image = create_blank_block_image(&dir);
+        let disk = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&image)
+            .unwrap();
+        disk.set_len(3 * RAW_SPAN_TARGET).unwrap();
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let mut options = block_options(2 * RAW_SPAN_TARGET);
+        options.sync_on_write = false;
+        let open = || {
+            LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id)
+                .unwrap()
+        };
+        let first = ObjectKey::from_name(b"before raw span seal");
+        let second = ObjectKey::from_name(b"after raw span seal");
+        let guard = vec![0x94; RAW_SPAN_TARGET as usize];
+        let mut owner = open();
+        let start = LocalObjectStore::block_device_data_start();
+        owner.put(first, &guard).unwrap();
+        let boundary = owner.current_offset;
+        let (seal, next) = raw_span_successor(start, boundary, owner.capacity_bytes()).unwrap();
+        let valid_seal = encode_raw_span_seal(id, start, boundary);
+        // An actual member sync must advance past the old terminator.
+        owner.sync_data().unwrap();
+        assert_eq!(owner.current_offset, next);
+        owner.put(second, b"next range").unwrap();
+        owner.sync_data().unwrap();
+        drop(owner);
+        let after = open();
+        assert_eq!(after.get(first).unwrap().as_deref(), Some(guard.as_slice()));
+        assert_eq!(
+            after.get(second).unwrap().as_deref(),
+            Some(&b"next range"[..])
+        );
+        assert_eq!(after.version_locations_of(second)[0].record_offset, next);
+        drop(after);
+
+        // Model the seal-sector cut with otherwise intact bytes, including a
+        // whole plausible successor. A torn or foreign seal cannot admit it.
+        let foreign = encode_raw_span_seal(
+            BlockStoreIdentity {
+                device_guid: [0; 16],
+                ..id
+            },
+            start,
+            boundary,
+        );
+        for candidate in [
+            [0; RAW_SPAN_SEAL_SIZE],
+            {
+                let mut torn = valid_seal;
+                torn[RAW_SPAN_SEAL_SIZE / 2..].fill(0);
+                torn
+            },
+            foreign,
+        ] {
+            disk.write_all_at(&candidate, seal).unwrap();
+            disk.sync_all().unwrap();
+            let recovered = open();
+            assert_eq!(recovered.current_offset, boundary);
+            assert_eq!(
+                recovered.get(first).unwrap().as_deref(),
+                Some(guard.as_slice())
+            );
+            assert_eq!(recovered.get(second).unwrap(), None);
+        }
+        // On writable takeover the transition clears the stale successor
+        // before switching. Appending there cannot resurrect the old key.
+        let mut recovered = open();
+        recovered.sync_data().unwrap();
+        assert_eq!(recovered.current_offset, next);
+        drop(recovered);
+        assert_eq!(open().get(second).unwrap(), None);
+    }
+
+    #[test]
     fn block_device_replay_records_each_physical_version_once() {
         let dir = tempdir().expect("tempdir");
         let image = create_block_image(&dir);
