@@ -285,26 +285,14 @@ fn check_service_registrations(root: &Path, missing: &mut Vec<String>) {
         missing,
     );
 
-    // Model-surface crate existence checks (not integration validation).
-    // The live mounted-pool reclaim authority is LocalObjectStore::drain_dead_segments.
-    for rel in [
-        "crates/tidefs-data-cleaner/Cargo.toml",
-        "crates/tidefs-derived-catalog/Cargo.toml",
-    ] {
-        check_required_file(root, rel, missing);
-    }
-    check_source_markers(
-        root,
-        "crates/tidefs-data-cleaner/src/lib.rs",
-        &["DataCleanerService", "IncrementalJob", "DataCleaner"],
-        missing,
-    );
+    // This verifies the model crate exists, not that it is registered.
+    check_required_file(root, "crates/tidefs-derived-catalog/Cargo.toml", missing);
 
-    // Live reclaim authority: verify drain_dead_segments exists in LocalObjectStore.
+    // Physical release uses the receipt-bound drain, not the queue inspection path.
     check_source_markers(
         root,
         "crates/tidefs-local-object-store/src/store.rs",
-        &["pub fn drain_dead_segments"],
+        &["pub fn drain_receipt_bound_dead_objects_at_stable_generation"],
         missing,
     );
     check_source_markers(

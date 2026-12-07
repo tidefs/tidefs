@@ -436,8 +436,6 @@ impl CleanupReceiptArtifactDigest {
 pub enum ReclaimEvidenceProducer {
     /// `tidefs-cleanup-engine` block reclaimer.
     CleanupEngine,
-    /// `tidefs-data-cleaner` liveness/deadlist handoff producer.
-    DataCleaner,
     /// `tidefs-cleanup-job-core` cleanup job progress model.
     CleanupJob,
 }
@@ -448,7 +446,6 @@ impl ReclaimEvidenceProducer {
     pub const fn label(self) -> &'static str {
         match self {
             Self::CleanupEngine => "cleanup-engine",
-            Self::DataCleaner => "data-cleaner",
             Self::CleanupJob => "cleanup-job",
         }
     }

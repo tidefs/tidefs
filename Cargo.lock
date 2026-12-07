@@ -2600,18 +2600,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tidefs-data-cleaner"
-version = "0.421.0"
-dependencies = [
- "tidefs-cleanup-job-core",
- "tidefs-incremental-job-core",
- "tidefs-reclaim",
- "tidefs-reclaim-queue-core",
- "tidefs-types-incremental-job-core",
- "tidefs-types-reclaim-queue-core",
-]
-
-[[package]]
 name = "tidefs-dataset-catalog"
 version = "0.421.0"
 dependencies = [

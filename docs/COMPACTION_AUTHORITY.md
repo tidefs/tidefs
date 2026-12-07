@@ -14,8 +14,6 @@ reclaim, checksum-tree, extent-map, or object-store runtime behavior.
 - `crates/tidefs-segment-cleaner/`: current segment cleaner with pressure
   policy, victim selection, pin-set filtering, cleanup queue, and cleaner
   ledger.
-- `crates/tidefs-data-cleaner/`: model reclaim-queue draining surface that is
-  not mounted-runtime wiring.
 - `crates/tidefs-background-scheduler/` and
   `docs/BACKGROUND_SERVICE_FRAMEWORK_DESIGN.md`: unified tick-driven scheduler
   and priority/budget model.
@@ -25,8 +23,7 @@ reclaim, checksum-tree, extent-map, or object-store runtime behavior.
 - `docs/SNAPSHOT_CLONE_DEADLIST_AUTHORITY.md`: implementation-gated
   snapshot/clone/deadlist boundary.
 - `crates/tidefs-spacemap-allocator/`: source-owned allocator surface.
-- `docs/workspace-package-classification.md`: `tidefs-compaction` and
-  `tidefs-data-cleaner` are planned authority surfaces requiring follow-up.
+- `docs/workspace-package-classification.md`: scope of the compaction crate.
 
 ## Authority Decision
 
@@ -211,7 +208,7 @@ implementation work is split into non-overlapping GitHub issues:
 |---|---|---|
 | #802 | Add the compaction policy facade, trigger admission, deterministic merge ordering, and explicit write-amplification caps. | `crates/tidefs-compaction/` |
 | #803 | Route segment-cleaner partial victims through the compaction authority while preserving pressure, fully-dead freeing, pin filtering, and cleaner ledger ownership. | `crates/tidefs-segment-cleaner/` |
-| #804 | Make data cleaner drain refcount deltas to durable liveness/deadlist handoff state instead of direct physical free authority. | `crates/tidefs-data-cleaner/` |
+| #804 | Historical: modeled refcount-delta handoff without physical free authority. The model was never wired into mounted reclaim and was removed in #2778. | — |
 | #805 | Align reclaim with refcount/liveness/deadlist publication and remove independent partial-segment compaction policy. | `crates/tidefs-reclaim/`, `crates/tidefs-reclaim-queue-core/` |
 | #806 | Register compaction authority ticks through the background scheduler without moving merge policy into scheduler or local-filesystem glue. | `crates/tidefs-background-scheduler/`, `crates/tidefs-local-filesystem/src/background_compaction.rs` |
 | #807 | Wire the verified object-store, checksum-tree, extent-map, commit-group, and source-release publish boundary. | `crates/tidefs-local-object-store/`, `crates/tidefs-extent-map/`, `crates/tidefs-checksum-tree/`, `crates/tidefs-commit_group/` |

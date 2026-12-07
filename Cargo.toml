@@ -16,7 +16,6 @@ members = [
   "crates/tidefs-invalidation-feed",
   "crates/tidefs-reclaim-queue-core",
   "crates/tidefs-background-scheduler",
-  "crates/tidefs-data-cleaner",
   "crates/tidefs-derived-catalog",
   "crates/tidefs-dataset-catalog",
   "crates/tidefs-dataset-properties",
