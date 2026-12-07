@@ -90,7 +90,7 @@ use tidefs_types_pool_label_core::POOL_LABEL_SIZE;
 
 type StoreIndex = BTreeMap<ObjectKey, ObjectLocation>;
 type StoreHistory = BTreeMap<ObjectKey, Vec<ObjectLocation>>;
-type BlockIndexScan = (StoreIndex, StoreHistory, u64, u64, u64);
+type BlockIndexScan = (StoreIndex, StoreHistory, u64, u64);
 type IndexCheckpoint = Option<(StoreIndex, StoreHistory, u64)>;
 
 /// Immutable identity of one byte-addressable member of a labelled Pool.
@@ -135,49 +135,13 @@ const BLOCK_DATA_FORMAT_HEADER_SIZE: u64 = 80;
 /// Block-device format version.
 const BLOCK_DATA_FORMAT_VERSION: u32 = 2;
 const BLOCK_DATA_FORMAT_CHECKSUM_OFFSET: usize = 48;
-const RAW_SPAN_TARGET: u64 = 8 * 1024 * 1024;
-const RAW_SPAN_ALIGNMENT: u64 = 4096;
-const RAW_SPAN_SEAL_MAGIC: [u8; 8] = *b"TFSPAN\0\0";
-const RAW_SPAN_SEAL_SIZE: usize = 56;
-
-/// The zero record terminator remains intact. The seal is in its own aligned
-/// allocation unit; the successor starts in a different unit. There is no
-/// pointer to trust, and there is no seal at a location chosen by media bytes.
-fn raw_span_successor(start: u64, end: u64, limit: u64) -> Option<(u64, u64)> {
-    if end.checked_sub(start)? < RAW_SPAN_TARGET {
-        return None;
-    }
-    let seal = end
-        .checked_add(RECORD_HEADER_LEN_U64)?
-        .checked_next_multiple_of(RAW_SPAN_ALIGNMENT)?;
-    let next = seal.checked_add(RAW_SPAN_ALIGNMENT)?;
-    // No seal at exhaustion: do not spend the last fitting metadata append
-    // on a transition that cannot give the Pool a useful successor.
-    (next.checked_add(RAW_SPAN_ALIGNMENT)? <= limit).then_some((seal, next))
-}
-
-fn encode_raw_span_seal(
-    member: BlockStoreIdentity,
-    start: u64,
-    end: u64,
-) -> [u8; RAW_SPAN_SEAL_SIZE] {
-    let mut seal = [0; RAW_SPAN_SEAL_SIZE];
-    seal[..8].copy_from_slice(&RAW_SPAN_SEAL_MAGIC);
-    seal[8..16].copy_from_slice(&start.to_le_bytes());
-    seal[16..24].copy_from_slice(&end.to_le_bytes());
-    let mut hash = blake3::Hasher::new();
-    hash.update(&member.pool_guid);
-    hash.update(&member.device_guid);
-    hash.update(&seal[..24]);
-    seal[24..].copy_from_slice(hash.finalize().as_bytes());
-    seal
-}
+mod raw_span;
 
 fn block_format_digest(bytes: &[u8]) -> blake3::Hash {
-    // Reject the superseded, single-tail layout in place. Its opener would
-    // stop at the first sealed terminator and could overwrite committed data.
+    // Reject the superseded seal-discovered layout before replay. A reader
+    // must not mistake the selector sectors for another format's record area.
     let mut hash = blake3::Hasher::new();
-    hash.update(b"tidefs:raw-member:sealed-spans");
+    hash.update(b"tidefs:raw-member:span-selector");
     hash.update(bytes);
     hash.finalize()
 }
@@ -787,7 +751,7 @@ pub struct LocalObjectStore {
     pub(crate) block_device_mode: bool,
     // Set on identity-validated Pool opens, before the live writer guard is installed.
     pool_bound_block_member: bool,
-    raw_span: Option<(BlockStoreIdentity, u64)>,
+    raw_span: Option<raw_span::Active>,
     raw_span_transition_uncertain: bool,
 }
 pub trait ObjectStore {
@@ -1258,7 +1222,7 @@ fn compaction_payload_digest(payload: &[u8]) -> [u8; 32] {
 
 impl LocalObjectStore {
     const fn block_device_data_start() -> u64 {
-        BLOCK_DEVICE_DATA_REGION_OFFSET + BLOCK_DATA_FORMAT_HEADER_SIZE
+        raw_span::DATA_START
     }
 
     /// Minimum raw byte-device capacity accepted by the current Store layout.
@@ -1276,113 +1240,59 @@ impl LocalObjectStore {
     }
 
     fn scan_block_device_for_index(
-        file: &mut File,
-        data_start: u64,
-        device_end: u64,
-        identity: BlockStoreIdentity,
+        file: &File,
+        sealed: Vec<std::ops::Range<u64>>,
+        active: std::ops::Range<u64>,
     ) -> Result<BlockIndexScan> {
-        let mut index: BTreeMap<ObjectKey, ObjectLocation> = BTreeMap::new();
-        let mut history: BTreeMap<ObjectKey, Vec<ObjectLocation>> = BTreeMap::new();
+        let mut index: StoreIndex = BTreeMap::new();
+        let mut history: StoreHistory = BTreeMap::new();
         let mut next_sequence = 1u64;
-        let mut cursor = data_start;
-        let mut span_start = data_start;
-
-        file.seek(SeekFrom::Start(cursor))
-            .map_err(|e| StoreError::Io {
-                operation: "scan_block_seek_start",
-                path: PathBuf::from("<block-device>"),
-                source: e,
-            })?;
-
-        while cursor + RECORD_HEADER_LEN_U64 <= device_end {
-            let mut header_buf = [0u8; RECORD_HEADER_LEN];
-            match file.read_exact(&mut header_buf) {
-                Ok(()) => {}
-                Err(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-                Err(e) => {
-                    return Err(StoreError::Io {
-                        operation: "scan_block_read_header",
-                        path: PathBuf::from("<block-device>"),
-                        source: e,
-                    })
-                }
-            }
-
-            if header_buf == [0; RECORD_HEADER_LEN] {
-                let Some((seal, next)) = raw_span_successor(span_start, cursor, device_end) else {
+        let sealed_count = sealed.len();
+        let mut cursor = active.start;
+        for (i, range) in sealed.into_iter().chain([active]).enumerate() {
+            cursor = range.start;
+            while range.end.saturating_sub(cursor) >= RECORD_HEADER_LEN_U64 {
+                let mut header = [0; RECORD_HEADER_LEN];
+                file.read_exact_at(&mut header, cursor).map_err(|source| {
+                    io_error("read raw member record header", "<block-device>", source)
+                })?;
+                let Ok(record) = decode_header(&header, 0, cursor) else {
                     break;
                 };
-                let mut bytes = [0; RAW_SPAN_SEAL_SIZE];
-                file.read_exact_at(&mut bytes, seal)
-                    .map_err(|source| io_error("read raw span seal", "<block-device>", source))?;
-                if bytes != encode_raw_span_seal(identity, span_start, cursor) {
+                let record_range = checked_record_range(record, 0, cursor)?;
+                if record_range.end_offset > range.end {
                     break;
                 }
-                cursor = next;
-                span_start = next;
-                file.seek(SeekFrom::Start(next))
-                    .map_err(|source| io_error("seek next raw span", "<block-device>", source))?;
-                continue;
-            }
-
-            // Check for segment-integrity footer magic (end-of-written-data sentinel).
-            if header_buf[0..8] == SEGMENT_INTEGRITY_FOOTER_MAGIC_BYTES {
-                break;
-            }
-
-            // Try to decode as a valid record header.
-            let record = match decode_header(&header_buf, 0, cursor) {
-                Ok(r) => r,
-                Err(_) => break, // corrupt or uninitialized tail
-            };
-
-            let record_range = match checked_record_range(record, 0, cursor) {
-                Ok(r) => r,
-                Err(_) => break,
-            };
-
-            if record_range.end_offset > device_end {
-                break;
-            }
-
-            let location = ObjectLocation {
-                key: record.key,
-                segment_id: 0,
-                record_offset: cursor,
-                payload_offset: record_range.payload_offset,
-                payload_len: record.payload_len,
-                sequence: record.sequence,
-                payload_checksum: record.payload_checksum,
-            };
-
-            // History is the physical put-record sequence. A prior live
-            // location was already recorded when its put was scanned, so an
-            // overwrite or delete must not append that location again.
-            match record.kind {
-                RecordKind::Put => {
-                    index.insert(record.key, location);
-                    history.entry(record.key).or_default().push(location);
+                let location = ObjectLocation {
+                    key: record.key,
+                    segment_id: 0,
+                    record_offset: cursor,
+                    payload_offset: record_range.payload_offset,
+                    payload_len: record.payload_len,
+                    sequence: record.sequence,
+                    payload_checksum: record.payload_checksum,
+                };
+                match record.kind {
+                    RecordKind::Put => {
+                        index.insert(record.key, location);
+                        history.entry(record.key).or_default().push(location);
+                    }
+                    RecordKind::Delete => {
+                        index.remove(&record.key);
+                    }
                 }
-                RecordKind::Delete => {
-                    index.remove(&record.key);
-                }
+                next_sequence = next_sequence.max(record.sequence.saturating_add(1));
+                cursor = record_range.end_offset;
             }
-
-            next_sequence = next_sequence.max(record.sequence.saturating_add(1));
-            cursor = record_range.end_offset;
-
-            if cursor >= device_end {
-                break;
+            if i < sealed_count && cursor != range.end {
+                return Err(StoreError::CorruptHeader {
+                    segment_id: 0,
+                    offset: cursor,
+                    reason: "truncated record stream in selected raw span",
+                });
             }
-            file.seek(SeekFrom::Start(cursor))
-                .map_err(|e| StoreError::Io {
-                    operation: "scan_block_seek_next",
-                    path: PathBuf::from("<block-device>"),
-                    source: e,
-                })?;
         }
-
-        Ok((index, history, next_sequence, cursor, span_start))
+        Ok((index, history, next_sequence, cursor))
     }
 
     fn load_physical_lifetime_sequence_high_water(
@@ -1787,6 +1697,7 @@ impl LocalObjectStore {
         }
         // Establish an empty log before publishing the identity. Ordinary
         // record append maintains a new trailing terminator after every put.
+        raw_span::Active::initialize(file, device_path, expected)?;
         file.write_all_at(&[0; RECORD_HEADER_LEN], Self::block_device_data_start())
             .and_then(|()| file.sync_data())
             .map_err(|source| {
@@ -2385,7 +2296,6 @@ impl LocalObjectStore {
         })?;
 
         let format_start: u64 = BLOCK_DEVICE_DATA_REGION_OFFSET;
-        let data_start: u64 = Self::block_device_data_start();
         // Minimum usable capacity: label 0 + commit region + format header + label 1
         let min_capacity = Self::minimum_block_device_capacity();
         if capacity < min_capacity {
@@ -2407,14 +2317,15 @@ impl LocalObjectStore {
         }
 
         let device_end = capacity.saturating_sub(POOL_LABEL_SIZE as u64);
-        let identity = header.identity;
-        let (index, history, next_sequence, current_offset, span_start) =
-            Self::scan_block_device_for_index(&mut file, data_start, device_end, identity)?;
-        if expected_identity.is_none() && mode.is_writable() && span_start != data_start {
+        let (active, sealed) =
+            raw_span::Active::recover(&file, &device_path, header.identity, device_end)?;
+        if expected_identity.is_none() && mode.is_writable() && !sealed.is_empty() {
             return Err(StoreError::InvalidOptions {
                 reason: "unbound writer cannot open a Pool member with sealed spans",
             });
         }
+        let (index, history, next_sequence, current_offset) =
+            Self::scan_block_device_for_index(&file, sealed, active.start..device_end)?;
         let persisted_next_sequence = Self::load_physical_lifetime_sequence_high_water(
             &index,
             &mut file,
@@ -2514,7 +2425,7 @@ impl LocalObjectStore {
             block_device_tail_terminator_verifications: 0,
             block_device_mode: true,
             pool_bound_block_member: expected_identity.is_some(),
-            raw_span: expected_identity.map(|_| (identity, span_start)),
+            raw_span: expected_identity.map(|_| active),
             raw_span_transition_uncertain: false,
         };
 
@@ -8070,24 +7981,34 @@ impl LocalObjectStore {
         self.sync_all()
     }
 
+    fn repair_raw_span_selector(&mut self) -> Result<()> {
+        if let Some(active) = self.raw_span.as_mut() {
+            // Repair only under a live writer, not during Pool preflight or
+            // read-only inspection. The surviving current copy is untouched.
+            active.repair_if_needed(&self.current_file, &self.root)?;
+        }
+        Ok(())
+    }
+
     fn sync_member_or_segment(
         &mut self,
         path: &Path,
         data_only: bool,
         operation: &'static str,
     ) -> Result<()> {
-        let candidate = self.raw_span.and_then(|(identity, start)| {
-            raw_span_successor(start, self.current_offset, self.capacity_bytes())
-                .map(|(seal, next)| (identity, start, seal, next))
-        });
-        if let Some((_, _, _, next)) = candidate {
-            // Prepare the successor head without changing reachability. Once
-            // the seal write starts, recovery is the only way to resolve an
-            // unknown outcome. Neither write touches an old record or tail.
+        self.ensure_writable(operation)?;
+        self.repair_raw_span_selector()?;
+        let transition = self
+            .raw_span
+            .map(|active| active.prepare(self.current_offset, self.capacity_bytes()))
+            .transpose()?
+            .flatten();
+        if let Some(ref transition) = transition {
             self.raw_span_transition_uncertain = true;
             self.current_file
-                .write_all_at(&[0; RECORD_HEADER_LEN], next)
+                .write_all_at(&[0; RECORD_HEADER_LEN], transition.next.start)
                 .map_err(|source| io_error("initialize raw span successor", path, source))?;
+            transition.write_descriptor(&self.current_file, path)?;
         }
         if data_only {
             self.current_file.sync_data()
@@ -8095,28 +8016,13 @@ impl LocalObjectStore {
             self.current_file.sync_all()
         }
         .map_err(|source| io_error(operation, path, source))?;
-        if let Some((identity, start, seal, next)) = candidate {
-            // A surviving seal must imply the old prefix and the empty
-            // successor were already durable, even if this sync is cut.
-            let encoded = encode_raw_span_seal(identity, start, self.current_offset);
-            self.current_file
-                .write_all_at(&encoded, seal)
-                .map_err(|source| io_error("write raw span seal", path, source))?;
-            self.current_file
-                .sync_data()
-                .map_err(|source| io_error("sync raw span seal", path, source))?;
-            let mut observed = [0; RAW_SPAN_SEAL_SIZE];
-            self.current_file
-                .read_exact_at(&mut observed, seal)
-                .map_err(|source| io_error("verify raw span seal", path, source))?;
-            if observed != encoded {
-                return Err(StoreError::InvalidOptions {
-                    reason: "raw span seal failed verification after sync",
-                });
-            }
-            self.verify_block_device_tail_terminator(next)?;
-            self.raw_span = Some((identity, next));
-            self.current_offset = next;
+        if let Some(transition) = transition {
+            // Publish only after the descriptor, predecessor records and empty
+            // successor have crossed the ordinary member barrier.
+            self.verify_block_device_tail_terminator(transition.next.start)?;
+            let next = transition.publish(&self.current_file, path)?;
+            self.current_offset = next.start;
+            self.raw_span = Some(next);
             self.raw_span_transition_uncertain = false;
         }
         Ok(())
@@ -8413,6 +8319,8 @@ impl LocalObjectStore {
         sequence: u64,
         compression_algorithm: u8,
     ) -> Result<ObjectLocation> {
+        self.ensure_writable("append object record")?;
+        self.repair_raw_span_selector()?;
         let payload_len = payload_len_u64(payload.len(), self.options.max_object_bytes())?;
         let record = RecordHeader {
             format_version: RECORD_FORMAT_VERSION,
@@ -12225,86 +12133,6 @@ mod block_device_open_tests {
             err,
             StoreError::InvalidOptions { reason } if reason.contains("directory")
         ));
-    }
-
-    #[test]
-    fn raw_member_recovers_only_a_valid_sealed_successor() {
-        let dir = tempdir().unwrap();
-        let image = create_blank_block_image(&dir);
-        let disk = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&image)
-            .unwrap();
-        disk.set_len(3 * RAW_SPAN_TARGET).unwrap();
-        let id = block_test_identity();
-        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
-        let mut options = block_options(2 * RAW_SPAN_TARGET);
-        options.sync_on_write = false;
-        let open = || {
-            LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id)
-                .unwrap()
-        };
-        let first = ObjectKey::from_name(b"before raw span seal");
-        let second = ObjectKey::from_name(b"after raw span seal");
-        let guard = vec![0x94; RAW_SPAN_TARGET as usize];
-        let mut owner = open();
-        let start = LocalObjectStore::block_device_data_start();
-        owner.put(first, &guard).unwrap();
-        let boundary = owner.current_offset;
-        let (seal, next) = raw_span_successor(start, boundary, owner.capacity_bytes()).unwrap();
-        let valid_seal = encode_raw_span_seal(id, start, boundary);
-        // An actual member sync must advance past the old terminator.
-        owner.sync_data().unwrap();
-        assert_eq!(owner.current_offset, next);
-        owner.put(second, b"next range").unwrap();
-        owner.sync_data().unwrap();
-        drop(owner);
-        let after = open();
-        assert_eq!(after.get(first).unwrap().as_deref(), Some(guard.as_slice()));
-        assert_eq!(
-            after.get(second).unwrap().as_deref(),
-            Some(&b"next range"[..])
-        );
-        assert_eq!(after.version_locations_of(second)[0].record_offset, next);
-        drop(after);
-
-        // Model the seal-sector cut with otherwise intact bytes, including a
-        // whole plausible successor. A torn or foreign seal cannot admit it.
-        let foreign = encode_raw_span_seal(
-            BlockStoreIdentity {
-                device_guid: [0; 16],
-                ..id
-            },
-            start,
-            boundary,
-        );
-        for candidate in [
-            [0; RAW_SPAN_SEAL_SIZE],
-            {
-                let mut torn = valid_seal;
-                torn[RAW_SPAN_SEAL_SIZE / 2..].fill(0);
-                torn
-            },
-            foreign,
-        ] {
-            disk.write_all_at(&candidate, seal).unwrap();
-            disk.sync_all().unwrap();
-            let recovered = open();
-            assert_eq!(recovered.current_offset, boundary);
-            assert_eq!(
-                recovered.get(first).unwrap().as_deref(),
-                Some(guard.as_slice())
-            );
-            assert_eq!(recovered.get(second).unwrap(), None);
-        }
-        // On writable takeover the transition clears the stale successor
-        // before switching. Appending there cannot resurrect the old key.
-        let mut recovered = open();
-        recovered.sync_data().unwrap();
-        assert_eq!(recovered.current_offset, next);
-        drop(recovered);
-        assert_eq!(open().get(second).unwrap(), None);
     }
 
     #[test]
