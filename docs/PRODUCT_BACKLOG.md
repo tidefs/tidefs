@@ -582,8 +582,8 @@ runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the transport harness's obsolete integrity
-envelope and its tests. Keep live message framing and authentication.
+Removed the obsolete loopback integrity envelope and its tests. Live message
+framing and authentication are unchanged.
 
 Removed the unused reclaim threshold and cooldown settings. The batch-size
 limit and compaction policy are unchanged.

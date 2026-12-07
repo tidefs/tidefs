@@ -354,8 +354,7 @@ pub use chunk_shipper::{
     TransferDirection,
 };
 pub use envelope::{
-    EnvelopeError, IntegrityEnvelope, IntegrityError, MessageFamily, SequenceTracker,
-    TransportEnvelope, VisibilityClass,
+    EnvelopeError, MessageFamily, SequenceTracker, TransportEnvelope, VisibilityClass,
 };
 pub use epoch_barrier::{EpochBarrier, EpochBarrierError, EpochStamped};
 pub use error::{ChunkError, ChunkTransferError, SessionError, TransportError};

@@ -5,7 +5,6 @@
 //! with reproducible message ordering, configurable latency/drop injection,
 //! and epoch-aware routing driven by `tidefs-membership-epoch`.
 
-use crate::envelope::IntegrityEnvelope;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
@@ -498,45 +497,6 @@ impl LoopbackTransport {
     pub fn next_seq(&self) -> u64 {
         self.seq
     }
-
-    /// Send a payload with BLAKE3 integrity envelope.
-    ///
-    /// Seals the payload with a domain-separated BLAKE3 digest via
-    /// IntegrityEnvelope::seal and sends the serialized envelope
-    /// on the wire. The receiver must use recv_integrity to
-    /// verify the digest and extract the original payload.
-    ///
-    /// Returns the assigned sequence number, or None if the message
-    /// was dropped by the scheduler.
-    pub fn send_integrity(
-        &mut self,
-        to: NodeIdentity,
-        epoch: u64,
-        payload: Vec<u8>,
-    ) -> Option<u64> {
-        let env = IntegrityEnvelope::seal(payload);
-        let wire = env.to_wire();
-        self.send(to, epoch, wire)
-    }
-
-    /// Receive a message and verify its BLAKE3 integrity envelope.
-    ///
-    /// Deserializes the wire bytes into an IntegrityEnvelope and
-    /// verifies the domain-separated BLAKE3 digest. Returns the
-    /// original SimMessage together with the extracted payload on
-    /// success. Returns None if no message is available.
-    ///
-    /// # Errors
-    ///
-    /// Returns IntegrityError if the message is truncated or the
-    /// digest does not match.
-    pub fn recv_integrity(&self) -> Result<(SimMessage, Vec<u8>), crate::envelope::IntegrityError> {
-        let msg = self
-            .recv()
-            .ok_or(crate::envelope::IntegrityError::Truncated { got: 0, min: 1 })?;
-        let env = IntegrityEnvelope::from_wire(&msg.payload)?;
-        Ok((msg, env.payload))
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -635,24 +595,6 @@ impl SimNode {
     #[must_use]
     pub fn current_epoch_id(&self) -> u64 {
         self.epoch_sm.current_epoch().epoch_id
-    }
-
-    /// Send a payload with BLAKE3 integrity verification.
-    ///
-    /// Wraps the payload in an IntegrityEnvelope before sending.
-    pub fn send_integrity_to(&mut self, to: NodeIdentity, payload: Vec<u8>) -> Option<u64> {
-        let epoch = self.current_epoch_id();
-        self.transport.send_integrity(to, epoch, payload)
-    }
-
-    /// Receive and verify a BLAKE3 integrity-enveloped message.
-    pub fn recv_integrity(
-        &mut self,
-    ) -> Result<(SimMessage, Vec<u8>, bool), crate::envelope::IntegrityError> {
-        let (msg, payload) = self.transport.recv_integrity()?;
-        let is_stale = self.is_epoch_stale(&msg);
-        self.received.push(msg.clone());
-        Ok((msg, payload, is_stale))
     }
 
     /// Current member set.
@@ -1901,162 +1843,6 @@ mod tests {
         let msgs = net.recv_all(1);
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].0.payload, b"latent message");
-    }
-
-    // ------------------------------------------------------------------
-    // Integrity-enveloped loopback send/receive
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn integrity_loopback_roundtrip() {
-        let sched = make_scheduler(42);
-        let mut node1 = bootstrap_sim_node(1, Rc::clone(&sched));
-        let mut node2 = bootstrap_sim_node(2, Rc::clone(&sched));
-
-        let payload = b"integrity-verified hello".to_vec();
-        let seq = node1
-            .send_integrity_to(nid(2), payload.clone())
-            .expect("send_integrity should not drop");
-        assert_eq!(seq, 0);
-
-        sched.borrow_mut().tick();
-
-        let (msg, verified_payload, stale) = node2
-            .recv_integrity()
-            .expect("recv_integrity should succeed");
-        assert!(!stale);
-        assert_eq!(verified_payload, payload);
-        assert_eq!(msg.from, nid(1));
-        assert_eq!(msg.to, nid(2));
-    }
-
-    #[test]
-    fn integrity_loopback_empty_payload() {
-        let sched = make_scheduler(99);
-        let mut node1 = bootstrap_sim_node(1, Rc::clone(&sched));
-        let mut node2 = bootstrap_sim_node(2, Rc::clone(&sched));
-
-        let payload = vec![];
-        node1
-            .send_integrity_to(nid(2), payload.clone())
-            .expect("send should succeed");
-
-        sched.borrow_mut().tick();
-
-        let (_, verified_payload, _) = node2
-            .recv_integrity()
-            .expect("recv_integrity should succeed");
-        assert!(verified_payload.is_empty());
-    }
-
-    #[test]
-    fn integrity_loopback_corruption_rejected() {
-        let sched = make_scheduler(77);
-        let mut node1 = bootstrap_sim_node(1, Rc::clone(&sched));
-
-        // Send normally via integrity
-        let payload = b"will be corrupted".to_vec();
-        node1
-            .send_integrity_to(nid(2), payload)
-            .expect("send should succeed");
-
-        // Sneak in and corrupt the wire bytes before the receiver picks up
-        // the message. We access the scheduler directly.
-        sched.borrow_mut().tick();
-
-        // Find the message in the inbox and tamper with a payload byte
-        let mut s = sched.borrow_mut();
-        if let Some(msg) = s.recv(nid(2)) {
-            // Create a corrupted copy: flip a byte in the payload portion (after the 32-byte digest)
-            let mut corrupted = msg.clone();
-            if corrupted.payload.len() > 33 {
-                corrupted.payload[33] ^= 0xFF;
-            }
-            // Re-inject the corrupted message
-            s.send(
-                msg.from,
-                msg.to,
-                msg.epoch,
-                corrupted.payload,
-                msg.seq + 100,
-            );
-        }
-        drop(s);
-
-        sched.borrow_mut().tick();
-
-        // IntegrityEnvelope::from_wire no longer verifies BLAKE3 digest
-        // (integrity is provided by transport MAC). Corrupted bytes pass
-        // through the envelope layer — detection is deferred to the transport.
-        let mut node2 = bootstrap_sim_node(2, Rc::clone(&sched));
-        let result = node2.recv_integrity();
-        assert!(
-            result.is_ok(),
-            "recv_integrity no longer rejects on payload corruption (transport MAC handles it)"
-        );
-    }
-
-    #[test]
-    fn integrity_loopback_digest_tamper_passes_through() {
-        let sched = make_scheduler(88);
-        let mut node1 = bootstrap_sim_node(1, Rc::clone(&sched));
-
-        let payload = b"digest tamper test".to_vec();
-        node1
-            .send_integrity_to(nid(2), payload)
-            .expect("send should succeed");
-
-        // Corrupt the digest in the wire bytes.
-        sched.borrow_mut().tick();
-
-        let mut s = sched.borrow_mut();
-        if let Some(msg) = s.recv(nid(2)) {
-            let mut corrupted = msg.clone();
-            if !corrupted.payload.is_empty() {
-                corrupted.payload[0] ^= 0xFF;
-            }
-            s.send(
-                msg.from,
-                msg.to,
-                msg.epoch,
-                corrupted.payload,
-                msg.seq + 100,
-            );
-        }
-        drop(s);
-
-        sched.borrow_mut().tick();
-
-        // IntegrityEnvelope::from_wire no longer verifies BLAKE3 digest.
-        // Tampered digest passes through; transport MAC handles integrity.
-        let mut node2 = bootstrap_sim_node(2, Rc::clone(&sched));
-        let result = node2.recv_integrity();
-        assert!(
-            result.is_ok(),
-            "recv_integrity no longer rejects on digest tamper (transport MAC handles it)"
-        );
-    }
-
-    #[test]
-    fn integrity_loopback_truncated_message_rejected() {
-        let sched = make_scheduler(55);
-        // Send a message that is too short to contain a valid integrity envelope
-        let mut s = sched.borrow_mut();
-        s.send(nid(1), nid(2), 0, b"short".to_vec(), 0);
-        drop(s);
-
-        sched.borrow_mut().tick();
-
-        let mut node2 = bootstrap_sim_node(2, Rc::clone(&sched));
-        let result = node2.recv_integrity();
-        assert!(
-            result.is_err(),
-            "recv_integrity should reject truncated message"
-        );
-        assert!(matches!(
-            result.unwrap_err(),
-            crate::envelope::IntegrityError::Truncated { .. }
-        ));
     }
 }
 
