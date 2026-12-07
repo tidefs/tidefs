@@ -1226,6 +1226,9 @@ ublk I/O and do not install an inline/TCP payload selector for canonical reads.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the stale witness convergence patch file.
+Keep the witness tests and patch provenance coverage.
+
 Removed the unused directory-backed segment scanner from `tidefs-pool-scan`.
 Device discovery, label scanning, Pool import, and mounted scrub are unchanged.
 
