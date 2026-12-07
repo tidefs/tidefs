@@ -1923,6 +1923,64 @@ fn block_flush_requires_the_predecessor_backup_even_after_a_clean_flush() {
 
 #[test]
 #[ignore = "requires isolated Linux ublk with local TMPDIR"]
+fn unrelated_retained_data_failure_refuses_a_direct_write_before_staging() {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    use tidefs_canonical_frame::MAX_PAYLOAD;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("member");
+    let mut pool = LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 96 * 4096).unwrap();
+    pool.create_volume(VOL, 32 * 4096).unwrap();
+    let marker = b"retained-data-write-damage";
+    let mut body = vec![0x72; 17 * MAX_PAYLOAD];
+    let index = 3 * MAX_PAYLOAD + 45;
+    body[index..index + marker.len()].copy_from_slice(marker);
+    let stamp = pool.write_volume(VOL, 0, &body).unwrap();
+    drop(pool);
+    let (server, dev, _) = attach(&path, stamp.generation.get());
+    let direct = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
+        .unwrap();
+    direct.sync_all().unwrap();
+    let image = fs::read(&path).unwrap();
+    let mut matches = image
+        .windows(marker.len())
+        .enumerate()
+        .filter(|(_, s)| *s == marker);
+    let offset = matches.next().unwrap().0 as u64;
+    assert!(matches.next().is_none());
+    let raw = OpenOptions::new().write(true).open(&path).unwrap();
+    raw.write_all_at(b"!", offset).unwrap();
+    raw.sync_all().unwrap();
+    let error = direct.write_at(&Page([0xfa; 4096]).0, 0).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::EIO));
+    raw.write_all_at(&marker[..1], offset).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(
+        direct.sync_all().unwrap_err().raw_os_error(),
+        Some(libc::EIO)
+    );
+    drop(raw);
+    drop(direct);
+    drop(dev);
+    drop(server);
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        image,
+        "a failed walk must stage nothing"
+    );
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk with local TMPDIR"]
 fn block_flush_rechecks_data_shared_by_both_roots_on_the_next_request() {
     assert_eq!(
         std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
