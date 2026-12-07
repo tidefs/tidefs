@@ -64,6 +64,22 @@ and fresh attach. Read-only `e2fsck` was clean and both files matched.
 The named-volume case was an orderly reopen, not a cut. These checks cover
 this installed revision, not the current combined release or performance.
 
+The default Nix package at `244d8df69` built and installed in a fresh
+profile. Its unmodified `tidefsctl` (SHA-256
+`9ccb383835e7ab55ce0cafbfbbcb98879287260e6ccc5ccdf963cbd1c5fb098f`)
+passed both [Linux 7.0.0-44 VM crash suites](../validation/power-cut/README.md).
+Ordinary named FUSE recovered the two acknowledged files after a cut between
+the replacement payload and its receipt. A later write, directory sync, scrub,
+export and read-only reopen also passed. Explicit-member FUSE and ublk recovered
+the acknowledged data after both cuts and refused a corrupted frame.
+
+The same installed CLI attached a named 64 MiB volume on a 768 MiB loop member.
+A wrong, unlabeled device was refused without changing its bytes. Ext4 file and
+directory fsync, unmount and graceful detach completed. A fresh owner passed
+read-only `e2fsck` and both files matched exactly. This named-volume test used
+an orderly reopen, not a crash; neither test measured release performance or
+physical power loss.
+
 The [README Product Contract](../README.md#product-contract) defines the product.
 Start with the complete local FUSE journey, then local block and the clustered
 modes. Run each journey with a release build on the exact shipped revision.
