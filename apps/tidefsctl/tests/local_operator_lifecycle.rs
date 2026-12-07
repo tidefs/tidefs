@@ -271,6 +271,16 @@ fn units_are_global_and_live_human_reports_do_not_change_json() {
     let status = ctl().args(["pool", "--units", "decimal", "status", &pool.name]).output().unwrap();
     let status = String::from_utf8(success(status)).unwrap();
     assert!(status.lines().any(|line| line.contains("physical bytes:") && line.contains(" MB")), "{status}");
+    let binary_volume = format!("{}/binary-volume", pool.name);
+    let decimal_volume = format!("{}/decimal-volume", pool.name);
+    let created = json(ctl().args(["vol", "mk", "--size", "1G", &binary_volume]));
+    assert_eq!(created["size"], 1_u64 << 30);
+    let created = json(ctl().args(["--units", "binary", "vol", "mk", "--size", "8G", &decimal_volume, "--units", "decimal"]));
+    assert_eq!(created["size"], 8_000_000_000_u64);
+    let resized = json(ctl().args(["vol", "resize", &binary_volume, "--size", "2GiB", "--units", "raw"]));
+    assert_eq!(resized["size"], 2_u64 << 30);
+    let refused = ctl().args(["--units", "raw", "vol", "resize", &binary_volume, "--size", "3G"]).output().unwrap();
+    assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("short size suffix"), "{refused:?}");
     pool.export();
 }
 

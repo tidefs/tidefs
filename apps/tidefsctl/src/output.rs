@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use std::fmt::Display;
 use std::sync::OnceLock;
-use tidefs_vfs_engine::ByteUnits;
+use tidefs_vfs_engine::{ByteSize, ByteUnits};
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum, PartialEq, Eq)]
 pub(crate) enum UnitsArg {
@@ -35,6 +35,13 @@ pub(crate) fn units() -> ByteUnits {
 
 pub(crate) fn bytes(value: u64) -> impl Display {
     units().display(value)
+}
+
+/// Resolve an argument after clap has selected the final global units.
+pub(crate) fn size_or_exit(flag: &str, value: ByteSize) -> u64 {
+    value.resolve(units()).unwrap_or_else(|error| {
+        clap::Error::raw(clap::error::ErrorKind::ValueValidation, format!("invalid {flag}: {error}")).exit()
+    })
 }
 
 /// Property values keep their typed representation on the admin and JSON paths.

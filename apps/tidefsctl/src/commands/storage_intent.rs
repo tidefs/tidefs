@@ -110,11 +110,11 @@ pub struct StorageIntentPolicySetArgs {
 
     /// Per-dataset cap for prefetch windows, in bytes.
     #[arg(long = "max-prefetch-window-bytes")]
-    pub max_prefetch_window_bytes: Option<u64>,
+    pub max_prefetch_window_bytes: Option<tidefs_vfs_engine::ByteSize>,
 
     /// Per-dataset cap for staging capacity, in bytes.
     #[arg(long = "max-staging-bytes")]
-    pub max_staging_bytes: Option<u64>,
+    pub max_staging_bytes: Option<tidefs_vfs_engine::ByteSize>,
 
     /// Minimum sample mass before adaptive feedback can affect this policy.
     #[arg(long = "min-sample-mass")]
@@ -719,8 +719,8 @@ fn policy_document_from_set(args: &StorageIntentPolicySetArgs) -> PolicySourceDo
         refused_actions: args.refuse.clone(),
         required_flags: args.require.clone(),
         limits: PolicySourceLimits {
-            max_prefetch_window_bytes: args.max_prefetch_window_bytes,
-            max_staging_bytes: args.max_staging_bytes,
+            max_prefetch_window_bytes: args.max_prefetch_window_bytes.map(|size| crate::output::size_or_exit("--max-prefetch-window-bytes", size)),
+            max_staging_bytes: args.max_staging_bytes.map(|size| crate::output::size_or_exit("--max-staging-bytes", size)),
             min_sample_mass: args.min_sample_mass,
             min_observation_window_ms: args.min_observation_window_ms,
             max_decay_age_ms: args.max_decay_age_ms,

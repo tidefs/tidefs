@@ -259,7 +259,7 @@ pub struct VolumeCreateArgs {
 
     /// Exact volume capacity in bytes
     #[arg(long = "size", value_name = "BYTES")]
-    pub size: u64,
+    pub size: tidefs_vfs_engine::ByteSize,
 
     /// Initial volume property in key=value form
     #[arg(
@@ -315,7 +315,7 @@ impl From<VolumeCreateArgs> for DatasetCreateArgs {
             target: args.target,
             devices: args.devices,
             mount: false,
-            size: Some(args.size),
+            size: Some(crate::output::size_or_exit("--size", args.size)),
             authoritative_pack_dir: args.authoritative_pack_dir,
             properties: args.properties,
             json: args.json,
@@ -349,7 +349,7 @@ pub struct DatasetResizeArgs {
 
     /// New exact committed capacity in bytes
     #[arg(long = "size", value_name = "BYTES")]
-    pub size: u64,
+    pub size: tidefs_vfs_engine::ByteSize,
 
     /// Block devices for offline/not-yet-imported volume access
     #[arg(short = 'd', long = "devices", num_args = 1..)]
@@ -1490,12 +1490,13 @@ fn handle_list(args: DatasetListArgs, object_type: Option<DatasetTypeArg>) {
 
 fn handle_resize(args: DatasetResizeArgs) {
     let command = "volume resize";
+    let size = crate::output::size_or_exit("--size", args.size);
     let _guard = super::authz::require_local_only("volume resize");
     let target = parse_target_or_exit(&args.target, command, args.json, DatasetTypeArg::Volume);
     if target.dataset == "root" {
         exit_dataset_error(command, "'root' filesystem is not a volume", args.json);
     }
-    if args.size == 0 || args.size % 4096 != 0 {
+    if size == 0 || size % 4096 != 0 {
         exit_dataset_error(
             command,
             "--size must be nonzero and aligned to 4096 bytes",
@@ -1511,18 +1512,18 @@ fn handle_resize(args: DatasetResizeArgs) {
             identity,
             args.canonical.expectation(),
             dataset,
-            args.size,
+            size,
         )
         .unwrap_or_else(|e| exit_dataset_error(command, e.to_string(), args.json));
         let stamp = labeled.stamp;
         if args.json {
             print_json_or_exit(
-                serde_json::json!({"ok":true,"operation":"resize","format":labeled.format.name(),"pool_id":target.pool.to_ascii_lowercase(),"member_id":member.to_ascii_lowercase(),"dataset_id":target.dataset.to_ascii_lowercase(),"volume_capacity_bytes":args.size,"generation":stamp.generation.get(),"root_digest":blake3::Hash::from_bytes(stamp.digest).to_hex().as_str()}),
+                serde_json::json!({"ok":true,"operation":"resize","format":labeled.format.name(),"pool_id":target.pool.to_ascii_lowercase(),"member_id":member.to_ascii_lowercase(),"dataset_id":target.dataset.to_ascii_lowercase(),"volume_capacity_bytes":size,"generation":stamp.generation.get(),"root_digest":blake3::Hash::from_bytes(stamp.digest).to_hex().as_str()}),
             );
         } else {
             println!(
                 "Canonical volume {}: {}, generation {}",
-                args.target, crate::output::bytes(args.size), stamp.generation
+                args.target, crate::output::bytes(size), stamp.generation
             );
         }
         return;
@@ -1530,7 +1531,7 @@ fn handle_resize(args: DatasetResizeArgs) {
     let live_args = super::live_owner::live_admin_args([
         ("name", LivePoolAdminArg::String(target.dataset.clone())),
         ("type", LivePoolAdminArg::String("volume".to_string())),
-        ("size", LivePoolAdminArg::U64(args.size)),
+        ("size", LivePoolAdminArg::U64(size)),
     ]);
     let result = if let Some(devices) = args
         .devices
@@ -1551,7 +1552,7 @@ fn handle_resize(args: DatasetResizeArgs) {
                     DatasetTypeArg::Volume,
                 )?;
                 runtime
-                    .resize_volume(&target.dataset, args.size)
+                    .resize_volume(&target.dataset, size)
                     .map_err(|err| err.to_string())
             },
         )

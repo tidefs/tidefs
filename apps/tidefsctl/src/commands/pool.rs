@@ -84,7 +84,7 @@ pub enum PoolCommand {
 
         /// Exact new member file size in bytes, including both label areas.
         #[arg(long, requires = "canonical_member")]
-        member_bytes: Option<u64>,
+        member_bytes: Option<tidefs_vfs_engine::ByteSize>,
         /// Use a new reclaimable member permitting live slot reuse; never converts existing files.
         #[arg(long, requires = "canonical_member")]
         reclaimable: bool,
@@ -377,7 +377,7 @@ pub enum PoolCommand {
 
         /// Maximum bytes to check
         #[arg(long = "max-bytes")]
-        max_bytes: Option<u64>,
+        max_bytes: Option<tidefs_vfs_engine::ByteSize>,
 
         /// Device paths for pool-label, committed-root, and intent-log checks
         #[arg(short = 'd', long = "devices", num_args = 1..)]
@@ -516,7 +516,7 @@ pub fn handle_pool(cmd: PoolCommand) {
                     &pool_name,
                     &member,
                     &devices,
-                    member_bytes.expect("required by clap"),
+                    crate::output::size_or_exit("--member-bytes", member_bytes.expect("required by clap")),
                     reclaimable,
                     replayable,
                     external_volume,
@@ -768,7 +768,10 @@ pub fn handle_pool(cmd: PoolCommand) {
                     json,
                 );
             } else {
-                handle_pool_integrity_check(pool, backing_dir, json, max_records, max_bytes, devices);
+                handle_pool_integrity_check(
+                    pool, backing_dir, json, max_records,
+                    max_bytes.map(|size| crate::output::size_or_exit("--max-bytes", size)), devices,
+                );
             }
         }
         PoolCommand::Scrub { pool, json } => handle_pool_scrub(pool, json),

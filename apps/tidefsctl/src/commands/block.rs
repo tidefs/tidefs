@@ -50,7 +50,7 @@ pub struct CanonicalAttachOptions {
     pack_copy_dir: Option<PathBuf>,
     /// Maximum bytes per new pack including its 4 KiB header (8 KiB..16 MiB).
     #[arg(long, requires = "pack_copy_dir")]
-    pack_bytes: Option<u64>,
+    pack_bytes: Option<tidefs_vfs_engine::ByteSize>,
     /// Refresh the copy after writes and retire superseded packs while this device is attached.
     #[arg(long, requires = "pack_copy_dir")]
     pack_follow: bool,
@@ -388,7 +388,7 @@ fn attach_canonical(
     let pack = canonical
         .pack_copy_dir
         .as_ref()
-        .zip(canonical.pack_bytes)
+        .zip(canonical.pack_bytes.map(|size| crate::output::size_or_exit("--pack-bytes", size)))
         .map(|(path, n)| {
             let target = tidefs_local_member::PackTarget::from_bytes(n)?;
             Ok::<_, tidefs_local_member::Error>((

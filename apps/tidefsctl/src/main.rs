@@ -40,7 +40,7 @@ use tidefs_posix_filesystem_adapter_daemon::{self, MountAuthority, MountConfig};
     arg_required_else_help = true,
 )]
 struct Cli {
-    /// Units for human-readable byte sizes (JSON always uses exact bytes)
+    /// Units for human output and short size suffixes (JSON always uses exact bytes)
     #[arg(long, global = true, value_enum, default_value = "binary", overrides_with = "units")]
     units: output::UnitsArg,
 

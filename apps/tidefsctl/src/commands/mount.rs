@@ -50,7 +50,7 @@ pub struct PoolMountRuntimeArgs {
 
     /// Mounted filesystem content-capacity limit in bytes
     #[arg(long = "content-capacity-bytes")]
-    pub content_capacity_bytes: Option<u64>,
+    pub content_capacity_bytes: Option<tidefs_vfs_engine::ByteSize>,
 
     /// Maximum dirty-page age in seconds
     #[arg(long = "writeback-cache-timeout")]
@@ -404,7 +404,9 @@ fn build_mount_runtime(
     if args.runtime.sync {
         runtime.mount_options.sync = true;
     }
-    if let Some(bytes) = args.runtime.content_capacity_bytes {
+    if let Some(size) = args.runtime.content_capacity_bytes {
+        let bytes = size.resolve(crate::output::units())
+            .map_err(|error| format!("invalid --content-capacity-bytes: {error}"))?;
         if bytes == 0 {
             return Err("--content-capacity-bytes must be greater than zero".to_string());
         }

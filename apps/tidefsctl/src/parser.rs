@@ -225,31 +225,9 @@ fn parse_hex_bytes(raw: &str) -> Result<Vec<u8>, String> {
 }
 
 fn parse_size(raw: &str) -> Result<u64, String> {
-    let normalized = raw.trim().to_ascii_lowercase();
-    let (number, multiplier) = match normalized.as_str() {
-        value if value.ends_with("kib") => (&value[..value.len() - 3], 1024),
-        value if value.ends_with("kb") => (&value[..value.len() - 2], 1024),
-        value if value.ends_with('k') => (&value[..value.len() - 1], 1024),
-        value if value.ends_with("mib") => (&value[..value.len() - 3], 1024_u64.pow(2)),
-        value if value.ends_with("mb") => (&value[..value.len() - 2], 1024_u64.pow(2)),
-        value if value.ends_with('m') => (&value[..value.len() - 1], 1024_u64.pow(2)),
-        value if value.ends_with("gib") => (&value[..value.len() - 3], 1024_u64.pow(3)),
-        value if value.ends_with("gb") => (&value[..value.len() - 2], 1024_u64.pow(3)),
-        value if value.ends_with('g') => (&value[..value.len() - 1], 1024_u64.pow(3)),
-        value if value.ends_with("tib") => (&value[..value.len() - 3], 1024_u64.pow(4)),
-        value if value.ends_with("tb") => (&value[..value.len() - 2], 1024_u64.pow(4)),
-        value if value.ends_with('t') => (&value[..value.len() - 1], 1024_u64.pow(4)),
-        value if value.ends_with('b') => (&value[..value.len() - 1], 1),
-        value => (value, 1),
-    };
-    if number.is_empty() {
-        return Err("size value must include a number".to_string());
-    }
-    let base = number
-        .parse::<u64>()
-        .map_err(|err| format!("expected size in bytes or KiB/MiB/GiB/TiB form: {err}"))?;
-    base.checked_mul(multiplier)
-        .ok_or_else(|| "size value overflows u64".to_string())
+    raw.parse::<tidefs_vfs_engine::ByteSize>()
+        .and_then(|size| size.resolve(crate::output::units()))
+        .map_err(str::to_string)
 }
 
 #[cfg(test)]

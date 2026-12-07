@@ -38,7 +38,7 @@ use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 
 mod byte_units;
-pub use byte_units::ByteUnits;
+pub use byte_units::{ByteSize, ByteUnits};
 mod dataset_inventory;
 pub use dataset_inventory::{dataset_inventory_table, DatasetInventoryRow};
 

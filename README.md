@@ -227,6 +227,11 @@ Use `--units decimal` for powers of 1000 (`kB`, `MB`, `GB`), or `--units raw`
 for exact byte counts. You can put `--units` before or after a subcommand;
 for example, `alias tidefsctl='tidefsctl --units decimal'`. A later `--units`
 overrides the alias. JSON output always uses exact bytes.
+For byte-size inputs such as `--size`, plain integers are bytes. Short
+suffixes (`K` through `E`) use the selected units. Explicit suffixes (`KiB`,
+`GiB`, `kB`, `GB`) keep their meaning in every mode; raw mode requires a
+plain byte count or an explicit suffix. Sizes must resolve to whole bytes
+and still satisfy the command's alignment rules.
 
 `tidefsctl dataset create filesystem <pool>/<name>` and `tidefsctl dataset
 create volume <pool>/<name> --size <bytes>` use the same options as `filesystem
