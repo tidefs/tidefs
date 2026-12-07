@@ -560,6 +560,11 @@ fn run_ublk_data_queue_io_loop_impl(
                                 discard.max_write_zeroes_sectors =
                                     discard.max_write_zeroes_sectors.min(bytes / 512);
                                 parameter_report.params.seg.max_segment_size = bytes;
+                                // Linux splits at the segment count independently of the
+                                // byte limit. Admit a segment per 4 KiB without enlarging
+                                // the buffer (at most the 1 MiB default checked above).
+                                parameter_report.params.seg.max_segments =
+                                    (bytes / tidefs_ublk_abi::UBLK_MIN_SEGMENT_SIZE) as u16;
                             }
                             set_params_block_size_bytes =
                                 u64::try_from(geometry.block_size_bytes).ok();
