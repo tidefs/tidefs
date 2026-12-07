@@ -75,7 +75,7 @@ mod linux {
         ffi::OsStr,
         fs,
         num::NonZeroU64,
-        os::unix::ffi::OsStrExt,
+        os::unix::{ffi::OsStrExt, fs::FileTypeExt},
         time::{Duration, UNIX_EPOCH},
     };
     use tidefs_local_member::{AttachedNamespace, DirectoryEntries, Error, FileRegion, RenameMode};
@@ -695,6 +695,15 @@ mod linux {
             return Err(
                 "mountpoint must be an existing empty directory outside the member path".into(),
             );
+        }
+        // A missing FUSE device is knowable before the edit path publishes takeover.
+        // The later session still performs the real device open and mount.
+        if !fs::metadata("/dev/fuse")
+            .map_err(|e| format!("canonical mount: /dev/fuse: {e}"))?
+            .file_type()
+            .is_char_device()
+        {
+            return Err("canonical mount: /dev/fuse is not a character device".into());
         }
         let (ns, worker) = if let Some(snap) = c.snapshot {
             AttachedNamespace::read_view(

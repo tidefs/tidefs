@@ -42,6 +42,7 @@ with tempfile.TemporaryDirectory() as work:
               'CreationReceipt.failure_names_only_takeover', 'CreationReceipt.confirmed_change_exact', 'failed_never_receipts', 'success_uses_current', 'flushed_floor',
               'barrier_only_exact', 'barrier_result_exact', 'barrier_trace', 'copy_only_for_data',
               'RootPublication.torn_backup_requires_prior_primary',
+              'MountCustody.missing_fuse_no_action', 'MountCustody.fuse_admits_exact',
               'MountCustody.host_admits_exact', 'MountCustody.reader_excludes_writer', 'MountCustody.stale_after_release',
               'InspectedDataset.socket_attempt_exact', 'InspectedDataset.stale_no_socket',
               'InspectedGrants.activation_exact', 'InspectedGrants.active_permits_exact', 'InspectedGrants.stale_inactive',
