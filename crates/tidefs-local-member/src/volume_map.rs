@@ -343,3 +343,7 @@ impl Walk<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "volume_map/dirty_tests.rs"]
+mod dirty_tests;
