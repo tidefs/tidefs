@@ -478,3 +478,51 @@ fn barriers_refuse_a_different_valid_history_at_the_same_generation() {
         assert!(matches!(barrier(), Err(Error::WriterFenced)), "{target}");
     }
 }
+
+#[test]
+fn a_barrier_needs_each_of_the_four_physical_label_sectors() {
+    use tidefs_local_member::AttachedVolume;
+    let t = tempfile::tempdir().unwrap();
+    let len = size(48);
+    // Use the format positions, not the implementation's offset helper. A scan
+    // that samples one physical copy twice must not pass as a mirrored pair.
+    for (i, offset) in [
+        B,
+        2 * B,
+        len - LABEL_AREA_BYTES + B,
+        len - LABEL_AREA_BYTES + 2 * B,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = t.path().join(i.to_string());
+        let mut pool = LocalPool::create_new(&path, ID, len).unwrap();
+        let source = pool.create_volume(V, B).unwrap();
+        drop(pool);
+        let mut writer = AttachedVolume::open(&path, ID, V, source.generation.get()).unwrap();
+        let held = writer.flush().unwrap();
+        let f = raw(&path);
+        let good = sector(&f, offset);
+        assert_ne!(good, [0; FRAME_BYTES]);
+        f.write_all_at(&[0; FRAME_BYTES], offset).unwrap();
+        f.sync_all().unwrap();
+        let result = writer.flush();
+        assert!(
+            matches!(result, Err(Error::AmbiguousRoots)),
+            "offset={offset}: {result:?}"
+        );
+        assert_eq!(sector(&f, offset), [0; FRAME_BYTES]);
+        f.write_all_at(&good, offset).unwrap();
+        f.sync_all().unwrap();
+        assert!(matches!(writer.flush(), Err(Error::WriterFenced)));
+        drop(writer);
+        assert_eq!(
+            MemberReader::open(&path, ID)
+                .unwrap()
+                .recover_pool(held.generation.get())
+                .unwrap()
+                .stamp(),
+            held
+        );
+    }
+}

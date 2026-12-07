@@ -116,8 +116,8 @@ fn configuration(id: MemberIdentity) -> [u8; 32] {
     *hash.finalize().as_bytes()
 }
 
-fn slot_offset(generation: u64) -> u64 {
-    (1 + generation % 2) * BLOCK
+fn slot_offsets(layout: Layout, generation: u64) -> [u64; 2] {
+    include!("root/offsets.inc")
 }
 
 fn check_refs(
@@ -213,8 +213,8 @@ impl FreshMember {
             self.member.read_frame(&p)?;
         }
         let bytes = encode(self.member.identity, generation, parent, roots);
-        let offset = slot_offset(generation.get());
-        writer::publish(offset, self.member.layout.backup() + offset, |pos, op| {
+        let [primary, backup] = slot_offsets(self.member.layout, generation.get());
+        writer::publish(primary, backup, |pos, op| {
             perform(&self.member.file, pos, &bytes, op)
         })?;
         let stamp = RootStamp {
@@ -260,8 +260,7 @@ impl MemberReader {
         io: &mut impl FnMut(&File, u64, &Sector, Effect) -> Result<(), Error>,
     ) -> Result<RepairActivity, Error> {
         let generation = permit.selected.root.stamp.generation.get();
-        let rel = slot_offset(generation);
-        let offsets = [rel, self.layout.backup() + rel];
+        let offsets = slot_offsets(self.layout, generation);
         let mut copies = [[0; FRAME_BYTES]; 2];
         let mut slots = [Slot::Blank; 2];
         for (i, p) in offsets.iter().enumerate() {
@@ -297,14 +296,14 @@ impl MemberReader {
         }; 2];
         for (index, pair) in pairs.iter_mut().enumerate() {
             let parity = index as u64;
-            let rel = slot_offset(parity);
+            let [primary_offset, backup_offset] = slot_offsets(self.layout, parity);
             let load = |offset| {
                 let mut s = [0; FRAME_BYTES];
                 self.file.read_exact_at(&mut s, offset)?;
                 decode(&s, self.identity, self.layout, parity)
             };
-            let primary = load(rel)?;
-            let backup = load(self.layout.backup() + rel)?;
+            let primary = load(primary_offset)?;
+            let backup = load(backup_offset)?;
             // RootCopy only records the generation. The ownership check needs
             // agreement of the complete records observed by this same scan.
             mirrors[index] = match (primary, backup) {
@@ -534,7 +533,7 @@ mod tests {
             let g = tip.generation.get();
             let before = std::fs::read(&path).unwrap();
             let damage = if damage_parent {
-                slot_offset(g)
+                slot_offsets(Layout::new(size).unwrap(), g)[0]
             } else {
                 let mut hits = before
                     .windows(marker.len())
@@ -544,7 +543,7 @@ mod tests {
                 assert!(hits.next().is_none());
                 pos as u64
             };
-            let primary = slot_offset(g + 1);
+            let primary = slot_offsets(Layout::new(size).unwrap(), g + 1)[0];
             let result = LocalPool::import_with_publication(&path, id, g, |w, refs| {
                 w.publish_using(refs, |f, off, b, op| {
                     sector_io(f, off, b, op)?;
