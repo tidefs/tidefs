@@ -9800,6 +9800,11 @@ impl LocalObjectStore {
                     .to_vec();
                 return Ok((payload, record.compression_algorithm));
             }
+            if self.pool_bound_block_member && crate::is_pool_placement_receipt_key(location.key) {
+                if let Some(result) = self.try_read_small_raw_receipt(location, data_end) {
+                    return result;
+                }
+            }
             let mut header = [0_u8; RECORD_HEADER_LEN];
             self.current_file
                 .read_exact_at(&mut header, location.record_offset)
@@ -9856,6 +9861,47 @@ impl LocalObjectStore {
             header,
         )?;
         validate_location_record(location, decoded)
+    }
+
+    fn try_read_small_raw_receipt(
+        &self,
+        location: ObjectLocation,
+        data_end: u64,
+    ) -> Option<Result<(Vec<u8>, u8)>> {
+        const MAX_WINDOW: usize = 1024;
+        let len = Self::checked_record_total_len_u64(location.payload_len);
+        if len > MAX_WINDOW as u64 || location.record_offset.checked_add(len)? > data_end {
+            return None;
+        }
+        let mut bytes = [0_u8; MAX_WINDOW];
+        let bytes = &mut bytes[..len as usize];
+        // Older records may end before the end of the window. Only their
+        // decoded record participates in verification; on a failed window
+        // read, retry via the existing exact-range reader.
+        self.current_file.read_exact_at(bytes, location.record_offset).ok()?;
+        let mut header = [0_u8; RECORD_HEADER_LEN];
+        header.copy_from_slice(&bytes[..RECORD_HEADER_LEN]);
+        Some((|| {
+            let record = decode_header(&header, location.segment_id, location.record_offset)?;
+            // Bound the decoder allocation by the indexed size, not the
+            // potentially damaged length in the just-read header.
+            if record.payload_len != location.payload_len {
+                return Err(StoreError::CorruptHeader {
+                    segment_id: location.segment_id,
+                    offset: location.record_offset,
+                    reason: "header no longer matches the in-memory location index",
+                });
+            }
+            let decoded = decode_stored_record_after_header(
+                &mut &bytes[RECORD_HEADER_LEN..],
+                &self.root,
+                location.segment_id,
+                location.record_offset,
+                data_end,
+                header,
+            )?;
+            validate_location_record(location, decoded)
+        })())
     }
 
     fn read_location(&self, location: ObjectLocation) -> Result<Vec<u8>> {
@@ -12364,6 +12410,42 @@ mod block_device_open_tests {
         tidefs_types_reclaim_queue_core::DeadObjectReplacementReceipt::replicated(
             key, 7, 1, 2, 4096, digest,
         )
+    }
+
+    #[test]
+    fn small_raw_receipt_read_verifies_the_full_record() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let mut store = LocalObjectStore::open_block_device_writable_existing(
+            &image,
+            StoreOptions::test_fast(),
+            block_test_identity(),
+        )
+        .unwrap();
+        let mut key = [0x61; 32];
+        key[..8].copy_from_slice(&crate::POOL_PLACEMENT_RECEIPT_KEY_PREFIX);
+        let key = ObjectKey::from_bytes32(key);
+        let payload = vec![0x71; 397];
+        store.put_pool_internal(key, &payload).unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        let location = store.location_of(key).unwrap();
+        let end = block_bootstrap_data_end();
+        let read = || store.try_read_small_raw_receipt(location, end).unwrap();
+        assert_eq!(read().unwrap(), (payload.clone(), 0));
+        assert_eq!(store.get(key).unwrap(), Some(payload.clone()));
+
+        let footer = location.payload_offset + location.payload_len;
+        let trailer = footer + RECORD_FOOTER_LEN_U64;
+        for offset in [location.record_offset, location.payload_offset, footer, trailer] {
+            let mut original = [0];
+            store.current_file.read_exact_at(&mut original, offset).unwrap();
+            store.current_file.write_all_at(&[original[0] ^ 1], offset).unwrap();
+            assert!(read().is_err(), "coalesced read accepted damage at {offset}");
+            assert!(store.get(key).is_err(), "strict read accepted damage at {offset}");
+            store.current_file.write_all_at(&original, offset).unwrap();
+        }
+        assert!(store.try_read_small_raw_receipt(location, trailer).is_none());
+        assert_eq!(store.get(key).unwrap(), Some(payload));
     }
 
     #[test]
