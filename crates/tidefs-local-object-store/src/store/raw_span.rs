@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Raw member span publication. Selector sectors and span descriptors are
 //! metadata, not record space. A prepared descriptor has no authority until
-//! the fixed selector names its exact bytes. Neither copy authorizes reuse.
+//! the fixed selector names its exact bytes. Relocation changes physical reads,
+//! not record addresses; neither selector copy authorizes reuse.
 
 use super::{io_error, BlockStoreIdentity, Result, StoreError, RECORD_HEADER_LEN_U64};
 use std::fs::File;
@@ -20,7 +21,11 @@ const SELECTOR_MAGIC: &[u8; 8] = b"TFRAWSEL";
 const DESCRIPTOR_MAGIC: &[u8; 8] = b"TFRAWDES";
 const DIGEST_LEN: usize = 32;
 const SELECTOR_LEN: usize = 8 + 8 + POINTER_LEN + DIGEST_LEN;
-const DESCRIPTOR_LEN: usize = 8 + 8 + 8 + 8 + POINTER_LEN + DIGEST_LEN;
+// At most one evacuation for now, of the first sealed span. The destination
+// is carved out of still-unallocated tail space, never from admitted records.
+const MAX_COPY: u64 = 2 * TARGET;
+const DESCRIPTOR_BODY_LEN: usize = 8 + 8 + 8 + 8 + POINTER_LEN + 8;
+const DESCRIPTOR_LEN: usize = DESCRIPTOR_BODY_LEN + DIGEST_LEN;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Pointer {
@@ -113,10 +118,33 @@ fn invalid(reason: &'static str) -> StoreError {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct Relocation {
+    source_end: u64,
+    destination: u64,
+}
+
+impl Relocation {
+    fn len(self) -> u64 {
+        self.source_end - DATA_START
+    }
+
+    fn next_start(self) -> Option<u64> {
+        if !(TARGET..=MAX_COPY).contains(&self.source_end.checked_sub(DATA_START)?) {
+            return None;
+        }
+        self.destination
+            .checked_add(self.len())?
+            .checked_next_multiple_of(ALIGN)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Active {
     id: BlockStoreIdentity,
     selection: Selector,
     pub start: u64,
+    first_end: Option<u64>,
+    relocation: Option<Relocation>,
     repair_copy: Option<u64>,
 }
 
@@ -167,23 +195,17 @@ impl Active {
                 (newer, Some(older))
             }
         };
-        let active_start = if selection == Selector::GENESIS {
-            DATA_START
-        } else {
-            selection
-                .tip
-                .offset
-                .checked_add(ALIGN)
-                .ok_or_else(|| invalid("raw span selector overflows member geometry"))?
-        };
-        if active_start > limit.saturating_sub(RECORD_HEADER_LEN_U64) {
-            return Err(invalid("raw span selector leaves member geometry"));
-        }
+        let mut active_start = DATA_START;
         let mut ranges = Vec::new();
         let mut tip = selection.tip;
         let mut generation = selection.generation;
+        let mut relocation = None;
+        let mut newer_start = None;
         while generation > 1 {
-            if tip.offset < DATA_START || tip.offset >= active_start || tip.offset % ALIGN != 0 {
+            if tip.offset < DATA_START
+                || tip.offset % ALIGN != 0
+                || tip.offset.checked_add(ALIGN).is_none_or(|end| end > limit)
+            {
                 return Err(invalid("raw span descriptor leaves member geometry"));
             }
             let mut bytes = [0; DESCRIPTOR_LEN];
@@ -191,7 +213,7 @@ impl Active {
                 .map_err(|source| io_error("read raw span descriptor", path, source))?;
             if &bytes[..8] != DESCRIPTOR_MAGIC
                 || !valid_digest(id, &bytes)
-                || bytes[72..] != tip.digest
+                || bytes[DESCRIPTOR_BODY_LEN..] != tip.digest
                 || number(&bytes[8..16]) != generation
             {
                 return Err(invalid("invalid selected raw span descriptor"));
@@ -199,34 +221,63 @@ impl Active {
             let start = number(&bytes[16..24]);
             let end = number(&bytes[24..32]);
             let previous = Pointer::decode(&bytes[32..72]);
-            let expected_start = if generation == 2 && previous == Pointer::default() {
-                Some(DATA_START)
-            } else if generation > 2 && previous.offset >= DATA_START {
-                previous.offset.checked_add(ALIGN)
-            } else {
-                None
+            let source_end = number(&bytes[72..80]);
+            let Some((descriptor, mut next)) = successor(start, end, limit, source_end != 0) else {
+                return Err(invalid("raw span descriptor has invalid bounds"));
             };
-            if expected_start != Some(start)
-                || successor(start, end, limit).map(|p| p.0) != Some(tip.offset)
+            if descriptor != tip.offset {
+                return Err(invalid("raw span descriptor is not after its records"));
+            }
+            if source_end != 0 {
+                if generation < 3 || source_end > start || relocation.is_some() {
+                    return Err(invalid("raw span relocation does not name one older span"));
+                }
+                let selected = Relocation {
+                    source_end,
+                    destination: next,
+                };
+                next = selected
+                    .next_start()
+                    .filter(|next| next.checked_add(ALIGN).is_some_and(|end| end <= limit))
+                    .ok_or_else(|| invalid("raw span relocation leaves member geometry"))?;
+                relocation = Some(selected);
+            }
+            if generation == selection.generation {
+                if predecessor.is_some_and(|p| p.tip != previous) {
+                    return Err(invalid(
+                        "raw span selector predecessor disagrees with descriptor",
+                    ));
+                }
+                active_start = next;
+            }
+            if newer_start.is_some_and(|newer| newer != next)
+                || (generation == 2 && (previous != Pointer::default() || start != DATA_START))
+                || (generation > 2 && previous.offset >= start)
             {
                 return Err(invalid("raw span descriptors overlap or leave a gap"));
             }
-            if generation == selection.generation && predecessor.is_some_and(|p| p.tip != previous)
-            {
-                return Err(invalid(
-                    "raw span selector predecessor disagrees with descriptor",
-                ));
-            }
+            newer_start = Some(start);
             ranges.push(start..end);
             tip = previous;
             generation -= 1;
         }
+        if active_start > limit.saturating_sub(RECORD_HEADER_LEN_U64) {
+            return Err(invalid("raw span selector leaves member geometry"));
+        }
         ranges.reverse();
+        let first_end = ranges.first().map(|range| range.end);
+        if relocation.is_some_and(|selected| Some(selected.source_end) != first_end) {
+            return Err(invalid(
+                "raw relocation does not match the first sealed span",
+            ));
+        }
         Ok((
             Self {
                 id,
                 selection,
                 start: active_start,
+                first_end,
+                relocation,
                 repair_copy: copies
                     .iter()
                     .position(|copy| *copy != Some(selection))
@@ -244,9 +295,64 @@ impl Active {
         Ok(())
     }
 
+    pub(super) fn physical_offset(self, offset: u64) -> u64 {
+        match self.relocation {
+            Some(moved) if (DATA_START..moved.source_end).contains(&offset) => {
+                moved.destination + (offset - DATA_START)
+            }
+            _ => offset,
+        }
+    }
+
+    pub(super) fn record_limit(self, offset: u64, limit: u64) -> u64 {
+        let Some(moved) = self.relocation else {
+            return limit;
+        };
+        if (DATA_START..moved.source_end).contains(&offset) {
+            moved.source_end
+        } else if (moved.destination..moved.destination + moved.len()).contains(&offset) {
+            // The physical copy is not a second logical record incarnation.
+            offset
+        } else {
+            limit
+        }
+    }
+
     pub(super) fn prepare(self, end: u64, limit: u64) -> Result<Option<Transition>> {
-        let Some((offset, start)) = successor(self.start, end, limit) else {
+        self.prepare_transition(end, limit, false)
+    }
+
+    pub(super) fn prepare_relocation(self, end: u64, limit: u64) -> Result<Option<Transition>> {
+        self.prepare_transition(end, limit, true)
+    }
+
+    fn prepare_transition(
+        self,
+        end: u64,
+        limit: u64,
+        relocate: bool,
+    ) -> Result<Option<Transition>> {
+        let Some((offset, mut start)) = successor(self.start, end, limit, relocate) else {
             return Ok(None);
+        };
+        let moved = if relocate {
+            let Some(source_end) = self.first_end.filter(|_| self.relocation.is_none()) else {
+                return Ok(None);
+            };
+            let moved = Relocation {
+                source_end,
+                destination: start,
+            };
+            let Some(next) = moved
+                .next_start()
+                .filter(|next| next.checked_add(ALIGN).is_some_and(|end| end <= limit))
+            else {
+                return Ok(None);
+            };
+            start = next;
+            Some(moved)
+        } else {
+            None
         };
         let generation = self
             .selection
@@ -259,25 +365,31 @@ impl Active {
         bytes[16..24].copy_from_slice(&self.start.to_le_bytes());
         bytes[24..32].copy_from_slice(&end.to_le_bytes());
         self.selection.tip.write(&mut bytes[32..72]);
+        if let Some(copy) = moved {
+            bytes[72..80].copy_from_slice(&copy.source_end.to_le_bytes());
+        }
         seal(self.id, &mut bytes);
         let tip = Pointer {
             offset,
-            digest: bytes[72..].try_into().unwrap(),
+            digest: bytes[DESCRIPTOR_BODY_LEN..].try_into().unwrap(),
         };
         Ok(Some(Transition {
             next: Self {
                 id: self.id,
                 selection: Selector { generation, tip },
                 start,
+                first_end: self.first_end.or(Some(end)),
+                relocation: moved.or(self.relocation),
                 repair_copy: None,
             },
+            moved,
             bytes,
         }))
     }
 }
 
-fn successor(start: u64, end: u64, limit: u64) -> Option<(u64, u64)> {
-    if end.checked_sub(start)? < TARGET {
+fn successor(start: u64, end: u64, limit: u64, relocate: bool) -> Option<(u64, u64)> {
+    if end.checked_sub(start)? < TARGET && !relocate {
         return None;
     }
     let descriptor = end
@@ -290,15 +402,34 @@ fn successor(start: u64, end: u64, limit: u64) -> Option<(u64, u64)> {
 pub(super) struct Transition {
     pub next: Active,
     bytes: [u8; DESCRIPTOR_LEN],
+    moved: Option<Relocation>,
 }
 
 impl Transition {
-    pub(super) fn write_descriptor(&self, file: &File, path: &Path) -> Result<()> {
+    pub(super) fn relocated_bytes(&self) -> u64 {
+        self.moved.map_or(0, Relocation::len)
+    }
+
+    pub(super) fn stage(&self, file: &File, path: &Path) -> Result<()> {
+        if let Some(copy) = self.moved {
+            transfer(file, path, copy, false)?;
+        }
+        file.write_all_at(&[0; RECORD_HEADER_LEN_U64 as usize], self.next.start)
+            .map_err(|source| io_error("initialize raw span successor", path, source))?;
         file.write_all_at(&self.bytes, self.next.selection.tip.offset)
             .map_err(|source| io_error("write raw span descriptor", path, source))
     }
 
     pub(super) fn publish(self, file: &File, path: &Path) -> Result<Active> {
+        if let Some(copy) = self.moved {
+            transfer(file, path, copy, true)?;
+        }
+        let mut successor = [0; RECORD_HEADER_LEN_U64 as usize];
+        file.read_exact_at(&mut successor, self.next.start)
+            .map_err(|source| io_error("verify raw span successor", path, source))?;
+        if successor.iter().any(|byte| *byte != 0) {
+            return Err(invalid("raw span successor was not empty after sync"));
+        }
         let mut observed = [0; DESCRIPTOR_LEN];
         file.read_exact_at(&mut observed, self.next.selection.tip.offset)
             .map_err(|source| io_error("verify raw span descriptor", path, source))?;
@@ -317,6 +448,32 @@ impl Transition {
         }
         Ok(self.next)
     }
+}
+
+fn transfer(file: &File, path: &Path, copy: Relocation, verify: bool) -> Result<()> {
+    const CHUNK: usize = 256 * 1024;
+    let mut src = vec![0; CHUNK];
+    let mut dst = if verify { vec![0; CHUNK] } else { Vec::new() };
+    for offset in (0..copy.len()).step_by(CHUNK) {
+        let take = (copy.len() - offset).min(CHUNK as u64) as usize;
+        file.read_exact_at(&mut src[..take], DATA_START + offset)
+            .map_err(|source| io_error("read raw span relocation source", path, source))?;
+        if verify {
+            file.read_exact_at(&mut dst[..take], copy.destination + offset)
+                .map_err(|source| {
+                    io_error("verify raw span relocation destination", path, source)
+                })?;
+            if src[..take] != dst[..take] {
+                return Err(invalid("raw span relocation changed bytes after sync"));
+            }
+        } else {
+            file.write_all_at(&src[..take], copy.destination + offset)
+                .map_err(|source| {
+                    io_error("write raw span relocation destination", path, source)
+                })?;
+        }
+    }
+    Ok(())
 }
 
 fn write_selector(

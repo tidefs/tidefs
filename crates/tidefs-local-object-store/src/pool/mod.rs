@@ -11808,9 +11808,14 @@ impl Pool {
             });
         }
         let mut report = None;
+        let mut relocated_raw_bytes = 0u64;
         for idx in indices {
             match self.devices[idx].compact_retaining(protected_keys, protected_exact_locations) {
-                Ok(device_report) => report = Some(device_report),
+                Ok(device_report) => {
+                    relocated_raw_bytes =
+                        relocated_raw_bytes.saturating_add(device_report.relocated_raw_bytes);
+                    report = Some(device_report);
+                }
                 Err(error) => {
                     self.set_receipt_generation_authority_state(
                         ReceiptGenerationAuthorityState::RecoveryRequired,
@@ -11826,9 +11831,10 @@ impl Pool {
             );
             return Err(error);
         }
-        let report = report.ok_or(StoreError::InvalidOptions {
+        let mut report = report.ok_or(StoreError::InvalidOptions {
             reason: "no devices available for compaction",
         })?;
+        report.relocated_raw_bytes = relocated_raw_bytes;
         Ok(report)
     }
 
