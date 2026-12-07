@@ -22,6 +22,8 @@ use std::process;
 use std::time::Duration;
 
 use clap::Subcommand;
+#[path = "cluster_quorum.rs"]
+mod quorum;
 
 use tidefs_cluster::{
     ClusterPlacementPolicy, ClusterPoolConfig, ClusterPoolMessage, ClusterPoolOrchestrator,
@@ -47,6 +49,9 @@ const CLUSTER_EXERCISE_PRODUCT_RECOVERY_CLOSURE: bool = false;
 
 #[derive(Subcommand, Debug)]
 pub enum ClusterCommand {
+    /// Serve one fixed-roster quorum voter in the foreground; does not attach a device
+    Voter(quorum::Args),
+
     /// Provision host-local node credentials and shareable peer identities
     Identity {
         #[command(subcommand)]
@@ -182,6 +187,12 @@ pub enum ClusterHealCommand {
 
 pub fn handle_cluster(cmd: ClusterCommand) {
     match cmd {
+        ClusterCommand::Voter(args) => {
+            if let Err(e) = quorum::run(args) {
+                eprintln!("cluster voter: {e}");
+                process::exit(1);
+            }
+        }
         ClusterCommand::Identity { cmd } => handle_cluster_identity(cmd),
         ClusterCommand::Pool { cmd } => handle_cluster_pool(cmd),
         ClusterCommand::Placement { cmd } => handle_cluster_placement(cmd),

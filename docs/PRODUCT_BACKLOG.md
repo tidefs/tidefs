@@ -111,10 +111,10 @@ does not qualify near-full metadata progress, redundancy or sustained load.
 
 ### Clustered block: durable recovery and write cost
 
-**Taken — release integration agent:** make the fixed-voter quorum start
-and reopen from `tidefsctl` (#2710), then use the installed voter and holder
-paths for the 1,024-block successor readback. This does not claim journal
-write-cost work, RDMA frame serving, or physical extent reuse.
+**Taken — release integration agent:** bind replicated canonical Pool roots
+and the installed writer attachment for the 1,024-block successor readback.
+This does not claim journal write-cost work, RDMA frame serving, or physical
+extent reuse.
 
 At `c6c14dd10`, the release-profile binaries built with the
 `flake.nix` `tidefsUblkRuntime` Cargo flags had no quorum launch or attach
@@ -367,7 +367,7 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 | Origin | Carry-forward work |
 | --- | --- |
-| #2710 | Run and reopen the clustered block quorum from tidefsctl |
+| #2710 | `tidefsctl cluster voter` starts and reopens the fixed-roster control quorum. Three Linux CLI processes confirmed a majority, were killed, and reopened the same journals. One reopened voter did not confirm a majority; it returned with its peers. Canonical Pool replication and holder enrollment/attach are not wired. |
 | #2713 | Opener-aware delegated stop landed in `d31538c7`; real ublk refused new I/O and held the successor until a separate opener closed. |
 | #2719 | Run the quorum-authorized RDMA frame source from tidefsctl |
 | #2724 | Managed descriptor custody landed in `098ef91e`/`89937a32`; real ublk recalled a partial client before the successor read exact data. |

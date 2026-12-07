@@ -25,6 +25,9 @@ block-volume = [
 ]
 cluster = [
     "dep:bincode",
+    "dep:rustls",
+    "dep:tidefs-pool-log",
+    "dep:tokio",
     "dep:tidefs-cluster",
     "dep:tidefs-membership-epoch",
     "dep:tidefs-transport",
@@ -59,6 +62,9 @@ full = [
 ]
 
 [dependencies]
+rustls = { version = "0.23", default-features = false, features = ["std"], optional = true }
+tidefs-pool-log = { path = "../../crates/tidefs-pool-log", optional = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"], optional = true }
 tidefs-auth = { workspace = true }
 tidefs-posix-filesystem-adapter-daemon = { workspace = true }
 tidefs-block-volume-adapter-core = { workspace = true, optional = true }
@@ -93,6 +99,7 @@ tidefs-local-member = { path = "../../crates/tidefs-local-member" }
 rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
+rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
 zstd = { version = "0.13", default-features = false }
 libc = "0.2"
 tidefs-canonical-frame = { path = "../../crates/tidefs-canonical-frame" }

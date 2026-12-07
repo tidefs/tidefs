@@ -310,6 +310,20 @@ named Pool volume. This does not yet establish a remote block protocol,
 automated ublk failover, placement/replication, reserve escrow, or cross-node
 flush/FUA continuity.
 
+`tidefsctl cluster voter` (the `cluster` build feature, included in `full`)
+starts one of three fixed-roster control voters in the foreground. Provision
+the same Pool ID, dataset ID, initial canonical root digest and ordered TLS
+peer roster on each node. Use distinct leaf certificates with client and
+server authentication, and keep each PKCS#8 key in an owner-only file. Use a
+separate local journal under a private directory on each voter. Initial
+`--create` requires a nonexistent journal; only slot 1 performs genesis.
+Restart with the same configuration and without `--create`. Never clone a
+live voter's journal or use creation to recover a missing voter. The leader's
+startup message records one fresh majority confirmation, not a read lease.
+The root digest is an identity binding, not evidence that the voters hold
+its bytes. This command does not enroll block holders, copy volume data or
+replace the Pool-lease attachment above.
+
 Numeric `tidefsctl block detach DEVICE_ID` does not stop a quorum-delegated
 ublk attachment. Its slot is tagged from allocation until removal. This
 includes a slot whose owner died before completing teardown. Stop the attach

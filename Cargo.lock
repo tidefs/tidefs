@@ -4401,7 +4401,9 @@ dependencies = [
  "blake3",
  "clap 4.6.1",
  "libc",
+ "rcgen",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
@@ -4422,6 +4424,7 @@ dependencies = [
  "tidefs-local-object-store",
  "tidefs-membership-epoch",
  "tidefs-pool-import",
+ "tidefs-pool-log",
  "tidefs-pool-runtime",
  "tidefs-pool-scan",
  "tidefs-posix-filesystem-adapter-daemon",
@@ -4433,6 +4436,7 @@ dependencies = [
  "tidefs-types-pool-label-core",
  "tidefs-validation",
  "tidefs-vfs-engine",
+ "tokio",
  "zstd",
 ]
 
