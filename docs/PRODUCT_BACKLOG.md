@@ -358,6 +358,15 @@ and the expected 56 MiB file prefix. All five original member hashes stayed
 unchanged during these inspections. Keep the reservation work open: fix the
 live refusal and make both barrier orders work with the range writer.
 
+**Taken — session two, ordinary named ublk writes:** keep an aligned direct
+write within the fresh device's byte limit from being split by TideFS's
+segment count or discard geometry. Preserve the byte limit, reconnect
+behavior and discard limits. The single-member reproduction changed 24 KiB
+of a refused 1 MiB write. On four members, flushing the volume first made
+696 KiB of a refused 1 MiB write survive owner loss; the rest stayed zero.
+This concerns the ordinary named-volume queue, not the volume's object
+size, the fixed canonical carrier, or distributed writer handoff.
+
 With the volume reservation candidate on `7505fcef`, a direct writer put
 56 MiB in an existing sparse mounted file. Mounted available space did not
 fall. A named volume on the same 96 MiB member then accepted another 56 MiB.
