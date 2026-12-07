@@ -927,6 +927,118 @@ mod tests {
     }
 
     #[test]
+    fn indexed_recency_matches_ordered_lanes_across_slot_reuse() {
+        let mut cache = InodeCache::new(InodeCachePolicy {
+            max_entries: 48,
+            max_bytes: 1024 * 1024,
+        });
+        let order = |resident: &Residents, lane| {
+            let ends = resident.ends(lane);
+            let mut cursor = ends.newest;
+            let mut previous = None;
+            let mut keys = Vec::new();
+            // Exactly len occupied cells must lead to the tail with no cycle.
+            for _ in 0..ends.len {
+                let slot = cursor.expect("missing resident link");
+                let entry = resident.entry(slot);
+                assert_eq!(resident.find(entry.inode), Some(slot));
+                assert_eq!(entry.recency.lane, lane);
+                assert_eq!(entry.recency.newer, previous);
+                keys.push(entry.inode.get());
+                previous = cursor;
+                cursor = entry.recency.older;
+            }
+            assert_eq!(cursor, None);
+            assert_eq!(previous, ends.oldest);
+            keys
+        };
+        let mut recent = Vec::new();
+        let mut frequent = Vec::new();
+        let mut rng = 601_256_u64;
+        for step in 0..2048 {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let key = (rng >> 32) % 80 + 1;
+            let id = InodeId::new(key);
+            let t1 = recent.iter().position(|k| *k == key);
+            let t2 = frequent.iter().position(|k| *k == key);
+            match (rng >> 56) % 4 {
+                0 => {
+                    if let Some(i) = t1 {
+                        recent.remove(i);
+                    } else if let Some(i) = t2 {
+                        frequent.remove(i);
+                    }
+                    cache.invalidate(id);
+                    assert!(cache.resident.find(id).is_none());
+                }
+                1 => {
+                    let ptr = cache
+                        .resident
+                        .find(id)
+                        .map(|slot| std::ptr::from_ref(&cache.resident.entry(slot).cached));
+                    let hit = cache.get(id);
+                    if t1.is_some() || t2.is_some() {
+                        assert_eq!(hit.map(std::ptr::from_ref), ptr, "hit moved the inode");
+                        assert_eq!(hit.unwrap().inode.inode_id, id);
+                        if let Some(i) = t1 {
+                            recent.remove(i);
+                        }
+                        if let Some(i) = t2 {
+                            frequent.remove(i);
+                        }
+                        frequent.insert(0, key);
+                    } else {
+                        assert!(hit.is_none());
+                    }
+                }
+                _ => {
+                    if let Some(i) = t1 {
+                        recent.remove(i);
+                        frequent.insert(0, key);
+                    } else if let Some(i) = t2 {
+                        frequent.remove(i);
+                        frequent.insert(0, key);
+                    } else {
+                        if recent.len() + frequent.len() == 48 {
+                            // All entries weigh 128: the existing adaptive
+                            // rule always prefers a nonempty T1 in this trace.
+                            assert!(cache.adaptive_p <= cache.resident_bytes);
+                            if recent.pop().is_none() {
+                                frequent.pop().unwrap();
+                            }
+                        }
+                        recent.insert(0, key);
+                    }
+                    cache.insert(id, cached(key));
+                }
+            }
+            assert_eq!(
+                order(&cache.resident, ResidentLane::T1),
+                recent,
+                "step {step}"
+            );
+            assert_eq!(
+                order(&cache.resident, ResidentLane::T2),
+                frequent,
+                "step {step}"
+            );
+            assert_eq!(
+                cache.resident_bytes,
+                128 * (recent.len() + frequent.len()) as u64
+            );
+            assert!(cache.resident.cells.len() <= 48);
+        }
+        assert_eq!(cache.resident.cells.len(), 48);
+        assert_ne!(cache.resident.index_limit, 0);
+        cache.clear();
+        let id = InodeId::new(199);
+        cache.insert(id, cached(199));
+        assert_eq!(order(&cache.resident, ResidentLane::T1), [199]);
+        assert_eq!(cache.get(id).unwrap().inode.inode_id, id);
+        assert_eq!(order(&cache.resident, ResidentLane::T2), [199]);
+    }
+
+    #[test]
     fn weight_capacity_evicts_by_bytes() {
         let mut cache = InodeCache::new(InodeCachePolicy {
             max_entries: 100,
