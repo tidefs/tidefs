@@ -346,6 +346,69 @@ fn default_mount_adds_a_missing_root_and_preserves_a_named_filesystem() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn scheduled_scrub_uses_committed_root() {
+    let work = tempfile::tempdir().unwrap().keep();
+    {
+        let mut pool = Pool::new(&work, "scrub");
+        assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+        let named = format!("{}/play", pool.name);
+        success(
+            ctl()
+                .args(["filesystem", "create", &named, "--devices"])
+                .arg(&pool.member)
+                .output()
+                .unwrap(),
+        );
+        let mut scan_counts = Vec::new();
+        for (dataset, files, byte) in [("root", 1, 0x31), ("play", 2, 0x42)] {
+            pool.mount_again(&["--filesystem", dataset, "--background-scrub-interval", "1"]);
+            let data = [byte; 8192];
+            for i in 0..files {
+                let file = pool.mount.join(format!("{dataset}-{i}"));
+                fs::write(&file, data).unwrap();
+                File::open(file).unwrap().sync_all().unwrap();
+            }
+            File::open(&pool.mount).unwrap().sync_all().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(12);
+            let count = loop {
+                let log = fs::read_to_string(work.join("remount.log")).unwrap();
+                let counts = log.lines().filter_map(|line| {
+                    let (_, suffix) = line
+                        .strip_prefix("background-scrub: verified transaction ")?
+                        .split_once(" (")?;
+                    suffix.strip_suffix(" blocks scanned)")?.parse::<u64>().ok()
+                });
+                // Root and named have distinct committed contents. Wait for
+                // both named files, not a scan between their two fsync calls.
+                if let Some(count) = counts
+                    .filter(|count| *count > scan_counts.last().copied().unwrap_or(0))
+                    .max()
+                {
+                    break count;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{dataset}: no selected-root scrub completed: {log}"
+                );
+                thread::sleep(Duration::from_millis(100));
+            };
+            scan_counts.push(count);
+            pool.export();
+            pool.mount_again(&["--filesystem", dataset, "--read-only"]);
+            for i in 0..files {
+                assert_eq!(
+                    fs::read(pool.mount.join(format!("{dataset}-{i}"))).unwrap(),
+                    data
+                );
+            }
+            pool.export();
+        }
+    }
+    fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn direct_sync_writes_survive_owner_crash() {
     use std::os::unix::fs::{FileExt, OpenOptionsExt};
     use std::os::unix::process::ExitStatusExt;

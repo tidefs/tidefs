@@ -1815,6 +1815,50 @@ mod background_scrubber_tests {
     }
 
     #[test]
+    fn background_scrub_refuses_missing_or_unauthenticated_dataset() {
+        let fixture = two_device_fixture();
+        let mut fs = open_two_device_filesystem(&fixture);
+        fs.create_file("/scrub.txt", DEFAULT_FILE_PERMISSIONS)
+            .unwrap();
+        fs.replace_file("/scrub.txt", b"verified only with the right root")
+            .unwrap();
+        fs.sync_all().unwrap();
+        let devices_before = snapshot_devices(&fixture.devices);
+        let config = fs.store.pool().config();
+        let properties = fs.store.pool().properties();
+        for (dataset, key) in [
+            (
+                DatasetId::from_bytes([7; 16]),
+                RootAuthenticationKey::demo_key(),
+            ),
+            (
+                tidefs_pool_runtime::ROOT_DATASET_ID,
+                RootAuthenticationKey::from_bytes32([0xDE; 32]),
+            ),
+        ] {
+            let flag = Arc::new(AtomicBool::new(false));
+            let report = BackgroundScrubber::new(
+                config.clone(),
+                properties.clone(),
+                StoreOptions::test_fast(),
+                key,
+                dataset,
+                Duration::ZERO,
+                flag,
+            )
+            .tick(&ServiceBudget::DEFAULT_TICK)
+            .unwrap();
+            assert_eq!(report.processed, 0);
+            assert_eq!(report.errors, 1);
+        }
+        assert_eq!(snapshot_devices(&fixture.devices), devices_before);
+        assert_eq!(
+            fs.read_file("/scrub.txt").unwrap(),
+            b"verified only with the right root"
+        );
+    }
+
+    #[test]
     fn block_device_background_scrub_refuses_incomplete_pool_topology() {
         let fixture = two_device_fixture();
         let mut fs = open_two_device_filesystem(&fixture);
