@@ -620,6 +620,62 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn dataset_defrag_targets_the_exact_writable_mounted_filesystem() {
+    use std::os::unix::fs::FileExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "defrag");
+    json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let named = format!("{}/play", pool.name);
+    let volume = format!("{}/disk", pool.name);
+    success(ctl().args(["ds", "mk", "fs", &named]).output().unwrap());
+    success(
+        ctl().args(["dataset", "create", "volume", &volume, "--size", "1048576"])
+            .output().unwrap(),
+    );
+
+    let defrag = |target: &str| ctl().args(["ds", "defrag", target]).output().unwrap();
+    let check_success = |target: &str| {
+        let out = String::from_utf8(success(defrag(target))).unwrap();
+        assert!(out.starts_with(&format!("dataset defrag: {target}\n")), "{out}");
+        assert!(out.contains("extents_before:") && out.contains("extents_after:"), "{out}");
+    };
+    let check_refusal = |target: &str, why: &str| {
+        let out = defrag(target);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains(why), "{out:?}");
+    };
+    check_success(&pool.name);
+    check_refusal(&named, "is not mounted");
+    check_refusal(&volume, "is not a filesystem");
+    check_refusal(&format!("{}/missing", pool.name), "does not exist");
+
+    pool.export();
+    pool.mount_again(&["--filesystem", "play"]);
+    fs::create_dir(pool.mount.join("nested")).unwrap();
+    let path = pool.mount.join("nested/data");
+    let file = File::create(&path).unwrap();
+    let mut expected = vec![0; (3 << 16) + 4096];
+    expected[..4096].fill(0x51);
+    expected[3 << 16..].fill(0xA9);
+    file.write_all_at(&expected[..4096], 0).unwrap();
+    file.write_all_at(&expected[3 << 16..], 3 << 16).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    check_refusal(&pool.name, "is not mounted");
+    check_success(&named);
+    assert_eq!(fs::read(&path).unwrap(), expected);
+
+    pool.export();
+    pool.mount_again(&["--filesystem", "play", "--read-only"]);
+    check_refusal(&named, "cannot defragment");
+    assert_eq!(fs::read(path).unwrap(), expected);
+    success(Command::new("umount").arg(&pool.mount).output().unwrap());
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn default_mount_adds_a_missing_root_and_preserves_a_named_filesystem() {
     let work = tempfile::tempdir().unwrap().keep();
     {
