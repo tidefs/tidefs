@@ -150,11 +150,17 @@ write plus file and directory sync was 2.19 vs. 1.91 s; median file fsync was
 parity claim. Independent reads, async member I/O, adaptive per-Pool/per-node
 limits, and separate primitive and maintenance pools remain open.
 
-**Taken — dedicated checksum execution (snajpagent):** isolate per-record
-integrity verification from the general executor on the ordinary local
-Pool path. Preserve the authenticated bytes, record order, failure and
-publication barriers. This slice is separate from changing I/O, receipt
-placement, or reclaim authority, and does not qualify adaptive controls.
+Post-sync verification of substantial raw member batches now uses a
+separate, lazy checksum executor with up to four workers. One batch can
+borrow the lane at a time; a busy lane runs the unchanged checks inline.
+The join returns the first physical-record error without a per-record result
+allocation. The unit test preserved that error in both execution paths, and
+mounted QA verified exact recovery. Three alternating same-parent 12 MiB
+Zstd trials on four CPUs showed the named checksum workers in the candidate;
+median write plus file and directory sync was 3.99 s before and 3.53 s after
+(file fsync 2.56 s and 2.26 s). Individual runs overlapped. This is isolation
+and activation evidence, not an OpenZFS or general speed claim. The member
+read, durability barrier, and publication still wait in order.
 
 **Taken — mounted independent read progress (snajpagent):** reproduce an
 unrelated cold read blocked by a held ordinary local FUSE write barrier,
