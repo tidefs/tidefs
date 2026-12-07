@@ -260,11 +260,12 @@ parser-only `fs`, `vol`, `ds`, `snap`, `ls`, and `mk` shortcuts without adding
 alternate dispatch or authorization. This claim does not cover dataset naming,
 mount lifetime, or physical relocation.
 
-**Taken — session five:** make ordinary local filesystem snapshot rollback
-safe against a live FUSE mount and verify the restored state on fresh reopen.
-Scope: `tidefsctl snapshot rollback`, the local rollback owner boundary, and
-its mounted check. This does not claim dataset naming or mount defaults,
-snapshot client cleanup, volume restore, or physical reuse.
+Ordinary local filesystem rollback can now run after clean Pool export.
+On `15e3e04`, the installed CLI refused rollback while FUSE writeback was
+active, even with explicit members. After export it restored the saved file
+bytes, filename and hard-link identity on a fresh read-only mount. A missing
+snapshot and missing root authentication key refused without changing file
+state. This is a local clean-reopen check, not a power-loss qualification.
 
 **Taken — local operator delivery:** expose the root filesystem under the
 bare pool name, preserve hierarchical dataset names, and mount newly created
