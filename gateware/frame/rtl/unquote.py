@@ -22,6 +22,7 @@ module, origin = {
     'frame': ('tidefs_frame_check', 'EmitFrameCheck.v from FrameCheck.v'),
     'position': ('tidefs_position_read', 'EmitPositionRead.v from PositionRead.v'),
     'cursor': ('tidefs_ring_cursor', 'EmitRingCursor.v from RingCursor.v'),
+    'abort': ('tidefs_abort_registers', 'EmitAbortWords.v from AbortWords.v'),
     'credits': ('tidefs_read_credits', 'EmitReadCredits.v from ReadCredits.v'),
     'round': ('tidefs_hash_round', 'EmitHashRound.v from FrameHash.v'),
 }[kind]

@@ -175,7 +175,9 @@ module watermark_test;
     read_word(12'h10c,1,67); read_word(12'h110,1,0);
     // Seed a legal empty ring just before carry; use a genuine admission to
     // advance it. The read on the admission edge must sample the old low word.
+    word_write(12'h100,32'hffff_ffff,1); // only half an abort when reset arrives
     sideband[259]=1; tick; sideband=0; arm=1; tick; arm=0;
+    word_write(12'h104,1,0); // cannot complete the pre-reset abort pair
     dut.command_consumer=64'h7fff_ffff_ffff_ffff;
     dut.doorbell.published_position=64'h7fff_ffff_ffff_ffff;
     // Last free completion position in an otherwise empty legal window.

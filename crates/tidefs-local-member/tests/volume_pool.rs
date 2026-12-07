@@ -58,6 +58,34 @@ fn sparse_volume_and_cross_frame_overwrite_survive_file_close_and_reopen() {
 }
 
 #[test]
+fn one_write_can_move_the_last_available_map_row() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut pool = LocalPool::create_new(&path, ID, size(100)).unwrap();
+    pool.create_volume(VOL, 64 * BLOCK).unwrap();
+    // A format-1 range leaf holds 55 rows. Fill it in two bounded writes.
+    pool.write_volume(VOL, 0, &vec![1; 32 * MAX_PAYLOAD])
+        .unwrap();
+    pool.write_volume(VOL, (32 * MAX_PAYLOAD) as u64, &vec![1; 23 * MAX_PAYLOAD])
+        .unwrap();
+    let hole = (55 * MAX_PAYLOAD) as u64;
+    assert!(matches!(
+        pool.write_volume(VOL, hole, &[2]),
+        Err(Error::ProfileLimit)
+    ));
+    // Move the row, don't grow the map: remove chunk 54 while adding 55.
+    let mut data = vec![0; MAX_PAYLOAD + 1];
+    data[MAX_PAYLOAD] = 2;
+    let at = (54 * MAX_PAYLOAD) as u64;
+    let stamp = pool.write_volume(VOL, at, &data).unwrap();
+    drop(pool);
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let v = reader.recover_pool(stamp.generation.get()).unwrap();
+    assert_eq!(v.read_volume(VOL, at - 1, 1).unwrap(), [1]);
+    assert_eq!(v.read_volume(VOL, at, data.len()).unwrap(), data);
+}
+
+#[test]
 fn refusing_a_write_under_space_pressure_keeps_the_old_volume_and_frontier() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
