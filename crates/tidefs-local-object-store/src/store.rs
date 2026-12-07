@@ -12136,6 +12136,141 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_member_replays_selected_spans_without_old_terminators() {
+        let dir = tempdir().unwrap();
+        let image = create_blank_block_image(&dir);
+        let disk = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&image)
+            .unwrap();
+        disk.set_len(4 * raw_span::TARGET).unwrap();
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let mut options = block_options(2 * raw_span::TARGET);
+        options.sync_on_write = false;
+        let open =
+            || LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id);
+        let range_bytes = || {
+            let start = raw_span::DATA_START - 2 * raw_span::ALIGN;
+            let mut table = vec![0; (2 * raw_span::ALIGN) as usize];
+            disk.read_exact_at(&mut table, start).unwrap();
+            (start, table)
+        };
+        let first = ObjectKey::from_name(b"physical guard before first change");
+        let second = ObjectKey::from_name(b"physical guard after first change");
+        let third = ObjectKey::from_name(b"physical guard after second change");
+        let guard = vec![0x94; raw_span::TARGET as usize];
+        let mut owner = open().unwrap();
+        owner.put(first, &guard).unwrap();
+        let first_end = owner.current_offset;
+        let (table_start, genesis) = range_bytes();
+        owner.sync_data().unwrap();
+        let second_start = owner.current_offset;
+        let (_, one_sealed) = range_bytes();
+        owner.put(second, &guard).unwrap();
+        let second_end = owner.current_offset;
+        owner.sync_data().unwrap();
+        let third_start = owner.current_offset;
+        owner.put(third, b"next range").unwrap();
+        owner.sync_data().unwrap();
+        let (_, two_sealed) = range_bytes();
+        drop(owner);
+        assert!(first_end < second_start && second_end < third_start);
+
+        // The persisted selector chooses both closed ranges even when the
+        // former stop markers have no valid record or sentinel at all.
+        for end in [first_end, second_end] {
+            disk.write_all_at(&[0x5c; RECORD_HEADER_LEN], end).unwrap();
+        }
+        disk.sync_all().unwrap();
+        let after = open().unwrap();
+        assert_eq!(after.get(first).unwrap().as_deref(), Some(guard.as_slice()));
+        assert_eq!(
+            after.get(second).unwrap().as_deref(),
+            Some(guard.as_slice())
+        );
+        assert_eq!(
+            after.get(third).unwrap().as_deref(),
+            Some(&b"next range"[..])
+        );
+        assert_eq!(
+            after.version_locations_of(third)[0].record_offset,
+            third_start
+        );
+        drop(after);
+
+        // A torn first copy leaves the old choice even if a prepared
+        // descriptor and successor bytes exist. Conversely, after handoff,
+        // one valid current copy suffices when the other is unreadable.
+        let half = raw_span::ALIGN as usize;
+        let mut torn = one_sealed;
+        torn[half..half + 24].copy_from_slice(&two_sealed[half..half + 24]);
+        let mut first_published = torn.clone();
+        first_published[half..].copy_from_slice(&two_sealed[half..]);
+        let mut one_lost = two_sealed.clone();
+        one_lost[half..].fill(0);
+        for table in [&first_published, &one_lost] {
+            disk.write_all_at(table, table_start).unwrap();
+            disk.sync_all().unwrap();
+            let after = LocalObjectStore::open_block_device_read_only_existing(
+                &image,
+                options.clone(),
+                id.pool_guid,
+                id.device_guid,
+            )
+            .unwrap();
+            assert_eq!(
+                after.get(third).unwrap().as_deref(),
+                Some(&b"next range"[..])
+            );
+            assert_eq!(&range_bytes().1, table, "read-only open repaired a copy");
+        }
+        disk.write_all_at(&first_published, table_start).unwrap();
+        disk.sync_all().unwrap();
+        let mut after = open().unwrap();
+        let fourth = ObjectKey::from_name(b"after writable takeover");
+        after.put(fourth, b"writable takeover").unwrap();
+        after.sync_data().unwrap();
+        drop(after);
+        let (_, repaired) = range_bytes();
+        assert_eq!(repaired, two_sealed);
+        disk.write_all_at(&[0; 24], table_start + raw_span::ALIGN)
+            .unwrap();
+        disk.sync_all().unwrap();
+        assert_eq!(
+            open().unwrap().get(fourth).unwrap().as_deref(),
+            Some(&b"writable takeover"[..])
+        );
+
+        for (table, retained, end) in [
+            (&torn, Some(guard.as_slice()), second_end),
+            (&genesis, None, first_end),
+        ] {
+            disk.write_all_at(table, table_start).unwrap();
+            disk.sync_all().unwrap();
+            let after = open().unwrap();
+            assert_eq!(after.current_offset, end);
+            assert_eq!(after.get(first).unwrap().as_deref(), Some(guard.as_slice()));
+            assert_eq!(after.get(second).unwrap().as_deref(), retained);
+            assert_eq!(after.get(third).unwrap(), None);
+        }
+
+        // A valid selector naming a damaged descriptor is loss of committed
+        // authority, not a cut of the selector. Never fall back in this case.
+        disk.write_all_at(&two_sealed, table_start).unwrap();
+        disk.write_all_at(&[0; 8], third_start - raw_span::ALIGN)
+            .unwrap();
+        disk.sync_all().unwrap();
+        assert!(matches!(
+            open(),
+            Err(StoreError::InvalidOptions {
+                reason: "invalid selected raw span descriptor"
+            })
+        ));
+    }
+
+    #[test]
     fn block_device_replay_records_each_physical_version_once() {
         let dir = tempdir().expect("tempdir");
         let image = create_block_image(&dir);
