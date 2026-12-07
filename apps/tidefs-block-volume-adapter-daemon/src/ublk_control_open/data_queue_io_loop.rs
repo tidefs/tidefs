@@ -1369,6 +1369,24 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             }
                                                         }
                                                         if pending_tags.is_empty() {
+                                                            // An ordinary queue has drained the requests it saw.
+                                                            // The idle FETCH slots cannot retire until STOP_DEV.
+                                                            // Handle any late fetch racing with STOP as a failed
+                                                            // request, then drain cancellation CQEs before flushing.
+                                                            if !stop_dev_attempted {
+                                                                stop_dev_attempted = true;
+                                                                match stop_and_retire_tags(
+                                                                    control_device.as_fd(),
+                                                                    add_outcome.dev_info.dev_id,
+                                                                    &mut data_queue_runtime,
+                                                                    add_dev_input.nr_hw_queues,
+                                                                    add_dev_input.queue_depth,
+                                                                    None,
+                                                                ) {
+                                                                    Ok(()) => stop_dev_uring_cmd_completed = true,
+                                                                    Err(error) => eprintln!("ublk shutdown STOP_DEV failed: {error}"),
+                                                                }
+                                                            }
                                                             break 'drain;
                                                         }
                                                         for (q_id, tag, is_reissued_fetch) in
