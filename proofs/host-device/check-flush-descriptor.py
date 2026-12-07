@@ -59,6 +59,10 @@ check('BackendReceipt', 'crates/tidefs-block-volume-adapter-ublk-control-runtime
 check('RuntimeByteSpan', 'crates/tidefs-block-volume-adapter-ublk-control-runtime/src/runtime_byte_span.rs',
       ('span_exact', 'exact_end', 'widened_fits', 'rejected_no_dispatch', 'projection_agrees',
        'empty_discard_exact', 'empty_discard_local', 'other_discard_delegates'), ('BlockProjection',))
+check('DiagnosticArgs', 'apps/tidefs-block-volume-adapter-daemon/src/diagnostic_args/scan.rs',
+      ('scan_sound', 'scan_exact'))
+check('PollBudget', 'apps/tidefs-block-volume-adapter-daemon/src/ublk_control_open/poll_budget.rs',
+      ('bounded', 'live', 'idle_exact'))
 check('CommandTail', 'apps/tidefs-block-volume-adapter-daemon/src/command_tail.rs',
       ('invokes_exact', 'extra_never_invokes'))
 check('ResizeCommand', 'crates/tidefs-block-volume-adapter-ublk-control-runtime/src/resize_command.rs',
