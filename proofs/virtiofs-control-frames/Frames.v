@@ -45,3 +45,18 @@ Theorem header_program c flags len has : forallb (eval c flags len has) checks=v
 Proof. unfold valid_header;cbn [checks forallb eval];destruct (N.eqb flags 1),(N.eqb len (size c)),(Bool.eqb has (right c));reflexivity. Qed.
 Definition test_name g := match g with Version=>"word(4) == 1"|Length=>"word(8) == len"|Attachment=>"file.is_some() == right" end.
 Redirect "control-header" Eval vm_compute in String.concat " && " (List.map test_name checks).
+
+(* QEMU can read the same device offer after activation. Frame admission has
+   already checked the header and rights; this is not a second SET_FEATURES.
+   Once the worker retires, there is no live endpoint to answer the query. *)
+Definition offer_command := GetFeatures.
+Definition live_offer {A:Type} (offer:A) (live:bool) (c:cmd) :=
+  if live && (N.eqb (opcode c) (opcode offer_command)) then Some offer else None.
+Theorem live_offer_exact {A} (offer answer:A) live c :
+  live_offer offer live c = Some answer <-> live = true /\ c = GetFeatures /\ answer = offer.
+Proof. destruct live,c;cbn;intuition congruence. Qed.
+Theorem offer_frame flags len fd : valid_header offer_command flags len fd = true <->
+  flags = 1 /\ len = 0 /\ fd = false.
+Proof. apply header_exact. Qed.
+Redirect "live-feature-offer" Eval vm_compute in
+  ("(matches!(budget, ControlBudget::Runtime) && matches!(f.cmd, Cmd::" ++ name offer_command ++ ")).then_some(DEVICE)").

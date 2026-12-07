@@ -183,6 +183,7 @@ impl FileExport {
                 use crate::file_control::{runtime_request, RuntimeRequest};
                 let (i, get) = match runtime_request(socket)? {
                     None => return Ok(bases),
+                    Some(RuntimeRequest::AnsweredFeatures) => continue,
                     Some(RuntimeRequest::Stop { index, get }) => (index, get),
                     Some(RuntimeRequest::Call { index, file }) => {
                         replace_call(&mut lanes, index, file)?;

@@ -270,6 +270,7 @@ fn reply(sock: &UnixStream, code: u32, value: u64, budget: ControlBudget) -> Res
 }
 
 pub(crate) enum RuntimeRequest {
+    AnsweredFeatures,
     Call { index: usize, file: File },
     Stop { index: usize, get: bool },
 }
@@ -281,6 +282,10 @@ fn runtime_frame(socket: &UnixStream, budget: ControlBudget) -> Result<Option<Ru
     let Some(f) = frame(socket, budget)? else {
         return Ok(None);
     };
+    if let Some(offer) = include!("live-feature-offer.inc") {
+        reply(socket, f.code, offer, budget)?;
+        return Ok(Some(RuntimeRequest::AnsweredFeatures));
+    }
     let b: [u8; 8] = f.body[..8].try_into().unwrap();
     if matches!(f.cmd, Cmd::Call) {
         let value = u64::from_ne_bytes(b);
