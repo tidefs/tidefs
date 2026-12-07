@@ -1822,22 +1822,9 @@ impl VfsLocalFileSystem {
             Err(err) => return live_admin_error(1, err),
         };
         let mut fs = self.fs.borrow_mut();
-        let capacity = fs.statfs().ok().map(|stats| {
-            let block_size = u64::from(stats.bsize);
-            (
-                stats
-                    .blocks
-                    .saturating_sub(stats.bfree)
-                    .saturating_mul(block_size),
-                stats.bavail.saturating_mul(block_size),
-            )
-        });
-        let used_bytes = capacity.map(|(used, _)| used);
-        let available_bytes = capacity.map(|(_, available)| available);
         let mounted_dataset_id = fs.mounted_dataset_id();
         let live_mountpoint = self.live_mountpoint.as_deref();
-        let catalog = fs.dataset_catalog();
-        let entries: Vec<_> = catalog
+        let entries: Vec<_> = fs.dataset_catalog()
             .list_all()
             .into_iter()
             .filter(|(_, _, dataset_type, _, _, _)| {
@@ -1847,6 +1834,17 @@ impl VfsLocalFileSystem {
             })
             .collect();
 
+        let mut capacity = BTreeMap::new();
+        for (path, id, kind, _, _, _) in &entries {
+            if *kind != DatasetType::Filesystem || !fs.filesystem_is_attached(*id) {
+                continue;
+            }
+            match fs.attached_dataset_capacity(*id) {
+                Ok(stats) => { capacity.insert(*id, stats); }
+                Err(error) => return live_admin_error(1, format!("filesystem '{pool}/{path}' capacity: {error}")),
+            }
+        }
+        let catalog = fs.dataset_catalog();
         if wants_json {
             let values: Vec<_> = entries
                 .iter()
@@ -1857,11 +1855,8 @@ impl VfsLocalFileSystem {
                     } else {
                         fs.secondary_mountpoints.get(id.as_bytes()).map(String::as_str)
                     };
-                    let (row_used_bytes, row_available_bytes) = if is_mounted {
-                        (used_bytes, available_bytes)
-                    } else {
-                        (None, None)
-                    };
+                    let (row_used_bytes, row_available_bytes) = capacity
+                        .get(id).map_or((None, None), |&(used, available)| (Some(used), Some(available)));
                     json!({
                         "pool": pool,
                         "name": tidefs_dataset_lifecycle::qualified_dataset_name(pool, path),
@@ -1906,11 +1901,8 @@ impl VfsLocalFileSystem {
                     .get(id.as_bytes())
                     .map_or("-", String::as_str)
             };
-            let (row_used_bytes, row_available_bytes) = if is_mounted {
-                (used_bytes, available_bytes)
-            } else {
-                (None, None)
-            };
+            let (row_used_bytes, row_available_bytes) = capacity
+                .get(id).map_or((None, None), |&(used, available)| (Some(used), Some(available)));
             let _ = write!(
                 out,
                 "\n{:<40} {:<12} {:>14} {:>14} {}",
@@ -8725,10 +8717,7 @@ mod tests {
             let stats = fs.statfs().expect("authoritative statfs projection");
             let block_size = u64::from(stats.bsize);
             (
-                stats
-                    .blocks
-                    .saturating_sub(stats.bfree)
-                    .saturating_mul(block_size),
+                fs.filesystem.dataset_capacity.used_bytes(),
                 stats.bavail.saturating_mul(block_size),
             )
         };

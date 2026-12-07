@@ -201,8 +201,11 @@ TideFS metadata; `--zero` also refuses any existing TideFS pool labels. Zeroing
 is not a secure-erase guarantee.
 
 On a live local FUSE pool, `tidefsctl filesystem create <pool>/<path>`
-mounts the new filesystem and reports its mountpoint. The mountpoint is also
-shown by `tidefsctl dataset list`. Use `--no-mount` to leave the filesystem
+mounts the new filesystem at its path under the mounted parent filesystem.
+For example, `<pool>/projects/app` mounts at `<pool-mount>/projects/app`
+when `projects` is mounted at its default location. A mount refuses to hide
+existing files. `tidefsctl dataset list` shows the mountpoint and capacity of
+each mounted filesystem. Use `--no-mount` to leave the filesystem
 unmounted, or `pool mount <pool> <empty-dir> --filesystem <path>` to attach it
 later. An ordinary pool root mount restores filesystems created with automatic
 mounting enabled. Creation against exported devices only edits the catalog.

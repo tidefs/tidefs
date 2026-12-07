@@ -3237,7 +3237,8 @@ impl PoolDatasetOwner {
         self.filesystem.mounted_dataset_id
     }
 
-    pub(crate) fn mounted_dataset_path(&self) -> &str {
+    /// Exact catalog path selected for operations through this engine.
+    pub fn mounted_dataset_path(&self) -> &str {
         &self.filesystem.mounted_dataset_path
     }
 
@@ -8293,6 +8294,19 @@ impl PoolDatasetOwner {
                 }
             ),
         }
+    }
+
+    /// Capacity for one mounted dataset, with availability constrained by Pool
+    /// space and dataset quota rather than attributing all Pool usage to it.
+    fn attached_dataset_capacity(&mut self, dataset: DatasetId) -> Result<(u64, u64)> {
+        let previous = self.mounted_dataset_id();
+        self.select_attached_filesystem(*dataset.as_bytes());
+        let result = self.statfs().map(|stats| (
+            self.filesystem.dataset_capacity.used_bytes(),
+            stats.bavail.saturating_mul(u64::from(stats.frsize)),
+        ));
+        self.select_attached_filesystem(previous);
+        result
     }
 
     pub fn statfs(&mut self) -> Result<FileSystemStatfs> {

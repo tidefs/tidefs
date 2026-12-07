@@ -503,6 +503,20 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
     let child = format!("{}/root/abc", pool.name);
     let created = json(ctl().args(["filesystem", "create", &child]));
     let mount = PathBuf::from(created["mountpoint"].as_str().expect("mounted on create"));
+    assert_eq!(mount, pool.mount.join("root/abc"));
+    let nested = format!("{}/root/abc/nested", pool.name);
+    let nested_mount = mount.join("nested");
+    let created_nested = json(ctl().args(["filesystem", "create", &nested]));
+    assert_eq!(created_nested["mountpoint"], nested_mount.to_str().unwrap());
+    let listed = json(ctl().args(["dataset", "list", "--pool", &pool.name]));
+    let rows = listed["items"].as_array().unwrap();
+    let fresh = rows.iter().find(|row| row["path"] == "root/abc/nested").unwrap();
+    assert_eq!(fresh["used"], 0, "{fresh}");
+    assert!(fresh["available"].as_u64().unwrap() > 0, "{fresh}");
+    let nested_marker = nested_mount.join("nested.txt");
+    fs::write(&nested_marker, b"nested").unwrap();
+    File::open(&nested_marker).unwrap().sync_all().unwrap();
+
     let marker = mount.join("child.txt");
     fs::write(&marker, b"independent child").unwrap();
     File::open(&marker).unwrap().sync_all().unwrap();
@@ -522,8 +536,8 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
         }
         let listed = json(&mut command);
         let rows = listed["items"].as_array().unwrap();
-        assert_eq!(rows.len(), 4, "{listed}");
-        for path in ["", "abc", "root/abc", "root/abc/grandchild"] {
+        assert_eq!(rows.len(), 5, "{listed}");
+        for path in ["", "abc", "root/abc", "root/abc/grandchild", "root/abc/nested"] {
             let expected = if path.is_empty() {
                 pool.name.clone()
             } else {
@@ -541,15 +555,22 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
             "{listed}"
         );
         if !devices {
-            assert!(
-                rows.iter()
-                    .any(|row| row["path"] == "root/abc"
-                        && row["mountpoint"] == mount.to_str().unwrap()),
-                "{listed}"
-            );
+            for (relative, mountpoint) in [("root/abc", &mount), ("root/abc/nested", &nested_mount)] {
+                let row = rows.iter().find(|row| row["path"] == relative).unwrap();
+                assert_eq!(row["mountpoint"], mountpoint.to_str().unwrap());
+                assert!(row["used"].as_u64().unwrap() > 0, "{row}");
+                let stats = rustix::fs::statvfs(mountpoint).unwrap();
+                assert_eq!(row["available"], stats.f_frsize * stats.f_bavail, "{row}");
+            }
         }
     };
     verify_names(&pool, false);
+    let occupied = pool.mount.join("occupied");
+    fs::create_dir(&occupied).unwrap();
+    fs::write(occupied.join("keep"), b"ordinary data").unwrap();
+    let refused = ctl().args(["filesystem", "create", &format!("{}/occupied", pool.name)]).output().unwrap();
+    assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("empty directory"), "{refused:?}");
+    assert_eq!(fs::read(occupied.join("keep")).unwrap(), b"ordinary data");
     let manual = work.path().join("manual");
     fs::create_dir(&manual).unwrap();
     let mounted = success(
@@ -573,6 +594,7 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
     pool.mount_again(&[]);
     verify_names(&pool, false);
     assert_eq!(fs::read(&marker).unwrap(), b"independent child");
+    assert_eq!(fs::read(&nested_marker).unwrap(), b"nested");
     assert!(!manual_marker.exists());
     pool.export();
     pool.mount_again(&["--filesystem", "root/abc"]);
