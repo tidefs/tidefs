@@ -299,7 +299,7 @@ impl LocalPool {
         // not just the deficit left after counting existing recycled slots.
         let suffix = (self.member.member.layout.backup() - self.member.next) / BLOCK;
         let needed = frames.saturating_sub(suffix);
-        if self.format() == MemberFormat::Reclaimable
+        if matches!(self.format(), MemberFormat::Reclaimable | MemberFormat::Replayable)
             && self.pressure.as_ref().is_some_and(|p| !p.progress.paused)
         {
             let target = usize::try_from(needed).map_err(|_| Error::NoSpace)?;
