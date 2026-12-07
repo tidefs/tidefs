@@ -416,75 +416,37 @@ to 13,291 available 4 KiB blocks before sync; after sync it reported 13,333.
 Dropping an uncommitted writer releases only its own reservation. Write
 admission is not a durability acknowledgement.
 
-**Taken — session two:** make uncommitted regular-file payload visible to a
-sibling named volume's Pool admission. This is the cross-dataset reservation,
-not the separate mounted filesystem commit/export or reclaim work.
+`cabf3c3d` makes pending regular-file payload visible to named volumes on the
+same imported Pool. A sparse extension reserves the old partial chunk if
+its stored length will change, the new chunk, and the manifest growth at
+the Pool's stripe width. Rewriting the same dirty chunk does not charge it
+twice. Each file releases only its own claim when it stages the content;
+a successful write is not a durability acknowledgement.
 
-On the four-member `erasure=3+1` candidate, the named volume accepted
-131 MiB while twelve sparse files held reservations. Its first flush
-returned `ENOSPC`. A fresh owner opened copies of all four members, read all
-twelve previously synced file prefixes and the entire previous, all-zero
-192 MiB volume, then exported cleanly. The original hashes did not change.
-One member's raw log contained 4,716 deletion records for 1,179 new objects:
-publication swept copies already proven absent. Keep replacement cleanup;
-verify that fresh writes omit that sweep and that both sync orders recover.
+On four 48 MiB members with `erasure=3+1`, twelve files each had an old
+4 KiB prefix and a new 4 KiB write at offset 256 KiB. The named volume
+accepted 123 MiB plus another 956 KiB in individual 4 KiB writes. Both
+the refused 1 MiB request and the first refused 4 KiB block left their
+ranges unchanged. All twelve files and the volume synced in either order. After killing the owner, a fresh FUSE
+mount and ublk attachment recovered every accepted byte, each hole, and the
+zero guards. Both runs exported cleanly. The in-tree regression is
+`sparse_files_and_volume_recover_at_the_erasure_pool_limit`.
 
-The adaptive-pool work below owns the EC cleanup change. The shared-space
-work owns file reservations, stripe rounding, and the four-member saturation
-and recovery check. With the redundant deletes suppressed on a test build,
-the same 131 MiB volume flush and all twelve file syncs succeeded. Run both
-sync orders against the integrated cleanup; do not land a second EC sweeper.
+Previously the files-first order left the volume's flush 115,176 bytes
+short of its original reservation even though the graph it needed fit.
+The ordinary volume publisher can now count each shared map parent once
+on that refusal. It still checks both roots, its own reservation, sibling
+claims, and Pool admission before appending. `PoolPayloadAdmission.v`
+(`ccefef55`) proves the conditional bound, not physical placement or
+media durability. The EC cleanup in `d92ab157` and the fresh-device queue
+limits in `879d92de` address different parts of this same failure.
 
-The cleanup landed in `d92ab157`. With that change and the block-range volume
-writer (`c6230ce4`), the file-reservation candidate still fails at the
-shared limit. On four 48 MiB members, the volume accepted 128 MiB after the
-twelve sparse files extended. With files first, all twelve file syncs
-succeeded, then the volume flush returned `ENOSPC`. A fresh owner on copies
-read the twelve complete files and holes, the previous all-zero 192 MiB
-volume, and exported. On one 96 MiB member, a 1 MiB volume write returned
-`ENOSPC` but an immediate read found changed bytes within that range. The
-changes did not survive the failed flush: a fresh owner read a zero volume
-and the expected 56 MiB file prefix. All five original member hashes stayed
-unchanged during these inspections. Keep the reservation work open: fix the
-live refusal and make both barrier orders work with the range writer.
-
-`879d92de` fixes the fresh named-volume queue. A refused direct 1 MiB write
-previously changed 24 KiB on one member and persisted 696 KiB on four.
-With the fix, the single-member range remained zero. On four members with
-file reservations, both sync orders recovered the accepted 128 MiB, the
-twelve sparse files, and the untouched guard after owner loss. The queue's
-1 MiB ceiling did not change. `FixedSegmentBudget.v` models the queue limits,
-not syscall atomicity for requests split elsewhere by Linux.
-
-Shared-space admission is still open. After the whole MiB writes, separate
-4 KiB writes used another 696 KiB and left the first refused block unchanged.
-All twelve file syncs succeeded; the volume's flush then returned `ENOSPC`.
-Without any volume writes, syncing those files consumed 112 KiB more than
-the reservations had deducted from mounted available space. One, four, and
-24 dirty files showed differences of 44, 64, and 188 KiB. These are observed
-`statvfs` deltas, not an allocation formula. Keep the four-member 4 KiB
-boundary case for the shared admission and filesystem publication work.
-
-With the volume reservation candidate on `7505fcef`, a direct writer put
-56 MiB in an existing sparse mounted file. Mounted available space did not
-fall. A named volume on the same 96 MiB member then accepted another 56 MiB.
-The volume's `fsync` succeeded; the file's `fsync` returned `ENOSPC`.
-Reversing the writer and sync orders made the file sync succeed and the
-volume sync fail instead. In both runs, a fresh owner recovered every byte
-covered by the successful sync and the untouched guards, then exported
-cleanly. Fix write admission for both orders without treating an unsynced
-write as durable or charging the same dirty range twice.
-
-Sparse extension exposed an additional cost: writing 4 KiB beyond an old
-4 KiB end can make the old chunk 128 KiB long even if the write does not
-touch it. On one 96 MiB member, twelve such writes debited only 56 KiB
-before sync; after sync the total debit was 1,687,552 bytes. The Rocq model
-in `59238192` proves which retained chunk can change length and that it
-should be charged only once. On candidate `46ff45d3`, the same writes
-debited 1,650,688 bytes before sync, with another 36 KiB used at sync.
-After owner loss, a fresh FUSE mount read all twelve original prefixes,
-holes and new tails and exported cleanly. This checks file content, not a
-bound on every metadata write or recovery from a power cut.
+On a single 96 MiB member, recovery also passed with two mounted
+filesystems competing with a named volume, and with a file overwrite that
+had to retain its old suffix. These results cover owner-process loss, not
+power cuts, degraded erasure members, every filesystem metadata operation,
+or sustained space reuse. General filesystem publication space and release
+performance remain separate work.
 
 ### Shared Pool read cost
 
