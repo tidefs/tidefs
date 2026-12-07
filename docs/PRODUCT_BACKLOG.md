@@ -275,6 +275,16 @@ write on each voter. Reduce serial persistence work without acknowledging
 before quorum durability, then repeat the same test and qualify sustained
 overwrites through checkpoint and space reuse.
 
+Repeating that workload with the restart-passing transport candidate and
+the shipped write-through flag (`4436f75a`, candidate) verified exact bytes
+in three runs per build and three alternating OpenZFS runs. Linux completed
+2,049 cache flushes per run without the flag and zero with it. Median TideFS
+throughput moved from 0.208 to 0.211 MiB/s and median p95 from 27.8 to 27.2 ms,
+within the spread of the write-through runs (0.198–0.213 MiB/s, 25.7–31.6 ms).
+OpenZFS reached 0.918 MiB/s and 15.2 ms. The queue change removes redundant
+kernel work, not the persistence bottleneck. This still misses parity and
+uses the local mirror comparison above, not a distributed OpenZFS topology.
+
 A separate canonical-journal candidate bound the boundary to an exact chain
 and synced the new entries and that boundary together on one member descriptor.
 The applied commit cut still requires its own sync. Linux member tests rejected
