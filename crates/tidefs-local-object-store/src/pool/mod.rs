@@ -11653,6 +11653,32 @@ impl Pool {
         Ok(Some(shard_bytes.saturating_mul(logical_targets)))
     }
 
+    /// Capture the physically allocated prefix, by durable member identity.
+    /// A later root can extend this range. Neither this observation nor its
+    /// presence in a root makes anything reusable.
+    pub fn raw_member_append_ends(&self) -> BTreeMap<[u8; 16], u64> {
+        self.devices
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, device)| {
+                let end = device.store().pool_member_append_end()?;
+                Some((self.device_guid_for_index(idx), end))
+            })
+            .collect()
+    }
+
+    /// Refuse a shorter prefix on a member still in this topology. The
+    /// topology and receipt checks independently decide whether a Pool with
+    /// missing or replaced members may open. A replacement has a new GUID.
+    pub fn verify_raw_member_append_ends(&self, ends: &BTreeMap<[u8; 16], u64>) -> Result<()> {
+        for (idx, device) in self.devices.iter().enumerate() {
+            if let Some(&end) = ends.get(&self.device_guid_for_index(idx)) {
+                device.store().verify_pool_member_append_end(end)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Recompute pool capacity from device geometry after device resize.
     ///
     /// After an online ublk block-volume grow (see #6657), the underlying

@@ -28,7 +28,6 @@ use tidefs_local_object_store::{
 
 const POOL_ROOT_MAGIC: &[u8; 8] = b"TFSPOOL1";
 const POOL_ROOT_VERSION: u16 = 2;
-const POOL_ROOT_VERSION_V1: u16 = 1;
 const VOLUME_ROOT_MAGIC: &[u8; 8] = b"TFSVOL02";
 const VOLUME_ROOT_VERSION: u16 = 2;
 const SNAPSHOT_ROOT_MAGIC: &[u8; 8] = b"TFSSNP02";
@@ -404,6 +403,7 @@ struct CanonicalPoolRoot {
     pool_properties: PropertySet,
     dataset_roots: BTreeMap<DatasetId, DatasetRootRef>,
     volume_reclaim_cursors: Vec<VolumeReclaimCursor>,
+    member_append_ends: BTreeMap<[u8; 16], u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -445,9 +445,11 @@ impl PoolRuntime {
                 pool_properties: PropertySet::new(),
                 dataset_roots: BTreeMap::new(),
                 volume_reclaim_cursors: Vec::new(),
+                member_append_ends: BTreeMap::new(),
             },
         };
         validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
+        pool.verify_raw_member_append_ends(&root.member_append_ends)?;
         for reference in root.dataset_roots.values().copied() {
             let _ = load_immutable_object(&pool, reference)?;
         }
@@ -1882,9 +1884,13 @@ impl PoolRuntime {
         Ok(())
     }
 
-    fn publish_root(&mut self, next: CanonicalPoolRoot) -> Result<()> {
+    fn publish_root(&mut self, mut next: CanonicalPoolRoot) -> Result<()> {
         self.ensure_publishable()?;
         validate_catalog_root_types(&next.catalog, &next.dataset_roots)?;
+        // The root's usual strict placement barrier syncs its dependencies
+        // and the root records. Record the ends before appending the root so
+        // it does not depend on predicting its own physical location.
+        next.member_append_ends = self.pool.raw_member_append_ends();
         let bytes = encode_pool_root(&next);
         if let Err(error) = self
             .pool
@@ -3034,6 +3040,7 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     bytes.extend_from_slice(&(properties.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(root.dataset_roots.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(root.volume_reclaim_cursors.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(root.member_append_ends.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&catalog);
     bytes.extend_from_slice(&properties);
     for reference in root.dataset_roots.values() {
@@ -3049,16 +3056,21 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
         bytes.extend_from_slice(&cursor.candidate_count.to_le_bytes());
         bytes.extend_from_slice(&cursor.next_index.to_le_bytes());
     }
+    for (guid, end) in &root.member_append_ends {
+        bytes.extend_from_slice(guid);
+        bytes.extend_from_slice(&end.to_le_bytes());
+    }
     let digest = blake3::hash(&bytes);
     bytes.extend_from_slice(digest.as_bytes());
     bytes
 }
 
 fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
-    const V1_HEADER: usize = 8 + 2 + 8 + 4 + 4 + 4;
+    const HEADER: usize = 8 + 2 + 8 + 4 * 5;
+    const MEMBER_APPEND_END_RECORD: usize = 16 + 8;
     const ROOT_RECORD: usize = 16 + 1 + 8 + 32 + 32;
     const RECLAIM_CURSOR_RECORD: usize = 32 + 32 + 8 + 8;
-    if bytes.len() < V1_HEADER + CHECKSUM_LEN || &bytes[..8] != POOL_ROOT_MAGIC {
+    if bytes.len() < HEADER + CHECKSUM_LEN || &bytes[..8] != POOL_ROOT_MAGIC {
         return Err(PoolRuntimeError::CorruptRoot("bad Pool-root header"));
     }
     let payload_len = bytes.len() - CHECKSUM_LEN;
@@ -3067,7 +3079,7 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
     }
     let mut offset = 8;
     let version = take_u16(bytes, &mut offset)?;
-    if version != POOL_ROOT_VERSION_V1 && version != POOL_ROOT_VERSION {
+    if version != POOL_ROOT_VERSION {
         return Err(PoolRuntimeError::CorruptRoot(
             "unsupported Pool-root version",
         ));
@@ -3076,11 +3088,11 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
     let catalog_len = take_u32(bytes, &mut offset)? as usize;
     let properties_len = take_u32(bytes, &mut offset)? as usize;
     let root_count = take_u32(bytes, &mut offset)? as usize;
-    let reclaim_cursor_count = if version >= POOL_ROOT_VERSION {
-        take_u32(bytes, &mut offset)? as usize
-    } else {
-        0
-    };
+    let reclaim_cursor_count = take_u32(bytes, &mut offset)? as usize;
+    let member_count = take_u32(bytes, &mut offset)? as usize;
+    let member_ends_len = member_count
+        .checked_mul(MEMBER_APPEND_END_RECORD)
+        .ok_or(PoolRuntimeError::CorruptRoot("Pool-root length overflow"))?;
     if reclaim_cursor_count > MAX_PENDING_VOLUME_RECLAIM_PLANS {
         return Err(PoolRuntimeError::CorruptRoot(
             "too many volume-reclaim cursors",
@@ -3097,6 +3109,7 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
         .and_then(|value| value.checked_add(properties_len))
         .and_then(|value| value.checked_add(roots_len))
         .and_then(|value| value.checked_add(reclaim_cursors_len))
+        .and_then(|value| value.checked_add(member_ends_len))
         != Some(payload_len)
     {
         return Err(PoolRuntimeError::CorruptRoot(
@@ -3158,12 +3171,21 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
             next_index,
         });
     }
+    let mut member_append_ends = BTreeMap::new();
+    for _ in 0..member_count {
+        let guid = take_array::<16>(bytes, &mut offset)?;
+        let end = take_u64(bytes, &mut offset)?;
+        if end == 0 || member_append_ends.insert(guid, end).is_some() {
+            return Err(PoolRuntimeError::CorruptRoot("invalid member append end"));
+        }
+    }
     let root = CanonicalPoolRoot {
         generation,
         catalog,
         pool_properties,
         dataset_roots,
         volume_reclaim_cursors,
+        member_append_ends,
     };
     validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
     Ok(root)
@@ -3667,6 +3689,7 @@ mod tests {
             pool_properties: PropertySet::new(),
             dataset_roots: BTreeMap::new(),
             volume_reclaim_cursors: Vec::new(),
+            member_append_ends: BTreeMap::new(),
         };
         let mut bytes = encode_pool_root(&root);
         bytes[10] ^= 0x80;
@@ -3674,33 +3697,6 @@ mod tests {
             decode_pool_root(&bytes),
             Err(PoolRuntimeError::CorruptRoot("Pool-root checksum mismatch"))
         ));
-    }
-
-    #[test]
-    fn pool_root_v1_decodes_without_reclaim_cursors() {
-        let root = CanonicalPoolRoot {
-            generation: 7,
-            catalog: DatasetCatalog::new(),
-            pool_properties: PropertySet::new(),
-            dataset_roots: BTreeMap::new(),
-            volume_reclaim_cursors: Vec::new(),
-        };
-        let encoded = encode_pool_root(&root);
-        let mut v1_payload = encoded[..encoded.len() - CHECKSUM_LEN].to_vec();
-        v1_payload[8..10].copy_from_slice(&POOL_ROOT_VERSION_V1.to_le_bytes());
-        v1_payload.drain(30..34);
-        let digest = blake3::hash(&v1_payload);
-        v1_payload.extend_from_slice(digest.as_bytes());
-
-        let decoded = decode_pool_root(&v1_payload).unwrap();
-        assert_eq!(decoded.generation, root.generation);
-        assert_eq!(decoded.catalog.encode(), root.catalog.encode());
-        assert_eq!(
-            decoded.pool_properties.to_key_value_blob(),
-            root.pool_properties.to_key_value_blob(),
-        );
-        assert_eq!(decoded.dataset_roots, root.dataset_roots);
-        assert!(decoded.volume_reclaim_cursors.is_empty());
     }
 
     #[test]

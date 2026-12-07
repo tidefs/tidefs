@@ -3452,6 +3452,26 @@ impl LocalObjectStore {
         })
     }
 
+    pub(crate) fn pool_member_append_end(&self) -> Option<u64> {
+        self.requires_append_only_raw_member()
+            .then_some(self.current_offset)
+    }
+
+    /// Check a boundary in the same contiguous append range that ordinary
+    /// member recovery indexed. This does not read or authenticate payloads.
+    pub(crate) fn verify_pool_member_append_end(&self, end: u64) -> Result<()> {
+        if end < Self::block_device_data_start()
+            || self
+                .pool_member_append_end()
+                .is_none_or(|current| end > current)
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "committed Pool root references bytes outside the recovered member prefix",
+            });
+        }
+        Ok(())
+    }
+
     /// Maximum size of a single segment file in bytes.
     ///
     /// Used by device discard to map pool-level byte offsets into
