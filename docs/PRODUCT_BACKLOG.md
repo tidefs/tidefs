@@ -90,7 +90,7 @@ Each row names a concrete concern to check against current `master` before doing
 | #2744 | Restore the adapter regression gate and verify mounted writeback data behavior. Reported 36 adapter failures and a hang in a 950-test lane. Separate fixture lock lifetime from product errors; verify explicit writeback through mounted FUSE. |
 | #2746 | Avoid rebuilding page lifecycle indexes on automatic cache capacity eviction |
 | #2755 | Receipt-verified immutable root batch landed in `170a6804`/`ac12689d`; the final Pool-wide prepublication sync stays. On `37750462`, ordinary mounted recovery passed with both writeback settings, and named ublk recovered two same-size pools without crossing their disk identities. |
-| #2759 | Use a real two-member local pool; distinguish allocator exhaustion from I/O failure and reconcile statvfs with physical admission. |
+| #2759 | Deleted the obsolete mounted journal cleaner in `6acefbb2`. On `425ae9b9`, all seven FUSE lifecycle tests passed; the capacity run preserved 108 MiB of acknowledged files through export and read-only reopen. A separate run on two 64 MiB Linux loop members refused a file fsync with `ENOSPC` after 88 MiB; every acknowledged byte and live integrity passed, and both exports succeeded. At 80 MiB, `statvfs` still reported 47,529,984 available bytes. Reconcile reported capacity with what the pool can actually commit and repeat the two-member journey across exhaustion and recovery. |
 | #2760 | Buffered shrink followed by sparse extension landed in `1ade72f4`/`37750462`. Ordinary FUSE with writeback cache off and on passed exact readback after file and directory fsync, owner kill, and clean export/reopen. This is not a result for every copy/resize combination. |
 | #2762 | Avoid linear inode ARC scans and recency memmove on mounted reads |
 | #2767 | Limit FUSE release dirty-page ownership queries to the requested inode |
@@ -112,7 +112,7 @@ Each row names a concrete concern to check against current `master` before doing
 | #2757 | Run already-durable reclaim work off the mounted foreground commit path |
 | #2761 | Complete mounted reclaim batches with one compact B+tree rebuild |
 | #2764 | Ordinary mounted Pool refuses documented snapshot hold through its live owner |
-| #2777 | Use receipt-backed roots to protect mounted reclaim on multiple members |
+| #2777 | Receipt-backed mounted reclaim landed in `fce0ae59`/`ad008cbc`. The landed tests removed an obsolete receipt while preserving the live and retained off-primary data; ordinary two-member FUSE also preserved live and snapshot bytes across export and read-only reopen. Keep both checks in the local filesystem journey. |
 
 ### Local block volume and shared transaction owner
 
