@@ -7,8 +7,8 @@
 //! BLAKE3 verification, root inode allocation, and dentry tree root
 //! setup — all delegated through VfsEngine.
 #[cfg(CONFIG_RUST)]
-use crate::tidefs_kmod_bridge;
-use crate::TideString as String;
+use crate::{blake3, tidefs_kmod_bridge};
+use crate::{KmodPosixVfs, TideString as String};
 
 use tidefs_kmod_bridge::kernel_types::{Errno, InodeId, RequestCtx, StatFs};
 use tidefs_kmod_bridge::kernel_types::{VfsEngine, VfsEngineStatFs};
@@ -462,43 +462,6 @@ pub fn fill_super_with_label<E: VfsEngine + VfsEngineStatFs>(
     )
 }
 
-// Legacy mount_admit (kept for backward compatibility)
-// ---------------------------------------------------------------------------
-
-#[cfg(CONFIG_RUST)]
-use crate::blake3;
-use crate::KmodPosixVfs;
-
-impl<E: VfsEngine> KmodPosixVfs<E> {
-    /// Minimal mount admission: get root inode and verify it is a directory.
-    ///
-    /// **Deprecated**: prefer [`MountLifecycle::mount`] which performs
-    /// full committed-root-anchored validation via [`mount_validate`].
-    /// This legacy path skips superblock verification and returns
-    /// zero-filled pool UUID and committed-root anchor.
-    ///
-    /// Prefer [`mount_validate`] for full committed-root-anchored validation;
-    /// this method exists for backward compatibility and for use when the
-    /// engine does not implement [`VfsEngineStatFs`].
-    pub fn mount_admit(&self, ctx: &RequestCtx) -> Result<MountResult, Errno> {
-        let root_ino = self.engine.get_root_inode(ctx)?;
-        let attr = self.engine.getattr(root_ino, None, ctx)?;
-        if !attr.kind.has_child_namespace() {
-            return Err(Errno::ENOTDIR);
-        }
-        Ok(MountResult {
-            root_ino,
-            superblock: SuperblockInfo {
-                magic: [0u8; 8],
-                uuid: [0u8; 32],
-                block_size: 0,
-                committed_txg: 0,
-            },
-            anchor: CommittedRootAnchor::new(root_ino, [0u8; 32], 0),
-        })
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -863,41 +826,6 @@ mod tests {
             MountError::EngineError(Errno::EIO) => {}
             other => panic!("expected EngineError(EIO), got {other:?}"),
         }
-    }
-
-    // ── Legacy mount_admit tests ──────────────────────────────────────
-
-    #[test]
-    fn mount_admit_root_is_directory() {
-        let mut e = MockEngine::new();
-        e.root_ino = InodeId::new(1);
-        let ra = MockEngine::dir_attr(1);
-        e.getattr_fn = Box::new(move |ino, _, _| {
-            if ino == InodeId::new(1) {
-                Ok(ra)
-            } else {
-                Err(Errno::ENOENT)
-            }
-        });
-        let kmod = KmodPosixVfs::new(e);
-        assert_eq!(
-            kmod.mount_admit(&MockEngine::test_ctx()).unwrap().root_ino,
-            InodeId::new(1)
-        );
-    }
-
-    #[test]
-    fn mount_admit_fails_if_root_not_directory() {
-        let mut e = MockEngine::new();
-        e.root_ino = InodeId::new(1);
-        let mut fa = MockEngine::file_attr(1, 0);
-        fa.kind = NodeKind::File;
-        e.getattr_fn = Box::new(move |_, _, _| Ok(fa));
-        let kmod = KmodPosixVfs::new(e);
-        assert_eq!(
-            kmod.mount_admit(&MockEngine::test_ctx()).unwrap_err(),
-            Errno::ENOTDIR
-        );
     }
 
     #[test]
