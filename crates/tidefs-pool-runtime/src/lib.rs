@@ -4363,7 +4363,11 @@ mod tests {
         volume.flush(&mut owner).unwrap();
 
         let protected = owner.canonical_root_object_keys().unwrap();
-        owner.pool_mut().compact_retaining(&protected, &[]).unwrap();
+        let before = owner.physical_capacity().unwrap();
+        let report = owner.pool_mut().compact_retaining(&protected, &[]).unwrap();
+        assert!(report.retired_segments.is_empty());
+        assert_eq!(report.copied_protected_objects, 0);
+        assert_eq!(owner.physical_capacity().unwrap(), before);
         assert_eq!(
             owner
                 .open_volume("vol")

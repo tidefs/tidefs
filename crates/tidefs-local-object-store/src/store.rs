@@ -7371,7 +7371,11 @@ impl LocalObjectStore {
 
         let live_objects_before = stats_counted_index_len(&self.index);
         let protected_keys: BTreeSet<ObjectKey> = protected_keys.iter().copied().collect();
-        if !protected_exact_locations.is_empty() {
+        // A retention walk can verify anchors, but it does not authorize an
+        // in-place rewrite of a Pool's recovery prefix. Report no retired
+        // segments rather than poisoning the Pool's receipt authority for
+        // a compaction request that never mutated media.
+        if self.requires_append_only_raw_member() || !protected_exact_locations.is_empty() {
             for location in protected_exact_locations {
                 self.read_location(*location)?;
             }
