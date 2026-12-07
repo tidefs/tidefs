@@ -3545,6 +3545,20 @@ fn parity_pool_internal_candidates(
 }
 
 impl Device {
+    pub(crate) fn read_receipted_append_predecessor(
+        &self,
+        key: ObjectKey,
+        len: usize,
+        digest: &[u8; 32],
+    ) -> Result<Option<Vec<u8>>> {
+        match self {
+            Self::Single(device) => device
+                .store
+                .read_receipted_append_predecessor(key, len, digest),
+            _ => Ok(None),
+        }
+    }
+
     pub(crate) fn put_prepublication_with_checksum(
         &mut self,
         key: ObjectKey,

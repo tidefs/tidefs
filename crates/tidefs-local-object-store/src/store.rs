@@ -5888,6 +5888,32 @@ impl LocalObjectStore {
         self.read_location(location)
     }
 
+    /// Recover exact receipted bytes shadowed by a later append on a Pool
+    /// member. A movable or compactable store cannot promise this history.
+    pub(crate) fn read_receipted_append_predecessor(
+        &self,
+        key: ObjectKey,
+        len: usize,
+        digest: &[u8; 32],
+    ) -> Result<Option<Vec<u8>>> {
+        if !self.requires_append_only_raw_member() {
+            return Ok(None);
+        }
+        let Some(current) = self.index.get(&key) else {
+            return Ok(None);
+        };
+        for &location in self.history.get(&key).into_iter().flatten().rev() {
+            if location.sequence >= current.sequence {
+                continue;
+            }
+            let bytes = self.read_location(location)?;
+            if bytes.len() == len && blake3::hash(&bytes).as_bytes() == digest {
+                return Ok(Some(bytes));
+            }
+        }
+        Ok(None)
+    }
+
     /// Return version locations for a key from all stores (primary + replicas).
     ///
     /// Index 0 is the primary store, indices 1..N are replicas.

@@ -448,8 +448,8 @@ impl PoolRuntime {
     /// Open the canonical composition carried by `pool`, or an unpublished
     /// empty composition for a genuinely fresh Pool.
     pub fn open(pool: Pool) -> Result<Self> {
-        let root = match pool.get(DeviceIoClass::Data, canonical_pool_root_key())? {
-            Some(bytes) => decode_pool_root(&bytes)?,
+        let root = match pool.get_with_current_receipt(DeviceIoClass::Data, canonical_pool_root_key())? {
+            Some((bytes, _receipt)) => decode_pool_root(&bytes)?,
             None => CanonicalPoolRoot {
                 generation: 0,
                 catalog: DatasetCatalog::new(),

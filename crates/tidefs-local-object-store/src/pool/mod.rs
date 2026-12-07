@@ -8982,7 +8982,7 @@ impl Pool {
                     reason: "strict read could not resolve every replicated placement target",
                 });
             };
-            let payload = self.devices[idx]
+            let mut payload = self.devices[idx]
                 .get(receipt.object_key)
                 .map_err(|_| StoreError::InvalidOptions {
                     reason: "strict read could not read every replicated placement target",
@@ -8990,13 +8990,29 @@ impl Pool {
                 .ok_or(StoreError::InvalidOptions {
                     reason: "strict read found a missing replicated placement target",
                 })?;
+            let mut payload_digest = digest32(&payload);
+            if receipt.object_key == Self::canonical_root_key()
+                && target.stored_digest == receipt.payload_digest
+                && (payload.len() != expected_len || payload_digest != receipt.payload_digest)
+            {
+                // The receipt alone selects the checkpoint. An unreached
+                // receipt publication can leave its complete replacement
+                // payload indexed, but not yet authoritative.
+                if let Some(predecessor) = self.devices[idx].read_receipted_append_predecessor(
+                    receipt.object_key,
+                    expected_len,
+                    &receipt.payload_digest,
+                )? {
+                    payload = predecessor;
+                    payload_digest = receipt.payload_digest;
+                }
+            }
             if payload.len() != expected_len {
                 return Err(StoreError::InvalidOptions {
                     reason: "strict read found a wrong-length replicated placement target",
                 });
             }
-            if digest32(&payload) != target.stored_digest
-                || target.stored_digest != receipt.payload_digest
+            if payload_digest != target.stored_digest || target.stored_digest != receipt.payload_digest
             {
                 return Err(StoreError::InvalidOptions {
                     reason: "strict read found a corrupt replicated placement target",
@@ -24775,6 +24791,48 @@ mod tests {
         assert_eq!(
             reopened.get(IoClass::Data, guard).unwrap().as_deref(),
             Some(&b"prior"[..])
+        );
+    }
+
+    #[test]
+    fn raw_checkpoint_open_reads_only_the_current_receipts_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let key = Pool::canonical_root_key();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let predecessor = b"checkpoint A";
+        let successor = b"checkpoint B";
+        let staged = b"checkpoint C";
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, predecessor).unwrap();
+
+        // The raw carrier has a durable replacement payload but no second
+        // receipt. Ordinary reads must not turn this into an empty Pool.
+        pool.devices[0].put(key, successor).unwrap();
+        pool.devices[0].sync_all().unwrap();
+        drop(pool);
+
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(
+            pool.devices[0].get(key).unwrap().as_deref(),
+            Some(&successor[..])
+        );
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((predecessor.to_vec(), receipt))
+        );
+
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, successor).unwrap();
+        // A subsequent attempt must recover B, not the older complete A.
+        pool.devices[0].put(key, staged).unwrap();
+        pool.devices[0].sync_all().unwrap();
+        drop(pool);
+
+        let pool = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((successor.to_vec(), receipt))
         );
     }
 
