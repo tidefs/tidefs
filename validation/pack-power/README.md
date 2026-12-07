@@ -20,7 +20,9 @@ python3 validation/pack-power/run.py "$kernel" "$work/initrd.gz" "$work"
 ```
 
 The runner needs QEMU, `mkfs.ext4`, a private writable scratch directory, and
-access to KVM (or pass `--accel tcg`). All TideFS and fanotify operations run
+access to KVM (or pass `--accel tcg`). Leave room for one 1536 MiB guest plus
+QEMU overhead. This keeps the kernel’s boot allocations from competing with
+a large debug initrd. All TideFS and fanotify operations run
 inside the test guest. Before publication the helper holds a permission event
 on the staging or final inode; it does not change the pack or member. A third
 cut waits for the real node job to complete. Run all three cuts on both the

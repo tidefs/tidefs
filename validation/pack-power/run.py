@@ -21,7 +21,7 @@ def run(kernel, initrd, scratch, accel):
         for phase in ("cut", "cold"):
             log = out / f"{point}.{phase}.log"
             cmd = ["qemu-system-x86_64", "-nodefaults", "-no-reboot", "-display", "none",
-                   "-serial", "stdio", "-monitor", "none", "-nic", "none", "-m", "768", "-smp", "2",
+                   "-serial", "stdio", "-monitor", "none", "-nic", "none", "-m", "1536", "-smp", "2",
                    "-accel", accel, "-kernel", kernel, "-initrd", initrd, "-append",
                    f"console=ttyS0 panic=-1 quiet rdinit=/init point={point}" + (f" digest={digest}" if digest else "")]
             for disk in disks:
