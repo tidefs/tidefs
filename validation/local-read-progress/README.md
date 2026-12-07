@@ -8,8 +8,9 @@ operator's mount as scratch.
 
 ```sh
 python3 validation/local-read-progress/run.py /path/to/tidefsctl /var/tmp same
-python3 validation/local-read-progress/run.py /path/to/tidefsctl /var/tmp child
+python3 validation/local-read-progress/run.py /path/to/tidefsctl /var/tmp child --require-overlap
 python3 validation/local-read-progress/run.py /path/to/tidefsctl /var/tmp child --read-first --require-overlap
+python3 validation/local-read-progress/run.py /path/to/tidefsctl /var/tmp child --replace-child-before-write
 ```
 
 The fixture first commits exact content and exports normally. After a cold
@@ -20,8 +21,14 @@ process. The reader uses an aligned `O_DIRECT` read so neither a warm kernel
 page nor a blocked `open` or `close` can decide the outcome. The `child`
 case starts the read on a different FUSE session attached to the same Pool.
 
-In the default (write-first) order, both cases still print `read blocked
-until release`: the reader needs the owner to select and authorize its range.
+In the default (write-first) order, `child` prints `read completed during
+stall`. The read uses the range authorized at open; it still reads and
+verifies the payload on the member. `same` prints `read blocked until
+release`: the FUSE session cannot yet dispatch that request.
+
+`--replace-child-before-write` rewrites the child file after opening the
+reader but before arming the parent barrier. That read must wait for the
+owner and return the replacement bytes.
 
 With `--read-first`, the interposer instead holds the first payload-sized
 positioned read on that member. In the `child` case, the parent mount can now
@@ -30,6 +37,6 @@ prints `write blocked until release`; the fixed build prints `write completed
 during stall`. Both directions verify exact bytes. `--require-overlap` fails
 if the unrelated operation does not complete before release.
 
-The read-first case covers plain, multi-chunk direct reads on an independently
+The child cases cover plain, multi-chunk direct reads on an independently
 attached child of a single-raw-member Pool. It does not simulate power loss or
 qualify same-session, same-file, transformed, or degraded I/O.
