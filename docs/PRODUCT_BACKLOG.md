@@ -381,6 +381,25 @@ This shows one damaged voter need not stop service. It does not show that a
 majority can reopen after simultaneous damage, or qualify the installed
 carrier. Do not recover a damaged voter by selecting an older vote.
 
+On the same `1ffd187d` candidate, timing the member descriptor showed about
+one log-tail sync and one commit-marker sync per write on each voter. A
+diagnostic substituted `fdatasync` only on that descriptor, without changing
+the number or order of writes. All blocks verified in three alternating
+64 MiB runs per variant, with the same local OpenZFS mirror as above:
+
+| Variant | Throughput, MiB/s (three runs) | Median p95 write latency |
+| --- | --- | --- |
+| TideFS with `fsync` | 0.375 / 0.393 / 0.389 | 14.6 ms |
+| TideFS with `fdatasync` | 0.483 / 0.479 / 0.493 | 11.5 ms |
+| OpenZFS | 1.131 / 1.210 / 1.258 | 10.0 ms |
+
+The commit-marker sync fell from 2.22 to 0.87 ms on average, while the
+log-tail sync fell from 2.46 to 2.29 ms. The faster variant is still 2.5×
+behind OpenZFS in throughput. This was an interposed syscall diagnostic,
+not a product change or a crash test of `fdatasync`. Keep the commit marker
+durable until the canonical Pool apply path can recover its exact committed
+position without it.
+
 ## Work carried forward
 
 Each row names a concrete concern to check against current `master` before doing it again. Some source branches already contain a candidate or part of the fix; no row asserts a current failure solely from historical reports.
