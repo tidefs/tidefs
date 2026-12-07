@@ -17,8 +17,6 @@ use tidefs_background_scheduler::{
     TickReport,
 };
 const TARGET: u16 = 64;
-// One in-memory pass over occupied-prefix addresses; no scheduling or I/O.
-const FOREGROUND_LIMIT: usize = 256;
 const BUDGET: ServiceBudget = ServiceBudget {
     max_items: 16,
     max_bytes: 0,
@@ -51,21 +49,25 @@ pub(super) struct SlotScan {
     pinned: BTreeSet<u64>,
     cursor: u64,
     slots: Vec<u64>,
-    target: u16,
+    target: usize,
 }
 impl SlotScan {
-    pub(super) fn capture(p: &LocalPool, retained: Retained, target: u16) -> Result<Self, Error> {
+    pub(super) fn capture(
+        p: &LocalPool,
+        retained: Retained,
+        target: impl Into<usize>,
+    ) -> Result<Self, Error> {
         Ok(Self {
             cut: Cut::current(p)?,
             retained,
             pinned: p.handles.pinned_offsets().collect(),
             cursor: LABEL_AREA_BYTES,
             slots: Vec::new(),
-            target,
+            target: target.into(),
         })
     }
     pub(super) fn complete(&self) -> bool {
-        self.cursor == self.cut.end || self.slots.len() == usize::from(self.target)
+        self.cursor == self.cut.end || self.slots.len() == self.target
     }
     pub(super) fn advance(&mut self) {
         let s = &self.cursor;
@@ -75,6 +77,31 @@ impl SlotScan {
             self.slots.push(*s)
         }
         self.cursor += BLOCK;
+    }
+    // A foreground request cannot retry after staging. Walk the ordered retained
+    // addresses once, taking unpinned slots from the gaps until its full demand
+    // is met or the verified prefix ends. The background walker stays budgeted.
+    fn fill_from_gaps(&mut self) {
+        let occupied = self
+            .retained
+            .places
+            .range(self.cursor..self.cut.end)
+            .map(|(&s, _)| s);
+        for bound in occupied.chain(std::iter::once(self.cut.end)) {
+            while self.cursor < bound {
+                let slot = self.cursor;
+                self.cursor += BLOCK;
+                if !self.pinned.contains(&slot) {
+                    self.slots.push(slot);
+                    if self.slots.len() == self.target {
+                        return;
+                    }
+                }
+            }
+            if bound != self.cut.end {
+                self.cursor = bound + BLOCK;
+            }
+        }
     }
     fn valid(&self, p: &LocalPool) -> Result<bool, Error> {
         let same = Cut::current(p)? == self.cut;
@@ -273,19 +300,16 @@ impl LocalPool {
         let suffix = (self.member.member.layout.backup() - self.member.next) / BLOCK;
         let needed = frames.saturating_sub(suffix);
         if self.format() == MemberFormat::Reclaimable
-            && needed <= FOREGROUND_LIMIT as u64
             && self.pressure.as_ref().is_some_and(|p| !p.progress.paused)
         {
-            let mut scan = SlotScan::capture(self, retained, needed as u16)?;
+            let target = usize::try_from(needed).map_err(|_| Error::NoSpace)?;
+            let mut scan = SlotScan::capture(self, retained, target)?;
             if scan.valid(self)? {
-                let mut examined = 0;
-                while examined < FOREGROUND_LIMIT && !scan.complete() {
-                    scan.advance();
-                    examined += 1;
-                }
+                scan.fill_from_gaps();
+                let examined = (scan.cursor - LABEL_AREA_BYTES) / BLOCK;
                 let progress = &mut self.pressure.as_mut().expect("same owner lock").progress;
-                progress.slots_examined = progress.slots_examined.saturating_add(examined as u64);
-                if scan.slots.len() == usize::from(scan.target) {
+                progress.slots_examined = progress.slots_examined.saturating_add(examined);
+                if scan.slots.len() == target {
                     scan.install(self)?;
                     let link = self.pressure.as_mut().expect("same owner lock");
                     link.pending = None;
