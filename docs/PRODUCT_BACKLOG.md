@@ -1685,6 +1685,9 @@ stranded grant, or writer-operation reply recovery.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused membership seed-discovery
+helper. Keep configured peer connections and the join flow.
+
 Removed the unused multi-hop transport routing table. Direct peer-session
 routing and dispatch are unchanged.
 
