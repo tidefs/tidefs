@@ -1762,11 +1762,33 @@ read grant returned on the minority. Console archive SHA-256:
 `c6e0100293ea5497cb62f17ae3e957b0ff531a0f94e721fd928b0d229deed407`.
 This does not cover recovery of those grants or warm-cache reads in minority.
 
-**Taken — session nine:** repeat the paired 64 MiB direct synchronous 4 KiB
-workload on the current canonical clustered CLI and a three-way OpenZFS
-zvol. Keep quorum durability, verify all 1,024 blocks on both sides, and
-report any host or topology limitation. This is measurement, not ownership
-of the journal or Pool write-path changes.
+The paired durable-write comparison on release build `afd3a1521` missed
+the OpenZFS target. On QA Linux `7.0.0-44-generic`, a single client wrote
+1,024 distinct 4 KiB blocks at queue depth one (`O_DIRECT|O_DSYNC`) on
+fresh 64 MiB devices and finished with `fdatasync`. All six runs then read
+back all 1,024 blocks byte-for-byte outside the timing. Each TideFS holder
+also retired its ublk and committed its return. Both used disposable files
+on the same guest ext4 backing: three authenticated loopback voters and
+real ublk for TideFS, and a local three-way OpenZFS mirror with 4 KiB zvol
+blocks, `sync=standard`, checksums on, compression off (module `2.4.1`).
+This compares the same synchronous client workload, not equivalent failure
+domains or independently placed physical media.
+
+| Trial | TideFS MiB/s | TideFS p95 ms | OpenZFS MiB/s | OpenZFS p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 0.035198 | 150.972 | 0.907069 | 8.556 |
+| 2 | 0.030580 | 168.318 | 0.960857 | 8.198 |
+| 3 | 0.043582 | 122.401 | 1.276727 | 5.813 |
+| Median | 0.035198 | 150.972 | 0.960857 | 8.198 |
+
+Median TideFS throughput was 27.3× lower and p95 was 18.4× higher. No run
+overlapped the other system's range. The CLI was built with release Cargo,
+not the default Nix package. CLI SHA-256:
+`d2ffbf33ec83db28dfdac0e07757b9f2e430a98571bb27e5dd3afa1857d006c8`;
+`matched-afd3a152-evidence.tar` SHA-256:
+`409397a3f3c9df7fc7d86c7d39390e3803b9be562c1d716459980adc27624cc3`.
+Rerun after canonical Pool/journal improvements without weakening any
+acknowledgement or media ordering guarantee.
 
 **Taken — session nine:** close the canonical voter bootstrap gap. Expose
 the verified seed identity and committed volume digest through the public
