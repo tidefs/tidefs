@@ -317,7 +317,6 @@ mod orphan_cleanup;
 pub mod page_cache;
 pub mod parity_raid;
 mod persistence;
-mod pool_label;
 pub mod posix_acl;
 mod quota;
 #[cfg(feature = "replication-io")]
