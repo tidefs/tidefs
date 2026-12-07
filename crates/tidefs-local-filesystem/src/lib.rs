@@ -2435,7 +2435,7 @@ impl SharedPoolDatasetOwner {
         plan.resume().then_some(plan)
     }
 
-    // Only the two typed root-file operations below may preserve a parked
+    // Only the typed root-file operations below may preserve a parked
     // child read. The selected engine and content store are dataset scoped.
     // Alternate roots, admin, reclaim, attach/detach and child writes use
     // ordinary mutable access and invalidate the slot before they can act.
@@ -2476,6 +2476,10 @@ impl SharedPoolDatasetOwner {
                 owner.sync_inode(inode)
             }
         })
+    }
+
+    fn flush_open_handle(&self, inode: InodeId) -> Result<()> {
+        self.root_file_change(|owner| owner.flush_write_buffer(inode))
     }
 
     fn read_admitted_member_plan(&self, plan: MemberReadPlan) -> Result<Option<Vec<u8>>> {

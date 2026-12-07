@@ -5694,19 +5694,19 @@ impl FuseVfsAdapter {
             }
         }
 
-        // Resolve logical offset to block-aligned ranges through the
-        // block-volume extent map.  When the block-volume target is
-        // populated, try reading from it first; fall back to the VFS
-        // engine for dirty ranges or when the block-volume target does
-        // not service the range.
-        let extents = self.resolve_read_extents(ino, plan.offset, plan.size, fh)?;
-
         let mut has_block_volume = false;
         if !writeback_write_only_cache_fill {
             if let Ok(bv_guard) = self.block_volume.lock() {
                 has_block_volume = bv_guard.is_some();
             }
         }
+        // Only a block-volume read uses the resolved placement. Looking it
+        // up on an ordinary FUSE read needlessly enters the live Pool owner.
+        let extents = if has_block_volume {
+            self.resolve_read_extents(ino, plan.offset, plan.size, fh)?
+        } else {
+            Vec::new()
+        };
 
         let mut fallback_read_to_release = None;
         let engine_fh = if writeback_write_only_cache_fill {

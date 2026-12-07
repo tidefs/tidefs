@@ -7786,8 +7786,7 @@ impl VfsEngine for VfsLocalFileSystem {
             return Ok(());
         }
         self.fs
-            .borrow_mut()
-            .flush_write_buffer(fh.inode_id)
+            .flush_open_handle(fh.inode_id)
             .map_err(|e| map_errno(&e))?;
         Ok(())
     }
