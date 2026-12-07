@@ -59,7 +59,7 @@ def preflight(dev, target, capacity, requested):
             any(re.fullmatch(disk.name + r'[0-9]+', p.name) for p in disk.iterdir())):
         raise ValueError('read-only, held or partitioned disk')
     # Reuse the mount guard: includes mounts elsewhere and an occupied target.
-    run(sys.executable, '/etc/tidefs/k7-pool-mount.py', 'vacant', target, dev)
+    run(sys.executable, Path(__file__).with_name('k7_pool_mount.py'), 'vacant', target, dev)
     # Also refuse kernel claims not visible in this mount namespace, e.g. swap.
     fd = os.open(dev, os.O_RDONLY | os.O_EXCL | os.O_NOFOLLOW)
     try:
@@ -88,7 +88,7 @@ def format_disk(dev, size, limit):
         run('wipefs', '-a', target)
         run('dd', 'if=/dev/zero', 'of=' + target, 'bs=1M', 'iflag=count_bytes',
             f'count={min(limit, 8 << 20)}', 'conv=fsync,notrunc', 'status=none')
-        run('tidefsctl', 'pool', 'create', 'k7_vfs_xfstests_' + uuid.uuid4().hex,
+        run('tidefsctl', 'pool', 'create', '--no-mount', 'k7_vfs_xfstests_' + uuid.uuid4().hex,
             '--devices', target, '--json')
         if name:
             run('blockdev', '--flushbufs', target)
