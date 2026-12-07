@@ -29,6 +29,39 @@ it does not establish kernel, media, carrier, or performance behavior.
 | Clustered filesystem and block | Real owners and clients on independent Linux guests; qualify each carrier separately | Establish membership, transfer authority with fencing, refuse stale writers, lose a device/peer or quorum and regain service with exact acknowledged data and truthful status. Verify sustained workload and required transport on the relevant mode. |
 | Package and release | Exact GitHub `master` revision built and installed outside the development tree | Repeat required journeys and refusals with shipped artifacts. A fast-forward, isolated test, or passing mock alone is not release acceptance. |
 
+### Local filesystem: repeat the source-tree gate
+
+Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
+with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
+fresh empty test mount for each backend. Keep the archive and oracle outside
+both test filesystems. Record the exact shipped binary, kernel, member layout,
+and cache-conditioning procedure. Never extract into an operator data mount.
+
+```sh
+check=scripts/tidefs-source-tree-check.py
+python3 "$check" manifest "$archive" "$oracle"   # once, outside measured phases
+/usr/bin/time -p tar --no-same-owner -xpf "$archive" -C "$mountpoint"
+python3 "$check" sync "$oracle" "$mountpoint"     # files, then deepest directories, then root
+# For owner-loss recovery, use a separate harness to cut the verified TideFS
+# owner immediately after fsync, without export, and reopen writable here.
+python3 "$check" verify "$oracle" "$mountpoint"   # two exact passes
+# After orderly export and fresh mount, check once more.
+python3 "$check" verify "$oracle" "$mountpoint" --passes 1
+```
+
+Compare extraction plus explicit syncs, then report first and warm readback
+and reopen separately. Bracket a candidate with reference runs when feasible.
+Keep cache conditioning and the pre-cut workload the same. A normal OpenZFS
+export/import is not equivalent to a TideFS owner kill, and neither exercises
+loss of the guest or device power. The checker neither creates mounts nor
+injects the fault. The shell example alone does not qualify crash recovery.
+
+On TideFS `5e29761`, an owner kill immediately after the final directory fsync
+recovered all 99,132 paths and all 1,568,394,719 file bytes of Linux 7.0 on two
+passes, plus a third pass after clean export/reopen. The mount took 294 s after
+owner loss; extraction plus fsyncs took 3,844 s. Neither performance parity
+nor power-loss recovery is established.
+
 ## Work carried forward
 
 Each row names a concrete concern to check against current `master` before doing it again. Some source branches already contain a candidate or part of the fix; no row asserts a current failure solely from historical reports.
