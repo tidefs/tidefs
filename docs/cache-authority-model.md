@@ -4,8 +4,8 @@ This document is the narrow repo-tracked authority table for TideFS cache
 classification vocabulary and cache-layer ownership. It names which cache
 layers are authoritative, derived, optional, or experimental so source comments
 can share one boundary for FUSE read cache, page cache, ARC, L2ARC, dirty
-tracking, writeback, inode metadata cache, directory listing cache,
-path-lookup cache, and future kernel page-cache roles.
+tracking, writeback, inode metadata cache, path-lookup cache, and future
+kernel page-cache roles.
 
 This is not an end-to-end page-cache/writeback/mmap durability proof, a kernel
 page-cache completion claim, production readiness evidence, or
@@ -132,7 +132,7 @@ successor/comparator claims.
 
 | Evidence class | Boundary |
 |---|---|
-| `cargo test -p tidefs-cache-core` | Exercises page cache, weighted ARC, L2ARC, directory listing cache, path lookup cache, and prefetch units; non-closing by itself. |
+| `cargo test -p tidefs-cache-core` | Exercises page cache, weighted ARC, L2ARC, path lookup cache, and prefetch units; non-closing by itself. |
 | `cargo test -p tidefs-local-filesystem` | Exercises inode cache, local page cache, dirty page tracker, writeback, and content-read units; non-closing by itself. |
 | Kbuild / kmod-posix-vfs cache integration | Deferred to kernel work; not established by this document. |
 | Full-kernel no-daemon | Deferred to the full-kernel milestone; not established by this document. |

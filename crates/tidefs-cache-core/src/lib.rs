@@ -70,7 +70,6 @@
 
 //! the `cache_coherency` module in `tidefs-validation`.
 
-pub mod directory_listing_cache;
 pub mod governor;
 pub mod l2arc;
 pub mod page_cache;
