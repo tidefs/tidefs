@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+[ "$$" = 1 ] || exit 2
+bb=/bin/busybox
+trap 'rc=$?; echo "M2:exit=$rc"; $bb poweroff -f' EXIT
+export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=0000000000000000000000000000000000000000000000000000000000000001
+pool=cutpool
+mounted() { $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo; }
+mount_pool() {
+    tidefsctl pool mount "$pool" /mnt "$@" --devices /dev/vda &
+    owner=$!
+    i=0
+    until mounted && tidefsctl pool status "$pool" >/dev/null 2>&1; do
+        $bb kill -0 "$owner"
+        i=$((i+1)); [ "$i" -lt 600 ]
+        $bb sleep 0.05
+    done
+}
+export_pool() {
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    if mounted; then exit 1; fi
+}
+case "$1" in
+fuse-seed)
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    mount_pool
+    m2-consumer fuse-seed /mnt
+    export_pool
+    echo 'M2:fuse-seed-exported';;
+fuse-cut)
+    export LD_PRELOAD=/checkpoint-cut.so
+    mount_pool
+    unset LD_PRELOAD
+    : > /arm
+    m2-consumer fuse-cut /mnt
+    echo 'M2:fuse-unexpected-ack'
+    exit 1;;
+fuse-verify)
+    mount_pool
+    m2-consumer fuse-verify /mnt
+    tidefsctl pool scrub "$pool" --json > /scrub.json
+    $bb grep -Eq '"pass":[[:space:]]*true' /scrub.json
+    export_pool
+    echo 'M2:fuse-predecessor-recovered'
+    mount_pool --read-only
+    m2-consumer fuse-reopen /mnt
+    export_pool
+    echo 'M2:fuse-reopen-exact';;
+*) exit 2;;
+esac

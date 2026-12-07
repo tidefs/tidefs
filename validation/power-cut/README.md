@@ -67,3 +67,26 @@ block boundary. This covers abrupt loss of the nested machine and a
 persisted torn descriptor, not power removal from the Proxmox host or a
 physical drive. The recovery test alone does not check proof/circuit correspondence, install
 the supplied executable, or qualify a complete release.
+
+## Ordinary FUSE: cut before the Pool-root receipt
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$ARTIFACTS" --ordinary-fuse
+```
+
+This mode requires a dynamically linked CLI for the cut hook, kernel FUSE
+and virtio block support, and no ublk module. It creates a new 128 MiB scratch
+member and uses ordinary `pool create`, `pool mount`, and `pool export`.
+The guest checks the member's test serial before using it. It seeds two
+files, syncs them and their directory, and exports. The next boot attempts
+an overwrite. Only the owner in that boot loads the fault hook. After an
+actual raw Pool-root append and successful `fdatasync`, the hook confirms
+the replacement generation on the member and stops the writer before it
+can publish the receipt. The host kills the VM before the consumer can
+acknowledge the write.
+
+The next boot checks both predecessor files byte for byte, commits and
+syncs another file, scrubs the Pool, and exports. A fresh read-only mount
+must return all three files exactly and export cleanly. The scratch image
+captured before recovery is retained for diagnosis. This is a guest loss
+at a controlled publication boundary, not a physical power-loss test.

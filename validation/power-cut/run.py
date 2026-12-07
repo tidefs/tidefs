@@ -47,15 +47,22 @@ def stage(opts, dst):
         out = Path(tmp)
         for name in ('bin', 'dev', 'proc', 'sys', 'work', 'mnt', 'etc'):
             (out / name).mkdir()
-        for candidate, name in [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
-                                (opts.ublk, 'ublk.ko'), (here / 'init', 'init')]:
+        files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
+                 (here / 'init', 'init')]
+        if opts.ordinary_fuse:
+            files.append((here / 'ordinary-fuse', 'ordinary-fuse'))
+            injector = 'checkpoint-cut'
+        else:
+            files.append((opts.ublk, 'ublk.ko'))
+            injector = 'torn'
+        for candidate, name in files:
             shutil.copyfile(candidate, out / name)
             (out / name).chmod(0o755)
         (out / 'bin/sh').symlink_to('busybox')
         run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static', here / 'consumer.c',
             '-o', out / 'bin/m2-consumer')
         run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
-            here / 'torn.c', '-o', out / 'torn.so', '-ldl')
+            here / f'{injector}.c', '-o', out / f'{injector}.so', '-ldl')
         for source in elf_runtime_paths(opts.cli):
             lib = out / source.relative_to('/')
             lib.parent.mkdir(parents=True, exist_ok=True)
@@ -69,7 +76,7 @@ def stage(opts, dst):
         run('gzip', '-1', dst / 'boot.cpio')
 
 
-def boot(opts, mode, disk, cut_when=(), expect=()):
+def boot(opts, mode, disk, cut_when=(), expect=(), forbid=()):
     dst = opts.artifacts
     argv = ['qemu-system-x86_64', '-machine', 'q35,accel=tcg', '-cpu', 'max',
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -113,6 +120,9 @@ def boot(opts, mode, disk, cut_when=(), expect=()):
     for key in (*cut_when, *expect):
         if sum(line.startswith(key) for line in seen) != 1:
             raise RuntimeError(f'{mode}: expected exactly one {key!r}; check console')
+    for key in forbid:
+        if any(line.startswith(key) for line in seen):
+            raise RuntimeError(f'{mode}: unexpected {key!r}; check console')
     if cut_when and any(line.startswith('M2:exit=') for line in seen):
         raise RuntimeError(f'{mode}: unexpected guest shutdown at cut point')
     if cut_when and rc != -signal.SIGKILL:
@@ -126,17 +136,42 @@ def boot(opts, mode, disk, cut_when=(), expect=()):
         print(f'{mode}: cut the whole VM', flush=True)
 
 
+def ordinary_fuse(opts):
+    dst = opts.artifacts
+    disk = dst / 'member-state.raw'
+    with disk.open('xb') as image:
+        image.truncate(128 * 1024 * 1024)
+    boot(opts, 'fuse-seed', disk, expect=('M2:fuse-seed-exported',))
+    boot(opts, 'fuse-cut', disk, cut_when=('M2:fuse-root-payload-durable ',),
+         forbid=('M2:fuse-unexpected-ack',))
+    interrupted = dst / 'before-root-receipt.raw'
+    shutil.copyfile(disk, interrupted)
+    boot(opts, 'fuse-verify', disk,
+         expect=('M2:fuse-predecessor-recovered', 'M2:fuse-reopen-exact'))
+    with (dst / 'sha256.txt').open('x') as out:
+        for path in (opts.cli, opts.kernel, interrupted):
+            with path.open('rb') as f:
+                print(hashlib.file_digest(f, 'sha256').hexdigest(), path, file=out)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('cli', 'kernel', 'busybox', 'ublk', 'artifacts'):
-        p.add_argument(name, type=lambda s: Path(s).resolve())
+        p.add_argument(name, type=lambda s: Path(s).resolve(), nargs='?' if name == 'ublk' else None)
+    p.add_argument('--ordinary-fuse', action='store_true',
+                   help='run the named Pool receipt interruption instead of explicit-member takeover')
     opts = p.parse_args()
+    if not opts.ordinary_fuse and opts.ublk is None:
+        p.error('ublk is required for the explicit-member test')
     dst = opts.artifacts
     if ',' in str(dst):
         p.error('QEMU disk path cannot contain a comma')
     os.umask(0o077)
     dst.mkdir(mode=0o700)
     stage(opts, dst)
+    if opts.ordinary_fuse:
+        ordinary_fuse(opts)
+        return
     disk = dst / 'member-state.raw'
     with disk.open('xb') as image:
         image.truncate(64 * 1024 * 1024)
