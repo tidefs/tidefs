@@ -116,6 +116,8 @@ def replay_commands(fd, args, is_ref, n, mode):
 
 
 def fixture_io(*args):
+    assert args[:2] == ('-F','-i')
+    args = args[2:]
     mode = os.environ['mode']
     if mode == 'plain':
         name = Path(args[-1]); fd = os.open(name, os.O_CREAT | os.O_RDWR, 0o666)
@@ -189,6 +191,7 @@ tee() { command tee "$@" && [[ $mode != torn ]]; }
                 f.write("od() { command od \"$@\" | awk '{$1=$1;print}'; }\n")
                 f.write("head() { if [[ $* == '-n -1' ]]; then sed '$d'; else command head \"$@\"; fi; }\n")
         src = root/'src'; src.mkdir()
+        (src/'tidefs-xfs-io').symlink_to(suite/'src/tidefs-xfs-io')
         for name, prefix in [('fixture-io',['--io']),('tidefs-capture-extentmap',['--launch',str(suite/'src/tidefs-capture-extentmap')])]:
             script = src/name
             script.write_text(f'#!{sys.executable}\nimport sys, runpy\nsys.argv[1:1]={prefix!r}\n'
@@ -199,7 +202,7 @@ tee() { command tee "$@" && [[ $mode != torn ]]; }
                      'foreign-first','foreign-ref','foreign-16','bad-then-foreign','bytes-then-foreign'):
             (root/'invocations').write_text(''); (root/'map_index').write_text('0\n')
             env = dict(os.environ, suite=str(suite), AWK_PROG='awk', LC_ALL='C', TEST_DIR=str(root), TEST_DEV='s8', mode=mode, here=str(root),
-                       PYTHONDONTWRITEBYTECODE='1', XFS_IO_PROG=str(src/'fixture-io'),
+                       PYTHONDONTWRITEBYTECODE='1', XFS_IO_PROG=str(src/'fixture-io')+' -F -i',
                        FSTYP='tidefs', seqres=str(root/mode), TIDEFS_CAPTURE_EXTENTMAP=str(int(mode!='plain')))
             trace = root/(mode+'.extentmap')
             if mode.startswith('bad'):

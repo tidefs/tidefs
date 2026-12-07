@@ -1,10 +1,11 @@
 --- a/tests/generic/008
 +++ b/tests/generic/008
-@@ -26,4 +26,52 @@
+@@ -26,4 +26,53 @@
  testfile=$TEST_DIR/008.$$
 
 +if [ "${TIDEFS_CAPTURE_ZERORANGE:-0}" = 1 ]; then
-+    tidefs_real_io=$XFS_IO_PROG
++    export TIDEFS_CAPTURE_XFS_IO="$XFS_IO_PROG"
++    tidefs_real_io="$here/src/tidefs-xfs-io"
 +    tidefs_trace=$seqres.zerorange
 +    rm -f -- "$tidefs_trace" "$tidefs_trace.part" || _fail "cannot clear zero-range evidence"
 +    : > "$tidefs_trace.part" || _fail "cannot start zero-range capture"
@@ -53,7 +54,7 @@
 +
  _test_block_boundaries 1024 fzero _filter_xfs_io_unique $testfile
  _test_block_boundaries 2048 fzero _filter_xfs_io_unique $testfile
-@@ -31,4 +79,8 @@
+@@ -31,4 +80,8 @@
  _test_block_boundaries 65536 fzero _filter_xfs_io_unique $testfile
 
 +if [ "${TIDEFS_CAPTURE_ZERORANGE:-0}" = 1 ] && [ -f "$tidefs_trace.part" ]; then

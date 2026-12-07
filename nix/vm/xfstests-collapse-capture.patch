@@ -6,7 +6,7 @@
 +if [ "${TIDEFS_CAPTURE_COLLAPSE:-0}" = 1 ]; then
 +    trace=$seqres.collapse
 +    rm -f -- "$trace" "$trace.part" || _fail "cannot clear collapse evidence"
-+    if "$here/src/tidefs-capture-collapse" "$here/src/tidefs-check-collapse" "$XFS_IO_PROG" "$FSTYP" "$TEST_DEV" "$TEST_DIR" > "$trace.part" 2>> "$seqres.full"; then
++    if TIDEFS_CAPTURE_XFS_IO="$XFS_IO_PROG" "$here/src/tidefs-capture-collapse" "$here/src/tidefs-check-collapse" "$here/src/tidefs-xfs-io" "$FSTYP" "$TEST_DEV" "$TEST_DIR" > "$trace.part" 2>> "$seqres.full"; then
 +        mv -- "$trace.part" "$trace" || _fail "cannot publish collapse evidence"
 +    else
 +        rm -f -- "$trace.part"
