@@ -332,6 +332,10 @@ bytes, filename and hard-link identity on a fresh read-only mount. A missing
 snapshot and missing root authentication key refused without changing file
 state. This is a local clean-reopen check, not a power-loss qualification.
 
+**Taken — local operator delivery:** render operator-facing byte sizes in base
+2 by default, with a global `tidefsctl --units` override and unchanged machine
+output. Scope: CLI and live-owner human rendering, not wire or storage values.
+
 `2b073f37` mounts local FUSE children under their mounted parent and reports
 capacity for every attached filesystem. The FUSE test verified nested paths,
 zero used bytes on a fresh dataset, availability matching `statvfs`, refusal
