@@ -1854,6 +1854,9 @@ authority unchanged; no new format, journal, replication, or write path.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the hash-partitioned B+tree wrapper left
+by the retired namespace package. Keep the shared tree and on-disk formats.
+
 Removed the unused cache-core userspace prefetch prototype. Pool reads,
 kernel readahead, and cache budget categories are unchanged.
 
