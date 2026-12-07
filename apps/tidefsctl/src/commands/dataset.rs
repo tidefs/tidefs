@@ -1017,20 +1017,16 @@ fn print_dataset_rows(pool: Option<&str>, rows: &[DatasetListRow], json: bool) {
         return;
     }
 
-    println!(
-        "{:<40} {:<12} {:>14} {:>14} {}",
-        "NAME", "TYPE", "USED", "AVAILABLE", "MOUNTPOINT"
-    );
-    for row in rows {
-        println!(
-            "{:<40} {:<12} {:>14} {:>14} {}",
-            tidefs_dataset_lifecycle::qualified_dataset_name(&row.pool, &row.path),
-            row.dataset_type,
-            optional_bytes(row.used_bytes),
-            optional_bytes(row.available_bytes),
-            row.mountpoint.as_deref().unwrap_or("-")
-        );
-    }
+    let table = tidefs_vfs_engine::dataset_inventory_table(rows.iter().map(|row| {
+        tidefs_vfs_engine::DatasetInventoryRow {
+            name: tidefs_dataset_lifecycle::qualified_dataset_name(&row.pool, &row.path),
+            kind: row.dataset_type.to_string(),
+            used: row.used_bytes,
+            available: row.available_bytes,
+            mountpoint: row.mountpoint.as_deref(),
+        }
+    }), crate::output::units());
+    println!("{table}");
 }
 
 fn dataset_rows_json(rows: &[DatasetListRow]) -> Vec<serde_json::Value> {
@@ -1047,12 +1043,6 @@ fn dataset_rows_json(rows: &[DatasetListRow]) -> Vec<serde_json::Value> {
             })
         })
         .collect()
-}
-
-fn optional_bytes(value: Option<u64>) -> String {
-    value
-        .map(|value| crate::output::bytes(value).to_string())
-        .unwrap_or_else(|| "-".to_string())
 }
 
 #[cfg(test)]

@@ -239,18 +239,33 @@ fn units_are_global_and_live_human_reports_do_not_change_json() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "units");
     json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let child = format!("{}/a-dataset-with-a-name-that-exceeds-the-old-column-width", pool.name);
+    json(ctl().args(["filesystem", "create", &child, "--no-mount"]));
     let list = |prefix: &[&str], suffix: &[&str]| {
         let output = ctl().args(prefix).args(["ds", "ls", "--pool", &pool.name]).args(suffix).output().unwrap();
         String::from_utf8(success(output)).unwrap()
     };
-    assert!(list(&[], &[]).contains(" MiB "));
+    let binary = list(&[], &[]);
+    assert!(binary.contains(" MiB "));
+    for table in [&binary, &list(&["--units=decimal"], &[]), &list(&["--units=raw"], &[])] {
+        let mut lines = table.lines();
+        let header = lines.next().unwrap();
+        let type_column = header.find("TYPE").unwrap();
+        let mount_column = header.find("MOUNTPOINT").unwrap();
+        let rows: Vec<_> = lines.collect();
+        assert_eq!(rows.len(), 2, "{table}");
+        assert!(rows.iter().all(|line| line.find("filesystem") == Some(type_column)), "{table}");
+        assert!(rows.iter().any(|line| line.starts_with(&child) && &line[mount_column..] == "-"), "{table}");
+        assert!(rows.iter().any(|line| line.find(pool.mount.to_str().unwrap()) == Some(mount_column)), "{table}");
+    }
     assert!(list(&["--units=decimal"], &[]).contains(" MB "));
     let exact = list(&["--units=decimal"], &["--units", "raw"]);
     let binary_json = list(&[], &["--json"]);
     let decimal_json = list(&["--units=decimal"], &["--json"]);
     assert_eq!(binary_json, decimal_json);
     let rows = serde_json::from_str::<Value>(&binary_json).unwrap();
-    let row = &rows["items"][0];
+    let row = rows["items"].as_array().unwrap().iter()
+        .find(|row| row["name"] == pool.name).unwrap();
     assert_eq!(row["used"], 0);
     assert!(exact.contains(&row["available"].as_u64().unwrap().to_string()), "{exact}");
     let status = ctl().args(["pool", "--units", "decimal", "status", &pool.name]).output().unwrap();

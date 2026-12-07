@@ -1894,36 +1894,23 @@ impl VfsLocalFileSystem {
             return live_admin_ok_text(format!("pool '{pool}' has no {objects}"));
         }
 
-        let mut out = format!(
-            "{:<40} {:<12} {:>14} {:>14} {}",
-            "NAME", "TYPE", "USED", "AVAILABLE", "MOUNTPOINT"
-        );
-        for (path, id, dataset_type, _, _, _) in &entries {
-            let is_mounted = *id.as_bytes() == mounted_dataset_id;
-            let mountpoint = if is_mounted {
-                live_mountpoint.unwrap_or("-")
+        let rows = entries.iter().map(|(path, id, dataset_type, _, _, _)| {
+            let mountpoint = if *id.as_bytes() == mounted_dataset_id {
+                live_mountpoint
             } else {
-                fs.secondary_mountpoints
-                    .get(id.as_bytes())
-                    .map_or("-", String::as_str)
+                fs.secondary_mountpoints.get(id.as_bytes()).map(String::as_str)
             };
-            let (row_used_bytes, row_available_bytes) = capacity
+            let (used, available) = capacity
                 .get(id).map_or((None, None), |&(used, available)| (Some(used), Some(available)));
-            let _ = write!(
-                out,
-                "\n{:<40} {:<12} {:>14} {:>14} {}",
-                tidefs_dataset_lifecycle::qualified_dataset_name(pool, path),
-                dataset_type,
-                row_used_bytes
-                    .map(|value| units.display(value).to_string())
-                    .unwrap_or_else(|| "-".to_string()),
-                row_available_bytes
-                    .map(|value| units.display(value).to_string())
-                    .unwrap_or_else(|| "-".to_string()),
-                mountpoint
-            );
-        }
-        live_admin_ok_text(out)
+            tidefs_vfs_engine::DatasetInventoryRow {
+                name: tidefs_dataset_lifecycle::qualified_dataset_name(pool, path),
+                kind: dataset_type.to_string(),
+                used,
+                available,
+                mountpoint,
+            }
+        });
+        live_admin_ok_text(tidefs_vfs_engine::dataset_inventory_table(rows, units))
     }
 
     fn live_dataset_defrag(&self, pool: &str, args: &LivePoolAdminArgs) -> LivePoolAdminResponse {

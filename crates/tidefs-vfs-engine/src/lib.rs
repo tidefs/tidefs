@@ -39,6 +39,8 @@ use serde::{Deserialize, Serialize};
 
 mod byte_units;
 pub use byte_units::ByteUnits;
+mod dataset_inventory;
+pub use dataset_inventory::{dataset_inventory_table, DatasetInventoryRow};
 
 pub mod directory;
 pub mod dispatch;
