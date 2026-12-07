@@ -388,6 +388,16 @@ installed build reread the full 32 MiB pattern from both attachments after
 reopen, repeated the corruption check, and exported cleanly. Reads still
 walk the radix map and load and verify the whole chunk.
 
+**Taken — Pool cache delivery:** measure whether smaller independently
+verified payload units reduce the cold and warm cost of ordinary named
+volume reads without trading away write throughput or space. Use fresh
+disposable Pools per candidate geometry; do not make a build interpret
+another geometry as the same format. Compare 4 KiB random reads, sequential
+reads and synced overwrites on the same carrier. Count member bytes and
+receipt/map work; verify exact reopen, holes, clone isolation, and corruption
+in the addressed unit. This does not claim packed/native geometry changes,
+cache admission, or a production format migration.
+
 ### M3: FUSE-to-native VFS on the same canonical member
 
 **Taken — release integration agent:** reopen a closed canonical FUSE
