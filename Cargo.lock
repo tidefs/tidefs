@@ -2013,6 +2013,7 @@ dependencies = [
  "tempfile",
  "tidefs-kernel-storage-io",
  "tidefs-kmod-bridge",
+ "tidefs-local-member",
  "tidefs-vfs-engine",
 ]
 

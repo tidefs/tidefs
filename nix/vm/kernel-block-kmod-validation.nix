@@ -162,6 +162,27 @@ echo "--- Phase 0: Module Load ---"
 dmesg_snapshot "pre_insmod"
 
 MOD=/lib/modules/tidefs_block_kmod.ko
+# This guest owns an initially empty devtmpfs. Do not overwrite any configured
+# member. A backup-only root signature must veto raw AND bring-up registration.
+reserved_probe() (
+    probe=/dev/tidefs_pool_member
+    test ! -e "$probe" && test ! -L "$probe" || exit 1
+    (set -C; : > "$probe") || exit 1
+    trap 'rm -f "$probe"' EXIT
+    # A 4480-sector file, with just the second backup descriptor surviving.
+    sectors=4480
+    dd if=/dev/zero of="$probe" bs=512 count=1 seek=$((sectors - 1)) 2>/dev/null || exit 1
+    backup=$((sectors * 512 - 1048576))
+    printf TIDEROOT | dd of="$probe" bs=1 seek=$((backup + 8192)) conv=notrunc 2>/dev/null || exit 1
+    before=$(md5sum "$probe") || exit 1
+    if insmod "$MOD"; then rmmod tidefs_block; exit 1; fi
+    test ! -b "$DEV" && test ! -e /sys/class/block/tidefs &&
+        test "$(md5sum "$probe")" = "$before" &&
+        dmesg | grep -q 'refusing raw export of canonical member or pack'
+)
+if [ -f "$MOD" ]; then
+    if reserved_probe; then pass "canonical_raw_refusal"; else fail "canonical_raw_refusal" "reserved backing not explicitly refused intact"; fi
+fi
 if [ -f "$MOD" ]; then
     if insmod "$MOD" 2>/tmp/insmod.err; then
         pass "phase0_insmod"
@@ -360,7 +381,7 @@ INITSCRIPT
 MANIFEST
 
     echo "Validation output directory: $OUTPUT_DIR"
-    if [ "$FAIL_COUNT" -gt 0 ]; then
+    if ! grep -q "^PASS: canonical_raw_refusal" "$RUN_DIR/qemu.log" || [ "$FAIL_COUNT" -gt 0 ]; then
       exit 1
     fi
     exit 0

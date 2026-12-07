@@ -432,7 +432,15 @@ impl kernel::Module for TidefsBlockModule {
                 ).map_err(|_| code::ENOMEM)?;
                 (dev, Some(pool_core))
             }
-            Err(_) => {
+            Err(crate::raw_block_file::RawOpenError::ReservedFormat) => {
+                pr_err!("refusing raw export of canonical member or pack; no native canonical volume map is installed\n");
+                return Err(code::EINVAL);
+            }
+            Err(crate::raw_block_file::RawOpenError::Unreadable) => {
+                pr_err!("refusing raw export: cannot inspect selected pool backing\n");
+                return Err(code::EIO);
+            }
+            Err(crate::raw_block_file::RawOpenError::Missing) => {
                 match crate::backend_mode::select_backend(KBUILD_BACKEND_MODE, false) {
                     crate::backend_mode::BackendSelection::BringUpBuffer => {
                         pr_info!("no pool member device at /dev/tidefs_pool_member; using explicit kernel-block buffer bring-up mode (discard supported)\n");

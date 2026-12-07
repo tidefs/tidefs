@@ -23,6 +23,7 @@ blake3 = { version = "1", default-features = false }
 tidefs-kernel-storage-io = { workspace = true }
 
 [dev-dependencies]
+tidefs-local-member = { path = "../tidefs-local-member" }
 tempfile = { workspace = true }
 
 [features]
