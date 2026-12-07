@@ -111,10 +111,21 @@ does not qualify near-full metadata progress, redundancy or sustained load.
 
 ### Clustered block: durable recovery and write cost
 
-**Taken — release integration agent:** rerun the installed clustered ublk
-1,024-block successor readback after all voters restart. Scope: the installed
-voter and holder launch path and this recovery gate. Do not count the
-separate development carrier checks below as the installed workload.
+**Taken — release integration agent:** make the fixed-voter quorum start
+and reopen from `tidefsctl` (#2710), then use the installed voter and holder
+paths for the 1,024-block successor readback. This does not claim journal
+write-cost work, RDMA frame serving, or physical extent reuse.
+
+At `c6c14dd10`, the release-profile binaries built with the
+`flake.nix` `tidefsUblkRuntime` Cargo flags had no quorum launch or attach
+command and no `tidefs-pool-log` or `tidefs-delegation-rpc` in the dependency
+graph. The `full` CLI feature enables a different `block attach --cluster`
+path: it obtains a Pool lease, not a replicated writer grant. The in-tree
+quorum fixture exports only 32 KiB of inline data. Neither path can run the
+installed 64 MiB all-voter restart gate on this tree. Start and reopen the
+real quorum first; bind holder attachment to a replicated canonical Pool
+volume before running the gate. Do not package the inline fixture or count a
+Pool-lease run as quorum recovery.
 
 **Taken — session nine:** reduce durable clustered 4 KiB write cost in the
 delegated Linux queue and the voter journal. Preserve the committed prefix and
