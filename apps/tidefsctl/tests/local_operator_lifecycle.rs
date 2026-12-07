@@ -997,6 +997,114 @@ fn two_member_pressure_preserves_acknowledged_files() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn filesystem_snapshot_rollback_refuses_live_writeback_and_reopens_exact_state() {
+    use std::io::{Read, Seek, Write};
+
+    let work = tempfile::tempdir().unwrap().keep();
+    {
+        let mut pool = Pool::new(&work, "rollback");
+        assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+        pool.mount_again(&["--writeback-cache"]);
+        let target = format!("{}/root@before", pool.name);
+        let payload = pool.mount.join("payload");
+        let before = pool.mount.join("before-name");
+        let after = pool.mount.join("after-name");
+        let old = [0x39; 8192];
+        let new = [0xa5; 8192];
+        let write = |bytes: &[u8]| {
+            let mut file = File::create(&payload).unwrap();
+            file.write_all(bytes).unwrap();
+            file.sync_all().unwrap();
+        };
+        let sync_parent = || {
+            File::open(payload.parent().unwrap())
+                .unwrap()
+                .sync_all()
+                .unwrap()
+        };
+        let rollback = |target: &str, member: Option<&Path>| {
+            let mut command = ctl();
+            command.args(["snapshot", "rollback", target]);
+            if let Some(member) = member {
+                command.arg("--devices").arg(member);
+            }
+            command.output().unwrap()
+        };
+        let refuse = |output: Output, expected: &str| {
+            assert!(!output.status.success(), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(expected),
+                "{output:?}"
+            );
+        };
+
+        write(&old);
+        fs::hard_link(&payload, &before).unwrap();
+        sync_parent();
+        success(
+            ctl()
+                .args(["snapshot", "create", &target])
+                .output()
+                .unwrap(),
+        );
+        write(&new);
+        fs::rename(&before, &after).unwrap();
+        sync_parent();
+        let mut warm = File::open(&payload).unwrap();
+        let mut bytes = [0; 8192];
+        warm.read_exact(&mut bytes).unwrap();
+        assert_eq!(bytes, new);
+        for member in [None, Some(pool.member.as_path())] {
+            refuse(rollback(&target, member), "export the Pool, then retry with --devices");
+            warm.rewind().unwrap();
+            warm.read_exact(&mut bytes).unwrap();
+            assert_eq!(bytes, new);
+            assert_eq!(fs::read(&after).unwrap(), new);
+            assert_eq!(
+                fs::metadata(&before).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        }
+        drop(warm);
+        pool.export();
+        let missing = format!("{}/root@absent", pool.name);
+        refuse(
+            rollback(&missing, Some(&pool.member)),
+            "no filesystem snapshot",
+        );
+        let unauthenticated = ctl()
+            .args(["snapshot", "rollback", &target, "--devices"])
+            .arg(&pool.member)
+            .env_remove(KEY)
+            .output()
+            .unwrap();
+        refuse(unauthenticated, "root authentication key is required");
+        pool.mount_again(&["--read-only"]);
+        assert_eq!(fs::read(&payload).unwrap(), new);
+        assert_eq!(fs::read(&after).unwrap(), new);
+        pool.export();
+
+        let restored = success(rollback(&target, Some(&pool.member)));
+        assert!(String::from_utf8_lossy(&restored).contains("rolled back to snapshot 'before'"));
+        pool.mount_again(&["--read-only"]);
+        assert_eq!(fs::read(&payload).unwrap(), old);
+        assert_eq!(fs::read(&before).unwrap(), old);
+        assert_eq!(
+            fs::metadata(&after).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        use std::os::unix::fs::MetadataExt;
+        let restored = fs::metadata(&payload).unwrap();
+        assert_eq!(restored.ino(), fs::metadata(&before).unwrap().ino());
+        assert_eq!(restored.nlink(), 2);
+        pool.export();
+    }
+    fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_snapshot_holds_survive_owner_loss_until_explicit_release() {
     use std::io::Write;
     use std::os::unix::process::ExitStatusExt;
