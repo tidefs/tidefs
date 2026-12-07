@@ -338,9 +338,7 @@ impl Walk<'_> {
         let names = read_names(self.reader, dir)?;
         let inodes = read_inodes(self.reader, id, table, &names)?;
         for data in inodes.values() {
-            if self.shared_frame(*data)? {
-                self.reader.read_frame(data)?;
-            }
+            self.verify_local_data(*data)?;
         }
         Ok(Filesystem {
             manifest,

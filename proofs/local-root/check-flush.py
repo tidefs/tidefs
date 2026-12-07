@@ -68,7 +68,8 @@ with tempfile.TemporaryDirectory() as work:
               'RootSector.checked_body_exact', 'RootSector.mirror_bytes',
               'PairEvidence.unwitnessed_exact', 'PairEvidence.mirror_exact', 'PairEvidence.rotation_exact',
               'PairEvidence.accepted_pair_refines', 'PairEvidence.first_pair_cut', 'PairEvidence.second_pair_cut',
-              'SharedFrame.no_lost_authentication', 'SharedFrame.conflicting_binding_refused')
+              'SharedFrame.no_lost_authentication', 'SharedFrame.conflicting_binding_refused',
+              'SharedFrame.verification_exact', 'SharedFrame.first_failure', 'SharedFrame.repeat_skips_verification')
     audit = Path(work) / 'Audit.v'
     audit.write_text('Require Import RetiredRepair RetiredVolumeRead RetiredNamespace RetiredInventory LiveCatalog RetirementRecord DescriptorRepair RepairStatus IdentityLabels MountCustody InspectedGrants InspectedDataset BlockAttach ExpectedRoot FlushReceipt WriteRoute TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence HeldMirrors HeldBarrier GenesisStamp RootSector RootLink RetainedChain PublishCopies HeldPoolView AllocatorSuffix PriorSlot SharedFrame.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
     checked = sp.check_output(['rocq', 'compile', '-q', audit.name], cwd=work, text=True)
@@ -76,7 +77,7 @@ with tempfile.TemporaryDirectory() as work:
         raise SystemExit(checked)
     for name, unit in [('prior-slot','PriorSlot'), ('append-suffix-len','AllocatorSuffix'), ('allocator-span-matches','AllocatorSuffix'), ('held-pool-view','HeldPoolView'), ('publish-copies','PublishCopies'), ('retained-chain','RetainedChain'), ('root-link','RootLink'), ('root-tree-follows','RootLink'), ('root-body-matches','RootSector'), ('genesis-stamp','GenesisStamp'), ('held-tip','HeldMirrors'), ('held-priors','HeldMirrors'), ('joined-barrier','HeldMirrors'), ('volume-read-binding','RetiredVolumeRead'), ('retired-inventory','RetiredInventory'), ('live-catalog','LiveCatalog'), ('retirement-record','RetirementRecord'), ('repair-status','RepairStatus'), ('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('may-rotate','EmitRotation'), ('takeover-generation','TakeoverBudget'),
                        ('takeover-pairs','TakeoverReceipt'), ('takeover-budget','TakeoverBudget'), ('append-fits','TakeoverBudget'), ('append-demand','TakeoverBudget'),
-                       ('read-shared-frame','SharedFrame'), ('creation-receipt','CreationReceipt')]:
+                       ('read-shared-frame','SharedFrame'), ('verify-shared-data','SharedFrame'), ('creation-receipt','CreationReceipt')]:
         output = Path(work, name + '.out').read_text()
         rendered = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', output)
         code = here.parents[1] / 'crates/tidefs-local-member/src' / (name.replace('-', '_') + '.inc')

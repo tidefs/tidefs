@@ -570,6 +570,11 @@ impl MemberReader {
                 .to_vec(),
         )
     }
+    // Graph validation requires the raw-frame checks, not an owned payload.
+    fn verify_frame(&self, reference: &FramePlacement) -> Result<(), Error> {
+        self.read_raw_frame(reference).map(|_| ())
+    }
+
     fn read_raw_frame(&self, reference: &FramePlacement) -> Result<[u8; FRAME_BYTES], Error> {
         self.check_placement(reference)?;
         if self.layout.external(reference) {
