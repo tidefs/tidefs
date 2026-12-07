@@ -45,6 +45,23 @@ fn allocator_suffix(start: u64, end: u64) -> Vec<u8> {
     bytes
 }
 
+fn append_volume_row(
+    catalog: &mut Vec<u8>,
+    volume: tidefs_canonical_frame::DatasetId,
+    block: u64,
+    chosen: tidefs_local_member::FramePlacement,
+) {
+    catalog.extend_from_slice(&2u64.to_le_bytes());
+    catalog.extend_from_slice(&volume.0);
+    catalog.extend_from_slice(&block.to_le_bytes());
+    catalog.extend_from_slice(&chosen.offset.to_le_bytes());
+    catalog.extend_from_slice(&chosen.allocation_generation.get().to_le_bytes());
+    catalog.extend_from_slice(&chosen.frame.key.version.to_le_bytes());
+    catalog.extend_from_slice(&chosen.frame.payload_len.to_le_bytes());
+    catalog.extend_from_slice(&2u32.to_le_bytes());
+    catalog.extend_from_slice(&chosen.frame.digest);
+}
+
 #[test]
 #[ignore = "requires TMPDIR on an admitted local filesystem"]
 fn create_publishes_a_reopenable_genesis_and_never_reformats_a_member() {
@@ -370,15 +387,7 @@ fn status_distinguishes_an_abandoned_slot_from_a_new_append() {
             writer.persist_frame(map_key(2), &map).unwrap()
         };
         let mut catalog = metadata_leaf(1, 1, 96);
-        catalog.extend_from_slice(&2u64.to_le_bytes());
-        catalog.extend_from_slice(&volume.0);
-        catalog.extend_from_slice(&block.to_le_bytes());
-        catalog.extend_from_slice(&chosen.offset.to_le_bytes());
-        catalog.extend_from_slice(&chosen.allocation_generation.get().to_le_bytes());
-        catalog.extend_from_slice(&chosen.frame.key.version.to_le_bytes());
-        catalog.extend_from_slice(&chosen.frame.payload_len.to_le_bytes());
-        catalog.extend_from_slice(&2u32.to_le_bytes());
-        catalog.extend_from_slice(&chosen.frame.digest);
+        append_volume_row(&mut catalog, volume, block, chosen);
         let current = previous
             + if carry_abandoned {
                 2 * block
@@ -431,6 +440,147 @@ fn status_distinguishes_an_abandoned_slot_from_a_new_append() {
         }
         assert_eq!(fs::read(path).unwrap(), before);
     }
+}
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn status_checks_the_full_binding_of_a_shared_slot() {
+    use std::num::NonZeroU64;
+    use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES};
+    use tidefs_local_member::{FreshMember, MemberIdentity, PoolTree, RootSet, LABEL_AREA_BYTES};
+
+    let dir = tempfile::tempdir().unwrap();
+    let id = MemberIdentity {
+        pool: [0xaa; 16],
+        member: [0xbb; 16],
+    };
+    let volume = DatasetId([0xdd; 16]);
+    let block = FRAME_BYTES as u64;
+    let end = LABEL_AREA_BYTES + 12 * block;
+    let one = NonZeroU64::MIN;
+    let two = NonZeroU64::new(2).unwrap();
+    let mut failures = Vec::new();
+    for (name, conflict_generation) in [
+        ("exact", None),
+        ("within-root", Some(1)),
+        ("across-roots", Some(2)),
+    ] {
+        let path = dir.path().join(name);
+        let mut writer = FreshMember::create_new(&path, id, end + LABEL_AREA_BYTES).unwrap();
+        let map = writer
+            .persist_frame(
+                FrameKey {
+                    dataset: volume,
+                    kind: Kind::Metadata,
+                    object: ObjectId(*b"TIDE:VOL:MAP:v1\0"),
+                    version: 1,
+                    ordinal: 0,
+                },
+                &metadata_leaf(4, 0, 72),
+            )
+            .unwrap();
+        let catalog = |conflict| {
+            let mut rows = metadata_leaf(1, if conflict == Some(1) { 2 } else { 1 }, 96);
+            let mut placement = map;
+            if conflict == Some(2) {
+                placement.frame.digest[0] ^= 1;
+            }
+            append_volume_row(&mut rows, volume, block, placement);
+            if conflict == Some(1) {
+                // The second volume implies a different logical key at the same slot.
+                append_volume_row(&mut rows, DatasetId([0xee; 16]), block, map);
+            }
+            rows
+        };
+        let first = RootSet {
+            catalog: writer
+                .persist_frame(
+                    PoolTree::Catalog.key(id.pool, one),
+                    &catalog(conflict_generation.filter(|&g| g == 1)),
+                )
+                .unwrap(),
+            lifecycle: writer
+                .persist_frame(
+                    PoolTree::Lifecycle.key(id.pool, one),
+                    &metadata_leaf(3, 0, 16),
+                )
+                .unwrap(),
+            allocator: writer
+                .persist_frame(
+                    PoolTree::Allocator.key(id.pool, one),
+                    &allocator_suffix(LABEL_AREA_BYTES + 4 * block, end),
+                )
+                .unwrap(),
+        };
+        let stamp = writer.publish_root(first).unwrap();
+        let stamp = if conflict_generation == Some(1) {
+            stamp
+        } else {
+            let updated = if conflict_generation == Some(2) {
+                writer
+                    .persist_frame(PoolTree::Catalog.key(id.pool, two), &catalog(Some(2)))
+                    .unwrap()
+            } else {
+                first.catalog
+            };
+            let frontier = LABEL_AREA_BYTES
+                + if conflict_generation == Some(2) {
+                    6 * block
+                } else {
+                    5 * block
+                };
+            let allocator = writer
+                .persist_frame(
+                    PoolTree::Allocator.key(id.pool, two),
+                    &allocator_suffix(frontier, end),
+                )
+                .unwrap();
+            writer
+                .publish_root(RootSet {
+                    catalog: updated,
+                    allocator,
+                    ..first
+                })
+                .unwrap()
+        };
+        drop(writer);
+        let before = fs::read(&path).unwrap();
+        let status = cli(
+            dir.path(),
+            &[
+                "pool",
+                "status",
+                POOL,
+                "--devices",
+                name,
+                "--canonical-member",
+                MEMBER,
+                "--json",
+            ],
+        );
+        if let Some(generation) = conflict_generation {
+            assert!(
+                !status.status.success() && status.stdout.is_empty(),
+                "{status:?}"
+            );
+            let error = String::from_utf8_lossy(&status.stderr).into_owned();
+            if !error.contains(&format!(
+                "generation {generation} conflicts with the retained binding at byte {}",
+                map.offset
+            )) {
+                failures.push((name, error));
+            }
+        } else {
+            let status = report(status);
+            assert_eq!(status["generation"], 2);
+            assert_eq!(
+                status["root_digest"],
+                blake3::Hash::from_bytes(stamp.digest).to_hex().as_str()
+            );
+        }
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 #[test]
