@@ -9021,14 +9021,12 @@ impl Pool {
                     reason: "strict read could not resolve every replicated placement target",
                 });
             };
-            let mut read = self.devices[idx]
-                .get(receipt.object_key)
-                .map(|payload| {
-                    payload.map(|bytes| {
-                        let digest = digest32(&bytes);
-                        (bytes, digest)
-                    })
-                });
+            let mut read = self.devices[idx].get(receipt.object_key).map(|payload| {
+                payload.map(|bytes| {
+                    let digest = digest32(&bytes);
+                    (bytes, digest)
+                })
+            });
             if receipt.object_key == Self::canonical_root_key()
                 && target.stored_digest == receipt.payload_digest
                 && match &read {
@@ -9061,7 +9059,8 @@ impl Pool {
                     reason: "strict read found a wrong-length replicated placement target",
                 });
             }
-            if payload_digest != target.stored_digest || target.stored_digest != receipt.payload_digest
+            if payload_digest != target.stored_digest
+                || target.stored_digest != receipt.payload_digest
             {
                 return Err(StoreError::InvalidOptions {
                     reason: "strict read found a corrupt replicated placement target",
@@ -24855,7 +24854,9 @@ mod tests {
         let predecessor = b"checkpoint A";
         let successor = b"checkpoint B";
         let staged = b"checkpoint C";
-        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, predecessor).unwrap();
+        let (_, receipt) = pool
+            .put_with_receipt(IoClass::Data, key, predecessor)
+            .unwrap();
 
         // The raw carrier has a durable replacement payload but no second
         // receipt. Ordinary reads must not turn this into an empty Pool.
@@ -24873,7 +24874,9 @@ mod tests {
             Some((predecessor.to_vec(), receipt))
         );
 
-        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, successor).unwrap();
+        let (_, receipt) = pool
+            .put_with_receipt(IoClass::Data, key, successor)
+            .unwrap();
         // A subsequent attempt must recover B, not the older complete A.
         pool.devices[0].put(key, staged).unwrap();
         pool.devices[0].sync_all().unwrap();
