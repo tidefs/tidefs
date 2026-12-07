@@ -283,19 +283,6 @@ pub struct WitnessEntry {
 }
 
 // ---------------------------------------------------------------------------
-// Quorum outcome
-// ---------------------------------------------------------------------------
-
-/// Result of evaluating a witness set against a quorum threshold.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QuorumOutcome {
-    /// The configured quorum threshold has been reached.
-    Reached,
-    /// Quorum not satisfied; the number of additional acks needed.
-    Shortfall(u32),
-}
-
-// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -633,22 +620,6 @@ mod tests {
         let json = serde_json::to_string(&entry).unwrap();
         let e2: WitnessEntry = serde_json::from_str(&json).unwrap();
         assert_eq!(entry, e2);
-    }
-
-    // -- QuorumOutcome -------------------------------------------------------
-
-    #[test]
-    fn test_quorum_outcome_reached() {
-        let outcome = QuorumOutcome::Reached;
-        assert_eq!(outcome, QuorumOutcome::Reached);
-    }
-
-    #[test]
-    fn test_quorum_outcome_shortfall() {
-        let outcome = QuorumOutcome::Shortfall(3);
-        assert_eq!(outcome, QuorumOutcome::Shortfall(3));
-        assert_ne!(outcome, QuorumOutcome::Shortfall(2));
-        assert_ne!(outcome, QuorumOutcome::Reached);
     }
 
     // -- WitnessSelectionContext ---------------------------------------------
