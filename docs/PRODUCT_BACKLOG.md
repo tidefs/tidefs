@@ -727,6 +727,10 @@ runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the test-only reservation counter wrappers
+from `tidefs-space-accounting`. Keep the counter checks and mounted reservation
+handling.
+
 Removed the unused root-dataset scrub wrappers. Active scrub still takes the
 dataset keyspace explicitly.
 
