@@ -9,7 +9,7 @@
 //! All functions map errors through [`GetattrDispatchError`], which carries
 //! standard POSIX errno values.
 
-use crate::{FileSystemError, LocalFileSystem};
+use crate::{FileSystemError, InodeRecord, LocalFileSystem};
 use tidefs_types_vfs_core::{Errno, InodeAttr, InodeId};
 
 // POSIX errno constants (no direct libc dependency)
@@ -66,6 +66,14 @@ impl From<&FileSystemError> for GetattrDispatchError {
 /// Returns [`GetattrDispatchError::Io`] on corrupt state or object-store
 /// read failures.
 pub fn engine_getattr(fs: &LocalFileSystem, ino: u64) -> Result<InodeAttr, GetattrDispatchError> {
+    Ok(inode_record(fs, ino)?.to_inode_attr())
+}
+
+/// Resolve the same inode for callers that supply their own attribute projection.
+pub(crate) fn inode_record(
+    fs: &LocalFileSystem,
+    ino: u64,
+) -> Result<InodeRecord, GetattrDispatchError> {
     // Inode 0 is invalid (FUSE root is ROOT_INODE_ID=1).
     if ino == 0 {
         return Err(GetattrDispatchError::NoEntry);
@@ -74,8 +82,6 @@ pub fn engine_getattr(fs: &LocalFileSystem, ino: u64) -> Result<InodeAttr, Getat
     if !fs.inode_id_is_allocated(inode_id) {
         return Err(GetattrDispatchError::NoEntry);
     }
-    let record = fs
-        .inode(inode_id)
-        .map_err(|e| GetattrDispatchError::from(&e))?;
-    Ok(record.to_inode_attr())
+    fs.inode(inode_id)
+        .map_err(|e| GetattrDispatchError::from(&e))
 }
