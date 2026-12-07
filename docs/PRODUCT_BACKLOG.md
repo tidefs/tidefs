@@ -107,7 +107,7 @@ Each row names a concrete concern to check against current `master` before doing
 | #2745 | Keep protected local reclaim entries in place during foreground commit |
 | #2749 | Avoid two backing reads per small strict receipt record at Pool reopen |
 | #2751 | Avoid rebuilding an entire retained-object union for each foreground reclaim batch |
-| #2752 | Ordinary Pool export can hang waiting for FUSE receive after mount detaches. Busy ordinary FUSE export was fixed on f90087c6. On a9e477e2, offline export removed the import lock of a still-serving snapshot. Candidate aa82dabc guards offline export and destroy; verify force cannot bypass it and the operator can unmount and reopen. |
+| #2752 | Ordinary busy FUSE export was fixed in `f90087c6`. Offline export and destroy now share the Pool import exclusion. In the mounted regression on `0fbd9914`, both commands refused while a snapshot was mounted, including with `--force`; the mount, lock, and label bytes were unchanged. Manual unmount allowed offline export and fresh writable reopen, with exact current bytes. |
 | #2753 | Scrub the selected committed root of an ordinary mounted filesystem. Shipped in a9e477e2 and verified on that exact build for the root and a named filesystem; recheck the combined build, including retained snapshot verification. |
 | #2757 | Run already-durable reclaim work off the mounted foreground commit path |
 | #2761 | Complete mounted reclaim batches with one compact B+tree rebuild |
