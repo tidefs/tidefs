@@ -3016,6 +3016,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tidefs-linux-fsverity"
+version = "0.421.0"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
 name = "tidefs-local-filesystem"
 version = "0.421.0"
 dependencies = [
@@ -3092,6 +3099,7 @@ dependencies = [
  "tempfile",
  "tidefs-background-scheduler",
  "tidefs-canonical-frame",
+ "tidefs-linux-fsverity",
  "zstd",
 ]
 

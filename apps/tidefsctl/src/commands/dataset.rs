@@ -218,6 +218,9 @@ pub struct FilesystemCreateArgs {
 /// Arguments for `volume create`.
 #[derive(Args, Debug)]
 pub struct VolumeCreateArgs {
+    /// Explicit format-4 pack directory; requires a pinned pool root.
+    #[arg(long,requires_all=["canonical_member","expected_root_digest"])]
+    authoritative_pack_dir: Option<PathBuf>,
     /// Volume target in <pool>/<name> form
     pub target: String,
 
@@ -252,6 +255,7 @@ pub struct VolumeCreateArgs {
 
 #[derive(Debug)]
 struct DatasetCreateArgs {
+    authoritative_pack_dir: Option<PathBuf>,
     canonical: CanonicalDatasetMember,
     target: String,
     devices: Option<Vec<PathBuf>>,
@@ -268,6 +272,7 @@ impl From<FilesystemCreateArgs> for DatasetCreateArgs {
             target: args.target,
             devices: args.devices,
             size: None,
+            authoritative_pack_dir: None,
             properties: args.properties,
             json: args.json,
             sync: args.sync,
@@ -282,6 +287,7 @@ impl From<VolumeCreateArgs> for DatasetCreateArgs {
             target: args.target,
             devices: args.devices,
             size: Some(args.size),
+            authoritative_pack_dir: args.authoritative_pack_dir,
             properties: args.properties,
             json: args.json,
             sync: args.sync,
@@ -1177,12 +1183,13 @@ fn create_canonical_dataset(
         None => DatasetSpec::Filesystem,
         Some(capacity) => DatasetSpec::Volume { capacity },
     };
-    let labeled = LocalPool::create_dataset_labeled(
+    let labeled = LocalPool::create_dataset_with_pack(
         path,
         identity,
         args.canonical.expectation(),
         dataset,
         new,
+        args.authoritative_pack_dir.as_deref(),
     )
     .map_err(|e| e.to_string())?;
     let stamp = labeled.stamp;

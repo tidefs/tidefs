@@ -19,6 +19,9 @@ rustix = { version = "1", features = ["fs", "process"] }
 blake3 = { version = "=1.5.5", default-features = false, features = ["pure"] }
 tidefs-canonical-frame = { path = "../tidefs-canonical-frame" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+tidefs-linux-fsverity = { path = "../tidefs-linux-fsverity" }
+
 [dev-dependencies]
 zstd = { version = "0.13", default-features = false }
 tempfile.workspace = true

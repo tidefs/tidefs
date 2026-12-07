@@ -58,6 +58,9 @@ pub struct CanonicalAttachOptions {
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "canonical_member", conflicts_with = "read_only")]
     job_socket: Option<PathBuf>,
+    /// Exclusive format-4 pack directory for this pinned writable volume.
+    #[arg(long,requires_all=["canonical_member","expected_root_digest"],conflicts_with_all=["read_only","pack_copy_dir"])]
+    authoritative_pack_dir: Option<PathBuf>,
     /// Store auxiliary verified volume frames in this existing, privately owned local directory.
     #[arg(long, requires_all = ["canonical_member", "pack_bytes"], conflicts_with = "read_only")]
     pack_copy_dir: Option<PathBuf>,
@@ -427,10 +430,19 @@ fn attach_canonical(
         })
         .transpose()
         .map_err(|e| e.to_string())?;
-    let open = if canonical.read_only {
-        CanonicalVolumeBackend::open_read_only
-    } else {
-        CanonicalVolumeBackend::open
+    let open = |path: &std::path::Path, pool, member, volume, root| {
+        if canonical.read_only {
+            CanonicalVolumeBackend::open_read_only(path, pool, member, volume, root)
+        } else {
+            CanonicalVolumeBackend::open_with_pack(
+                path,
+                pool,
+                member,
+                volume,
+                root,
+                canonical.authoritative_pack_dir.as_deref(),
+            )
+        }
     };
     let (pool_id, member_id, volume_id) = (id(p)?, id(member)?, id(v)?);
     daemon::ublk_control_open::check_fixed_export_host().map_err(|e| e.to_string())?;

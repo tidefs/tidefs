@@ -159,6 +159,7 @@ members = [
   "crates/tidefs-rdma-stage",
   "crates/tidefs-delegation-rpc",
   "crates/tidefs-local-member",
+  "crates/tidefs-linux-fsverity",
   "crates/tidefs-incremental-job-core",
   "crates/tidefs-replicated-object-store",
   "crates/tidefs-orphan-index",

@@ -285,3 +285,36 @@ sealed pack. No file is created in the pack directory. Generic offline import,
 repair, and writable exports without explicit pack custody remain unavailable
 for format 4. A cooperating local filesystem and operator custody of directory
 names remain prerequisites; this is not cluster fencing.
+
+### Publish the first authoritative volume pack from a live ublk writer
+
+On Linux, use `pool create --external-volume` with the usual canonical member,
+file-device and size arguments. This creates a new format-4 member; it does not
+convert an existing pool. Use `volume create` with `--authoritative-pack-dir`
+and the pool creation receipt's `--expected-root-digest`. The pack directory
+must already exist on a local fs-verity-capable filesystem and be under the
+operator's exclusive custody. It can start empty. Attach the volume with
+`block attach`, the same directory, the new volume creation receipt's root
+digest, and a private `--job-socket`. The auxiliary copy and S3 mirror options
+cannot be combined with authoritative placement on this attachment.
+
+Read `block reclaim status --socket SOCKET --json` for the live instance and
+generation. Then run `block reclaim compact-one --socket SOCKET --instance ID`.
+The reply acknowledges queuing, **not publication**. Check status for `complete`
+and the successor generation on an otherwise idle volume. A changed root,
+insufficient metadata space, no member-backed data, or a full single-frame
+destination can leave the request `blocked`; inspect the live state before
+retrying. Pause, resume and cancel use the same instance check as slot scans.
+No request transfers to a new writer. The job holds the writer lock through
+one placement transaction; fs-verity and host sync latency can delay I/O.
+
+This profile selects one volume frame at the highest live member address. It
+creates a permanent 8 KiB pack with `O_EXCL`, seals it, syncs its inode and
+directory, and reads back the complete frame before publishing the replacement
+mapping through the member writer. A failed or partial creation is not a
+placement; the writer does not truncate, delete, or replace it. A published
+mapping does not free the source. Later bounded scans must exclude both retained
+roots, snapshot edges, and open pins before granting that member slot. Losing a
+required pack is an error even if the old member frame still exists. Pack
+rotation, multi-frame coalescing, remote authority and physical-media power-loss
+guarantees are not provided by this profile.

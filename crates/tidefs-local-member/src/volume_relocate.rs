@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! One external placement edit under the same lock as foreground volume I/O.
+use super::*;
+impl AttachedVolume {
+    pub(super) fn compact_one(&mut self, cut: RootStamp) -> Result<bool, Error> {
+        let p = &mut self.owner;
+        p.member.require_writer()?;
+        if p.member.head.map(|h| h.0) != Some(cut) {
+            return Ok(false);
+        }
+        let mut edit = p.begin_edit()?;
+        let g = edit.generation;
+        let Some(Dataset::Volume(v)) = edit.catalog.get_mut(&self.id.0) else {
+            return Err(Error::InvalidVolume);
+        };
+        let layout = p.member.member.layout;
+        let Some((&q, &old)) = v
+            .chunks
+            .iter()
+            .filter(|(_, r)| layout.contains_frame(r.offset))
+            .max_by_key(|(_, r)| r.offset)
+        else {
+            return Ok(false);
+        };
+        // Never install a space grant here or spend the last three slots unless
+        // the transaction has room to publish the complete metadata successor.
+        if let Err(e) = p.reserve(3) {
+            return if matches!(e, Error::NoSpace) {
+                Ok(false)
+            } else {
+                Err(e)
+            };
+        }
+        let bytes = p
+            .member
+            .reader()
+            .read_raw_frame(&old)
+            .inspect_err(|_| p.member.fence())?;
+        let store = p
+            .member
+            .member
+            .authority
+            .as_ref()
+            .ok_or(Error::UnsupportedBacking)?;
+        let durable = store.persist(&old.frame, &bytes)?;
+        let same_cut = p.member.head.map(|h| h.0) == Some(cut);
+        let member_row = layout.contains_frame(old.offset);
+        let metadata_room = p.reserve(3).is_ok();
+        if !include!("authority_publish.in") {
+            return Ok(false);
+        }
+        v.chunks.insert(
+            q,
+            FramePlacement {
+                offset: 0,
+                allocation_generation: g,
+                ..old
+            },
+        );
+        v.manifest = p
+            .member
+            .persist_frame(key(self.id, Kind::Metadata, 0, g), &encode_map(&v.chunks)?)?;
+        let published = p.commit(edit)?;
+        // A storage failure after first publication is not rolled back; the next
+        // writer must inspect both roots. Do not announce success on this cut.
+        let stamp = p.sync_held(|_| Ok(()))?;
+        if stamp != published {
+            p.member.fence();
+            return Err(Error::ReadbackMismatch);
+        }
+        Ok(true)
+    }
+}

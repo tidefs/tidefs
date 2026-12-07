@@ -26,12 +26,24 @@ impl CanonicalVolumeBackend {
         id: [u8; 16],
         expectation: RootExpectation,
     ) -> Result<Self, BackendError> {
-        let (v, count, worker) = AttachedVolume::open_scheduled(
+        Self::open_with_pack(path, pool, member, id, expectation, None)
+    }
+    pub fn open_with_pack(
+        path: &Path,
+        pool: [u8; 16],
+        member: [u8; 16],
+        id: [u8; 16],
+        expectation: RootExpectation,
+        pack: Option<&Path>,
+    ) -> Result<Self, BackendError> {
+        let (v, count, worker) = AttachedVolume::open_scheduled_with_pack(
             path,
             MemberIdentity { pool, member },
             DatasetId(id),
             expectation,
+            pack,
             block_count,
+            Ok,
         )
         .map_err(map)?;
         let mut backend = Self::new(Volume::Writer(v), count);

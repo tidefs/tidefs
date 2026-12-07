@@ -1,0 +1,15 @@
+[package]
+name = "tidefs-linux-fsverity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+authors.workspace = true
+description = "Narrow Linux fs-verity file-descriptor operations for immutable TideFS pack files"
+
+[dependencies]
+rustix = { version = "1", features = ["fs"] }
