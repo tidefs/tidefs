@@ -258,8 +258,16 @@ on matched loop-backed devices gave median 5.5 vs. 112.4 IOPS and median-run
 p95 of 547 vs. 13.6 ms (TideFS vs. OpenZFS). Both read back exact bytes;
 TideFS also read back the final bytes after a clean detach and fresh attach.
 The TideFS owner issued about 1 MiB of backing writes per 4 KiB overwrite.
-Reduce the data write unit and then measure what remains in the durability
-barriers. This is not a parity, power-cut, or reuse result.
+
+A local block-granular candidate cut that to about 40 KiB and recovered the
+last acknowledged range and an unrelated guard after the 201st FLUSH returned
+`ENOSPC` and the owner was killed. It still missed the matched three-pair gate:
+4.4 vs. 20.0 IOPS and median-run p95 of 563 vs. 98 ms. A separate traced smoke
+run saw six `fdatasync` and four `fsync` calls on the member in 31 of 32 client
+flushes. The candidate is not on `master`. Retest against the new raw-span
+selector, then combine barriers only where recovery can select and validate
+the entire committed transition. Neither run tested guest power loss or
+physical reuse.
 
 **Taken — session six:** close the ordinary FUSE full-pool commit/export
 failure. Complete submissions already accepted by the owner without borrowing
