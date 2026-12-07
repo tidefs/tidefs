@@ -100,9 +100,11 @@ The installed release build (`84553b40`) passed the same write and readback
 before the crash, but the successor received `EIO` on read 154 after all
 three voter kernels restarted. Offline inspection recovered ext4 on copies
 of all three disks and verified the committed journal and all 1,024 write
-operands, including that block. The failure is in serving the recovered
-volume, not a missing or damaged write operand on those members. Keep this
-gate closed until the read failure is explained, fixed, and retested.
+operands, including that block. A second run reproduced the read failure:
+the leader could not confirm a majority and both followers deferred to it.
+The read check opens fresh authenticated voter connections within the
+heartbeat deadline. Keep the majority check, remove connection setup from
+healthy reads, and retest against durable members before qualifying recovery.
 
 On Linux `7.0.0-44-generic`, installed release candidate `84553b40` and an
 OpenZFS three-way mirror each verified all 1,024 blocks in three alternating
