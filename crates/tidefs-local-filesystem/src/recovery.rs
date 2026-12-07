@@ -1635,41 +1635,107 @@ fn pool_object_keys_for_committed_root_summary_in_keyspace(
     );
 
     for entry in &candidate.manifest.entries {
-        if entry.role != TransactionManifestObjectRole::VersionedContentChunk {
-            continue;
+        if let Some(dependencies) = pool_retained_chunk_dependencies(pool, keyspace, entry)? {
+            keys.extend(dependencies);
         }
-        let chunk_bytes = pool
-            .get_with_current_receipt(DeviceIoClass::Data, entry.object_key)?
-            .ok_or(FileSystemError::CorruptState {
-                reason: "canonical retention found a missing receipt-backed content chunk",
-            })?
-            .0;
-        if checksum64(&chunk_bytes) != entry.checksum {
-            return Err(FileSystemError::CorruptState {
-                reason: "canonical retention content chunk checksum mismatch",
-            });
-        }
-        if !is_dedup_redirect(&chunk_bytes) {
-            continue;
-        }
-        let canonical_key = keyspace.scope(decode_dedup_redirect(&chunk_bytes)?);
-        keys.insert(canonical_key);
-        let canonical_bytes = pool
-            .get_with_current_receipt(DeviceIoClass::Data, canonical_key)?
-            .ok_or(FileSystemError::CorruptState {
-                reason: "canonical retention found a missing receipt-backed dedup object",
-            })?
-            .0;
-        let canonical_chunk = decode_content_chunk(&canonical_bytes)?;
-        let fingerprint = compute_content_fingerprint(&canonical_chunk.bytes);
-        if keyspace.content_dedup(&fingerprint) != canonical_key {
-            return Err(FileSystemError::CorruptState {
-                reason: "canonical retention dedup object identity mismatch",
-            });
-        }
-        keys.insert(keyspace.content_dedup_refcount(&fingerprint));
     }
+
     Ok(keys)
+}
+
+fn pool_retained_chunk_dependencies(
+    pool: &Pool,
+    keyspace: FilesystemObjectKeyspace,
+    entry: &TransactionManifestEntry,
+) -> Result<Option<[ObjectKey; 2]>> {
+    if entry.role != TransactionManifestObjectRole::VersionedContentChunk {
+        return Ok(None);
+    }
+    let chunk_bytes = pool
+        .get_with_current_receipt(DeviceIoClass::Data, entry.object_key)?
+        .ok_or(FileSystemError::CorruptState {
+            reason: "canonical retention found a missing receipt-backed content chunk",
+        })?
+        .0;
+    if checksum64(&chunk_bytes) != entry.checksum {
+        return Err(FileSystemError::CorruptState {
+            reason: "canonical retention content chunk checksum mismatch",
+        });
+    }
+    if !is_dedup_redirect(&chunk_bytes) {
+        return Ok(None);
+    }
+    let canonical_key = keyspace.scope(decode_dedup_redirect(&chunk_bytes)?);
+    let canonical_bytes = pool
+        .get_with_current_receipt(DeviceIoClass::Data, canonical_key)?
+        .ok_or(FileSystemError::CorruptState {
+            reason: "canonical retention found a missing receipt-backed dedup object",
+        })?
+        .0;
+    let canonical_chunk = decode_content_chunk(&canonical_bytes)?;
+    let fingerprint = compute_content_fingerprint(&canonical_chunk.bytes);
+    if keyspace.content_dedup(&fingerprint) != canonical_key {
+        return Err(FileSystemError::CorruptState {
+            reason: "canonical retention dedup object identity mismatch",
+        });
+    }
+    Ok(Some([
+        canonical_key,
+        keyspace.content_dedup_refcount(&fingerprint),
+    ]))
+}
+
+/// One exact canonical filesystem graph. Dropping this cursor grants no
+/// deletion authority. Every entry must be checked before its set is usable.
+#[derive(Debug)]
+pub(crate) struct CanonicalReclaimWalk {
+    root: RootCommitRecord,
+    keyspace: FilesystemObjectKeyspace,
+    entries: std::vec::IntoIter<TransactionManifestEntry>,
+}
+
+impl CanonicalReclaimWalk {
+    pub(crate) fn begin(
+        pool: &Pool,
+        keyspace: FilesystemObjectKeyspace,
+        root: &CommittedRootSummary,
+        authentication_key: RootAuthenticationKey,
+        keys: &mut std::collections::HashSet<ObjectKey>,
+    ) -> Result<Self> {
+        let root = root_commit_from_summary(root);
+        let (_, manifest, pages) = read_pool_authenticated_transaction_manifest(
+            pool,
+            &root,
+            authentication_key,
+            keyspace,
+        )?;
+        keys.insert(keyspace.transaction_superblock(root.transaction_id));
+        keys.insert(keyspace.transaction_manifest(root.transaction_id));
+        keys.extend(pages);
+        Ok(Self {
+            root,
+            keyspace,
+            entries: manifest.entries.into_iter(),
+        })
+    }
+
+    /// Check one manifest entry and add any exact dedup dependencies.
+    /// A false return means every entry was checked.
+    pub(crate) fn advance(
+        &mut self,
+        pool: &Pool,
+        keys: &mut std::collections::HashSet<ObjectKey>,
+    ) -> Result<bool> {
+        let Some(entry) = self.entries.next() else {
+            return Ok(false);
+        };
+        validate_pool_transaction_metadata_entry(pool, &entry, &self.root, self.keyspace)?;
+        if let Some(dependencies) = pool_retained_chunk_dependencies(pool, self.keyspace, &entry)? {
+            keys.extend(dependencies);
+        }
+        keys.insert(entry.object_key);
+        Ok(true)
+    }
 }
 
 fn plan_root_retention_source<S: CommittedRootRecoverySource>(
@@ -1970,6 +2036,15 @@ fn object_keys_for_validated_root_candidate<S: CommittedRootRecoverySource>(
         keys.insert(canonical_key);
     }
     Ok(keys)
+}
+
+pub(crate) fn has_raw_recovery_slot_history(store: &LocalObjectStore) -> bool {
+    (0..FILESYSTEM_ROOT_SLOT_COUNT).any(|slot| {
+        store
+            .version_locations_across_stores(root_slot_object_key(slot))
+            .iter()
+            .any(|locations| !locations.is_empty())
+    })
 }
 
 pub(crate) fn reclaim_protected_content_keys_pool(
@@ -4037,12 +4112,14 @@ fn pending_device_lifecycle_transaction_content_entries(
     Ok(entries)
 }
 
-fn read_pool_transaction_candidate_objects(
+// The signed superblock and manifest enumerate the immutable graph. Recovery
+// loads the full metadata projection; the reclaim cursor checks it in slices.
+fn read_pool_authenticated_transaction_manifest(
     pool: &Pool,
     root: &RootCommitRecord,
     root_authentication_key: RootAuthenticationKey,
     keyspace: FilesystemObjectKeyspace,
-) -> Result<TransactionCandidateObjects> {
+) -> Result<(Vec<u8>, TransactionManifestRecord, Vec<ObjectKey>)> {
     let root_authentication = validate_root_authentication_record(root, root_authentication_key)?;
     if !root.has_manifest() {
         return Err(FileSystemError::CorruptState {
@@ -4091,40 +4168,30 @@ fn read_pool_transaction_candidate_objects(
     let manifest =
         validate_root_transaction_manifest_bytes(root, &root_authentication, &manifest_bytes)?;
 
+    Ok((superblock_bytes, manifest, manifest_page_keys))
+}
+
+fn read_pool_transaction_candidate_objects(
+    pool: &Pool,
+    root: &RootCommitRecord,
+    root_authentication_key: RootAuthenticationKey,
+    keyspace: FilesystemObjectKeyspace,
+) -> Result<TransactionCandidateObjects> {
+    let (superblock_bytes, manifest, manifest_page_keys) =
+        read_pool_authenticated_transaction_manifest(
+            pool,
+            root,
+            root_authentication_key,
+            keyspace,
+        )?;
+    let superblock_key = keyspace.transaction_superblock(root.transaction_id);
     let mut objects = BTreeMap::new();
     objects.insert(superblock_key, superblock_bytes.clone());
     for entry in &manifest.entries {
-        match entry.role {
-            TransactionManifestObjectRole::TransactionSuperblock => {
-                if entry.object_key != superblock_key || entry.checksum != root.superblock_checksum
-                {
-                    return Err(FileSystemError::CorruptState {
-                        reason: "canonical manifest superblock entry does not match its root",
-                    });
-                }
-            }
-            TransactionManifestObjectRole::TransactionInode
-            | TransactionManifestObjectRole::TransactionDirectory
-            | TransactionManifestObjectRole::TransactionSnapshotCatalogEntry
-            | TransactionManifestObjectRole::TransactionExtentMap => {
-                let bytes = read_pool_transaction_object(
-                    pool,
-                    entry.object_key,
-                    "canonical manifest metadata object has no Pool placement receipt",
-                )?;
-                if checksum64(&bytes) != entry.checksum {
-                    return Err(FileSystemError::CorruptState {
-                        reason: "canonical manifest metadata object checksum mismatch",
-                    });
-                }
-                if objects.insert(entry.object_key, bytes).is_some() {
-                    return Err(FileSystemError::CorruptState {
-                        reason: "canonical manifest repeats a transaction metadata object key",
-                    });
-                }
-            }
-            TransactionManifestObjectRole::VersionedContent
-            | TransactionManifestObjectRole::VersionedContentChunk => {}
+        if let Some(bytes) = validate_pool_transaction_metadata_entry(pool, entry, root, keyspace)?
+        {
+            // Manifest decode has already rejected repeated keys.
+            objects.insert(entry.object_key, bytes);
         }
     }
 
@@ -4134,6 +4201,50 @@ fn read_pool_transaction_candidate_objects(
         manifest_page_keys,
         objects,
     })
+}
+
+fn validate_pool_transaction_metadata_entry(
+    pool: &Pool,
+    entry: &TransactionManifestEntry,
+    root: &RootCommitRecord,
+    keyspace: FilesystemObjectKeyspace,
+) -> Result<Option<Vec<u8>>> {
+    let superblock_key = keyspace.transaction_superblock(root.transaction_id);
+    match entry.role {
+        TransactionManifestObjectRole::TransactionSuperblock => {
+            if entry.object_key != superblock_key || entry.checksum != root.superblock_checksum {
+                return Err(FileSystemError::CorruptState {
+                    reason: "canonical manifest superblock entry does not match its root",
+                });
+            }
+            Ok(None)
+        }
+        TransactionManifestObjectRole::TransactionInode
+        | TransactionManifestObjectRole::TransactionDirectory
+        | TransactionManifestObjectRole::TransactionSnapshotCatalogEntry
+        | TransactionManifestObjectRole::TransactionExtentMap => {
+            // Recovery inserts the superblock even when not explicitly listed.
+            // A differently typed entry cannot replace that implicit object.
+            if entry.object_key == superblock_key {
+                return Err(FileSystemError::CorruptState {
+                    reason: "canonical manifest repeats a transaction metadata object key",
+                });
+            }
+            let bytes = read_pool_transaction_object(
+                pool,
+                entry.object_key,
+                "canonical manifest metadata object has no Pool placement receipt",
+            )?;
+            if checksum64(&bytes) != entry.checksum {
+                return Err(FileSystemError::CorruptState {
+                    reason: "canonical manifest metadata object checksum mismatch",
+                });
+            }
+            Ok(Some(bytes))
+        }
+        TransactionManifestObjectRole::VersionedContent
+        | TransactionManifestObjectRole::VersionedContentChunk => Ok(None),
+    }
 }
 
 fn read_pool_transaction_object(

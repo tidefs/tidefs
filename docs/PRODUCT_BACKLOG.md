@@ -47,11 +47,14 @@ load and validation in `recovery.rs`, with matched recovery timing and exact
 source-tree readback. This excludes the foreground `persistence.rs` commit
 path, idle reclaim, write admission, and member placement or reuse.
 
-**Taken — session eight:** keep ordinary FUSE reads responsive during idle
-filesystem reclaim after owner recovery. Scope: the mounted idle protection
-walk and its owner-lock lifetime, plus a mounted read/recovery comparison.
-This does not cover raw reclaim queue publication, named-volume staging, or
-physical space reuse.
+Mounted idle reclaim now checks authenticated objects in slices and releases
+the Pool owner between them. The completed protection set is scoped to the
+filesystem and invalidated by a new Pool generation. No deletion uses an
+incomplete set. Focused tests cover restart after root change, preservation
+across two dataset handles and handoff refusal. An installed FUSE owner-cut
+check passed. The manifest read itself and synchronous reclaim at commit,
+pressure and export are not bounded by this change. The larger mounted latency
+comparison remains in progress; this is not a measured parity result.
 
 **Taken — session eight:** batch the placement work caused by ordinary
 buffered FUSE close. Use the existing Pool immutable-object and transaction

@@ -1516,19 +1516,41 @@ impl BackgroundService for MountedIdleReclaim {
         } else {
             budget.max_items.min(16)
         };
-        let drained =
-            owner
-                .drain_idle_reclaim(limit as usize)
-                .map_err(|_| ServiceError::Internal {
-                    service: "mounted-reclaim",
-                    message: "durable reclaim handoff failed",
-                })? as u64;
-        self.next_tick = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        let slice = owner
+            .idle_reclaim_slice(
+                limit as usize,
+                if budget.max_items == 0 {
+                    256
+                } else {
+                    budget.max_items.min(256) as usize
+                },
+                std::time::Duration::from_millis(if budget.max_ms == 0 {
+                    10
+                } else {
+                    budget.max_ms.min(10)
+                }),
+            )
+            .map_err(|_| ServiceError::Internal {
+                service: "mounted-reclaim",
+                message: "durable reclaim handoff failed",
+            })?;
+        let drained = slice.entries_drained as u64;
+        // Yield the owner between chunks of planning I/O; don't impose the
+        // slower handoff interval on each of many read-only planning slices.
+        if !slice.preparing {
+            self.next_tick = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        }
         Ok(TickReport {
             processed: drained,
             skipped: 0,
             errors: 0,
-            items_consumed: drained,
+            // Opening or sealing the manifest is one planning item even
+            // when the slice has not inspected a payload yet.
+            items_consumed: if slice.preparing {
+                slice.entries_checked.max(1) as u64
+            } else {
+                drained
+            },
             bytes_consumed: 0,
             has_more: owner.has_idle_reclaim_work(),
         })
@@ -2468,11 +2490,22 @@ fn run_existing_mount(mut config: MountConfig) -> Result<(), String> {
             }
             report
         });
-        if report.is_none() {
-            std::thread::park_timeout(std::time::Duration::from_millis(500));
-            mmap_coherency.process_tick(16);
-        } else {
-            std::thread::yield_now();
+        match report {
+            None => {
+                std::thread::park_timeout(std::time::Duration::from_millis(500));
+                mmap_coherency.process_tick(16);
+            }
+            Some(report)
+                if report.per_service.iter().any(|(service, tick)| {
+                    *service == "mounted-reclaim" && tick.items_consumed > tick.processed
+                }) =>
+            {
+                // The slice has released the owner. Give ready FUSE work a
+                // scheduling window before the next protection slice.
+                std::thread::park_timeout(std::time::Duration::from_millis(5));
+                mmap_coherency.process_tick(16);
+            }
+            Some(_) => std::thread::yield_now(),
         }
         if session.guard.is_finished() {
             shutdown.store(true, Ordering::Release);

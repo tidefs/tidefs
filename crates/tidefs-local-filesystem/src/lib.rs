@@ -2048,12 +2048,38 @@ pub struct PoolDatasetOwner {
     parked_filesystems: BTreeMap<[u8; 16], Box<FilesystemDatasetEngine>>,
     secondary_mountpoints: BTreeMap<[u8; 16], String>,
     idle_reclaim: bool,
-    mounted_reclaim_cursor: Option<ReclaimObjectKey>,
-    idle_reclaim_error: Option<FileSystemError>,
+}
+
+/// Membership through a set of exact, immutable, canonical roots. Never
+/// caches a candidate's mutable placement or pending deletion authority.
+#[derive(Debug)]
+struct IdleReclaimProtection {
+    pool_generation: u64,
+    keys: Arc<HashSet<ObjectKey>>,
+}
+
+#[derive(Debug)]
+struct IdleReclaimPreparation {
+    pool_generation: u64,
+    roots: std::vec::IntoIter<CommittedRootSummary>,
+    current_walk: Option<recovery::CanonicalReclaimWalk>,
+    keys: HashSet<ObjectKey>,
+}
+
+/// One mounted maintenance slice. Planning does not delete any objects.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct IdleReclaimSlice {
+    pub entries_checked: usize,
+    pub entries_drained: usize,
+    pub preparing: bool,
 }
 
 #[derive(Debug)]
 pub struct FilesystemDatasetEngine {
+    mounted_reclaim_cursor: Option<ReclaimObjectKey>,
+    idle_reclaim_protection: Option<IdleReclaimProtection>,
+    idle_reclaim_preparation: Option<IdleReclaimPreparation>,
+    idle_reclaim_error: Option<FileSystemError>,
     #[cfg(feature = "quorum-write")]
     quorum_store: Option<QuorumObjectStore>,
     state: FileSystemState,
@@ -4308,7 +4334,7 @@ impl PoolDatasetOwner {
         let _released_locks = self.release_all_locks_for_mount();
         self.stop_background_scheduler();
 
-        let result = if let Some(error) = self.idle_reclaim_error.take() {
+        let result = if let Some(error) = self.filesystem.idle_reclaim_error.take() {
             Err(error)
         } else if self.filesystem.recovery_policy.allows_any_mutation() {
             if self.mounted_mutation_quiescence_failure().is_none() {
@@ -5150,8 +5176,6 @@ impl PoolDatasetOwner {
             parked_filesystems: BTreeMap::new(),
             secondary_mountpoints: BTreeMap::new(),
             idle_reclaim: false,
-            mounted_reclaim_cursor: None,
-            idle_reclaim_error: None,
         };
 
         if !pending_replicated_repair_reconciliations.is_empty() {
@@ -5684,6 +5708,10 @@ impl PoolDatasetOwner {
         };
 
         let filesystem = FilesystemDatasetEngine {
+            mounted_reclaim_cursor: None,
+            idle_reclaim_protection: None,
+            idle_reclaim_preparation: None,
+            idle_reclaim_error: None,
             #[cfg(feature = "quorum-write")]
             quorum_store: None,
             state,
@@ -6545,26 +6573,70 @@ impl PoolDatasetOwner {
 
     pub fn has_idle_reclaim_work(&self) -> bool {
         self.idle_reclaim
-            && self.idle_reclaim_error.is_none()
+            && self.filesystem.idle_reclaim_error.is_none()
             && self.reclaim_queue_depth() != 0
             && self.mounted_mutation_quiescence_failure().is_none()
     }
 
-    /// Process already durable obligations under the live owner's lock.
-    /// A failed handoff must remain visible to future mutations and export.
+    /// Advance the authenticated protection plan or hand off a small batch.
+    /// A failed durable handoff must remain visible to mutations and export.
     pub fn drain_idle_reclaim(&mut self, max_items: usize) -> Result<usize> {
+        Ok(self
+            .idle_reclaim_slice(max_items, 256, Duration::from_millis(10))?
+            .entries_drained)
+    }
+
+    pub fn idle_reclaim_slice(
+        &mut self,
+        max_items: usize,
+        max_checks: usize,
+        max_check_time: Duration,
+    ) -> Result<IdleReclaimSlice> {
         if max_items == 0 || !self.has_idle_reclaim_work() {
-            return Ok(0);
+            return Ok(IdleReclaimSlice::default());
         }
-        match self.drain_local_reclaim_queue_with_limit(max_items, true) {
-            Ok(stats) => Ok(stats.entries_drained),
+        // A compatibility root ring has independent publication authority.
+        // Leave those durable obligations to the existing synchronous path
+        // at commit/pressure/export instead of scanning that ring on idle.
+        if recovery::has_raw_recovery_slot_history(self.store.pool().raw_primary_store()) {
+            self.filesystem.idle_reclaim_preparation = None;
+            self.filesystem.idle_reclaim_protection = None;
+            return Ok(IdleReclaimSlice::default());
+        }
+        let pool_generation = self.store.generation();
+        if let Some(protection) = &self.filesystem.idle_reclaim_protection {
+            if protection.pool_generation == pool_generation {
+                let keys = Arc::clone(&protection.keys);
+                return match self.drain_local_reclaim_queue_with_limit(max_items, true, Some(&keys))
+                {
+                    Ok(stats) => Ok(IdleReclaimSlice {
+                        entries_drained: stats.entries_drained,
+                        ..IdleReclaimSlice::default()
+                    }),
+                    Err(error) => {
+                        eprintln!("background-reclaim: mounted reclaim requires reopen: {error}");
+                        self.filesystem.idle_reclaim_error = Some(error);
+                        self.arm_mutation_reopen_fence();
+                        Err(FileSystemError::MutationRequiresReopen {
+                            operation: "drain mounted reclaim queue",
+                        })
+                    }
+                };
+            }
+        }
+        self.filesystem.idle_reclaim_protection = None;
+        match self.advance_idle_reclaim_protection(pool_generation, max_checks, max_check_time) {
+            Ok(entries_checked) => Ok(IdleReclaimSlice {
+                entries_checked,
+                preparing: true,
+                ..IdleReclaimSlice::default()
+            }),
             Err(error) => {
-                eprintln!("background-reclaim: mounted reclaim requires reopen: {error}");
-                self.idle_reclaim_error = Some(error);
-                self.arm_mutation_reopen_fence();
-                Err(FileSystemError::MutationRequiresReopen {
-                    operation: "drain mounted reclaim queue",
-                })
+                // No partial result is authoritative. Do not lose or mutate
+                // a queued obligation when a protected read is uncertain.
+                self.filesystem.idle_reclaim_preparation = None;
+                eprintln!("background-reclaim: root protection is uncertain; keeping obligations pending: {error}");
+                Ok(IdleReclaimSlice::default())
             }
         }
     }
@@ -6586,6 +6658,73 @@ impl PoolDatasetOwner {
         .collect())
     }
 
+    fn advance_idle_reclaim_protection(
+        &mut self,
+        pool_generation: u64,
+        max_checks: usize,
+        max_check_time: Duration,
+    ) -> Result<usize> {
+        if self
+            .filesystem
+            .idle_reclaim_preparation
+            .as_ref()
+            .is_none_or(|plan| plan.pool_generation != pool_generation)
+        {
+            self.ensure_snapshot_authority_consistent()?;
+            let current = self.selected_committed_root_summary()?;
+            let mut retained = recovery::snapshot_retained_roots(&self.filesystem.state);
+            retained.retain(|root| root != &current);
+            retained.push(current);
+            self.filesystem.idle_reclaim_preparation = Some(IdleReclaimPreparation {
+                pool_generation,
+                roots: retained.into_iter(),
+                current_walk: None,
+                keys: HashSet::new(),
+            });
+        }
+        let keyspace = self.object_keyspace();
+        let plan = self
+            .filesystem
+            .idle_reclaim_preparation
+            .as_mut()
+            .expect("created above");
+        if plan.current_walk.is_none() {
+            if let Some(root) = plan.roots.next() {
+                // One signed manifest is the admission unit. Its paged
+                // authentication and decode are separate from object visits.
+                plan.current_walk = Some(recovery::CanonicalReclaimWalk::begin(
+                    self.store.pool(),
+                    keyspace,
+                    &root,
+                    self.filesystem.root_authentication_key,
+                    &mut plan.keys,
+                )?);
+            } else {
+                let plan = self
+                    .filesystem
+                    .idle_reclaim_preparation
+                    .take()
+                    .expect("created above");
+                self.filesystem.idle_reclaim_protection = Some(IdleReclaimProtection {
+                    pool_generation,
+                    keys: Arc::new(plan.keys),
+                });
+            }
+            return Ok(0);
+        }
+        let start = Instant::now();
+        let walk = plan.current_walk.as_mut().expect("opened above");
+        let mut checked = 0;
+        while checked < max_checks && start.elapsed() < max_check_time {
+            if !walk.advance(self.store.pool(), &mut plan.keys)? {
+                plan.current_walk = None;
+                break;
+            }
+            checked += 1;
+        }
+        Ok(checked)
+    }
+
     /// Drain entries from the local B+tree reclaim queue and hand them off
     /// to the object-store reclaim queues via `Pool::delete()`.
     ///
@@ -6601,13 +6740,14 @@ impl PoolDatasetOwner {
     /// reclaim consumer's normal batch size and the background-service
     /// DEFAULT_TICK item budget.
     pub fn drain_local_reclaim_queue_into_store(&mut self) -> Result<ReclaimDrainStats> {
-        self.drain_local_reclaim_queue_with_limit(LOCAL_RECLAIM_BATCH, false)
+        self.drain_local_reclaim_queue_with_limit(LOCAL_RECLAIM_BATCH, false, None)
     }
 
     fn drain_local_reclaim_queue_with_limit(
         &mut self,
         limit: usize,
         rotate: bool,
+        idle_protection: Option<&HashSet<ObjectKey>>,
     ) -> Result<ReclaimDrainStats> {
         self.ensure_mutation_allowed("drain local reclaim queue")?;
 
@@ -6621,20 +6761,28 @@ impl PoolDatasetOwner {
 
         // Protect every root the mounted recovery/retention authority can
         // select, including recursively retained snapshot and clone roots.
-        let protected_keys = match self.collect_reclaim_protected_content_keys() {
-            Ok(keys) => keys,
-            Err(error) => {
-                eprintln!(
-                    "background-services: root reclaim protection is uncertain; keeping local reclaim entries pending: {error}"
-                );
-                return Ok(ReclaimDrainStats { entries_drained: 0 });
-            }
+        let synchronous_protection;
+        let protected_keys = if let Some(keys) = idle_protection {
+            keys
+        } else {
+            synchronous_protection = match self.collect_reclaim_protected_content_keys() {
+                Ok(keys) => keys,
+                Err(error) => {
+                    eprintln!("background-services: root reclaim protection is uncertain; keeping local entries pending: {error}");
+                    return Ok(ReclaimDrainStats { entries_drained: 0 });
+                }
+            };
+            &synchronous_protection
         };
 
         let batch = {
             let q = self.filesystem.reclaim_queue.lock().unwrap();
             let limit = limit.min(LOCAL_RECLAIM_BATCH);
-            let after = if rotate { self.mounted_reclaim_cursor.as_ref() } else { None };
+            let after = if rotate {
+                self.filesystem.mounted_reclaim_cursor.as_ref()
+            } else {
+                None
+            };
             let mut batch = q.dequeue_batch(after, limit);
             if after.is_some() && batch.is_empty() {
                 batch = q.dequeue_batch(None, limit);
@@ -6644,7 +6792,7 @@ impl PoolDatasetOwner {
         if rotate {
             // Mounted slices share a cursor so protected keys near the head
             // cannot indefinitely hide eligible keys later in the queue.
-            self.mounted_reclaim_cursor = batch.last().map(|(key, _)| *key);
+            self.filesystem.mounted_reclaim_cursor = batch.last().map(|(key, _)| *key);
         }
         let mut entries_drained = 0;
 
@@ -7429,7 +7577,7 @@ impl PoolDatasetOwner {
         // authenticated filesystem root, which the current queue does not
         // persist.
         if reclaim_limit != 0 {
-            self.drain_local_reclaim_queue_with_limit(reclaim_limit, self.idle_reclaim)?;
+            self.drain_local_reclaim_queue_with_limit(reclaim_limit, self.idle_reclaim, None)?;
         }
 
         // --- Duty 3: dispatch pending scrub-triggered repairs ---
@@ -18918,6 +19066,23 @@ mod orphan_index_integration_tests {
         assert_eq!(dest_attr.size, 2048, "/new size must match old content");
     }
 
+    fn prepared_idle_reclaim_keys(fs: &mut LocalFileSystem) -> Arc<HashSet<ObjectKey>> {
+        let generation = fs.store.generation();
+        for _ in 0..1024 {
+            if let Some(protection) = &fs.filesystem.idle_reclaim_protection {
+                if protection.pool_generation == generation {
+                    return Arc::clone(&protection.keys);
+                }
+            }
+            assert!(
+                fs.advance_idle_reclaim_protection(generation, 1, Duration::MAX)
+                    .unwrap()
+                    <= 1
+            );
+        }
+        panic!("idle reclaim did not complete the exact root walk");
+    }
+
     #[test]
     fn mounted_idle_reclaim_keeps_pending_obligations_durable() {
         let root = tempfile::tempdir().unwrap();
@@ -18948,6 +19113,13 @@ mod orphan_index_integration_tests {
             fs.reclaim_queue.lock().unwrap().entries()
         );
         assert!(fs.has_idle_reclaim_work());
+        assert!(
+            fs.idle_reclaim_slice(1, 1, Duration::MAX)
+                .unwrap()
+                .preparing
+        );
+        assert_eq!(fs.reclaim_queue_depth(), persisted.len());
+        prepared_idle_reclaim_keys(&mut fs);
         assert_eq!(fs.drain_idle_reclaim(1).unwrap(), 1);
         assert_eq!(fs.reclaim_queue_depth(), persisted.len() - 1);
         fs.close_mounted().unwrap();
@@ -18955,6 +19127,133 @@ mod orphan_index_integration_tests {
         let fs = LocalFileSystem::open(root.path()).unwrap();
         assert!(fs.stat("/drop").is_err());
         assert_eq!(fs.read_file("/keep").unwrap(), vec![0x33; 4096]);
+    }
+
+    #[test]
+    fn mounted_idle_reclaim_reuses_protection_only_until_root_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut fs = LocalFileSystem::open(root.path()).unwrap();
+        fs.stop_background_scheduler();
+        fs.enable_idle_reclaim();
+        fs.create_file("/first", 0o644).unwrap();
+        fs.write_file("/first", 0, &[0x33; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        let first = prepared_idle_reclaim_keys(&mut fs);
+        assert!(Arc::ptr_eq(&first, &prepared_idle_reclaim_keys(&mut fs)));
+
+        // Leave an earlier-generation walk unfinished, then publish another
+        // root. It must not be completed or consumed under the new epoch.
+        fs.filesystem.idle_reclaim_protection = None;
+        let prior_generation = fs.store.generation();
+        fs.advance_idle_reclaim_protection(prior_generation, 1, Duration::MAX)
+            .unwrap();
+        assert!(fs.filesystem.idle_reclaim_preparation.is_some());
+        fs.create_file("/second", 0o644).unwrap();
+        fs.write_file("/second", 0, &[0x44; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        let second = prepared_idle_reclaim_keys(&mut fs);
+        assert_eq!(
+            *second,
+            fs.collect_reclaim_protected_content_keys().unwrap()
+        );
+        assert!(!Arc::ptr_eq(&first, &second));
+        let record = fs
+            .filesystem
+            .state
+            .inodes
+            .values()
+            .find(|record| {
+                record.size == 4096
+                    && second.contains(
+                        &fs.object_keyspace()
+                            .content(record.inode_id, record.data_version),
+                    )
+                    && !first.contains(
+                        &fs.object_keyspace()
+                            .content(record.inode_id, record.data_version),
+                    )
+            })
+            .unwrap();
+        let new_key = fs
+            .object_keyspace()
+            .content(record.inode_id, record.data_version);
+        fs.reclaim_queue
+            .lock()
+            .unwrap()
+            .insert(ReclaimQueueEntry::new(
+                ReclaimObjectKey(*new_key.as_bytes()),
+                -1,
+                QueueFamily::Extent,
+            ));
+        assert_eq!(fs.drain_idle_reclaim(1).unwrap(), 0);
+        assert!(Arc::ptr_eq(&second, &prepared_idle_reclaim_keys(&mut fs)));
+        assert_eq!(fs.read_file("/second").unwrap(), vec![0x44; 4096]);
+        fs.close_mounted().unwrap();
+        drop(fs);
+        let fs = LocalFileSystem::open(root.path()).unwrap();
+        assert_eq!(fs.read_file("/first").unwrap(), vec![0x33; 4096]);
+        assert_eq!(fs.read_file("/second").unwrap(), vec![0x44; 4096]);
+    }
+
+    #[test]
+    fn mounted_idle_reclaim_keeps_protection_with_its_dataset_engine() {
+        let root = tempfile::tempdir().unwrap();
+        let device = root.path().join("member.img");
+        std::fs::File::create(&device)
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices(
+            root.path(),
+            &[device],
+            StoreOptions::default(),
+            RootAuthenticationKey::demo_key(),
+        )
+        .unwrap();
+        fs.stop_background_scheduler();
+        fs.create_filesystem_dataset(
+            "child",
+            DatasetId::from_bytes([0x42; 16]),
+            Vec::new(),
+            DatasetFlags::default_create(),
+            SyncGuarantee::Local,
+        )
+        .unwrap();
+        fs.create_file("/keep", 0o644).unwrap();
+        fs.write_file("/keep", 0, &[0x33; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        let primary = SharedPoolDatasetOwner::new(fs);
+        let child = primary.attach_filesystem("child", false).unwrap();
+        {
+            let mut attached = child.borrow_mut();
+            attached.stop_background_scheduler();
+            attached.create_file("/keep", 0o644).unwrap();
+            attached.write_file("/keep", 0, &[0x44; 4096]).unwrap();
+            attached.sync_all().unwrap();
+        }
+        let (generation, primary_keys) = {
+            let mut owner = primary.borrow_mut();
+            let generation = owner.store.generation();
+            (generation, prepared_idle_reclaim_keys(&mut owner))
+        };
+        let child_keys = {
+            let mut owner = child.borrow_mut();
+            assert_eq!(owner.store.generation(), generation);
+            let actual = prepared_idle_reclaim_keys(&mut owner);
+            assert_eq!(
+                *actual,
+                owner.collect_reclaim_protected_content_keys().unwrap()
+            );
+            actual
+        };
+        assert_ne!(*primary_keys, *child_keys);
+        let mut owner = primary.borrow_mut();
+        assert_eq!(owner.store.generation(), generation);
+        assert!(Arc::ptr_eq(
+            &primary_keys,
+            &prepared_idle_reclaim_keys(&mut owner)
+        ));
+        assert_eq!(owner.read_file("/keep").unwrap(), vec![0x33; 4096]);
     }
 
     #[test]
@@ -19015,6 +19314,7 @@ mod orphan_index_integration_tests {
                 -1,
                 QueueFamily::Extent,
             ));
+        prepared_idle_reclaim_keys(&mut fs);
         let mut failure = tidefs_local_object_store::FaultInjectionConfig::off();
         failure.write_failure_probability = 1.0;
         fs.store
