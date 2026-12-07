@@ -553,6 +553,16 @@ addressed record in both attachments, and read exact bytes after restore.
 The comparison does not establish parity, sustained write cost, or cache
 admission. It did not change packed/native geometry.
 
+### M3: exact-package native handoff gate
+
+**Taken — release integration agent:** make the same-member FUSE/native VFS
+and native block/ublk handoff fixtures runnable against the pinned Nix
+outputs. Keep the module-backed development checks; the pinned kernel has
+built-in ublk and must exercise the same I/O without an external module.
+This covers gate wiring, not ordinary filesystem performance or lifecycle.
+The current build plan needs 6,212 MiB of uncached dependencies unpacked,
+plus kernel build space and test disks; VM 102 had 516 MiB free at planning.
+
 ### M3: FUSE-to-native VFS on the same canonical member
 
 **Taken — release integration agent:** deliver the bounded canonical
