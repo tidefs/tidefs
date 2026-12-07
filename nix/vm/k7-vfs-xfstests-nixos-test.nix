@@ -19,6 +19,18 @@ let
   xfstests = flake.packages.${system}.xfstests;
   requestedTests = builtins.fromJSON (builtins.readFile testsJson);
   effectiveModulePath = modulePath;
+  # This template is imported as a single Nix store file, without siblings.
+  reportTools = "${flake.outPath}/nix/vm/k7-report";
+  # These serials belong only to the two empty images created in the private run directory.
+  testSerial = "tidefs-k7-test";
+  scratchSerial = "tidefs-k7-scratch";
+  diskTool = pkgs.writeShellScript "k7-xfstests-disks" ''
+    exec ${pkgs.python3}/bin/python3 ${flake.outPath}/proofs/xfstests/k7_disks.py ${toString diskSizeMb} ${testSerial} ${scratchSerial} "$@"
+  '';
+  rangeProbe = name: source: if builtins.elem "tidefs/${name}" requestedTests then
+    pkgs.runCommandCC "tidefs-${name}" {} ''
+      $CC -std=c11 -O2 -Wall -Wextra -Werror ${flake.outPath}/proofs/xfstests/${source} -o "$out"
+    '' else "";
 
   guestHarness = pkgs.writeText "tidefs-k7-vfs-xfstests-guest.py" ''
     import json
@@ -55,62 +67,17 @@ let
         "execution_boundary": "qemu-launched-outside-nix-build-sandbox",
         "local_host_kernel_used": False,
         "results": [],
+        "artifacts": {
+            "dmesg": "dmesg.log", "journal": "journal.log",
+            "qemu": "qemu.log", "qemu_wrapper": "qemu-wrapper.log",
+        },
     }
 
-    valid_statuses = {
-        "pass",
-        "product-fail",
-        "harness-fail",
-        "environment-refusal",
-        "skip",
-        "unsupported",
-        "deferred",
-    }
-
-    requested_test_set = set(requested_tests)
-
-    def requested_row(row):
-        return row.get("name") in requested_test_set
-
-    def count_status(status, *, requested_only):
-        return sum(
-            1
-            for row in validation["results"]
-            if row.get("status") == status
-            and requested_row(row) == requested_only
-        )
-
-    def finalize_counts():
-        validation["passed"] = count_status("pass", requested_only=True)
-        validation["product_failures"] = count_status("product-fail", requested_only=True)
-        validation["harness_failures"] = count_status("harness-fail", requested_only=True)
-        validation["environment_refusals"] = count_status("environment-refusal", requested_only=True)
-        validation["skipped"] = count_status("skip", requested_only=True)
-        validation["unsupported"] = count_status("unsupported", requested_only=True)
-        validation["deferred"] = count_status("deferred", requested_only=True)
-        validation["failed"] = validation["product_failures"] + validation["harness_failures"]
-        validation["requested_result_count"] = sum(
-            1 for row in validation["results"] if requested_row(row)
-        )
-        validation["infrastructure_result_count"] = sum(
-            1 for row in validation["results"] if not requested_row(row)
-        )
-        validation["infrastructure_passed"] = count_status("pass", requested_only=False)
-        validation["infrastructure_product_failures"] = count_status("product-fail", requested_only=False)
-        validation["infrastructure_harness_failures"] = count_status("harness-fail", requested_only=False)
-        validation["infrastructure_environment_refusals"] = count_status("environment-refusal", requested_only=False)
-        validation["infrastructure_skipped"] = count_status("skip", requested_only=False)
-        validation["infrastructure_unsupported"] = count_status("unsupported", requested_only=False)
-        validation["infrastructure_deferred"] = count_status("deferred", requested_only=False)
-        validation["artifacts"] = {
-            "dmesg": "dmesg.log",
-            "journal": "journal.log",
-            "qemu": "qemu.log",
-            "qemu_wrapper": "qemu-wrapper.log",
-        }
+    sys.path.insert(0, "${reportTools}")
+    from k7_report import FIELDS, count_rows
 
     def write_validation_json():
-        finalize_counts()
+        count_rows(validation)
         tmp_path = os.path.join(artifact_dir, "validation.json.tmp")
         final_path = os.path.join(artifact_dir, "validation.json")
         with open(tmp_path, "w") as fh:
@@ -179,7 +146,7 @@ let
 
     def record(name, status, output=None, tier="MountedKernelVfs",
                failure_class=None, duration_secs=None, log_path=None):
-        assert status in valid_statuses, f"invalid validation status: {status}"
+        assert status in FIELDS, f"invalid validation status: {status}"
         entry = {
             "name": name,
             "status": status,
@@ -471,25 +438,6 @@ let
               timeout=step_timeout)
         write_validation_json()
 
-    def list_unmounted_disk_devices():
-        rc, out = shell("lsblk -dn -o NAME,TYPE 2>/dev/null || true")
-        if rc != 0:
-            return []
-        devices = []
-        for line in out.splitlines():
-            parts = line.split()
-            if len(parts) != 2 or parts[1] != "disk":
-                continue
-            name = parts[0]
-            if name.startswith("sr") or name.startswith("loop"):
-                continue
-            dev = "/dev/" + name
-            mount_rc, mount_out = shell(f"lsblk -nr -o MOUNTPOINT {dev} 2>/dev/null | grep -q .")
-            if mount_rc == 0:
-                continue
-            devices.append(dev)
-        return devices
-
     try:
         rc, kernel_ver = run(["uname", "-r"])
         kernel_ver = kernel_ver.strip()
@@ -532,9 +480,11 @@ let
         rc, lsmod = shell("lsmod | grep '^tidefs_posix_vfs' || true")
         record("module_load", "pass", lsmod.strip(), tier="QemuGuest")
 
-        pool_devices = list_unmounted_disk_devices()
-        if len(pool_devices) < 2:
-            reason = "fewer than two unmounted QEMU empty disk devices found for TideFS TEST_DEV and SCRATCH_DEV"
+        rc, output = run(["${diskTool}", "select"], timeout=step_timeout)
+        pool_devices = output.splitlines()
+        if (rc or len(pool_devices) != 2 or len(set(pool_devices)) != 2 or
+                not all(re.fullmatch(r"/dev/vd[a-z]+", dev) for dev in pool_devices)):
+            reason = "could not identify the disposable test and scratch disks: " + output.strip()
             record("pool_device", "harness-fail", reason,
                    tier="QemuGuest", failure_class="MissingPoolDevice")
             record_remaining("harness-fail", reason,
@@ -553,123 +503,7 @@ let
           mountpoint -q /sys/kernel/debug || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null || true
           cat > /run/tidefs-xfstests-bin/mkfs.tidefs <<'MKFSTIDEFS'
           #! /bin/sh
-          set -eu
-          dev=""
-          size_bytes=""
-          while [ "$#" -gt 0 ]; do
-            case "$1" in
-              --size-bytes)
-                if [ "$#" -lt 2 ]; then
-                  echo "mkfs.tidefs: --size-bytes requires a value" >&2
-                  exit 2
-                fi
-                size_bytes="$2"
-                shift 2
-                ;;
-              --size-bytes=*)
-                size_bytes="$(printf '%s' "$1" | sed 's/^--size-bytes=//')"
-                shift
-                ;;
-              --)
-                shift
-                ;;
-              -*)
-                shift
-                ;;
-              *)
-                dev="$1"
-                shift
-                ;;
-            esac
-          done
-          if [ -z "$dev" ] || [ ! -b "$dev" ]; then
-            echo "mkfs.tidefs: missing block device" >&2
-            exit 2
-          fi
-          if [ -n "$size_bytes" ]; then
-            case "$size_bytes" in
-              *[!0-9]*)
-                echo "mkfs.tidefs: invalid --size-bytes value: $size_bytes" >&2
-                exit 2
-                ;;
-            esac
-          fi
-          findmnt -rn -S "$dev" -o TARGET 2>/dev/null | while IFS= read -r target; do
-            umount "$target" 2>/dev/null || true
-          done
-          wipefs -a "$dev" >/dev/null 2>&1 || true
-          dd if=/dev/zero of="$dev" bs=1M count=8 conv=fsync >/dev/null 2>&1 || true
-          target_dev="$dev"
-          dm_name=""
-          settle_dm() {{
-            if command -v udevadm >/dev/null 2>&1; then
-              udevadm settle --timeout=10 >/dev/null 2>&1 || true
-            fi
-          }}
-          remove_dm() {{
-            remove_dm_name="$1"
-            if [ "$#" -ge 2 ]; then
-              remove_dm_attempts="$2"
-            else
-              remove_dm_attempts=60
-            fi
-            remove_dm_i=0
-            while [ "$remove_dm_i" -lt "$remove_dm_attempts" ]; do
-              if dmsetup remove --retry "$remove_dm_name" >/dev/null 2>&1; then
-                return 0
-              fi
-              settle_dm
-              sleep 0.1
-              remove_dm_i=$((remove_dm_i + 1))
-            done
-            if dmsetup remove --deferred "$remove_dm_name" >/dev/null 2>&1; then
-              settle_dm
-              remove_dm_i=0
-              while [ "$remove_dm_i" -lt "$remove_dm_attempts" ]; do
-                if ! dmsetup info "$remove_dm_name" >/dev/null 2>&1; then
-                  return 0
-                fi
-                sleep 0.1
-                remove_dm_i=$((remove_dm_i + 1))
-              done
-            fi
-            echo "mkfs.tidefs: failed to remove temporary dm device $remove_dm_name" >&2
-            dmsetup info "$remove_dm_name" >&2 || true
-            dmsetup deps "$remove_dm_name" >&2 || true
-            dmsetup remove --retry "$remove_dm_name" >/dev/null
-          }}
-          cleanup_dm() {{
-            if [ -n "$dm_name" ]; then
-              remove_dm "$dm_name" 10 >/dev/null 2>&1 || true
-            fi
-          }}
-          trap cleanup_dm EXIT
-          if [ -n "$size_bytes" ]; then
-            sector_size="$(blockdev --getss "$dev" 2>/dev/null || echo 512)"
-            dev_size="$(blockdev --getsize64 "$dev")"
-            if [ "$size_bytes" -gt "$dev_size" ]; then
-              echo "mkfs.tidefs: requested size $size_bytes exceeds $dev size $dev_size" >&2
-              exit 2
-            fi
-            if [ "$size_bytes" -gt 0 ] && [ "$size_bytes" -lt "$dev_size" ]; then
-              if [ $((size_bytes % sector_size)) -ne 0 ]; then
-                echo "mkfs.tidefs: requested size $size_bytes is not aligned to sector size $sector_size" >&2
-                exit 2
-              fi
-              sectors=$((size_bytes / sector_size))
-              dm_name="tidefs-xfstests-$(basename "$dev")-$$"
-              printf '0 %s linear %s 0\\n' "$sectors" "$dev" | dmsetup create "$dm_name" >/dev/null
-              target_dev="/dev/mapper/$dm_name"
-            fi
-          fi
-          pool_name="k7_vfs_xfstests_scratch_$(date +%s%N)"
-          tidefsctl pool create "$pool_name" --devices "$target_dev" --json
-          if [ -n "$dm_name" ]; then
-            blockdev --flushbufs "$target_dev" >/dev/null 2>&1 || true
-            remove_dm "$dm_name" 80
-            dm_name=""
-            settle_dm
-          fi
+          exec ${diskTool} format "$@"
           MKFSTIDEFS
           chmod 0755 /run/tidefs-xfstests-bin/mkfs.tidefs
           mount_tidefs_test_dev() {{
@@ -696,9 +530,10 @@ let
             fi
             echo "=== mount_tidefs_test_dev mounted ==="
           }}
+          ${diskTool} ready test {pool_dev} || exit 79
+          ${diskTool} ready scratch {scratch_dev} || exit 79
           tidefsctl pool create k7_vfs_xfstests_pool --devices {pool_dev} --json
           mount_tidefs_test_dev {pool_dev} /mnt/tidefs
-          chmod 0777 /mnt/tidefs
           cat > /tmp/xfstests-tidefs.config <<'EOF'
           export FSTYP=tidefs
           export TEST_DEV={pool_dev}
@@ -714,97 +549,98 @@ let
         if rc != 0:
             reason = f"TideFS mount/setup failed with rc={rc}\n{out}"
             failure = classify_failure(reason, rc)
-            record("mount_kernel_vfs", "product-fail", reason, failure_class=failure)
-            record_remaining("product-fail", reason, failure_class=failure)
+            if rc == 79:
+                record("mount_kernel_vfs", "harness-fail", reason, failure_class="NoPoolMountWitness")
+                record_remaining("deferred", reason, failure_class="NoPoolMountWitness")
+            else:
+                record("mount_kernel_vfs", "product-fail", reason, failure_class=failure)
+                record_remaining("product-fail", reason, failure_class=failure)
             write_artifacts()
             sys.exit(0)
-        mount_rc, mountpoint_out = shell("mountpoint -q /mnt/tidefs 2>&1",
-                                         timeout=mount_probe_timeout)
-        rc, mount_out = shell("findmnt -rn /mnt/tidefs -o TARGET,SOURCE,FSTYPE,OPTIONS 2>/dev/null || true",
-                              timeout=mount_probe_timeout)
-        if mount_rc != 0 or not mount_out.strip():
-            _, findmnt_diag = shell("findmnt -R /mnt -o TARGET,SOURCE,FSTYPE,OPTIONS 2>&1 || true",
-                                    timeout=mount_probe_timeout)
-            _, mount_diag = shell("mount 2>&1 | sed -n '1,80p' || true",
-                                  timeout=mount_probe_timeout)
-            reason = (
-                "TideFS mount setup returned success but /mnt/tidefs is not a mountpoint\n"
-                f"mountpoint_rc={mount_rc}\n"
-                f"mountpoint_output_tail:\n{mountpoint_out[-4000:]}\n"
-                f"setup_output_tail:\n{out[-4000:]}\n"
-                f"findmnt_mnt:\n{findmnt_diag[-4000:]}\n"
-                f"mount_table_tail:\n{mount_diag[-4000:]}"
-            )
-            record("mount_kernel_vfs", "product-fail", reason,
-                   failure_class="MountFailure")
-            record_remaining("product-fail", reason,
-                             failure_class="MountFailure")
-            write_artifacts()
-            sys.exit(0)
-        record("mount_kernel_vfs", "pass", mount_out.strip())
 
-        def ensure_test_mount(row_name):
-            mount_rc, mountpoint_out = shell("mountpoint -q /mnt/tidefs 2>&1",
-                                             timeout=mount_probe_timeout)
-            if mount_rc == 0:
-                return True
-            if mount_rc == 124:
-                reason = (
-                    "TideFS mountpoint probe timed out while checking /mnt/tidefs\n"
-                    f"{mountpoint_out}"
-                )
-                record(row_name, "product-fail", reason, failure_class="Hang")
-                return False
+        def guard(action, target, device, *args, timeout=None):
+            return run([sys.executable, "${flake.outPath}/proofs/xfstests/k7_pool_mount.py", action, target, device, *args],
+                       timeout=mount_probe_timeout if timeout is None else timeout)
 
-            rc, out = shell(textwrap.dedent(f"""
-              timeout -k 10s {step_timeout}s mount -i -v -t tidefs {pool_dev} /mnt/tidefs
-              mount_rc="$?"
-              timeout -k 5s {mount_probe_timeout}s findmnt -rn /mnt/tidefs -o TARGET,SOURCE,FSTYPE,OPTIONS 2>/dev/null || true
-              if [ "$mount_rc" -ne 0 ]; then
-                exit "$mount_rc"
-              fi
-              timeout -k 5s {mount_probe_timeout}s mountpoint -q /mnt/tidefs || exit 32
-              chmod 0777 /mnt/tidefs
-            """), timeout=step_timeout + mount_probe_timeout + 15)
-            if rc != 0:
-                reason = f"TideFS remount failed before continuing xfstests with rc={rc}\n{out}"
-                record(row_name, "product-fail", reason, failure_class=classify_failure(reason, rc))
+        def ensure_test_mount(row_name, initial=False):
+            target = "/mnt/tidefs"
+            rc, detail = guard("chmod" if initial else "probe", target, pool_dev)
+            restore = rc == 3 and not initial
+            if restore:
+                # Only a positively absent mount may be restored between rows.
+                rc, detail = run(["mount", "-i", "-v", "-t", "tidefs", pool_dev, target], timeout=step_timeout)
+                if rc:
+                    record(row_name, "product-fail", detail, failure_class=classify_failure(detail, rc))
+                    return False
+                rc, detail = guard("chmod", target, pool_dev)
+            if rc:
+                record(row_name, "harness-fail", f"pool mount not verified (exit {rc}): {detail}",
+                       failure_class="NoPoolMountWitness")
                 return False
-
-            rc, mount_out = shell("findmnt -rn /mnt/tidefs -o TARGET,SOURCE,FSTYPE,OPTIONS 2>/dev/null || true",
-                                  timeout=mount_probe_timeout)
-            if not mount_out.strip():
-                reason = "TideFS remount returned success but /mnt/tidefs is not a mountpoint"
-                record(row_name, "product-fail", reason, failure_class="MountFailure")
-                return False
-            record(row_name, "pass", (mount_out.strip() or "remounted TideFS test device"))
+            if initial or restore:
+                record(row_name, "pass", detail.strip())
             return True
 
-        safe_test_re = re.compile(r"^[A-Za-z0-9_.+/-]+$")
-        for index, test_name in enumerate(requested_tests):
-            if not safe_test_re.match(test_name):
-                record(test_name, "harness-fail",
-                       f"refusing unsafe xfstests name: {test_name}",
-                       failure_class="InvalidTestName")
-                continue
+        def prepare_pool():
+            # Never unmount an unknown scratch filesystem or clear an unverified test tree.
+            scratch = "/mnt/tidefs-scratch"
+            rc, detail = guard("probe", scratch, scratch_dev)
+            if rc == 0:
+                rc, detail = run(["umount", scratch], timeout=step_timeout)
+                if rc:
+                    return False, f"scratch unmount failed (exit {rc}): {detail}"
+                rc, detail = guard("probe", scratch, scratch_dev)
+            if rc != 3:
+                return False, f"scratch mount not vacant (exit {rc}): {detail}"
+            rc, detail = guard("empty", "/mnt/tidefs", pool_dev, timeout=step_timeout)
+            if rc:
+                return False, f"test pool cleanup failed (exit {rc}): {detail}"
+            rc, detail = guard("probe", "/mnt/tidefs", pool_dev)
+            return rc == 0, f"test pool after cleanup (exit {rc}): {detail}"
 
+        if not ensure_test_mount("mount_kernel_vfs", initial=True):
+            record_remaining("deferred", "initial TideFS mount not verified", failure_class="NoPoolMountWitness")
+            write_artifacts()
+            sys.exit(0)
+
+        range_probes = {
+            "tidefs/collapse-blocks": ("${rangeProbe "collapse-blocks" "collapse_blocks.c"}", "CollapseBlocks"),
+            "tidefs/punch-zero": ("${rangeProbe "punch-zero" "punch_zero.c"}", "PunchZero"),
+            "tidefs/reserve-holes": ("${rangeProbe "reserve-holes" "reserve_holes.c"}", "ReserveHoles"),
+            "tidefs/truncate-regrow": ("${rangeProbe "truncate-regrow" "truncate_regrow.c"}", "TruncateRegrow"),
+            "tidefs/write-overlap": ("${rangeProbe "write-overlap" "write_overlap.c"}", "WriteOverlap"),
+            "tidefs/direct-read-prefix": ("${rangeProbe "direct-read-prefix" "direct_read_prefix.c"}", "DirectReadPrefix"),
+            "tidefs/direct-write-position": ("${rangeProbe "direct-write-position" "direct_write_position.c"}", "DirectWritePosition"),
+            "tidefs/fiemap-alignment": ("${rangeProbe "fiemap-alignment" "fiemap_alignment.c"}", "FiemapAlignment"),
+            "tidefs/fiemap-last": ("${rangeProbe "fiemap-last" "fiemap_last.c"}", "FiemapLast"),
+            "tidefs/sparse-seek": ("${rangeProbe "sparse-seek" "sparse_seek.c"}", "SparseSeek"),
+            "tidefs/keep-size": ("${rangeProbe "keep-size" "keep_size.c"}", "KeepSize"),
+        }
+        # The launcher validated the immutable selection before starting QEMU.
+        for index, test_name in enumerate(requested_tests):
             case_name = test_name.replace("/", "_")
             before_row = "mount_kernel_vfs_before_" + case_name
             if not ensure_test_mount(before_row):
                 reason = f"TideFS mount unavailable before {test_name}"
-                for remaining in requested_tests[index:]:
-                    if not already_recorded(remaining):
-                        record(remaining, "product-fail", reason,
-                               failure_class="MountFailure")
+                record_remaining("deferred", reason, failure_class="NoPoolMountWitness")
                 break
+
+            if test_name in range_probes:
+                set_active_xfstest(test_name, case_name, "mounted-product-check")
+                start = time.monotonic()
+                program, kind = range_probes[test_name]
+                rc, output = guard("run", "/mnt/tidefs", pool_dev, program, timeout=per_test_timeout)
+                status = {0: "pass", 4: "product-fail"}.get(rc, "harness-fail")
+                record(test_name, status, output.strip(), duration_secs=round(time.monotonic() - start, 3),
+                       failure_class={0: None, 4: kind + "Mismatch"}.get(rc, "No" + kind + "Witness"))
+                clear_active_xfstest(test_name)
+                continue
 
             if test_name == "tidefs/mknod-acl-inheritance":
                 run_script = textwrap.dedent("""
                   set -euo pipefail
-                  parent=/mnt/tidefs/.tidefs-mknod-acl-inheritance
-                  trap 'rm -rf "$parent"' EXIT
-                  rm -rf "$parent"
-                  mkdir "$parent"
+                  parent=$(mktemp -d /mnt/tidefs/.tidefs-mknod-acl-inheritance.XXXXXX)
+                  trap 'rm -f -- "$parent/pipe"; rmdir -- "$parent"' EXIT
                   setfacl -m 'd:u::rwx,d:u:12345:rw-,d:g::r--,d:m::rw-,d:o::---' "$parent"
                   (umask 077; mknod "$parent/pipe" p)
                   test -p "$parent/pipe"
@@ -838,16 +674,20 @@ let
                 clear_active_xfstest(test_name)
                 continue
 
+            ok, detail = prepare_pool()
+            if not ok:
+                record(test_name, "harness-fail", detail, failure_class="UnsafePoolCleanup")
+                record_remaining("deferred", "not run after pool cleanup refusal", failure_class="UnsafePoolCleanup")
+                break
+
             case_dir = f"/tmp/xfstests-runs/{case_name}"
             quoted_test = shlex.quote(test_name)
             run_script = textwrap.dedent(f"""
-              set -u
+              set -eu
               rm -rf {case_dir}
-              mkdir -p {case_dir}
-              timeout -k 5s {mount_probe_timeout}s umount /mnt/tidefs-scratch 2>/dev/null || true
-              timeout -k 5s {step_timeout}s find /mnt/tidefs -mindepth 1 -maxdepth 1 -exec rm -rf -- {{}} + 2>/dev/null || true
+              mkdir {case_dir}
               cd {case_dir}
-              PATH=/run/tidefs-xfstests-bin:$PATH \\
+              TIDEFS_CAPTURE_COMPANION=1 TIDEFS_CAPTURE_ATIME=1 TIDEFS_CAPTURE_SYMLINKS=1 TIDEFS_CAPTURE_PERMNAME=1 TIDEFS_CAPTURE_NAMETEST=1 TIDEFS_CAPTURE_ZERORANGE=1 TIDEFS_CAPTURE_EXTENTMAP=1 TIDEFS_CAPTURE_DBRECORDS=1 TIDEFS_CAPTURE_DIRSTRESS=1 TIDEFS_CAPTURE_COLLAPSE=1 TIDEFS_CAPTURE_FSSTRESS=1 PATH=/run/tidefs-xfstests-bin:$PATH \\
                 HOST_OPTIONS=/tmp/xfstests-tidefs.config \\
                 timeout -k 15s {per_test_timeout}s xfstests-check {quoted_test}
             """)
@@ -857,7 +697,8 @@ let
             rc, stdout = shell(run_script, timeout=per_test_timeout + 45)
             duration = time.time() - start
             results_dir = os.path.join(case_dir, "results")
-            check_text = read_file(os.path.join(results_dir, "check")) + read_file(os.path.join(results_dir, "check.log"))
+            check_log = os.path.join(results_dir, "check.log")
+            check_text = read_file(check_log)
             bad_path = os.path.join(results_dir, test_name + ".out.bad")
             full_path = os.path.join(results_dir, test_name + ".full")
             notrun_path = os.path.join(results_dir, test_name + ".notrun")
@@ -871,39 +712,7 @@ let
             guest_log_path = f"xfstests/{case_name}"
             copy_tree(results_dir, os.path.join(artifact_dir, guest_log_path, "results"))
 
-            zero_test_run = (
-                rc == 0
-                and re.search(r"Passed all\s+0\s+tests", combined, re.IGNORECASE)
-            )
-            completed_pass_run = (
-                not bad_text.strip()
-                and re.search(r"Passed all\s+[1-9][0-9]*\s+tests", combined, re.IGNORECASE)
-            )
-
-            if notrun_text.strip():
-                status = classify_notrun(notrun_text)
-                record(test_name, status, notrun_text.strip(),
-                       duration_secs=round(duration, 3),
-                       log_path=guest_log_path)
-                clear_active_xfstest(test_name)
-            elif zero_test_run:
-                output = combined or "xfstests-check reported success without running a row"
-                record(test_name, "harness-fail", output,
-                       failure_class="NoXfstestsRows",
-                       duration_secs=round(duration, 3),
-                       log_path=guest_log_path)
-                clear_active_xfstest(test_name)
-            elif rc == 0 and not bad_text.strip():
-                record(test_name, "pass", check_text.strip() or stdout.strip(),
-                       duration_secs=round(duration, 3),
-                       log_path=guest_log_path)
-                clear_active_xfstest(test_name)
-            elif completed_pass_run:
-                record(test_name, "pass", check_text.strip() or stdout.strip(),
-                       duration_secs=round(duration, 3),
-                       log_path=guest_log_path)
-                clear_active_xfstest(test_name)
-            elif rc in (124, 137):
+            if rc in (124, 137):
                 output = combined or f"xfstests timed out with rc={rc}"
                 record(test_name, "product-fail", output,
                        failure_class="Hang",
@@ -929,6 +738,83 @@ let
                         record(remaining, "deferred", reason,
                                failure_class="TimeoutContaminatedVm")
                 break
+            elif not os.path.lexists(bad_path) and os.path.lexists(notrun_path):
+                # The check script can leave a reason file before it finishes.
+                # Do not let that file downgrade a failed or incomplete run.
+                if (rc == 0 and os.path.isfile(notrun_path) and not os.path.islink(notrun_path)
+                        and notrun_text.strip() and os.path.isfile(check_log) and not os.path.islink(check_log)
+                        and run(["${pkgs.gawk}/bin/awk", "-v", "row=" + test_name, "-v", "expect=skip",
+                                 "-f", "/etc/tidefs/xfstests-single-pass.awk", check_log])[0] == 0):
+                    record(test_name, classify_notrun(notrun_text), notrun_text,
+                           duration_secs=round(duration, 3), log_path=guest_log_path)
+                else:
+                    record(test_name, "harness-fail", f"inconsistent xfstests skip evidence (check exit {rc})",
+                           failure_class="NoXfstestsSkipWitness", duration_secs=round(duration, 3), log_path=guest_log_path)
+                clear_active_xfstest(test_name)
+            elif rc == 0 and not os.path.lexists(bad_path):
+                summary_rc, detail = run(["${pkgs.gawk}/bin/awk", "-v", "row=" + test_name,
+                                        "-f", "/etc/tidefs/xfstests-single-pass.awk", check_log])
+                failure_class = "NoXfstestsRowWitness"
+                failure_status = "harness-fail"
+                extra_oracles = {
+                    "generic/001": ("companion", "NoXfstestsCopyChainWitness"),
+                    "generic/002": ("companion", "NoXfstestsLinksWitness"),
+                    "generic/003": ("atime", "NoXfstestsTimestampWitness"),
+                    "generic/004": ("companion", "NoXfstestsTmpfileWitness"),
+                    "generic/005": ("symlinks", "NoXfstestsSymlinkWitness"),
+                    "generic/006": ("permname", "NoXfstestsPermnameWitness"),
+                    "generic/007": ("nametest", "NoXfstestsNametestWitness"),
+                    "generic/008": ("zerorange", "NoXfstestsZeroRangeWitness"),
+                    "generic/009": ("extentmap", "NoXfstestsFiemapWitness"),
+                    "generic/010": ("dbrecords", "NoXfstestsDbRecordsWitness"),
+                    "generic/011": ("dirstress", "NoXfstestsDirStressWitness"),
+                    "generic/012": ("collapse", "NoXfstestsCollapseWitness"),
+                    "generic/013": ("fsstress", "NoXfstestsFsStressWitness"),
+                }
+                if summary_rc == 0 and test_name in extra_oracles:
+                    kind, failure_class = extra_oracles[test_name]
+                    try:
+                        checker = [f"${xfstests}/lib/xfstests/src/tidefs-check-{kind}",
+                                   os.path.join(results_dir, test_name + "." + kind)]
+                        if kind == "atime":
+                            checker.extend(["tidefs", scratch_dev])
+                        elif kind in ("zerorange", "extentmap", "collapse"):
+                            checker.extend(["tidefs", pool_dev, "/mnt/tidefs"])
+                        summary_rc, detail = run(checker)
+                    except OSError as err:
+                        summary_rc, detail = 2, str(err)
+                    if kind == "companion" and summary_rc == 1:
+                        failure_class, failure_status = "MountedObservationMismatch", "product-fail"
+                    elif kind == "atime" and summary_rc == 1:
+                        failure_class, failure_status = "TimestampChangeMismatch", "product-fail"
+                    elif kind == "atime" and summary_rc == 3:
+                        failure_class = "StrictReadOnlyAtimeNotObserved"
+                    elif kind == "symlinks" and summary_rc == 1:
+                        failure_class, failure_status = "SymlinkResolutionMismatch", "product-fail"
+                    elif kind == "permname" and summary_rc == 1:
+                        failure_class, failure_status = "PermnameDirectoryMismatch", "product-fail"
+                    elif kind == "nametest" and summary_rc == 1:
+                        failure_class, failure_status = "NametestHistoryMismatch", "product-fail"
+                    elif kind == "zerorange" and summary_rc == 1:
+                        failure_class, failure_status = "ZeroRangeDataMismatch", "product-fail"
+                    elif kind == "extentmap" and summary_rc == 1:
+                        failure_class, failure_status = "LogicalExtentMapMismatch", "product-fail"
+                    elif kind == "dbrecords" and summary_rc == 1:
+                        failure_class, failure_status = "DbRecordMismatch", "product-fail"
+                    elif kind == "dirstress" and summary_rc == 1:
+                        failure_class, failure_status = "DirStressWorkerMismatch", "product-fail"
+                    elif kind == "collapse" and summary_rc == 1:
+                        failure_class, failure_status = "CollapseDataMismatch", "product-fail"
+                    elif kind == "fsstress" and summary_rc == 1:
+                        failure_class, failure_status = "FsStressHistoryMismatch", "product-fail"
+                if summary_rc == 0:
+                    record(test_name, "pass", check_text.strip(),
+                           duration_secs=round(duration, 3), log_path=guest_log_path)
+                else:
+                    record(test_name, failure_status, detail or check_text or "missing row summary",
+                           failure_class=failure_class,
+                           duration_secs=round(duration, 3), log_path=guest_log_path)
+                clear_active_xfstest(test_name)
             elif "no qualified output" in combined.lower():
                 output = combined or "xfstests did not provide qualified golden output"
                 record(test_name, "harness-fail", output,
@@ -956,15 +842,12 @@ let
                 after_row = "mount_kernel_vfs_after_" + case_name
                 if not ensure_test_mount(after_row):
                     reason = f"TideFS mount unavailable after {test_name}"
-                    for remaining in requested_tests[index + 1:]:
-                        if not already_recorded(remaining):
-                            record(remaining, "product-fail", reason,
-                                   failure_class="MountFailure")
+                    record_remaining("deferred", reason, failure_class="NoPoolMountWitness")
                     break
 
         write_artifacts()
-        shell("timeout -k 5s 30s umount /mnt/tidefs-scratch 2>/dev/null || true", timeout=40)
-        shell("timeout -k 5s 30s umount /mnt/tidefs 2>/dev/null || true", timeout=40)
+        # The disposable guest powers off after writing its report. Do not
+        # unmount an unverified (or timeout-contaminated) path here.
     except Exception as exc:
         reason = f"harness exception: {exc}"
         record("guest_harness_exception", "harness-fail", reason,
@@ -1008,6 +891,7 @@ let
 
     environment.etc."tidefs/tidefs_posix_vfs.ko".source = effectiveModulePath;
     environment.etc."tidefs/xfstests-requested.json".source = testsJson;
+    environment.etc."tidefs/xfstests-single-pass.awk".source = "${flake.outPath}/scripts/xfstests-single-pass.awk";
     environment.etc."tidefs/k7-vfs-xfstests-guest.py".source = guestHarness;
     environment.systemPackages = [
       tidefsPackage
@@ -1042,7 +926,10 @@ let
     systemd.services."getty@tty1".enable = lib.mkForce false;
     systemd.services."serial-getty@ttyS0".enable = lib.mkForce false;
     virtualisation.cores = 1;
-    virtualisation.emptyDiskImages = [ diskSizeMb diskSizeMb ];
+    virtualisation.emptyDiskImages = map (serial: {
+      size = diskSizeMb;
+      driveConfig.deviceExtraOpts.serial = serial;
+    }) [ testSerial scratchSerial ];
     virtualisation.graphics = false;
     virtualisation.memorySize = 4096;
     virtualisation.mountHostNixStore = true;
@@ -1117,6 +1004,8 @@ EOF
     exit 2
   fi
 
+  # Direct invocation must enforce the same row namespace as the outer CLI.
+  ${pkgs.python3}/bin/python3 ${reportTools}/k7_selection.py check-json ${testsJson}
   shared_dir="$(${pkgs.coreutils}/bin/realpath -m "$shared_dir")"
   mkdir -p "$shared_dir/tidefs-validation"
 
@@ -1171,60 +1060,6 @@ EOF
   echo "tidefs_k7_xfstests.host_timeout_disabled=$TIDEFS_K7_TFS_XFSTESTS_DISABLE_HOST_TIMEOUT"
   echo "tidefs_k7_xfstests.local_host_kernel_used=false"
 
-  write_interrupted_json() {
-    local signal_name="$1"
-    local reason="$2"
-    local validation_json="$shared_dir/tidefs-validation/validation.json"
-
-    if [ -f "$validation_json" ]; then
-      return 0
-    fi
-    ${pkgs.jq}/bin/jq -n \
-      --arg signal "$signal_name" \
-      --arg reason "$reason" \
-      --argjson requested '${builtins.toJSON requestedTests}' \
-      '{
-        test: "tidefs-k7-vfs-xfstests-validation",
-        version: 4,
-        harness: "nixos-vm-outside-nix-sandbox-upstream-xfstests",
-        scope: "kernel-vfs-linux-7.0",
-        execution_boundary: "qemu-launched-outside-nix-build-sandbox",
-        local_host_kernel_used: false,
-        requested_tests: $requested,
-        results: ([{
-          name: "qemu_launcher_interrupted",
-          status: "harness-fail",
-          tier: "QemuGuest",
-          failure_class: "QemuLauncherInterrupted",
-          output: ($reason + " (" + $signal + ")")
-        }] + ($requested | map({
-          name: .,
-          status: "harness-fail",
-          tier: "QemuGuest",
-          failure_class: "QemuLauncherInterrupted",
-          output: ($reason + " (" + $signal + ")")
-        }))),
-        passed: 0,
-        product_failures: 0,
-        harness_failures: ($requested | length),
-        environment_refusals: 0,
-        skipped: 0,
-        unsupported: 0,
-        deferred: 0,
-        failed: ($requested | length),
-        requested_result_count: ($requested | length),
-        infrastructure_result_count: 1,
-        infrastructure_passed: 0,
-        infrastructure_product_failures: 0,
-        infrastructure_harness_failures: 1,
-        infrastructure_environment_refusals: 0,
-        infrastructure_skipped: 0,
-        infrastructure_unsupported: 0,
-        infrastructure_deferred: 0,
-        artifacts: { qemu: "qemu.log", qemu_wrapper: "qemu-wrapper.log" }
-      }' > "$validation_json"
-  }
-
   write_missing_validation_json() {
     local reason="$1"
     local validation_json="$shared_dir/tidefs-validation/validation.json"
@@ -1277,137 +1112,20 @@ EOF
       }' > "$validation_json"
   }
 
-  mark_partial_timeout_json() {
-    local rc="$1"
-    local validation_json="$shared_dir/tidefs-validation/validation.json"
-
-    if [ ! -f "$validation_json" ]; then
-      return 0
-    fi
-
-    ${pkgs.python3}/bin/python3 - "$validation_json" "$rc" <<'PY'
-import json
-import os
-import sys
-
-path, rc = sys.argv[1], sys.argv[2]
-with open(path, "r", encoding="utf-8", errors="replace") as fh:
-    validation = json.load(fh)
-
-requested = [str(item) for item in validation.get("requested_tests", [])]
-requested_set = set(requested)
-results = validation.setdefault("results", [])
-seen = {str(row.get("name", "")) for row in results}
-missing = [name for name in requested if name not in seen]
-if not missing:
-    sys.exit(0)
-
-active_xfstest = str(validation.get("active_xfstest") or "")
-active_case = str(validation.get("active_xfstest_case") or "")
-active_stage = str(validation.get("active_xfstest_stage") or "")
-active_note = ""
-if active_xfstest:
-    active_note = (
-        f"; active_xfstest={active_xfstest}"
-        f" active_case={active_case or 'unknown'}"
-        f" active_stage={active_stage or 'unknown'}"
-    )
-
-if rc in {"124", "137"}:
-    failure_class = "QemuGuestTimeout"
-    reason = (
-        f"QEMU runner timed out with rc={rc} after partial guest validation; "
-        "missing requested rows did not reach structured guest classification; "
-        "inspect qemu.log and qemu-wrapper.log"
-        f"{active_note}"
-    )
-    marker_name = "qemu_guest_timeout_after_partial_validation"
-else:
-    failure_class = "QemuGuestExitAfterPartialValidation"
-    reason = (
-        f"QEMU runner exited with rc={rc} after partial guest validation; "
-        "missing requested rows did not reach structured guest classification; "
-        "inspect qemu.log and qemu-wrapper.log"
-        f"{active_note}"
-    )
-    marker_name = "qemu_guest_exit_after_partial_validation"
-
-if marker_name not in seen:
-    results.append({
-        "name": marker_name,
-        "status": "harness-fail",
-        "tier": "QemuGuest",
-        "failure_class": failure_class,
-        "output": reason,
-    })
-
-for name in missing:
-    row_failure_class = failure_class
-    if rc in {"124", "137"} and active_xfstest and name == active_xfstest:
-        row_failure_class = "QemuGuestTimeoutDuringActiveXfstest"
-    results.append({
-        "name": name,
-        "status": "harness-fail",
-        "tier": "QemuGuest",
-        "failure_class": row_failure_class,
-        "output": reason,
-    })
-
-def requested_row(row):
-    return str(row.get("name", "")) in requested_set
-
-def count(status, *, requested_only):
-    return sum(
-        1
-        for row in results
-        if row.get("status") == status
-        and requested_row(row) == requested_only
-    )
-
-validation["passed"] = count("pass", requested_only=True)
-validation["product_failures"] = count("product-fail", requested_only=True)
-validation["harness_failures"] = count("harness-fail", requested_only=True)
-validation["environment_refusals"] = count("environment-refusal", requested_only=True)
-validation["skipped"] = count("skip", requested_only=True)
-validation["unsupported"] = count("unsupported", requested_only=True)
-validation["deferred"] = count("deferred", requested_only=True)
-validation["failed"] = validation["product_failures"] + validation["harness_failures"]
-validation["requested_result_count"] = sum(1 for row in results if requested_row(row))
-validation["infrastructure_result_count"] = sum(1 for row in results if not requested_row(row))
-validation["infrastructure_passed"] = count("pass", requested_only=False)
-validation["infrastructure_product_failures"] = count("product-fail", requested_only=False)
-validation["infrastructure_harness_failures"] = count("harness-fail", requested_only=False)
-validation["infrastructure_environment_refusals"] = count("environment-refusal", requested_only=False)
-validation["infrastructure_skipped"] = count("skip", requested_only=False)
-validation["infrastructure_unsupported"] = count("unsupported", requested_only=False)
-validation["infrastructure_deferred"] = count("deferred", requested_only=False)
-validation["artifacts"] = {
-    "dmesg": "dmesg.log",
-    "journal": "journal.log",
-    "qemu": "qemu.log",
-    "qemu_wrapper": "qemu-wrapper.log",
-}
-
-tmp = path + ".tmp"
-with open(tmp, "w", encoding="utf-8") as fh:
-    json.dump(validation, fh, indent=2, sort_keys=True)
-    fh.write("\n")
-os.replace(tmp, path)
-PY
-  }
-
   QEMU_RUNNER_PID=""
   interrupt_qemu_runner() {
     local rc="$1"
     local signal_name="$2"
-    local reason="host VM launcher interrupted before guest completed validation"
+    trap "" HUP INT TERM
 
     if [ -n "$QEMU_RUNNER_PID" ]; then
       kill -TERM "$QEMU_RUNNER_PID" 2>/dev/null || true
       wait "$QEMU_RUNNER_PID" 2>/dev/null || true
       QEMU_RUNNER_PID=""
     fi
-    write_interrupted_json "$signal_name" "$reason"
+    ${pkgs.python3}/bin/python3 ${reportTools}/k7_report.py ${testsJson} \
+      "$shared_dir/tidefs-validation/validation.json" --launcher-signal "$signal_name" || \
+      echo "ERROR: could not finalize interrupted QEMU report" >&2
     exit "$rc"
   }
   trap 'interrupt_qemu_runner 129 HUP' HUP
@@ -1527,8 +1245,10 @@ PY
           artifacts: { qemu: $log, qemu_wrapper: "qemu-wrapper.log" }
       }' > "$shared_dir/tidefs-validation/validation.json"
     fi
-  elif [ "$vm_rc" -ne 0 ]; then
-    mark_partial_timeout_json "$vm_rc"
+  elif [ -f "$shared_dir/tidefs-validation/validation.json" ]; then
+    # Machine exit (including zero) is not evidence that every row finished.
+    ${pkgs.python3}/bin/python3 ${reportTools}/k7_report.py ${testsJson} \
+      "$shared_dir/tidefs-validation/validation.json" "$vm_rc"
   fi
 
   if [ ! -f "$shared_dir/tidefs-validation/validation.json" ]; then

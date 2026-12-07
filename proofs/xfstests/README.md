@@ -1,0 +1,837 @@
+# xfstests observation models
+
+This directory covers the thirteen default upstream rows (`generic/001`–`013`)
+selected by the FUSE and K7 VFS guests. Each model covers the observations named
+below, not all behavior of the filesystem calls in the row. `RowRun.v` checks
+which single upstream attempt a guest can credit. A custom row outside this
+list has no row-specific model here.
+
+For `001`, `002`, and `004`, the patched upstream row runs an additional
+observer in a fresh directory under its own `TEST_DIR`, before teardown. Its
+result is separate from the upstream output. Both guests require a matching
+observer result **and** a passing upstream row. A missing helper, broken report,
+or inconclusive run is not a pass. These three observers check a companion
+workload, not the upstream script's exact syscall trace.
+
+`Links.v` models the successful and refused namespace edits behind the
+regular-file link-count row (`tests/generic/002` in xfstests v2023.05.14).
+`link_names` and `unlink_names` describe every key after each successful edit;
+`link_count_step` and `unlink_count_step` give the change in *each* inode's
+count, not just the edited inode. Refusals preserve the whole directory. A
+held descriptor identifies its inode even when no path does. The model uses
+unbounded naturals; the executable test uses 21 small name keys and two inode
+identities. It assumes an isolated directory and serialized calls without
+resource exhaustion. It does not model a crash or directory link counts.
+
+Run `proofs/xfstests/check.sh --guest-controls` to check FUSE guest staging,
+mount readiness, cleanup, and row reporting on the host. The guest emits
+`PASS: xfstests_summary` only if every requested row passed and cleanup succeeded.
+A blocked or skipped row retains that classification. These controls neither
+start a VM nor count as mounted xfstests passes.
+
+In the FUSE guest, a daemon readiness message does not establish that the
+scratch mount has the requested write mode. The mount helper checks the
+matching entry in `/proc/self/mountinfo`: a writable request needs `rw` on
+both the mount and the superblock; either `ro` makes the view read-only.
+Missing or contradictory mode flags do not establish readiness. This check
+does not certify atime behavior; `generic/003` checks that at its stat sites.
+
+The K7 validation CLI gives each invocation a fresh workspace under
+`TIDEFS_K7_TFS_XFSTESTS_TMPDIR`. With `--output`, the destination is for
+publication only: a retry does not read a previous guest report from there.
+`--keep-tmp` retains this invocation's workspace for inspection. Use different
+output directories to keep each attempt's published logs.
+
+K7 accepts numbered xfstests rows (`generic/009`), same-group ranges
+(`generic/007-009` or `generic/007-generic/009`), and named TideFS probes
+such as `tidefs/keep-size`. Bare names like `qemu_boot` identify setup events,
+not tests. The CLI rejects invalid or overlapping selections before building
+a VM. The standalone launcher checks its expanded selection before starting
+QEMU. Accepting a name does not establish that the row ran or passed.
+
+The guest writes progress after each row. When the runner exits, even with
+code zero, the host checks the report against the list it sent to that VM. It
+keeps observed outcomes, marks missing rows as `harness-fail`, and recomputes
+the totals. A malformed report or one declaring a different selection cannot
+establish any result for that invocation; the original is saved as
+`validation.json.invalid`. Two verdicts for one requested row, even two
+passes, count as one `DuplicateRequestedRow` harness failure. The original
+report is saved; single verdicts for other rows and repeated infrastructure
+observations are preserved. In isolated mode only the VM assigned a row can
+supply its result. These checks cover reporting, not filesystem behavior.
+The host controls use `jq` and a stand-in runner; they do not build a VM.
+
+If the host wrapper catches HUP, INT, or TERM after accepting the selection,
+it stops the runner and publishes an interruption report to `--output`. It
+keeps reported serial rows, or indexed results from finished isolated VMs,
+and marks unaccounted rows as harness failures, not product failures. The
+standalone QEMU launcher uses the same accounting but records its own
+interruption. Both preserve the signal exit status. If the wrapper cannot
+finalize the report, its exit handler retains the workspace rather than
+publishing raw progress.
+
+In the K7 guest the VM configuration assigns different serials to the test and
+scratch images. Initial pool creation and `mkfs.tidefs` use those roles, not
+disk enumeration order. The formatter refuses a mounted, claimed, partitioned
+or read-only target; it does not unmount anything to make the check pass.
+For `--size-bytes`, it checks capacity and alignment before modifying storage,
+and directs the wipe and pool creation through the size-limited mapping. These
+checks assume the private guest runs one row at a time without disk hotplug:
+the exclusive-open check is released before the formatting tools open the disk.
+They are test-fixture safeguards, not TideFS's product device-admission policy.
+
+Run `proofs/xfstests/check.sh` with Rocq 9.3, `rocqchk`, OCaml with Unix,
+Python 3, and a C compiler. It runs the guest controls, checks the proof
+objects, extracts the oracle, and compares real link, unlink, lstat and fstat
+observations in a temporary **host control** directory.
+The driver binds model IDs to actual `(device, inode)` pairs on open. It walks
+one to twenty names and back, tests refused edits and reuses the last unlinked
+name for a different file while holding both descriptors.
+
+To check a mounted carrier, supply `--observe /absolute/path` to the same
+command. Use an **exclusively owned, initially empty scratch directory**. The
+observer creates and unlinks files there. On a mismatch it exits nonzero and
+leaves that directory for inspection. It does not provision, mount, identify
+or unmount TideFS: establishing the intended mount is the caller's job. A
+matching host run is not evidence that TideFS passed the upstream row. Neither
+one run nor the mathematical counting law is a proof of the FUSE adapter.
+
+`CopyChain.v` models the copy/rename/remove schedule in `generic/001`.
+`round_exact` proves that after any positive number of copies, `.last`
+contains the head's full byte image, the head remains intact, and no numbered
+copy survives cleanup. Zero copies leave the previous `.last` alone.
+`interleaving_projection` proves that successful edits on disjoint chains do
+not change another chain's operation history. These are sequential, successful
+file operations, not a proof of `cp`, rename durability or crash recovery.
+
+The same `check.sh` runs five rounds of 200 real `cp` calls and checks all
+names, lengths and bytes against the extracted model before copying, after
+copying and after cleanup. The flat fixture has distinct equal-length files,
+a zero-length file and files crossing a 4 KiB boundary. It deliberately
+changes the heads between rounds and skips a different chain each time, so
+substituting an old tail is observable. These are stronger data checks than
+the upstream row's conditional head/tail `cmp`; the driver does not run its
+shell script, nested-directory fixture, fill utility, or exact random seed.
+When specifying `--observe`, budget for 1,000 copies on the scratch mount; an
+unsupported operation or insufficient space stops the observation, not a pass.
+If `cp` exits successfully but its destination is absent or not a regular file,
+the observer reports a model mismatch. A `cp` that exits unsuccessfully makes
+the observation incomplete instead. `test_copy_verdict.sh` exercises both
+outcomes with private helper stand-ins, outside the observed mount.
+
+**Mounted evidence (pool-backed FUSE only).** On arm64 Linux 6.12.115, the
+observer completed all 1,000 copies on a fresh TideFS `cbbeda8b` writeback
+mount, matched the extracted model, and removed its fixture. On a separate
+fresh mount, the unmodified upstream `check generic/001` with its real `fill`
+helper did not finish within 420 seconds on the debug build. The release build
+at `cffc01ce` passed the unchanged upstream row on another fresh mount:
+`Ran: generic/001`, `Passed all 1 tests`. The smaller model fixture is a
+separate check, not a substitute for that result.
+
+`Tmpfile.v` models the one-handle, one-destination trace in `generic/004`.
+It distinguishes an anonymous file, a published file with a live descriptor,
+a detached open inode and a file reachable only by name. Publication retains
+bytes, close drops only the descriptor, and unlink drops only the name. The
+full-write/read row theorem holds for any payload. A read-only tmpfile open
+returns `EINVAL`; refusal of an unsupported writable open is **not** a pass
+of the supported profile. Partial I/O, multiple concurrent handles, crash
+recovery and FUSE negotiation are outside this model.
+
+`check.sh` also extracts the complete 4096-byte row plan and compares it with
+`tmpfile.trace`. Linux `check.sh --observe DIR` also runs the tmpfile observer.
+To run it alone, use `python3 proofs/xfstests/observe_tmpfile.py DIR`
+on an exclusive empty directory with procfs available. The driver needs no
+proof toolchain: it compares actual return counts, payload, inode identity,
+descriptor and namespace observations after each call against that plan.
+`Tmpfile.v:named_exactly_one` relates the single allowed name to the inode’s
+link count. The observer checks `st_nlink` on every available descriptor: zero
+before publication, one after it. `test_tmpfile_links.py` publishes an extra
+hard link outside the observed directory. The bytes, inode number, and
+observed directory listing still match; the link count must reject it. Missing prerequisites are not a match. Keep a passing
+Linux control filesystem distinct from an identified TideFS mount; the same
+script can check either. On non-Linux hosts the formal checks still run.
+
+**Mounted evidence (pool-backed FUSE only).** On an arm64 Linux 6.12.115 guest,
+`tidefsctl pool mount` mounted a disposable file-backed pool with writeback
+enabled. The observer above matched the extracted trace on that mount.
+Separately, `xfs_io -T` wrote and read 4096 bytes and published the inode with
+`flink`; the resulting file had size 4096 and one link. These runs exercised
+the opcode-51 callback, not just the engine helper.
+
+**Upstream rows.** On the same Linux version, TideFS `cbbeda8b` passed the
+unmodified upstream `check generic/004` (anonymous-file publication and
+read-only refusal) and `check generic/002` (hard-link counts up to 20 and back
+down). The two tests ran separately on the same freshly created FUSE mount.
+These results do not cover the kernel module or crash recovery.
+
+To repeat the upstream rows, use a disposable Linux guest with `/dev/fuse`,
+`tidefsctl` on `PATH`, and a built xfstests v2023.05.14 tree
+(`33144e0693b5d70c81e5cf142d02e5e6dd7bd5ce`) with its runtime dependencies.
+The guest needs a working Bash, kmod `modprobe`, `xfs_io`, `ltp/fsstress`,
+the generated `tests/generic/group.list`, and the helpers for the selected
+rows (`src/fill` for `001`, `src/lstat64` for `002`, `src/permname` for `006`,
+and `src/nametest` for `007`). Use an optimized
+`tidefsctl` build for the copy row. Run as root:
+
+```sh
+proofs/xfstests/run-mounted-rows.sh /absolute/path/to/built-xfstests generic/001 generic/002 generic/004
+```
+
+Pass just `generic/001` to run the copy test alone, or use `run-mounted-links.sh`
+as before to run just `004` and `002`. The runner rejects unknown or duplicate
+rows before creating a pool. It creates a sparse 2 GiB pool device in a
+private directory under `/tmp`, then starts `tidefsctl pool mount`. It checks the mount source and type
+around each row, and requires a separate four-line `check.log` accepted by the
+single-row decoder. It unmounts the fixture and prints the retained directory
+for inspection; discard it after reviewing the logs. On the Alpine guest,
+musl-linked Bash emitted an extra diagnostic when writing `oom_score_adj`,
+which correctly failed the output comparison. Using glibc-linked Bash fixed
+the guest without filtering the output or changing the upstream test.
+
+## Worker identity and workload completion: generic/013
+
+The row starts three runs: one worker, twenty workers, then four workers with
+an eight-operation selection. The pinned parent discards child wait statuses.
+A worker can exit during setup and the row can still print its expected
+output. With capture enabled, the packaged parent checks fork and wait
+results. After all children exit, it looks up each worker's `p<hex slot>`
+directory and compares its device and inode with the child's initial `stat`.
+Replacing a directory under the same name is a mismatch.
+
+The checker reads worker reports in the order they were written. A child
+can report before its parent logs that fork, but not after the parent has
+reaped it. The parent starts waiting only after the launch loop and checks
+the directories only after the last wait. A trace that moves a directory
+check earlier cannot establish that the directory survived the workload.
+
+`FsStress.v:accepts_exact` requires one report per slot, a normal zero exit
+for each launched PID, distinct worker directories, and 1,000 returned
+operation handlers per worker. In the last run all returned handlers must
+belong to the eight selected operations. Completion order, seed, and exact
+operation frequencies are not fixed. A handler can return without issuing a
+syscall or after an expected refusal: the count does **not** establish 25,000
+successful filesystem operations. The checker compares identities at two
+points; it does not prove that a directory was never rebound between them.
+
+Both VM harnesses require a complete matching trace and an upstream pass.
+The host control compiles the packaged wait and directory observer, forks
+native children, and uses `lstat` calls in place of random handlers. It tests
+process accounting and end-of-run namespace observations, not the Linux
+`fsstress` binary, its random workload, or its filesystem consistency check.
+
+## Collapse-range byte relocation: generic/012
+
+The pinned row runs 14 collapses on one file. Its last case writes five
+identical 64-KiB blocks and removes the first two. Trimming the last two
+instead yields the same file length and digest. The guest harnesses keep the
+upstream checks, including FIEMAP, and run a companion workload on a separate
+temporary file in `TEST_DIR`. The companion uses the same range operations
+but fills each written block with a byte identifying its write and position.
+It records the entire file before and after each collapse. Both guests check
+the mount ID of the open fixture against the configured filesystem type,
+device and test directory. Every `xfs_io` command and snapshot uses that
+held file. For each reservation, punch, and collapse, the collector requires
+one `strace` record naming the fixture and matching the expected flags,
+offset, and length. A reservation can leave all bytes unchanged, so a zero
+`xfs_io` exit and matching snapshots alone cannot establish that it succeeded.
+A recorded syscall error fails a complete trace. A missing or mismatched
+record leaves the result inconclusive; the guest does not publish that trace.
+If the name has been replaced, cleanup leaves the replacement alone and the
+row does not publish the trace. In the last case,
+`B C D E F` must become `D E F`, not `B C D`.
+
+`Collapse.v:cut_source` proves that bytes before the cut keep their source
+index and surviving bytes after it come from one range length farther on.
+`cut_length` gives the new EOF; `aligned_cut` connects the block model to the
+byte operation. The checker compares all 28 images and their lengths. A
+malformed or incomplete trace is inconclusive, even if an earlier image
+disagreed. This is a logical-byte check, not a proof of physical relocation,
+crash persistence, unsupported-operation handling, or the Linux kernel.
+The host control uses ordinary byte writes and simulated syscall records.
+The guest companion runs `xfs_io` under `strace` for the range operations.
+
+To check the K7 engine's allocation count separately, request
+`--tests tidefs/collapse-blocks`. The probe writes two bytes with a hole
+between them and checks that `fstat` reports one 512-byte unit. Collapsing
+the first filesystem block removes one written byte; the other must move
+left and still account for one unit. K7 counts the surviving mapped bytes
+before rounding, just as it does after writes. This is a check of K7's live
+extent accounting, not a general rule about physical disk usage. If the
+initial sparse layout cannot be established, the probe is inconclusive.
+If the kernel refuses the collapse, the probe compares all the original
+bytes, EOF, and block count. An observed change is a failure; an unchanged
+file after refusal is not a successful collapse. K7 prepares shifted data
+and extents before updating either one under the mounted-engine lock. This
+covers live allocation failures, not crash recovery or on-disk atomicity.
+
+`--tests tidefs/truncate-regrow` checks the size changes used to prepare a
+retained file. It writes and syncs three blocks of nonzero bytes, shrinks to
+17 bytes into the second block, and grows back to the original EOF. It reads
+the whole file through the same descriptor after each step. The prefix must
+survive, the discarded suffix must read as zeros on regrowth, and growth must
+not increase K7's block count. A refusal that changes the previous image fails;
+an unchanged refusal does not establish a successful resize. `Collapse.v` proves
+the prefix-and-zero-suffix rule for the row's logical image. The proof does
+not cover allocator failure or the kernel page cache.
+
+`--tests tidefs/write-overlap` overwrites across a block boundary, then writes
+across the old EOF. The probe checks the full image and EOF through the same
+descriptor before and after `fsync`. On a short write only the reported prefix
+may change; on refusal the initial image for that write must survive. Neither
+outcome earns a pass. The probe does not inject memory or device errors.
+
+K7 prepares the buffer edit before writing to backing storage. With buffering
+alone, it installs the replacement extent map before publishing new bytes or
+EOF. Choosing a physical range does not consume it; installing the map advances
+the allocator. These ordering rules do not make a sequence of in-place device
+writes atomic or establish crash durability.
+
+`--tests tidefs/direct-read-prefix` checks the same open file description
+through two descriptors on the selected K7 pool. A positional direct read
+must leave the shared offset alone. A sequential direct read must advance it
+by exactly the number of bytes returned, including a short read at EOF. The
+probe checks the bytes on both sides of that short read, then reads again at
+EOF. If the fixture cannot enable `O_DIRECT`, it does not fall back to buffered
+I/O or report a pass.
+
+Run `sh proofs/xfstests/test_direct_read.sh` on the host to exercise the K7
+read loop with allocation, engine, and destination-copy failures at successive
+chunks. This checks that the loop returns the copied prefix and advances its
+request cursor by that amount; it does not exercise Linux's page cache or
+establish that a mounted filesystem admits a direct-I/O request.
+
+`--tests tidefs/direct-write-position` opens the held fixture again with
+`O_DIRECT | O_APPEND`. It issues positional writes at offset zero, first
+with `RWF_NOAPPEND` (overwrite) and then without an override (append).
+After clearing `O_APPEND`, it checks `RWF_APPEND` and an ordinary overwrite.
+Each call must leave the descriptor's cursor alone. After each write, the
+probe reads the same inode twice: first through the buffered descriptor, then
+through the direct descriptor. Both must return the expected bytes and stop
+at the expected EOF. A short write may commit only its reported prefix; a
+refusal must leave the file unchanged. Neither earns a pass. If either read
+contradicts the expected image, the diagnostic identifies which view disagreed;
+it does not identify whether the write, the cache, or the read caused it.
+This row does not test concurrent append or crash recovery.
+
+Run `sh proofs/xfstests/test_direct_write.sh` to test the K7 write iterator
+with host callbacks. The source copy must happen outside the exclusive
+mapping lock; cache invalidation and engine writes must happen inside it.
+The control checks bytes, EOF, cursor and iterator consumption after a
+partial copy, a short write, and failures before and after the engine write.
+It checks lock ownership, not kernel page faults or mounted progress.
+
+`--tests tidefs/punch-zero` checks a related distinction on K7. It writes
+three different blocks and punches or zeroes the middle block on separate
+files. Both edits should clear just the middle bytes without changing EOF.
+A punch should leave a hole and reduce the block count; a full-block zero
+should leave an unwritten mapping and preserve the count. If an edit is
+refused, the probe checks the original bytes, EOF, count and middle-block
+mapping. An unchanged refusal is inconclusive, not a pass. The probe does
+not induce memory pressure or test crash recovery. It also checks each edit
+at a half-block offset: bytes outside the range must survive, but the test
+does not prescribe how a successful partial-block edit is allocated.
+
+`tidefs/punch-zero` and `tidefs/reserve-holes` check logical extent classes,
+not physical addresses. K7 sets `FIEMAP_EXTENT_UNKNOWN` on both written and
+unwritten extents; `FIEMAP_EXTENT_UNWRITTEN` distinguishes the two. A record
+with `FIEMAP_EXTENT_DELALLOC` does not establish a completed allocation.
+
+Run `sh proofs/xfstests/test_sector_write.sh` with `rustc` on `PATH` (or set
+`RUSTC`) to check K7's storage writer with host callbacks. Zeroing bytes
+128–255, as in `generic/009` case 17, needs the old sector to preserve its
+neighbors. A whole-sector zero does not. This control checks the bytes and
+the reads issued; it neither mounts a pool nor tests the block device.
+
+`tidefs-kmod-extent-validation` now runs `tidefs/truncate-regrow`,
+`tidefs/punch-zero` and `tidefs/reserve-holes` on the same pool-backed K7
+runner. Use `--output PATH` for its JSON report. The command succeeds only
+if all three probes pass and the runner reports no infrastructure failure.
+Missing, skipped, or deferred rows cannot certify the matrix. The general
+xfstests runner has the same opt-in policy (`--require-all-pass`); its
+default still distinguishes skips from product failures.
+
+## Directory stress workers: generic/011
+
+The row runs one worker, five workers in separate directories, then five
+workers in one directory. The original parent divides each wait status by
+256, so a worker killed by a signal can look like a successful exit. The
+packaged parent now retries an interrupted wait, reaps every child it
+launched, and fails on a signal or a nonzero exit. Each worker records its
+assigned directory and its actual loop counts: 1,000 create attempts, 2,000
+scramble attempts, and 1,000 cleanup scans. After reaping the workers, the
+parent lists the row's private directory, before xfstests removes it.
+
+`DirStress.v:accepts_exact` proves that acceptance requires one distinct PID
+per launch slot, exactly the planned worker reports, a normal zero exit for
+each PID, and an empty final directory. Workers may finish in any order. Both
+guest harnesses require this trace as well as an upstream row pass. An
+incomplete trace cannot establish that the workers finished.
+
+The counts measure attempts, not successful syscalls. In the shared directory
+another worker can remove a name between `lstat` and `unlink`; the checker
+does not fail that race or certify each operation's result. `last_sweep_empty`
+proves a narrower cleanup property: if only removals remain, a sweep that
+leaves each modeled name absent when visited leaves the namespace empty.
+The runtime checks emptiness directly; it does not infer it from loop counts.
+
+## Database records after reopen: generic/010
+
+The row inserts 1,000 records, closes its database, reopens it read-only,
+and runs five sequential and five random passes of 1,000 lookups each.
+`dbtest` checks only the first 100 bytes of each 976-byte payload to compute
+the 16-bit checksum. Corruption in the remaining 876 bytes can leave the
+upstream output unchanged. Both guest harnesses require a binary trace of
+the insert and fetch results as well as a passing upstream row. The trace
+contains the initialized data, not struct padding or the unused `align` field.
+
+`DbRecords.v` models insert-only database semantics: the first successful
+insert for a key binds its payload, and a duplicate cannot replace it.
+`first_across_load` proves this for any insertion history. `sequential_covers`
+shows each stored key occurs in the sequential cycle; `load_bound` bounds the
+number of keys by the number of insertion attempts from an empty database.
+The checker compares all 976 bytes on every fetch, including random lookups,
+without assuming a particular random seed. The packaged helper tracks a key
+only after a successful insert; zero is a valid key, not a false return value.
+
+A complete trace is about 10.8 MB. A missing reopen marker, interrupted pass
+or incomplete cleanup marker is not a pass. The model checks observable DBM
+results across an orderly reopen; it does not prove a DBM implementation,
+disk format, concurrent-reader behavior, or crash durability. The native
+macOS control uses its ndbm backend's `.db` cleanup, not Linux's `.dir` and
+`.pag` files.
+
+## Zero-range extent maps: generic/009
+
+This row checks both file bytes and a particular FIEMAP layout. Its output
+filter merges adjacent runs of the same type; it also infers the previous
+run's end from the next run's start. For example, `[0..126]` followed by
+`[128..383]` can print as if sector 127 were covered. Both guest harnesses
+check the reported endpoints before that merge. They also decode the numeric
+FIEMAP flags before the upstream filter assigns a class. For example,
+`0x902` has the `0x800` unwritten bit set, but the pinned filter reports it
+as data. The independent checker rejects that extent where written data is
+expected. Neither check replaces the upstream byte checks or row pass.
+
+`ExtentMap.v` models writes, reservations, and zeroing on the five 64-KiB
+regions used in the first 16 cases. Reserving already-written space does
+not replace the data. Two passes start fresh per case; two retain the
+previous state except where the row explicitly removes the file. The 17th
+case uses the measured block size rather than the extent length rewritten
+by the upstream output filter. Before each workload command, the collector
+checks the configured test mount on the open directory and file. It passes
+the held file to `xfs_io` through `/proc/self/fd/0`, then measures EOF with
+`fstat` on that same file. Each map must carry the mount identity expected
+by the guest runner. Replacing the fixture name during the command invalidates
+the capture if the replacement is still present when the command returns.
+Upstream checksum and reference-file comparisons still use the original names;
+this is not an atomic snapshot against concurrent writes or renames.
+A successful filter does not establish that `xfs_io` succeeded: it can print
+an entire map and then exit nonzero. The collector records each successful
+workload invocation separately from the map stream. It publishes the trace
+only after all 68 map commands and the four case-16 reference-file commands
+have completed successfully in order. The reader requires the final
+`producers-ok` line before returning either a match or a mismatch. A trace
+without it is inconclusive, even if all the extents look correct. This checks
+process exit status, not the status of each syscall inside `xfs_io`.
+
+If the collector cannot verify the fixture's identity, the row stops before
+the next workload command and records the reason in `009.full`. The runner
+compares the output produced so far with the same number of bytes from
+`009.out`. It reports **not run**, not a pass, only if that prefix matches,
+no earlier producer failed, and the usual post-test health checks succeed.
+A bad checksum before the interruption therefore remains visible. An
+`xfs_io` error is not an identity refusal, even if it returns status 77.
+
+For the first 16 cases, `accepted_aligned_sector` proves that each accepted
+sector class agrees with applying the region edits at sector offsets and
+lengths multiplied by 128. It assumes the starting states agree at that
+sector; it does not require the file to start empty. The proof does not cover
+case 17's unaligned byte edit or establish what a filesystem will allocate.
+
+The host replay takes commands from the packaged row rather than supplying a
+map by case number. It updates bytes on a temporary file and simulates sector
+classes for the supported commands. The clean row must match the pinned
+`009.out`, including checksums and the final hexdump of each phase. The
+extracted checker independently judges the captured maps. This tests that
+the workload and oracle agree; the replay does not issue FIEMAP to TideFS.
+
+`accepts_exact` proves that acceptance requires complete, ordered coverage
+with the expected sector classes. `split_span` proves that splitting a run
+without changing its class does not change the result. Physical addresses
+and allocation beyond EOF are not compared. The decoder trusts `xfs_io`'s
+printed ranges, explicit holes, and flag words. It tests the unwritten bit
+without treating other bits as evidence about placement. A legacy label-only
+trace, a missing capture, or a malformed flag is inconclusive. Within each map,
+the printed record numbers must start at zero and advance by one, including
+holes and records past EOF. A numbering break or a nonempty file with no
+printed records leaves too little evidence to judge the sector layout. An
+explicitly reported hole, by contrast, can contradict an expected extent. Numbering
+alone cannot detect a missing final record; the checker still relies on the
+successful producer and collector for the end of the stream. A complete map
+with a gap, overlap, wrong class, or wrong EOF fails. These classes are the
+pinned test's expectations, not a filesystem-independent promise about how
+zeroes must be stored.
+
+The opt-in K7 probe `--tests tidefs/reserve-holes` reserves across a file
+that already contains written data, an unwritten block, and three holes.
+It checks each block's mapping, the file bytes, EOF and block count, both
+within EOF (`KEEP_SIZE`) and when extending the file. A successful reservation
+must fill the holes without changing the existing data. Repeating it must leave
+the same extent classes, bytes and block count. `ExtentMap.v` proves the class
+properties in `reserve_changes_exactly_holes` and `reserve_idempotent`.
+A changed file after refusal fails the probe; an unchanged refusal does not
+establish support. This tests the live logical map, not physical capacity or
+persistence across remount.
+
+To check the kernel module's byte-level FIEMAP flags independently of
+`generic/009`, run `tidefs-k7-vfs-xfstests-validation --tests tidefs/fiemap-alignment`.
+The probe verifies the pool device, writes and syncs one filesystem block,
+and queries both the block and a one-byte subrange. It checks the offsets
+and length **returned** by the kernel: if any is unaligned, the record must
+include `FIEMAP_EXTENT_NOT_ALIGNED`. If both queries return only aligned
+extents, the result is inconclusive, not a pass. This opt-in check does not
+run or credit an upstream xfstests row.
+
+Run `tidefs-k7-vfs-xfstests-validation --tests tidefs/fiemap-last` to check
+when a caller can stop fetching extents. K7 sets `FIEMAP_EXTENT_LAST` when
+the returned record reaches the last mapped byte within EOF, not merely the
+end of the requested range. The Linux FIEMAP documentation also describes
+filesystems that use the range-relative convention; this check is specific
+to K7. The probe writes two separated blocks, extends EOF to leave a hole,
+and checks both a short query and a one-record output buffer. It accepts a
+whole extent or a clipped one and judges the flag by the **returned** end.
+If the probe cannot establish the final mapping and empty suffix, it reports
+no witness. It assumes no concurrent changes to the private fixture.
+
+Run `tidefs-k7-vfs-xfstests-validation --tests tidefs/keep-size` to check the
+kernel engine's response to a past-EOF reservation. The probe tries ordinary
+`KEEP_SIZE` allocation beyond an empty file, then `ZERO_RANGE | KEEP_SIZE`
+across EOF on a second file containing two different nonzero blocks. Both
+use the selected pool and require the post-EOF block to be unmapped initially.
+`refusal_misses_zero_iff` in `ZeroRange.v` proves that comparing the original
+bytes misses an erroneous in-file zero exactly when all affected bytes were
+already zero. The nonzero second block rules this out for the crossing case.
+
+On `EOPNOTSUPP`, EOF, readable bytes, block count and the empty tail map must
+remain unchanged. On success, EOF must stay fixed, the zero-range operation
+must clear only the second block, and FIEMAP must cover the entire requested
+post-EOF block after `fsync`. A missing or partial map after success fails;
+a failed ioctl or a delayed allocation is inconclusive. The output says
+whether the kernel refused or mapped each request. Passing the refusal check
+does not establish allocation support. A map is evidence about the live file,
+not proof that the allocator reserved physical capacity or that the map
+survives remount. This probe does not run or credit `generic/008` or `009`.
+
+## Sparse seek offsets on the kernel mount
+
+Run `tidefs-k7-vfs-xfstests-validation --tests tidefs/sparse-seek` to check
+`SEEK_DATA` and `SEEK_HOLE` across the Rust/C boundary. The probe writes one
+byte past 4 GiB, syncs it, and seeks from that byte to data and to the hole at
+EOF. After each call it reads the descriptor position with `SEEK_CUR`: success
+must install the returned 64-bit offset; an `ENXIO` at or past EOF must leave
+the previous position alone. The Rust resolver searches only the readable
+range. The Linux callback owns the descriptor position, not the extent map.
+This does not require the sparse prefix to have any particular layout and is
+not a `generic/009` pass or a test of the FUSE path.
+
+## Zero-range contents and EOF: generic/008
+
+The row writes two blocks of `A` and `B`, zeroes a range, and reads back the
+original two blocks. For each of its four block sizes, one range extends the
+file by one byte. Keeping the old EOF or writing a nonzero byte at the new
+end would leave the upstream readback unchanged. Both guest harnesses also
+check the command status, file length and every byte after each of the 36
+commands, before the next truncation. No second zero operation is issued.
+
+What if the operation zeroes the right bytes but silently keeps the old EOF?
+`zero_keep_prefix` proves that every byte in the upstream readback still
+matches. `row_keep_size_rejected_iff` proves that the full snapshot rejects
+this result exactly when the offset is `b-1` and the length is `b+2`, where
+`b` is the row's block size. Those are cases 7, 16, 25 and 34 of 36. In each,
+the byte at offset `2*b` must exist and be zero. In the other 32 cases, keeping
+the old EOF is correct. This distinguishes the two behaviors in the model;
+it does not establish which one a mounted filesystem implements.
+
+`ZeroRange.v` proves which bytes become zero, which old bytes survive, and
+where EOF falls for a successful positive-length zero range without
+`KEEP_SIZE`. `accepts_exact` proves that a case passes only for a successful
+command and a regular-file snapshot with the expected length and bytes.
+That theorem does not show that `xfs_io` issued a syscall. With capture
+enabled, the row traces each `xfs_io` invocation separately. The collector
+requires one `fallocate` on the test path with exactly `FALLOC_FL_ZERO_RANGE`,
+the requested offset and length, and a recorded return value. An absent,
+duplicate, or unrecognized call is inconclusive, even if the bytes match.
+A refused call in a complete trace is a mismatch, even if `xfs_io` exited
+successfully. If the tracer cannot start in the guest, the row still runs
+but publishes no witness.
+
+The row holds a file descriptor for each case. It gives
+`xfs_io` the corresponding `/proc/self/fd` path and reads the snapshot from
+that descriptor. Before each command, the row uses the held descriptor's
+`mnt_id` to check the filesystem type, source and root mountpoint in Linux
+mountinfo. Both guests require a matching mount record before every case and
+supply the expected **test** device and directory, not the scratch device.
+A complete byte trace from a different mount, or an older trace without
+mount records, cannot establish a pass or a product failure. This lookup
+identifies the mount at the observation site; it does not authenticate the
+backing media or prove continuous mount policy. The atime collector uses
+the same descriptor lookup for the scratch mount; only that collector
+interprets its timestamp flags.
+
+Before and after reading, the zero-range collector compares the native
+device and inode fields without converting them to OCaml integers. A different
+regular file is inconclusive, even if its bytes are correct. A missing or
+nonregular entry observed before reading is a mismatch in an otherwise
+complete trace. A read error or incomplete trace cannot establish a pass.
+The collector writes `call64` records. The checker rejects older `zero`,
+`held` and `fd64` records: none of them records the syscall result.
+
+Each collector appends to a temporary trace. If it exits unsuccessfully, even
+after writing a full record, that trace is discarded and subsequent cases do
+not recreate it. The row renames the temporary trace after the last block
+size, and the checker requires all 36 records in order. The model does not
+cover physical allocation, erasure, concurrency or persistence.
+
+The host replay uses ordinary writes and synthetic syscall and mount records.
+It passes the real held descriptor to the collector in all 36 cases.
+On Linux, `check.sh --observe DIR` needs `strace` on `PATH` and permission
+to trace a child. It traces actual `fallocate64(FALLOC_FL_ZERO_RANGE)`
+calls on files in a private subdirectory of `DIR`. An unsupported call is not a
+pass. Neither control replaces running the row on a known TideFS mount.
+
+## Create, unlink and stat history: generic/007
+
+The pinned row runs 100,000 operations on 100 names, then removes the names
+it believes are live. `Nametest.v` models this private, single-threaded
+namespace. An exclusive create must introduce an inode not used by another
+live name. Stat must return the inode associated with that name. Once a name
+is unlinked its inode number can be reused. `advance_exact` and `replay_exact`
+prove that the extracted checker accepts exactly the modeled transitions;
+accepted operations preserve uniqueness of both live names and live inodes.
+
+The packaged row creates a fresh `TEST_DIR/007` and enters it before invoking
+`nametest`. An occupied path or a failed directory change stops the row. Its
+exit handler uses `rmdir`, not recursive deletion: if the helper leaves files
+behind, the row fails and leaves them for inspection.
+
+With capture enabled, the helper records the operation, name and result from
+its existing calls, including the stat immediately after a successful create.
+The row clears old evidence before invoking the helper. The helper publishes
+its temporary trace only after the directory scan, writes, and close succeed.
+A recorder error leaves no new witness; it does not change the workload status.
+The row now propagates helper failure. Both VM harnesses require the ordinary
+upstream pass **and** a complete history ending in successful cleanup and an
+empty directory listing. The decoder interns full-width inode numbers without
+truncation. A malformed or incomplete trace is inconclusive, even if an
+earlier record disagrees with the model. A complete namespace contradiction fails.
+
+A legal history alone is insufficient: 100,000 lookups of an absent name
+leave an empty directory without exercising create or unlink. `tally_exact`
+proves that the streaming counter counts each of the six outcomes separately,
+including `ENOENT` from stat versus unlink. After checking the namespace, the
+checker compares these counters and the separate cleanup count with the
+installed `tests/generic/007.out`. A legal history with the wrong operation
+mix is inconclusive, not a TideFS failure. Rotating the input list by one
+changes all 100,000 target names without changing the golden output. The
+package therefore generates the seed-1 sequence with the pinned xfstests RNG,
+checks its SHA-256, and installs it beside `007.out` as `007.choices`. The
+checker compares each operation and name against this reference. A wrong or
+unidentifiable attempt is inconclusive, even after an apparent namespace error.
+On the right schedule a reported create-close error is a mismatch if the trace
+and cleanup are complete. For cleanup the checker requires one unlink attempt
+per surviving name, in input-table order. `NametestSchedule.v` proves that the
+projected list is strictly increasing and contains exactly the names from 1 to
+100 whose last create or unlink was a create. Missing, extra, or reordered
+attempts are inconclusive; a reported unlink failure on the expected name is
+a mismatch only with complete evidence. These proofs use a supplied schedule;
+they do not prove the RNG produces it.
+
+Build `src/nametest` with the pinned suite's `libtest`, as the upstream
+Makefile does. Its `lib/random.c` provides `random` and `srandom`. On macOS,
+the helper linked to libc instead produced the wrong seed-1 totals and 56
+cleanup removes. Linking the upstream generator matched `007.out` byte for
+byte, including its 61 cleanup removes. This checks the helper build,
+not TideFS. The model does not predict the generator's choices, prove the
+physical identity of an inode, or cover concurrency or crash recovery.
+
+To replay the **unmodified** row in a disposable Linux guest, use
+`run-mounted-rows.sh /absolute/path/to/built-xfstests generic/007`. Before
+creating the pool, the runner runs the same `src/nametest` on 100 names in a
+private directory under `/tmp`. It requires normal exit, output identical
+to the pinned `007.out`, and an empty directory after cleanup. A mismatch
+here means the control failed, not that TideFS failed. The runner then runs
+upstream `check generic/007` on the TideFS mount; the separate instrumented
+VM tests check the operation history. Neither kind of host control counts
+as a mounted result.
+
+## Directory-name coverage: generic/006
+
+The row creates all six-letter words over `a` through `d` in two directories:
+first with one worker, then with four. Its `find .` count includes `.`. A count
+of 4097 in each directory does not distinguish `aaaaaa` from a replacement
+named `xaaaaa`. Both VM harnesses retain the upstream count and check the
+names in each directory after both generators have returned, before cleanup.
+
+`Permname.v:final_partition` proves that each word belongs to exactly one
+final-letter group, the assignment used by the four-worker generator.
+`files_row_spec` proves that the checker accepts exactly when both listings
+contain each valid name once and every observed entry is an empty regular
+file with one link. The collector calls `lstat` once per name, without
+following symlinks. Invalid filename bytes cannot introduce trace records.
+A listed name that disappears before `lstat` is a mismatch on this quiescent
+fixture; a failed collector or incomplete trace gives no verdict. This checks
+the final entries, not worker exit status, inode identity or crash durability.
+
+**Mounted evidence (pool-backed FUSE only).** The unmodified upstream row
+passed on arm64 Linux 6.12.115 with the `cffc01ce` release build. Replay it
+with `run-mounted-rows.sh /absolute/path/to/built-xfstests generic/006`.
+On a separate mount the capture-enabled row matched all 4,096 expected
+files in each phase. In a control fixture on TideFS, replacing one file with
+a directory, a symlink, a hard link, or a nonempty file kept the names and
+counts unchanged; the checker rejected all four substitutions.
+
+## Symlink resolution: generic/005
+
+The upstream row touches 50 relative symlinks in a single command and looks
+for at least one `ELOOP` diagnostic. A shallow link can point at the wrong
+regular file without changing that output. Before the row cleans up, both
+TideFS VM harnesses capture each link's `readlink` result and the result of
+following it with `stat`. The comparison uses the device and inode of
+`empty_file`, not its bytes. The last observation is the separate self-link.
+
+`Symlinks.v` proves the exact result for a chain of any length under a given
+traversal budget. `accepts_exact` and `row_shape` characterize the row check:
+there must be **one** limit with a nonempty prefix resolving to the head and
+a nonempty suffix returning `ELOOP`. The cycle must also return `ELOOP`.
+The limit is inferred, not hardcoded. `ENOENT`, a different inode, a wrong
+link target, or a later success beyond the limit is not a pass. A missing or
+malformed trace is a harness failure rather than a filesystem counterexample.
+The capture patch writes a `.part` file and publishes the trace only after the
+collector exits successfully. A failed collector cannot reuse a previous
+trace. The checker also requires a newline after the final self-link record.
+
+`check.sh` compares the packaged OCaml oracle with a fresh extraction and
+runs the probe on a private host fixture (or the `--observe` directory).
+In the guests it supplements, not replaces, upstream `touch`. It verifies
+single-component relative lookup on a stable fixture, not arbitrary POSIX
+paths, update permission, time changes, concurrent rename or kernel liveness.
+
+**Mounted evidence (pool-backed FUSE only).** The unmodified upstream row
+passed on arm64 Linux 6.12.115 with the `cffc01ce` release build. To repeat
+it on the guest described above, run:
+
+```sh
+proofs/xfstests/run-mounted-rows.sh /absolute/path/to/built-xfstests generic/005
+```
+
+Use a `touch` whose C-locale `ELOOP` diagnostic contains `Too many levels of
+symbolic links`. The Alpine musl-linked `touch` printed `Symbolic link loop`
+on both tmpfs and TideFS; the unchanged upstream row failed with that wording
+and passed with glibc-linked GNU `touch`. No diagnostic was filtered.
+Separately, on the capture-enabled row, all 51 observations matched the model:
+the first 40 links resolved to `empty_file`, the remaining ten and the
+self-link returned `ELOOP`. This is the cutoff observed in that guest, not a
+constant assumed by the proof. A collector that wrote the same complete trace
+but exited unsuccessfully left no final trace for the harness to credit.
+
+## Timestamp observations: generic/003
+
+Both VM harnesses require `generic/003.atime` before crediting a successful
+row. At each of the pinned row's 20 stat sites, `observe_atime.py` opens the
+path with `O_PATH|O_NOFOLLOW`. It looks up that descriptor's mount ID in
+`/proc/self/mountinfo`, checks the scratch mountpoint, source and filesystem
+type, and runs GNU `stat` on the same descriptor. The row compares the three
+returned UTC timestamps as usual. A failed collector invalidates the trace;
+the row can still finish using ordinary `stat`. A skip remains a skip.
+
+Unchanged timestamps do not prove that a read succeeded. The patched row
+records each of its seven file reads (`cat`) and one directory listing (`ls`)
+only after the command exits successfully. The decoder associates each receipt
+with the next stat sample; the extracted oracle checks the command, path and
+position. A failed access or a legacy
+stat-only trace is inconclusive, even if all the timestamps match. These
+receipts establish command completion, not the contents returned by `cat` or
+`ls`.
+
+`tidefs-check-atime TRACE FSTYP SCRATCH_DEV` also checks every stat record against
+the guest's configured filesystem and scratch source. `Atime.v:on_scratch_exact`
+requires all 20 samples in path and policy order: 3 relatime, 6 nodiratime,
+5 noatime, 4 strictatime, then 2 read-only strictatime. Missing or wrong
+mount evidence is inconclusive (exit 2), even if the timestamps are wrong.
+There is a separate diagnostic (exit 3) when all timestamps match and only
+the final two samples show `ro,noatime` instead of `ro,strictatime`. The
+FUSE carrier deliberately suppresses kernel atime on read-only mounts.
+Neither guest credits this substitution as a pass: unchanged timestamps
+under `noatime` cannot demonstrate strictatime behavior on a read-only mount.
+Only on a complete sequence can a wrong field change in one of the 13
+comparisons count as a filesystem mismatch (exit 1). The checker compares
+the full nanosecond strings; it does not measure clock accuracy.
+
+`check.sh` regenerates the extracted oracle and compares it byte for byte.
+The collector, procfs, stat, decoder and OCaml toolchain remain trusted. The
+mount flags are sampled at the stat sites, not monitored continuously; the
+trace does not establish inode continuity across remounts or crash persistence.
+Host controls cover the verdicts and capture failure, not a mounted pass of
+`generic/003`. The plan excludes the exfat and Btrfs-only branches.
+
+Separately, the model's `read_time` follows Linux v7.0 `fs/inode.c`
+(`relatime_need_update`, `atime_needs_update`, `touch_atime`) for the row's
+ordinary mapped inodes. The model assumes a successful update when eligible
+and uses time already rounded to filesystem precision. It proves read-only
+suppression, directory suppression and the conditions for the second
+relatime read to preserve the first result. It does not imply a TideFS
+frontend supports strictatime or even accepts the required remounts.
+
+## When a focused upstream row counts as passed
+
+Before a kernel-guest row clears the test tree, the harness checks that the
+open directory is the root of the selected TideFS block device. It refuses
+foreign, stacked, or nested mounts. If xfstests left the test mount absent,
+the harness may restore it; it does not mount over an unverified filesystem.
+Cleanup stays on the verified directory's mount ID. A failed cleanup stops
+the queue. These checks cover guest preparation, not the behavior of TideFS
+during the row or concurrent administrative changes to the mount namespace.
+
+For standalone K7 range probes, the mount guard passes its open pool directory
+to the probe. The probe creates and removes its fixtures relative to that
+descriptor, so replacing `/mnt/tidefs` cannot redirect those operations. Before
+reporting either a pass or a product mismatch, the guard checks that the name
+still refers to the same directory and mount ID and that the mount table still
+matches the selected pool. A failed recheck is a harness failure. These checks
+do not rule out a temporary mount change that was reversed before the recheck.
+
+An xfstests row that the kernel cannot run can still produce `Passed all 1 tests`: the pinned `check` counts attempts, not just passes. `RowRun.v` models
+`_stash_test_status` and `_wrapup` in v2023.05.14 (`33144e06`). `pass_exact`
+proves that a zero exit and the exact records `Ran: REQUESTED_ROW`, `Passed
+all 1 tests` correspond to one uninterrupted, passing attempt of that row.
+The theorem ranges over arbitrary lists of attempted rows. An expunged row
+makes no attempt; an interrupted, skipped, failed or second attempt cannot
+satisfy the predicate. The model assumes the runner reports the real outcomes.
+
+`skip_exact` proves the corresponding rule for a skip: the same row must
+appear in both `Ran:` and `Not run:`, followed by `Passed all 1 tests`, with
+a zero exit. Both VM drivers also require a nonempty `.notrun` reason for
+that row before reporting `skip` or `unsupported`. A reason file alone
+cannot turn an interrupted or failed check into a skip. The reason is the
+runner's explanation, not proof that TideFS lacks the feature.
+
+Both VM harnesses apply the check to a fresh per-row `check.log`, not the test
+body's stdout, `.full` diagnostics, or a previous invocation's result. The
+shared awk decoder is for this pin's **single, unsectioned** output (blank
+line, date, summary). `check.sh` compares the decoder with the extracted model
+on skip, timeout-marker, wrong-row, multiple-row and incomplete histories. New
+formats are not accepted by default. `failure_exact` covers the converse case:
+exit 1 and the exact `Ran`, `Failures`, and `Failed 1 of 1 tests` records
+identify a single uninterrupted failed attempt of the requested row in the
+model. The shared awk script checks the records; the caller checks the exit
+status and any artifacts. A failed attempt alone is not evidence that a
+filesystem operation contradicted its model. This checks how a harness credits a row;
+it neither runs xfstests nor proves the filesystem operations behind the row.
+
+For FUSE, `report_pass_exact` also proves that the reduced report passes an
+operation exactly when it has at least one verdict and every verdict for that
+operation passed. An unrelated operation cannot change it. The host decoder
+reads complete marked guest records, keys by the entire operation name, and
+derives the counters and JSON from the same reduced rows. The comparison
+covers all ordered pairs of verdicts and misleading unmarked diagnostics.
+This serial protocol assumes a cooperating guest and is not authentication.

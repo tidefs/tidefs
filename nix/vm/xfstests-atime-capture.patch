@@ -1,0 +1,87 @@
+--- a/tests/generic/003
++++ b/tests/generic/003
+@@ -32,3 +32,32 @@
+ _stat() {
+-	stat -c "%x;%y;%z" $1
++	if [ "${TIDEFS_CAPTURE_ATIME:-0}" = 1 ]; then
++		local record
++		if [ -f "$seqres.atime.part" ]; then
++			if record=$("$here/src/tidefs-observe-atime" "$FSTYP" "$SCRATCH_DEV" "$SCRATCH_MNT" "$1" 2>> "$seqres.full"); then
++				printf '%s\n' "$record" >> "$seqres.atime.part" || rm -f -- "$seqres.atime.part"
++				printf '%s\n' "${record##*$'\t'}"
++				return
++			fi
++			# _stat runs in a subshell. Invalidate the whole capture, but
++			# let upstream finish its own timestamp comparison.
++			rm -f -- "$seqres.atime.part"
++		fi
++		LC_ALL=C TZ=UTC0 stat -c '%x;%y;%z' -- "$1"
++	else
++		stat -c "%x;%y;%z" $1
++	fi
++}
++
++# Timestamp equality alone cannot witness that a read or readdir succeeded.
++_tidefs_atime_access() {
++	local rc=0
++	"$@" || rc=$?
++	if [ "${TIDEFS_CAPTURE_ATIME:-0}" = 1 ] && [ -f "$seqres.atime.part" ]; then
++		if [ "$rc" = 0 ]; then
++			printf 'access\t%s\t%s\n' "$1" "${2#"$SCRATCH_MNT"/}" >> "$seqres.atime.part" || rm -f -- "$seqres.atime.part"
++		else
++			rm -f -- "$seqres.atime.part"
++		fi
++	fi
++	return "$rc"
+ }
+@@ -58,2 +87,7 @@
+
++if [ "${TIDEFS_CAPTURE_ATIME:-0}" = 1 ]; then
++	rm -f -- "$seqres.atime" "$seqres.atime.part" || _fail "cannot clear atime capture"
++	: > "$seqres.atime.part" || _fail "cannot start atime capture"
++fi
++
+ _scratch_mkfs >> $seqres.full 2>&1 || _fail "mkfs failed"
+@@ -74,3 +108,3 @@
+ sleep $access_delay
+-cat $TPATH/dir1/file1 > /dev/null
++_tidefs_atime_access cat $TPATH/dir1/file1 > /dev/null
+ file1_stat_after_first_access=`_stat $TPATH/dir1/file1`
+@@ -81,3 +115,3 @@
+ sleep $access_delay
+-cat $TPATH/dir1/file1 > /dev/null
++_tidefs_atime_access cat $TPATH/dir1/file1 > /dev/null
+ file1_stat_after_second_access=`_stat $TPATH/dir1/file1`
+@@ -104,3 +138,3 @@
+ sleep $access_delay
+-cat $TPATH/dir2/file2 > /dev/null
++_tidefs_atime_access cat $TPATH/dir2/file2 > /dev/null
+ file2_stat_after_first_access=`_stat $TPATH/dir2/file2`
+@@ -117,3 +151,3 @@
+ sleep 1
+-cat $TPATH/dir2/file3 > /dev/null
++_tidefs_atime_access cat $TPATH/dir2/file3 > /dev/null
+ file3_stat_after_first_access=`_stat $TPATH/dir2/file3`
+@@ -142,3 +176,3 @@
+ _scratch_cycle_mount "strictatime"
+-cat $TPATH/dir2/file3 > /dev/null
++_tidefs_atime_access cat $TPATH/dir2/file3 > /dev/null
+ file3_stat_after_second_access=`_stat $TPATH/dir2/file3`
+@@ -147,3 +181,3 @@
+ sleep $access_delay
+-cat $TPATH/dir2/file3 > /dev/null
++_tidefs_atime_access cat $TPATH/dir2/file3 > /dev/null
+ file3_stat_after_third_access=`_stat $TPATH/dir2/file3`
+@@ -175,4 +209,4 @@
+ _scratch_cycle_mount "ro,strictatime"
+-ls $TPATH/dir2 > /dev/null
+-cat $TPATH/dir2/file3 > /dev/null
++_tidefs_atime_access ls $TPATH/dir2 > /dev/null
++_tidefs_atime_access cat $TPATH/dir2/file3 > /dev/null
+ dir2_stat_after_ro_mount=`_stat $TPATH/dir2`
+@@ -186,2 +220,5 @@
+ _scratch_unmount
++if [ "${TIDEFS_CAPTURE_ATIME:-0}" = 1 ] && [ -f "$seqres.atime.part" ]; then
++	mv -f -- "$seqres.atime.part" "$seqres.atime" || _fail "cannot publish atime capture"
++fi
+ echo "Silence is golden"

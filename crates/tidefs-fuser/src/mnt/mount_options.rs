@@ -53,6 +53,9 @@ pub enum MountOption {
     StrictAtime,
     /// Don't update inode access time
     NoAtime,
+    /// Suppress directory access-time updates independently of the inode atime policy.
+    #[cfg(target_os = "linux")]
+    NoDirAtime,
     /// All modifications to directories will be done synchronously
     DirSync,
     /// All I/O will be done synchronously
@@ -70,15 +73,20 @@ pub(crate) fn is_driver_mount_option(option: &MountOption) -> bool {
     !matches!(option, MountOption::WritebackCache)
 }
 
+fn is_atime_mount_option(option: &MountOption) -> bool {
+    match option {
+        MountOption::Atime
+        | MountOption::Relatime
+        | MountOption::StrictAtime
+        | MountOption::NoAtime => true,
+        #[cfg(target_os = "linux")]
+        MountOption::NoDirAtime => true,
+        _ => false,
+    }
+}
+
 pub(crate) fn is_fusermount_mount_option(option: &MountOption) -> bool {
-    is_driver_mount_option(option)
-        && !matches!(
-            option,
-            MountOption::Atime
-                | MountOption::Relatime
-                | MountOption::StrictAtime
-                | MountOption::NoAtime
-        )
+    is_driver_mount_option(option) && !is_atime_mount_option(option)
 }
 
 #[derive(PartialEq)]
@@ -107,6 +115,8 @@ pub(crate) fn option_group(option: &MountOption) -> MountOptionGroup {
         MountOption::Relatime => MountOptionGroup::KernelFlag,
         MountOption::StrictAtime => MountOptionGroup::KernelFlag,
         MountOption::NoAtime => MountOptionGroup::KernelFlag,
+        #[cfg(target_os = "linux")]
+        MountOption::NoDirAtime => MountOptionGroup::KernelFlag,
         MountOption::DirSync => MountOptionGroup::KernelFlag,
         MountOption::Sync => MountOptionGroup::KernelFlag,
         MountOption::Async => MountOptionGroup::KernelFlag,
@@ -131,6 +141,7 @@ pub(crate) fn option_to_flag(option: &MountOption) -> libc::c_ulong {
         MountOption::Relatime => libc::MS_RELATIME,
         MountOption::StrictAtime => libc::MS_STRICTATIME,
         MountOption::NoAtime => libc::MS_NOATIME,
+        MountOption::NoDirAtime => libc::MS_NODIRATIME,
         MountOption::Async => 0,
         MountOption::Sync => libc::MS_SYNCHRONOUS,
         MountOption::DirSync => libc::MS_DIRSYNC,
@@ -161,16 +172,7 @@ pub(crate) fn option_to_flag(option: &MountOption) -> libc::c_int {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn atime_remount_flags(options: &[MountOption]) -> Option<libc::c_ulong> {
-    let needs_remount = options.iter().any(|option| {
-        matches!(
-            option,
-            MountOption::Atime
-                | MountOption::Relatime
-                | MountOption::NoAtime
-                | MountOption::StrictAtime
-        )
-    });
-    if !needs_remount {
+    if !options.iter().any(is_atime_mount_option) {
         return None;
     }
 
@@ -242,6 +244,8 @@ fn conflicts_with(option: &MountOption) -> Vec<MountOption> {
             MountOption::Relatime,
             MountOption::StrictAtime,
         ],
+        #[cfg(target_os = "linux")]
+        MountOption::NoDirAtime => vec![],
         MountOption::DirSync => vec![],
         MountOption::Sync => vec![MountOption::Async],
         MountOption::Async => vec![MountOption::Sync],
@@ -273,6 +277,8 @@ pub fn option_to_string(option: &MountOption) -> String {
         MountOption::Relatime => "relatime".to_string(),
         MountOption::StrictAtime => "strictatime".to_string(),
         MountOption::NoAtime => "noatime".to_string(),
+        #[cfg(target_os = "linux")]
+        MountOption::NoDirAtime => "nodiratime".to_string(),
         MountOption::DirSync => "dirsync".to_string(),
         MountOption::Sync => "sync".to_string(),
         MountOption::Async => "async".to_string(),
@@ -284,6 +290,31 @@ pub fn option_to_string(option: &MountOption) -> String {
 mod test {
 
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nodiratime_is_an_independent_linux_mount_flag() {
+        use MountOption::*;
+        assert_eq!(option_to_flag(&NoDirAtime), libc::MS_NODIRATIME);
+        assert!(!is_fusermount_mount_option(&NoDirAtime));
+        let defaults = libc::MS_REMOUNT | libc::MS_NODEV | libc::MS_NOSUID;
+        assert_eq!(
+            atime_remount_flags(&[NoDirAtime]),
+            Some(defaults | libc::MS_NODIRATIME)
+        );
+        for (policy, bit) in [
+            (Relatime, libc::MS_RELATIME),
+            (StrictAtime, libc::MS_STRICTATIME),
+            (NoAtime, libc::MS_NOATIME),
+        ] {
+            let options = [RO, policy, NoDirAtime];
+            check_option_conflicts(&options).unwrap();
+            assert_eq!(
+                atime_remount_flags(&options),
+                Some(defaults | libc::MS_RDONLY | bit | libc::MS_NODIRATIME)
+            );
+        }
+    }
 
     #[test]
     fn option_checking() {

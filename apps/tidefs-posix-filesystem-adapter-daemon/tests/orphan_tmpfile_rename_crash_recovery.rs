@@ -23,10 +23,6 @@ use std::path::Path;
 
 use tidefs_validation::mount_harness::MountHarness;
 
-// ── O_TMPFILE flag ──────────────────────────────────────────────────────
-
-const O_TMPFILE: libc::c_int = 0o20200000;
-
 // ── helpers ─────────────────────────────────────────────────────────────
 
 /// Try to create a MountHarness; skip test gracefully if daemon not available.
@@ -52,7 +48,7 @@ fn open_tmpfile(dir: &Path) -> io::Result<i32> {
         libc::openat(
             libc::AT_FDCWD,
             dir_c.as_ptr(),
-            O_TMPFILE | libc::O_RDWR,
+            libc::O_TMPFILE | libc::O_RDWR,
             0o600,
         )
     };
@@ -169,14 +165,11 @@ fn tmpfile_create_crash_reclaim() {
 
 // ── test 2: O_TMPFILE write+fsync, crash, verify orphan reclaimed ───────
 
-/// Create a tmpfile, write and fsync data, crash, remount. The tmpfile
-/// data must be reclaimed as part of orphan cleanup.
+/// A synced anonymous file must remain unnamed after a crash and remount,
+/// and the filesystem must still accept a new file.
 #[test]
 fn tmpfile_fsync_crash_reclaim() {
-    let mut harness = match mount_or_skip() {
-        Some(h) => h,
-        None => return,
-    };
+    let mut harness = MountHarness::new_or_fail("tmpfile_fsync_crash_reclaim");
 
     harness.mkdir("tmpdir").expect("mkdir tmpdir");
     let dir_path = harness.mount_path().join("tmpdir");
@@ -294,14 +287,63 @@ fn tmpfile_close_before_crash_no_orphan() {
 
 // ── test 5: rename then crash — verify target survives ──────────────────
 
-/// Create a file, rename it, fsync, crash, remount. The renamed file must
-/// survive at the new path and the old path must be gone.
+fn check_recovered_rename(root: &Path, expected: &[u8]) -> io::Result<()> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    match fs::symlink_metadata(root.join("old_name.txt")) {
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => (),
+        Err(e) => return Err(e),
+        Ok(_) => return Err(io::Error::other("old_name.txt survived the rename")),
+    }
+
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(root.join("new_name.txt"))?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("new_name.txt is not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(expected.len() as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes != expected {
+        return Err(io::Error::other("new_name.txt has the wrong contents"));
+    }
+    Ok(())
+}
+
+/// A control for the recovery assertions, not a mounted crash test.
+#[test]
+fn rename_check_rejects_symlink_substitutions() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let old = root.join("old_name.txt");
+    let new = root.join("new_name.txt");
+    fs::write(&old, b"payload").unwrap();
+    fs::rename(&old, &new).unwrap();
+    check_recovered_rename(root, b"payload").unwrap();
+
+    symlink("missing", &old).unwrap();
+    assert!(check_recovered_rename(root, b"payload").is_err());
+    fs::remove_file(old).unwrap();
+
+    fs::rename(&new, root.join("other")).unwrap();
+    symlink("other", &new).unwrap();
+    assert_eq!(
+        check_recovered_rename(root, b"payload")
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::ELOOP)
+    );
+}
+
+/// Recover a rename whose file contents and parent directory were synced.
 #[test]
 fn rename_then_crash_target_survives() {
-    let mut harness = match mount_or_skip() {
-        Some(h) => h,
-        None => return,
-    };
+    let mut harness = MountHarness::new_or_fail("rename_then_crash_target_survives");
 
     let data = b"rename crash recovery test data\n";
 
@@ -311,6 +353,7 @@ fn rename_then_crash_target_survives() {
     harness
         .fsync_file("old_name.txt")
         .expect("fsync old_name.txt");
+    harness.fsync_file(".").expect("fsync parent before rename");
 
     harness
         .rename("old_name.txt", "new_name.txt")
@@ -318,20 +361,11 @@ fn rename_then_crash_target_survives() {
     harness
         .fsync_file("new_name.txt")
         .expect("fsync new_name.txt");
+    harness.fsync_file(".").expect("fsync parent after rename");
 
     harness.crash_and_remount().expect("crash_and_remount");
 
-    // Old path must not exist.
-    assert!(
-        !harness.exists("old_name.txt"),
-        "old path must be gone after rename+crash"
-    );
-
-    // New path must exist with correct data.
-    let read_back = harness
-        .read_file("new_name.txt")
-        .expect("read new_name.txt after crash");
-    assert_eq!(read_back, data, "renamed file content mismatch after crash");
+    check_recovered_rename(harness.mount_path(), data).expect("check rename after crash");
 }
 
 // ── test 6: rename without fsync, crash — verify consistency ────────────
@@ -653,16 +687,11 @@ fn rename_chain_crash_recovery() {
 
 // ── test 12: orphan insert -> crash -> replay -> reclaim full pipeline ───
 
-/// Full pipeline test: create a file with O_TMPFILE, write data, crash,
-/// remount (triggers orphan replay + watermark advance), verify the
-/// orphan was reclaimed and a new file can be created with the same
-/// backing storage.
+/// Crash with a synced anonymous file open. Check namespace visibility and
+/// a new write in the same directory after remount, not allocator accounting.
 #[test]
 fn tmpfile_full_pipeline_orphan_reclaim() {
-    let mut harness = match mount_or_skip() {
-        Some(h) => h,
-        None => return,
-    };
+    let mut harness = MountHarness::new_or_fail("tmpfile_full_pipeline_orphan_reclaim");
 
     harness.mkdir("pipeline_dir").expect("mkdir pipeline_dir");
     let dir_path = harness.mount_path().join("pipeline_dir");
@@ -671,17 +700,10 @@ fn tmpfile_full_pipeline_orphan_reclaim() {
     let fd = open_tmpfile(&dir_path).expect("O_TMPFILE openat");
     write_fd(fd, b"pipeline tmpfile data\n").expect("write tmpfile");
     fsync_fd(fd).expect("fsync tmpfile");
-    // Crash: orphan is in the index, data on disk.
-
     // Phase 2: Crash (SIGKILL daemon).
     harness.crash_and_remount().expect("crash_and_remount");
 
-    // Phase 3: Remount triggers:
-    //   - orphan replay from persistent index
-    //   - watermark advancement
-    //   - orphan reclamation
-
-    // Verify pipeline_dir is empty (orphan reclaimed).
+    // Phase 3: No directory entry appeared for the anonymous file.
     let entries = harness
         .readdir("pipeline_dir")
         .expect("readdir pipeline_dir");
@@ -690,8 +712,7 @@ fn tmpfile_full_pipeline_orphan_reclaim() {
         "pipeline_dir must be empty after full orphan reclaim pipeline"
     );
 
-    // Phase 4: Filesystem must accept new operations, proving reclaim
-    // released all resources.
+    // Phase 4: The recovered directory still accepts new files.
     harness
         .create_file("pipeline_dir/post_reclaim.txt", b"reclaimed successfully\n")
         .expect("create after full pipeline reclaim");

@@ -51,8 +51,7 @@ impl<E: VfsEngine> KmodPosixVfs<E> {
     ///
     /// - `EINVAL`: `whence` is not a recognised value, or the resulting
     ///   offset would overflow i64, or offset is negative.
-    /// - `ENXIO`: `SEEK_DATA` was requested but no data extent exists at
-    ///   or beyond `offset`.
+    /// - `ENXIO`: sparse seek starts at or beyond EOF, or no data remains for `SEEK_DATA`.
     /// - `EBADF`: the file handle is not valid.
     /// - Errors surfaced by `getattr` or `data_ranges`.
     pub fn llseek(
@@ -80,51 +79,65 @@ impl<E: VfsEngine> KmodPosixVfs<E> {
                 }
                 Ok(target.min(file_size))
             }
-            SEEK_DATA => {
-                let uoff = u64::try_from(offset).map_err(|_| Errno::EINVAL)?;
-                let remaining = u64::MAX - uoff;
-                let ranges = self.engine.data_ranges(fh, uoff, remaining, ctx)?;
-                Self::seek_data_from_ranges(&ranges, uoff).map(|v| v as i64)
-            }
-            SEEK_HOLE => {
-                let uoff = u64::try_from(offset).map_err(|_| Errno::EINVAL)?;
-                let remaining = u64::MAX - uoff;
-                let ranges = self.engine.data_ranges(fh, uoff, remaining, ctx)?;
-                let attr = self.engine.getattr(fh.inode_id, Some(fh), ctx)?;
-                let file_size = attr.posix.size;
-                Ok(Self::seek_hole_from_ranges(&ranges, uoff, file_size) as i64)
-            }
+            SEEK_DATA | SEEK_HOLE => resolve_sparse_seek(&self.engine, fh, offset, whence, ctx),
             _ => Err(Errno::EINVAL),
         }
     }
+}
 
-    fn seek_data_from_ranges(ranges: &[LseekDataRange], offset: u64) -> Result<u64, Errno> {
-        for r in ranges {
-            if r.end <= offset {
-                continue;
-            }
-            if r.start <= offset {
-                return Ok(offset);
-            }
-            return Ok(r.start);
-        }
-        Err(Errno::ENXIO)
+/// Resolve an engine-backed sparse seek; the Linux file operation owns f_pos.
+/// EOF is an implicit hole, but a query cannot start there. Do not query
+/// backing reservations beyond the readable file.
+pub(crate) fn resolve_sparse_seek<E: VfsEngine>(
+    engine: &E,
+    fh: &tidefs_kmod_bridge::kernel_types::EngineFileHandle,
+    offset: i64,
+    whence: u32,
+    ctx: &RequestCtx,
+) -> Result<i64, Errno> {
+    if whence != SEEK_DATA && whence != SEEK_HOLE {
+        return Err(Errno::EINVAL);
     }
+    let start = u64::try_from(offset).map_err(|_| Errno::EINVAL)?;
+    let eof = engine.getattr(fh.inode_id, Some(fh), ctx)?.posix.size;
+    if start >= eof {
+        return Err(Errno::ENXIO);
+    }
+    let ranges = engine.data_ranges(fh, start, eof - start, ctx)?;
+    let target = if whence == SEEK_DATA {
+        seek_data_from_ranges(&ranges, start)?
+    } else {
+        seek_hole_from_ranges(&ranges, start)
+    };
+    i64::try_from(target).map_err(|_| Errno::EOVERFLOW)
+}
 
-    fn seek_hole_from_ranges(ranges: &[LseekDataRange], offset: u64, _file_size: u64) -> u64 {
-        let mut cursor = offset;
-        for r in ranges {
-            if r.end <= cursor {
-                continue;
-            }
-            if r.start <= cursor {
-                cursor = r.end;
-                continue;
-            }
-            return cursor;
+fn seek_data_from_ranges(ranges: &[LseekDataRange], offset: u64) -> Result<u64, Errno> {
+    for r in ranges {
+        if r.end <= offset {
+            continue;
         }
-        cursor
+        if r.start <= offset {
+            return Ok(offset);
+        }
+        return Ok(r.start);
     }
+    Err(Errno::ENXIO)
+}
+
+fn seek_hole_from_ranges(ranges: &[LseekDataRange], offset: u64) -> u64 {
+    let mut cursor = offset;
+    for r in ranges {
+        if r.end <= cursor {
+            continue;
+        }
+        if r.start <= cursor {
+            cursor = r.end;
+            continue;
+        }
+        return cursor;
+    }
+    cursor
 }
 
 #[cfg(test)]
@@ -292,6 +305,7 @@ mod tests {
     fn seek_data_offset_in_extent() {
         let h = fh(10, 1);
         let mut e = MockEngine::new();
+        e.getattr_fn = Box::new(|_, _, _| Ok(attr(16384)));
         e.data_ranges_fn = Box::new(|_, _, _, _| {
             Ok(crate::TideVec::from(
                 [LseekDataRange::new(0, 4096)].as_slice(),
@@ -308,6 +322,7 @@ mod tests {
     fn seek_data_before_first_extent() {
         let h = fh(10, 1);
         let mut e = MockEngine::new();
+        e.getattr_fn = Box::new(|_, _, _| Ok(attr(16384)));
         e.data_ranges_fn = Box::new(|_, _, _, _| {
             Ok(crate::TideVec::from(
                 [LseekDataRange::new(4096, 8192)].as_slice(),
@@ -324,6 +339,7 @@ mod tests {
     fn seek_data_in_gap() {
         let h = fh(10, 1);
         let mut e = MockEngine::new();
+        e.getattr_fn = Box::new(|_, _, _| Ok(attr(16384)));
         e.data_ranges_fn = Box::new(|_, _, _, _| {
             Ok(crate::TideVec::from(
                 [
@@ -344,6 +360,7 @@ mod tests {
     fn seek_data_past_all_extents_enxio() {
         let h = fh(10, 1);
         let mut e = MockEngine::new();
+        e.getattr_fn = Box::new(|_, _, _| Ok(attr(16384)));
         e.data_ranges_fn = Box::new(|_, _, _, _| {
             Ok(crate::TideVec::from(
                 [LseekDataRange::new(0, 4096)].as_slice(),
@@ -358,6 +375,7 @@ mod tests {
     fn seek_data_empty_extent_list() {
         let h = fh(10, 1);
         let mut e = MockEngine::new();
+        e.getattr_fn = Box::new(|_, _, _| Ok(attr(16384)));
         e.data_ranges_fn = Box::new(|_, _, _, _| Ok(crate::TideVec::new()));
         let vfs = KmodPosixVfs::new(e);
         let res = vfs.llseek(&h, 0, SEEK_DATA, 0, &MockEngine::test_ctx());
@@ -368,6 +386,7 @@ mod tests {
     fn seek_data_negative_offset_einval() {
         let h = fh(10, 1);
         let mut e = MockEngine::new();
+        e.getattr_fn = Box::new(|_, _, _| Ok(attr(16384)));
         e.data_ranges_fn = Box::new(|_, _, _, _| {
             Ok(crate::TideVec::from(
                 [LseekDataRange::new(0, 4096)].as_slice(),
@@ -425,7 +444,7 @@ mod tests {
         e.getattr_fn = Box::new(move |_, _, _| Ok(attr(4096)));
         let vfs = KmodPosixVfs::new(e);
         let res = vfs
-            .llseek(&h, 4096, SEEK_HOLE, 0, &MockEngine::test_ctx())
+            .llseek(&h, 4095, SEEK_HOLE, 0, &MockEngine::test_ctx())
             .unwrap();
         assert_eq!(res, 4096);
     }
@@ -452,33 +471,41 @@ mod tests {
     }
 
     #[test]
-    fn seek_hole_past_eof() {
-        let h = fh(10, 1);
+    fn sparse_seek_above_u32_uses_only_readable_range() {
+        let hi = 1u64 << 32;
         let mut e = MockEngine::new();
-        e.data_ranges_fn = Box::new(|_, _, _, _| {
+        e.getattr_fn = Box::new(move |_, _, _| Ok(attr(hi + 2)));
+        e.data_ranges_fn = Box::new(move |_, offset, len, _| {
+            assert_eq!((offset, len), (hi, 2));
             Ok(crate::TideVec::from(
-                [LseekDataRange::new(0, 4096)].as_slice(),
+                [LseekDataRange::new(hi + 1, hi + 2)].as_slice(),
             ))
         });
-        e.getattr_fn = Box::new(move |_, _, _| Ok(attr(4096)));
         let vfs = KmodPosixVfs::new(e);
-        let res = vfs
-            .llseek(&h, 8192, SEEK_HOLE, 0, &MockEngine::test_ctx())
-            .unwrap();
-        assert_eq!(res, 8192);
+        for (whence, want) in [(SEEK_DATA, hi + 1), (SEEK_HOLE, hi)] {
+            assert_eq!(
+                vfs.llseek(&fh(10, 1), hi as i64, whence, 7, &MockEngine::test_ctx()),
+                Ok(want as i64)
+            );
+        }
     }
 
     #[test]
-    fn seek_hole_empty_file_all_hole() {
-        let h = fh(10, 1);
-        let mut e = MockEngine::new();
-        e.data_ranges_fn = Box::new(|_, _, _, _| Ok(crate::TideVec::new()));
-        e.getattr_fn = Box::new(move |_, _, _| Ok(attr(0)));
-        let vfs = KmodPosixVfs::new(e);
-        let res = vfs
-            .llseek(&h, 0, SEEK_HOLE, 0, &MockEngine::test_ctx())
-            .unwrap();
-        assert_eq!(res, 0);
+    fn sparse_seek_cannot_start_at_or_past_eof() {
+        for size in [0, 4096] {
+            let mut e = MockEngine::new();
+            e.getattr_fn = Box::new(move |_, _, _| Ok(attr(size)));
+            e.data_ranges_fn = Box::new(|_, _, _, _| panic!("must not query past EOF"));
+            let vfs = KmodPosixVfs::new(e);
+            for offset in [size as i64, size as i64 + 1] {
+                for whence in [SEEK_DATA, SEEK_HOLE] {
+                    assert_eq!(
+                        vfs.llseek(&fh(10, 1), offset, whence, 0, &MockEngine::test_ctx()),
+                        Err(Errno::ENXIO)
+                    );
+                }
+            }
+        }
     }
 
     // Bad whence
@@ -494,10 +521,7 @@ mod tests {
     // Internal helper unit tests
     #[test]
     fn seek_data_no_ranges() {
-        assert_eq!(
-            KmodPosixVfs::<MockEngine>::seek_data_from_ranges(&[], 0),
-            Err(Errno::ENXIO)
-        );
+        assert_eq!(seek_data_from_ranges(&[], 0), Err(Errno::ENXIO));
     }
 
     #[test]
@@ -506,10 +530,7 @@ mod tests {
             LseekDataRange::new(0, 4096),
             LseekDataRange::new(8192, 12288),
         ];
-        assert_eq!(
-            KmodPosixVfs::<MockEngine>::seek_data_from_ranges(ranges, 2048),
-            Ok(2048)
-        );
+        assert_eq!(seek_data_from_ranges(ranges, 2048), Ok(2048));
     }
 
     #[test]
@@ -518,10 +539,7 @@ mod tests {
             LseekDataRange::new(0, 4096),
             LseekDataRange::new(8192, 12288),
         ];
-        assert_eq!(
-            KmodPosixVfs::<MockEngine>::seek_data_from_ranges(ranges, 4096),
-            Ok(8192)
-        );
+        assert_eq!(seek_data_from_ranges(ranges, 4096), Ok(8192));
     }
 
     #[test]
@@ -530,26 +548,17 @@ mod tests {
             LseekDataRange::new(0, 4096),
             LseekDataRange::new(8192, 12288),
         ];
-        assert_eq!(
-            KmodPosixVfs::<MockEngine>::seek_hole_from_ranges(ranges, 5000, 16384),
-            5000
-        );
+        assert_eq!(seek_hole_from_ranges(ranges, 5000), 5000);
     }
 
     #[test]
     fn seek_hole_no_data_ranges() {
-        assert_eq!(
-            KmodPosixVfs::<MockEngine>::seek_hole_from_ranges(&[], 100, 4096),
-            100
-        );
+        assert_eq!(seek_hole_from_ranges(&[], 100), 100);
     }
 
     #[test]
     fn seek_hole_all_data_no_hole() {
         let ranges = &[LseekDataRange::new(0, 4096)];
-        assert_eq!(
-            KmodPosixVfs::<MockEngine>::seek_hole_from_ranges(ranges, 0, 4096),
-            4096
-        );
+        assert_eq!(seek_hole_from_ranges(ranges, 0), 4096);
     }
 }

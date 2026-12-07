@@ -24,6 +24,7 @@
  */
 
 #include <linux/errno.h>
+#include <linux/align.h>
 #include <linux/fiemap.h>
 #include <linux/fs.h>
 #include <linux/fs_context.h>
@@ -400,12 +401,11 @@ int tidefs_posix_vfs_engine_fsync(
 	int datasync);
 
 /* Engine-backed llseek bridge for SEEK_DATA/SEEK_HOLE. */
-int tidefs_posix_vfs_engine_llseek(
+s64 tidefs_posix_vfs_engine_llseek(
 	u64 fh_ino,
 	u64 fh_id,
 	s64 offset,
-	u32 whence,
-	s64 current_pos);
+	u32 whence);
 
 /* Engine-backed fallocate bridge (#6642). */
 int tidefs_posix_vfs_engine_fallocate(
@@ -3809,6 +3809,10 @@ static int tidefs_posix_vfs_file_open(struct inode *inode, struct file *file)
 		ofs->engine_backed = true;
 		file->private_data = ofs;
 
+		/* Direct I/O is handled by the file iterators, not by a_ops. */
+		if (S_ISREG(inode->i_mode))
+			file->f_mode |= FMODE_CAN_ODIRECT;
+
 		/* O_TRUNC size reset is now handled by the engine on open;
 		 * the C fixed-table data_len reset is only needed for the
 		 * bootstrap path below. */
@@ -3970,6 +3974,62 @@ static ssize_t tidefs_posix_vfs_file_read_into(struct file *file,
 }
 
 
+/* Inclusive endpoint for a nonempty page-cache range at a nonnegative offset.
+ * Clamp the length before adding so even the last representable byte is safe.
+ */
+static loff_t tidefs_posix_vfs_last_byte(loff_t pos, size_t len)
+{
+	return pos + (loff_t)min_t(u64, len - 1, LLONG_MAX - pos);
+}
+
+/* Read through the engine rather than the page cache. The iterator and
+ * ki_pos advance together: even a later error must return the copied prefix.
+ * The caller owns activation and access-time accounting. */
+static ssize_t tidefs_posix_vfs_file_direct_engine_read(
+	struct kiocb *iocb, struct iov_iter *to,
+	struct tidefs_posix_vfs_open_file_state *ofs)
+{
+	struct inode *inode = file_inode(iocb->ki_filp);
+	size_t requested = iov_iter_count(to);
+	ssize_t total = 0;
+	int ret;
+
+	if (!requested)
+		return 0;
+	ret = filemap_write_and_wait_range(inode->i_mapping, iocb->ki_pos,
+		tidefs_posix_vfs_last_byte(iocb->ki_pos, requested));
+	if (ret < 0)
+		return ret;
+
+	while (iov_iter_count(to)) {
+		size_t chunk = min_t(size_t, iov_iter_count(to), 131072);
+		size_t copied;
+		unsigned char *kbuf;
+
+		chunk = min_t(u64, chunk, LLONG_MAX - iocb->ki_pos);
+		if (!chunk)
+			return total;
+		kbuf = kmalloc(chunk, GFP_KERNEL);
+		if (!kbuf)
+			return total ? total : -ENOMEM;
+		ret = tidefs_posix_vfs_engine_read(ofs->fh_ino, ofs->fh_id,
+			(u64)iocb->ki_pos, kbuf, (u32)chunk);
+		if (ret > (int)chunk)
+			ret = -EIO;
+		if (ret <= 0) {
+			kfree(kbuf);
+			return total ? total : ret;
+		}
+		copied = copy_to_iter(kbuf, (size_t)ret, to);
+		kfree(kbuf);
+		iocb->ki_pos += copied;
+		total += copied;
+		if (copied < (size_t)ret)
+			return total ? total : -EFAULT;
+	}
+	return total;
+}
+
 /*
  * read_iter -- vectored read through iov_iter (K7-IOVEC-001).
  *
@@ -4004,6 +4064,7 @@ static ssize_t tidefs_posix_vfs_file_read_iter(struct kiocb *iocb,
 		struct tidefs_posix_vfs_mount *ctx = inode->i_sb->s_fs_info;
 		struct timespec64 old_atime = inode_get_atime(inode);
 		size_t requested = iov_iter_count(to);
+		ssize_t read_ret;
 		int ret;
 
 		if (ctx && ctx->engine_backed) {
@@ -4012,9 +4073,11 @@ static ssize_t tidefs_posix_vfs_file_read_iter(struct kiocb *iocb,
 				return ret;
 		}
 
-		if (!(iocb->ki_flags & IOCB_DIRECT)) {
-			ssize_t read_ret;
-
+		if (iocb->ki_flags & IOCB_DIRECT) {
+			read_ret = tidefs_posix_vfs_file_direct_engine_read(iocb, to, ofs);
+			if (read_ret > 0)
+				file_accessed(file);
+		} else {
 			if (requested > 0) {
 				u64 fence_generation;
 
@@ -4044,71 +4107,15 @@ static ssize_t tidefs_posix_vfs_file_read_iter(struct kiocb *iocb,
 			} else {
 				read_ret = generic_file_read_iter(iocb, to);
 			}
-			if (read_ret > 0) {
-				struct timespec64 new_atime;
-
-				new_atime = inode_get_atime(inode);
-				if (!timespec64_equal(&old_atime, &new_atime))
-					tidefs_posix_vfs_persist_inode_times_best_effort(
-						inode, TIDEFS_POSIX_VFS_FATTR_ATIME);
-			}
-			return read_ret;
 		}
+		if (read_ret > 0) {
+			struct timespec64 new_atime = inode_get_atime(inode);
 
-		if (requested > 0) {
-			loff_t end = pos + (loff_t)requested - 1;
-			int wb_ret;
-
-			if (end < pos)
-				end = LLONG_MAX;
-			wb_ret = filemap_write_and_wait_range(
-				inode->i_mapping, pos, end);
-			if (wb_ret < 0)
-				return wb_ret;
-		}
-
-		while (iov_iter_count(to) > 0) {
-			size_t chunk;
-			unsigned char *kbuf;
-
-			chunk = min_t(size_t, iov_iter_count(to), 131072);
-			kbuf = kmalloc(chunk, GFP_KERNEL);
-			if (!kbuf)
-				return total > 0 ? total : -ENOMEM;
-
-			ret = tidefs_posix_vfs_engine_read(
-				ofs->fh_ino, ofs->fh_id,
-				(u64)pos, kbuf, (u32)chunk);
-			if (ret < 0) {
-				kfree(kbuf);
-				return total > 0 ? total : ret;
-			}
-			if (ret == 0) {
-				kfree(kbuf);
-				break; /* EOF */
-			}
-
-			{
-				size_t copied = copy_to_iter(kbuf, (size_t)ret, to);
-				kfree(kbuf);
-				if (copied == 0)
-					break;
-				pos += (loff_t)copied;
-				total += (ssize_t)copied;
-			}
-		}
-
-		iocb->ki_pos = pos;
-		if (total > 0) {
-			struct timespec64 new_atime;
-
-			file_accessed(file);
-			new_atime = inode_get_atime(inode);
 			if (!timespec64_equal(&old_atime, &new_atime))
 				tidefs_posix_vfs_persist_inode_times_best_effort(
 					inode, TIDEFS_POSIX_VFS_FATTR_ATIME);
 		}
-		return total;
+		return read_ret;
 	}
 
 	/* Bootstrap fixed-table path: read from the C-level inode table.
@@ -4337,10 +4344,7 @@ static int tidefs_posix_vfs_flush_invalidate_pagecache_range(
 	if (!mapping)
 		return 0;
 
-	if ((loff_t)len < 0 || pos > LLONG_MAX - (loff_t)len + 1)
-		end = LLONG_MAX;
-	else
-		end = pos + (loff_t)len - 1;
+	end = tidefs_posix_vfs_last_byte(pos, len);
 
 	flush_start = round_down(pos, PAGE_SIZE);
 	if (end > LLONG_MAX - (PAGE_SIZE - 1))
@@ -4384,10 +4388,7 @@ static int tidefs_posix_vfs_invalidate_pagecache_range(
 	if (!mapping)
 		return 0;
 
-	if ((loff_t)len < 0 || pos > LLONG_MAX - (loff_t)len + 1)
-		end = LLONG_MAX;
-	else
-		end = pos + (loff_t)len - 1;
+	end = tidefs_posix_vfs_last_byte(pos, len);
 
 	start = round_down(pos, PAGE_SIZE);
 	if (end > LLONG_MAX - (PAGE_SIZE - 1))
@@ -4441,16 +4442,16 @@ static ssize_t tidefs_posix_vfs_file_direct_engine_write(
 	struct inode *inode = file_inode(file);
 	struct tidefs_posix_vfs_mount *ctx = inode->i_sb->s_fs_info;
 	struct tidefs_posix_vfs_open_file_state *ofs = file->private_data;
-	loff_t pos = iocb->ki_pos;
+	/* generic_write_checks() chose ki_pos using this request's append flags. */
+	loff_t write_pos = iocb->ki_pos;
 	size_t len = iov_iter_count(from);
 	size_t copied;
 	unsigned char stack_buf[256];
 	unsigned char *kbuf = stack_buf;
 	int ret;
 	ssize_t written;
-	u64 write_pos;
 
-	if (pos < 0)
+	if (write_pos < 0)
 		return -EINVAL;
 	if (!ctx || !ctx->engine_backed)
 		return -EIO;
@@ -4464,13 +4465,8 @@ static ssize_t tidefs_posix_vfs_file_direct_engine_write(
 	if (len == 0)
 		return 0;
 
-	write_pos = pos;
-	if (file->f_flags & O_APPEND)
-		write_pos = i_size_read(inode);
-	if (write_pos > (u64)LLONG_MAX ||
-	    (u64)len > (u64)LLONG_MAX - write_pos) {
+	if (len > (u64)(LLONG_MAX - write_pos))
 		return -EFBIG;
-	}
 
 	ret = file_remove_privs(file);
 	if (ret)
@@ -4479,49 +4475,40 @@ static ssize_t tidefs_posix_vfs_file_direct_engine_write(
 	if (ret)
 		return ret;
 
-	ret = tidefs_posix_vfs_flush_invalidate_pagecache_range(
-		inode, (loff_t)write_pos, len);
-	if (ret)
-		return ret;
-
 	if (len > sizeof(stack_buf)) {
 		kbuf = kmalloc(len, GFP_KERNEL);
 		if (!kbuf)
 			return -ENOMEM;
 	}
+
+	/*
+	 * A source page fault may enter this very mapping. Do not copy user
+	 * bytes while holding the exclusive invalidate lock. The inode lock
+	 * still serializes the append position selected by generic_write_checks.
+	 */
 	copied = copy_from_iter(kbuf, len, from);
-	if (copied == 0) {
-		if (kbuf != stack_buf)
-			kfree(kbuf);
-		return -EFAULT;
+	if (!copied) {
+		written = -EFAULT;
+		goto out_free;
 	}
 
-	ret = tidefs_posix_vfs_engine_write(
+	filemap_invalidate_lock(inode->i_mapping);
+	written = tidefs_posix_vfs_flush_invalidate_pagecache_range(
+		inode, write_pos, copied);
+	if (written)
+		goto out_unlock;
+	written = tidefs_posix_vfs_engine_write(
 		ofs ? ofs->fh_ino : inode->i_ino,
 		ofs ? ofs->fh_id : inode->i_ino,
-		write_pos,
-		(const unsigned char *)kbuf, (u32)copied);
-	if (kbuf != stack_buf)
-		kfree(kbuf);
-	if (ret < 0) {
-		iov_iter_revert(from, copied);
-		return ret;
-	}
-	if ((size_t)ret > copied) {
-		iov_iter_revert(from, copied);
-		return -EIO;
-	}
-	if (ret == 0) {
-		iov_iter_revert(from, copied);
-		return -EIO;
-	}
-	if ((size_t)ret < copied)
-		iov_iter_revert(from, copied - (size_t)ret);
+		write_pos, kbuf, (u32)copied);
+	if (!written || written > (ssize_t)copied)
+		written = -EIO;
+	if (written < 0)
+		goto out_unlock;
 
-	written = ret;
 	tidefs_posix_vfs_pagecache_raise_fence(
-		inode, (loff_t)write_pos, (size_t)written, "direct-write");
-	write_pos += ret;
+		inode, write_pos, (size_t)written, "direct-write");
+	write_pos += written;
 	iocb->ki_pos = write_pos;
 	i_size_write(inode, max_t(u64, i_size_read(inode), write_pos));
 	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
@@ -4533,9 +4520,16 @@ static ssize_t tidefs_posix_vfs_file_direct_engine_write(
 			inode, TIDEFS_POSIX_VFS_FATTR_MTIME_CTIME);
 
 	ret = tidefs_posix_vfs_flush_invalidate_pagecache_range(
-		inode, (loff_t)(write_pos - written), (size_t)written);
+		inode, write_pos - written, (size_t)written);
 	if (ret)
 		mapping_set_error(inode->i_mapping, ret);
+out_unlock:
+	filemap_invalidate_unlock(inode->i_mapping);
+	if (written < (ssize_t)copied)
+		iov_iter_revert(from, copied - (written > 0 ? (size_t)written : 0));
+out_free:
+	if (kbuf != stack_buf)
+		kfree(kbuf);
 	return written;
 }
 
@@ -4580,12 +4574,9 @@ static ssize_t tidefs_posix_vfs_file_write_iter(struct kiocb *iocb,
 		if (iocb->ki_flags & IOCB_DIRECT) {
 			inode_lock(inode);
 			ret = generic_write_checks(iocb, from);
-			if (ret > 0) {
-				filemap_invalidate_lock(inode->i_mapping);
+			if (ret > 0)
 				ret = tidefs_posix_vfs_file_direct_engine_write(
 					iocb, from);
-				filemap_invalidate_unlock(inode->i_mapping);
-			}
 			inode_unlock(inode);
 			if (ret > 0)
 				ret = generic_write_sync(iocb, ret);
@@ -5220,9 +5211,9 @@ static int tidefs_posix_vfs_fiemap(struct inode *inode,
 			extents[0].logical = start;
 			extents[0].physical = start;
 			extents[0].length = logical_end - start;
-			extents[0].flags = FIEMAP_EXTENT_LAST |
-					    FIEMAP_EXTENT_UNKNOWN |
-					    FIEMAP_EXTENT_MERGED;
+			extents[0].flags = FIEMAP_EXTENT_UNKNOWN | FIEMAP_EXTENT_MERGED;
+			if (logical_end == size)
+				extents[0].flags |= FIEMAP_EXTENT_LAST;
 			mapped_extents = 1;
 		}
 	}
@@ -5233,6 +5224,13 @@ static int tidefs_posix_vfs_fiemap(struct inode *inode,
 	}
 
 	for (i = 0; i < mapped_extents; i++) {
+		/* Byte-granular extents and clipped queries need not align to
+		 * the filesystem block size. Describe the returned tuple, not
+		 * the requested range or the backing device's sector size.
+		 */
+		if (!IS_ALIGNED(extents[i].logical | extents[i].physical |
+				extents[i].length, inode->i_sb->s_blocksize))
+			extents[i].flags |= FIEMAP_EXTENT_NOT_ALIGNED;
 		ret = fiemap_fill_next_extent(fieinfo,
 					      extents[i].logical,
 					      extents[i].physical,
@@ -5617,45 +5615,28 @@ static int tidefs_posix_vfs_file_mmap(
  * bounds checking.
  * SEEK_DATA/SEEK_HOLE route through the engine llseek bridge when
  * engine-backed, calling VfsEngine::data_ranges() for real extent
- * resolution. Falls back to dense-file behavior (data from offset
- * through EOF, hole only past EOF) when the engine path is unavailable.
+ * resolution. The VFS supplies the dense fallback and installs the
+ * resolved position. An engine error must leave file->f_pos alone.
  */
 static loff_t tidefs_posix_vfs_file_llseek(struct file *file, loff_t offset, int whence)
 {
 	struct inode *inode = file_inode(file);
+	struct tidefs_posix_vfs_mount *ctx = inode->i_sb->s_fs_info;
+	struct tidefs_posix_vfs_open_file_state *ofs = file->private_data;
+	s64 result;
 
 	if (whence == SEEK_SET || whence == SEEK_CUR || whence == SEEK_END)
 		return generic_file_llseek(file, offset, whence);
 	if (whence != SEEK_DATA && whence != SEEK_HOLE)
 		return -EINVAL;
 
-	{
-		struct tidefs_posix_vfs_mount *ctx = inode->i_sb->s_fs_info;
+	if (!ctx || !ctx->engine_backed || !ofs || !ofs->engine_backed)
+		return generic_file_llseek(file, offset, whence);
 
-		if (ctx && ctx->engine_backed) {
-			struct tidefs_posix_vfs_open_file_state *ofs =
-				file->private_data;
-
-			if (ofs && ofs->engine_backed) {
-				s64 result;
-
-				result = (s64)tidefs_posix_vfs_engine_llseek(
-					ofs->fh_ino, ofs->fh_id,
-					(s64)offset, (u32)whence,
-					(s64)file->f_pos);
-				return (loff_t)result;
-			}
-		}
-	}
-
-	/* Dense-file fallback when engine bridge is unavailable. */
-	if (whence == SEEK_DATA) {
-		if (offset >= (loff_t)i_size_read(inode))
-			return -ENXIO;
-		return offset;
-	}
-	/* SEEK_HOLE: return i_size (hole at EOF) */
-	return i_size_read(inode);
+	result = tidefs_posix_vfs_engine_llseek(ofs->fh_ino, ofs->fh_id, offset, whence);
+	if (result < 0)
+		return result;
+	return vfs_setpos(file, result, inode->i_sb->s_maxbytes);
 }
 
 #define TIDEFS_POSIX_TFS_FALLOC_SUPPORTED \

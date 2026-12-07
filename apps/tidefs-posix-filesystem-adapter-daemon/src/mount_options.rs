@@ -180,6 +180,10 @@ impl MountOptions {
         if let Some(option) = self.timestamp_policy.to_fuse_mount_option() {
             v.push(option);
         }
+        #[cfg(target_os = "linux")]
+        if self.suppress_dir_atime {
+            v.push(fuser::MountOption::NoDirAtime);
+        }
         if self.sync {
             v.push(fuser::MountOption::Sync);
         }
@@ -427,6 +431,19 @@ mod tests {
         assert!(v.contains(&fuser::MountOption::Sync));
         assert!(v.contains(&fuser::MountOption::AllowOther));
         assert!(v.contains(&fuser::MountOption::Dev));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn last_diratime_option_controls_the_kernel_flag() {
+        for (raw, enabled) in [
+            ("relatime,nodiratime", true),
+            ("strictatime,nodiratime,diratime", false),
+            ("noatime,diratime,nodiratime", true),
+        ] {
+            let options = MountOptions::parse(raw).unwrap().to_fuse_mount_options();
+            assert_eq!(options.contains(&fuser::MountOption::NoDirAtime), enabled);
+        }
     }
 
     #[test]

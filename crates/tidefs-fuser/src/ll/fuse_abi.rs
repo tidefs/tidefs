@@ -359,6 +359,8 @@ pub enum fuse_opcode {
     FUSE_COPY_FILE_RANGE = 47,
     #[cfg(feature = "abi-7-31")]
     FUSE_SYNCFS = 50,
+    #[cfg(feature = "linux-tmpfile")]
+    FUSE_TMPFILE = 51,
     #[cfg(feature = "abi-7-30")]
     FUSE_STATX = 52,
 
@@ -428,6 +430,8 @@ impl TryFrom<u32> for fuse_opcode {
             47 => Ok(fuse_opcode::FUSE_COPY_FILE_RANGE),
             #[cfg(feature = "abi-7-31")]
             50 => Ok(fuse_opcode::FUSE_SYNCFS),
+            #[cfg(feature = "linux-tmpfile")]
+            51 => Ok(fuse_opcode::FUSE_TMPFILE),
             #[cfg(feature = "abi-7-30")]
             52 => Ok(fuse_opcode::FUSE_STATX),
 

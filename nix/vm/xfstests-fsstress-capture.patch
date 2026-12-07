@@ -1,0 +1,99 @@
+--- a/ltp/fsstress.c
++++ b/ltp/fsstress.c
+@@ -14,2 +14,3 @@
+-
+-#ifdef HAVE_BTRFSUTIL_H
++#include "tidefs-fsstress-observer.h"
++
++#ifdef HAVE_BTRFSUTIL_H
+@@ -733,1 +734,7 @@
+-	for (i = 0; i < nproc; i++) {
++	const char *trace = getenv("TIDEFS_FSSTRESS_TRACE");
++	int observed = trace && *trace, launched = 0, child_failed = 0;
++	if (observed) {
++		fs_trace_fd = open(trace, O_WRONLY|O_APPEND|O_CLOEXEC);
++		fs_note("begin %d %lld %d %d %d %d\n", nproc, operations, loops, !!namerand, errtag, cleanup);
++	}
++	for (i = 0; i < nproc; i++) {
+@@ -734,1 +741,3 @@
+-		if (fork() == 0) {
++		pid_t child = fork();
++		if (child < 0 && observed) { perror("fork"); break; }
++		if (child == 0) {
+@@ -791,1 +800,5 @@
+-	}
++		if (observed) {
++			launched++;
++			fs_note("launch %d\n", (int)child);
++		}
++	}
+@@ -792,8 +805,15 @@
+-	while (wait(&stat) > 0 && !should_stop) {
+-		continue;
+-	}
+-	action.sa_flags = SA_RESTART;
+-	sigaction(SIGTERM, &action, 0);
+-	kill(-getpid(), SIGTERM);
+-	while (wait(&stat) > 0)
+-		continue;
++	if (observed) {
++		child_failed = fs_join(launched, nproc, &should_stop);
++		fs_roots(nproc);
++		fs_note("end\n");
++		if (fs_trace_fd >= 0) close(fs_trace_fd);
++	} else {
++		while (wait(&stat) > 0 && !should_stop) {
++			continue;
++		}
++		action.sa_flags = SA_RESTART;
++		sigaction(SIGTERM, &action, 0);
++		kill(-getpid(), SIGTERM);
++		while (wait(&stat) > 0)
++			continue;
++	}
+@@ -817,1 +837,1 @@
+-	return 0;
++	return child_failed;
+@@ -1214,1 +1234,3 @@
+-	homedir = getcwd(NULL, 0);
++	unsigned long long worker_dev = statbuf.st_dev, worker_ino = statbuf.st_ino;
++	unsigned long long named = 0, other = 0;
++	homedir = getcwd(NULL, 0);
+@@ -1235,1 +1257,9 @@
+-		/*
++		if (fs_trace_fd >= 0) {
++			switch (p - ops) {
++			case OP_RMDIR: case OP_LINK: case OP_CREAT: case OP_MKDIR:
++			case OP_RENAME: case OP_STAT: case OP_UNLINK: case OP_TRUNCATE:
++				named++; break;
++			default: other++; break;
++			}
++		}
++		/*
+@@ -1249,1 +1279,2 @@
+-	assert(chdir("..") == 0);
++	fs_note("work %d %d %llu %llu %llu %llu\n", procid, (int)getpid(), worker_dev, worker_ino, named, other);
++	assert(chdir("..") == 0);
+--- a/tests/generic/013
++++ b/tests/generic/013
+@@ -46,7 +46,8 @@
+     # -m limits number of users/groups so check doesn't fail (malloc) later
+     dbgoutfile=$seqres.full
+-    if ! $FSSTRESS_PROG $_param $FSSTRESS_AVOID -v -m 8 -n $_count -d $out >>$dbgoutfile 2>&1
+-    then
+-        echo "    fsstress (count=$_count) returned $? - see $seqres.full"
++    $FSSTRESS_PROG $_param $FSSTRESS_AVOID -v -m 8 -n $_count -d $out >>$dbgoutfile 2>&1
++    rc=$?
++    if [ "$rc" -ne 0 ]; then
++        echo "    fsstress (count=$_count) returned $rc - see $seqres.full"
+         echo "--------------------------------------"       >>$seqres.full
+         echo "$_n - output from fsstress:"                  >>$seqres.full
+@@ -66,4 +67,8 @@
+ echo "brevity is wit..."
+
++if [ "${TIDEFS_CAPTURE_FSSTRESS:-0}" = 1 ]; then
++    export TIDEFS_FSSTRESS_TRACE="$seqres.fsstress"
++    : > "$TIDEFS_FSSTRESS_TRACE"
++fi
+ count=1000
+ procs=20

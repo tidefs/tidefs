@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const FUSE_SUPER_MAGIC: libc::c_long = 0x6573_5546;
+const FUSE_SUPER_MAGIC: i128 = 0x6573_5546;
 pub const MOUNT_HARNESS_ROOT_AUTH_KEY_HEX: &str =
     "0000000000000000000000000000000000000000000000000000000000000001";
 /// Root-authentication environment variable consumed across the tidefsctl
@@ -919,8 +919,9 @@ fn wait_for_mount(child: &mut Child, mount_path: &Path, timeout: Duration) -> io
     }
 }
 
-fn statfs_type(path: &Path) -> io::Result<libc::c_long> {
-    Ok(statfs_for_path(path)?.f_type)
+fn statfs_type(path: &Path) -> io::Result<i128> {
+    // Linux libc exposes f_type as a signed or unsigned word, depending on ABI.
+    Ok(i128::from(statfs_for_path(path)?.f_type))
 }
 
 fn statfs_for_path(path: &Path) -> io::Result<libc::statfs> {

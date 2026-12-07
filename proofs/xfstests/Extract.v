@@ -1,0 +1,34 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Extraction ExtrOcamlBasic ExtrOcamlNatInt.
+Require Import Links.
+Set Extraction Output Directory ".".
+
+Extraction "oracle.ml" step by_name links.
+Require Import Tmpfile.
+Extraction "tmpfile.ml" Tmpfile.run Tmpfile.row.
+Require Import RowRun.
+Extraction "row_run.ml" RowRun.summary RowRun.accepts RowRun.accepts_skip RowRun.accepts_failure RowRun.reported.
+Require Import CopyChain.
+Extraction "copy_chain.ml" CopyChain.extend CopyChain.finish CopyChain.image CopyChain.next_tail.
+Require Import Atime.
+Extraction "atime_oracle.ml" Atime.on_scratch Atime.matched_under_no_ro.
+Require Import Symlinks.
+Extraction "symlink_oracle.ml" Symlinks.layout Symlinks.query Symlinks.accepts.
+Require Import Permname.
+Extraction "permname_oracle.ml" Permname.files_row.
+Require Import Nametest NametestSchedule.
+Extraction "nametest_oracle.ml" Nametest.advance Nametest.zero Nametest.bump
+  NametestSchedule.same_report NametestSchedule.model_event
+  NametestSchedule.mark_live NametestSchedule.cleanup_targets.
+Require Import ZeroRange.
+Extraction "zerorange_oracle.ml" ZeroRange.plan ZeroRange.fixture ZeroRange.zero ZeroRange.accepts.
+Require Import ExtentMap.
+Extraction "extentmap_oracle.ml" ExtentMap.sector_plan ExtentMap.accepts.
+Require Import DbRecords.
+Extraction "dbrecords_oracle.ml" DbRecords.insert DbRecords.read_ok DbRecords.order DbRecords.slot.
+Require Import DirStress.
+Extraction "dirstress_oracle.ml" DirStress.row DirStress.accepts.
+Require Import Collapse.
+Extraction "collapse_oracle.ml" Collapse.plan Collapse.tag Collapse.expected Collapse.matches.
+Require Import FsStress.
+Extraction "fsstress_oracle.ml" FsStress.row FsStress.accepts.

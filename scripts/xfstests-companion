@@ -1,0 +1,36 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+# Capture inside the selected upstream row, before it releases the test mount.
+# Only an explicitly reported model mismatch is distinct from a broken probe.
+set -u
+if [ "$#" -eq 1 ]; then set -- check "$1"; fi
+case ${1:-} in
+capture)
+    [ "$#" -eq 4 ] || exit 2
+    case $2 in copies|links|tmpfile) ;; *) exit 2;; esac
+    src=$(dirname "$0")
+    report=$3.companion
+    : > "$report" || exit 2
+    dir=$(mktemp -d "$4/.tidefs-$2.XXXXXX") || exit 2
+    if "$src/tidefs-observe-$2" "$dir" >> "$3.full" 2>&1; then
+        rmdir "$dir" || exit 2
+        result=match
+    else
+        case $? in 42) result=mismatch;; *) result=incomplete;; esac
+        # Keep the failing fixture for the row's normal teardown/diagnostics.
+    fi
+    printf '%s %s\n' "$2" "$result" > "$report" || exit 2
+    ;;
+check)
+    [ "$#" -eq 2 ] || exit 2
+    case $2 in */generic/001.companion) kind=copies;; */generic/002.companion) kind=links;;
+        */generic/004.companion) kind=tmpfile;; *) exit 2;; esac
+    [ -f "$2" ] && [ -r "$2" ] || exit 2
+    if printf '%s match\n' "$kind" | cmp -s - "$2"; then exit 0; fi
+    if printf '%s mismatch\n' "$kind" | cmp -s - "$2"; then
+        echo "$kind: mounted observation disagrees with model (see row .full)" >&2; exit 1
+    fi
+    echo "$kind: missing, incomplete or malformed mounted observation" >&2; exit 2
+    ;;
+*) exit 2;;
+esac

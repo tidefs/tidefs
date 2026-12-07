@@ -1,0 +1,7 @@
+open-rw ok empty absent 0
+write 4096 payload absent 0
+read payload payload absent 0
+publish ok payload payload 1
+close ok absent payload 1
+unlink ok absent absent -
+open-ro EINVAL absent absent -

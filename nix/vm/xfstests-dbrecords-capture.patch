@@ -1,0 +1,118 @@
+--- a/src/dbtest.c
++++ b/src/dbtest.c
+@@ -31,1 +31,26 @@
+-int InitDbmLookup(int);
++/* Capture only the initialized application fields, never struct padding. */
++static FILE *record_trace;
++static void record_event(int op, unsigned short key, int result, const void *data)
++{
++	if (!record_trace) return;
++	fputc(op, record_trace);
++	fputc(key >> 8, record_trace);
++	fputc(key & 255, record_trace);
++	fputc(result, record_trace);
++	if (data) fwrite(data, 1, sizeof(((myDB *)0)->data), record_trace);
++}
++static void record_fetch(int op, unsigned short key, datum content)
++{
++	if (!record_trace) return;
++	if (content.dptr && content.dsize == sizeof(myDB)) {
++		myDB value;
++		memcpy(&value, content.dptr, sizeof(value));
++		if (value.checksum == key) {
++			record_event(op, key, '+', value.data);
++			return;
++		}
++	}
++	record_event(op, key, '!', NULL);
++}
++
++int InitDbmLookup(int);
+@@ -38,1 +63,0 @@
+-int InsertKey(unsigned short *, int, unsigned short);
+@@ -94,1 +118,6 @@
+-	InitDbmLookup(numrecs);
++	const char *trace = getenv("TIDEFS_DBRECORDS_TRACE");
++	if (trace && *trace) {
++		record_trace = fopen(trace, "wb");
++		if (record_trace) fputs("DB01", record_trace);
++	}
++	InitDbmLookup(numrecs);
+@@ -107,1 +136,5 @@
+-	if (debugflg)
++	if (record_trace) {
++		fputc('Z', record_trace);
++		if (fclose(record_trace)) return 1;
++	}
++	if (debugflg)
+@@ -137,1 +170,1 @@
+-	if ((DupsArray = (unsigned short *)calloc( 100,
++	if ((DupsArray = (unsigned short *)calloc( howmany,
+@@ -150,3 +183,0 @@
+-
+-		if (InsertKey(KeyArray, keyIdx, dbRec.checksum))
+-			keyIdx++;
+@@ -167,2 +197,5 @@
+-		else if (rc == 1) {
+-			keyIdx--;	/* key is already in database */
++		if (rc == 0) {
++			KeyArray[keyIdx++] = dbRec.checksum;
++			record_event('P', dbRec.checksum, '+', dbRec.data);
++		} else if (rc == 1) {
++			record_event('P', dbRec.checksum, '=', dbRec.data);
+@@ -185,1 +218,2 @@
+-	return 0;
++	if (record_trace) fputc('O', record_trace);
++	return 0;
+@@ -207,1 +241,2 @@
+-		dbp = (myDB *)content.dptr;
++		record_fetch('S', KeyArray[j], content);
++		dbp = (myDB *)content.dptr;
+@@ -228,1 +263,1 @@
+-		if (content.dsize == 0) {
++		if (content.dsize != sizeof(myDB)) {
+@@ -251,1 +286,2 @@
+-		dbp = (myDB *)content.dptr;
++		record_fetch('R', KeyArray[n], content);
++		dbp = (myDB *)content.dptr;
+@@ -271,1 +307,1 @@
+-		if (content.dsize == 0)
++		if (content.dsize != sizeof(myDB))
+@@ -362,23 +398,0 @@
+-int InsertKey(unsigned short *k, int idx, unsigned short val)
+-{
+-/*
+-	int i, found=0;
+-*/
+-
+-	return( (k[idx] = val) );
+-
+-/*
+-	for (i=0; i<idx; i++) {
+-		if (k[i] == val) {
+-			found++;
+-			break;
+-		}
+-	}
+-
+-	if (!found)
+-		k[idx] = val;
+-
+-	return(!found);
+-*/
+-}
+-
+--- a/tests/generic/010
++++ b/tests/generic/010
+@@ -40,5 +40,11 @@
+ cd $TEST_DIR
+
++if [ "${TIDEFS_CAPTURE_DBRECORDS:-0}" = 1 ]; then
++    export TIDEFS_DBRECORDS_TRACE="$seqres.dbrecords"
++fi
+ $here/src/dbtest -l 5 -n 1000 2>&1 | tee -a $seqres.full | _filter_dbtest
++for rc in "${PIPESTATUS[@]}"; do
++    [ "$rc" = 0 ] || _fail "dbtest pipeline exited with status $rc"
++done
+
+ # success, all done

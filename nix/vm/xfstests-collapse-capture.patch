@@ -1,0 +1,15 @@
+--- a/tests/generic/012
++++ b/tests/generic/012
+@@ -31,3 +31,12 @@
+
+ _test_generic_punch -k falloc fpunch fcollapse fiemap _filter_hole_fiemap $testfile
++if [ "${TIDEFS_CAPTURE_COLLAPSE:-0}" = 1 ]; then
++    trace=$seqres.collapse
++    rm -f -- "$trace" "$trace.part" || _fail "cannot clear collapse evidence"
++    if "$here/src/tidefs-capture-collapse" "$here/src/tidefs-check-collapse" "$XFS_IO_PROG" "$FSTYP" "$TEST_DEV" "$TEST_DIR" > "$trace.part" 2>> "$seqres.full"; then
++        mv -- "$trace.part" "$trace" || _fail "cannot publish collapse evidence"
++    else
++        rm -f -- "$trace.part"
++    fi
++fi
+ _check_test_fs

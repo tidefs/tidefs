@@ -1,0 +1,94 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import List PeanoNat Bool.
+Import ListNotations.
+
+(* Upstream check v2023.05.14, one section. `try` includes tests that
+   subsequently created .notrun; an expunged test did not enter `try`.
+   Work in row identities, before the trusted rendering of the name. *)
+Inductive outcome := Passed | Skipped | Failed.
+Definition tried := list (nat * outcome).
+Inductive record := Ran (ids : list nat) | Interrupted | NotRun (ids : list nat)
+                 | Failures (ids : list nat) | PassedAll (n : nat) | FailedOf (n total : nat).
+Fixpoint skipped (t : tried) := match t with [] => []
+  | (i,Skipped)::xs => i :: skipped xs | _::xs => skipped xs end.
+Fixpoint failed (t : tried) := match t with [] => []
+  | (i,Failed)::xs => i :: failed xs | _::xs => failed xs end.
+Definition nonempty {A B} (f : list A -> B) xs := match xs with [] => [] | _ => [f xs] end.
+Definition summary (stop : bool) (t : tried) :=
+  nonempty Ran (map fst t) ++ (if stop then [Interrupted] else []) ++
+  nonempty NotRun (skipped t) ++ match failed t with
+  | [] => [PassedAll (length t)]
+  | bad => [Failures bad; FailedOf (length bad) (length t)] end.
+Definition accepts row rc records := match records with
+  | [Ran [r]; PassedAll 1] => (rc =? 0) && (r =? row) | _ => false end.
+Theorem pass_exact row rc stop t : accepts row rc (summary stop t) = true <->
+  rc = 0 /\ stop = false /\ t = [(row, Passed)].
+Proof.
+  destruct t as [|[r o] [|a more]]; try destruct o; destruct stop;
+    cbn [summary nonempty map fst skipped failed length app accepts];
+    try (split; [discriminate|intros [_ [S T]]; congruence]).
+  rewrite andb_true_iff, !Nat.eqb_eq. intuition congruence.
+Qed.
+
+Definition accepts_skip row rc records := match records with
+  | [Ran [r]; NotRun [s]; PassedAll 1] => (rc =? 0) && (r =? row) && (s =? row)
+  | _ => false end.
+Theorem skip_exact row rc stop t : accepts_skip row rc (summary stop t) = true <->
+  rc = 0 /\ stop = false /\ t = [(row, Skipped)].
+Proof.
+  destruct t as [|[r o] [|a more]]; try destruct o; destruct stop;
+    cbn [summary nonempty map fst skipped failed length app accepts_skip];
+    try (split; [discriminate|intros [_ [S T]]; congruence]).
+  rewrite !andb_true_iff, !Nat.eqb_eq. intuition congruence.
+Qed.
+
+Definition accepts_failure row rc records := match records with
+  | [Ran [r]; Failures [f]; FailedOf 1 1] => (rc =? 1) && (r =? row) && (f =? row)
+  | _ => false end.
+Theorem failure_exact row rc stop t : accepts_failure row rc (summary stop t) = true <->
+  rc = 1 /\ stop = false /\ t = [(row, Failed)].
+Proof.
+  destruct t as [|[r o] [|a more]]; try destruct o; destruct stop;
+    cbn [summary nonempty map fst skipped failed length app accepts_failure];
+    try (split; [discriminate|intros [_ [S T]]; congruence]).
+  rewrite !andb_true_iff, !Nat.eqb_eq. intuition congruence.
+Qed.
+
+(* The guest can emit a second outcome for a row (e.g. failure during
+   cleanup). Only an exact identity contributes; absence is not success. *)
+Inductive verdict := Good | Skip | Unsupported | Blocked | Failure.
+Definition severity v := match v with Good => 0 | Skip => 1 | Unsupported => 2
+  | Blocked => 3 | Failure => 4 end.
+Definition worse a b := if severity a <? severity b then b else a.
+Fixpoint reported key (rows : list (nat * verdict)) : option verdict :=
+  match rows with [] => None | (k,v)::rest =>
+    let r := reported key rest in
+    if k =? key then Some (match r with None => v | Some w => worse v w end) else r end.
+Lemma worse_good a b : worse a b = Good <-> a = Good /\ b = Good.
+Proof. destruct a,b; simpl; intuition discriminate. Qed.
+Lemma absent_exact key rows : reported key rows = None <-> ~In key (map fst rows).
+Proof.
+  induction rows as [|[k v] tl IH]; cbn; [tauto|].
+  destruct (Nat.eqb_spec k key); intuition congruence.
+Qed.
+Theorem report_pass_exact key rows : reported key rows = Some Good <->
+  In key (map fst rows) /\ (forall v, In (key,v) rows -> v = Good).
+Proof.
+  induction rows as [|[k v] tl IH]; cbn; [intuition discriminate|].
+  destruct (Nat.eqb_spec k key) as [->|Ne].
+  - destruct (reported key tl) as [w|] eqn:R.
+    + split.
+      * intros [= E]. apply worse_good in E as [-> ->]. destruct (proj1 IH eq_refl) as [_ Only].
+        split; [auto|]. intros x [H|H]; [congruence|auto].
+      * intros [_ Only]. assert (v = Good) as -> by (apply Only; auto).
+        assert (In key (map fst tl)) as Seen.
+        { destruct (in_dec Nat.eq_dec key (map fst tl)); [assumption|].
+          apply (proj2 (absent_exact _ _)) in n; congruence. }
+        assert (Some w = Some Good) as E by (apply IH; firstorder).
+        injection E as ->. reflexivity.
+    + apply absent_exact in R. split.
+      * intros [= ->]. split; [auto|]. intros x [H|H]; [congruence|].
+        exfalso; apply R. change (In (fst (key,x)) (map fst tl)); now apply in_map.
+      * intros [_ Only]. f_equal. apply Only; auto.
+  - rewrite IH. split; intros [Seen Only]; split; firstorder congruence.
+Qed.
