@@ -121,8 +121,13 @@ impl FrameSink<'_> {
     /// Require a definite discard before an owner can confirm teardown. If
     /// the wait fails, the same observer remains; drop is not a completion.
     pub fn drain(&mut self) -> io::Result<()> {
+        self.drain_until(Instant::now() + WAIT)
+    }
+    /// A timeout retains the same discard, even if its completion is already
+    /// waiting in the CQ. Neither timeout nor a provider error is a receipt.
+    pub fn drain_until(&mut self, end: Instant) -> io::Result<()> {
         if let Some(d) = self.pending.as_mut() {
-            d.wait_until(Instant::now() + WAIT)?;
+            d.wait_until(end)?;
             self.pending = None;
         }
         Ok(())
