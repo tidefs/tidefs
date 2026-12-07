@@ -11,7 +11,7 @@ from pathlib import Path
 def run(kernel, initrd, scratch, accel, replayable):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
-    points = ("replayable-before", "replayable-partial", "replayable") if replayable else (
+    points = ("replayable-before", "replayable-partial", "replayable", "replayable-checkpoint") if replayable else (
         "prepared", "renamed", "published", "group-prepared", "group-renamed", "group-published",
     )
     for point in points:
@@ -61,5 +61,5 @@ if __name__ == "__main__":
     for name in ("kernel", "initrd", "scratch"):
         p.add_argument(name, type=Path)
     p.add_argument("--accel", choices=["kvm", "tcg"], default="kvm")
-    p.add_argument("--replayable", action="store_true", help="cut before or during redo publication, and after block write acknowledgment")
+    p.add_argument("--replayable", action="store_true", help="cut before and during intent publication, after acknowledgment, and during checkpoint")
     run(**vars(p.parse_args()))

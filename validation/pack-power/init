@@ -16,7 +16,7 @@ for word in $(cat /proc/cmdline); do case "$word" in
 esac; done
 : "${TIDEFS_TEST_PACK_POWER:?}"
 case "$TIDEFS_TEST_PACK_POWER" in
-    replayable|replayable-before|replayable-partial) test=replayable_power::acknowledged_block_write;;
+    replayable|replayable-before|replayable-partial|replayable-checkpoint) test=replayable_power::acknowledged_block_write;;
     *) test=authority_move::power::two_disk_power;;
 esac
 if /suite --exact "$test" --ignored --nocapture --test-threads=1; then echo TEST-OK; fi

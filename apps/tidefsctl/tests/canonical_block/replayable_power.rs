@@ -21,9 +21,10 @@ fn acknowledged_block_write() {
     let point = std::env::var("TIDEFS_TEST_PACK_POWER").unwrap();
     assert!(matches!(
         point.as_str(),
-        "replayable" | "replayable-before" | "replayable-partial"
+        "replayable" | "replayable-before" | "replayable-partial" | "replayable-checkpoint"
     ));
-    let preack = point != "replayable";
+    let checkpoint = point == "replayable-checkpoint";
+    let preack = matches!(point.as_str(), "replayable-before" | "replayable-partial");
     let member = Path::new("/member/replayable");
     let snapshot = [11; 16];
     let old = [0x5a; 4096];
@@ -121,7 +122,7 @@ fn acknowledged_block_write() {
         sector[328..4064].fill(0); // recover the exact ordinary descriptor body
         blake3::hash(&sector[..4064]).to_hex().to_string()
     };
-    if preack {
+    if preack || checkpoint {
         // Takeover itself has not happened yet. Its descriptor digest is
         // known after attach. The interposer receives that digest via a
         // guest-local file populated before submitting the real block write.
@@ -132,15 +133,31 @@ fn acknowledged_block_write() {
                 .env("TIDEFS_TEST_CUT_POINT", &point)
                 .env(
                     "TIDEFS_TEST_CUT_SEAL",
-                    (MEMBER_BYTES - LABEL_AREA_BYTES + (80 + 32 * (generation % 2)) * 4096)
-                        .to_string(),
+                    (MEMBER_BYTES - LABEL_AREA_BYTES
+                        + if checkpoint {
+                            rel(generation + 1)
+                        } else {
+                            (80 + 32 * (generation % 2)) * 4096
+                        })
+                    .to_string(),
                 )
                 .spawn()
                 .unwrap(),
         ));
         fs::write("/run/replayable-cut-prior", exact(generation)).unwrap();
+        let io = direct(&dev);
+        if checkpoint {
+            for i in 0..16 {
+                let mut bytes = new;
+                bytes[0] = if i == 15 { new[0] } else { i as u8 };
+                assert_eq!(io.write_at(&Page(bytes).0, 0).unwrap(), bytes.len());
+            }
+            // Make the last request observably different from every acknowledged intent.
+            let result = io.write_at(&Page([0xef; 4096]).0, 0);
+            panic!("checkpoint unexpectedly completed before the cut: {result:?}");
+        }
         // If the request returns, the cut missed the real publication.
-        let result = direct(&dev).write_at(&Page(new).0, 0);
+        let result = io.write_at(&Page(new).0, 0);
         drop(server);
         panic!("write unexpectedly completed before the cut: {result:?}");
     }
