@@ -13,7 +13,6 @@ segment freeing through receipt-bound reclaim interfaces.
 | `lib.rs` | Core types: `SegmentCleanerService` (IncrementalJob), `SegmentCleanerDriver`, `DeadObjectTracker`, `BackgroundVictimSelector`, `SegmentStore` |
 | `cleaner.rs` | `SegmentCleaner` decision engine: liveness queue management, `CleaningCandidate` schedule planning with age/dead-ratio filters |
 | `scanner.rs` | `SegmentLivenessScanner`: stateful candidate iterator ranking segments by compaction efficiency |
-| `candidate_selector.rs` | `CandidateSelector`: pin-set-aware candidate selection filtering out segments reachable from pinned traversal roots |
 | `policy.rs` | `CleaningPolicy` (Auto/Deferred/Urgent) with space-pressure selection, `CleanerBackpressure` for write-path throttling, `SegmentScorer` for cost-benefit ranking |
 | `ledger.rs` | `CleanerLedger` with BLAKE3-verified `CleanerLedgerRecord` (magic VCLD, version 1, 80-byte encoded record) for local cleaner progress state |
 | `physical_reclaim.rs` | Receipt-bound physical reclaim bridge: consumes `DeadObjectReclaimQueue`, returns `ReclaimReceipt`, and frees through `SegmentFreer` without creating a capacity authority |
@@ -41,7 +40,7 @@ owned by the broader TideFS authority documents and validation claims.
 
 - `tidefs-reclaim-queue-core`: `SegmentLivenessQueue` for dead/live byte accounting
 - `tidefs-reclaim`: `ReclaimReceipt`, `SegmentFreer`, and receipt-bound dead-object drain inputs
-- `tidefs-gc-pin-set`: `GcPinSet` for pin-aware candidate filtering
+- The caller's reclaim gate checks for snapshot pins before freeing segments.
 - `tidefs-incremental-job-core`: `IncrementalJob` trait for background scheduling
 - `SegmentStore::handoff_partial_segment` passes partially live segments to
   the compaction authority without relocating their blocks.

@@ -42,9 +42,7 @@ use tidefs_types_incremental_job_core::{
     Checkpoint, CursorState, JobError, JobId, JobKind, JobProgress, StepResult, WorkBudget,
 };
 
-mod candidate_selector;
 mod cleaner;
-pub use candidate_selector::{CandidateSelector, SegmentCandidate};
 pub use cleaner::{CleaningCandidate, SegmentCleaner};
 
 mod scanner;

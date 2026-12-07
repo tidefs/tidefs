@@ -20,8 +20,6 @@ and frees fully-dead segments back to the pool allocator.
 tidefs-types-incremental-job-core = { workspace = true }
 tidefs-incremental-job-core = { workspace = true }
 tidefs-reclaim-queue-core = { workspace = true }
-tidefs-gc-pin-set = { workspace = true }
-tidefs-types-dataset-lifecycle-core = { workspace = true }
 tidefs-cleanup-queue-core = { workspace = true }
 tidefs-commit_group = { workspace = true }
 tidefs-reclaim = { workspace = true }
