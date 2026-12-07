@@ -624,8 +624,8 @@ runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused replication bridge and feature
-from `tidefs-intent-log`. Leave active replication and intent replay alone.
+Removed the unused `tidefs-intent-log` replication bridge and its optional
+transport dependency. Active replication and intent replay are unchanged.
 
 Removed the unused directory-segment compactor from `tidefs-intent-log`.
 Replay, checkpoints, and trimming are unchanged.

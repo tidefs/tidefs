@@ -84,9 +84,6 @@ pub mod trimming;
 #[cfg(feature = "std")]
 pub mod writer;
 
-#[cfg(all(feature = "replication", feature = "std"))]
-pub mod replication_bridge;
-
 #[cfg(feature = "std")]
 pub use buffer::IntentLogBuffer;
 pub use frame::IntentLogFrame;

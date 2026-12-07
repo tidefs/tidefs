@@ -23,7 +23,6 @@ tidefs-binary_schema-core = { workspace = true }
 blake3 = { version = "1", default-features = false }
 tidefs-kernel-storage-io = { workspace = true, optional = true }
 tidefs-types-vfs-core = { workspace = true, optional = true }
-tidefs-transport = { workspace = true, optional = true }
 
 [lib]
 path = "src/lib.rs"
@@ -32,4 +31,3 @@ path = "src/lib.rs"
 default = ["std"]
 std = ["blake3/std"]
 kernel-io = ["tidefs-kernel-storage-io", "tidefs-types-vfs-core"]
-replication = ["std", "tidefs-transport"]

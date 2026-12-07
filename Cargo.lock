@@ -2920,7 +2920,6 @@ dependencies = [
  "blake3",
  "tidefs-binary_schema-core",
  "tidefs-kernel-storage-io",
- "tidefs-transport",
  "tidefs-types-vfs-core",
 ]
 
