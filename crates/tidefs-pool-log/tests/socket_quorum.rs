@@ -418,6 +418,39 @@ async fn follower_stream_reuses_only_complete_correlated_append_replies() {
     )
     .unwrap();
     let accept = scripted_service(roots, &creds[1], b"tidefs-voter/2");
+    // A reachable, authenticated follower that consumes a complete request
+    // but does not answer before the deadline is not a failed route.
+    let delay = Duration::from_millis(150);
+    let stalled = async {
+        let (s, _) = l.accept().await.unwrap();
+        let mut tls = accept.accept(s).await.unwrap();
+        let mut request = [0; 84 + 48 + 17 + 1 + 1 + 1 + 4];
+        tls.read_exact(&mut request).await.unwrap();
+        assert_eq!(&request[request.len() - 4..], b"TEND");
+        tokio::time::sleep(delay * 2).await;
+    };
+    let mut link = n.new_client(2, &BasicNode::default()).await;
+    let (_, timed) = timeout(
+        Duration::from_secs(2),
+        async {
+            tokio::join!(
+                stalled,
+                link.append_entries(
+                    AppendEntriesRequest {
+                        vote: Vote::new_committed(1, 1),
+                        prev_log_id: None,
+                        entries: vec![],
+                        leader_commit: None,
+                    },
+                    RPCOption::new(delay),
+                )
+            )
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(timed, Err(openraft::error::RPCError::Timeout(e))
+        if e.action == openraft::RPCTypes::AppendEntries && e.id == 1 && e.target == 2 && e.timeout == delay));
     let scripted = async {
         let mut previous = 0;
         for (connections, fault) in [(1, 1), (1, 2), (1, 3), (2, 0)] {
