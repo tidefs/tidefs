@@ -1241,6 +1241,7 @@ impl LocalObjectStore {
 
     fn scan_block_device_for_index(
         file: &File,
+        path: &Path,
         sealed: Vec<std::ops::Range<u64>>,
         active: std::ops::Range<u64>,
     ) -> Result<BlockIndexScan> {
@@ -1253,9 +1254,8 @@ impl LocalObjectStore {
             cursor = range.start;
             while range.end.saturating_sub(cursor) >= RECORD_HEADER_LEN_U64 {
                 let mut header = [0; RECORD_HEADER_LEN];
-                file.read_exact_at(&mut header, cursor).map_err(|source| {
-                    io_error("read raw member record header", "<block-device>", source)
-                })?;
+                file.read_exact_at(&mut header, cursor)
+                    .map_err(|source| io_error("read raw member record header", path, source))?;
                 let Ok(record) = decode_header(&header, 0, cursor) else {
                     break;
                 };
@@ -1278,6 +1278,21 @@ impl LocalObjectStore {
                         history.entry(record.key).or_default().push(location);
                     }
                     RecordKind::Delete => {
+                        // A header is not a deletion: in particular, a torn
+                        // reclaim tombstone must not clear an outstanding row.
+                        if let Err(error) = Self::verify_raw_delete(
+                            file,
+                            path,
+                            location,
+                            record,
+                            header,
+                            record_range,
+                        ) {
+                            if i < sealed_count || matches!(error, StoreError::Io { .. }) {
+                                return Err(error);
+                            }
+                            break;
+                        }
                         index.remove(&record.key);
                     }
                 }
@@ -2324,8 +2339,12 @@ impl LocalObjectStore {
                 reason: "unbound writer cannot open a Pool member with sealed spans",
             });
         }
-        let (index, history, next_sequence, current_offset) =
-            Self::scan_block_device_for_index(&file, sealed, active.start..device_end)?;
+        let (index, history, next_sequence, current_offset) = Self::scan_block_device_for_index(
+            &file,
+            &device_path,
+            sealed,
+            active.start..device_end,
+        )?;
         let persisted_next_sequence = Self::load_physical_lifetime_sequence_high_water(
             &index,
             &mut file,
@@ -8761,55 +8780,69 @@ impl LocalObjectStore {
         expected_key: ObjectKey,
         location: ObjectLocation,
     ) -> Result<()> {
-        let data_end = self
-            .block_device_capacity
-            .unwrap_or(0)
-            .saturating_sub(POOL_LABEL_SIZE as u64);
-        let mut header = [0_u8; RECORD_HEADER_LEN];
+        let mut header = [0; RECORD_HEADER_LEN];
         self.current_file
             .read_exact_at(&mut header, location.record_offset)
-            .map_err(|source| {
-                io_error("block_device_compact_read_tombstone", &self.root, source)
-            })?;
+            .map_err(|source| io_error("read raw delete header", &self.root, source))?;
         let record = decode_header(&header, location.segment_id, location.record_offset)?;
         let range = checked_record_range(record, location.segment_id, location.record_offset)?;
-        let tail_len = usize::try_from(range.end_offset - range.payload_offset).map_err(|_| {
-            StoreError::PayloadTooLarge {
-                len: record.payload_len,
-                max: usize::MAX as u64,
-            }
-        })?;
-        let mut tail = vec![0_u8; tail_len];
-        self.current_file
-            .read_exact_at(&mut tail, range.payload_offset)
-            .map_err(|source| {
-                io_error(
-                    "block_device_compact_read_tombstone_tail",
-                    &self.root,
-                    source,
-                )
-            })?;
-        let mut tail = io::Cursor::new(tail);
-        let decoded = decode_stored_record_after_header(
-            &mut tail,
-            &self.root,
-            location.segment_id,
-            location.record_offset,
-            data_end,
-            header,
-        )?;
-        if decoded.header.kind != RecordKind::Delete
-            || decoded.header.key != expected_key
-            || decoded.header.sequence != location.sequence
-            || decoded.header.payload_len != 0
-            || decoded.header.payload_checksum != checksum64(&[])
-            || decoded.header.compression_algorithm != 0
-            || !decoded.payload.is_empty()
-        {
-            return Err(StoreError::InvalidOptions {
-                reason: "block-device compaction tombstone verification failed",
+        if location.key != expected_key || range.end_offset > self.capacity_bytes() {
+            return Err(StoreError::CorruptHeader {
+                segment_id: location.segment_id,
+                offset: location.record_offset,
+                reason: "raw delete does not match compaction placement",
             });
         }
+        Self::verify_raw_delete(
+            &self.current_file,
+            &self.root,
+            location,
+            record,
+            header,
+            range,
+        )
+    }
+
+    fn verify_raw_delete(
+        file: &File,
+        path: &Path,
+        location: ObjectLocation,
+        record: RecordHeader,
+        header: [u8; RECORD_HEADER_LEN],
+        range: CheckedRecordRange,
+    ) -> Result<()> {
+        let bad_delete = || StoreError::CorruptHeader {
+            segment_id: location.segment_id,
+            offset: location.record_offset,
+            reason: "invalid raw delete record",
+        };
+        if record.kind != RecordKind::Delete
+            || record.key != location.key
+            || record.sequence != location.sequence
+            || record.payload_len != 0
+            || record.payload_checksum != checksum64(&[])
+            || record.compression_algorithm != 0
+            || record.format_version != RECORD_FORMAT_VERSION
+        {
+            return Err(bad_delete());
+        }
+        let trailer_offset = range.integrity_trailer_offset.ok_or_else(bad_delete)?;
+        let mut tail = [0; RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN];
+        file.read_exact_at(&mut tail, range.footer_offset)
+            .map_err(|source| io_error("read raw delete footer and trailer", path, source))?;
+        let (footer, trailer) = tail.split_at(RECORD_FOOTER_LEN);
+        let footer = footer.try_into().unwrap();
+        decode_footer(footer, record, location.segment_id, range.footer_offset)?;
+        let trailer = decode_integrity_trailer_v2(trailer.try_into().unwrap())?;
+        verify_integrity_trailer_v2(
+            &trailer,
+            record,
+            &header,
+            &[],
+            footer,
+            location.segment_id,
+            trailer_offset,
+        )?;
         Ok(())
     }
 
