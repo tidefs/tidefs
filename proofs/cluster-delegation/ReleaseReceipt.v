@@ -38,3 +38,18 @@ Theorem retained_receipts_agree cap applied newer k i j :
 Proof. intros unique A B. apply unique.
  - now apply (replica_receipt_has_committed_slot cap).
  - exact (proj2 (ack_requires_exact_release _ _ _ _ B)). Qed.
+
+(* Only committed returns occupy slots. Replaying a history reconstructs
+   exactly its newest [cap] receipts, regardless of intervening close events. *)
+Fixpoint release_entries es : list receipt := match es with
+ | [] => [] | Returned k i :: rest => (k,i)::release_entries rest
+ | _ :: rest => release_entries rest end.
+Theorem replay_exact_receipt_window cap es : cache cap es = firstn cap (release_entries es).
+Proof.
+ induction es as [|e es IH]; [symmetry; apply firstn_nil|].
+ destruct e as [|round|key slot]; cbn [cache apply release_entries]; try exact IH.
+ rewrite IH. destruct cap as [|n]; [reflexivity|].
+ change ((key,slot) :: firstn n (firstn (S n) (release_entries es)) =
+         (key,slot) :: firstn n (release_entries es)).
+ now rewrite firstn_firstn, Nat.min_l by auto.
+Qed.

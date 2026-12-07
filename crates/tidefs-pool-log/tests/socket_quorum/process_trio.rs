@@ -963,6 +963,9 @@ mod four_guest;
 #[path = "process_trio/return_replay.rs"]
 mod return_replay;
 
+#[path = "process_trio/return_window.rs"]
+mod return_window;
+
 #[path = "process_trio/write_receipt.rs"]
 mod write_receipt;
 
