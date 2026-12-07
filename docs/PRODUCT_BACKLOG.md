@@ -1871,6 +1871,13 @@ out and committed withdrawal without a device. Console archive SHA-256:
 The focused Rocq checks passed; this is not the final packaged workload,
 ambiguous issuance fault coverage or physical RNIC qualification.
 
+**Taken — session nine:** reproduce loss of the committed queued writer’s
+issuance reply on the canonical CLI/Linux ublk carrier. Require refusal
+without a device for the interrupted activation and either an exact unused
+grant return before a successor or a bounded refusal with no successor.
+Own the handoff reply boundary and machine-cut test, not Raft or Pool
+write performance, new grant recovery, or peer DMA policy.
+
 The managed clustered block socket now starts its reply deadline after the
 admitted ublk syscall completes. In the baseline leader-cut smoke test, the
 post-election cold read completed in ublk, but the socket closed without
