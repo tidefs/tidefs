@@ -5,10 +5,10 @@
 pub(crate) mod wire;
 use crate::{Domain, Types, Voter};
 use openraft::{
-    error::{InstallSnapshotError, RPCError, RaftError, Unreachable},
+    error::{InstallSnapshotError, RPCError, RaftError, Timeout, Unreachable},
     network::{RPCOption, RaftNetwork, RaftNetworkFactory},
     raft::*,
-    BasicNode,
+    BasicNode, RPCTypes,
 };
 use std::{
     io,
@@ -294,6 +294,26 @@ impl Link {
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
     }
+
+    fn call_error(
+        &self,
+        action: RPCTypes,
+        budget: Duration,
+        error: io::Error,
+    ) -> RPCError<u64, BasicNode, RaftError<u64>> {
+        if error.kind() == io::ErrorKind::TimedOut {
+            // Match OpenRaft's outer deadline whichever timer fires first.
+            // Unreachable would instead back off subsequent replication.
+            RPCError::Timeout(Timeout {
+                action,
+                id: self.net.0.me.id,
+                target: self.to,
+                timeout: budget,
+            })
+        } else {
+            RPCError::Unreachable(failed(error))
+        }
+    }
 }
 fn failed(e: io::Error) -> Unreachable {
     Unreachable::new(&e)
@@ -310,32 +330,32 @@ impl RaftNetwork<Types> for Link {
         } else {
             Lane::Replication
         };
-        Ok(self
-            .call(
-                (wire::APPEND, msg.vote.leader_id.term),
-                lane,
-                b,
-                opt,
-                |reply| wire::get_app_resp(reply, &msg),
-            )
-            .await
-            .map_err(failed)?)
+        let budget = CALL_LIMIT.min(opt.hard_ttl());
+        self.call(
+            (wire::APPEND, msg.vote.leader_id.term),
+            lane,
+            b,
+            opt,
+            |reply| wire::get_app_resp(reply, &msg),
+        )
+        .await
+        .map_err(|e| self.call_error(RPCTypes::AppendEntries, budget, e))
     }
     async fn vote(
         &mut self,
         msg: VoteRequest<u64>,
         opt: RPCOption,
     ) -> Result<VoteResponse<u64>, RPCError<u64, BasicNode, RaftError<u64>>> {
-        Ok(self
-            .call(
-                (wire::VOTE, msg.vote.leader_id.term),
-                Lane::Election,
-                wire::vote_req(&msg),
-                opt,
-                wire::get_vote_resp,
-            )
-            .await
-            .map_err(failed)?)
+        let budget = CALL_LIMIT.min(opt.hard_ttl());
+        self.call(
+            (wire::VOTE, msg.vote.leader_id.term),
+            Lane::Election,
+            wire::vote_req(&msg),
+            opt,
+            wire::get_vote_resp,
+        )
+        .await
+        .map_err(|e| self.call_error(RPCTypes::Vote, budget, e))
     }
     async fn install_snapshot(
         &mut self,
