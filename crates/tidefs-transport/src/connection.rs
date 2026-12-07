@@ -848,25 +848,22 @@ impl ConnectionManagerInner {
 ///
 /// Provides `connect()`, `accept_loop()`, `disconnect()`, and `drain()`
 /// operations over a set of connections keyed by peer [`SocketAddr`].
-///
-/// ## Type parameter
-///
-/// `E` is reserved for future integration with the transport engine
-/// (send/receive paths). Currently unused but kept for API compatibility
-/// with the planned send (#5778) and receive (#5780) path wiring.
 #[derive(Clone)]
-pub struct ConnectionManager<E = ()> {
+pub struct ConnectionManager {
     inner: Arc<ConnectionManagerInner>,
-    _engine: std::marker::PhantomData<E>,
 }
 
-impl<E> ConnectionManager<E> {
+impl ConnectionManager {
     /// Create a new connection manager with the given configuration.
     pub fn new(config: ConnectionManagerConfig) -> Self {
         Self {
             inner: Arc::new(ConnectionManagerInner::new(config)),
-            _engine: std::marker::PhantomData,
         }
+    }
+
+    /// Create a new connection manager with default configuration.
+    pub fn with_defaults() -> Self {
+        Self::new(ConnectionManagerConfig::default())
     }
 
     /// Tick the keepalive state machine for all connections.
@@ -909,9 +906,7 @@ impl<E> ConnectionManager<E> {
         peer_addr: SocketAddr,
         config: IdleTimeoutConfig,
         tracker: IdleTracker,
-    ) where
-        E: Send + Sync + 'static,
-    {
+    ) {
         let controller = IdleTimeoutController::new(config, tracker);
         let mut runner = IdleTimeoutRunner::with_default_interval(controller);
 
@@ -924,20 +919,14 @@ impl<E> ConnectionManager<E> {
             move |_idle_duration| {
                 let inner = Arc::clone(&inner_drain);
                 tokio::spawn(async move {
-                    let mgr: ConnectionManager<E> = ConnectionManager {
-                        inner,
-                        _engine: std::marker::PhantomData,
-                    };
+                    let mgr = Self { inner };
                     let _ = mgr.drain(drain_addr).await;
                 });
             },
             move |_idle_duration| {
                 let inner = Arc::clone(&inner_close);
                 tokio::spawn(async move {
-                    let mgr: ConnectionManager<E> = ConnectionManager {
-                        inner,
-                        _engine: std::marker::PhantomData,
-                    };
+                    let mgr = Self { inner };
                     let _ = mgr.disconnect(close_addr).await;
                 });
             },
@@ -1433,13 +1422,6 @@ impl<E> ConnectionManager<E> {
     }
 }
 
-impl ConnectionManager<()> {
-    /// Create a new connection manager with default configuration.
-    pub fn with_defaults() -> Self {
-        Self::new(ConnectionManagerConfig::default())
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -1562,7 +1544,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_manager_new_and_count() {
-        let mgr = ConnectionManager::<()>::with_defaults();
+        let mgr = ConnectionManager::with_defaults();
         assert_eq!(mgr.connection_count(), 0);
         assert!(mgr.connected_peers().await.is_empty());
         assert!(mgr.active_peers().await.is_empty());
@@ -1583,7 +1565,7 @@ mod tests {
             let _ = stream.read(&mut buf).await;
         });
 
-        let mgr = ConnectionManager::<()>::with_defaults();
+        let mgr = ConnectionManager::with_defaults();
         let _handle = mgr.connect(server_addr).await.unwrap();
         assert_eq!(mgr.connection_count(), 1);
         assert_eq!(
@@ -1612,7 +1594,7 @@ mod tests {
             }
         });
 
-        let mgr = ConnectionManager::<()>::with_defaults();
+        let mgr = ConnectionManager::with_defaults();
         let _handle = mgr.connect(server_addr).await.unwrap();
         // Second connect to same peer should fail
         let result = mgr.connect(server_addr).await;
@@ -1661,7 +1643,7 @@ mod tests {
         let (addr, _accept_listener) = ephemeral_addr().await;
         drop(_accept_listener);
 
-        let mgr = ConnectionManager::<()>::with_defaults();
+        let mgr = ConnectionManager::with_defaults();
         mgr.bind(addr).await.unwrap();
 
         // Connect from a background task
@@ -1712,7 +1694,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_disconnect_nonexistent_fails() {
-        let mgr = ConnectionManager::<()>::with_defaults();
+        let mgr = ConnectionManager::with_defaults();
         let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
         let result = mgr.disconnect(addr).await;
         assert!(result.is_err());
@@ -1721,7 +1703,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_drain_nonexistent_fails() {
-        let mgr = ConnectionManager::<()>::with_defaults();
+        let mgr = ConnectionManager::with_defaults();
         let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
         let result = mgr.drain(addr).await;
         assert!(result.is_err());
@@ -1749,7 +1731,7 @@ mod tests {
             })
             .collect();
 
-        let mgr = ConnectionManager::<()>::with_defaults();
+        let mgr = ConnectionManager::with_defaults();
 
         let mut connect_handles = Vec::new();
         for addr in &addrs {
@@ -1799,7 +1781,7 @@ mod tests {
             let _ = stream.read(&mut buf).await;
         });
 
-        let mgr = ConnectionManager::<()>::with_defaults();
+        let mgr = ConnectionManager::with_defaults();
         let handle = mgr.connect(server_addr).await.unwrap();
 
         assert!(handle.can_send());
@@ -1826,7 +1808,7 @@ mod tests {
             let _ = stream.read(&mut buf).await;
         });
 
-        let mgr = ConnectionManager::<()>::with_defaults();
+        let mgr = ConnectionManager::with_defaults();
         let handle = mgr.connect(server_addr).await.unwrap();
         assert_eq!(handle.peer_addr(), server_addr);
 
@@ -1849,7 +1831,7 @@ mod tests {
             let _ = stream.read(&mut buf).await;
         });
 
-        let mgr = ConnectionManager::<()>::with_defaults();
+        let mgr = ConnectionManager::with_defaults();
         let _handle = mgr.connect(server_addr).await.unwrap();
 
         // Increment in-flight count
@@ -1871,7 +1853,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_inflight_fails_on_disconnected() {
-        let mgr = ConnectionManager::<()>::with_defaults();
+        let mgr = ConnectionManager::with_defaults();
         let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
         assert!(mgr.inflight_inc(&addr).await.is_err());
         assert!(mgr.inflight_dec(&addr).await.is_err());
@@ -1903,7 +1885,7 @@ mod tests {
             let _ = s.read(&mut buf).await;
         });
 
-        let mgr = ConnectionManager::<()>::new(ConnectionManagerConfig {
+        let mgr = ConnectionManager::new(ConnectionManagerConfig {
             max_inflight: 1,
             ..Default::default()
         });
@@ -1956,7 +1938,7 @@ mod tests {
             let _ = s.read(&mut buf).await;
         });
 
-        let mgr = ConnectionManager::<()>::new(ConnectionManagerConfig {
+        let mgr = ConnectionManager::new(ConnectionManagerConfig {
             max_inflight: 5,
             ..Default::default()
         });
