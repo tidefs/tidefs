@@ -11796,27 +11796,26 @@ impl Pool {
         Ok(Some(shard_bytes.saturating_mul(logical_targets)))
     }
 
-    /// Capture the physically allocated prefix, by durable member identity.
-    /// A later root can extend this range. Neither this observation nor its
-    /// presence in a root makes anything reusable.
-    pub fn raw_member_append_ends(&self) -> BTreeMap<[u8; 16], u64> {
+    /// Snapshot the next record birth by durable member identity. Publication
+    /// must still cross the ordinary barrier; this is not allocation authority.
+    pub fn raw_member_next_records(&self) -> BTreeMap<[u8; 16], u64> {
         self.devices
             .iter()
             .enumerate()
             .filter_map(|(idx, device)| {
-                let end = device.store().pool_member_append_end()?;
-                Some((self.device_guid_for_index(idx), end))
+                let next = device.store().raw_member_next_record()?;
+                Some((self.device_guid_for_index(idx), next))
             })
             .collect()
     }
 
-    /// Refuse a shorter prefix on a member still in this topology. The
+    /// Refuse an unrecovered frontier on a member still in this topology. The
     /// topology and receipt checks independently decide whether a Pool with
     /// missing or replaced members may open. A replacement has a new GUID.
-    pub fn verify_raw_member_append_ends(&self, ends: &BTreeMap<[u8; 16], u64>) -> Result<()> {
+    pub fn verify_raw_member_next_records(&self, required: &BTreeMap<[u8; 16], u64>) -> Result<()> {
         for (idx, device) in self.devices.iter().enumerate() {
-            if let Some(&end) = ends.get(&self.device_guid_for_index(idx)) {
-                device.store().verify_pool_member_append_end(end)?;
+            if let Some(&next) = required.get(&self.device_guid_for_index(idx)) {
+                device.store().verify_raw_member_next_record(next)?;
             }
         }
         Ok(())
@@ -24185,7 +24184,7 @@ mod tests {
             .expect("a key whose ordinary hash-ring target has only receipt space");
         // A batch larger than the sibling's physical credit must refuse the
         // entire plan: no partially placed objects or burned generations.
-        let before = pool.raw_member_append_ends();
+        let before = pool.raw_member_next_records();
         let next_generation = pool.next_placement_receipt_generation;
         let oversized = (256_u64..336)
             .map(|n| (ObjectKey::from_name(&n.to_le_bytes()), payload.clone()))
@@ -24194,7 +24193,7 @@ mod tests {
             pool.put_prepublication_data_batch(&oversized),
             Err(StoreError::NoSpace)
         ));
-        assert_eq!(pool.raw_member_append_ends(), before);
+        assert_eq!(pool.raw_member_next_records(), before);
         assert_eq!(pool.next_placement_receipt_generation, next_generation);
         assert!(pool.get(IoClass::Data, oversized[0].0).unwrap().is_none());
 

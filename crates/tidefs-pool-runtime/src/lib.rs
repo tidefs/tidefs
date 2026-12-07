@@ -407,7 +407,7 @@ struct CanonicalPoolRoot {
     pool_properties: PropertySet,
     dataset_roots: BTreeMap<DatasetId, DatasetRootRef>,
     volume_reclaim_cursors: Vec<VolumeReclaimCursor>,
-    member_append_ends: BTreeMap<[u8; 16], u64>,
+    member_next_records: BTreeMap<[u8; 16], u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -451,11 +451,11 @@ impl PoolRuntime {
                 pool_properties: PropertySet::new(),
                 dataset_roots: BTreeMap::new(),
                 volume_reclaim_cursors: Vec::new(),
-                member_append_ends: BTreeMap::new(),
+                member_next_records: BTreeMap::new(),
             },
         };
         validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
-        pool.verify_raw_member_append_ends(&root.member_append_ends)?;
+        pool.verify_raw_member_next_records(&root.member_next_records)?;
         for reference in root.dataset_roots.values().copied() {
             let _ = load_immutable_object(&pool, reference)?;
         }
@@ -1978,9 +1978,9 @@ impl PoolRuntime {
         self.ensure_publishable()?;
         validate_catalog_root_types(&next.catalog, &next.dataset_roots)?;
         // The root's usual strict placement barrier syncs its dependencies
-        // and the root records. Record the ends before appending the root so
-        // it does not depend on predicting its own physical location.
-        next.member_append_ends = self.pool.raw_member_append_ends();
+        // and the root records. Capture the record frontiers before
+        // appending the root so its own record is not a dependency.
+        next.member_next_records = self.pool.raw_member_next_records();
         let bytes = encode_pool_root(&next);
         if let Err(error) = self
             .pool
@@ -3208,7 +3208,7 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     bytes.extend_from_slice(&(properties.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(root.dataset_roots.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(root.volume_reclaim_cursors.len() as u32).to_le_bytes());
-    bytes.extend_from_slice(&(root.member_append_ends.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(root.member_next_records.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&catalog);
     bytes.extend_from_slice(&properties);
     for reference in root.dataset_roots.values() {
@@ -3224,9 +3224,9 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
         bytes.extend_from_slice(&cursor.candidate_count.to_le_bytes());
         bytes.extend_from_slice(&cursor.next_index.to_le_bytes());
     }
-    for (guid, end) in &root.member_append_ends {
+    for (guid, next) in &root.member_next_records {
         bytes.extend_from_slice(guid);
-        bytes.extend_from_slice(&end.to_le_bytes());
+        bytes.extend_from_slice(&next.to_le_bytes());
     }
     let digest = blake3::hash(&bytes);
     bytes.extend_from_slice(digest.as_bytes());
@@ -3235,7 +3235,7 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
 
 fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
     const HEADER: usize = 8 + 2 + 8 + 4 * 5;
-    const MEMBER_APPEND_END_RECORD: usize = 16 + 8;
+    const MEMBER_NEXT_RECORD: usize = 16 + 8;
     const ROOT_RECORD: usize = 16 + 1 + 8 + 32 + 32;
     const RECLAIM_CURSOR_RECORD: usize = 32 + 32 + 8 + 8;
     if bytes.len() < HEADER + CHECKSUM_LEN || &bytes[..8] != POOL_ROOT_MAGIC {
@@ -3258,8 +3258,8 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
     let root_count = take_u32(bytes, &mut offset)? as usize;
     let reclaim_cursor_count = take_u32(bytes, &mut offset)? as usize;
     let member_count = take_u32(bytes, &mut offset)? as usize;
-    let member_ends_len = member_count
-        .checked_mul(MEMBER_APPEND_END_RECORD)
+    let member_frontiers_len = member_count
+        .checked_mul(MEMBER_NEXT_RECORD)
         .ok_or(PoolRuntimeError::CorruptRoot("Pool-root length overflow"))?;
     if reclaim_cursor_count > MAX_PENDING_VOLUME_RECLAIM_PLANS {
         return Err(PoolRuntimeError::CorruptRoot(
@@ -3277,7 +3277,7 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
         .and_then(|value| value.checked_add(properties_len))
         .and_then(|value| value.checked_add(roots_len))
         .and_then(|value| value.checked_add(reclaim_cursors_len))
-        .and_then(|value| value.checked_add(member_ends_len))
+        .and_then(|value| value.checked_add(member_frontiers_len))
         != Some(payload_len)
     {
         return Err(PoolRuntimeError::CorruptRoot(
@@ -3339,12 +3339,14 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
             next_index,
         });
     }
-    let mut member_append_ends = BTreeMap::new();
+    let mut member_next_records = BTreeMap::new();
     for _ in 0..member_count {
         let guid = take_array::<16>(bytes, &mut offset)?;
-        let end = take_u64(bytes, &mut offset)?;
-        if end == 0 || member_append_ends.insert(guid, end).is_some() {
-            return Err(PoolRuntimeError::CorruptRoot("invalid member append end"));
+        let next = take_u64(bytes, &mut offset)?;
+        if next == 0 || member_next_records.insert(guid, next).is_some() {
+            return Err(PoolRuntimeError::CorruptRoot(
+                "invalid member record frontier",
+            ));
         }
     }
     let root = CanonicalPoolRoot {
@@ -3353,7 +3355,7 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
         pool_properties,
         dataset_roots,
         volume_reclaim_cursors,
-        member_append_ends,
+        member_next_records,
     };
     validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
     Ok(root)
@@ -3937,7 +3939,7 @@ mod tests {
             pool_properties: PropertySet::new(),
             dataset_roots: BTreeMap::new(),
             volume_reclaim_cursors: Vec::new(),
-            member_append_ends: BTreeMap::new(),
+            member_next_records: BTreeMap::new(),
         };
         let mut bytes = encode_pool_root(&root);
         bytes[10] ^= 0x80;
@@ -3948,16 +3950,16 @@ mod tests {
     }
 
     #[test]
-    fn pool_root_binds_member_append_end_and_refuses_unrecoverable_prefix() {
+    fn pool_root_binds_member_frontier_and_refuses_unrecoverable_records() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
         create_volume(&mut owner, "vol", 7);
-        assert_eq!(owner.root.member_append_ends.len(), 1);
-        let expected = owner.root.member_append_ends.clone();
+        assert_eq!(owner.root.member_next_records.len(), 1);
+        let expected = owner.root.member_next_records.clone();
         let owner = reopen(owner);
-        assert_eq!(owner.root.member_append_ends, expected);
+        assert_eq!(owner.root.member_next_records, expected);
         let mut invalid = owner.root.clone();
-        *invalid.member_append_ends.values_mut().next().unwrap() = u64::MAX;
+        *invalid.member_next_records.values_mut().next().unwrap() = u64::MAX;
         let mut pool = owner.pool;
         pool.put(
             DeviceIoClass::Data,
@@ -3972,7 +3974,7 @@ mod tests {
         assert!(matches!(
             PoolRuntime::open(pool),
             Err(PoolRuntimeError::Store(StoreError::InvalidOptions {
-                reason: "committed Pool root references bytes outside the recovered member prefix"
+                reason: "committed Pool root requires a later raw member record frontier"
             }))
         ));
     }

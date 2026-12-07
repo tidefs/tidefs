@@ -1244,6 +1244,7 @@ impl LocalObjectStore {
         active: raw_span::Active,
         device_end: u64,
         checkpoint: Option<raw_span::Checkpoint>,
+        pool_bound: bool,
     ) -> Result<BlockIndexScan> {
         let (mut index, mut history, mut next_sequence) = checkpoint
             .map(raw_inventory::decode)
@@ -1264,6 +1265,9 @@ impl LocalObjectStore {
                 let Ok(record) = decode_header(&header, 0, cursor) else {
                     break;
                 };
+                if pool_bound && (record.sequence != next_sequence || record.sequence == u64::MAX) {
+                    break;
+                }
                 let record_range = checked_record_range(record, 0, cursor)?;
                 if record_range.end_offset > range.end {
                     break;
@@ -1277,27 +1281,29 @@ impl LocalObjectStore {
                     sequence: record.sequence,
                     payload_checksum: record.payload_checksum,
                 };
+                let framed = match record.kind {
+                    RecordKind::Put if pool_bound => {
+                        Self::verify_bound_raw_put_footer(file, path, record, cursor, record_range)
+                    }
+                    RecordKind::Put => Ok(()),
+                    // A header is not a deletion: in particular, a torn
+                    // reclaim tombstone must not clear an outstanding row.
+                    RecordKind::Delete => {
+                        Self::verify_raw_delete(file, path, location, record, header, record_range)
+                    }
+                };
+                if let Err(error) = framed {
+                    if i < sealed_count || matches!(error, StoreError::Io { .. }) {
+                        return Err(error);
+                    }
+                    break;
+                }
                 match record.kind {
                     RecordKind::Put => {
                         index.insert(record.key, location);
                         history.entry(record.key).or_default().push(location);
                     }
                     RecordKind::Delete => {
-                        // A header is not a deletion: in particular, a torn
-                        // reclaim tombstone must not clear an outstanding row.
-                        if let Err(error) = Self::verify_raw_delete(
-                            file,
-                            path,
-                            location,
-                            record,
-                            header,
-                            record_range,
-                        ) {
-                            if i < sealed_count || matches!(error, StoreError::Io { .. }) {
-                                return Err(error);
-                            }
-                            break;
-                        }
                         index.remove(&record.key);
                     }
                 }
@@ -1313,6 +1319,29 @@ impl LocalObjectStore {
             }
         }
         Ok((index, history, next_sequence, cursor))
+    }
+
+    // The Pool frontier tracks a continuous, framed record stream, not byte
+    // authenticity. PUT payloads are still authenticated through exact reads;
+    // do not read and hash an entire member just to discover its frontier.
+    fn verify_bound_raw_put_footer(
+        file: &File,
+        path: &Path,
+        record: RecordHeader,
+        offset: u64,
+        range: CheckedRecordRange,
+    ) -> Result<()> {
+        if record.format_version != RECORD_FORMAT_VERSION {
+            return Err(StoreError::CorruptHeader {
+                segment_id: 0,
+                offset,
+                reason: "raw Pool put is not in the current record format",
+            });
+        }
+        let mut footer = [0; RECORD_FOOTER_LEN];
+        file.read_exact_at(&mut footer, range.footer_offset)
+            .map_err(|source| io_error("read raw Pool put footer", path, source))?;
+        decode_footer(&footer, record, 0, range.footer_offset)
     }
 
     fn load_physical_lifetime_sequence_high_water(
@@ -2354,6 +2383,7 @@ impl LocalObjectStore {
             active,
             device_end,
             checkpoint,
+            expected_identity.is_some(),
         )?;
         let persisted_next_sequence = Self::load_physical_lifetime_sequence_high_water(
             &index,
@@ -3488,21 +3518,21 @@ impl LocalObjectStore {
         }
     }
 
-    pub(crate) fn pool_member_append_end(&self) -> Option<u64> {
-        self.requires_append_only_raw_member()
-            .then_some(self.current_offset)
+    pub(crate) fn raw_member_next_record(&self) -> Option<u64> {
+        self.pool_bound_block_member.then_some(self.next_sequence)
     }
 
-    /// Check a boundary in the same contiguous append range that ordinary
-    /// member recovery indexed. This does not read or authenticate payloads.
-    pub(crate) fn verify_pool_member_append_end(&self, end: u64) -> Result<()> {
-        if end < Self::block_device_data_start()
+    /// Check a required frontier by record birth rather than physical offset.
+    /// A complete checkpoint can carry the frontier across writer ranges.
+    /// This does not read or authenticate payload bytes.
+    pub(crate) fn verify_raw_member_next_record(&self, required: u64) -> Result<()> {
+        if required == 0
             || self
-                .pool_member_append_end()
-                .is_none_or(|current| end > current)
+                .raw_member_next_record()
+                .is_none_or(|next| required > next)
         {
             return Err(StoreError::InvalidOptions {
-                reason: "committed Pool root references bytes outside the recovered member prefix",
+                reason: "committed Pool root requires a later raw member record frontier",
             });
         }
         Ok(())
@@ -8111,11 +8141,12 @@ impl LocalObjectStore {
             selected,
             self.current_offset,
             previous,
+            true,
         )?;
         if end != self.current_offset
             || index != self.index
             || history != self.history
-            || sequence > self.next_sequence
+            || sequence != self.next_sequence
         {
             return Err(StoreError::InvalidOptions {
                 reason: "durable raw prefix does not match checkpoint inventory",
@@ -12597,7 +12628,7 @@ mod block_device_open_tests {
         owner.sync_data().unwrap();
         let delete_start = owner.current_offset;
         owner.delete(key).unwrap();
-        let delete_end = owner.current_offset;
+        let required_next = owner.next_sequence;
         owner.sync_data().unwrap();
         drop(owner);
         assert_eq!(open().unwrap().get(key).unwrap(), None);
@@ -12613,7 +12644,9 @@ mod block_device_open_tests {
             recovered.get(key).unwrap().as_deref(),
             Some(&b"protected bytes"[..])
         );
-        assert!(recovered.verify_pool_member_append_end(delete_end).is_err());
+        assert!(recovered
+            .verify_raw_member_next_record(required_next)
+            .is_err());
         drop(recovered);
 
         file.write_all_at(&footer, offset).unwrap();
