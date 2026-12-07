@@ -356,6 +356,23 @@ raw fallback and erasure checks, and leave the domain-separated record
 digests and their execution path unchanged. This does not claim per-record
 checksum scheduling, write publication, or any new cache tier.
 
+### M3: FUSE-to-native VFS on the same canonical member
+
+**Taken — release integration agent:** reopen a closed canonical FUSE
+filesystem through native Linux VFS, preserving the published name, bytes,
+and inode identity. This covers the native canonical read/admission path and
+its Linux handoff test, not native block writes or clustered native mounts.
+
+The installed `5670024d0` CLI wrote and synced a replacement and a hard link
+in a Linux `7.0.0-44-generic` VM; the old descriptor still read the old bytes
+before the FUSE session shut down. The VFS module built from the same commit
+registered `tidefs` but refused the same member's label with `ENODEV`. The
+native block module separately refused to register the canonical volume as
+a raw member alias. Keep that refusal: a raw export would expose metadata,
+not the named volume. Both M3 carrier handoffs are still open. Earlier
+working-branch experiments are implementation inputs, not evidence on
+`master`; bring over only the native path that verifies the current format.
+
 ### Clustered block: durable recovery and write cost
 
 The voter now owns the labelled Pool in data mode. Its journal and authenticated
