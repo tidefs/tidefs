@@ -31,3 +31,23 @@ Theorem writer_waits_for_each_committed_return b w g writer es : holds b w g ->
 Proof. intros P L. assert (holds (fold_left (waiting_step writer) es b) w g) as H.
  { revert b P; induction L; simpl; auto using hold_wait_step. }
  split; [exact H|exact (holding_blocks _ w g writer H)]. Qed.
+
+(* Project the exact owner/incarnation (one abstract principal) and grant
+   from the applied rows. Inspection never calls [waiting_step]. *)
+Definition wait_report b (active : option (nat * nat)) caller ticket :=
+ match active with
+ | Some (who, t) => if (who =? caller) && (t =? ticket)
+   then Some (map (fun r => (owner r, serial (issued r))) (rows b)) else None
+ | None => None end.
+Theorem report_requires_current_owner b active caller ticket xs :
+ wait_report b active caller ticket = Some xs -> active = Some (caller, ticket).
+Proof. destruct active as [[who t]|]; simpl; [|discriminate].
+ destruct ((who =? caller) && (t =? ticket)) eqn:E; [|discriminate].
+ apply andb_true_iff in E as [W T]. apply Nat.eqb_eq in W,T. now subst. Qed.
+Theorem report_exact_blocker b caller ticket xs w g :
+ wait_report b (Some (caller,ticket)) caller ticket = Some xs ->
+ (In (w,g) xs <-> holds b w g).
+Proof. unfold wait_report; rewrite !Nat.eqb_refl. intros [= <-]. unfold holds.
+ rewrite in_map_iff. split.
+ - intros (r & E & I). inversion E. exists r; auto.
+ - intros (r & I & W & G). exists r; split; [now rewrite W,G | exact I]. Qed.

@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Read-only inspection on the acquire stream. No call to propose, offer or return.
+use super::*;
+use tidefs_delegation_rpc::authority::{BlockingGrant, WriterWait, MAX_HOLDERS};
+pub(super) const QUERY: u8 = 6;
+pub(super) const REPLY: u16 = 0x0312;
+const PREFIX: usize = 40; // request digest and applied index; zero index means no matching ticket
+const ROW: usize = 34; // holder, incarnation, serial, access, recall requested
+pub(super) fn valid_len(len: usize) -> bool {
+    (PREFIX..=PREFIX + ROW * MAX_HOLDERS).contains(&len) && (len - PREFIX).is_multiple_of(ROW)
+}
+pub(super) fn encode(hash: [u8; 32], view: Option<&WriterWait>) -> Vec<u8> {
+    let mut b = Vec::with_capacity(PREFIX + ROW * view.map_or(0, |v| v.blockers.len()));
+    b.extend(hash);
+    b.extend(view.map_or(0, |v| v.applied_index.get()).to_le_bytes());
+    if let Some(v) = view {
+        for r in &v.blockers {
+            b.extend(r.holder);
+            b.extend(r.incarnation.get().to_le_bytes());
+            b.extend(r.serial.get().to_le_bytes());
+            b.push(match r.mode {
+                Access::Read => 1,
+                Access::Write => 2,
+            });
+            b.push(u8::from(r.recall_requested));
+        }
+    }
+    b
+}
+fn decode(b: &[u8], ticket: Nz) -> io::Result<Option<WriterWait>> {
+    if !valid_len(b.len()) {
+        return Err(bad());
+    }
+    let Some(applied_index) = Nz::new(n(b, 32)) else {
+        return if b.len() == PREFIX {
+            Ok(None)
+        } else {
+            Err(bad())
+        };
+    };
+    if applied_index < ticket {
+        return Err(bad());
+    }
+    let mut blockers = Vec::with_capacity((b.len() - PREFIX) / ROW);
+    for r in b[PREFIX..].chunks_exact(ROW) {
+        blockers.push(BlockingGrant {
+            holder: r[..16].try_into().unwrap(),
+            incarnation: nz(r, 16)?,
+            serial: nz(r, 24)?,
+            mode: match r[32] {
+                1 => Access::Read,
+                2 => Access::Write,
+                _ => return Err(bad()),
+            },
+            recall_requested: match r[33] {
+                0 => false,
+                1 => true,
+                _ => return Err(bad()),
+            },
+        });
+    }
+    Ok(Some(WriterWait {
+        applied_index,
+        blockers,
+    }))
+}
+impl Client {
+    /// Inspect only your own live writer ticket after a leader barrier. A failed
+    /// call is unknown, not an empty set. None is not a grant or release receipt.
+    pub async fn writer_wait(
+        &self,
+        id: u64,
+        h: &Holder,
+        ticket: Nz,
+    ) -> io::Result<Option<WriterWait>> {
+        let scope = self.holder_scope(h)?;
+        decode(
+            &self.acquire_exchange(id, scope, QUERY, ticket).await?,
+            ticket,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounded_status_is_distinct_from_absent_or_malformed() {
+        let t = Nz::new(9).unwrap();
+        let mut b = encode([0; 32], None);
+        assert_eq!(decode(&b, t).unwrap(), None);
+        b.extend([0; ROW]);
+        assert!(decode(&b, t).is_err());
+        let row = BlockingGrant {
+            holder: [2; 16],
+            incarnation: Nz::MIN,
+            serial: t,
+            mode: Access::Write,
+            recall_requested: false,
+        };
+        let v = WriterWait {
+            applied_index: t,
+            blockers: vec![row; MAX_HOLDERS],
+        };
+        let b = encode([7; 32], Some(&v));
+        assert_eq!(decode(&b, t).unwrap(), Some(v));
+        assert!(!valid_len(b.len() + ROW));
+        assert!(!valid_len(b.len() - 1));
+        assert!(!valid_len(usize::MAX));
+        for (i, x) in [
+            (32, 8),
+            (PREFIX + 16, 0),
+            (PREFIX + 24, 0),
+            (PREFIX + 32, 0),
+            (PREFIX + 33, 2),
+        ] {
+            let mut bad = b.clone();
+            bad[i] = x;
+            assert!(decode(&bad, t).is_err());
+        }
+    }
+}

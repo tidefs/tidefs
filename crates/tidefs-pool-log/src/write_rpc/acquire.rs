@@ -10,6 +10,8 @@ use tidefs_delegation_rpc::{
     Access, BoundView, GrantOffer, Holder,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+#[path = "wait_status.rs"]
+mod wait_status;
 const CALL: u16 = 0x0305;
 const REPLY: u16 = 0x0306;
 const REQUEST: usize = 41;
@@ -120,6 +122,25 @@ impl Server {
             return Err(bad());
         }
         let seq = nz(&b, 32)?;
+        let hash = digest(&h, &b);
+        if b[40] == wait_status::QUERY && e.maximum == Access::Write {
+            v.barrier().await?;
+            let snapshot = v.inspect(|t| t.writer_wait(c, seq));
+            let reply = wait_status::encode(hash, snapshot.as_ref());
+            return send(
+                s,
+                &header(
+                    scope.pool,
+                    server_id(self.id),
+                    self.inc,
+                    round,
+                    wait_status::REPLY,
+                    reply.len(),
+                ),
+                &reply,
+            )
+            .await;
+        }
         let op = match b[40] {
             1 => Op::Try(Access::Read),
             2 if e.maximum == Access::Write => Op::Try(Access::Write),
@@ -128,7 +149,6 @@ impl Server {
             5 if e.maximum == Access::Write => Op::Withdraw,
             _ => return Err(denied()),
         };
-        let hash = digest(&h, &b);
         v.barrier().await?;
         let plan = |t: &tidefs_delegation_rpc::authority::Reservations| -> io::Result<QueuePlan> {
             Ok(match op {
@@ -230,20 +250,56 @@ impl Client {
         self.acquire_call(id, h, Op::Withdraw, seq).await
     }
     async fn acquire_call(&self, id: u64, h: &Holder, op: Op, seq: Nz) -> io::Result<QueueResult> {
-        let p = &self.peers[index(id)?];
-        let (scope, leaf) = h.principal();
-        if (scope.pool, scope.dataset, leaf) != (self.domain.pool, self.domain.dataset, &self.leaf)
-        {
-            return Err(denied());
+        let scope = self.holder_scope(h)?;
+        let b = self.acquire_exchange(id, scope, op.byte(), seq).await?;
+        match b[32] {
+            1 if !matches!(op, Op::Cancel | Op::Withdraw) => {
+                let o = GrantOffer {
+                    scope,
+                    mode: op.mode(),
+                    serial: nz(&b, 33)?,
+                    view: BoundView {
+                        applied_index: nz(&b, 41)?,
+                        root_digest: b[49..].try_into().unwrap(),
+                    },
+                };
+                h.offer(o).map_err(|_| denied())?;
+                Ok(QueueResult::Granted(o))
+            }
+            4 if op == Op::Queue && b[41..].iter().all(|&x| x == 0) => {
+                Ok(QueueResult::Waiting(nz(&b, 33)?))
+            }
+            6 if op == Op::Withdraw && b[41..].iter().all(|&x| x == 0) => {
+                Ok(QueueResult::Issued(nz(&b, 33)?))
+            }
+            5 if matches!(op, Op::Cancel | Op::Withdraw) && b[33..].iter().all(|&x| x == 0) => {
+                Ok(QueueResult::Cancelled)
+            }
+            2 | 3 if b[33..].iter().all(|&x| x == 0) => Ok(if b[32] == 2 {
+                QueueResult::Busy
+            } else {
+                QueueResult::Stale
+            }),
+            _ => Err(bad()),
         }
+    }
+    /// Both operations use the same enrolled caller and bounded, digest-bound exchange.
+    async fn acquire_exchange(
+        &self,
+        id: u64,
+        scope: tidefs_delegation_rpc::Scope,
+        opcode: u8,
+        operand: Nz,
+    ) -> io::Result<Vec<u8>> {
+        let p = &self.peers[index(id)?];
         let (_credit, round) = self.admission()?;
         timeout(LIMIT, async {
             let mut s = Self::connect(p, &self.acquire_tls, ACQUIRE_ALPN).await?;
             let mut b = scope.dataset.to_vec();
-            for num in [id, p.incarnation.get(), seq.get()] {
-                b.extend(num.to_le_bytes())
+            for num in [id, p.incarnation.get(), operand.get()] {
+                b.extend(num.to_le_bytes());
             }
-            b.push(op.byte());
+            b.push(opcode);
             let head = header(
                 scope.pool,
                 scope.holder,
@@ -256,52 +312,22 @@ impl Client {
             send(&mut s, &head, &b).await?;
             let mut head = [0; HEADER];
             s.read_exact(&mut head).await?;
-            if head
-                != header(
-                    scope.pool,
-                    server_id(id),
-                    p.incarnation,
-                    round,
-                    REPLY,
-                    RESULT,
-                )
-            {
+            let len = u32::from_le_bytes(head[16..20].try_into().unwrap()) as usize;
+            let kind = if opcode == wait_status::QUERY && wait_status::valid_len(len) {
+                wait_status::REPLY
+            } else if opcode != wait_status::QUERY && len == RESULT {
+                REPLY
+            } else {
+                return Err(bad());
+            };
+            if head != header(scope.pool, server_id(id), p.incarnation, round, kind, len) {
                 return Err(bad());
             }
-            let b = body(&mut s, RESULT).await?;
+            let b = body(&mut s, len).await?;
             if b[..32] != want {
                 return Err(bad());
             }
-            match b[32] {
-                1 if !matches!(op, Op::Cancel | Op::Withdraw) => {
-                    let o = GrantOffer {
-                        scope,
-                        mode: op.mode(),
-                        serial: nz(&b, 33)?,
-                        view: BoundView {
-                            applied_index: nz(&b, 41)?,
-                            root_digest: b[49..].try_into().unwrap(),
-                        },
-                    };
-                    h.offer(o).map_err(|_| denied())?;
-                    Ok(QueueResult::Granted(o))
-                }
-                4 if op == Op::Queue && b[41..].iter().all(|&x| x == 0) => {
-                    Ok(QueueResult::Waiting(nz(&b, 33)?))
-                }
-                6 if op == Op::Withdraw && b[41..].iter().all(|&x| x == 0) => {
-                    Ok(QueueResult::Issued(nz(&b, 33)?))
-                }
-                5 if matches!(op, Op::Cancel | Op::Withdraw) && b[33..].iter().all(|&x| x == 0) => {
-                    Ok(QueueResult::Cancelled)
-                }
-                2 | 3 if b[33..].iter().all(|&x| x == 0) => Ok(if b[32] == 2 {
-                    QueueResult::Busy
-                } else {
-                    QueueResult::Stale
-                }),
-                _ => Err(bad()),
-            }
+            Ok(b)
         })
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
