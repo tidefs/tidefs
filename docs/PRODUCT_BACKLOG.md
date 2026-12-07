@@ -1369,6 +1369,26 @@ power cut. Exact-address and first-selector-copy cut cases were checked on
 private images. The Rocq models cover staging disjointness, retained identity,
 and safe selection; they do not prove the Rust implementation or device I/O.
 
+`556fb400` allows the ordinary singleton raw cleaner to omit superseded
+Pool checkpoint payloads, receipts, and their eligible exact reclaim rows
+in the same inventory selection. If the receipt needs an older payload for
+recovery, it keeps that history. The `67f19975` regression raises the mounted
+run to 320 MiB on the same 64 MiB image. The lease-integrated candidate passed
+that FUSE run after owner loss and all three ordinary named ublk recovery
+cases. A separate integrated candidate recovered the last acknowledged file
+and both guard views after a whole-guest cut at 320 MiB. An earlier unpruned
+build refused the 269th MiB write; the first pruned build still refused the
+406th. This is not a sustainable-capacity or throughput result.
+
+Session three is removing filesystem metadata growth on the same workload.
+The selected inventory after about 310 MiB held 618 versions (3.8 MB of payloads)
+of the orphan index: a last-link unlink with no live handle leaves a marker
+for an inode it already removed. Keep recovery markers for retained zero-link
+inodes, while closed-file unlinks continue to durably enqueue exact reclaim
+work before their root advances. Verify closed-file turnover and the
+open-unlinked/last-close and cold-recovery cases on FUSE. This does not change
+write admission or take over named-volume retirement.
+
 Named-volume overwrites still do not retire superseded payloads. Sustained
 mixed workloads need bounded retirement and reclaim work before this can
 qualify against the matched OpenZFS baseline. The paced single-member run
