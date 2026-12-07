@@ -728,3 +728,114 @@ fn two_member_pressure_preserves_acknowledged_files() {
     }
     fs::remove_dir_all(work).unwrap();
 }
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_snapshot_holds_survive_owner_loss_until_explicit_release() {
+    use std::io::Write;
+    use std::os::unix::process::ExitStatusExt;
+
+    let work = tempfile::tempdir().unwrap().keep();
+    let mut pool = Pool::new(&work, "retention");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let name = pool.name.clone();
+    let target = format!("{name}/root@retained");
+    let short = format!("{name}@retained");
+    let payload = pool.mount.join("payload");
+    let extracted = work.join("extract");
+    let old = [0x39; 8192];
+    let new = [0xa5; 8192];
+    let write = |bytes: &[u8]| {
+        let mut file = File::create(&payload).unwrap();
+        file.write_all(bytes).unwrap();
+        file.sync_all().unwrap();
+    };
+    let admin = |op, entry| {
+        let mut cmd = ctl();
+        cmd.args(["snapshot", op, &name]);
+        if let Some(entry) = entry {
+            cmd.arg(entry);
+        }
+        cmd.output().unwrap()
+    };
+    let refused = |out: Output, why: &str| {
+        assert!(!out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(why),
+            "{out:?}"
+        );
+    };
+    let hold_line = |count| format!("snapshot hold 'retained' kind=snapshot holds={count}");
+    let check = |out: Output, text: &str| {
+        assert_eq!(String::from_utf8(success(out)).unwrap().trim(), text);
+    };
+    let cut = |pool: &mut Pool<'_>| {
+        let mut owner = pool.child.take().unwrap();
+        owner.kill().unwrap();
+        assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
+        success(Command::new("umount").arg(&pool.mount).output().unwrap());
+    };
+    let destroy = || {
+        ctl()
+            .args(["snapshot", "destroy", &target])
+            .output()
+            .unwrap()
+    };
+
+    write(&old);
+    success(
+        ctl()
+            .args(["snapshot", "create", &target])
+            .output()
+            .unwrap(),
+    );
+    write(&new);
+    check(
+        admin("hold", Some("retained")),
+        &format!("{} held", hold_line(1)),
+    );
+    check(
+        admin("hold", Some("retained")),
+        &format!("{} held", hold_line(2)),
+    );
+    cut(&mut pool);
+
+    pool.mount_again(&[]);
+    check(admin("holds", None), &hold_line(2));
+    refused(destroy(), "2 active hold(s)");
+    success(
+        ctl()
+            .args(["snapshot", "extract", &short, "payload", "-o"])
+            .arg(&extracted)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fs::read(&extracted).unwrap(), old);
+    assert_eq!(fs::read(&payload).unwrap(), new);
+    check(
+        admin("release", Some("retained")),
+        &format!("{} released", hold_line(1)),
+    );
+    cut(&mut pool);
+
+    pool.mount_again(&["--read-only"]);
+    check(admin("holds", Some("retained")), &hold_line(1));
+    refused(admin("hold", Some("retained")), "read-only");
+    refused(admin("release", Some("retained")), "read-only");
+    check(admin("holds", None), &hold_line(1));
+    success(Command::new("umount").arg(&pool.mount).output().unwrap());
+    pool.mount_again(&[]);
+    refused(destroy(), "1 active hold(s)");
+    check(
+        admin("release", Some("retained")),
+        &format!("{} released", hold_line(0)),
+    );
+    refused(admin("release", Some("retained")), "no active holds");
+    check(admin("holds", None), "no snapshot holds");
+    success(destroy());
+    assert_eq!(fs::read(&payload).unwrap(), new);
+    pool.export();
+    drop(pool);
+    fs::remove_dir_all(work).unwrap();
+}
