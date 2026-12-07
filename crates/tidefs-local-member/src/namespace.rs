@@ -365,6 +365,9 @@ pub(super) struct OpenFiles {
     pins: BTreeMap<u64, FramePlacement>,
 }
 impl OpenFiles {
+    pub(super) fn pinned_offsets(&self) -> impl Iterator<Item = u64> + '_ {
+        self.pins.values().map(|p| p.offset)
+    }
     const LIMIT: usize = 128;
     fn next_serial(&self) -> Result<u64, Error> {
         include!("handle_serial.inc").ok_or(Error::ProfileLimit)

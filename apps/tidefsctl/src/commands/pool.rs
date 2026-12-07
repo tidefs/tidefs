@@ -71,6 +71,9 @@ pub enum PoolCommand {
         /// Exact new member file size in bytes, including both label areas.
         #[arg(long, requires = "canonical_member")]
         member_bytes: Option<u64>,
+        /// Use a new format-2 member permitting live slot reuse; never converts existing files.
+        #[arg(long, requires = "canonical_member")]
+        reclaimable: bool,
     },
 
     /// Scan devices for pool labels (discovery)
@@ -460,6 +463,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             file_devices,
             canonical_member,
             member_bytes,
+            reclaimable,
         } => {
             let _guard = super::authz::require_local_only("pool create");
             if let Some(member) = canonical_member {
@@ -468,6 +472,7 @@ pub fn handle_pool(cmd: PoolCommand) {
                     &member,
                     &devices,
                     member_bytes.expect("required by clap"),
+                    reclaimable,
                     json,
                 ) {
                     eprintln!("tidefsctl pool create: {e}");
@@ -747,12 +752,13 @@ fn repair_canonical_roots(
         pool: canonical_id(pool)?,
         member: canonical_id(member)?,
     };
-    let (stamp, repaired) =
-        LocalPool::repair_root_copies(path, id, *digest.as_bytes()).map_err(|e| e.to_string())?;
+    let (labeled, repaired) =
+        LocalPool::repair_labeled(path, id, *digest.as_bytes()).map_err(|e| e.to_string())?;
+    let stamp = labeled.stamp;
     if json {
         println!(
             "{}",
-            serde_json::json!({"format":"canonical-member-v1", "pool_id":canonical_hex(id.pool), "member_id":canonical_hex(id.member), "generation":stamp.generation.get(), "root_digest":digest.to_hex().as_str(), "repaired_root_copies":repaired})
+            serde_json::json!({"format":labeled.format.name(), "pool_id":canonical_hex(id.pool), "member_id":canonical_hex(id.member), "generation":stamp.generation.get(), "root_digest":digest.to_hex().as_str(), "repaired_root_copies":repaired})
         );
     } else {
         println!("Repaired {repaired} root descriptor copies on member {member}; preserved generation {} ({digest})", stamp.generation);
@@ -1127,28 +1133,51 @@ fn scan_canonical_labels(devices: &[PathBuf], json: bool) -> Result<(), String> 
     let rows = devices
         .iter()
         .map(|path| {
-            let id = MemberReader::scan_identity(path).map_err(|e| format!("{path:?}: {e}"))?;
-            Ok::<_, String>((path, canonical_hex(id.pool), canonical_hex(id.member)))
+            let (id, format) =
+                MemberReader::scan_labels(path).map_err(|e| format!("{path:?}: {e}"))?;
+            Ok::<_, String>((
+                path,
+                canonical_hex(id.pool),
+                canonical_hex(id.member),
+                format,
+            ))
         })
         .collect::<Result<Vec<_>, _>>()?;
     if json {
+        let common = rows
+            .first()
+            .map(|r| r.3)
+            .filter(|f| rows.iter().all(|r| r.3 == *f));
         let devices = rows
             .into_iter()
-            .map(|(path, pool, member)| {
+            .map(|(path, pool, member, format)| {
                 let path = path.to_str().ok_or_else(|| {
                     format!("{path:?}: cannot represent a non-UTF-8 path in JSON")
                 })?;
-                Ok::<_, String>(serde_json::json!({"path":path,"pool_id":pool,"member_id":member}))
+                let mut row = serde_json::json!({"path":path,"pool_id":pool,"member_id":member});
+                // Preserve the established append-only output byte shape. A
+                // mixed report needs a verified format on every row.
+                if common != Some(tidefs_local_member::MemberFormat::AppendOnly) {
+                    row["format"] = format.name().into();
+                }
+                Ok::<_, String>(row)
             })
             .collect::<Result<Vec<_>, _>>()?;
         println!(
             "{}",
-            serde_json::json!({"format":"canonical-member-v1","verification":"identity-labels-only","devices":devices})
+            serde_json::json!({"format":common.map(|f|f.name()),"verification":"identity-labels-only","devices":devices})
         );
     } else {
         println!("Canonical identity labels (roots not checked):");
-        for (path, pool, member) in rows {
-            println!("  {path:?}: pool {pool}, member {member}");
+        for (path, pool, member, format) in rows {
+            if format.supports_reuse() {
+                println!(
+                    "  {path:?}: pool {pool}, member {member} ({})",
+                    format.name()
+                );
+            } else {
+                println!("  {path:?}: pool {pool}, member {member}");
+            }
         }
     }
     Ok(())
@@ -2597,6 +2626,7 @@ fn create_canonical_member(
     member: &str,
     devices: &[PathBuf],
     size: u64,
+    reclaimable: bool,
     json: bool,
 ) -> Result<(), String> {
     use tidefs_local_member::{LocalPool, MemberIdentity};
@@ -2607,13 +2637,18 @@ fn create_canonical_member(
         pool: canonical_id(pool)?,
         member: canonical_id(member)?,
     };
-    let owner = LocalPool::create_new(path, id, size).map_err(|e| e.to_string())?;
+    let create = if reclaimable {
+        LocalPool::create_reclaimable
+    } else {
+        LocalPool::create_new
+    };
+    let owner = create(path, id, size).map_err(|e| e.to_string())?;
     let stamp = owner.view().map_err(|e| e.to_string())?.stamp();
     if json {
         println!(
             "{}",
             serde_json::json!({
-                "format": "canonical-member-v1", "pool_id": pool.to_ascii_lowercase(),
+                "format":owner.format().name(), "pool_id": pool.to_ascii_lowercase(),
                 "member_id": member.to_ascii_lowercase(), "member_bytes": size,
                 "generation": stamp.generation.get(), "root_digest": blake3::Hash::from_bytes(stamp.digest).to_hex().as_str()
             })
@@ -2681,7 +2716,7 @@ fn canonical_status(
             None => serde_json::json!({"state":"rotation-in-progress"}),
         };
         let mut report = serde_json::json!({
-            "format":"canonical-member-v1",
+            "format":reader.format().name(),
             "pool_id":pool.to_ascii_lowercase(), "member_id":member.to_ascii_lowercase(),
             "generation":stamp.generation.get(), "root_digest":digest.as_str(),
             "root_copies_match":missing == Some(0), "root_slots":slots, "root_copy_repair":repair,

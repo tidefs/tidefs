@@ -4,7 +4,7 @@
 
 //! Local member I/O on regular files. Requires exclusive operator custody of the
 //! file and its containing directory: the label checks identity, not ownership.
-//! Writable reimport is limited to the validated local, append-only leaf profile.
+//! Only format 2 permits verified live slot reuse in the local leaf profile.
 
 mod command;
 mod completion;
@@ -243,9 +243,36 @@ impl std::error::Error for Error {
     }
 }
 
+/// On-media format from both verified identity sectors. It describes the member,
+/// not whether a root is recoverable or any space is immediately available.
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+#[repr(u16)]
+pub enum MemberFormat {
+    AppendOnly = 1,
+    Reclaimable = 2,
+}
+impl MemberFormat {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AppendOnly => "canonical-member-v1",
+            Self::Reclaimable => "canonical-member-v2",
+        }
+    }
+    pub fn supports_reuse(self) -> bool {
+        self == Self::Reclaimable
+    }
+}
+/// A root operation and its member format, observed under the same lock.
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub struct LabeledRoot {
+    pub stamp: RootStamp,
+    pub format: MemberFormat,
+}
+
 #[derive(Clone, Copy)]
 struct Layout {
     size: u64,
+    format: MemberFormat,
 }
 
 impl Layout {
@@ -253,7 +280,18 @@ impl Layout {
         if size < 2 * LABEL_AREA_BYTES + BLOCK || size > i64::MAX as u64 || size % BLOCK != 0 {
             return Err(Error::InvalidCapacity);
         }
-        Ok(Self { size })
+        Ok(Self {
+            size,
+            format: MemberFormat::AppendOnly,
+        })
+    }
+
+    fn accepts(self, p: &FramePlacement) -> bool {
+        if self.format.supports_reuse() {
+            p.allocation_generation.get() == p.frame.key.version
+        } else {
+            p.allocation_generation == VIRGIN
+        }
     }
 
     fn backup(self) -> u64 {
@@ -270,7 +308,7 @@ impl Layout {
 fn identity_label(id: MemberIdentity, layout: Layout) -> [u8; FRAME_BYTES] {
     let mut label = [0; FRAME_BYTES];
     label[..8].copy_from_slice(b"TIDEMEM\0");
-    label[8..10].copy_from_slice(&1u16.to_le_bytes());
+    label[8..10].copy_from_slice(&(layout.format as u16).to_le_bytes());
     label[16..32].copy_from_slice(&id.pool);
     label[32..48].copy_from_slice(&id.member);
     label[48..56].copy_from_slice(&layout.size.to_le_bytes());
@@ -281,9 +319,9 @@ fn identity_label(id: MemberIdentity, layout: Layout) -> [u8; FRAME_BYTES] {
 
 fn read_labels(
     file: &File,
-    layout: Layout,
+    mut layout: Layout,
     expected_id: Option<MemberIdentity>,
-) -> Result<MemberIdentity, Error> {
+) -> Result<(MemberIdentity, Layout), Error> {
     let mut bytes = [0; FRAME_BYTES];
     file.read_exact_at(&mut bytes, 0)?;
     let id = expected_id.unwrap_or_else(|| MemberIdentity {
@@ -292,7 +330,13 @@ fn read_labels(
     });
     // Re-encode even during discovery: two identical sectors need not be
     // valid labels, belong to this format, or describe the opened file size.
+    layout.format = match u16::from_le_bytes(bytes[8..10].try_into().unwrap()) {
+        1 => MemberFormat::AppendOnly,
+        2 => MemberFormat::Reclaimable,
+        _ => return Err(Error::LabelMismatch { offset: 0 }),
+    };
     let expected = identity_label(id, layout);
+
     if bytes != expected {
         return Err(Error::LabelMismatch { offset: 0 });
     }
@@ -301,7 +345,7 @@ fn read_labels(
     if bytes != expected {
         return Err(Error::LabelMismatch { offset });
     }
-    Ok(id)
+    Ok((id, layout))
 }
 
 /// Read-only frame access. Reads never trust an on-media payload length, promote
@@ -326,7 +370,7 @@ impl MemberReader {
 
     fn open_locked(path: &Path, expected: MemberIdentity, writer: bool) -> Result<Self, Error> {
         let (file, layout) = Self::lock_file(path, writer)?;
-        read_labels(&file, layout, Some(expected))?;
+        let (_, layout) = read_labels(&file, layout, Some(expected))?;
         Ok(Self {
             file,
             identity: expected,
@@ -337,8 +381,7 @@ impl MemberReader {
     /// Discover a candidate identity from matching canonical labels. This
     /// checks neither the root graph nor freshness and never grants a writer.
     pub fn scan_identity(path: &Path) -> Result<MemberIdentity, Error> {
-        let (file, layout) = Self::lock_file(path, false)?;
-        read_labels(&file, layout, None)
+        Self::scan_labels(path).map(|(id, _)| id)
     }
 
     fn lock_file(path: &Path, writer: bool) -> Result<(File, Layout), Error> {
@@ -360,11 +403,18 @@ impl MemberReader {
         Ok((file, layout))
     }
 
+    pub fn format(&self) -> MemberFormat {
+        self.layout.format
+    }
+    pub fn scan_labels(path: &Path) -> Result<(MemberIdentity, MemberFormat), Error> {
+        let (file, layout) = Self::lock_file(path, false)?;
+        read_labels(&file, layout, None).map(|(id, l)| (id, l.format))
+    }
     fn check_placement(&self, reference: &FramePlacement) -> Result<(), Error> {
         if reference.identity != self.identity {
             return Err(Error::WrongMember);
         }
-        if reference.allocation_generation != VIRGIN {
+        if !self.layout.accepts(reference) {
             return Err(Error::UnsupportedAllocationGeneration);
         }
         if !self.layout.contains_frame(reference.offset) {
@@ -388,9 +438,11 @@ impl MemberReader {
     }
 }
 
-/// Fresh, sequentially allocated member. No destructive format-existing API and
-/// no rewind/reuse. A failed initialization may leave a file for inspection.
+/// Exclusive writer. New allocations append unless the owner has marked a free
+/// prefix slot on a format-2 member. Initialization never formats an existing file.
 pub struct FreshMember {
+    recycled: Vec<u64>,
+    spent_at: Option<RootStamp>,
     member: MemberReader,
     next: u64,
     head: Option<(RootStamp, RootSet)>,
@@ -420,7 +472,10 @@ impl FreshMember {
     }
 
     pub fn create_new(path: &Path, id: MemberIdentity, size: u64) -> Result<Self, Error> {
-        let layout = Layout::new(size)?;
+        Self::create_with_layout(path, id, Layout::new(size)?)
+    }
+    fn create_with_layout(path: &Path, id: MemberIdentity, layout: Layout) -> Result<Self, Error> {
+        let size = layout.size;
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -452,6 +507,8 @@ impl FreshMember {
                 layout,
             },
             next: LABEL_AREA_BYTES,
+            recycled: Vec::new(),
+            spent_at: None,
             head: None,
             fenced: false,
             owner_pid: std::process::id(),
@@ -478,17 +535,44 @@ impl FreshMember {
         bytes: &mut [u8; FRAME_BYTES],
     ) -> Result<FramePlacement, Error> {
         self.require_writer()?;
-        if !self.member.layout.contains_frame(self.next) {
+        let offset = self.recycled.last().copied().unwrap_or(self.next);
+        let allocation_generation = if self.member.layout.format.supports_reuse() {
+            let generation = match self.head {
+                Some((s, _)) => s
+                    .generation
+                    .checked_add(1)
+                    .ok_or(Error::RootGenerationExhausted)?,
+                None => VIRGIN,
+            };
+            if key.version != generation.get() {
+                return Err(Error::UnsupportedAllocationGeneration);
+            }
+            generation
+        } else {
+            VIRGIN
+        };
+        if !self.member.layout.contains_frame(offset) {
             return Err(Error::NoSpace);
         }
         Ok(FramePlacement {
             identity: self.member.identity,
-            offset: self.next,
-            allocation_generation: VIRGIN,
+            offset,
+            allocation_generation,
             frame: encode_into(key, payload, bytes)?,
         })
     }
 
+    // Called only for the placement prepared under this writer's exclusive borrow,
+    // after its complete file readback. A prefix spend never rewinds the suffix.
+    fn consume_slot(&mut self, offset: u64) {
+        if let Some(grant) = self.recycled.pop() {
+            assert_eq!(offset, grant);
+            self.spent_at = self.head.map(|(s, _)| s);
+        } else {
+            assert_eq!(offset, self.next);
+            self.next += BLOCK;
+        }
+    }
     fn write_prepared(
         &mut self,
         placement: FramePlacement,

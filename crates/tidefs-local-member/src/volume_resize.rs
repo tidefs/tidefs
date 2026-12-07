@@ -54,10 +54,29 @@ impl LocalPool {
         id: DatasetId,
         capacity: u64,
     ) -> Result<RootStamp, Error> {
+        Self::resize_volume_labeled(path, identity, expectation, id, capacity).map(|r| r.stamp)
+    }
+    pub fn resize_volume_labeled(
+        path: &Path,
+        identity: MemberIdentity,
+        expectation: impl Into<RootExpectation>,
+        id: DatasetId,
+        capacity: u64,
+    ) -> Result<crate::LabeledRoot, Error> {
         valid_capacity(capacity)?;
         let member = MemberReader::open_exclusive_synced(path, identity)?;
+        let format = member.format();
+        let stamp = Self::resize_locked(member, expectation.into(), id, capacity)?;
+        Ok(crate::LabeledRoot { stamp, format })
+    }
+    fn resize_locked(
+        member: MemberReader,
+        expectation: RootExpectation,
+        id: DatasetId,
+        capacity: u64,
+    ) -> Result<RootStamp, Error> {
         let (scanned, view, retired) =
-            member.inspect_catalog(expectation.into(), CatalogUse::VerifyRetirements)?;
+            member.inspect_catalog(expectation, CatalogUse::VerifyRetirements)?;
         let volume = view.live_volume(id, &retired)?;
         let plan = volume.resize_plan(capacity);
         // Return a verified no-op receipt before constructing a pending writer.

@@ -1721,3 +1721,103 @@ fn offline_dataset_change_names_the_confirmed_takeover_after_a_cut() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn reclaimable_is_a_creation_choice_not_an_offline_space_grant() {
+    let t = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| cli(t.path(), args);
+    let plain = [
+        "pool",
+        "create",
+        POOL,
+        "--devices",
+        "plain",
+        "--file-devices",
+        "--canonical-member",
+        MEMBER,
+        "--member-bytes",
+        "4194304",
+        "--json",
+    ];
+    assert_eq!(report(run(&plain))["format"], "canonical-member-v1");
+    let bad = run(&[
+        "pool",
+        "create",
+        "other",
+        "--file-devices",
+        "--devices",
+        "uncreated",
+        "--reclaimable",
+    ]);
+    assert!(!bad.status.success() && !t.path().join("uncreated").exists());
+    let flags = [
+        "--devices",
+        "reusable",
+        "--canonical-member",
+        MEMBER,
+        "--json",
+    ];
+    let with = |args: &[&str]| report(run(&[args, &flags].concat()));
+    let fmt = "canonical-member-v2";
+    let c = with(&[
+        "pool",
+        "create",
+        POOL,
+        "--member-bytes",
+        "4194304",
+        "--file-devices",
+        "--reclaimable",
+    ]);
+    assert_eq!(c["format"], fmt);
+    let mixed = report(run(&[
+        "pool",
+        "scan",
+        "--canonical",
+        "--json",
+        "--devices",
+        "plain",
+        "reusable",
+    ]));
+    assert_eq!(mixed["format"], Value::Null);
+    assert_eq!(mixed["devices"][0]["format"], "canonical-member-v1");
+    assert_eq!(mixed["devices"][1]["format"], fmt);
+    let target = format!("{POOL}/{}", "cc".repeat(16));
+    let made = with(&["volume", "create", &target, "--size", "8192"]);
+    assert_eq!(made["format"], fmt);
+    let digest = made["root_digest"].as_str().unwrap();
+    let rep = with(&["pool", "repair", POOL, "--expected-root-digest", digest]);
+    assert_eq!(rep["format"], fmt);
+    assert_eq!(rep["root_digest"], digest);
+    let resized = with(&["volume", "resize", &target, "--size", "12288"]);
+    assert_eq!(resized["format"], fmt);
+    let st = with(&["pool", "status", POOL]);
+    assert_eq!(st["format"], fmt);
+    assert_eq!(st["root_digest"], resized["root_digest"]);
+    // Same geometry and identity, two individually valid sectors. A mixed pair
+    // is not a reclaimable member, nor an excuse to fall back to append-only.
+    let mut image = fs::read(t.path().join("reusable")).unwrap();
+    let original = fs::read(t.path().join("plain")).unwrap();
+    image[..4096].copy_from_slice(&original[..4096]);
+    let torn = t.path().join("split");
+    fs::write(&torn, &image).unwrap();
+    for args in [
+        vec!["pool", "scan", "--canonical", "--devices", "split"],
+        vec![
+            "pool",
+            "status",
+            POOL,
+            "--canonical-member",
+            MEMBER,
+            "--devices",
+            "split",
+        ],
+    ] {
+        let output = run(&args);
+        assert!(
+            !output.status.success()
+                && String::from_utf8_lossy(&output.stderr).contains("LabelMismatch")
+        );
+    }
+    assert_eq!(fs::read(torn).unwrap(), image);
+}

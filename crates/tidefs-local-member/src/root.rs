@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Format 1 single-member root descriptors. No mirror voting.
-use super::{
-    Error, FramePlacement, FreshMember, Layout, MemberIdentity, MemberReader, BLOCK, VIRGIN,
-};
+use super::{Error, FramePlacement, FreshMember, Layout, MemberIdentity, MemberReader, BLOCK};
 use std::{fs::File, num::NonZeroU64, os::unix::fs::FileExt};
 use tidefs_canonical_frame::{
     DatasetId, FrameKey, FrameRef, Kind, ObjectId, FRAME_BYTES, MAX_PAYLOAD,
@@ -243,7 +241,7 @@ fn check_refs(
         let version = NonZeroU64::new(p.frame.key.version).ok_or(Error::InvalidRoot)?;
         if p.identity != id
             || !layout.contains_frame(p.offset)
-            || p.allocation_generation != VIRGIN
+            || !layout.accepts(&p)
             || version > generation
             || p.frame.key != role.key(id.pool, version)
             || p.frame.payload_len > MAX_PAYLOAD as u32

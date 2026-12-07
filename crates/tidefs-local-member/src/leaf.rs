@@ -70,11 +70,12 @@ pub(super) fn decode_ref(
 ) -> Result<FramePlacement, Error> {
     let r: &[u8; 64] = bytes.try_into().map_err(|_| Error::InvalidLeaf)?;
     let revision = NonZeroU64::new(u64_at(r, 16)).ok_or(Error::InvalidLeaf)?;
+    let allocation_generation = NonZeroU64::new(u64_at(r, 8)).ok_or(Error::InvalidLeaf)?;
     let key = key(revision);
     let len = u32::from_le_bytes(r[24..28].try_into().unwrap());
     if revision.get() > parent_revision
         || len > MAX_PAYLOAD as u32
-        || u64_at(r, 8) != VIRGIN.get()
+        || (allocation_generation != VIRGIN && allocation_generation != revision)
         || r[28..32] != kind_code(key.kind).to_le_bytes()
     {
         return Err(Error::InvalidLeaf);
@@ -82,7 +83,7 @@ pub(super) fn decode_ref(
     Ok(FramePlacement {
         identity: id,
         offset: u64_at(r, 0),
-        allocation_generation: VIRGIN,
+        allocation_generation,
         frame: FrameRef {
             key,
             payload_len: len,

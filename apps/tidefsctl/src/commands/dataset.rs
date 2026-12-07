@@ -1163,7 +1163,7 @@ fn create_canonical_dataset(
         None => DatasetSpec::Filesystem,
         Some(capacity) => DatasetSpec::Volume { capacity },
     };
-    let stamp = LocalPool::create_dataset_offline(
+    let labeled = LocalPool::create_dataset_labeled(
         path,
         identity,
         args.canonical.expectation(),
@@ -1171,9 +1171,10 @@ fn create_canonical_dataset(
         new,
     )
     .map_err(|e| e.to_string())?;
+    let stamp = labeled.stamp;
     if args.json {
         print_json_or_exit(serde_json::json!({
-            "ok": true, "operation": "create", "format": "canonical-member-v1",
+            "ok": true, "operation": "create", "format": labeled.format.name(),
             "pool_id": target.pool.to_ascii_lowercase(), "member_id": member.to_ascii_lowercase(),
             "dataset_id": target.dataset.to_ascii_lowercase(), "type": object_type.label(),
             "volume_capacity_bytes": args.size, "generation": stamp.generation.get(),
@@ -1429,7 +1430,7 @@ fn handle_resize(args: DatasetResizeArgs) {
     if let Some(member) = &args.canonical.canonical_member {
         let (path, identity, dataset) = canonical_dataset(args.devices.as_deref(), &target, member)
             .unwrap_or_else(|e| exit_dataset_error(command, e, args.json));
-        let stamp = tidefs_local_member::LocalPool::resize_volume_offline(
+        let labeled = tidefs_local_member::LocalPool::resize_volume_labeled(
             path,
             identity,
             args.canonical.expectation(),
@@ -1437,9 +1438,10 @@ fn handle_resize(args: DatasetResizeArgs) {
             args.size,
         )
         .unwrap_or_else(|e| exit_dataset_error(command, e.to_string(), args.json));
+        let stamp = labeled.stamp;
         if args.json {
             print_json_or_exit(
-                serde_json::json!({"ok":true,"operation":"resize","format":"canonical-member-v1","pool_id":target.pool.to_ascii_lowercase(),"member_id":member.to_ascii_lowercase(),"dataset_id":target.dataset.to_ascii_lowercase(),"volume_capacity_bytes":args.size,"generation":stamp.generation.get(),"root_digest":blake3::Hash::from_bytes(stamp.digest).to_hex().as_str()}),
+                serde_json::json!({"ok":true,"operation":"resize","format":labeled.format.name(),"pool_id":target.pool.to_ascii_lowercase(),"member_id":member.to_ascii_lowercase(),"dataset_id":target.dataset.to_ascii_lowercase(),"volume_capacity_bytes":args.size,"generation":stamp.generation.get(),"root_digest":blake3::Hash::from_bytes(stamp.digest).to_hex().as_str()}),
             );
         } else {
             println!(

@@ -9,7 +9,7 @@
     self.member.file.read_exact_at(&mut seen, placement.offset)?;
     verify(&placement.frame, &seen)?;
     if &seen != image { return Err(Error::ReadbackMismatch); }
-    self.next = placement.offset + BLOCK;
+    self.consume_slot(placement.offset);
     self.fenced = false;
     Ok(placement)
 }

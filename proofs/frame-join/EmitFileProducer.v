@@ -13,7 +13,7 @@ Definition rust_stmt i := match i with
   | Try Readback => "self.member.file.read_exact_at(&mut seen, placement.offset)?;"
   | Try Verify => "verify(&placement.frame, &seen)?;"
   | Try Compare => "if &seen != image { return Err(Error::ReadbackMismatch); }"
-  | Advance => "self.next = placement.offset + BLOCK;"
+  | Advance => "self.consume_slot(placement.offset);"
   | Release => "self.fenced = false;" end.
 Definition nl := String (ascii_of_nat 10) "".
 Fixpoint emit (code:list instruction) : string := match code with
