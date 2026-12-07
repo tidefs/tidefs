@@ -514,6 +514,7 @@ struct ScrubbedBlock {
     evidence: ScrubBlockEvidence,
 }
 
+#[cfg(test)]
 pub(crate) fn scrub_content_chunk_in_keyspace(
     store: &LocalObjectStore,
     inode_id: InodeId,
