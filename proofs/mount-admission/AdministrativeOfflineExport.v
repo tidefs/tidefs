@@ -53,3 +53,22 @@ Print Assumptions clean_underwidth_close_keeps_reclaim.
 Print Assumptions clean_underwidth_close_requires_current_queue_and_barrier.
 Print Assumptions healthy_close_keeps_its_drain.
 Print Assumptions present_member_transition_is_visible.
+
+(* On fresh open the selected committed namespace is authoritative. Orphan
+   maintenance may change it only with mutation authority and full placement
+   width. Deferral leaves both the selected namespace and the orphan record
+   untouched; it never counts as a successful cleanup. *)
+Definition recover_orphans (may_mutate width : bool) (pending : nat) : nat :=
+  if andb may_mutate width then 0 else pending.
+
+Theorem no_orphan_retirement_without_width : forall may_mutate pending,
+  recover_orphans may_mutate false pending = pending.
+Proof. destruct may_mutate; reflexivity. Qed.
+
+Theorem a_fresh_writable_full_width_open_can_retry : forall pending,
+  recover_orphans true true (recover_orphans true false pending) =
+  recover_orphans true true pending.
+Proof. reflexivity. Qed.
+
+Print Assumptions no_orphan_retirement_without_width.
+Print Assumptions a_fresh_writable_full_width_open_can_retry.

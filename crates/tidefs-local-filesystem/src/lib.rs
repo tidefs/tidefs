@@ -5422,8 +5422,12 @@ impl PoolDatasetOwner {
         // (nlink==0 after unclean shutdown) before accepting I/O. Exact
         // content keys are queued through strict Pool authority and made
         // durable before the cleanup root; no raw content scan participates.
+        // A pool opened with a present but administratively excluded mirror
+        // member cannot publish cleanup. Keep its committed orphan record for
+        // a future full-width open, rather than mutate the read view or fail
+        // the mount needed to readmit the member.
         // BackgroundOrphanReclamation handles incremental runtime orphans.
-        if recovery_policy.allows_any_mutation() {
+        if recovery_policy.allows_any_mutation() && self.store.pool().has_data_placement_width()? {
             self.reconcile_zero_link_orphans();
             let cleanup = self.cleanup_orphans()?;
             if !cleanup.is_idle() {
