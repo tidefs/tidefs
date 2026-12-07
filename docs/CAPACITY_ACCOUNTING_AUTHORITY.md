@@ -63,9 +63,6 @@ mirrors.
 - `crates/tidefs-dataset-properties/`: defines `space.quota` as inherited
   dataset property metadata and provenance. It is not the runtime quota
   enforcer.
-- `crates/tidefs-data-cleaner/`: models refcount-driven unlinked-block cleanup
-  and reports estimated reclaimed bytes, but its own docs say it is not wired
-  into mounted product reclaim.
 - `crates/tidefs-cleanup-engine/` and
   `crates/tidefs-cleanup-job-core/`: schedule deferred cleanup and publish
   progress/estimated bytes freed. They do not decide user-visible availability.
@@ -172,8 +169,8 @@ The projection/consumer/input crates are:
 - `crates/tidefs-dataset-properties`: quota/property schema and provenance.
 - `crates/tidefs-local-object-store`: pool physical statistics and counter
   persistence input.
-- `crates/tidefs-data-cleaner`, `crates/tidefs-cleanup-engine`, and
-  `crates/tidefs-cleanup-job-core`: reclaim progress and committed free-space
+- `crates/tidefs-cleanup-engine` and `crates/tidefs-cleanup-job-core`:
+  reclaim progress and committed free-space
   evidence producers.
 - `crates/tidefs-dedup` and local dedup refcount code: dedup identity,
   refcount, and reclaim obligation producers.
@@ -222,7 +219,7 @@ capacity, quota, reserve, reclaim, dedup, or mounted statfs readiness.
 | Runtime authority closeout | #1191 | `crates/tidefs-local-filesystem/src/capacity_authority.rs`, `crates/tidefs-local-filesystem/src/statfs.rs`, `crates/tidefs-local-filesystem/src/lib.rs`, `crates/tidefs-space-accounting/src/lib.rs`, `crates/tidefs-types-space-accounting-core/src/lib.rs`, `crates/tidefs-local-object-store/src/store.rs` | Closed by PR #1464 for the mounted `fallocate_file()` / `zero_range()` admission and statfs projection slice; post-#1191 residuals remain split below. |
 | Store `SpaceBook` persistence boundary | #1504 | `crates/tidefs-space-accounting/src/lib.rs`, `crates/tidefs-local-object-store/src/store.rs` | Closed. Historical row for making store-layer `SpaceBook` either a committed `SpaceAccounting` persistence/projection sink or a typed producer; it no longer represents a live blocker in this map. |
 | Physical pool input projection | #1505 | `crates/tidefs-local-filesystem/src/capacity_authority.rs`, `crates/tidefs-local-filesystem/src/statfs.rs`, `crates/tidefs-types-space-accounting-core/src/lib.rs` | Closed. Historical row for defining physical pool counter fields that may constrain authority projections without independently deciding mounted admission or mounted `statfs`; it no longer represents a live blocker in this map. |
-| Reclaim evidence producer integration | #1506 | `crates/tidefs-data-cleaner/`, `crates/tidefs-cleanup-engine/`, `crates/tidefs-cleanup-job-core/` | Closed. Historical row for publishing committed reclaim evidence while keeping estimated or scheduled cleanup as a non-claim for mounted availability until committed deltas exist; it no longer represents a live blocker in this map. |
+| Reclaim evidence producer integration | #1506 | `crates/tidefs-cleanup-engine/`, `crates/tidefs-cleanup-job-core/`; also touched the prototype removed in #2778 | Closed. Historical row for publishing committed reclaim evidence while keeping estimated or scheduled cleanup as a non-claim for mounted availability until committed deltas exist; it no longer represents a live blocker in this map. |
 | Dedup obligation evidence integration | #1507 | `crates/tidefs-dedup/`, `crates/tidefs-local-filesystem/src/dedup_refcount.rs` | Closed. Historical row for typing dedup obligation evidence without changing mounted write-path wiring; it no longer represents a live blocker in this map. |
 | Mounted residual consumer wiring | #1508 | `crates/tidefs-local-filesystem/src/lib.rs` plus focused local-filesystem tests | Closed. Historical row for consuming only the explicit inputs or recorded non-claims from #1504 through #1507; it no longer represents a live blocker in this map. |
 | Dedup delta producer integration | #790 | `crates/tidefs-dedup/` plus the minimal write-path consumer identified by #790 | Make dedup decisions publish committed logical/physical deltas or explicit reclaim obligations to the authority. |
