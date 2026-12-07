@@ -156,6 +156,13 @@ Pool path. Preserve the authenticated bytes, record order, failure and
 publication barriers. This slice is separate from changing I/O, receipt
 placement, or reclaim authority, and does not qualify adaptive controls.
 
+**Taken — mounted independent read progress (snajpagent):** reproduce an
+unrelated cold read blocked by a held ordinary local FUSE write barrier,
+then take the exact read-selection and reply path out of that dependency.
+Use dedicated bounded read execution and preserve owner, receipt, cache and
+file lifetime checks. This is not a change to dirty mmap, underlying payload
+hashing, mirror recovery or physical reclaim policy.
+
 The pinned xfstests `generic/002` hard-link row passed on ext4 and an
 installed FUSE candidate, with the independent link observer. The FUSE
 `generic/001` copy chain on `b21d30ab` was interrupted by a 360 s timeout;
