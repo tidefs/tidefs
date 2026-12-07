@@ -619,6 +619,12 @@ passed after export and reopen, including automatic reattachment on a root
 mount. This check did not qualify power-loss recovery or pool-wide repair
 with multiple filesystems mounted.
 
+**Taken — dataset selector CLI fix (snajpagent):** address each filesystem or
+volume with one CLI operand, `<pool>` for the root filesystem or `<pool>/<name>`
+for a named dataset. Audit dataset selectors, including snapshot and clone
+operands, and exercise the changed entry points. This does not cover property
+values, byte units, pool-wide commands, or catalog formats.
+
 | Origin | Carry-forward work |
 | --- | --- |
 | #2701 | Report pool-create lock contention without attributing it to TideFS |
