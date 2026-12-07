@@ -220,6 +220,45 @@ fn filesystem_recovery_walks_from_the_inode_to_verified_file_bytes() {
 }
 
 #[test]
+fn full_member_resize_verifies_even_the_noop() {
+    use tidefs_local_member::AttachedNamespace;
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut p = LocalPool::create_new(&path, ID, size(14)).unwrap();
+    p.create_filesystem(FS).unwrap();
+    let tip = p.create_file(FS, b"file", b"six!!!").unwrap();
+    assert_eq!(p.view().unwrap().remaining_append_bytes(), 0);
+    drop(p);
+    let mut view = AttachedNamespace::writable_exact(&path, ID, FS, 0, tip.digest).unwrap();
+    let n = view.lookup(b"file").unwrap();
+    let stamp = view.barrier(Some(n)).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    view.resize(n, 6)
+        .expect("same-length resize needs no append");
+    for size in [0, 7] {
+        assert!(matches!(view.resize(n, size), Err(Error::NoSpace)));
+    }
+    assert_eq!(view.read(n, 0, 7).unwrap(), b"six!!!");
+    assert_eq!(view.barrier(Some(n)).unwrap(), stamp);
+    assert!(std::fs::read(&path).unwrap() == before);
+
+    // Only this fixture's payload is changed, after attachment. The cached
+    // size still agrees, but a same-size request cannot certify these bytes.
+    let offset = before.windows(6).position(|s| s == b"six!!!").unwrap();
+    assert_eq!(before.windows(6).filter(|s| *s == b"six!!!").count(), 1);
+    let f = OpenOptions::new().write(true).open(&path).unwrap();
+    f.write_all_at(b"?", offset as u64).unwrap();
+    f.sync_all().unwrap();
+    let damaged = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        view.resize(n, 6),
+        Err(Error::Frame(FrameError::DigestMismatch))
+    ));
+    assert!(matches!(view.barrier(None), Err(Error::WriterFenced)));
+    assert!(std::fs::read(&path).unwrap() == damaged);
+}
+
+#[test]
 fn recovered_attachment_pins_the_member_and_uses_verified_ranges() {
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("member");

@@ -285,12 +285,7 @@ impl AttachedNamespace {
         if size > MAX_PAYLOAD as u64 {
             return Err(Error::FileTooLarge);
         }
-        let mut bytes = pool.read_handle(h)?;
-        if bytes.len() != size as usize {
-            bytes.resize(size as usize, 0);
-            pool.replace_inode(*id, n, &bytes)?;
-        }
-        Ok(())
+        include!("storage_resize.inc")
     }
     pub fn create(
         &mut self,
