@@ -1546,8 +1546,8 @@ physical RNICs.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused liveness scanner from
-`tidefs-segment-cleaner`. Keep the cleaner's selection and reclaim paths.
+Removed the unused liveness scanner from `tidefs-segment-cleaner`. The
+cleaner's selection and reclaim paths are unchanged.
 
 Removed the unused segment cleaner candidate list and its direct dependencies.
 The receipt-bound snapshot pin check is unchanged.

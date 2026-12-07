@@ -45,8 +45,6 @@ use tidefs_types_incremental_job_core::{
 mod cleaner;
 pub use cleaner::{CleaningCandidate, SegmentCleaner};
 
-mod scanner;
-
 mod policy;
 pub use policy::{CleanerBackpressure, CleaningPolicy, SegmentScorer};
 
@@ -60,10 +58,6 @@ pub use physical_reclaim::{
     drain_receipt_bound_physical_reclaim, PhysicalReclaimAuthority, PhysicalReclaimConfig,
     PhysicalReclaimDrain,
 };
-pub use scanner::{
-    CandidateRanker, CompactionCandidate, LivenessSource, ScannerConfig, SegmentLivenessScanner,
-};
-
 /// Cleaner-produced handoff for a partially live segment.
 ///
 /// This is the explicit boundary between the segment cleaner and the
