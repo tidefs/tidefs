@@ -310,8 +310,17 @@ blocks. TideFS reached 0.267/0.274/0.271 MiB/s versus OpenZFS at
 1.136/1.160/1.172 MiB/s. Median-run p95 was 20.6 ms versus 9.1 ms. The candidate
 still misses parity and has not landed. With the earlier voter transport on
 five Linux kernels it acknowledged all 1,024 writes, then returned `EIO` on
-healthy readback before the planned reboot. Qualify the exact-tail change on
-the integrated carrier; a passing local readback is not a restart result.
+healthy readback before the planned reboot. With the bounded transport and
+write-through queue (`1ffd187d`, candidate), the successor verified all 1,024
+blocks over Linux ublk after all three voter kernels were killed and reopened
+the same members. Three new same-host pairs verified exact bytes; TideFS
+reached 0.389/0.406/0.366 MiB/s versus OpenZFS at 1.203/1.174/1.396 MiB/s.
+Median p95 was 14.4 versus 10.1 ms. The candidate still misses parity. The
+kernel cut followed a clean holder return, not an interrupted append. In the
+storage test, a boundary that persisted ahead of its bytes fenced the voter
+instead of reopening a shorter history. Qualify an interrupted append on
+the integrated carrier, including whether the surviving voters can form a
+majority; do not turn a damaged boundary into an older vote.
 
 ## Work carried forward
 
