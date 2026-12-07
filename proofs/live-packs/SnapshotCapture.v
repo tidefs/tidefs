@@ -11,3 +11,17 @@ Local Open Scope string_scope.
 Fixpoint emit r := match r with NoNew=>"added == 0" | OneNew=>"added == 1" | SameCatalog=>"unchanged_catalog" | OrR a b=>emit a ++ " || (" ++ emit b ++ ")" | AndR a b=>emit a ++ " && " ++ emit b end.
 Set Printing Width 1000000.
 Redirect "snapshot_capture" Eval vm_compute in (emit capture).
+
+(* An existing row keeps its capture generation; a new row may select only
+   the predecessor generation. The walker compares the complete typed edge,
+   including member address, allocation generation and logical frame. *)
+Inductive origin := Existing | Predecessor.
+Definition origin_ok o same_capture parent_capture :=
+ match o with Existing=>same_capture | Predecessor=>parent_capture end : bool.
+Theorem cannot_rebind_existing eq_parent : origin_ok Existing false eq_parent=false.
+Proof. reflexivity. Qed.
+Theorem cannot_capture_other_generation eq_old : origin_ok Predecessor eq_old false=false.
+Proof. reflexivity. Qed.
+Definition origin_expr o := match o with Existing=>"*g == captured" | Predecessor=>"captured == view.root.stamp.generation" end.
+Redirect "existing_capture" Eval vm_compute in (origin_expr Existing).
+Redirect "new_capture" Eval vm_compute in (origin_expr Predecessor).

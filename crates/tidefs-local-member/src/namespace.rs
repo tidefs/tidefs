@@ -331,15 +331,16 @@ impl Walk<'_> {
         id: DatasetId,
         manifest: FramePlacement,
     ) -> Result<Filesystem, Error> {
-        self.live(manifest)?;
+        self.shared_frame(manifest)?;
         let (dir, table) = filesystem_leaves(self.reader, id, manifest)?;
-        self.live(dir)?;
-        self.live(table)?;
+        self.shared_frame(dir)?;
+        self.shared_frame(table)?;
         let names = read_names(self.reader, dir)?;
         let inodes = read_inodes(self.reader, id, table, &names)?;
         for data in inodes.values() {
-            self.live(*data)?;
-            self.reader.read_frame(data)?;
+            if self.shared_frame(*data)? {
+                self.reader.read_frame(data)?;
+            }
         }
         Ok(Filesystem {
             manifest,
@@ -401,6 +402,7 @@ impl OpenFiles {
 /// A recovered read-only filesystem, with the shared member lock held for the
 /// entire attachment. Reads always use the authenticated placement, never a path.
 pub struct ReadOnlyNamespace {
+    snapshot_leaf: Option<Vec<u8>>,
     reader: MemberReader,
     fs: Filesystem,
     dataset: DatasetId,
@@ -414,7 +416,7 @@ impl ReadOnlyNamespace {
         dataset: DatasetId,
         minimum: u64,
     ) -> Result<Self, Error> {
-        Self::open_checked(path, identity, dataset, minimum, |_| Ok(()))
+        Self::open_checked(path, identity, dataset, minimum, None, |_| Ok(()))
     }
 
     fn open_checked(
@@ -422,6 +424,7 @@ impl ReadOnlyNamespace {
         identity: MemberIdentity,
         dataset: DatasetId,
         expectation: impl Into<RootExpectation>,
+        snapshot: Option<[u8; 16]>,
         admit: impl FnOnce(&Catalog) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         let reader = MemberReader::open(path, identity)?;
@@ -431,11 +434,30 @@ impl ReadOnlyNamespace {
         }
 
         admit(&recovered.catalog)?;
-        let Some(Dataset::Filesystem(fs)) = recovered.catalog.remove(&dataset.0) else {
-            return Err(Error::FilesystemNotFound);
+        let snapshot_leaf = snapshot
+            .map(|_| volume_snapshot::encode_snapshots(&recovered.snapshots))
+            .transpose()?;
+        let selected = if let Some(name) = snapshot {
+            recovered
+                .snapshots
+                .remove(&(dataset.0, name))
+                .ok_or(Error::SnapshotNotFound)?
+                .1
+        } else {
+            recovered
+                .catalog
+                .remove(&dataset.0)
+                .ok_or(Error::FilesystemNotFound)?
         };
+        let Dataset::Filesystem(fs) = selected else {
+            return Err(Error::ExpectedFilesystem);
+        };
+        if snapshot.is_some() && fs.has_mount_root_collision() {
+            return Err(Error::InvalidNamespace);
+        }
         let (root, first_free) = (recovered.root, recovered.first_free);
         Ok(Self {
+            snapshot_leaf,
             reader,
             fs,
             dataset,
@@ -443,14 +465,26 @@ impl ReadOnlyNamespace {
             first_free,
         })
     }
+    // Reauthenticate the exact lifecycle leaf used to bind this captured map.
+    // Live readers use their ordinary catalog binding instead.
+    fn check_snapshot(&self) -> Result<(), Error> {
+        if let Some(bytes) = &self.snapshot_leaf {
+            if self.reader.read_frame(&self.root.roots.lifecycle)? != *bytes {
+                return Err(Error::InvalidLeaf);
+            }
+        }
+        Ok(())
+    }
     pub fn stamp(&self) -> RootStamp {
         self.root.stamp
     }
     pub fn entries(&self) -> Result<DirectoryEntries, Error> {
+        self.check_snapshot()?;
         self.fs.entries(&self.reader, self.dataset)
     }
     pub fn lookup(&self, name: &[u8]) -> Result<NonZeroU64, Error> {
         valid_name(name)?;
+        self.check_snapshot()?;
         Ok(self
             .fs
             .probe(&self.reader, self.dataset, name)?
@@ -458,6 +492,7 @@ impl ReadOnlyNamespace {
             .inode)
     }
     fn pinned(&self, n: NonZeroU64) -> Result<&FramePlacement, Error> {
+        self.check_snapshot()?;
         self.fs.inodes.get(&n).ok_or(Error::NameNotFound)
     }
     fn observe_pin(&self, n: NonZeroU64) -> Result<ObservedPin, Error> {

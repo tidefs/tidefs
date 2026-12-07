@@ -464,7 +464,7 @@ impl Walk<'_> {
         capacity: u64,
         manifest: FramePlacement,
     ) -> Result<Volume, Error> {
-        self.volume_frame(manifest)?;
+        self.shared_frame(manifest)?;
         let bytes = self.reader.read_frame(&manifest)?;
         let mut chunks = BTreeMap::new();
         for row in Tree::Volume.rows(&bytes)? {
@@ -481,7 +481,7 @@ impl Walk<'_> {
             if p.frame.payload_len as usize != chunk_len(capacity, ordinal)? {
                 return Err(Error::InvalidVolume);
             }
-            if self.volume_frame(p)? {
+            if self.shared_frame(p)? {
                 self.reader.read_frame(&p)?;
             }
             chunks.insert(ordinal, p);

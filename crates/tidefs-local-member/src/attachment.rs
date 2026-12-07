@@ -55,6 +55,17 @@ fn held_filesystem(
 ) -> Result<(FramePlacement, FramePlacement), Error> {
     include!("held_filesystem.inc")
 }
+fn selected_leaves(
+    reader: &MemberReader,
+    root: RecoveredRoot,
+    id: DatasetId,
+    manifest: Option<FramePlacement>,
+) -> Result<(FramePlacement, FramePlacement), Error> {
+    match manifest {
+        Some(p) => filesystem_leaves(reader, id, p),
+        None => held_filesystem(reader, root, id),
+    }
+}
 // Follow the selected allocator and catalog -> filesystem -> inode-table edges.
 // A capacity query does not certify names, lifecycle state, or file contents.
 fn held_space(
@@ -64,12 +75,13 @@ fn held_space(
     cursor: u64,
     granted: u64,
     can_publish: bool,
+    manifest: Option<FramePlacement>,
 ) -> Result<crate::MountSpace, Error> {
     let next = free_start(reader, root)?;
     if next != cursor {
         return Err(Error::InvalidAllocation);
     }
-    let (_, table) = held_filesystem(reader, root, id)?;
+    let (_, table) = selected_leaves(reader, root, id, manifest)?;
     let count = Tree::Inodes.rows(&reader.read_frame(&table)?)?.len();
     Ok(crate::mount_space::report(
         LABEL_AREA_BYTES / BLOCK,
@@ -88,9 +100,23 @@ impl AttachedNamespace {
         id: DatasetId,
         expectation: impl Into<RootExpectation>,
     ) -> Result<Self, Error> {
-        let v = ReadOnlyNamespace::open_checked(path, identity, id, expectation, |catalog| {
-            mount_selection::filesystem(catalog, id).map(|_| ())
-        })?;
+        Self::read_view(path, identity, id, expectation, None)
+    }
+    pub fn read_view(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        expectation: impl Into<RootExpectation>,
+        snapshot: Option<[u8; 16]>,
+    ) -> Result<Self, Error> {
+        let v = ReadOnlyNamespace::open_checked(
+            path,
+            identity,
+            id,
+            expectation,
+            snapshot,
+            |catalog| mount_selection::filesystem(catalog, id).map(|_| ()),
+        )?;
         Ok(Self(State::Read(v)))
     }
     pub fn writable(
@@ -195,7 +221,10 @@ impl AttachedNamespace {
     }
     fn fs(&self) -> Result<&Filesystem, Error> {
         match &self.0 {
-            State::Read(v) => Ok(&v.fs),
+            State::Read(v) => {
+                v.check_snapshot()?;
+                Ok(&v.fs)
+            }
             State::Edit { pool, id, .. } => {
                 pool.member.require_writer()?;
                 fs(&pool.catalog, *id)
@@ -206,10 +235,27 @@ impl AttachedNamespace {
     // observation fences only a writer, not a read-only attachment.
     fn observe_root<R>(
         &mut self,
-        read: impl FnOnce(&MemberReader, RecoveredRoot, DatasetId, u64, bool) -> Result<R, Error>,
+        read: impl FnOnce(
+            &MemberReader,
+            RecoveredRoot,
+            DatasetId,
+            u64,
+            bool,
+            Option<FramePlacement>,
+        ) -> Result<R, Error>,
     ) -> Result<R, Error> {
         match &mut self.0 {
-            State::Read(v) => read(&v.reader, v.root, v.dataset, v.first_free, false),
+            State::Read(v) => {
+                v.check_snapshot()?;
+                read(
+                    &v.reader,
+                    v.root,
+                    v.dataset,
+                    v.first_free,
+                    false,
+                    v.snapshot_leaf.as_ref().map(|_| v.fs.manifest),
+                )
+            }
             State::Edit { pool, id, .. } => {
                 pool.member.require_writer()?;
                 let (stamp, roots) = pool.member.head.ok_or(Error::NoPublishedRoot)?;
@@ -219,6 +265,7 @@ impl AttachedNamespace {
                     *id,
                     pool.member.next,
                     stamp.generation.get() != u64::MAX,
+                    None,
                 )
                 .inspect_err(|_| pool.member.fence())
             }
@@ -226,7 +273,9 @@ impl AttachedNamespace {
     }
     /// Check the catalog binding and filesystem manifest, but not their children.
     pub fn check_root(&mut self) -> Result<(), Error> {
-        self.observe_root(|reader, root, id, _, _| held_filesystem(reader, root, id).map(drop))
+        self.observe_root(|reader, root, id, _, _, manifest| {
+            selected_leaves(reader, root, id, manifest).map(drop)
+        })
     }
     /// Pool-wide frames, not a byte quota or a reservation for a future write.
     pub fn space(&mut self) -> Result<crate::MountSpace, Error> {
@@ -234,8 +283,8 @@ impl AttachedNamespace {
             State::Read(_) => 0,
             State::Edit { pool, .. } => pool.member.recycled.len() as u64,
         };
-        self.observe_root(|reader, root, id, cursor, writable| {
-            held_space(reader, root, id, cursor, granted, writable)
+        self.observe_root(|reader, root, id, cursor, writable, manifest| {
+            held_space(reader, root, id, cursor, granted, writable, manifest)
         })
     }
     // Only storage verification failures reach the writer fence. Invalid input
@@ -245,7 +294,10 @@ impl AttachedNamespace {
         read: impl FnOnce(&Filesystem, &MemberReader, DatasetId) -> Result<R, Error>,
     ) -> Result<R, Error> {
         match &mut self.0 {
-            State::Read(v) => read(&v.fs, &v.reader, v.dataset),
+            State::Read(v) => {
+                v.check_snapshot()?;
+                read(&v.fs, &v.reader, v.dataset)
+            }
             State::Edit { pool, id, .. } => {
                 pool.member.require_writer()?;
                 read(fs(&pool.catalog, *id)?, pool.member.reader(), *id)
@@ -402,6 +454,7 @@ impl AttachedNamespace {
     pub fn barrier(&mut self, node: Option<NonZeroU64>) -> Result<RootStamp, Error> {
         match &mut self.0 {
             State::Read(v) => {
+                v.check_snapshot()?;
                 if let Some(n) = node {
                     v.pinned(n)?;
                 }
