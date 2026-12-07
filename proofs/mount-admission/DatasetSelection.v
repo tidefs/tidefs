@@ -1,0 +1,72 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Bool List.
+(* The caller has already selected one of the two supported mount modes. *)
+Inductive mode := View | Edit.
+Import ListNotations.
+
+(* The recovered catalog maps exact dataset IDs to entries. A filesystem
+   carries its root object and whether on-media inode 1 collides with FUSE's
+   synthetic root. Neither reachability nor disk decoding is assumed proved
+   by this selection theorem. No fallback to a different ID or older root. *)
+Inductive problem := Missing | OtherKind | RootCollision.
+(* Input to the common gate: absent, the wrong kind, or a candidate. Only
+   a filesystem mount can encounter a reserved root inode. *)
+Inductive entry (A:Type) := Other | Candidate (root_collision:bool) (object:A).
+Arguments Other {A}. Arguments Candidate {A}.
+Inductive result (A:Type) := Refuse (p:problem) | Allow (v:A).
+Arguments Refuse {A}. Arguments Allow {A}.
+Definition select {A} (e:option (entry A)) : result A := match e with
+| None=>Refuse Missing | Some Other=>Refuse OtherKind
+| Some (Candidate true _)=>Refuse RootCollision | Some (Candidate false obj)=>Allow obj end.
+Theorem selected_exact {I A} (c:I->option(entry A)) id obj :
+  select (c id)=Allow obj <-> c id=Some(Candidate false obj).
+Proof. destruct (c id) as [[|[] x]|]; simpl; intuition congruence. Qed.
+
+(* Composition after verified catalog recovery under the existing claim. Its
+   initial sync can settle earlier I/O. Model only starting this request's
+   own mutation, not that no kernel I/O ever occurs on a refused request. *)
+Inductive action := ExposeReader | StartTakeover.
+Definition continue {A B} (r:result A) (f:A->list action * B) := match r with
+| Refuse p => ([],Refuse p) | Allow v => let '(trace,b):=f v in (trace,Allow b) end.
+Definition mount {A} m (e:option(entry A)) := continue (select e) (fun x =>
+  ([match m with View=>ExposeReader | Edit=>StartTakeover end],x)).
+Theorem refusal_no_effect {A B} (r:result A) (f:A->list action * B) p :
+  r=Refuse p -> continue r f=([],Refuse p).
+Proof. now intros ->. Qed.
+Theorem takeover_exact {I A} (c:I->option(entry A)) id m obj :
+  mount m (c id)=([StartTakeover],Allow obj) <-> m=Edit /\ c id=Some(Candidate false obj).
+Proof. destruct m; destruct (c id) as [[|[] x]|]; cbn; intuition congruence. Qed.
+Theorem reasons_exact {A} (e:option(entry A)) m p : mount m e=([],Refuse p) <->
+  (e=None /\ p=Missing) \/ (e=Some Other /\ p=OtherKind) \/
+  (exists x,e=Some(Candidate true x) /\ p=RootCollision).
+Proof. destruct m; destruct e as [[|[] x]|]; destruct p; cbn; split; intros H;
+  repeat match goal with H:_\/_ |- _ => destruct H | H:exists _,_ |- _=>destruct H | H:_/\_ |- _ =>destruct H end;
+  try congruence; eauto 8.
+Qed.
+
+(* Project one authenticated catalog row into the common selector. A volume
+   carries its logical capacity; never take that value from another row. *)
+Inductive row (F V:Type) := Filesystem (collision:bool) (fs:F) | Volume (capacity:V).
+Arguments Filesystem {F V}. Arguments Volume {F V}.
+Definition for_filesystem {F V} (r:row F V) := match r with
+| Filesystem b fs=>Candidate b fs | Volume _=>Other end.
+Definition for_volume {F V} (r:row F V) := match r with
+| Filesystem _ _=>Other | Volume capacity=>Candidate false capacity end.
+Theorem filesystem_row_exact {I F V} (c:I->option(row F V)) id obj :
+ select (option_map for_filesystem (c id))=Allow obj <-> c id=Some(Filesystem false obj).
+Proof. destruct (c id) as [[[] x|v]|]; cbn; intuition congruence. Qed.
+(* Read-only block admission uses the same typed capacity as writer admission,
+   but never starts takeover, irrespective of the free suffix. *)
+Theorem volume_mode_exact {I F V} (c:I->option(row F V)) id m cap :
+ mount m (option_map for_volume (c id))=
+ ([match m with View=>ExposeReader | Edit=>StartTakeover end],Allow cap) <-> c id=Some(Volume cap).
+Proof. destruct m;destruct (c id) as [[b x|v]|]; cbn; intuition congruence. Qed.
+Theorem export_exact {I F V} (c:I->option(row F V)) id capacity :
+ mount Edit (option_map for_volume (c id))=([StartTakeover],Allow capacity) <-> c id=Some(Volume capacity).
+Proof. apply (volume_mode_exact c id Edit capacity). Qed.
+Theorem export_refuses {F V} (r:option(row F V)) p :
+ mount Edit (option_map for_volume r)=([],Refuse p) <->
+ (r=None /\ p=Missing) \/ (exists b x,r=Some(Filesystem b x) /\ p=OtherKind).
+Proof. destruct r as [[b x|v]|]; destruct p; cbn; split; intros H;
+ repeat match goal with H:_\/_ |- _ => destruct H | H:exists _,_ |- _=>destruct H | H:_/\_ |- _=>destruct H end;
+ try congruence; eauto 8. Qed.

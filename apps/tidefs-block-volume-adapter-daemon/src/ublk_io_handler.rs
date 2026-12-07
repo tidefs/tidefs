@@ -234,6 +234,27 @@ impl UblkIoHandler {
         raw_flags: u32,
         write_buf: Option<&[u8]>,
     ) -> UblkIoHandlerResult {
+        use crate::storage_backend::flush_receipt::{route, Route};
+        match route(
+            desc.count_or_zones == 0,
+            raw_flags & UBLK_IO_F_FUA != 0,
+            desc.start_sector == 0,
+        ) {
+            Route::Barrier => {
+                if let Err(failure) = self.flush_barrier(volume, BarrierType::FuaWrite) {
+                    return failure;
+                }
+                self.write_ops += 1;
+                return UblkIoHandlerResult::Completed { byte_count: 0 };
+            }
+            Route::Invalid => {
+                self.error_ops += 1;
+                return UblkIoHandlerResult::Refused {
+                    errno: -libc::EINVAL,
+                };
+            }
+            Route::Ordinary => {}
+        }
         let geometry = volume.geometry();
         let sector_count = desc.count_or_zones;
         let expected_bytes = Self::sector_bytes(geometry, sector_count);
@@ -263,15 +284,9 @@ impl UblkIoHandler {
                 self.bytes_written += expected_bytes as u64;
                 self.write_ops += 1;
                 if raw_flags & UBLK_IO_F_FUA != 0 {
-                    if let Err(e) = volume.flush() {
-                        self.error_ops += 1;
-                        self.barrier_audit
-                            .record(BarrierType::FuaWrite, BarrierResult::Failed);
-                        let errno = -e.raw_os_error().unwrap_or(libc::EIO);
-                        return UblkIoHandlerResult::Refused { errno };
+                    if let Err(failure) = self.flush_barrier(volume, BarrierType::FuaWrite) {
+                        return failure;
                     }
-                    self.barrier_audit
-                        .record(BarrierType::FuaWrite, BarrierResult::Completed);
                 }
                 UblkIoHandlerResult::Completed {
                     byte_count: expected_bytes,
@@ -298,19 +313,29 @@ impl UblkIoHandler {
             };
         }
 
+        if let Err(failure) = self.flush_barrier(volume, BarrierType::Flush) {
+            return failure;
+        }
+        self.flush_ops += 1;
+        UblkIoHandlerResult::Completed { byte_count: 0 }
+    }
+
+    fn flush_barrier(
+        &mut self,
+        volume: &mut dyn Volume,
+        kind: BarrierType,
+    ) -> Result<(), UblkIoHandlerResult> {
         match volume.flush() {
             Ok(()) => {
-                self.flush_ops += 1;
-                self.barrier_audit
-                    .record(BarrierType::Flush, BarrierResult::Completed);
-                UblkIoHandlerResult::Completed { byte_count: 0 }
+                self.barrier_audit.record(kind, BarrierResult::Completed);
+                Ok(())
             }
-            Err(e) => {
+            Err(error) => {
                 self.error_ops += 1;
-                self.barrier_audit
-                    .record(BarrierType::Flush, BarrierResult::Failed);
-                let errno = e.raw_os_error().unwrap_or(-libc::EIO);
-                UblkIoHandlerResult::Refused { errno }
+                self.barrier_audit.record(kind, BarrierResult::Failed);
+                Err(UblkIoHandlerResult::Refused {
+                    errno: crate::storage_backend::flush_receipt::raw_errno(&error),
+                })
             }
         }
     }
@@ -694,6 +719,26 @@ mod tests {
             result,
             UblkIoHandlerResult::Refused { errno } if errno == -libc::ENOSPC
         ));
+    }
+
+    #[test]
+    fn empty_fua_without_a_buffer_still_checks_the_barrier() {
+        let mut h = test_handler();
+        let mut vol = TestVolume::new(16);
+        let mut desc = write_desc(0, 0);
+        desc.op_flags |= UBLK_IO_F_FUA;
+        assert!(matches!(
+            h.handle_command(&mut vol, &desc, None, None),
+            UblkIoHandlerResult::Completed { byte_count: 0 }
+        ));
+        assert_eq!(vol.flush_count, 1);
+        let mut bad = RawErrVolume::new(libc::ENOSPC);
+        for desc in [desc, flush_desc()] {
+            assert!(
+                matches!(h.handle_command(&mut bad,&desc,None,None),UblkIoHandlerResult::Refused{errno} if errno == -libc::ENOSPC)
+            );
+        }
+        assert_eq!(h.barrier_audit.failed_count, 2);
     }
 
     #[test]

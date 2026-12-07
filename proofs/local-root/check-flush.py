@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Check flush outcomes and the Rust receipt code compiled by the ublk worker."""
+from pathlib import Path
+import re
+import shutil
+import subprocess as sp
+import tempfile
+
+here = Path(__file__).resolve().parent
+artifact = here.parents[1] / 'apps/tidefs-block-volume-adapter-daemon/src/flush_receipt.rs'
+with tempfile.TemporaryDirectory() as work:
+    # Use the same typed selector that mount-admission checks against Rust.
+    shutil.copyfile(here.parent / 'mount-admission/DatasetSelection.v', Path(work) / 'DatasetSelection.v')
+    sp.run(['rocq', 'compile', '-q', 'DatasetSelection.v'], cwd=work, check=True)
+    for unit in ('RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'RetiredRepair', 'IdentityLabels', 'CreationReceipt', 'TakeoverBudget', 'TakeoverReceipt', 'RootPublication', 'PairEvidence', 'EmitPairEvidence', 'EmitRotation', 'ExpectedRoot', 'BlockAttach', 'InspectedDataset', 'MountCustody', 'FlushReceipt', 'EmitFlushReceipt'):
+        name = unit + '.v'
+        shutil.copyfile(here / name, Path(work) / name)
+        source = sp.check_output(['rocq', 'compile', '-q', name], cwd=work, text=True)
+    for unit in ('FileGrants','InspectedGrants'):
+        name = unit + '.v'
+        shutil.copyfile(here.parent / 'virtiofs-grants' / name, Path(work) / name)
+        sp.run(['rocq','compile','-q',name],cwd=work,check=True)
+    sp.run(['rocqchk', '-silent', 'RetiredRepair', 'RetiredVolumeRead', 'RetiredNamespace', 'RetiredInventory', 'LiveCatalog', 'RetirementRecord', 'DescriptorRepair', 'RepairStatus', 'RetiredRepair', 'IdentityLabels', 'MountCustody', 'InspectedGrants', 'EmitFlushReceipt', 'InspectedDataset', 'BlockAttach', 'ExpectedRoot', 'EmitRotation', 'TakeoverBudget', 'CreationReceipt', 'TakeoverReceipt', 'EmitPairEvidence'], cwd=work, check=True)
+    claims = ('RetiredRepair.receipt_same', 'RetiredRepair.status_matches_verified_repair',
+              'RetiredVolumeRead.exact_reader', 'RetiredVolumeRead.hole_exact', 'RetiredVolumeRead.data_exact',
+              'RetiredNamespace.exact_reader', 'RetiredNamespace.retired_never_exposed', 'RetiredNamespace.no_takeover',
+              'RetiredInventory.witness_exact', 'RetiredInventory.carry_exact', 'RetiredInventory.no_invented_origin',
+              'LiveCatalog.unchanged_exact', 'LiveCatalog.reports_prior_id', 'LiveCatalog.oldest_unconstrained',
+              'RetirementRecord.shape_exact', 'RetirementRecord.record_exact',
+              'RepairStatus.same_plan', 'RepairStatus.ordered_witness',
+              'RepairStatus.report_blocks_iff', 'RepairStatus.report_count_exact', 'RepairStatus.repaired_status',
+              'DescriptorRepair.copy_preserves', 'DescriptorRepair.split_no_plan', 'DescriptorRepair.replay', 'DescriptorRepair.receipt_exact',
+              'DescriptorRepair.failure_counts_only_checked', 'DescriptorRepair.final_check_not_a_copy',
+              'IdentityLabels.select_exact', 'IdentityLabels.discovery_binds_open', 'IdentityLabels.complete_only',
+              'CreationReceipt.observation_exact', 'CreationReceipt.receipt_exact',
+              'CreationReceipt.failure_names_only_takeover', 'CreationReceipt.confirmed_change_exact', 'failed_never_receipts', 'success_uses_current', 'flushed_floor',
+              'raw_negative', 'raw_preserved', 'barrier_only_exact',
+              'RootPublication.torn_backup_requires_prior_primary',
+              'MountCustody.host_admits_exact', 'MountCustody.reader_excludes_writer', 'MountCustody.stale_after_release',
+              'InspectedDataset.socket_attempt_exact', 'InspectedDataset.stale_no_socket',
+              'InspectedGrants.activation_exact', 'InspectedGrants.active_permits_exact', 'InspectedGrants.stale_inactive',
+              'InspectedDataset.file_activation_exact', 'InspectedDataset.geometry_exact', 'InspectedDataset.reader_binding_exact', 'InspectedDataset.mount_exact',
+              'BlockAttach.stale_no_export', 'BlockAttach.visible_after_admitted_open',
+              'ExpectedRoot.matches_exact', 'ExpectedRoot.admits_only_selected', 'ExpectedRoot.stale_no_takeover',
+              'RootPublication.first_rotation', 'RootPublication.rotation_exact',
+              'RootPublication.predecessor_repair_then_rotate', 'TakeoverBudget.generation_exact',
+              'TakeoverBudget.clock_program_exact', 'TakeoverBudget.room_exact', 'TakeoverBudget.budget_program_exact',
+              'TakeoverBudget.fits_program_exact', 'TakeoverReceipt.pairs_exact',
+              'TakeoverReceipt.unverified_exact', 'TakeoverReceipt.opened_exact',
+              'PairEvidence.unwitnessed_exact', 'PairEvidence.mirror_exact', 'PairEvidence.rotation_exact',
+              'PairEvidence.accepted_pair_refines', 'PairEvidence.first_pair_cut', 'PairEvidence.second_pair_cut')
+    audit = Path(work) / 'Audit.v'
+    audit.write_text('Require Import RetiredRepair RetiredVolumeRead RetiredNamespace RetiredInventory LiveCatalog RetirementRecord DescriptorRepair RepairStatus IdentityLabels MountCustody InspectedGrants InspectedDataset BlockAttach ExpectedRoot FlushReceipt TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))
+    checked = sp.check_output(['rocq', 'compile', '-q', audit.name], cwd=work, text=True)
+    if checked.splitlines() != ['Closed under the global context'] * len(claims):
+        raise SystemExit(checked)
+    lines = source.splitlines()
+    if not lines or any(len(s) < 2 or not (s[0] == s[-1] == '"') for s in lines):
+        raise SystemExit('unexpected receipt emission')
+    raw = ''.join(s[1:-1].replace('""', '"') + '\n' for s in lines).encode()
+    result = sp.check_output(['rustfmt', '--edition', '2021', '--emit', 'stdout'], input=raw, cwd=work)
+    if result != artifact.read_bytes():
+        raise SystemExit('ublk receipt code differs from the checked rules')
+    for name, unit in [('volume-read-binding','RetiredVolumeRead'), ('retired-inventory','RetiredInventory'), ('live-catalog','LiveCatalog'), ('retirement-record','RetirementRecord'), ('repair-status','RepairStatus'), ('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('may-rotate','EmitRotation'), ('takeover-generation','TakeoverBudget'),
+                       ('takeover-pairs','TakeoverReceipt'), ('takeover-budget','TakeoverBudget'), ('takeover-fits','TakeoverBudget'),
+                       ('creation-receipt','CreationReceipt')]:
+        output = Path(work, name + '.out').read_text()
+        rendered = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', output)
+        code = here.parents[1] / 'crates/tidefs-local-member/src' / (name.replace('-', '_') + '.inc')
+        header = ('// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note\n'
+                  f'// Generated by proofs/local-root/{unit}.v.\n')
+        if not rendered or code.read_text() != header + rendered[1] + '\n':
+            raise SystemExit(f'{name} differs from checked rules')
+print('Checked retirement-aware descriptor repair, retirement-aware block reads, retirement-aware namespace selection, retired inventory, live catalog continuity, retirement record refusal, descriptor repair assessment and receipt, identity labels, flush receipt, generation floor, pool rotation, takeover repair, error sign, and FUA routing.')

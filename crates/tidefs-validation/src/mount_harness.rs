@@ -486,32 +486,10 @@ impl MountHarness {
         Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&buf)))
     }
 
-    /// Return the `st_nlink` count for a file. Uses lstat to follow
-    /// symlink semantics: returns the link count of the symlink itself,
-    /// not its target.
+    /// Return the link count of the entry itself, without following a symlink.
     pub fn nlink(&self, relative: impl AsRef<Path>) -> io::Result<u64> {
-        let path = self.mounted(relative);
-        let path_c = CString::new(path.as_os_str().as_bytes())
-            .map_err(|e| io::Error::other(format!("path with nul: {e}")))?;
-        // SAFETY: libc::stat is a C struct of integers; zero is a valid bit
-        // pattern for all fields. The struct is passed by reference to fstatat
-        // which fills it, so no UB from reading uninitialized data.
-        let mut stat_buf: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: fstatat is a C FFI call; path_c is a valid null-terminated
-        // CString; the stat buffer is a live local on the stack; AT_FDCWD
-        // is a valid sentinel; AT_SYMLINK_NOFOLLOW is a valid flag.
-        let rc = unsafe {
-            libc::fstatat(
-                libc::AT_FDCWD,
-                path_c.as_ptr(),
-                &mut stat_buf,
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        };
-        if rc != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(stat_buf.st_nlink)
+        use std::os::unix::fs::MetadataExt;
+        Ok(fs::symlink_metadata(self.mounted(relative))?.nlink())
     }
 
     pub fn truncate(&self, relative: impl AsRef<Path>, size: u64) -> io::Result<()> {

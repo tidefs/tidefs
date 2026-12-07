@@ -1,0 +1,613 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Format 1 single-member root descriptors. No mirror voting.
+use super::{
+    Error, FramePlacement, FreshMember, Layout, MemberIdentity, MemberReader, BLOCK, VIRGIN,
+};
+use std::{fs::File, num::NonZeroU64, os::unix::fs::FileExt};
+use tidefs_canonical_frame::{
+    DatasetId, FrameKey, FrameRef, Kind, ObjectId, FRAME_BYTES, MAX_PAYLOAD,
+};
+
+type Sector = [u8; FRAME_BYTES];
+const CHECKSUM: usize = FRAME_BYTES - 32;
+const REF_START: usize = 136;
+const REF_BYTES: usize = 64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PoolTree {
+    Catalog,
+    Allocator,
+    Lifecycle,
+}
+const ROLES: [PoolTree; 3] = [PoolTree::Catalog, PoolTree::Allocator, PoolTree::Lifecycle];
+
+impl PoolTree {
+    /// A pool-scoped metadata identity, never an address on the backing device.
+    pub fn key(self, pool: [u8; 16], revision: NonZeroU64) -> FrameKey {
+        let mut id = [0; 16];
+        id[..12].copy_from_slice(b"TIDE:POOL:v1");
+        id[15] = match self {
+            Self::Catalog => 1,
+            Self::Allocator => 2,
+            Self::Lifecycle => 3,
+        };
+        FrameKey {
+            kind: Kind::Metadata,
+            object: ObjectId(id),
+            version: revision.get(),
+            ordinal: 0,
+            dataset: DatasetId(pool),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RootSet {
+    pub catalog: FramePlacement,
+    pub allocator: FramePlacement,
+    pub lifecycle: FramePlacement,
+}
+impl RootSet {
+    pub(super) fn refs(self) -> [FramePlacement; 3] {
+        [self.catalog, self.allocator, self.lifecycle]
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RootStamp {
+    pub generation: NonZeroU64,
+    pub digest: [u8; 32],
+}
+impl RootStamp {
+    // Clocked namespace and block attachment require the same *whole* stamp.
+    pub(super) fn confirm_exact(self, selected: Self) -> Result<(), Error> {
+        if self == selected {
+            Ok(())
+        } else {
+            Err(Error::RootStampMismatch)
+        }
+    }
+}
+/// Operator expectation for the selected member tip. The digest confirms the
+/// recovered root; it never chooses an older slot with a matching digest.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RootExpectation {
+    pub minimum_generation: u64,
+    pub expected_digest: Option<[u8; 32]>,
+}
+impl From<u64> for RootExpectation {
+    fn from(minimum_generation: u64) -> Self {
+        Self {
+            minimum_generation,
+            expected_digest: None,
+        }
+    }
+}
+impl RootExpectation {
+    pub(super) fn confirm(self, selected: RootStamp) -> Result<(), Error> {
+        if include!("expected_root.inc") {
+            Ok(())
+        } else {
+            Err(Error::RootDigestMismatch)
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecoveredRoot {
+    pub stamp: RootStamp,
+    pub roots: RootSet,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Record {
+    root: RecoveredRoot,
+    parent: [u8; 32],
+}
+#[derive(Clone, Copy)]
+enum Slot {
+    Blank,
+    Damaged,
+    Valid(Record),
+}
+
+// A mirror is stronger than one surviving record: takeover requires both.
+enum RetainedPair {
+    Unused,
+    Single(Record),
+    Mirror(Record),
+    Rotation(Record, Record),
+}
+#[derive(Clone, Copy)]
+struct Rotation {
+    primary: NonZeroU64,
+    backup: NonZeroU64,
+}
+impl RetainedPair {
+    // There are just two slot pairs. Once a rotation is seen, no later pair
+    // can make an in-place descriptor repair admissible.
+    fn assess_repair(&self, plan: Result<u8, Rotation>) -> Result<u8, Rotation> {
+        include!("repair_status.inc")
+    }
+}
+fn retain_pair(primary: Slot, backup: Slot, odd: bool) -> Result<RetainedPair, Error> {
+    include!("retain_pair.inc")
+}
+
+/// Observation of one descriptor copy. A damaged checksum supplies no usable generation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RootCopy {
+    Blank,
+    Damaged,
+    Valid(NonZeroU64),
+}
+impl std::fmt::Display for RootCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Blank => f.write_str("blank"),
+            Self::Damaged => f.write_str("damaged"),
+            Self::Valid(g) => write!(f, "generation {g}"),
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RootPair {
+    pub primary: RootCopy,
+    pub backup: RootCopy,
+}
+pub(super) fn may_rotate(tip: NonZeroU64, pairs: &[RootPair; 2]) -> bool {
+    include!("may_rotate.inc")
+}
+impl Slot {
+    fn observation(self) -> RootCopy {
+        match self {
+            Self::Blank => RootCopy::Blank,
+            Self::Damaged => RootCopy::Damaged,
+            Self::Valid(r) => RootCopy::Valid(r.root.stamp.generation),
+        }
+    }
+}
+pub(super) struct RetainedRoots {
+    repair_plan: Result<u8, Rotation>,
+    tip: Record,
+    // An agreeing pair contains two independently decoded, identical records.
+    mirrors: [Option<Record>; 2],
+    pub roots: Vec<RecoveredRoot>,
+    pub pairs: [RootPair; 2],
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WitnessGoal {
+    TakeoverTip,
+    PredecessorPrimary,
+    RepairMissing,
+}
+impl RetainedRoots {
+    pub(super) fn incomplete_repair(&self, confirmed: usize, cause: Error) -> Error {
+        Error::RepairUnconfirmed {
+            inspected: self.tip.root.stamp,
+            confirmed,
+            cause: Box::new(cause),
+        }
+    }
+    pub(super) fn missing_copies(&self) -> Option<u8> {
+        self.repair_plan.ok()
+    }
+    // A zero count requires every used pair to mirror the full record, not
+    // just the generation printed by status.
+    pub(super) fn check_repair(&self, before: &Self) -> Result<(), Error> {
+        if self.roots == before.roots && self.missing_copies() == Some(0) {
+            Ok(())
+        } else {
+            Err(Error::ReadbackMismatch)
+        }
+    }
+    pub(super) fn check_takeover(&self, before: &Self, next: RecoveredRoot) -> Result<(), Error> {
+        let prior = before.tip;
+        let g = prior.root.stamp.generation;
+        if g.checked_add(1) != Some(next.stamp.generation) {
+            return Err(Error::InvalidRoot);
+        }
+        let successor = Record {
+            root: next,
+            parent: prior.root.stamp.digest,
+        };
+        let old_pair = self.mirrors[(g.get() % 2) as usize];
+        let new_pair = self.mirrors[(next.stamp.generation.get() % 2) as usize];
+        if include!("takeover_pairs.inc") {
+            Ok(())
+        } else {
+            Err(Error::AmbiguousRoots)
+        }
+    }
+}
+fn configuration(id: MemberIdentity) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"TideFS single-member topology v1\0");
+    hash.update(&id.pool);
+    hash.update(&id.member);
+    *hash.finalize().as_bytes()
+}
+
+fn le_u64(b: &[u8], i: usize) -> u64 {
+    u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
+}
+fn slot_offset(generation: u64) -> u64 {
+    (1 + generation % 2) * BLOCK
+}
+
+fn check_refs(
+    id: MemberIdentity,
+    layout: Layout,
+    generation: NonZeroU64,
+    roots: RootSet,
+) -> Result<(), Error> {
+    for (role, p) in ROLES.into_iter().zip(roots.refs()) {
+        let version = NonZeroU64::new(p.frame.key.version).ok_or(Error::InvalidRoot)?;
+        if p.identity != id
+            || !layout.contains_frame(p.offset)
+            || p.allocation_generation != VIRGIN
+            || version > generation
+            || p.frame.key != role.key(id.pool, version)
+            || p.frame.payload_len > MAX_PAYLOAD as u32
+        {
+            return Err(Error::InvalidRoot);
+        }
+    }
+    let [a, b, c] = roots.refs().map(|p| p.offset);
+    if a == b || a == c || b == c {
+        return Err(Error::InvalidRoot);
+    }
+    Ok(())
+}
+
+// A revision may retain/relocate unchanged contents; it cannot rebind the same
+// immutable tree identity to different bytes or revive an old tree as a new edit.
+fn follows(old: RootSet, new: RootSet, generation: NonZeroU64) -> bool {
+    old.refs()
+        .into_iter()
+        .zip(new.refs())
+        .all(|(a, b)| b.frame.key.version == generation.get() || a.frame == b.frame)
+}
+
+fn encode(id: MemberIdentity, generation: NonZeroU64, parent: [u8; 32], roots: RootSet) -> Sector {
+    let mut s = [0; FRAME_BYTES];
+    s[..8].copy_from_slice(b"TIDEROOT");
+    s[8..10].copy_from_slice(&1u16.to_le_bytes());
+    s[16..32].copy_from_slice(&id.pool);
+    s[32..48].copy_from_slice(&id.member);
+    s[48..56].copy_from_slice(&1u64.to_le_bytes());
+    s[56..64].copy_from_slice(&generation.get().to_le_bytes());
+    s[64..72].copy_from_slice(&(generation.get() - 1).to_le_bytes());
+    s[72..104].copy_from_slice(&parent);
+    s[104..136].copy_from_slice(&configuration(id));
+    for (i, p) in roots.refs().into_iter().enumerate() {
+        let o = REF_START + i * REF_BYTES;
+        s[o..o + 8].copy_from_slice(&p.offset.to_le_bytes());
+        s[o + 8..o + 16].copy_from_slice(&p.allocation_generation.get().to_le_bytes());
+        s[o + 16..o + 24].copy_from_slice(&p.frame.key.version.to_le_bytes());
+        s[o + 24..o + 28].copy_from_slice(&p.frame.payload_len.to_le_bytes());
+        s[o + 28..o + 30].copy_from_slice(&2u16.to_le_bytes());
+        s[o + 32..o + 64].copy_from_slice(&p.frame.digest);
+    }
+    let digest = blake3::hash(&s[..CHECKSUM]);
+    s[CHECKSUM..].copy_from_slice(digest.as_bytes());
+    s
+}
+
+fn decode(s: &Sector, id: MemberIdentity, layout: Layout, parity: u64) -> Result<Slot, Error> {
+    if s.iter().all(|b| *b == 0) {
+        return Ok(Slot::Blank);
+    }
+    let digest = *blake3::hash(&s[..CHECKSUM]).as_bytes();
+    if s[CHECKSUM..] != digest {
+        return Ok(Slot::Damaged);
+    }
+    let generation = NonZeroU64::new(le_u64(s, 56)).ok_or(Error::InvalidRoot)?;
+    let parent = s[72..104].try_into().unwrap();
+    if generation.get() % 2 != parity || (generation.get() == 1 && parent != [0; 32]) {
+        return Err(Error::InvalidRoot);
+    }
+    let reference = |role: PoolTree, i: usize| -> Result<FramePlacement, Error> {
+        let o = REF_START + i * REF_BYTES;
+        let version = NonZeroU64::new(le_u64(s, o + 16)).ok_or(Error::InvalidRoot)?;
+        Ok(FramePlacement {
+            identity: id,
+            offset: le_u64(s, o),
+            allocation_generation: NonZeroU64::new(le_u64(s, o + 8)).ok_or(Error::InvalidRoot)?,
+            frame: FrameRef {
+                key: role.key(id.pool, version),
+                payload_len: u32::from_le_bytes(s[o + 24..o + 28].try_into().unwrap()),
+                digest: s[o + 32..o + 64].try_into().unwrap(),
+            },
+        })
+    };
+    let roots = RootSet {
+        catalog: reference(ROLES[0], 0)?,
+        allocator: reference(ROLES[1], 1)?,
+        lifecycle: reference(ROLES[2], 2)?,
+    };
+    check_refs(id, layout, generation, roots)?;
+    // Canonical round-trip also checks identity, version/flags, epoch, parent
+    // generation, config digest, reference kinds and all reserved bytes.
+    if encode(id, generation, parent, roots) != *s {
+        return Err(Error::InvalidRoot);
+    }
+    Ok(Slot::Valid(Record {
+        root: RecoveredRoot {
+            stamp: RootStamp { generation, digest },
+            roots,
+        },
+        parent,
+    }))
+}
+
+fn store_copy(file: &File, offset: u64, bytes: &Sector) -> Result<(), Error> {
+    file.write_all_at(bytes, offset)?;
+    file.sync_all()?;
+    let mut check = [0; FRAME_BYTES];
+    file.read_exact_at(&mut check, offset)?;
+    if check != *bytes {
+        return Err(Error::RootReadback { offset });
+    }
+    Ok(())
+}
+
+impl FreshMember {
+    /// Publish three already-stable metadata frames. The caller owns validation
+    /// of their tree-specific contents and the durability of any children.
+    pub fn publish_root(&mut self, roots: RootSet) -> Result<RootStamp, Error> {
+        self.publish_using(roots, store_copy)
+    }
+    fn publish_using(
+        &mut self,
+        roots: RootSet,
+        mut store: impl FnMut(&File, u64, &Sector) -> Result<(), Error>,
+    ) -> Result<RootStamp, Error> {
+        self.require_writer()?;
+        let (generation, parent) = match self.head {
+            None => (NonZeroU64::MIN, [0; 32]),
+            Some((prior, prior_roots)) => {
+                let g = prior
+                    .generation
+                    .checked_add(1)
+                    .ok_or(Error::RootGenerationExhausted)?;
+                if !follows(prior_roots, roots, g) {
+                    return Err(Error::InvalidRoot);
+                }
+                (g, prior.digest)
+            }
+        };
+        check_refs(self.member.identity, self.member.layout, generation, roots)?;
+        if roots.refs().iter().any(|p| p.offset >= self.next) {
+            return Err(Error::InvalidRoot);
+        }
+        self.fenced = true;
+        for p in roots.refs() {
+            self.member.read_frame(&p)?;
+        }
+        let bytes = encode(self.member.identity, generation, parent, roots);
+        let offset = slot_offset(generation.get());
+        store(
+            &self.member.file,
+            self.member.layout.backup() + offset,
+            &bytes,
+        )?;
+        store(&self.member.file, offset, &bytes)?;
+        let stamp = RootStamp {
+            generation,
+            digest: bytes[CHECKSUM..].try_into().unwrap(),
+        };
+        self.head = Some((stamp, roots));
+        self.fenced = false;
+        Ok(stamp)
+    }
+}
+
+impl MemberReader {
+    /// Called only after graph verification and dataset / capacity admission,
+    /// with the exclusive lock still held. Repair the tip first, then protect
+    /// the predecessor's primary before rotating its backup. No generation
+    /// or graph is invented by either copy.
+    pub(super) fn prepare_takeover(&self, scan: &RetainedRoots) -> Result<(), Error> {
+        let mut roots = scan.roots.iter().rev();
+        let tip = roots.next().ok_or(Error::NoPublishedRoot)?;
+        self.ensure_witnesses(*tip, scan, WitnessGoal::TakeoverTip)?;
+        if let Some(prior) = roots.next() {
+            self.ensure_witnesses(*prior, scan, WitnessGoal::PredecessorPrimary)?;
+        }
+        Ok(())
+    }
+    pub(super) fn repair_missing(&self, scan: &RetainedRoots) -> Result<usize, Error> {
+        // Preflight every parity before writing either one. Two valid unequal
+        // records may describe interrupted publication; neither is damage.
+        let count = scan
+            .repair_plan
+            .map_err(|r| Error::RootRotationInProgress {
+                primary: r.primary,
+                backup: r.backup,
+            })?;
+        let mut confirmed = 0;
+        for &root in scan.roots.iter().rev() {
+            if scan.mirrors[(root.stamp.generation.get() % 2) as usize].is_none() {
+                self.ensure_witnesses(root, scan, WitnessGoal::RepairMissing)
+                    .map_err(|e| scan.incomplete_repair(confirmed, e))?;
+                // The destination was synced and reread and its source rechecked.
+                confirmed += 1;
+            }
+        }
+        debug_assert_eq!(confirmed, usize::from(count));
+        Ok(confirmed)
+    }
+    fn ensure_witnesses(
+        &self,
+        root: RecoveredRoot,
+        scan: &RetainedRoots,
+        goal: WitnessGoal,
+    ) -> Result<(), Error> {
+        let g = root.stamp.generation.get();
+        let parity = g % 2;
+        let rel = slot_offset(g);
+        let offsets = [rel, self.layout.backup() + rel];
+        let pair = scan.pairs[parity as usize];
+        let expected = [pair.primary, pair.backup];
+        let mut copies = [[0; FRAME_BYTES]; 2];
+        let mut exact = [false; 2];
+        for (i, &offset) in offsets.iter().enumerate() {
+            self.file.read_exact_at(&mut copies[i], offset)?;
+            let slot = decode(&copies[i], self.identity, self.layout, parity)?;
+            if slot.observation() != expected[i] {
+                return Err(Error::AmbiguousRoots);
+            }
+            if let Slot::Valid(r) = slot {
+                exact[i] = r.root == root;
+                // A backup-first publication can leave its two-behind primary
+                // beside the newer backup. Only the exact previously verified
+                // record may be overwritten, and only while repairing the tip.
+                if !exact[i]
+                    && (goal != WitnessGoal::TakeoverTip
+                        || i != 0
+                        || r.root.stamp.generation.get().checked_add(2) != Some(g)
+                        || !scan.roots.contains(&r.root))
+                {
+                    return Err(Error::AmbiguousRoots);
+                }
+            }
+        }
+        let (dst, src) = match exact {
+            [true, true] => return Ok(()),
+            [true, false] if goal == WitnessGoal::PredecessorPrimary => return Ok(()),
+            [false, true] => (0, 1),
+            [true, false] => (1, 0),
+            [false, false] => return Err(Error::AmbiguousRoots),
+        };
+        store_copy(&self.file, offsets[dst], &copies[src])?;
+        // store_copy synced and read back the destination. Check the original
+        // witness still matches before authorizing a backup-slot write.
+        let mut observed = [0; FRAME_BYTES];
+        self.file.read_exact_at(&mut observed, offsets[src])?;
+        if observed != copies[src] {
+            return Err(Error::RootReadback {
+                offset: offsets[src],
+            });
+        }
+        Ok(())
+    }
+
+    /// Requires a quiescent, exclusively held member file. Select and verify
+    /// the three direct root frames without rewriting media. `minimum` is an
+    /// optional external freshness floor (0 if unknown), not an on-media hint.
+    pub fn recover_root(&self, minimum: u64) -> Result<RecoveredRoot, Error> {
+        let roots = self.retained_roots(minimum)?;
+        let tip = roots.roots.last().ok_or(Error::NoPublishedRoot)?;
+        for p in tip.roots.refs() {
+            self.read_frame(&p)?;
+        }
+        Ok(*tip)
+    }
+
+    pub(super) fn retained_roots(&self, minimum: u64) -> Result<RetainedRoots, Error> {
+        let mut records = Vec::with_capacity(4);
+        let mut mirrors = [None; 2];
+        let mut repair_plan = Ok(0);
+        let mut pairs = [RootPair {
+            primary: RootCopy::Blank,
+            backup: RootCopy::Blank,
+        }; 2];
+        for (index, pair) in pairs.iter_mut().enumerate() {
+            let parity = index as u64;
+            let rel = slot_offset(parity);
+            let load = |offset| {
+                let mut s = [0; FRAME_BYTES];
+                self.file.read_exact_at(&mut s, offset)?;
+                decode(&s, self.identity, self.layout, parity)
+            };
+            let primary = load(rel)?;
+            let backup = load(self.layout.backup() + rel)?;
+            *pair = RootPair {
+                primary: primary.observation(),
+                backup: backup.observation(),
+            };
+            let retained = retain_pair(primary, backup, index == 1)?;
+            repair_plan = retained.assess_repair(repair_plan);
+            match retained {
+                RetainedPair::Unused => (),
+                RetainedPair::Single(r) => records.push(r),
+                RetainedPair::Mirror(r) => {
+                    mirrors[index] = Some(r);
+                    records.push(r);
+                }
+                RetainedPair::Rotation(a, b) => records.extend([a, b]),
+            }
+        }
+        records.sort_by_key(|r| r.root.stamp.generation);
+        let tip = records.last().ok_or(Error::NoPublishedRoot)?;
+        if tip.root.stamp.generation.get() < minimum {
+            return Err(Error::RootBelowFloor);
+        }
+        if records.len() > 3 || (records.len() == 1 && tip.root.stamp.generation.get() != 1) {
+            return Err(Error::AmbiguousRoots);
+        }
+        for pair in records.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if a.root.stamp.generation.checked_add(1) != Some(b.root.stamp.generation)
+                || a.root.stamp.digest != b.parent
+                || !follows(a.root.roots, b.root.roots, b.root.stamp.generation)
+            {
+                return Err(Error::AmbiguousRoots);
+            }
+        }
+        Ok(RetainedRoots {
+            repair_plan,
+            tip: *tip,
+            mirrors,
+            roots: records.into_iter().map(|r| r.root).collect(),
+            pairs,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lost_primary_receipt_fences_all_writes_but_the_new_root_can_survive() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [1; 16],
+            member: [4; 16],
+        };
+        let size = 2 * crate::LABEL_AREA_BYTES + 4 * BLOCK;
+        let mut w = FreshMember::create_new(&path, id, size).unwrap();
+        let mut stage = |tree: PoolTree| {
+            w.persist_frame(tree.key(id.pool, NonZeroU64::MIN), b"content")
+                .unwrap()
+        };
+        let set = RootSet {
+            catalog: stage(PoolTree::Catalog),
+            allocator: stage(PoolTree::Allocator),
+            lifecycle: stage(PoolTree::Lifecycle),
+        };
+        let mut offsets = Vec::new();
+        let result = w.publish_using(set, |f, offset, b| {
+            offsets.push(offset);
+            store_copy(f, offset, b)?;
+            if offsets.len() == 2 {
+                return Err(std::io::Error::other("lost return after primary sync").into());
+            }
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::Io(_))));
+        assert_eq!(
+            offsets,
+            [size - crate::LABEL_AREA_BYTES + 2 * BLOCK, 2 * BLOCK]
+        );
+        assert!(matches!(w.publish_root(set), Err(Error::WriterFenced)));
+        assert!(matches!(
+            w.persist_frame(set.catalog.frame.key, b"retry"),
+            Err(Error::WriterFenced)
+        ));
+        drop(w);
+        let reader = MemberReader::open(&path, id).unwrap();
+        assert_eq!(reader.recover_root(1).unwrap().roots, set);
+    }
+}

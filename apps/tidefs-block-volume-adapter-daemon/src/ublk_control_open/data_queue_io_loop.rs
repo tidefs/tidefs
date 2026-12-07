@@ -43,6 +43,19 @@ fn completed_read_payload<'a>(
     Ok(&read_buf[..entry.byte_count])
 }
 
+// A short user-copy read is a failed write, not a zero-filled suffix.
+fn read_write_payload(
+    runtime: &tidefs_block_volume_adapter_ublk_control_runtime::UblkDataQueueRuntime,
+    q: u16,
+    tag: u16,
+    buf: &mut [u8],
+) -> io::Result<()> {
+    match runtime.read_data_at(q, tag, buf)? {
+        n if n == buf.len() => Ok(()),
+        _ => Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
+    }
+}
+
 fn complete_read_data_queue_write(
     data_queue_runtime: &tidefs_block_volume_adapter_ublk_control_runtime::UblkDataQueueRuntime,
     q_id: u16,
@@ -58,6 +71,19 @@ fn complete_read_data_queue_write(
 }
 
 const UBLK_DATA_QUEUE_SHUTDOWN_POLL: Duration = Duration::from_millis(100);
+
+// A FETCH or COMMIT_AND_FETCH submission owns one counter slot until its
+// CQE is consumed, including cancellation during STOP_DEV.
+fn pop_data_cqe(
+    runtime: &mut tidefs_block_volume_adapter_ublk_control_runtime::UblkDataQueueRuntime,
+) -> Option<io_uring::cqueue::Entry> {
+    let cqe = runtime.ring_mut().completion().next()?;
+    let u = cqe.user_data();
+    if is_fetch_req_user_data(u) || is_commit_and_fetch_user_data(u) {
+        runtime.in_flight_counter().decrement();
+    }
+    Some(cqe)
+}
 
 fn submit_data_queue_and_wait(
     data_queue_runtime: &mut tidefs_block_volume_adapter_ublk_control_runtime::UblkDataQueueRuntime,
@@ -147,6 +173,22 @@ fn run_ublk_data_queue_io_loop_impl(
     let mut inputs = UblkControlOpenInputs::read_host()?;
     let mut add_dev_input =
         UblkControlAddDevInput::from_nr_hw_queues_and_depth(nr_hw_queues, queue_depth);
+    let fixed = backend.fresh_only_max_io();
+    if let Some(max) = fixed {
+        if reconnect_device.is_some()
+            || nr_hw_queues != 1
+            || max < 4096
+            || max % 4096 != 0
+            || max > add_dev_input.max_io_buf_bytes
+        {
+            return Err(AppError::new(
+                "invalid fixed-device queue or recovery request",
+            ));
+        }
+        add_dev_input.max_io_buf_bytes = max;
+        add_dev_input.flags =
+            tidefs_block_volume_adapter_ublk_control_runtime::TIDEFS_UBLK_FIXED_FEATURES;
+    }
     let mut completion_trace =
         UblkCompletionTrace::from_env(add_dev_input.nr_hw_queues, add_dev_input.queue_depth);
     #[allow(unused_assignments)]
@@ -313,20 +355,18 @@ fn run_ublk_data_queue_io_loop_impl(
                     Ok(outcome) => {
                         feature_probe_completed = true;
                         feature_mask = Some(outcome.features.bits());
-                        required_features_available = outcome
-                            .features
-                            .contains(TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES);
+                        required_features_available =
+                            outcome.features.contains(add_dev_input.flags);
                     }
                     Err(error) => {
                         io_loop_failure_class = UblkDataQueueIoLoopFailureClass::FeatureProbeFailed;
                         start_dev_refusal_class = Some(error.as_str().to_string());
                     }
                 }
-                if current_probe_result.as_ref().is_ok_and(|outcome| {
-                    outcome
-                        .features
-                        .contains(TIDEFS_UBLK_ADD_DEV_REQUIRED_FEATURES)
-                }) {
+                if current_probe_result
+                    .as_ref()
+                    .is_ok_and(|outcome| outcome.features.contains(add_dev_input.flags))
+                {
                     add_dev_attempted = should_issue_fresh_device_setup(from_reconnect);
                     let current_add_dev_result = if from_reconnect {
                         // START_USER_RECOVERY retained this exact device and its
@@ -342,12 +382,27 @@ fn run_ublk_data_queue_io_loop_impl(
                         add_dev_dev_id = Some(add_outcome.dev_info.dev_id);
                         ublk_device_pair_created = true;
                         let geometry = backend.geometry();
-                        if let Ok(parameter_report) = build_ublk_parameter_spec_report_with_geometry(
-                            geometry,
-                            add_dev_input.nr_hw_queues,
-                            add_dev_input.queue_depth,
-                            backend.is_read_only(),
-                        ) {
+                        if let Ok(mut parameter_report) =
+                            build_ublk_parameter_spec_report_with_geometry(
+                                geometry,
+                                add_dev_input.nr_hw_queues,
+                                add_dev_input.queue_depth,
+                                backend.is_read_only(),
+                            )
+                        {
+                            if let Some(bytes) = fixed {
+                                parameter_report.params.basic.max_sectors = bytes / 512;
+                                parameter_report.params.basic.chunk_sectors = 0;
+                                let discard = &mut parameter_report.params.discard;
+                                discard.max_discard_sectors =
+                                    discard.max_discard_sectors.min(bytes / 512);
+                                discard.max_write_zeroes_sectors = if backend.is_read_only() {
+                                    0
+                                } else {
+                                    bytes / 512
+                                };
+                                parameter_report.params.seg.max_segment_size = bytes;
+                            }
                             set_params_block_size_bytes =
                                 u64::try_from(geometry.block_size_bytes).ok();
                             set_params_block_count = u64::try_from(geometry.block_count).ok();
@@ -539,10 +594,8 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         bool,
                                                     )> = Vec::new();
                                                     {
-                                                        while let Some(cqe) = data_queue_runtime
-                                                            .ring_mut()
-                                                            .completion()
-                                                            .next()
+                                                        while let Some(cqe) =
+                                                            pop_data_cqe(&mut data_queue_runtime)
                                                         {
                                                             io_loop_cqes_processed += 1;
                                                             let user_data = cqe.user_data();
@@ -643,7 +696,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                         UBLK_IO_OP_WRITE => {
                                                                             let byte_count = worker.read_buffer_size(&io_desc); // rounds to block boundary
                                                                             let mut write_buf = vec![0u8; byte_count];
-                                                                            match data_queue_runtime.read_data_at(q_id, tag, &mut write_buf) {
+                                                                            match read_write_payload(&data_queue_runtime,q_id,tag,&mut write_buf) {
                                                                                 Ok(_) => worker.process_one_io_uring(dispatcher, tag, &io_desc, None, Some(&write_buf)),
                                                                                 Err(_) => Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)),
                                                                             }
@@ -686,7 +739,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                         UBLK_IO_OP_WRITE => {
                                                                             let byte_count = worker.read_buffer_size(&io_desc); // rounds to block boundary
                                                                             let mut write_buf = vec![0u8; byte_count];
-                                                                            match data_queue_runtime.read_data_at(q_id, tag, &mut write_buf) {
+                                                                            match read_write_payload(&data_queue_runtime,q_id,tag,&mut write_buf) {
                                                                                 Ok(_) => worker.process_one_with_buffers(backend, tag, &io_desc, None, Some(&write_buf)),
                                                                                 Err(_) => Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)),
                                                                             }
@@ -804,12 +857,31 @@ fn run_ublk_data_queue_io_loop_impl(
                                                     || writer_authority_loss.is_some())
                                                     && start_dev_uring_cmd_completed
                                                 {
+                                                    // In the non-recovering profile a fetch SQE is waiting
+                                                    // for *future* work, not an accepted backend mutation.
+                                                    // Stop admission before waiting for idle tags to retire.
+                                                    // This server dispatches synchronously on one queue.
+                                                    if fixed.is_some() {
+                                                        stop_dev_attempted = true;
+                                                        match issue_stop_dev(control_device.as_fd(),UblkControlStopDevInput::from_kernel_dev_id(add_outcome.dev_info.dev_id)){
+                                                            Ok(_)=>stop_dev_uring_cmd_completed=true,
+                                                            Err(e)=>eprintln!("fixed export STOP_DEV refused: {e:?}"),
+                                                        }
+                                                    }
                                                     let drain_deadline = std::time::Instant::now()
                                                         + std::time::Duration::from_secs(
                                                             drain_deadline_secs,
                                                         );
                                                     eprintln!("tidefs ublk-serve: shutdown phase: draining in-flight I/O (deadline {drain_deadline_secs}s)");
                                                     'drain: loop {
+                                                        if stop_dev_uring_cmd_completed
+                                                            && data_queue_runtime
+                                                                .in_flight_counter()
+                                                                .load()
+                                                                == 0
+                                                        {
+                                                            break 'drain;
+                                                        }
                                                         if writer_authority_loss.is_none() {
                                                             if let Err(error) =
                                                                 backend.maintain_writer_authority()
@@ -847,11 +919,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             bool,
                                                         )> = Vec::new();
                                                         {
-                                                            while let Some(cqe) = data_queue_runtime
-                                                                .ring_mut()
-                                                                .completion()
-                                                                .next()
-                                                            {
+                                                            while let Some(cqe) = pop_data_cqe(
+                                                                &mut data_queue_runtime,
+                                                            ) {
                                                                 drain_cqes_processed += 1;
                                                                 let user_data = cqe.user_data();
                                                                 if is_fetch_req_user_data(user_data)
@@ -950,7 +1020,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                                 let block_count = sector_count.div_ceil(sectors_per_block);
                                                                                 let byte_count = block_count * geometry.block_size_bytes;
                                                                                 let mut write_buf = vec![0u8; byte_count];
-                                                                                match data_queue_runtime.read_data_at(q_id, tag, &mut write_buf) {
+                                                                                match read_write_payload(&data_queue_runtime,q_id,tag,&mut write_buf) {
                                                                                     Ok(_) => worker.process_one_io_uring(dispatcher, tag, &io_desc, None, Some(&write_buf)),
                                                                                     Err(_) => Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)),
                                                                                 }
@@ -984,7 +1054,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                                     let block_count = sector_count.div_ceil(sectors_per_block);
                                                                                     let byte_count = block_count * geometry.block_size_bytes;
                                                                                     let mut write_buf = vec![0u8; byte_count];
-                                                                                    match data_queue_runtime.read_data_at(q_id, tag, &mut write_buf) {
+                                                                                    match read_write_payload(&data_queue_runtime,q_id,tag,&mut write_buf) {
                                                                                         Ok(_) => worker.process_one_with_buffers(backend, tag, &io_desc, None, Some(&write_buf)),
                                                                                         Err(_) => Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)),
                                                                                     }
@@ -1170,20 +1240,22 @@ fn run_ublk_data_queue_io_loop_impl(
                         let stop_input = UblkControlStopDevInput::from_kernel_dev_id(
                             add_outcome.dev_info.dev_id,
                         );
-                        stop_dev_attempted = true;
-                        match issue_stop_dev(control_device.as_fd(), stop_input) {
-                            Ok(_outcome) => {
-                                stop_dev_uring_cmd_completed = true;
-                                eprintln!(
-                                    "ublk-serve: STOP_DEV ok dev={}",
-                                    add_outcome.dev_info.dev_id
-                                );
-                            }
-                            Err(e) => {
-                                eprintln!(
-                                    "ublk-serve: STOP_DEV failed ({}), continuing with DEL_DEV",
-                                    e.as_str()
-                                );
+                        if !stop_dev_attempted {
+                            stop_dev_attempted = true;
+                            match issue_stop_dev(control_device.as_fd(), stop_input) {
+                                Ok(_outcome) => {
+                                    stop_dev_uring_cmd_completed = true;
+                                    eprintln!(
+                                        "ublk-serve: STOP_DEV ok dev={}",
+                                        add_outcome.dev_info.dev_id
+                                    );
+                                }
+                                Err(e) => {
+                                    eprintln!(
+                                        "ublk-serve: STOP_DEV failed ({}), continuing with DEL_DEV",
+                                        e.as_str()
+                                    );
+                                }
                             }
                         }
                         let del_input =

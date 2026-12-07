@@ -2034,9 +2034,11 @@ dependencies = [
  "tempfile",
  "tidefs-block-volume-adapter-core",
  "tidefs-block-volume-adapter-ublk-control-runtime",
+ "tidefs-canonical-frame",
  "tidefs-cluster",
  "tidefs-dataset-lifecycle",
  "tidefs-local-filesystem",
+ "tidefs-local-member",
  "tidefs-local-object-store",
  "tidefs-pool-runtime",
  "tidefs-types-package-profile-catalog",
@@ -2084,6 +2086,13 @@ dependencies = [
  "tidefs-incremental-job-core",
  "tidefs-types-cache-lattice-core",
  "tidefs-types-incremental-job-core",
+]
+
+[[package]]
+name = "tidefs-canonical-frame"
+version = "0.421.0"
+dependencies = [
+ "blake3",
 ]
 
 [[package]]
@@ -2470,6 +2479,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tidefs-frame-rtl-replay"
+version = "0.421.0"
+dependencies = [
+ "blake3",
+ "tempfile",
+ "tidefs-canonical-frame",
+ "tidefs-guest-ring",
+ "tidefs-guest-volume",
+ "tidefs-local-member",
+ "vm-memory",
+]
+
+[[package]]
 name = "tidefs-gc-pin-set"
 version = "0.421.0"
 dependencies = [
@@ -2486,6 +2508,46 @@ dependencies = [
  "tidefs-erasure-coding",
  "tidefs-locator-table",
  "tidefs-types-incremental-job-core",
+]
+
+[[package]]
+name = "tidefs-guest-block"
+version = "0.421.0"
+dependencies = [
+ "rustix",
+ "tempfile",
+ "tidefs-guest-ring",
+ "tidefs-guest-volume",
+ "tidefs-local-member",
+ "vm-memory",
+]
+
+[[package]]
+name = "tidefs-guest-queue"
+version = "0.421.0"
+
+[[package]]
+name = "tidefs-guest-ring"
+version = "0.421.0"
+dependencies = [
+ "rustix",
+ "tempfile",
+ "tidefs-guest-queue",
+ "tidefs-local-member",
+ "tidefs-types-vfs-core",
+ "vm-memory",
+]
+
+[[package]]
+name = "tidefs-guest-volume"
+version = "0.421.0"
+dependencies = [
+ "blake3",
+ "tempfile",
+ "tidefs-guest-ring",
+ "tidefs-local-member",
+ "vm-memory",
+ "zstd",
 ]
 
 [[package]]
@@ -2662,6 +2724,18 @@ dependencies = [
  "tidefs-types-vfs-core",
  "tidefs-types-vfs-owned",
  "tidefs-vfs-engine",
+ "zstd",
+]
+
+[[package]]
+name = "tidefs-local-member"
+version = "0.421.0"
+dependencies = [
+ "blake3",
+ "libc",
+ "rustix",
+ "tempfile",
+ "tidefs-canonical-frame",
  "zstd",
 ]
 
@@ -2998,6 +3072,7 @@ dependencies = [
  "blake3",
  "fuser",
  "libc",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -3006,6 +3081,7 @@ dependencies = [
  "tidefs-block-volume-adapter-core",
  "tidefs-block-volume-adapter-daemon",
  "tidefs-cache-core",
+ "tidefs-canonical-frame",
  "tidefs-cluster",
  "tidefs-dataset-catalog",
  "tidefs-dataset-lifecycle",
@@ -3014,6 +3090,7 @@ dependencies = [
  "tidefs-inode-attributes",
  "tidefs-invalidation-feed",
  "tidefs-local-filesystem",
+ "tidefs-local-member",
  "tidefs-local-object-store",
  "tidefs-lock-service",
  "tidefs-permission",
@@ -3935,6 +4012,8 @@ dependencies = [
  "bincode",
  "blake3",
  "clap 4.6.1",
+ "libc",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -3942,12 +4021,15 @@ dependencies = [
  "tidefs-block-volume-adapter-core",
  "tidefs-block-volume-adapter-daemon",
  "tidefs-block-volume-adapter-ublk-control-runtime",
+ "tidefs-canonical-frame",
  "tidefs-cluster",
  "tidefs-dataset-feature-flags",
  "tidefs-dataset-lifecycle",
  "tidefs-dataset-properties",
  "tidefs-encryption",
+ "tidefs-guest-block",
  "tidefs-local-filesystem",
+ "tidefs-local-member",
  "tidefs-local-object-store",
  "tidefs-membership-epoch",
  "tidefs-pool-import",
@@ -3962,6 +4044,7 @@ dependencies = [
  "tidefs-types-pool-label-core",
  "tidefs-validation",
  "tidefs-vfs-engine",
+ "zstd",
 ]
 
 [[package]]
@@ -4286,6 +4369,17 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vm-memory"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b55e753c7725603745cb32b2287ef7ef3da05c03c7702cda3fa8abe25ae0465"
+dependencies = [
+ "libc",
+ "thiserror 2.0.18",
+ "winapi",
+]
 
 [[package]]
 name = "wait-timeout"

@@ -13,6 +13,8 @@ authors.workspace = true
 description = "TideFS block-volume adapter daemon for live ublk serving and host/device boundary checks"
 
 [dependencies]
+tidefs-local-member = { path = "../../crates/tidefs-local-member" }
+tidefs-canonical-frame = { path = "../../crates/tidefs-canonical-frame" }
 libc = "0.2"
 tempfile = { workspace = true }
 io-uring = "0.7.12"

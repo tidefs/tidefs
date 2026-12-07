@@ -1,0 +1,1 @@
+if !answer { drop(lanes[i].take()); } else if last { let ended = self.phase == SessionPhase::Destroyed; drop(lanes[i].take()); drop(self); crate::file_control::send_base(socket, i, cursor)?; if ended { crate::file_control::retired_calls(socket)?; } return Ok(bases); } else { drop(lanes[i].take()); crate::file_control::send_base(socket, i, cursor)?; }

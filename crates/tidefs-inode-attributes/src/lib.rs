@@ -621,7 +621,7 @@ pub fn to_stat(ino: u64, posix: &PosixAttrs) -> libc::stat {
     st.st_gid = posix.gid;
     st.st_rdev = posix.rdev as u64;
     st.st_size = posix.size as i64;
-    st.st_blksize = posix.blksize as i64;
+    st.st_blksize = libc::blksize_t::try_from(posix.blksize).unwrap_or(libc::blksize_t::MAX);
     st.st_blocks = posix.blocks_512 as i64;
     st.st_atime = posix.atime_ns.div_euclid(1_000_000_000) as libc::time_t;
     st.st_atime_nsec = posix.atime_ns.rem_euclid(1_000_000_000) as libc::c_long;

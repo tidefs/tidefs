@@ -343,8 +343,8 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     CommandSurface {
         path: "pool repair",
         class: CommandClass::PublicOperator,
-        routing: RoutingSemantics::LiveOwner,
-        summary: "repair one receipt-authorized corrupt replica through the local mounted owner",
+        routing: RoutingSemantics::LiveOwnerOrOfflineInput,
+        summary: "repair a replica through its owner or verified root copies on an offline canonical member",
     },
     CommandSurface {
         path: "snapshot create",
@@ -544,6 +544,20 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::LiveOwnerOrOfflineInput,
         summary: "export a named Pool volume through the live owner or explicit offline devices",
+    },
+    #[cfg(all(feature = "block-volume", target_os = "linux", target_endian = "little"))]
+    CommandSurface {
+        path: "block guest-read-only",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::OfflineDiscoveryOrImportInput,
+        summary: "serve one verified read-only volume from an explicit member to a private local VMM socket",
+    },
+    #[cfg(all(feature = "block-volume", target_os = "linux", target_endian = "little"))]
+    CommandSurface {
+        path: "block guest-writable",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::OfflineDiscoveryOrImportInput,
+        summary: "serve an exclusively owned canonical volume to a private local VMM socket",
     },
     #[cfg(feature = "block-volume")]
     CommandSurface {
