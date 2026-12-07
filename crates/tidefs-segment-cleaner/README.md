@@ -10,7 +10,7 @@ segment freeing through receipt-bound reclaim interfaces.
 
 | Module | Purpose |
 |--------|---------|
-| `lib.rs` | Core types: `SegmentCleanerService` (IncrementalJob), `SegmentCleanerDriver`, `DeadObjectTracker`, `BackgroundVictimSelector`, `BlockStore` traits, `CompactExecutor` |
+| `lib.rs` | Core types: `SegmentCleanerService` (IncrementalJob), `SegmentCleanerDriver`, `DeadObjectTracker`, `BackgroundVictimSelector`, `SegmentStore` |
 | `cleaner.rs` | `SegmentCleaner` decision engine: liveness queue management, `CleaningCandidate` schedule planning with age/dead-ratio filters |
 | `scanner.rs` | `SegmentLivenessScanner`: stateful candidate iterator ranking segments by compaction efficiency |
 | `victim.rs` | `VictimSelector`: liveness-ratio victim selection from the reclaim queue |
@@ -44,8 +44,8 @@ owned by the broader TideFS authority documents and validation claims.
 - `tidefs-reclaim`: `ReclaimReceipt`, `SegmentFreer`, and receipt-bound dead-object drain inputs
 - `tidefs-gc-pin-set`: `GcPinSet` for pin-aware candidate filtering
 - `tidefs-incremental-job-core`: `IncrementalJob` trait for background scheduling
-- The `BlockStore` trait abstracts the local object store for block enumeration,
-  reading, and writing during compaction
+- `SegmentStore::handoff_partial_segment` passes partially live segments to
+  the compaction authority without relocating their blocks.
 
 This crate is not the compaction, snapshot/deadlist, allocator, mounted
 capacity, or release-readiness authority. Keep product-level reclaim and

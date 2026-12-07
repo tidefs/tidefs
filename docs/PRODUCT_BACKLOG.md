@@ -481,9 +481,8 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused `CompactExecutor` prototype and
-its fixtures from `tidefs-segment-cleaner`. Preserve the compaction handoff
-and receipt-bound reclaim paths.
+Removed the unused block relocation prototype from `tidefs-segment-cleaner`.
+The compaction handoff and receipt-bound reclaim paths are unchanged.
 
 Removed the unused reconnect wrapper from transport keepalive. The reconnect
 state machine and its integration tests are unchanged.

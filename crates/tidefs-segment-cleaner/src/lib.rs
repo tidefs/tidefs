@@ -68,29 +68,6 @@ pub use scanner::{
     CandidateRanker, CompactionCandidate, LivenessSource, ScannerConfig, SegmentLivenessScanner,
 };
 
-/// Identifies a live block within a segment that must be relocated during
-/// compaction. The object-key, offset, and length together uniquely locate
-/// the block's data in the segment log.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BlockRef {
-    pub object_key: [u8; 32],
-    pub segment_id: u64,
-    pub offset: u64,
-    pub length: u64,
-}
-
-impl BlockRef {
-    #[must_use]
-    pub const fn new(object_key: [u8; 32], segment_id: u64, offset: u64, length: u64) -> Self {
-        Self {
-            object_key,
-            segment_id,
-            offset,
-            length,
-        }
-    }
-}
-
 /// Cleaner-produced handoff for a partially live segment.
 ///
 /// This is the explicit boundary between the segment cleaner and the
@@ -152,29 +129,6 @@ impl PartialSegmentHandoff {
         }
     }
 }
-
-pub trait BlockIndex {
-    type Error: core::fmt::Debug + core::fmt::Display;
-    fn blocks_in_segment(&self, segment_id: u64) -> Result<Vec<BlockRef>, Self::Error>;
-    fn update_block_location(&mut self, old: &BlockRef, new: &BlockRef) -> Result<(), Self::Error>;
-}
-
-pub trait BlockReader {
-    type Error: core::fmt::Debug + core::fmt::Display;
-    fn read_block(&self, block: &BlockRef) -> Result<Vec<u8>, Self::Error>;
-}
-
-pub trait BlockWriter {
-    type Error: core::fmt::Debug + core::fmt::Display;
-    fn write_block(&mut self, object_key: [u8; 32], data: &[u8]) -> Result<BlockRef, Self::Error>;
-}
-
-/// Combined capability for block enumeration, reading, and writing.
-///
-/// Implementations own all three facets; [`CompactExecutor::compact_store`]
-/// uses this single-object form to avoid split-borrow conflicts.
-pub trait BlockStore: BlockIndex + BlockReader + BlockWriter {}
-impl<T: BlockIndex + BlockReader + BlockWriter> BlockStore for T {}
 
 #[derive(Clone, Debug)]
 pub struct SegmentCleanerConfig {
@@ -313,12 +267,7 @@ pub enum SegmentCleanerError {
     SegmentNotFound(u64),
     CompactionFailed(u64),
     FreeFailed(u64),
-    CompactionHandoffFailed {
-        segment_id: u64,
-        reason: String,
-    },
-    /// A block read, write, or index update failed during relocation.
-    RelocationFailed(String),
+    CompactionHandoffFailed { segment_id: u64, reason: String },
 }
 
 impl fmt::Display for SegmentCleanerError {
@@ -333,7 +282,6 @@ impl fmt::Display for SegmentCleanerError {
                     "compaction handoff failed for segment {segment_id}: {reason}"
                 )
             }
-            Self::RelocationFailed(msg) => write!(f, "relocation failed: {msg}"),
         }
     }
 }
@@ -561,53 +509,6 @@ impl<S: SegmentStore + Send> IncrementalJob for SegmentCleanerService<S> {
     }
     fn job_kind(&self) -> JobKind {
         JobKind::SegmentCleaner
-    }
-}
-
-/// Low-level relocation helper retained for tests and future
-/// compaction-authority callers.
-///
-/// [`SegmentCleanerService`] and [`SegmentCleanerDriver`] do not call this for
-/// partially live victims. Production partial rewrites must enter through the
-/// explicit [`SegmentStore::handoff_partial_segment`] boundary.
-pub struct CompactExecutor;
-
-impl CompactExecutor {
-    /// Compact `segment_id` by relocating all its live blocks.
-    ///
-    /// Returns the total number of bytes relocated on success.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SegmentCleanerError::RelocationFailed`] if any read,
-    /// write, or index-update operation fails.
-    pub fn compact_store(
-        store: &mut impl BlockStore,
-        segment_id: u64,
-    ) -> Result<u64, SegmentCleanerError> {
-        let blocks = BlockIndex::blocks_in_segment(store, segment_id)
-            .map_err(|e| SegmentCleanerError::RelocationFailed(format!("block index: {e}")))?;
-
-        if blocks.is_empty() {
-            return Ok(0);
-        }
-
-        let mut total_bytes: u64 = 0;
-
-        for old_block in &blocks {
-            let data = BlockReader::read_block(store, old_block)
-                .map_err(|e| SegmentCleanerError::RelocationFailed(format!("read: {e}")))?;
-
-            let new_block = BlockWriter::write_block(store, old_block.object_key, &data)
-                .map_err(|e| SegmentCleanerError::RelocationFailed(format!("write: {e}")))?;
-
-            BlockIndex::update_block_location(store, old_block, &new_block)
-                .map_err(|e| SegmentCleanerError::RelocationFailed(format!("index update: {e}")))?;
-
-            total_bytes = total_bytes.saturating_add(data.len() as u64);
-        }
-
-        Ok(total_bytes)
     }
 }
 
@@ -1083,9 +984,6 @@ mod tests {
         handoff_results: BTreeMap<u64, Result<(), SegmentCleanerError>>,
         free_results: BTreeMap<u64, Result<(), SegmentCleanerError>>,
         handoffs: Vec<PartialSegmentHandoff>,
-        blocks: BTreeMap<u64, Vec<BlockRef>>,
-        block_data: BTreeMap<([u8; 32], u64), Vec<u8>>,
-        next_segment_id: u64,
     }
 
     impl MockSegmentStore {
@@ -1096,38 +994,12 @@ mod tests {
                 handoff_results: BTreeMap::new(),
                 free_results: BTreeMap::new(),
                 handoffs: Vec::new(),
-                blocks: BTreeMap::new(),
-                block_data: BTreeMap::new(),
-                next_segment_id: 1000,
             }
         }
         fn add_segment(&mut self, id: u64, live: u64, dead: u64) {
             self.liveness.record_write(id, live.saturating_add(dead));
             if dead > 0 {
                 self.liveness.record_overwrite(id, dead);
-            }
-        }
-
-        fn add_block(&mut self, object_key: [u8; 32], segment_id: u64, offset: u64, data: &[u8]) {
-            let block = BlockRef::new(object_key, segment_id, offset, data.len() as u64);
-            self.blocks.entry(segment_id).or_default().push(block);
-            self.block_data.insert((object_key, offset), data.to_vec());
-            self.liveness
-                .record_write_at_commit_group(segment_id, data.len() as u64, 0);
-        }
-
-        fn kill_block(&mut self, object_key: [u8; 32], offset: u64, segment_id: u64) {
-            let len = self
-                .block_data
-                .get(&(object_key, offset))
-                .map(|d| d.len() as u64)
-                .unwrap_or(0);
-            self.block_data.remove(&(object_key, offset));
-            if let Some(blks) = self.blocks.get_mut(&segment_id) {
-                blks.retain(|b| b.object_key != object_key || b.offset != offset);
-            }
-            if len > 0 {
-                self.liveness.record_overwrite(segment_id, len);
             }
         }
     }
@@ -1163,57 +1035,7 @@ mod tests {
             result
         }
         fn free_segment(&mut self, segment_id: u64) -> Result<(), SegmentCleanerError> {
-            let result = self.free_results.remove(&segment_id).unwrap_or(Ok(()));
-            if result.is_ok() {
-                self.blocks.remove(&segment_id);
-            }
-            result
-        }
-    }
-
-    impl BlockIndex for MockSegmentStore {
-        type Error = String;
-        fn blocks_in_segment(&self, segment_id: u64) -> Result<Vec<BlockRef>, Self::Error> {
-            Ok(self.blocks.get(&segment_id).cloned().unwrap_or_default())
-        }
-        fn update_block_location(
-            &mut self,
-            old: &BlockRef,
-            new: &BlockRef,
-        ) -> Result<(), Self::Error> {
-            // Data was already written to the new location by write_block;
-            // update_block_location only updates the index mapping.
-            if let Some(blks) = self.blocks.get_mut(&old.segment_id) {
-                blks.retain(|b| b.object_key != old.object_key || b.offset != old.offset);
-            }
-            self.blocks.entry(new.segment_id).or_default().push(*new);
-            Ok(())
-        }
-    }
-
-    impl BlockReader for MockSegmentStore {
-        type Error = String;
-        fn read_block(&self, block: &BlockRef) -> Result<Vec<u8>, Self::Error> {
-            self.block_data
-                .get(&(block.object_key, block.offset))
-                .cloned()
-                .ok_or_else(|| "block not found".to_string())
-        }
-    }
-
-    impl BlockWriter for MockSegmentStore {
-        type Error = String;
-        fn write_block(
-            &mut self,
-            object_key: [u8; 32],
-            data: &[u8],
-        ) -> Result<BlockRef, Self::Error> {
-            let seg = self.next_segment_id;
-            self.next_segment_id += 1;
-            let block = BlockRef::new(object_key, seg, 0, data.len() as u64);
-            self.block_data.insert((object_key, 0), data.to_vec());
-            // Index update is the caller's responsibility via update_block_location.
-            Ok(block)
+            self.free_results.remove(&segment_id).unwrap_or(Ok(()))
         }
     }
 
@@ -1418,7 +1240,6 @@ mod tests {
             }
         )
         .is_empty());
-        assert!(!format!("{}", SegmentCleanerError::RelocationFailed("test".into())).is_empty());
     }
     #[test]
     fn stats_display_nonempty() {
@@ -1434,111 +1255,10 @@ mod tests {
         assert!(format!("{s}").contains("scanned=10"));
     }
 
-    // -- Compaction / live-block relocation tests --
-
-    #[test]
-    fn compact_enumerates_and_relocates_live_blocks() {
-        let mut store = MockSegmentStore::new();
-        let key_a = [1u8; 32];
-        let key_b = [2u8; 32];
-        store.add_block(key_a, 0, 0, &[0xAA; 100]);
-        store.add_block(key_b, 0, 100, &[0xBB; 200]);
-        store.kill_block(key_a, 0, 0);
-        let relocated =
-            CompactExecutor::compact_store(&mut store, 0).expect("compact should succeed");
-        assert_eq!(relocated, 200);
-        assert!(store.blocks.get(&0).map(|v| v.is_empty()).unwrap_or(true));
-        let new_segs: Vec<_> = store
-            .blocks
-            .keys()
-            .filter(|&&k| k >= 1000)
-            .copied()
-            .collect();
-        assert!(!new_segs.is_empty());
-        let relocated_block = store.blocks.get(&new_segs[0]).unwrap()[0];
-        let read_back = store
-            .read_block(&relocated_block)
-            .expect("read relocated block");
-        assert_eq!(read_back, vec![0xBB; 200]);
-    }
-
-    #[test]
-    fn compact_empty_segment_returns_zero() {
-        let mut store = MockSegmentStore::new();
-        let key = [1u8; 32];
-        store.add_block(key, 0, 0, &[0xAA; 50]);
-        store.kill_block(key, 0, 0);
-        let relocated =
-            CompactExecutor::compact_store(&mut store, 0).expect("compact empty segment");
-        assert_eq!(relocated, 0);
-    }
-
-    #[test]
-    fn compact_unknown_segment_returns_zero() {
-        let mut store = MockSegmentStore::new();
-        let result = CompactExecutor::compact_store(&mut store, 99);
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), 0);
-    }
-
-    #[test]
-    fn compact_preserves_block_data_identity() {
-        let mut store = MockSegmentStore::new();
-        let key = [42u8; 32];
-        let original = vec![0xDE, 0xAD, 0xBE, 0xEF];
-        store.add_block(key, 5, 0, &original);
-        CompactExecutor::compact_store(&mut store, 5).expect("compact");
-        let relocated: Vec<_> = store
-            .blocks
-            .values()
-            .flat_map(|v| v.iter())
-            .filter(|b| b.object_key == key)
-            .collect();
-        assert_eq!(relocated.len(), 1, "block should exist exactly once");
-        let data = store.read_block(relocated[0]).expect("read");
-        assert_eq!(data, original);
-    }
-
-    #[test]
-    fn compact_multiple_blocks_all_relocated() {
-        let mut store = MockSegmentStore::new();
-        let keys: Vec<[u8; 32]> = (0..5)
-            .map(|i| {
-                let mut k = [0u8; 32];
-                k[0] = i;
-                k
-            })
-            .collect();
-        let mut total_bytes: u64 = 0;
-        for (i, k) in keys.iter().enumerate() {
-            let data = vec![i as u8; 100 + i * 50];
-            total_bytes += data.len() as u64;
-            store.add_block(*k, 1, i as u64 * 256, &data);
-        }
-        let relocated = CompactExecutor::compact_store(&mut store, 1).expect("compact");
-        assert_eq!(relocated, total_bytes);
-        let old_blocks = store.blocks.get(&1).map(|v| v.len()).unwrap_or(0);
-        assert_eq!(old_blocks, 0, "old segment should be empty");
-        for (i, k) in keys.iter().enumerate() {
-            let found: Vec<_> = store
-                .blocks
-                .values()
-                .flat_map(|v| v.iter())
-                .filter(|b| b.object_key == *k)
-                .collect();
-            assert_eq!(found.len(), 1, "block {i} should exist exactly once");
-            let data = store.read_block(found[0]).expect("read");
-            assert_eq!(data, vec![i as u8; 100 + i * 50]);
-        }
-    }
-
     #[test]
     fn service_hands_partial_victim_to_compaction_authority() {
         let mut store = MockSegmentStore::new();
-        let key = [99u8; 32];
-        store.add_block(key, 7, 0, &[0xCC; 256]);
-        store.add_block([88u8; 32], 7, 256, &[0xDD; 256]);
-        store.kill_block([88u8; 32], 256, 7);
+        store.add_segment(7, 256, 256);
         let mut svc = SegmentCleanerService::new(
             JobId(1),
             store,
@@ -1554,112 +1274,6 @@ mod tests {
         assert_eq!(svc.stats().partial_segments_handed_off, 1);
         assert_eq!(svc.store.as_ref().unwrap().handoffs[0].segment_id, 7);
         assert_eq!(svc.store.as_ref().unwrap().handoffs[0].live_bytes, 256);
-    }
-
-    #[test]
-    fn compact_read_error_propagates() {
-        // Composite mock: good index + failing reader + pass-through writer.
-        struct ReadFailStore {
-            idx: MockSegmentStore,
-        }
-        impl BlockIndex for ReadFailStore {
-            type Error = String;
-            fn blocks_in_segment(&self, id: u64) -> Result<Vec<BlockRef>, Self::Error> {
-                self.idx.blocks_in_segment(id)
-            }
-            fn update_block_location(
-                &mut self,
-                old: &BlockRef,
-                new: &BlockRef,
-            ) -> Result<(), Self::Error> {
-                self.idx.update_block_location(old, new)
-            }
-        }
-        impl BlockReader for ReadFailStore {
-            type Error = String;
-            fn read_block(&self, _: &BlockRef) -> Result<Vec<u8>, Self::Error> {
-                Err("simulated read failure".into())
-            }
-        }
-        impl BlockWriter for ReadFailStore {
-            type Error = String;
-            fn write_block(&mut self, key: [u8; 32], data: &[u8]) -> Result<BlockRef, Self::Error> {
-                self.idx.write_block(key, data)
-            }
-        }
-        let mut store = ReadFailStore {
-            idx: MockSegmentStore::new(),
-        };
-        store.idx.add_block([1u8; 32], 0, 0, &[0xAA; 100]);
-        let result = CompactExecutor::compact_store(&mut store, 0);
-        assert!(result.is_err());
-        match result {
-            Err(SegmentCleanerError::RelocationFailed(msg)) => {
-                assert!(msg.contains("read"));
-            }
-            _ => panic!("expected RelocationFailed"),
-        }
-    }
-
-    #[test]
-    fn compact_write_error_propagates() {
-        // Composite mock: good index + pass-through reader + failing writer.
-        struct WriteFailStore {
-            idx: MockSegmentStore,
-        }
-        impl BlockIndex for WriteFailStore {
-            type Error = String;
-            fn blocks_in_segment(&self, id: u64) -> Result<Vec<BlockRef>, Self::Error> {
-                self.idx.blocks_in_segment(id)
-            }
-            fn update_block_location(
-                &mut self,
-                old: &BlockRef,
-                new: &BlockRef,
-            ) -> Result<(), Self::Error> {
-                self.idx.update_block_location(old, new)
-            }
-        }
-        impl BlockReader for WriteFailStore {
-            type Error = String;
-            fn read_block(&self, block: &BlockRef) -> Result<Vec<u8>, Self::Error> {
-                self.idx.read_block(block)
-            }
-        }
-        impl BlockWriter for WriteFailStore {
-            type Error = String;
-            fn write_block(&mut self, _: [u8; 32], _: &[u8]) -> Result<BlockRef, Self::Error> {
-                Err("simulated write failure".into())
-            }
-        }
-        let mut store = WriteFailStore {
-            idx: MockSegmentStore::new(),
-        };
-        store.idx.add_block([1u8; 32], 0, 0, &[0xAA; 100]);
-        let result = CompactExecutor::compact_store(&mut store, 0);
-        assert!(result.is_err());
-        match result {
-            Err(SegmentCleanerError::RelocationFailed(msg)) => {
-                assert!(msg.contains("write"));
-            }
-            _ => panic!("expected RelocationFailed"),
-        }
-    }
-
-    #[test]
-    fn compact_preserves_liveness_after_relocation() {
-        let mut store = MockSegmentStore::new();
-        let key = [7u8; 32];
-        store.add_block(key, 3, 0, &[0xEE; 512]);
-        let relocated = CompactExecutor::compact_store(&mut store, 3).expect("compact");
-        assert_eq!(relocated, 512);
-        let new_seg_ids: Vec<u64> = store
-            .blocks
-            .keys()
-            .filter(|&&k| k >= 1000)
-            .copied()
-            .collect();
-        assert!(!new_seg_ids.is_empty());
     }
 
     // -- Age guard tests --
