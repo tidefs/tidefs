@@ -1321,6 +1321,36 @@ mod tests {
     }
 
     #[test]
+    fn recovery_does_not_apply_a_record_from_a_disagreeing_seal() {
+        let t = TempDir::new().unwrap();
+        let frame = make_test_frame(6, 100, 4096);
+        write_test_segment(t.path(), 0, &[frame]);
+        let path = t.path().join("segment-000.viflodev");
+        let sealed = std::fs::read(&path).unwrap();
+        let SegmentReadResult::Complete { mut footer, .. } = IntentLogReader::read_segment(&sealed)
+        else {
+            panic!("expected a valid segment");
+        };
+        let mut changed = sealed[..sealed.len() - footer.encoded_len()].to_vec();
+        footer.record_index[0].lsn = 8; // independently valid checksum, wrong sequence
+        changed.extend(footer.encode());
+
+        for (image, expected) in [(changed, 0), (sealed, 1)] {
+            let file = std::fs::File::create(&path).unwrap();
+            use std::io::Write;
+            (&file).write_all(&image).unwrap();
+            file.sync_all().unwrap();
+            drop(file);
+            let root = RootPointer::new(CommitGroupId(5), 200);
+            let mut loop_ = RecoveryLoop::new(root, None);
+            loop_.phase = RecoveryPhase::ReplayIntentLog;
+            let mut target = NoOpReplayTarget::default();
+            loop_.replay_intent_log(t.path(), &mut target).unwrap();
+            assert_eq!(target.records_seen.len(), expected);
+        }
+    }
+
+    #[test]
     fn depth_guard_fires_with_real_segments() {
         let tmp = TempDir::new().expect("tempdir");
         // Write 10 records with LSNs 0-9 into a single segment.
