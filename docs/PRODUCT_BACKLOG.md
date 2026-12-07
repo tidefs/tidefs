@@ -221,11 +221,18 @@ The TideFS owner issued about 1 MiB of backing writes per 4 KiB overwrite.
 Reduce the data write unit and then measure what remains in the durability
 barriers. This is not a parity, power-cut, or reuse result.
 
-**Taken — session six:** make a capacity-refused reclaim update leave the
-prior Pool member queue syncable. This covers raw member reclaim admission
-in `tidefs-local-object-store` and the ordinary FUSE full-pool close/export
-check on Linux loop devices. It does not cover named volume flush or map
-staging, performance comparisons, or physical space reuse.
+**Taken — session six:** close the ordinary FUSE full-pool commit/export
+failure. Complete submissions already accepted by the owner without borrowing
+another request's budget. Trace the refusing phase, then fix Pool publication
+admission and the mounted close boundary as needed. This does not claim named
+volume map staging, idle reclaim scheduling, or physical extent reuse.
+
+`40ac65b5` checks the next raw reclaim-queue delta before staging it. A
+refused delta leaves the prior queue syncable; all 25 raw-member tests passed
+on `e10153a9`. On that same build, three ordinary FUSE runs on two 64 MiB
+loop members returned `ENOSPC` and reopened with all 94–102 acknowledged MiB
+intact. Two exported cleanly; one required owner termination. This fixes
+queue admission, not full-pool export.
 
 **Taken — session three:** implement physical extent publication and reuse on
 ordinary raw Pool members. Start by binding the recovered member prefix to the
