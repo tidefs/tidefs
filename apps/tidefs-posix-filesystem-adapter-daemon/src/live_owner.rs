@@ -408,6 +408,8 @@ fn prepare_namespace_mount_dir(path: &Path, require_empty: bool) -> Result<(), S
 #[cfg(target_os = "linux")]
 struct SecondaryFilesystemMount {
     owner: SharedPoolDatasetOwner,
+    dataset_id: [u8; 16],
+    engine: LiveOwnerEngine,
     session: fuser::BackgroundSession,
     unmount: FuseExportUnmount,
     dataset: String,
@@ -471,6 +473,7 @@ impl SecondaryFilesystemMount {
                 fuser::MountOption::NoAtime,
                 fuser::MountOption::DefaultPermissions,
             ];
+            let engine = adapter.engine_handle();
             let session = fuser::spawn_mount2(adapter, path, &options)
                 .map_err(|e| format!("FUSE mount {}: {e}", path.display()))?;
             let ready = session.wait_until_initialized(Duration::from_secs(
@@ -484,7 +487,7 @@ impl SecondaryFilesystemMount {
                 ));
             }
             match FuseExportUnmount::capture(path) {
-                Ok(unmount) => Ok((session, unmount)),
+                Ok(unmount) => Ok((session, unmount, engine, *id.as_bytes())),
                 Err(error) => {
                     session.join();
                     Err(error)
@@ -492,10 +495,12 @@ impl SecondaryFilesystemMount {
             }
         })();
         match mount {
-            Ok((session, unmount)) => {
+            Ok((session, unmount, engine, dataset_id)) => {
                 secondary.set_secondary_mountpoint(Some(unmount.path.display().to_string()));
                 Ok(Self {
                     owner: secondary,
+                    dataset_id,
+                    engine,
                     session,
                     unmount,
                     dataset: dataset.to_string(),
@@ -1078,6 +1083,9 @@ fn dispatch_request(
         | LivePoolAdminCommand::SnapshotClonePromote => delegate_admin_request(&request, admin),
         LivePoolAdminCommand::DatasetCreate => {
             create_dataset_request(&request, manifest, admin, export_completion, shutdown)
+        }
+        LivePoolAdminCommand::DatasetDefrag => {
+            defrag_dataset_request(&request, admin, export_completion, shutdown)
         }
         LivePoolAdminCommand::DatasetList
         | LivePoolAdminCommand::DatasetSetStrategy
@@ -1719,6 +1727,9 @@ fn validate_request_pool_identity(
             manifest.pool_name, request.pool
         )));
     }
+    if request.command == LivePoolAdminCommand::DatasetDefrag && request.pool_uuid.is_none() {
+        return Err(live_admin_malformed("dataset defrag requires an exact pool UUID"));
+    }
     if let Err(message) = validate_requested_pool_uuid(request.pool_uuid.as_deref(), manifest) {
         return Err(live_admin_malformed(message));
     }
@@ -1746,17 +1757,24 @@ fn delegate_admin_request(
     admin: &LiveOwnerAdmin,
 ) -> LivePoolAdminResponse {
     match admin {
-        LiveOwnerAdmin::Fuse { engine, .. } => match engine.lock() {
-            Ok(engine) => match engine.live_pool_admin_request(request) {
-                Ok(response) => response,
-                Err(_) => unsupported_admin_command_response(request),
-            },
-            Err(_) => LivePoolAdminResponse::error(1, "live owner engine lock poisoned"),
-        },
+        LiveOwnerAdmin::Fuse { engine, .. } => dispatch_to_filesystem_engine(engine, request),
         #[cfg(feature = "block-volume")]
         LiveOwnerAdmin::StandaloneBlock { runtime } => {
             standalone_block_admin_request(request, runtime)
         }
+    }
+}
+
+fn dispatch_to_filesystem_engine(
+    engine: &LiveOwnerEngine,
+    request: &LivePoolAdminRequest,
+) -> LivePoolAdminResponse {
+    match engine.lock() {
+        Ok(engine) => match engine.live_pool_admin_request(request) {
+            Ok(response) => response,
+            Err(_) => unsupported_admin_command_response(request),
+        },
+        Err(_) => LivePoolAdminResponse::error(1, "live owner engine lock poisoned"),
     }
 }
 
@@ -2538,6 +2556,43 @@ fn already_owned(
             manifest.pool_name, manifest.owner_kind, manifest.pid, manifest.mountpoint
         ))
     }
+}
+
+fn defrag_dataset_request(
+    request: &LivePoolAdminRequest,
+    admin: &LiveOwnerAdmin,
+    completion: &PoolExportCompletion,
+    shutdown: &AtomicBool,
+) -> LivePoolAdminResponse {
+    #[cfg(target_os = "linux")]
+    if let Some(mounts) = &completion.state.secondary {
+        let name = match required_request_arg_str(&request.args, "name") {
+            Ok(name) => name,
+            Err(error) => return live_admin_typed_error(error),
+        };
+        let Ok(mounts) = mounts.lock() else {
+            return LivePoolAdminResponse::error(1, "secondary filesystem mount lock poisoned");
+        };
+        if shutdown.load(Ordering::Acquire) {
+            return LivePoolAdminResponse::error(1, "pool owner is shutting down");
+        }
+        let id = mounts.primary.borrow().dataset_catalog().lookup(name).ok();
+        if let Some(mount) = mounts
+            .mounts
+            .iter()
+            .find(|mount| id.as_ref().is_some_and(|id| id.as_bytes() == &mount.dataset_id))
+        {
+            if mount.session.guard.is_finished() {
+                return LivePoolAdminResponse::error(1, "filesystem is no longer mounted");
+            }
+            return dispatch_to_filesystem_engine(&mount.engine, request);
+        }
+        // Keep the mount inventory lock until the selected primary finishes.
+        return delegate_admin_request(request, admin);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (completion, shutdown);
+    delegate_admin_request(request, admin)
 }
 
 fn create_dataset_request(

@@ -1351,6 +1351,7 @@ impl VfsLocalFileSystem {
             LivePoolAdminCommand::PerformanceAdmissionSnapshot => {
                 self.live_performance_admission_snapshot(pool, &request.args)
             }
+            LivePoolAdminCommand::DatasetDefrag => self.live_dataset_defrag(pool, &request.args),
             command => {
                 let args = live_admin_args_to_json(&request.args);
                 if matches!(
@@ -1470,6 +1471,7 @@ impl VfsLocalFileSystem {
             | LivePoolAdminCommand::PoolDestroy
             | LivePoolAdminCommand::PoolRepair
             | LivePoolAdminCommand::DatasetCreate
+            | LivePoolAdminCommand::DatasetDefrag
             | LivePoolAdminCommand::DatasetResize
             | LivePoolAdminCommand::DatasetRename
             | LivePoolAdminCommand::DatasetDestroy
@@ -1918,6 +1920,54 @@ impl VfsLocalFileSystem {
             );
         }
         live_admin_ok_text(out)
+    }
+
+    fn live_dataset_defrag(&self, pool: &str, args: &LivePoolAdminArgs) -> LivePoolAdminResponse {
+        let Some(LivePoolAdminArg::String(name)) = args.0.get("name") else {
+            return live_admin_error(2, "dataset defrag requires a filesystem name");
+        };
+        let target = tidefs_dataset_lifecycle::qualified_dataset_name(pool, name);
+        {
+            let fs = self.fs.borrow();
+            let catalog = fs.dataset_catalog();
+            let Ok(kind) = catalog.dataset_type(name) else {
+                return live_admin_error(1, format!("dataset '{target}' does not exist"));
+            };
+            if kind != DatasetType::Filesystem {
+                return live_admin_error(1, format!("dataset '{target}' is not a filesystem"));
+            }
+            if !catalog
+                .lookup(name)
+                .is_ok_and(|id| id.as_bytes() == &fs.mounted_dataset_id())
+            {
+                return live_admin_error(1, format!("filesystem '{target}' is not mounted"));
+            }
+        }
+        if let Err(errno) = self.ensure_writable() {
+            return live_admin_error(1, format!("cannot defragment '{target}': {errno}"));
+        }
+
+        let mut fs = self.fs.borrow_mut();
+        // This engine holds one mounted dataset's extent maps, not the pool's
+        // other filesystems or their retained snapshots.
+        let state = &mut fs.state;
+        let mut maps = state.extent_maps.lock().unwrap();
+        let mut before = 0;
+        let mut after = 0;
+        let mut changed = 0;
+        for (&inode, map) in maps.iter_mut() {
+            let (old, new) = map.defrag();
+            before += old;
+            after += new;
+            if new < old {
+                state.dirty_extent_maps.insert(inode);
+                changed += 1;
+            }
+        }
+        live_admin_ok_text(format!(
+            "dataset defrag: {target}\nextent_maps_scanned: {}\nextents_before: {before}\nextents_after: {after}\ninodes_defragmented: {changed}",
+            maps.len()
+        ))
     }
 
     fn live_dataset_resize(

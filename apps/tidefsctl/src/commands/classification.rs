@@ -626,6 +626,12 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         summary: "create a volume using the same options as volume create",
     },
     CommandSurface {
+        path: "dataset defrag",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwner,
+        summary: "merge compatible extent-map entries in a named mounted filesystem",
+    },
+    CommandSurface {
         path: "filesystem list",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::LiveOwnerOrOfflineInput,
@@ -1053,6 +1059,7 @@ mod tests {
             "pool repair",
             "dataset create filesystem",
             "dataset create volume",
+            "dataset defrag",
             "filesystem create",
             "volume resize",
             "snapshot create",

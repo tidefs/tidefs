@@ -228,6 +228,12 @@ are short command names; `ls` and `mk` are aliases for `list` and `create`.
 For example, `tidefsctl ds ls` lists datasets and `tidefsctl ds mk fs tank/home`
 creates a filesystem.
 
+Run `tidefsctl dataset defrag <dataset>` on a mounted writable filesystem
+using the name printed by `dataset list` (`tank` for its root filesystem or
+`tank/home` for a named filesystem). This merges compatible extent-map entries;
+it does not move physical blocks. Use `tidefsctl defrag <path>` to target a
+local path instead.
+
 The default `tidefsctl` build is this local pool, mount, device, filesystem,
 volume, snapshot, defrag, live-owner, and status carrier. Block-volume commands,
 cluster authority, remote snapshot transport, kernel/validation diagnostics,

@@ -99,11 +99,12 @@ pub(crate) fn route_with_format(command: &str, operation: &str, pool: &str, json
 /// reachable owners publish the same name, so ambiguity fails closed.  Once a
 /// unique UUID is established, the ordinary exact-UUID route revalidates both
 /// the selected manifest and the daemon request.
-pub(crate) fn route_unique_reachable_owner_with_format(
+pub(crate) fn route_unique_reachable_owner_with_format_and_args(
     command: &str,
     operation: &str,
     pool: &str,
     json: bool,
+    args: LivePoolAdminArgs,
 ) -> ! {
     let pool_uuid = match unique_reachable_owner_uuid_by_pool_at(&pool_runtime_root(), pool) {
         Ok(pool_uuid) => pool_uuid,
@@ -114,7 +115,7 @@ pub(crate) fn route_unique_reachable_owner_with_format(
                 pool,
                 pool_uuid: None,
                 json,
-                args: LivePoolAdminArgs::default(),
+                args,
             },
             &message,
         ),
@@ -129,21 +130,14 @@ pub(crate) fn route_unique_reachable_owner_with_format(
                 pool,
                 pool_uuid: None,
                 json,
-                args: LivePoolAdminArgs::default(),
+                args,
             },
             exit_code,
             &message,
             detail.as_ref(),
         ),
     };
-    route_imported_with_format_and_args(
-        command,
-        operation,
-        pool,
-        pool_uuid,
-        json,
-        LivePoolAdminArgs::default(),
-    )
+    route_imported_with_format_and_args(command, operation, pool, pool_uuid, json, args)
 }
 
 pub(crate) fn route_with_args(

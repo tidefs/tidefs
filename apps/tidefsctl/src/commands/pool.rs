@@ -784,9 +784,15 @@ pub fn handle_pool(cmd: PoolCommand) {
                 (Some(member), Some(path), Some(digest)) => {
                     repair_canonical_roots(&pool, &member, &path, digest, json)
                 }
-                (None, None, None) => super::live_owner::route_unique_reachable_owner_with_format(
-                    "pool", "repair", &pool, json,
-                ),
+                (None, None, None) => {
+                    super::live_owner::route_unique_reachable_owner_with_format_and_args(
+                        "pool",
+                        "repair",
+                        &pool,
+                        json,
+                        LivePoolAdminArgs::default(),
+                    )
+                }
                 _ => Err(
                     "canonical repair requires a member ID, file path and expected root digest"
                         .into(),

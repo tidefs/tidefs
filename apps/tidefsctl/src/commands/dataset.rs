@@ -41,6 +41,12 @@ pub enum DatasetCommand {
     /// List datasets across live pools, or in one specified pool
     #[command(visible_alias = "ls")]
     List(DatasetListArgs),
+    /// Merge compatible extent-map entries in a mounted filesystem dataset
+    Defrag {
+        /// Filesystem name as shown by dataset list: <pool> or <pool>/<name>
+        #[arg(value_name = "DATASET")]
+        target: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -541,6 +547,18 @@ pub fn handle_dataset(cmd: DatasetCommand) {
             handle_create(args.into(), DatasetTypeArg::Volume, "dataset create volume")
         }
         DatasetCommand::List(args) => handle_list(args, None),
+        DatasetCommand::Defrag { target } => {
+            let _guard = super::authz::require_local_only("dataset defrag");
+            let target =
+                parse_target_or_exit(&target, "dataset defrag", false, DatasetTypeArg::Filesystem);
+            let args = super::live_owner::live_admin_args([(
+                "name",
+                LivePoolAdminArg::String(target.dataset),
+            )]);
+            super::live_owner::route_unique_reachable_owner_with_format_and_args(
+                "dataset", "defrag", &target.pool, false, args,
+            );
+        }
     }
 }
 
