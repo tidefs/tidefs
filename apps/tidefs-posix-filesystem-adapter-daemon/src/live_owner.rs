@@ -702,6 +702,22 @@ pub fn start_block_owner(
     )
 }
 
+#[cfg(target_os = "linux")]
+fn label_owner_process(pool: &str) {
+    // comm is a display label, not a way to find or authorize an owner.
+    // Linux limits it to 15 visible bytes; use only simple ASCII there.
+    let mut name = String::from("tidefsd ");
+    name.extend(pool.chars().take(7).map(|c| {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            c
+        } else {
+            '?'
+        }
+    }));
+    // A restricted procfs must not cause a successfully prepared mount to fail.
+    let _ = fs::write("/proc/self/comm", name);
+}
+
 fn start_owner(
     config: LiveOwnerConfig,
     owner_kind: &str,
@@ -754,6 +770,8 @@ fn start_owner(
             return Err(error);
         }
     }
+    #[cfg(target_os = "linux")]
+    label_owner_process(&manifest.pool_name);
     if let Err(error) = write_manifest(&manifest_path, &manifest) {
         #[cfg(target_os = "linux")]
         if let Some(mounts) = &export_completion.state.secondary {

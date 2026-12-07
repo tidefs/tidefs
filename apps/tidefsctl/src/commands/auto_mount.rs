@@ -102,7 +102,9 @@ impl AutoMount {
             .open(&log_path)
             .map_err(|err| format!("open {}: {err}", log_path.display()))?;
         let mut cmd = Command::new(&self.executable);
-        cmd.args(["pool", "mount", pool]).arg(&self.mountpoint);
+        cmd.arg0(format!("tidefsd {pool}"))
+            .args(["pool", "mount", pool])
+            .arg(&self.mountpoint);
         if let Some(envelope) = envelope {
             cmd.arg("--encryption-envelope").arg(envelope);
         }
