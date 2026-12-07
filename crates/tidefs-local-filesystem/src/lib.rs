@@ -2391,15 +2391,20 @@ impl SharedPoolDatasetOwner {
             return;
         }
         let owner = self.borrow();
-        let mut slot = self.parked_file_read.lock().unwrap();
-        if slot.is_some() {
+        if self.parked_file_read.lock().unwrap().is_some() {
             return;
         }
         let Ok(Some(mut plan)) = Self::plan_member_read(&owner, inode, 0, 1024 * 1024) else {
             return;
         };
         plan.park();
-        *slot = Some(ParkedFileRead { dataset: self.dataset, inode, handle, generation, plan });
+        *self.parked_file_read.lock().unwrap() = Some(ParkedFileRead {
+            dataset: self.dataset,
+            inode,
+            handle,
+            generation,
+            plan,
+        });
     }
 
     fn discard_open_read(&self, handle: u64) {
@@ -2419,9 +2424,7 @@ impl SharedPoolDatasetOwner {
         offset: u64,
         len: usize,
     ) -> Option<MemberReadPlan> {
-        if !self.attached || offset != 0 || !(256 * 1024..=1024 * 1024).contains(&len)
-            || !matches!(self.owner.try_lock(), Err(std::sync::TryLockError::WouldBlock))
-        {
+        if !self.attached || offset != 0 || !(256 * 1024..=1024 * 1024).contains(&len) {
             return None;
         }
         let mut slot = self.parked_file_read.lock().unwrap();
