@@ -230,13 +230,10 @@ Each row names a concrete concern to check against current `master` before doing
 
 ### Local pool lifecycle, retention and jobs
 
-**Taken — dataset CLI delivery:** design one operator-facing command family
-for filesystem and volume datasets without losing existing operations; see
-the [command map and target rules](design/dataset-cli.md). First
-slice: `dataset defrag` accepts a filesystem dataset name or local path and
-verifies mounted behavior and explicit refusals. This does not claim dataset
-naming or mount defaults, existing lifecycle internals, or physical relocation.
-Coordinate the CLI migration with the local operator delivery work below.
+**Taken — dataset defrag delivery:** add `dataset defrag <dataset>` for a
+named mounted filesystem, using the exact live owner and existing extent-map
+operation. Preserve `defrag <path>` and the existing CLI families. This does
+not cover dataset naming or mount defaults, or physical relocation.
 
 **Taken — session five:** make ordinary local filesystem snapshot rollback
 safe against a live FUSE mount and verify the restored state on fresh reopen.
