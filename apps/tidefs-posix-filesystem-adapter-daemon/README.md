@@ -70,3 +70,18 @@ position advances. The [progress model](../../proofs/mount-admission/CopyProgres
 checks the count; the [mounted copy tests](tests/copy_file_range_smoke.rs)
 check the bytes and both descriptor positions. A positive count is not a
 crash-durability guarantee.
+
+## Clean unmount in tests
+
+The [shared mount fixture](tests/fuse_mount_harness/mod.rs) joins the FUSE
+worker before removing or reopening its backing store. A fixed delay after
+unmount cannot establish that the worker has finished its final write.
+The [unmount model](../../proofs/mount-admission/UnmountOrder.v) checks this
+ordering and shows why a remount read must not reuse the previous page cache.
+
+The [mounted sync tests](tests/fuse_sync_smoke.rs) check dirty-page ownership
+before unmount: close retains the dirty page, and successful `fsync` on a
+reopened descriptor for the same inode retires it. See the [close and fsync
+model](../../proofs/mount-admission/CloseBarrier.v). A read after a clean
+remount alone cannot distinguish the earlier `fsync` from the final shutdown
+sync, and does not establish crash durability.

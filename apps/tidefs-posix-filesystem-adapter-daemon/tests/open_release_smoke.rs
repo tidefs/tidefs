@@ -6,17 +6,14 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::{IntoRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use tidefs_local_filesystem::{
-    human::local_filesystem::StoreOptions, vfs_engine_impl::VfsLocalFileSystem, LocalFileSystem,
-    RootAuthenticationKey,
-};
-use tidefs_posix_filesystem_adapter_daemon::fuse_vfs_adapter::FuseVfsAdapter;
-use tidefs_types_vfs_core::RequestCtx;
+mod fuse_mount_harness;
+use fuse_mount_harness::{request_ctx, MountedVfs};
+use tidefs_local_filesystem::vfs_engine_impl::VfsLocalFileSystem;
 use tidefs_vfs_engine::VfsEngine;
+
+const FS_NAME: &str = "tidefs-open-release-smoke";
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -24,88 +21,6 @@ fn serial_test_guard() -> MutexGuard<'static, ()> {
     TEST_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn unique_test_root() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!(
-        "tidefs-open-release-smoke-{}-{nanos}",
-        std::process::id()
-    ))
-}
-
-fn mount_options() -> Vec<fuser::MountOption> {
-    vec![
-        fuser::MountOption::FSName("tidefs-open-release-smoke".to_string()),
-        fuser::MountOption::RW,
-        fuser::MountOption::NoDev,
-        fuser::MountOption::NoSuid,
-        fuser::MountOption::Subtype("tidefs".to_string()),
-    ]
-}
-
-fn request_ctx() -> RequestCtx {
-    // SAFETY: `geteuid`/`getegid` read the current process credentials and do
-    // not require pointer, fd, or buffer invariants.
-    let gid = unsafe { libc::getegid() } as u32;
-    RequestCtx {
-        uid: unsafe { libc::geteuid() } as u32,
-        gid,
-        pid: std::process::id(),
-        umask: 0o022,
-        groups: vec![gid],
-    }
-}
-
-struct MountedVfs {
-    root: PathBuf,
-    mount: PathBuf,
-    session: Option<fuser::BackgroundSession>,
-}
-
-impl MountedVfs {
-    fn new_with_seed(seed: impl FnOnce(&VfsLocalFileSystem)) -> Self {
-        let root = unique_test_root();
-        let store = root.join("store");
-        let mount = root.join("mnt");
-        fs::create_dir_all(&store).expect("create store dir");
-        fs::create_dir_all(&mount).expect("create mount dir");
-
-        let filesystem = LocalFileSystem::open_with_root_authentication_key(
-            &store,
-            StoreOptions::default(),
-            RootAuthenticationKey::demo_key(),
-        )
-        .expect("open local filesystem");
-        let engine = VfsLocalFileSystem::new(filesystem);
-        seed(&engine);
-        let adapter = FuseVfsAdapter::new(Box::new(engine)).expect("create FUSE VFS adapter");
-        let session = fuser::spawn_mount2(adapter, &mount, &mount_options()).expect("mount FUSE");
-
-        Self {
-            root,
-            mount,
-            session: Some(session),
-        }
-    }
-
-    fn new() -> Self {
-        Self::new_with_seed(|_| {})
-    }
-
-    fn path(&self, relative: &str) -> PathBuf {
-        self.mount.join(relative.trim_start_matches('/'))
-    }
-}
-
-impl Drop for MountedVfs {
-    fn drop(&mut self) {
-        drop(self.session.take());
-        let _ = fs::remove_dir_all(&self.root);
-    }
 }
 
 fn seed_file(engine: &VfsLocalFileSystem, name: &[u8], payload: &[u8]) {
@@ -184,7 +99,7 @@ fn open_dir_for_write(path: &Path) -> io::Result<RawFd> {
 #[test]
 fn open_readonly_returns_readable_handle_and_rejects_write() {
     let _guard = serial_test_guard();
-    let mount = MountedVfs::new_with_seed(|engine| {
+    let mount = MountedVfs::new_with_seed(FS_NAME, |engine| {
         seed_file(engine, b"readonly.txt", b"readonly payload");
     });
     let path = mount.path("/readonly.txt");
@@ -207,7 +122,7 @@ fn open_readonly_returns_readable_handle_and_rejects_write() {
 #[test]
 fn open_writeonly_returns_writable_handle_and_rejects_read() {
     let _guard = serial_test_guard();
-    let mount = MountedVfs::new_with_seed(|engine| {
+    let mount = MountedVfs::new_with_seed(FS_NAME, |engine| {
         seed_file(engine, b"writeonly.txt", b"initial");
     });
     let path = mount.path("/writeonly.txt");
@@ -229,7 +144,7 @@ fn open_writeonly_returns_writable_handle_and_rejects_read() {
 #[test]
 fn open_rdwr_returns_handle_that_can_read_and_write() {
     let _guard = serial_test_guard();
-    let mount = MountedVfs::new_with_seed(|engine| {
+    let mount = MountedVfs::new_with_seed(FS_NAME, |engine| {
         seed_file(engine, b"rdwr.txt", b"alpha");
     });
     let path = mount.path("/rdwr.txt");
@@ -254,7 +169,7 @@ fn open_rdwr_returns_handle_that_can_read_and_write() {
 #[test]
 fn create_and_exclusive_open_report_expected_results() {
     let _guard = serial_test_guard();
-    let mount = MountedVfs::new();
+    let mount = MountedVfs::new(FS_NAME, &[], &[]);
     let created = mount.path("/created.txt");
     let missing = mount.path("/missing.txt");
 
@@ -291,7 +206,7 @@ fn create_and_exclusive_open_report_expected_results() {
 #[test]
 fn close_releases_fd_and_reuse_reports_ebadf() {
     let _guard = serial_test_guard();
-    let mount = MountedVfs::new_with_seed(|engine| {
+    let mount = MountedVfs::new_with_seed(FS_NAME, |engine| {
         seed_file(engine, b"released.txt", b"release me");
     });
     let path = mount.path("/released.txt");
@@ -324,7 +239,7 @@ fn close_releases_fd_and_reuse_reports_ebadf() {
 #[test]
 fn multiple_concurrent_opens_have_independent_live_handles() {
     let _guard = serial_test_guard();
-    let mount = MountedVfs::new_with_seed(|engine| {
+    let mount = MountedVfs::new_with_seed(FS_NAME, |engine| {
         seed_file(engine, b"concurrent.txt", b"before");
     });
     let path = mount.path("/concurrent.txt");
@@ -365,7 +280,7 @@ fn multiple_concurrent_opens_have_independent_live_handles() {
 #[test]
 fn open_trunc_clears_existing_content() {
     let _guard = serial_test_guard();
-    let mount = MountedVfs::new_with_seed(|engine| {
+    let mount = MountedVfs::new_with_seed(FS_NAME, |engine| {
         seed_file(engine, b"truncate.txt", b"content before truncate");
     });
     let path = mount.path("/truncate.txt");
@@ -384,7 +299,7 @@ fn open_trunc_clears_existing_content() {
 #[test]
 fn open_directory_for_write_returns_eisdir() {
     let _guard = serial_test_guard();
-    let mount = MountedVfs::new();
+    let mount = MountedVfs::new(FS_NAME, &[], &[]);
     let dir = mount.path("/directory");
     fs::create_dir(&dir).expect("create directory through FUSE mount");
 
@@ -393,4 +308,21 @@ fn open_directory_for_write_returns_eisdir() {
         libc::EISDIR,
         "opening a directory for write should fail",
     );
+}
+
+#[test]
+fn unmount_releases_worker_before_store_reopen() {
+    let _guard = serial_test_guard();
+    let mut owner = None;
+    let mut mount = MountedVfs::new_with_seed(FS_NAME, |engine| {
+        owner = Some(engine.shared_pool_owner());
+    });
+    let path = mount.path("/joined");
+    fs::write(&path, b"persist on clean unmount").unwrap();
+    mount.unmount();
+    // into_inner requires sole ownership: the old worker cannot still be
+    // holding the engine. A fresh mount must read from the same store.
+    drop(owner.unwrap().into_inner());
+    mount.mount();
+    assert_eq!(fs::read(path).unwrap(), b"persist on clean unmount");
 }
