@@ -254,6 +254,7 @@ pub fn run_pool_ublk_live_device<'a>(
 pub(crate) fn run_delegated_ublk_device(
     backend: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
+    ready: Option<Notify<'_>>,
 ) -> Result<(), AppError> {
     if backend.fresh_only_max_io().is_none() {
         return Err(AppError::new("delegated block device must be fresh-only"));
@@ -261,7 +262,7 @@ pub(crate) fn run_delegated_ublk_device(
     let report = run_ublk_data_queue_io_loop_impl(
         backend,
         UblkDataQueueIoLoopConfig {
-            ready: None,
+            ready,
             publish_disk: None,
             require_no_openers: true,
             initial_probe_blocks: None,
@@ -403,9 +404,9 @@ fn run_ublk_data_queue_io_loop_impl(
     let mut inputs = UblkControlOpenInputs::read_host()?;
     let mut add_dev_input =
         UblkControlAddDevInput::from_nr_hw_queues_and_depth(nr_hw_queues, queue_depth);
-    // Only private probes request a start notification here.
-    // It uses a fresh fixed disk and a single logical block per request.
-    let probing = ready.is_some();
+    // A managed delegated attachment also observes START, but must use the
+    // delegated drain path. Only the diagnostic probe uses probe shutdown.
+    let probing = ready.is_some() && !require_no_openers;
     let fixed = if probing {
         Some(4096)
     } else {
@@ -816,7 +817,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                     }
                                                 }
                                                 if shutdown.is_some()
-                                                    && !probing
+                                                    && ready.is_none()
                                                     && receipt_error.is_none()
                                                 {
                                                     eprintln!(

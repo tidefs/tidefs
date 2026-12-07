@@ -23,6 +23,7 @@ libc = "0.2"
 tempfile = { workspace = true }
 serde_json = { workspace = true }
 io-uring = "0.7.12"
+rustix = { version = "1", features = ["event", "process"], optional = true }
 tidefs-block-volume-adapter-core = { workspace = true }
 tidefs-block-volume-adapter-ublk-control-runtime = { workspace = true }
 tidefs-ublk-abi = { workspace = true }
@@ -33,7 +34,7 @@ tidefs-local-object-store = { workspace = true }
 tidefs-types-package-profile-catalog = { workspace = true }
 
 [features]
-delegated-volume = ["dep:tidefs-pool-log", "dep:tidefs-delegation-rpc", "dep:tokio"]
+delegated-volume = ["dep:tidefs-pool-log", "dep:tidefs-delegation-rpc", "dep:tokio", "dep:rustix"]
 delegated-peer-reader = ["delegated-volume", "tidefs-pool-log/delegated-frame-sink"]
 native-reader-tests = ["delegated-peer-reader", "dep:tidefs-rdma-stage"]
 ublk-host = []

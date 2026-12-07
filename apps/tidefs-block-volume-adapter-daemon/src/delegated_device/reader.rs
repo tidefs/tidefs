@@ -35,7 +35,7 @@ pub fn run_member_read_device(
             "member is not the granted inline volume map",
         ));
     }
-    serve_reads(spec, stop, |_, block| {
+    serve_reads(spec, stop, None, |_, block| {
         if block >= VOLUME_BYTES as usize / BLOCK {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -119,22 +119,24 @@ pub fn run_delegated_read_device(
     fetch: impl Fn(FrameRef) -> io::Result<()>,
     confirm_consumers_gone: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    serve_reader_queue(spec, stop, fetch)?.finish_quiesced(confirm_consumers_gone)
+    serve_reader_queue(spec, stop, None, fetch)?.finish_quiesced(confirm_consumers_gone)
 }
 // Return the still-pinned queue only after successful kernel teardown.
 // A kernel error must not reach consumer confirmation or release this pin.
 pub(super) fn serve_reader_queue<'a>(
     spec: ReaderDevice<'a>,
     stop: Arc<AtomicBool>,
+    ready: Option<Ready<'_>>,
     fetch: impl Fn(FrameRef) -> io::Result<()>,
 ) -> io::Result<ReaderQueue<'a>> {
-    serve_reads(spec, stop, |q, block| {
+    serve_reads(spec, stop, ready, |q, block| {
         q.read_owned_if_available(block, &fetch)
     })
 }
 fn serve_reads<'a>(
     spec: ReaderDevice<'a>,
     stop: Arc<AtomicBool>,
+    ready: Option<Ready<'_>>,
     read: impl Fn(&ReaderQueue<'_>, usize) -> io::Result<Option<Vec<u8>>>,
 ) -> io::Result<ReaderQueue<'a>> {
     let ReaderDevice {
@@ -147,12 +149,11 @@ fn serve_reads<'a>(
     if !(1..=3).contains(&first) || tokio::runtime::Handle::try_current().is_ok() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let observer = runtime()?;
     let q = client.attach_reader_queue(holder, offer, cache)?;
     let mut dev = Backend {
         stop: stop.clone(),
         read: |block| read(&q, block),
     };
-    serve_observed(client, holder, offer, first, observer, &mut dev, stop)?;
+    serve_observed(client, holder, offer, first, &mut dev, stop, ready)?;
     Ok(q)
 }

@@ -128,29 +128,42 @@ pub fn run_delegated_device(
     shutdown: Arc<AtomicBool>,
     confirm_consumers_gone: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
+    serve_writer(client, h, o, first, shutdown, None)?.finish_quiesced(confirm_consumers_gone)
+}
+type Ready<'a> = &'a mut dyn FnMut(
+    tidefs_block_volume_adapter_ublk_control_runtime::fixed_receipt::FixedDeviceReceipt,
+) -> io::Result<()>;
+fn serve_writer<'a>(
+    client: &'a Client,
+    h: &'a Holder,
+    o: GrantOffer,
+    first: u64,
+    shutdown: Arc<AtomicBool>,
+    ready: Option<Ready<'_>>,
+) -> io::Result<BlockQueue<'a>> {
     if !(1..=3).contains(&first) || tokio::runtime::Handle::try_current().is_ok() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let rt = runtime()?;
-    let observer = runtime()?;
     let mut dev = Device {
         queue: client.attach_block_queue(h, o)?,
         rt,
         slot: Cell::new(first),
         shutdown: shutdown.clone(),
     };
-    serve_observed(client, h, o, first, observer, &mut dev, shutdown)?;
-    dev.queue.finish_quiesced(confirm_consumers_gone)
+    serve_observed(client, h, o, first, &mut dev, shutdown, ready)?;
+    Ok(dev.queue)
 }
 fn serve_observed(
     client: &Client,
     h: &Holder,
     o: GrantOffer,
     first: u64,
-    observer: Runtime,
     dev: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
+    ready: Option<Ready<'_>>,
 ) -> io::Result<()> {
+    let observer = runtime()?;
     // Poll independently of the blocking kernel fetch loop. Draining is a request
     // to stop the device, never evidence that its last completion has run.
     thread::scope(|scope| {
@@ -178,7 +191,7 @@ fn serve_observed(
                 thread::sleep(Duration::from_millis(100));
             }
         });
-        let result = run_delegated_ublk_device(dev, shutdown).map_err(io::Error::other);
+        let result = run_delegated_ublk_device(dev, shutdown, ready).map_err(io::Error::other);
         drop(guard);
         result
     })
@@ -199,3 +212,6 @@ mod peer_reader;
 pub use peer_reader::{
     run_peer_read_device, serve_peer_read_device, PeerSource, StoppedPeerReader,
 };
+
+mod managed;
+pub use managed::ManagedEndpoint;

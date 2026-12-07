@@ -88,6 +88,13 @@ impl FixedDeviceReceipt {
     /// Validate the control owner around open, and compare the sequence of
     /// the actual open file with the receipt. Fails closed on missing evidence.
     pub fn open(&self, writable: bool) -> io::Result<File> {
+        self.open_with_flags(writable, 0)
+    }
+    /// Keep a checked direct descriptor, without a buffered kernel client cache.
+    pub fn open_direct(&self, writable: bool) -> io::Result<File> {
+        self.open_with_flags(writable, libc::O_DIRECT)
+    }
+    fn open_with_flags(&self, writable: bool, flags: i32) -> io::Result<File> {
         let c = OpenOptions::new()
             .read(true)
             .write(true)
@@ -96,7 +103,7 @@ impl FixedDeviceReceipt {
         let f = OpenOptions::new()
             .read(true)
             .write(writable)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(libc::O_NOFOLLOW | flags)
             .open(ublk_block_device_path(self.dev_id))?;
         if !f.metadata()?.file_type().is_block_device() {
             return Err(stale());

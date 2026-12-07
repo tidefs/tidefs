@@ -125,6 +125,21 @@ impl Holder {
         Ok(serial.get() <= self.lock()?.stopped)
     }
 
+    /// One bounded, nonblocking publication from an attachment that still
+    /// owns its lifetime pin. Never wait for I/O or reenter the holder here.
+    /// A locally completed I/O is not independently publishable after recall.
+    pub fn publish_attachment<T>(
+        &self,
+        offer: GrantOffer,
+        publish: impl FnOnce() -> T,
+    ) -> Result<T, GateError> {
+        let gate = self.lock()?;
+        if gate.active != Some(offer) || gate.pins == 0 || offer.serial.get() <= gate.stopped {
+            return Err(GateError::Retired);
+        }
+        Ok(publish())
+    }
+
     /// Apply an authenticated, committed offer from the pool control path.
     pub fn offer(&self, offer: GrantOffer) -> Result<(), GateError> {
         if offer.scope != self.scope {

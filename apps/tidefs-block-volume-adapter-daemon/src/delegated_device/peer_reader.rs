@@ -26,6 +26,14 @@ pub fn serve_peer_read_device<'a>(
     source: PeerSource<'a>,
     stop: Arc<AtomicBool>,
 ) -> io::Result<StoppedPeerReader<'a>> {
+    serve_with_ready(spec, source, stop, None)
+}
+pub(super) fn serve_with_ready<'a>(
+    spec: ReaderDevice<'a>,
+    source: PeerSource<'a>,
+    stop: Arc<AtomicBool>,
+    ready: Option<Ready<'_>>,
+) -> io::Result<StoppedPeerReader<'a>> {
     if tokio::runtime::Handle::try_current().is_ok() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -39,9 +47,10 @@ pub fn serve_peer_read_device<'a>(
     ))?;
     let first = sink.preferred();
     let sink = RefCell::new(sink);
-    let queue = super::reader::serve_reader_queue(ReaderDevice { first, ..spec }, stop, |r| {
-        sink.borrow_mut().try_fill(&rt, r)
-    })?;
+    let queue =
+        super::reader::serve_reader_queue(ReaderDevice { first, ..spec }, stop, ready, |r| {
+            sink.borrow_mut().try_fill(&rt, r)
+        })?;
     Ok(StoppedPeerReader {
         queue: Some(queue),
         sink: sink.into_inner(),
@@ -67,7 +76,7 @@ impl StoppedPeerReader<'_> {
         self.sink.drain_until(end)?;
         self.confirm(confirm)
     }
-    fn confirm(&mut self, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    pub(super) fn confirm(&mut self, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         self.queue
             .take()
             .ok_or(io::ErrorKind::InvalidInput)?

@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! The ublk descriptor and its direct-I/O buffer never leave this thread.
+use super::*;
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
+use std::os::fd::AsFd;
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    os::unix::{
+        fs::{FileExt, FileTypeExt, MetadataExt},
+        net::{UnixListener, UnixStream},
+    },
+    path::PathBuf,
+    time::Instant,
+};
+// One fixed request per connection. A client gets bytes, not a descriptor or
+// a cache domain. There is no protocol operation to retain server-side state.
+const IO_WAIT: Duration = Duration::from_secs(3);
+const POLL: Duration = Duration::from_millis(25);
+
+/// A fresh local socket for a bounded, one-operation-at-a-time block export.
+/// The trusted operator must keep raw ublk access (including device groups and
+/// discovery services) private. This does not fence another privileged user.
+///
+/// Requests are one opcode byte and a little-endian u64 block number. `1`
+/// reads a 4 KiB block; `2` writes one and is followed by 4096 bytes; `3`
+/// flushes and takes block number zero. The reply starts with a little-endian
+/// positive Linux errno (zero on success), followed by 4096 bytes only on a
+/// successful read. EOF before a complete reply is not a durability receipt.
+pub struct ManagedEndpoint {
+    listener: UnixListener,
+    path: PathBuf,
+    identity: (u64, u64),
+}
+impl ManagedEndpoint {
+    /// Reserve a fresh socket under an existing, privately owned directory.
+    pub fn bind(path: PathBuf) -> io::Result<Self> {
+        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let m = fs::symlink_metadata(parent)?;
+        let owner = rustix::process::geteuid().as_raw();
+        if !path.is_absolute() || !m.is_dir() || m.uid() != owner || m.mode() & 0o077 != 0 {
+            return Err(io::Error::other(
+                "block socket requires an absolute path in a private directory owned by the daemon",
+            ));
+        }
+        let listener = UnixListener::bind(&path)?;
+        let identity = socket_identity(&path)?;
+        let endpoint = Self {
+            listener,
+            path,
+            identity,
+        };
+        endpoint.listener.set_nonblocking(true)?;
+        Ok(endpoint)
+    }
+
+    /// Run a managed writer. Success confirms local teardown, not authority return.
+    pub fn run_writer(
+        self,
+        client: &Client,
+        holder: &Holder,
+        offer: GrantOffer,
+        first: u64,
+        stop: Arc<AtomicBool>,
+    ) -> io::Result<()> {
+        let queue = self.serve(holder, offer, true, &stop, |ready| {
+            serve_writer(client, holder, offer, first, stop.clone(), Some(ready))
+        })?;
+        // serve joined the only consumer and checked clean Linux teardown.
+        queue.finish_quiesced(|| Ok(()))
+    }
+
+    /// Run a peer-backed reader. In addition to kernel/consumer teardown, wait
+    /// for the peer receive drain before releasing the local attachment pin.
+    #[cfg(feature = "delegated-peer-reader")]
+    pub fn run_peer_reader(
+        self,
+        spec: ReaderDevice<'_>,
+        source: PeerSource<'_>,
+        stop: Arc<AtomicBool>,
+    ) -> io::Result<()> {
+        let mut stopped = self.serve(spec.holder, spec.offer, false, &stop, |ready| {
+            peer_reader::serve_with_ready(spec, source, stop.clone(), Some(ready))
+        })?;
+        stopped.finish_until(Instant::now() + IO_WAIT, || Ok(()))
+    }
+
+    fn serve<T>(
+        self,
+        holder: &Holder,
+        offer: GrantOffer,
+        writable: bool,
+        stop: &Arc<AtomicBool>,
+        run: impl FnOnce(Ready<'_>) -> io::Result<T>,
+    ) -> io::Result<T> {
+        thread::scope(|scope| {
+            let stop_on_error = Stop(stop.clone());
+            let mut observer = None;
+            let mut endpoint = Some(self);
+            let mut ready = |receipt: tidefs_block_volume_adapter_ublk_control_runtime::fixed_receipt::FixedDeviceReceipt| {
+                let endpoint = endpoint.take().ok_or(io::ErrorKind::AlreadyExists)?;
+                let stop = Stop(stop.clone());
+                observer = Some(thread::Builder::new().spawn_scoped(scope, move || {
+                    let disk = receipt.open_direct(writable)?;
+                    eprintln!("managed block endpoint serving {}", endpoint.path.display());
+                    endpoint.requests(&disk, writable, &stop.0, holder, offer)
+                })?);
+                Ok(())
+            };
+            let queue = run(&mut ready);
+            drop(stop_on_error);
+            let consumer = observer.map(|worker| worker.join());
+            let queue = queue?;
+            consumer
+                .ok_or_else(|| io::Error::other("managed block disk did not start"))?
+                .map_err(|_| io::Error::other("managed block consumer panicked"))??;
+            Ok(queue)
+        })
+    }
+
+    fn requests(
+        &self,
+        disk: &File,
+        writable: bool,
+        stop: &AtomicBool,
+        holder: &Holder,
+        offer: GrantOffer,
+    ) -> io::Result<()> {
+        let mut block = Aligned([0; BLOCK]);
+        while !stop.load(Ordering::Acquire) {
+            match self.listener.accept() {
+                Ok((client, _)) => {
+                    // The client must not hold shutdown open with a partial
+                    // request or an unread response. Do not retain its fd.
+                    if client.set_nonblocking(true).is_ok() {
+                        let _ = request(&client, disk, writable, &mut block, stop, |buf| {
+                            holder
+                                .publish_attachment(offer, || (&client).write(buf))
+                                .map_err(|_| io::ErrorKind::Interrupted)?
+                        });
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    wait(&self.listener, PollFlags::IN, POLL)?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn socket_identity(path: &std::path::Path) -> io::Result<(u64, u64)> {
+    let m = fs::symlink_metadata(path)?;
+    if !m.file_type().is_socket() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok((m.dev(), m.ino()))
+}
+impl Drop for ManagedEndpoint {
+    fn drop(&mut self) {
+        if socket_identity(&self.path).is_ok_and(|id| id == self.identity) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[repr(align(4096))]
+struct Aligned([u8; BLOCK]);
+
+fn request(
+    socket: &UnixStream,
+    disk: &File,
+    writable: bool,
+    block: &mut Aligned,
+    stop: &AtomicBool,
+    mut publish: impl FnMut(&[u8]) -> io::Result<usize>,
+) -> io::Result<()> {
+    let deadline = Instant::now() + IO_WAIT;
+    let mut header = [0; 9];
+    let mut input = socket;
+    exact(socket, PollFlags::IN, &mut header, stop, deadline, |b| {
+        input.read(b)
+    })?;
+    let index = u64::from_le_bytes(header[1..].try_into().unwrap());
+    let offset = index
+        .checked_mul(BLOCK as u64)
+        .filter(|&offset| offset < VOLUME_BYTES);
+    if header[0] == 2 && offset.is_some() {
+        exact(socket, PollFlags::IN, &mut block.0, stop, deadline, |b| {
+            input.read(b)
+        })?;
+    }
+    if stop.load(Ordering::Acquire) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let result = match (header[0], offset) {
+        (1, Some(at)) => disk.read_at(&mut block.0, at).and_then(whole_block),
+        (2, Some(at)) if writable => disk.write_at(&block.0, at).and_then(whole_block),
+        (2, Some(_)) => Err(io::Error::from_raw_os_error(libc::EROFS)),
+        (3, _) if index == 0 => disk.sync_all(),
+        _ => Err(io::Error::from_raw_os_error(libc::EINVAL)),
+    };
+    let status = result
+        .as_ref()
+        .err()
+        .map_or(0, |e| e.raw_os_error().unwrap_or(libc::EIO));
+    exact(
+        socket,
+        PollFlags::OUT,
+        &mut status.to_le_bytes(),
+        stop,
+        deadline,
+        |b| publish(b),
+    )?;
+    if status == 0 && header[0] == 1 {
+        exact(socket, PollFlags::OUT, &mut block.0, stop, deadline, |b| {
+            publish(b)
+        })?;
+    }
+    Ok(())
+}
+fn whole_block(bytes: usize) -> io::Result<()> {
+    if bytes == BLOCK {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    }
+}
+fn exact(
+    socket: &UnixStream,
+    flags: PollFlags,
+    mut bytes: &mut [u8],
+    stop: &AtomicBool,
+    deadline: Instant,
+    mut transfer: impl FnMut(&mut [u8]) -> io::Result<usize>,
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        if stop.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(io::ErrorKind::TimedOut)?;
+        match transfer(bytes) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => bytes = &mut bytes[n..],
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => wait(socket, flags, left.min(POLL))?,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn wait(fd: &impl AsFd, flags: PollFlags, duration: Duration) -> io::Result<()> {
+    let mut fds = [PollFd::new(fd, flags)];
+    let timeout = Timespec {
+        tv_sec: 0,
+        tv_nsec: duration.subsec_nanos().into(),
+    };
+    match poll(&mut fds, Some(&timeout)) {
+        Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readonly_socket_refuses_mutation() {
+        let disk = tempfile::tempfile().unwrap();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        client.write_all(&[2, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        client.write_all(&[0x5a; BLOCK]).unwrap();
+        let mut response = &server;
+        request(
+            &server,
+            &disk,
+            false,
+            &mut Aligned([0; BLOCK]),
+            &AtomicBool::new(false),
+            |b| response.write(b),
+        )
+        .unwrap();
+        let mut code = [0; 4];
+        client.read_exact(&mut code).unwrap();
+        assert_eq!(i32::from_le_bytes(code), libc::EROFS);
+        assert_eq!(disk.metadata().unwrap().len(), 0);
+    }
+}
