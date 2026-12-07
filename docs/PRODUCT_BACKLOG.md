@@ -891,9 +891,10 @@ are unmapped, not passed or declared unsupported. See the
 The `generic/014` sparse write/truncate model covers live bytes, EOF, zero
 fill and refused resize. On the `4666d277` FUSE build, the 104-step extracted
 companion and the pinned `truncfile` helper (10,000 iterations, seed 74185)
-passed separately. This was not a full upstream runner verdict or a native
-K7 result. Those checks, crash/reopen coverage for the sparse family, and
-the remaining rows stay open.
+passed separately. The pinned upstream `check generic/014` also reported
+one passing attempt on a fresh writable mount of the same build. Native K7
+conformance, crash/reopen coverage for the sparse family, and the remaining
+rows stay open.
 The proof gate now compares extracted OCaml using token boundaries, so line
 wrapping no longer masks whether the downstream oracle checks run. The full
 gate passed on Rocq 9.3 with OCaml 4.14 host controls; this is not a mounted
