@@ -11295,6 +11295,41 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn block_device_compact_retaining_preserves_pinned_physical_version() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let mut store =
+            LocalObjectStore::open_block_device_writable_unbound(&image, block_options(80 * 1024))
+                .unwrap();
+        let key = ObjectKey::from_name(b"versioned");
+        let other = ObjectKey::from_name(b"otherwise-reclaimable");
+        store.put(key, b"pinned version").unwrap();
+        let pinned = store.location_of(key).unwrap();
+        store.put(key, b"current version").unwrap();
+        assert_ne!(store.location_of(key).unwrap(), pinned);
+        store.put(other, b"not protected by key").unwrap();
+        store.sync_all().unwrap();
+        let before = std::fs::read(&image).unwrap();
+        let report = store.compact_retaining(&[key], &[pinned]).unwrap();
+        assert_eq!(report.protected_exact_location_count, 1);
+        assert!(report.exact_locations_preserved);
+        assert_eq!(report.tombstoned_unprotected_keys, 0);
+        drop(store);
+        assert!(
+            std::fs::read(&image).unwrap() == before,
+            "compaction changed a pinned block image"
+        );
+        let reopened =
+            LocalObjectStore::open_block_device(&image, block_options(80 * 1024)).unwrap();
+        assert_eq!(reopened.get_at_location(pinned).unwrap(), b"pinned version");
+        assert_eq!(reopened.get(key).unwrap().unwrap(), b"current version");
+        assert_eq!(
+            reopened.get(other).unwrap().unwrap(),
+            b"not protected by key"
+        );
+    }
+
+    #[test]
     fn block_device_compact_retaining_rewrites_image_without_segment_dir() {
         let dir = tempdir().expect("tempdir");
         let image = create_block_image(&dir);

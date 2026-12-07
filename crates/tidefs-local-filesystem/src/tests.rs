@@ -6043,76 +6043,96 @@ fn retention_plan_uses_canonical_root_despite_invalid_raw_slot() {
 
 #[test]
 fn safe_reclamation_fails_closed_and_reopens_with_retained_roots() {
-    let root = temp_root("safe-reclamation-gc");
-    let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
-    fs.create_file("/data.bin", 0o644).expect("create file");
-    let mut expected = Vec::new();
-    for round in 0..20_u8 {
-        expected = vec![round; content_chunk_size() as usize];
-        fs.write_file("/data.bin", 0, &expected)
-            .expect("write generation");
-        fs.sync_all().expect("commit generation");
+    let tmp = tempfile::tempdir().unwrap();
+    let image = tmp.path().join("member.img");
+    std::fs::File::create(&image)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let open = || {
+        LocalFileSystem::open_with_block_devices(
+            tmp.path().join("meta"),
+            std::slice::from_ref(&image),
+            options(),
+            RootAuthenticationKey::demo_key(),
+        )
+        .unwrap()
+    };
+    let mut fs = open();
+    fs.create_file("/data.bin", 0o644).unwrap();
+    let payload = |round: u8| vec![round; content_chunk_size() as usize];
+    let mut snapshots = Vec::new();
+    for round in 0..20 {
+        fs.write_file("/data.bin", 0, &payload(round)).unwrap();
+        fs.sync_all().unwrap();
+        if round == 5 || round == 12 {
+            let name = format!("round-{round}");
+            let snapshot = fs.create_snapshot(&name).unwrap();
+            snapshots.push((name, round, snapshot.source_root));
+        }
     }
-    let before_plan = fs.safe_root_retention_plan().expect("safe retention plan");
-    assert!(
-        before_plan.retention_policy_satisfied(),
-        "retention debt: required {}, available {}, roots {:?}",
-        before_plan.retention_debt.policy_required_committed_roots,
-        before_plan.retention_debt.valid_committed_roots_available,
-        before_plan.audit.valid_committed_roots,
-    );
-    assert!(!before_plan.reclaimable_live_object_keys.is_empty());
+    let current = fs.selected_committed_root_summary().unwrap();
+    let plan = fs.safe_root_retention_plan().unwrap();
+    assert!(plan.retention_policy_satisfied());
+    assert_eq!(plan.protected_committed_roots.len(), 1 + snapshots.len());
+    assert!(plan.protected_committed_roots.contains(&current));
+    for (_, _, root) in &snapshots {
+        assert!(plan.protected_committed_roots.contains(root));
+    }
+    assert!(plan.protected_root_slot_locations.is_empty());
+    assert!(!plan.reclaimable_live_object_keys.is_empty());
 
-    let report = fs
-        .safe_reclaim_unprotected_objects()
-        .expect("safe reclaim unprotected objects");
-    assert_eq!(report.spec, SAFE_LOCAL_RECLAMATION_GC_SPEC);
-    assert!(report.retention_policy_satisfied());
-    assert!(report.mutating_reclamation_allowed);
+    // Insufficient roots must refuse the operation, not report a successful no-op.
+    let available = plan.retention_debt.valid_committed_roots_available;
+    let before = std::fs::read(&image).unwrap();
+    let refused =
+        fs.reclaim_unprotected_objects(RootRetentionPolicy::protect_at_least(available + 1));
     assert!(
-        !report.mutates_storage(),
-        "block-device reclamation must fail closed while exact root-slot locations are protected"
+        std::fs::read(&image).unwrap() == before,
+        "retention debt changed the member"
     );
+    assert!(
+        matches!(refused, Err(FileSystemError::RetentionDebt {required, available: found, missing: 1}) if required == available + 1 && found == available)
+    );
+
+    let report = fs.safe_reclaim_unprotected_objects().unwrap();
+    assert_eq!(report.spec, SAFE_LOCAL_RECLAMATION_GC_SPEC);
+    assert!(report.mutates_storage());
     assert!(!report.production_recovery_requires_operator_repair());
+    assert!(report.store.tombstoned_unprotected_keys > 0);
     assert_eq!(
         report.protected_committed_roots_preserved,
-        before_plan.protected_committed_roots.len()
+        plan.protected_committed_roots.len()
     );
-    assert_eq!(
-        report.protected_root_slot_locations_preserved,
-        before_plan.protected_root_slot_locations.len()
-    );
-    assert!(report.store.exact_locations_preserved);
-    assert_eq!(report.store.tombstoned_unprotected_keys, 0);
-    assert!(report.store.retired_segments.is_empty());
-    assert_eq!(
-        report.store.live_objects_after,
-        report.store.live_objects_before
-    );
-    assert_eq!(
-        report.store.segment_count_after, report.store.segment_count_before,
-        "fail-closed block-device reclamation must not change segment count"
-    );
-    assert_eq!(
-        fs.read_file("/data.bin").expect("read after reclamation"),
-        expected
-    );
+    assert_eq!(report.protected_root_slot_locations_preserved, 0);
     drop(fs);
 
-    let mut reopened =
-        LocalFileSystem::open_with_options(&root, options()).expect("reopen after reclaim");
+    let mut reopened = open();
+    assert_eq!(reopened.selected_committed_root_summary().unwrap(), current);
+    let after = reopened.safe_root_retention_plan().unwrap();
     assert_eq!(
-        reopened
-            .read_file("/data.bin")
-            .expect("read reclaimed store"),
-        expected
+        after.protected_committed_roots.len(),
+        plan.protected_committed_roots.len()
     );
-    let audit = reopened.recovery_audit().expect("audit reclaimed store");
-    assert_eq!(audit.outcome, RecoveryAuditOutcome::SelectedCommittedRoot);
-    assert!(audit.valid_committed_roots.len() <= DEFAULT_RETAINED_COMMITTED_ROOTS);
-    assert!(!audit.production_recovery_requires_operator_repair());
-    drop(reopened);
-    cleanup(&root);
+    assert!(plan
+        .protected_committed_roots
+        .iter()
+        .all(|root| after.protected_committed_roots.contains(root)));
+    // Check the reopened index, not just the compactor's report of discarded keys.
+    let live_keys = reopened.store.pool().raw_primary_store().list_keys();
+    assert!(plan
+        .reclaimable_live_object_keys
+        .iter()
+        .any(|key| !live_keys.contains(key)));
+    assert_eq!(reopened.read_file("/data.bin").unwrap(), payload(19));
+    for (name, round, _) in snapshots {
+        assert_eq!(
+            reopened
+                .extract_snapshot_file_from_open_pool(name, "/data.bin")
+                .unwrap(),
+            payload(round)
+        );
+    }
 }
 
 #[cfg(feature = "replication-io")]
