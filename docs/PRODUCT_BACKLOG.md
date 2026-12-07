@@ -158,7 +158,7 @@ Each row names a concrete concern to check against current `master` before doing
 | #2753 | Scrub the selected committed root of an ordinary mounted filesystem. Shipped in a9e477e2 and verified on that exact build for the root and a named filesystem; recheck the combined build, including retained snapshot verification. |
 | #2757 | Run already-durable reclaim work off the mounted foreground commit path |
 | #2761 | Complete mounted reclaim batches with one compact B+tree rebuild |
-| #2764 | Ordinary mounted Pool refuses documented snapshot hold through its live owner |
+| #2764 | The mounted filesystem owner now handles `snapshot hold`, `holds` and `release`. The FUSE acceptance test checks two owner stops, read-only inspection, and refusal to destroy until the last hold is released. This covers the mounted filesystem catalog, not volume snapshots. |
 | #2777 | Receipt-backed mounted reclaim landed in `fce0ae59`/`ad008cbc`. The landed tests removed an obsolete receipt while preserving the live and retained off-primary data; ordinary two-member FUSE also preserved live and snapshot bytes across export and read-only reopen. Keep both checks in the local filesystem journey. |
 
 ### Local block volume and shared transaction owner
