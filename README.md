@@ -216,10 +216,17 @@ with the same authentication key. `tidefsctl pool import` contacts a live owner;
 it does not start a FUSE mount.
 
 Run `tidefsctl pool list`, `tidefsctl pool status`, or `tidefsctl dataset list`
-without a name to inspect live userspace pools on this host. `filesystem list`
+without a name to inspect live userspace pools on this host.
+`filesystem list`
 and `volume list` provide the corresponding typed views. Use `pool scan
 --devices` for offline device discovery rather than expecting exported pools in
 live inventory.
+
+Human-readable byte sizes use binary units by default (`KiB`, `MiB`, `GiB`).
+Use `--units decimal` for powers of 1000 (`kB`, `MB`, `GB`), or `--units raw`
+for exact byte counts. You can put `--units` before or after a subcommand;
+for example, `alias tidefsctl='tidefsctl --units decimal'`. A later `--units`
+overrides the alias. JSON output always uses exact bytes.
 
 `tidefsctl dataset create filesystem <pool>/<name>` and `tidefsctl dataset
 create volume <pool>/<name> --size <bytes>` use the same options as `filesystem

@@ -536,7 +536,7 @@ fn attach_canonical(
         let stats = worker.finish().map_err(|e| e.to_string()).and_then(|report| {
             let (s3_hits,s3_fallbacks)=backend.remote_read_counts().map_err(|e|e.to_string())?;
             backend.pack_read_counts().map(|(reads, fallbacks)| {
-                eprintln!("auxiliary pack reads={reads} fallbacks={fallbacks} retired={} s3_frame_reads={s3_hits} s3_read_fallbacks={s3_fallbacks} remote_verified_bytes={} remote_failures={} remote_retries={} remote_last_error={:?} error={:?}", report.retired_packs, report.remote_verified_bytes, report.remote_failures, report.remote_retries, report.remote_last_error, report.error);
+                eprintln!("auxiliary pack reads={reads} fallbacks={fallbacks} retired={} s3_frame_reads={s3_hits} s3_read_fallbacks={s3_fallbacks} remote_verified_bytes={} remote_failures={} remote_retries={} remote_last_error={:?} error={:?}", report.retired_packs, crate::output::bytes(report.remote_verified_bytes), report.remote_failures, report.remote_retries, report.remote_last_error, report.error);
             }).map_err(|e|e.to_string())
         });
         if let Err(e) = stats {
@@ -1053,7 +1053,7 @@ fn handle_list() {
             if name_str.starts_with("ublkb") {
                 let path = entry.path();
                 let size_info = read_block_device_size(&path)
-                    .map(|s| format!("  size={s}"))
+                    .map(|s| format!("  size={}", crate::output::bytes(s)))
                     .unwrap_or_default();
                 println!("{}{}", path.display(), size_info);
                 found = true;

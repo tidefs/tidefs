@@ -132,6 +132,32 @@ impl Drop for Pool<'_> {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn units_are_global_and_live_human_reports_do_not_change_json() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "units");
+    json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let list = |prefix: &[&str], suffix: &[&str]| {
+        let output = ctl().args(prefix).args(["ds", "ls", "--pool", &pool.name]).args(suffix).output().unwrap();
+        String::from_utf8(success(output)).unwrap()
+    };
+    assert!(list(&[], &[]).contains(" MiB "));
+    assert!(list(&["--units=decimal"], &[]).contains(" MB "));
+    let exact = list(&["--units=decimal"], &["--units", "raw"]);
+    let binary_json = list(&[], &["--json"]);
+    let decimal_json = list(&["--units=decimal"], &["--json"]);
+    assert_eq!(binary_json, decimal_json);
+    let rows = serde_json::from_str::<Value>(&binary_json).unwrap();
+    let row = &rows["items"][0];
+    assert_eq!(row["used"], 0);
+    assert!(exact.contains(&row["available"].as_u64().unwrap().to_string()), "{exact}");
+    let status = ctl().args(["pool", "--units", "decimal", "status", &pool.name]).output().unwrap();
+    let status = String::from_utf8(success(status)).unwrap();
+    assert!(status.lines().any(|line| line.contains("physical bytes:") && line.contains(" MB")), "{status}");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_reopen_reads_from_the_selected_raw_checkpoint() {
     use std::os::unix::fs::FileExt;
     use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};

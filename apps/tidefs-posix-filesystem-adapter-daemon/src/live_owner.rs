@@ -34,7 +34,7 @@ use tidefs_local_filesystem::SharedPoolDatasetOwner;
 use tidefs_local_object_store::pool::{PoolHealth, PoolMemberStatus, PoolTopologyStatus};
 use tidefs_types_vfs_core::RequestCtx;
 use tidefs_vfs_engine::{
-    LivePoolAdminArg, LivePoolAdminArgs, LivePoolAdminCommand, LivePoolAdminError,
+    ByteUnits, LivePoolAdminArg, LivePoolAdminArgs, LivePoolAdminCommand, LivePoolAdminError,
     LivePoolAdminRequest, LivePoolAdminResponse, VfsEngineStatFs, LIVE_POOL_ADMIN_PROTOCOL_VERSION,
 };
 #[cfg(test)]
@@ -1804,6 +1804,7 @@ fn standalone_block_admin_request(
         Err(_) => return LivePoolAdminResponse::error(1, "shared Pool runtime lock poisoned"),
     };
     let wants_json = request.output.wants_json();
+    let units = request.byte_units;
     if matches!(
         request.command,
         LivePoolAdminCommand::DatasetResize
@@ -1899,8 +1900,8 @@ fn standalone_block_admin_request(
                 Ok(result) => LivePoolAdminResponse::ok_text(format!(
                     "volume '{name}' resized in imported pool '{}': size={} block_size={} generation={} resize_generation={}",
                     request.pool,
-                    result.geometry.capacity_bytes,
-                    result.geometry.block_size_bytes,
+                    units.display(result.geometry.capacity_bytes),
+                    units.display(u64::from(result.geometry.block_size_bytes)),
                     result.generation,
                     result.resize_generation,
                 )),
@@ -1975,6 +1976,7 @@ fn standalone_block_admin_request(
                     .map_err(|error| LivePoolAdminError::malformed(error.to_string()))
             }),
             wants_json,
+            units,
         ),
         LivePoolAdminCommand::SnapshotCloneCreate => {
             let clone = match required_request_arg_str(&request.args, "clone") {
@@ -2001,7 +2003,7 @@ fn standalone_block_admin_request(
                     .map_err(|error| error.to_string()),
                 wants_json,
                 |summary| {
-                    (format!("volume clone '{}' source_snapshot='{}' source_volume='{}' kind=volume promoted={} generation={} size={} block_size={}", summary.path, summary.source_snapshot_path, summary.source_volume_path, summary.promoted, summary.generation, summary.geometry.capacity_bytes, summary.geometry.block_size_bytes), json!({"path": summary.path, "id": summary.clone_id.to_string(), "source_snapshot": summary.source_snapshot_path, "source_snapshot_id": summary.source_snapshot_id.to_string(), "source_volume": summary.source_volume_path, "source_volume_id": summary.source_volume_id.to_string(), "kind": "volume", "promoted": summary.promoted, "generation": summary.generation, "size": summary.geometry.capacity_bytes, "block_size": summary.geometry.block_size_bytes}))
+                    (format!("volume clone '{}' source_snapshot='{}' source_volume='{}' kind=volume promoted={} generation={} size={} block_size={}", summary.path, summary.source_snapshot_path, summary.source_volume_path, summary.promoted, summary.generation, units.display(summary.geometry.capacity_bytes), units.display(u64::from(summary.geometry.block_size_bytes))), json!({"path": summary.path, "id": summary.clone_id.to_string(), "source_snapshot": summary.source_snapshot_path, "source_snapshot_id": summary.source_snapshot_id.to_string(), "source_volume": summary.source_volume_path, "source_volume_id": summary.source_volume_id.to_string(), "kind": "volume", "promoted": summary.promoted, "generation": summary.generation, "size": summary.geometry.capacity_bytes, "block_size": summary.geometry.block_size_bytes}))
                 },
             )
         }
@@ -2013,7 +2015,7 @@ fn standalone_block_admin_request(
             match runtime.destroy_volume_clone(clone) {
                 Ok(result) => {
                     let summary = &result.clone;
-                    let line = format!("volume clone '{}' source_snapshot='{}' source_volume='{}' kind=volume promoted={} generation={} size={} block_size={}", summary.path, summary.source_snapshot_path, summary.source_volume_path, summary.promoted, summary.generation, summary.geometry.capacity_bytes, summary.geometry.block_size_bytes);
+                    let line = format!("volume clone '{}' source_snapshot='{}' source_volume='{}' kind=volume promoted={} generation={} size={} block_size={}", summary.path, summary.source_snapshot_path, summary.source_volume_path, summary.promoted, summary.generation, units.display(summary.geometry.capacity_bytes), units.display(u64::from(summary.geometry.block_size_bytes)));
                     let value = json!({"path": summary.path, "id": summary.clone_id.to_string(), "source_snapshot": summary.source_snapshot_path, "source_snapshot_id": summary.source_snapshot_id.to_string(), "source_volume": summary.source_volume_path, "source_volume_id": summary.source_volume_id.to_string(), "kind": "volume", "promoted": summary.promoted, "generation": summary.generation, "size": summary.geometry.capacity_bytes, "block_size": summary.geometry.block_size_bytes});
                     if wants_json {
                         LivePoolAdminResponse::ok_machine_json(
@@ -2059,7 +2061,7 @@ fn standalone_block_admin_request(
                     .map_err(|error| error.to_string()),
                 wants_json,
                 |summary| {
-                    (format!("volume clone '{}' source_snapshot='{}' source_volume='{}' kind=volume promoted={} generation={} size={} block_size={}", summary.path, summary.source_snapshot_path, summary.source_volume_path, summary.promoted, summary.generation, summary.geometry.capacity_bytes, summary.geometry.block_size_bytes), json!({"path": summary.path, "id": summary.clone_id.to_string(), "source_snapshot": summary.source_snapshot_path, "source_snapshot_id": summary.source_snapshot_id.to_string(), "source_volume": summary.source_volume_path, "source_volume_id": summary.source_volume_id.to_string(), "kind": "volume", "promoted": summary.promoted, "generation": summary.generation, "size": summary.geometry.capacity_bytes, "block_size": summary.geometry.block_size_bytes}))
+                    (format!("volume clone '{}' source_snapshot='{}' source_volume='{}' kind=volume promoted={} generation={} size={} block_size={}", summary.path, summary.source_snapshot_path, summary.source_volume_path, summary.promoted, summary.generation, units.display(summary.geometry.capacity_bytes), units.display(u64::from(summary.geometry.block_size_bytes))), json!({"path": summary.path, "id": summary.clone_id.to_string(), "source_snapshot": summary.source_snapshot_path, "source_snapshot_id": summary.source_snapshot_id.to_string(), "source_volume": summary.source_volume_path, "source_volume_id": summary.source_volume_id.to_string(), "kind": "volume", "promoted": summary.promoted, "generation": summary.generation, "size": summary.geometry.capacity_bytes, "block_size": summary.geometry.block_size_bytes}))
                 },
             )
         }
@@ -2086,7 +2088,7 @@ fn standalone_block_admin_request(
                 ),
                 Ok(result) => LivePoolAdminResponse::ok_text(format!(
                     "{} logically destroyed\n{}",
-                    standalone_volume_snapshot_line(&result.snapshot),
+                    standalone_volume_snapshot_line(&result.snapshot, units),
                     standalone_reclaim_line(
                         result.reclaim.candidate_objects,
                         result.reclaim.handed_off_objects,
@@ -2120,7 +2122,7 @@ fn standalone_block_admin_request(
                     "volume snapshot '{}' restored to '{}' (size={} generation={} resize_generation={} snapshot_generation={})",
                     result.snapshot.path,
                     result.snapshot.source_path,
-                    result.geometry.capacity_bytes,
+                    units.display(result.geometry.capacity_bytes),
                     result.generation,
                     result.resize_generation,
                     result.snapshot_generation,
@@ -2145,7 +2147,7 @@ fn standalone_block_admin_request(
             Ok(snapshots) => LivePoolAdminResponse::ok_text(
                 snapshots
                     .iter()
-                    .map(standalone_volume_snapshot_line)
+                    .map(|summary| standalone_volume_snapshot_line(summary, units))
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),
@@ -2168,6 +2170,7 @@ fn standalone_volume_snapshot_response(
     outcome: &str,
     result: Result<PoolVolumeSnapshotSummary, LivePoolAdminError>,
     wants_json: bool,
+    units: ByteUnits,
 ) -> LivePoolAdminResponse {
     match result {
         Ok(summary) if wants_json => LivePoolAdminResponse::ok_machine_json(
@@ -2180,7 +2183,7 @@ fn standalone_volume_snapshot_response(
         ),
         Ok(summary) => LivePoolAdminResponse::ok_text(format!(
             "{} {outcome}",
-            standalone_volume_snapshot_line(&summary),
+            standalone_volume_snapshot_line(&summary, units),
         )),
         Err(error) => LivePoolAdminResponse::error(1, error.message),
     }
@@ -2253,15 +2256,15 @@ fn standalone_reclaim_line(
 }
 
 #[cfg(feature = "block-volume")]
-fn standalone_volume_snapshot_line(summary: &PoolVolumeSnapshotSummary) -> String {
+fn standalone_volume_snapshot_line(summary: &PoolVolumeSnapshotSummary, units: ByteUnits) -> String {
     format!(
         "volume snapshot '{}' source='{}' kind=volume source_generation={} snapshot_generation={} size={} block_size={}",
         summary.path,
         summary.source_path,
         summary.source_generation,
         summary.snapshot_generation,
-        summary.geometry.capacity_bytes,
-        summary.geometry.block_size_bytes,
+        units.display(summary.geometry.capacity_bytes),
+        units.display(u64::from(summary.geometry.block_size_bytes)),
     )
 }
 
@@ -2391,6 +2394,7 @@ fn pool_status(
     } else {
         LivePoolAdminResponse::ok_text(pool_status_text(
             manifest,
+            request.byte_units,
             carrier_statfs.as_ref(),
             &physical_capacity,
             &topology,
@@ -2467,6 +2471,7 @@ fn pool_member_status_json(member: &PoolMemberStatus) -> serde_json::Value {
 
 fn pool_status_text(
     manifest: &LiveOwnerManifest,
+    units: ByteUnits,
     carrier_statfs: Option<&tidefs_types_vfs_core::StatFs>,
     physical_capacity: &PoolStatusPhysicalCapacity,
     topology: &PoolTopologyStatus,
@@ -2488,9 +2493,9 @@ fn pool_status_text(
             topology.expected_members,
             topology.present_members,
             topology.missing_members,
-            physical_capacity.total_bytes,
-            physical_capacity.used_bytes,
-            physical_capacity.available_bytes,
+            units.display(physical_capacity.total_bytes),
+            units.display(physical_capacity.used_bytes),
+            units.display(physical_capacity.available_bytes),
             physical_capacity.object_count,
         );
     if let Some(statfs) = carrier_statfs {
@@ -3159,7 +3164,7 @@ mod tests {
             object_count: 42,
         };
 
-        let text = pool_status_text(&manifest(), Some(&statfs), &physical_capacity, &topology);
+        let text = pool_status_text(&manifest(), ByteUnits::Raw, Some(&statfs), &physical_capacity, &topology);
 
         assert!(text.contains("health:      Degraded"));
         assert!(text.contains("access:      ReadOnly"));
@@ -3193,7 +3198,7 @@ mod tests {
 
         let block_value = pool_status_json(&manifest(), None, &physical_capacity, &topology);
         assert_eq!(block_value["carrier_statfs"], serde_json::Value::Null);
-        let block_text = pool_status_text(&manifest(), None, &physical_capacity, &topology);
+        let block_text = pool_status_text(&manifest(), ByteUnits::Raw, None, &physical_capacity, &topology);
         assert!(!block_text.contains("carrier statfs"));
     }
 
@@ -3876,6 +3881,7 @@ mod tests {
             pool: "tank".to_string(),
             pool_uuid: Some("0123456789abcdeffedcba9876543210".to_string()),
             output: LivePoolAdminOutput::MachineJson,
+            byte_units: ByteUnits::default(),
             args: LivePoolAdminArgs::default(),
         };
 
@@ -4134,6 +4140,7 @@ mod tests {
             pool: "tank".to_string(),
             pool_uuid: None,
             output: LivePoolAdminOutput::Human,
+            byte_units: ByteUnits::default(),
             args: LivePoolAdminArgs(
                 [
                     (
@@ -4343,6 +4350,7 @@ mod tests {
             } else {
                 LivePoolAdminOutput::Human
             },
+            byte_units: ByteUnits::default(),
             args: LivePoolAdminArgs(
                 [
                     ("force".to_string(), LivePoolAdminArg::Bool(true)),

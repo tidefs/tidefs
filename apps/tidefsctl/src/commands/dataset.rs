@@ -1051,7 +1051,7 @@ fn dataset_rows_json(rows: &[DatasetListRow]) -> Vec<serde_json::Value> {
 
 fn optional_bytes(value: Option<u64>) -> String {
     value
-        .map(|value| value.to_string())
+        .map(|value| crate::output::bytes(value).to_string())
         .unwrap_or_else(|| "-".to_string())
 }
 
@@ -1449,8 +1449,8 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
             println!(
                 "  id={}  parent='{parent}'  size={}  block_size={}",
                 format_dataset_id(&dataset_id),
-                geometry.capacity_bytes,
-                geometry.block_size_bytes
+                crate::output::bytes(geometry.capacity_bytes),
+                crate::output::bytes(u64::from(geometry.block_size_bytes))
             );
         } else {
             println!(
@@ -1531,8 +1531,8 @@ fn handle_resize(args: DatasetResizeArgs) {
             );
         } else {
             println!(
-                "Canonical volume {}: {} bytes, generation {}",
-                args.target, args.size, stamp.generation
+                "Canonical volume {}: {}, generation {}",
+                args.target, crate::output::bytes(args.size), stamp.generation
             );
         }
         return;
@@ -1590,8 +1590,8 @@ fn handle_resize(args: DatasetResizeArgs) {
             "volume '{}' resized in pool '{}'\n  size={}  block_size={}  generation={}  resize_generation={}",
             target.dataset,
             target.pool,
-            result.geometry.capacity_bytes,
-            result.geometry.block_size_bytes,
+            crate::output::bytes(result.geometry.capacity_bytes),
+            crate::output::bytes(u64::from(result.geometry.block_size_bytes)),
             result.generation,
             result.resize_generation,
         );
@@ -2127,7 +2127,7 @@ fn handle_get(args: DatasetGetArgs, object_type: DatasetTypeArg) {
                 }));
             } else {
                 println!("property:  {property}");
-                println!("value:     {}", entry.value);
+                println!("value:     {}", crate::output::property(&entry.value));
                 println!("source:    {}", entry.source);
             }
         }
@@ -2242,7 +2242,7 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
             } else if assignment.clear {
                 println!("cleared '{}' (now using default/inherited value)", key);
             } else {
-                println!("{} = {}", key, assignment.value);
+                println!("{} = {}", key, crate::output::property(&assignment.value));
             }
         }
         Err(e) => {
@@ -2354,7 +2354,7 @@ fn handle_list_props(args: DatasetListPropsArgs, object_type: DatasetTypeArg) {
         println!(
             "{:<35} {:<20} {:<12} {}",
             def.name.as_str(),
-            value.to_string(),
+            crate::output::property(&value),
             def.value_type.label(),
             source_str,
         );

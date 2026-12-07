@@ -19,6 +19,7 @@
 //! imported. Do not make pool-name usability by reopening runtime metadata
 //! behind the live owner.
 mod commands;
+mod output;
 mod parser;
 
 use std::path::PathBuf;
@@ -39,6 +40,10 @@ use tidefs_posix_filesystem_adapter_daemon::{self, MountAuthority, MountConfig};
     arg_required_else_help = true,
 )]
 struct Cli {
+    /// Units for human-readable byte sizes (JSON always uses exact bytes)
+    #[arg(long, global = true, value_enum, default_value = "binary", overrides_with = "units")]
+    units: output::UnitsArg,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -173,6 +178,7 @@ enum Command {
 
 fn main() {
     let cli = Cli::parse();
+    output::configure(cli.units);
 
     match cli.command {
         Command::Mount {
@@ -287,6 +293,16 @@ mod tests {
         let mut buf = Vec::new();
         command.write_long_help(&mut buf).expect("render help");
         String::from_utf8(buf).expect("help should be UTF-8")
+    }
+
+    #[test]
+    fn global_units_accept_alias_prefix_and_leaf_override() {
+        use output::UnitsArg;
+        let parse = |args: &[&str]| Cli::try_parse_from(args).unwrap().units;
+        assert_eq!(parse(&["tidefsctl", "dataset", "list"]), UnitsArg::Binary);
+        assert_eq!(parse(&["tidefsctl", "--units=decimal", "dataset", "list"]), UnitsArg::Decimal);
+        assert_eq!(parse(&["tidefsctl", "dataset", "--units", "decimal", "list"]), UnitsArg::Decimal);
+        assert_eq!(parse(&["tidefsctl", "--units", "decimal", "ds", "ls", "--units=raw"]), UnitsArg::Raw);
     }
 
     #[test]

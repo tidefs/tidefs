@@ -1395,6 +1395,9 @@ fn live_owner_request(
     if let Some(pool_uuid) = route.pool_uuid {
         request.pool_uuid = Some(hex_uuid(&pool_uuid));
     }
+    if !route.json {
+        request.byte_units = crate::output::units();
+    }
     request.args = route.args.clone();
     Ok(request)
 }

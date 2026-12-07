@@ -1699,7 +1699,7 @@ fn print_offline_integrity_text(
     println!(
         "  object-store:  live_objects={} live_bytes={} segments={}",
         report.filesystem.object_store.live_objects,
-        report.filesystem.object_store.live_bytes,
+        crate::output::bytes(report.filesystem.object_store.live_bytes),
         report.filesystem.object_store.segment_count,
     );
     if max_records.is_some() || max_bytes.is_some() {
@@ -1709,7 +1709,7 @@ fn print_offline_integrity_text(
                 .map(|value| value.to_string())
                 .unwrap_or_else(|| "-".to_string()),
             max_bytes
-                .map(|value| value.to_string())
+                .map(|value| crate::output::bytes(value).to_string())
                 .unwrap_or_else(|| "-".to_string()),
         );
     }
@@ -2065,13 +2065,13 @@ fn handle_pool_get(pool: &str, devices: Option<&[PathBuf]>, property: &str) {
     match props.get(&key) {
         Some(entry) => {
             println!("property:  {}", property);
-            println!("value:     {}", entry.value);
+            println!("value:     {}", crate::output::property(&entry.value));
             println!("source:    {}", entry.source);
         }
         None => {
             let def = tidefs_dataset_properties::lookup_property(&registry, &key).unwrap();
             println!("property:  {}", property);
-            println!("value:     {}", def.default_value);
+            println!("value:     {}", crate::output::property(&def.default_value));
             println!("source:    default");
         }
     }
@@ -2157,7 +2157,7 @@ fn handle_pool_set(pool: &str, devices: Option<&[PathBuf]>, assignment: &str) {
             prop_name
         );
     } else {
-        println!("{} = {}", prop_name, value);
+        println!("{} = {}", prop_name, crate::output::property(&value));
     }
 }
 
@@ -2227,7 +2227,7 @@ fn handle_pool_list_props(pool: &str, devices: Option<&[PathBuf]>, family: Optio
         println!(
             "{:<35} {:<20} {:<12} {}",
             def.name.as_str(),
-            value.to_string(),
+            crate::output::property(&value),
             def.value_type.label(),
             source_str,
         );
@@ -2773,8 +2773,8 @@ fn create_canonical_member(
         );
     } else {
         println!(
-            "Created canonical pool {pool} on member {member} ({size} bytes), generation {}",
-            stamp.generation
+            "Created canonical pool {pool} on member {member} ({}), generation {}",
+            crate::output::bytes(size), stamp.generation
         );
     }
     Ok(())
@@ -2912,13 +2912,13 @@ fn canonical_status(
     } else {
         println!("Canonical member {member} of pool {pool} (offline, read-only)\nVerified generation: {}\nRoot digest: {}",stamp.generation,digest);
         println!(
-            "Member size: {} bytes\nCommitted append space: {} bytes (before writable recovery)",
-            view.member_bytes, view.remaining_append_bytes
+            "Member size: {}\nCommitted append space: {} (before writable recovery)",
+            crate::output::bytes(view.member_bytes), crate::output::bytes(view.remaining_append_bytes)
         );
         if let Some(space) = recovery {
-            println!("Abandoned prefix: {} bytes", space.abandoned_prefix_bytes);
+            println!("Abandoned prefix: {}", crate::output::bytes(space.abandoned_prefix_bytes));
             match space.post_takeover_append_bytes {
-                Some(n) => println!("Append space after takeover: {n} bytes (space check only)"),
+                Some(n) => println!("Append space after takeover: {} (space check only)", crate::output::bytes(n)),
                 None => println!("No room for the takeover allocator"),
             }
         }
@@ -2926,14 +2926,14 @@ fn canonical_status(
         for (id, spec) in datasets {
             match spec {
                 DatasetInventory::Filesystem {names, files, logical_bytes} => println!(
-                    "  filesystem {id}: names: {names}, regular files: {files}, logical bytes: {logical_bytes}"
+                    "  filesystem {id}: names: {names}, regular files: {files}, logical size: {}", crate::output::bytes(*logical_bytes)
                 ),
                 DatasetInventory::Volume {
                     capacity,
                     mapped_bytes,
                     hole_bytes,
                 } => {
-                    println!("  volume {id}: {capacity} logical bytes ({mapped_bytes} mapped, {hole_bytes} holes)")
+                    println!("  volume {id}: {} logical ({} mapped, {} holes)", crate::output::bytes(*capacity), crate::output::bytes(*mapped_bytes), crate::output::bytes(*hole_bytes))
                 }
             }
         }

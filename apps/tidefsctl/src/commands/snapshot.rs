@@ -1683,7 +1683,7 @@ fn handle_snapshot_restore(target: NamedSnapshotTarget, devices: Option<&[PathBu
                         .map_err(|err| err.to_string())?;
                     Ok(format!(
                         "volume snapshot '{}' restored to '{}' (size={} generation={} resize_generation={} snapshot_generation={})",
-                        result.snapshot.path, result.snapshot.source_path, result.geometry.capacity_bytes,
+                        result.snapshot.path, result.snapshot.source_path, crate::output::bytes(result.geometry.capacity_bytes),
                         result.generation, result.resize_generation, result.snapshot_generation,
                     ))
                 }
@@ -1798,8 +1798,8 @@ fn volume_snapshot_line(summary: &VolumeSnapshotSummary) -> String {
         summary.source_path,
         summary.source_generation,
         summary.snapshot_generation,
-        summary.geometry.capacity_bytes,
-        summary.geometry.block_size_bytes,
+        crate::output::bytes(summary.geometry.capacity_bytes),
+        crate::output::bytes(u64::from(summary.geometry.block_size_bytes)),
     )
 }
 
@@ -1860,8 +1860,8 @@ fn volume_clone_line(summary: &VolumeCloneSummary) -> String {
         summary.source_volume_path,
         summary.promoted,
         summary.generation,
-        summary.geometry.capacity_bytes,
-        summary.geometry.block_size_bytes,
+        crate::output::bytes(summary.geometry.capacity_bytes),
+        crate::output::bytes(u64::from(summary.geometry.block_size_bytes)),
     )
 }
 
@@ -2762,8 +2762,8 @@ fn handle_send(args: SnapshotSendArgs) {
         match parse_snapshot_push_reply(&response) {
             Some(SnapshotPushReply::Ack(message)) => {
                 println!(
-                    "pushed stream to {addr}: {message} ({} bytes, format={})",
-                    encoded.len(),
+                    "pushed stream to {addr}: {message} ({}, format={})",
+                    crate::output::bytes(encoded.len() as u64),
                     args.format
                 );
             }
@@ -2810,9 +2810,9 @@ fn handle_send(args: SnapshotSendArgs) {
     }
 
     println!(
-        "wrote stream to {} ({} bytes, format={})",
+        "wrote stream to {} ({}, format={})",
         output.display(),
-        encoded.len(),
+        crate::output::bytes(encoded.len() as u64),
         args.format
     );
 }

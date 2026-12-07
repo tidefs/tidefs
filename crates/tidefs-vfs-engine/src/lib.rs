@@ -37,6 +37,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 
+mod byte_units;
+pub use byte_units::ByteUnits;
+
 pub mod directory;
 pub mod dispatch;
 pub mod inode;
@@ -1911,6 +1914,8 @@ pub struct LivePoolAdminRequest {
     pub pool: String,
     pub pool_uuid: Option<String>,
     pub output: LivePoolAdminOutput,
+    #[serde(default, skip_serializing_if = "ByteUnits::is_default")]
+    pub byte_units: ByteUnits,
     #[serde(default)]
     pub args: LivePoolAdminArgs,
 }
@@ -1923,6 +1928,7 @@ impl LivePoolAdminRequest {
             pool: pool.into(),
             pool_uuid: None,
             output: LivePoolAdminOutput::Human,
+            byte_units: ByteUnits::default(),
             args: LivePoolAdminArgs::default(),
         }
     }

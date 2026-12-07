@@ -33,6 +33,7 @@ use tidefs_types_vfs_core::{
     FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RANGE, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE,
     FALLOC_FL_ZERO_RANGE,
 };
+use tidefs_vfs_engine::ByteUnits;
 use tidefs_vfs_engine::{
     LivePoolAdminArg, LivePoolAdminArgs, LivePoolAdminCommand, LivePoolAdminError,
     LivePoolAdminRequest, LivePoolAdminResponse, LseekDataRange, VfsEngine, VfsEngineStatFs,
@@ -1346,6 +1347,7 @@ impl VfsLocalFileSystem {
         }
         let pool = request.pool.as_str();
         let wants_json = request.output.wants_json();
+        let units = request.byte_units;
 
         Ok(match &request.command {
             LivePoolAdminCommand::PerformanceAdmissionSnapshot => {
@@ -1372,13 +1374,13 @@ impl VfsLocalFileSystem {
                 }
                 match command {
                     LivePoolAdminCommand::DatasetCreate => {
-                        self.live_dataset_create(pool, &args, wants_json)
+                        self.live_dataset_create(pool, &args, wants_json, units)
                     }
                     LivePoolAdminCommand::DatasetList => {
-                        self.live_dataset_list(pool, &args, wants_json)
+                        self.live_dataset_list(pool, &args, wants_json, units)
                     }
                     LivePoolAdminCommand::DatasetResize => {
-                        self.live_dataset_resize(pool, &args, wants_json)
+                        self.live_dataset_resize(pool, &args, wants_json, units)
                     }
                     LivePoolAdminCommand::DatasetRename => self.live_dataset_rename(pool, &args),
                     LivePoolAdminCommand::DatasetDestroy => {
@@ -1391,41 +1393,41 @@ impl VfsLocalFileSystem {
                     LivePoolAdminCommand::DatasetSealKey => self.live_dataset_seal_key(&args),
                     LivePoolAdminCommand::DatasetRotateKey => self.live_dataset_rotate_key(&args),
                     LivePoolAdminCommand::DatasetGet => {
-                        self.live_dataset_get(pool, &args, wants_json)
+                        self.live_dataset_get(pool, &args, wants_json, units)
                     }
                     LivePoolAdminCommand::DatasetSet => {
-                        self.live_dataset_set(pool, &args, wants_json)
+                        self.live_dataset_set(pool, &args, wants_json, units)
                     }
                     LivePoolAdminCommand::DatasetListProps => {
-                        self.live_dataset_list_props(pool, &args)
+                        self.live_dataset_list_props(pool, &args, units)
                     }
                     LivePoolAdminCommand::SnapshotCreate => {
-                        self.live_snapshot_create(&args, wants_json)
+                        self.live_snapshot_create(&args, wants_json, units)
                     }
-                    LivePoolAdminCommand::SnapshotList => self.live_snapshot_list(wants_json),
+                    LivePoolAdminCommand::SnapshotList => self.live_snapshot_list(wants_json, units),
                     LivePoolAdminCommand::SnapshotHold | LivePoolAdminCommand::SnapshotRelease => {
                         self.live_change_snapshot_hold(*command, &args)
                     }
                     LivePoolAdminCommand::SnapshotHolds => self.live_snapshot_holds(&args),
                     LivePoolAdminCommand::SnapshotCloneCreate => {
-                        self.live_snapshot_clone_create(&args, wants_json)
+                        self.live_snapshot_clone_create(&args, wants_json, units)
                     }
                     LivePoolAdminCommand::SnapshotCloneDelete => {
-                        self.live_snapshot_clone_delete(&args, wants_json)
+                        self.live_snapshot_clone_delete(&args, wants_json, units)
                     }
                     LivePoolAdminCommand::SnapshotClonePromote => {
-                        self.live_snapshot_clone_promote(&args, wants_json)
+                        self.live_snapshot_clone_promote(&args, wants_json, units)
                     }
                     LivePoolAdminCommand::SnapshotDestroy => {
-                        self.live_snapshot_destroy(&args, wants_json)
+                        self.live_snapshot_destroy(&args, wants_json, units)
                     }
-                    LivePoolAdminCommand::SnapshotRollback => self.live_snapshot_rollback(&args),
+                    LivePoolAdminCommand::SnapshotRollback => self.live_snapshot_rollback(&args, units),
                     LivePoolAdminCommand::SnapshotExtract => {
-                        self.live_snapshot_extract(&args, wants_json)
+                        self.live_snapshot_extract(&args, wants_json, units)
                     }
                     #[cfg(feature = "replication-io")]
                     LivePoolAdminCommand::SnapshotSend => {
-                        self.live_snapshot_send(&args, wants_json)
+                        self.live_snapshot_send(&args, wants_json, units)
                     }
                     command => {
                         let (command_name, operation) = command.parts();
@@ -1613,6 +1615,7 @@ impl VfsLocalFileSystem {
         pool: &str,
         args: &Value,
         wants_json: bool,
+        units: ByteUnits,
     ) -> LivePoolAdminResponse {
         let name = match live_admin_arg(args, "name") {
             Ok(value) => value,
@@ -1803,7 +1806,7 @@ impl VfsLocalFileSystem {
             |geometry| {
                 format!(
                     "size={}  block_size={}",
-                    geometry.capacity_bytes, geometry.block_size_bytes
+                    units.display(geometry.capacity_bytes), units.display(u64::from(geometry.block_size_bytes))
                 )
             },
         );
@@ -1818,6 +1821,7 @@ impl VfsLocalFileSystem {
         pool: &str,
         args: &Value,
         wants_json: bool,
+        units: ByteUnits,
     ) -> LivePoolAdminResponse {
         let type_filter = match live_dataset_type_filter_arg(args) {
             Ok(value) => value,
@@ -1911,10 +1915,10 @@ impl VfsLocalFileSystem {
                 tidefs_dataset_lifecycle::qualified_dataset_name(pool, path),
                 dataset_type,
                 row_used_bytes
-                    .map(|value| value.to_string())
+                    .map(|value| units.display(value).to_string())
                     .unwrap_or_else(|| "-".to_string()),
                 row_available_bytes
-                    .map(|value| value.to_string())
+                    .map(|value| units.display(value).to_string())
                     .unwrap_or_else(|| "-".to_string()),
                 mountpoint
             );
@@ -1975,6 +1979,7 @@ impl VfsLocalFileSystem {
         pool: &str,
         args: &Value,
         wants_json: bool,
+        units: ByteUnits,
     ) -> LivePoolAdminResponse {
         let name = match live_admin_arg(args, "name") {
             Ok(value) => value,
@@ -2004,8 +2009,8 @@ impl VfsLocalFileSystem {
         }
         live_admin_ok_text(format!(
             "volume '{name}' resized in imported pool '{pool}'\n  size={}  block_size={}  generation={}  resize_generation={}",
-            result.geometry.capacity_bytes,
-            result.geometry.block_size_bytes,
+            units.display(result.geometry.capacity_bytes),
+            units.display(u64::from(result.geometry.block_size_bytes)),
             result.generation,
             result.resize_generation,
         ))
@@ -2650,6 +2655,7 @@ impl VfsLocalFileSystem {
         pool: &str,
         args: &Value,
         wants_json: bool,
+        units: ByteUnits,
     ) -> LivePoolAdminResponse {
         let object_label = live_dataset_mutation_type_arg(args)
             .expect("get object type was validated")
@@ -2699,7 +2705,7 @@ impl VfsLocalFileSystem {
                 } else {
                     live_admin_ok_text(format!(
                         "property:  {property}\nvalue:     {}\nsource:    {}",
-                        entry.value, entry.source
+                        live_property_text(&entry.value, units), entry.source
                     ))
                 }
             }
@@ -2715,6 +2721,7 @@ impl VfsLocalFileSystem {
         pool: &str,
         args: &Value,
         wants_json: bool,
+        units: ByteUnits,
     ) -> LivePoolAdminResponse {
         let object_label = live_dataset_mutation_type_arg(args)
             .expect("set object type was validated")
@@ -2860,11 +2867,11 @@ impl VfsLocalFileSystem {
                 "cleared '{prop_name}' (now using default/inherited value)"
             ))
         } else {
-            live_admin_ok_text(format!("{prop_name} = {value}"))
+            live_admin_ok_text(format!("{prop_name} = {}", live_property_text(&value, units)))
         }
     }
 
-    fn live_dataset_list_props(&self, _pool: &str, args: &Value) -> LivePoolAdminResponse {
+    fn live_dataset_list_props(&self, _pool: &str, args: &Value, units: ByteUnits) -> LivePoolAdminResponse {
         let object_label = live_dataset_mutation_type_arg(args)
             .expect("list-props object type was validated")
             .to_string();
@@ -2886,10 +2893,15 @@ impl VfsLocalFileSystem {
                 )
             }
         };
-        live_property_table(&format!("{object_label} list-props"), &props, family)
+        live_property_table(&format!("{object_label} list-props"), &props, family, units)
     }
 
-    fn live_snapshot_create(&self, args: &Value, wants_json: bool) -> LivePoolAdminResponse {
+    fn live_snapshot_create(
+        &self,
+        args: &Value,
+        wants_json: bool,
+        units: ByteUnits,
+    ) -> LivePoolAdminResponse {
         let target = match live_admin_arg(args, "target") {
             Ok(value) => value,
             Err(err) => return live_admin_error(2, err),
@@ -2915,7 +2927,7 @@ impl VfsLocalFileSystem {
                 }
             }
             LiveSnapshotSource::Volume => match fs.create_volume_snapshot_dataset(target) {
-                Ok(summary) => volume_snapshot_response("created", &summary, wants_json),
+                Ok(summary) => volume_snapshot_response("created", &summary, wants_json, units),
                 Err(err) => live_admin_error(
                     1,
                     format!("snapshot create: failed to create '{target}': {err}"),
@@ -2924,7 +2936,12 @@ impl VfsLocalFileSystem {
         }
     }
 
-    fn live_snapshot_clone_create(&self, args: &Value, wants_json: bool) -> LivePoolAdminResponse {
+    fn live_snapshot_clone_create(
+        &self,
+        args: &Value,
+        wants_json: bool,
+        units: ByteUnits,
+    ) -> LivePoolAdminResponse {
         let clone = match live_admin_arg(args, "clone") {
             Ok(value) => value,
             Err(err) => return live_admin_error(2, err),
@@ -2938,7 +2955,7 @@ impl VfsLocalFileSystem {
         }
         let mut fs = self.fs.borrow_mut();
         match fs.create_volume_clone_dataset(clone, source) {
-            Ok(summary) => volume_clone_response("created", &summary, wants_json),
+            Ok(summary) => volume_clone_response("created", &summary, wants_json, units),
             Err(err) => live_admin_error(
                 1,
                 format!(
@@ -2948,14 +2965,19 @@ impl VfsLocalFileSystem {
         }
     }
 
-    fn live_snapshot_clone_delete(&self, args: &Value, wants_json: bool) -> LivePoolAdminResponse {
+    fn live_snapshot_clone_delete(
+        &self,
+        args: &Value,
+        wants_json: bool,
+        units: ByteUnits,
+    ) -> LivePoolAdminResponse {
         let clone = match live_admin_arg(args, "clone") {
             Ok(value) => value,
             Err(err) => return live_admin_error(2, err),
         };
         let mut fs = self.fs.borrow_mut();
         match fs.destroy_volume_clone_dataset(clone) {
-            Ok(result) => volume_clone_destroy_response(&result, wants_json),
+            Ok(result) => volume_clone_destroy_response(&result, wants_json, units),
             Err(err) => live_admin_error(
                 1,
                 format!(
@@ -2965,14 +2987,19 @@ impl VfsLocalFileSystem {
         }
     }
 
-    fn live_snapshot_clone_promote(&self, args: &Value, wants_json: bool) -> LivePoolAdminResponse {
+    fn live_snapshot_clone_promote(
+        &self,
+        args: &Value,
+        wants_json: bool,
+        units: ByteUnits,
+    ) -> LivePoolAdminResponse {
         let clone = match live_admin_arg(args, "clone") {
             Ok(value) => value,
             Err(err) => return live_admin_error(2, err),
         };
         let mut fs = self.fs.borrow_mut();
         match fs.promote_volume_clone_dataset(clone) {
-            Ok(summary) => volume_clone_response("promoted", &summary, wants_json),
+            Ok(summary) => volume_clone_response("promoted", &summary, wants_json, units),
             Err(err) => live_admin_error(
                 1,
                 format!(
@@ -3042,7 +3069,7 @@ impl VfsLocalFileSystem {
         )
     }
 
-    fn live_snapshot_list(&self, wants_json: bool) -> LivePoolAdminResponse {
+    fn live_snapshot_list(&self, wants_json: bool, units: ByteUnits) -> LivePoolAdminResponse {
         let fs = self.fs.borrow();
         let mut snapshots = match fs.list_snapshots_checked() {
             Ok(snapshots) => snapshots,
@@ -3085,13 +3112,18 @@ impl VfsLocalFileSystem {
             snapshots
                 .iter()
                 .map(snapshot_summary_line)
-                .chain(volume_snapshots.iter().map(volume_snapshot_line))
+                .chain(volume_snapshots.iter().map(|summary| volume_snapshot_line(summary, units)))
                 .collect::<Vec<_>>()
                 .join("\n"),
         )
     }
 
-    fn live_snapshot_destroy(&self, args: &Value, wants_json: bool) -> LivePoolAdminResponse {
+    fn live_snapshot_destroy(
+        &self,
+        args: &Value,
+        wants_json: bool,
+        units: ByteUnits,
+    ) -> LivePoolAdminResponse {
         let target = match live_admin_arg(args, "target") {
             Ok(value) => value,
             Err(err) => return live_admin_error(2, err),
@@ -3117,7 +3149,7 @@ impl VfsLocalFileSystem {
                 }
             }
             LiveSnapshotSource::Volume => match fs.destroy_volume_snapshot_dataset(target) {
-                Ok(result) => volume_snapshot_destroy_response(&result, wants_json),
+                Ok(result) => volume_snapshot_destroy_response(&result, wants_json, units),
                 Err(err) => live_admin_error(
                     1,
                     format!("snapshot destroy: failed to destroy '{target}': {err}"),
@@ -3126,7 +3158,7 @@ impl VfsLocalFileSystem {
         }
     }
 
-    fn live_snapshot_rollback(&self, args: &Value) -> LivePoolAdminResponse {
+    fn live_snapshot_rollback(&self, args: &Value, units: ByteUnits) -> LivePoolAdminResponse {
         let target = match live_admin_arg(args, "target") {
             Ok(value) => value,
             Err(err) => return live_admin_error(2, err),
@@ -3165,7 +3197,7 @@ impl VfsLocalFileSystem {
                         "volume snapshot '{}' restored to '{}' (size={} generation={} resize_generation={} snapshot_generation={})",
                         result.snapshot.path,
                         result.snapshot.source_path,
-                        result.geometry.capacity_bytes,
+                        units.display(result.geometry.capacity_bytes),
                         result.generation,
                         result.resize_generation,
                         result.snapshot_generation,
@@ -3179,7 +3211,12 @@ impl VfsLocalFileSystem {
         }
     }
 
-    fn live_snapshot_extract(&self, args: &Value, wants_json: bool) -> LivePoolAdminResponse {
+    fn live_snapshot_extract(
+        &self,
+        args: &Value,
+        wants_json: bool,
+        units: ByteUnits,
+    ) -> LivePoolAdminResponse {
         let name = match live_admin_arg(args, "snapshot_name") {
             Ok(value) => value,
             Err(err) => return live_admin_error(2, err),
@@ -3232,8 +3269,8 @@ impl VfsLocalFileSystem {
                 }));
             }
             return live_admin_ok_text(format!(
-                "wrote {} bytes from snapshot '{name}' path '{normalized_path}' to {}",
-                bytes.len(),
+                "wrote {} from snapshot '{name}' path '{normalized_path}' to {}",
+                units.display(bytes.len() as u64),
                 output.display()
             ));
         }
@@ -3251,7 +3288,12 @@ impl VfsLocalFileSystem {
     }
 
     #[cfg(feature = "replication-io")]
-    fn live_snapshot_send(&self, args: &Value, wants_json: bool) -> LivePoolAdminResponse {
+    fn live_snapshot_send(
+        &self,
+        args: &Value,
+        wants_json: bool,
+        units: ByteUnits,
+    ) -> LivePoolAdminResponse {
         let mut fs = self.fs.borrow_mut();
         let plan = match live_snapshot_send_plan(args, &mut fs) {
             Ok(plan) => plan,
@@ -3314,14 +3356,14 @@ impl VfsLocalFileSystem {
             }))
         } else {
             live_admin_ok_text(format!(
-                "wrote {} stream to {} ({} bytes, format={}, roots={}, records={}, payload={} bytes)",
+                "wrote {} stream to {} ({}, format={}, roots={}, records={}, payload={})",
                 plan.mode.label(),
                 output.display(),
-                stream.encoded.len(),
+                units.display(stream.encoded.len() as u64),
                 plan.format.label(),
                 stream.roots_len,
                 stream.total_records,
-                stream.payload_bytes,
+                units.display(stream.payload_bytes as u64),
             ))
         }
     }
@@ -3500,7 +3542,7 @@ fn mounted_scrub_finding_text(violation: &crate::scrub::ScrubViolation) -> Strin
 }
 
 impl SharedPoolDatasetOwner {
-    fn live_pool_get(&self, args: &Value) -> LivePoolAdminResponse {
+    fn live_pool_get(&self, args: &Value, units: ByteUnits) -> LivePoolAdminResponse {
         let property = match live_admin_arg(args, "property") {
             Ok(value) => value,
             Err(err) => return live_admin_error(2, err),
@@ -3514,16 +3556,16 @@ impl SharedPoolDatasetOwner {
         match fs.pool_properties().get(&key) {
             Some(entry) => live_admin_ok_text(format!(
                 "property:  {property}\nvalue:     {}\nsource:    {}",
-                entry.value, entry.source
+                live_property_text(&entry.value, units), entry.source
             )),
             None => live_admin_ok_text(format!(
                 "property:  {property}\nvalue:     {}\nsource:    default",
-                def.default_value
+                live_property_text(&def.default_value, units)
             )),
         }
     }
 
-    fn live_pool_set(&self, args: &Value) -> LivePoolAdminResponse {
+    fn live_pool_set(&self, args: &Value, units: ByteUnits) -> LivePoolAdminResponse {
         let assignment = match live_admin_arg(args, "assignment") {
             Ok(value) => value,
             Err(err) => return live_admin_error(2, err),
@@ -3586,14 +3628,14 @@ impl SharedPoolDatasetOwner {
                 "cleared '{prop_name}' (now using default/inherited value)"
             ))
         } else {
-            live_admin_ok_text(format!("{prop_name} = {value}"))
+            live_admin_ok_text(format!("{prop_name} = {}", live_property_text(&value, units)))
         }
     }
 
-    fn live_pool_list_props(&self, args: &Value) -> LivePoolAdminResponse {
+    fn live_pool_list_props(&self, args: &Value, units: ByteUnits) -> LivePoolAdminResponse {
         let family = live_admin_optional_arg(args, "family");
         let fs = self.borrow();
-        live_property_table("pool list-props", fs.pool_properties(), family)
+        live_property_table("pool list-props", fs.pool_properties(), family, units)
     }
 
     fn live_pool_scrub(&self, pool: &str, wants_json: bool) -> LivePoolAdminResponse {
@@ -3691,6 +3733,7 @@ impl SharedPoolDatasetOwner {
         pool: &str,
         args: &Value,
         wants_json: bool,
+        units: ByteUnits,
     ) -> LivePoolAdminResponse {
         let max_records = args.get("max_records").and_then(Value::as_u64);
         let max_bytes = args.get("max_bytes").and_then(Value::as_u64);
@@ -3862,7 +3905,7 @@ impl SharedPoolDatasetOwner {
             fs_stats.inode_count,
             fs_stats.next_inode_id,
             fs_stats.object_store.live_objects,
-            fs_stats.object_store.live_bytes,
+            units.display(fs_stats.object_store.live_bytes),
             fs_stats.object_store.segment_count,
         );
         if backing_dir_arg.is_some() || device_arg_count > 0 {
@@ -3880,7 +3923,7 @@ impl SharedPoolDatasetOwner {
                     .map(|value| value.to_string())
                     .unwrap_or_else(|| "-".to_string()),
                 max_bytes
-                    .map(|value| value.to_string())
+                    .map(|value| units.display(value).to_string())
                     .unwrap_or_else(|| "-".to_string()),
             );
         }
@@ -3921,11 +3964,11 @@ impl SharedPoolDatasetOwner {
         let args = live_admin_args_to_json(&request.args);
         let wants_json = request.output.wants_json();
         match request.command {
-            LivePoolAdminCommand::PoolGet => self.live_pool_get(&args),
-            LivePoolAdminCommand::PoolSet => self.live_pool_set(&args),
-            LivePoolAdminCommand::PoolListProps => self.live_pool_list_props(&args),
+            LivePoolAdminCommand::PoolGet => self.live_pool_get(&args, request.byte_units),
+            LivePoolAdminCommand::PoolSet => self.live_pool_set(&args, request.byte_units),
+            LivePoolAdminCommand::PoolListProps => self.live_pool_list_props(&args, request.byte_units),
             LivePoolAdminCommand::PoolIntegrityCheck => {
-                self.live_pool_integrity_check(&request.pool, &args, wants_json)
+                self.live_pool_integrity_check(&request.pool, &args, wants_json, request.byte_units)
             }
             LivePoolAdminCommand::PoolScrub => self.live_pool_scrub(&request.pool, wants_json),
             LivePoolAdminCommand::PoolRepair => self.live_pool_repair(&request.pool, wants_json),
@@ -6502,15 +6545,15 @@ fn resolve_live_snapshot_source<'a>(
     }
 }
 
-fn volume_snapshot_line(summary: &tidefs_pool_runtime::VolumeSnapshotSummary) -> String {
+fn volume_snapshot_line(summary: &tidefs_pool_runtime::VolumeSnapshotSummary, units: ByteUnits) -> String {
     format!(
         "volume snapshot '{}' source='{}' kind=volume source_generation={} snapshot_generation={} size={} block_size={}",
         summary.path,
         summary.source_path,
         summary.source_generation,
         summary.snapshot_generation,
-        summary.geometry.capacity_bytes,
-        summary.geometry.block_size_bytes,
+        units.display(summary.geometry.capacity_bytes),
+        units.display(u64::from(summary.geometry.block_size_bytes)),
     )
 }
 
@@ -6532,6 +6575,7 @@ fn volume_snapshot_response(
     outcome: &str,
     summary: &tidefs_pool_runtime::VolumeSnapshotSummary,
     wants_json: bool,
+    units: ByteUnits,
 ) -> LivePoolAdminResponse {
     if wants_json {
         return live_admin_ok_json(json!({
@@ -6540,12 +6584,13 @@ fn volume_snapshot_response(
             "snapshot": volume_snapshot_json(summary),
         }));
     }
-    live_admin_ok_text(format!("{} {outcome}", volume_snapshot_line(summary)))
+    live_admin_ok_text(format!("{} {outcome}", volume_snapshot_line(summary, units)))
 }
 
 fn volume_snapshot_destroy_response(
     result: &tidefs_pool_runtime::VolumeSnapshotDestroyResult,
     wants_json: bool,
+    units: ByteUnits,
 ) -> LivePoolAdminResponse {
     if wants_json {
         return live_admin_ok_json(json!({
@@ -6557,7 +6602,7 @@ fn volume_snapshot_destroy_response(
     }
     live_admin_ok_text(format!(
         "{} logically destroyed\n{}",
-        volume_snapshot_line(&result.snapshot),
+        volume_snapshot_line(&result.snapshot, units),
         volume_reclaim_line(&result.reclaim),
     ))
 }
@@ -6577,7 +6622,7 @@ fn filesystem_clone_unsupported(operation: &str, source: &str) -> LivePoolAdminR
     )
 }
 
-fn volume_clone_line(summary: &tidefs_pool_runtime::VolumeCloneSummary) -> String {
+fn volume_clone_line(summary: &tidefs_pool_runtime::VolumeCloneSummary, units: ByteUnits) -> String {
     format!(
         "volume clone '{}' source_snapshot='{}' source_volume='{}' kind=volume promoted={} generation={} size={} block_size={}",
         summary.path,
@@ -6585,8 +6630,8 @@ fn volume_clone_line(summary: &tidefs_pool_runtime::VolumeCloneSummary) -> Strin
         summary.source_volume_path,
         summary.promoted,
         summary.generation,
-        summary.geometry.capacity_bytes,
-        summary.geometry.block_size_bytes,
+        units.display(summary.geometry.capacity_bytes),
+        units.display(u64::from(summary.geometry.block_size_bytes)),
     )
 }
 
@@ -6610,6 +6655,7 @@ fn volume_clone_response(
     outcome: &str,
     summary: &tidefs_pool_runtime::VolumeCloneSummary,
     wants_json: bool,
+    units: ByteUnits,
 ) -> LivePoolAdminResponse {
     if wants_json {
         return live_admin_ok_json(json!({
@@ -6618,12 +6664,13 @@ fn volume_clone_response(
             "clone": volume_clone_json(summary),
         }));
     }
-    live_admin_ok_text(format!("{} {outcome}", volume_clone_line(summary)))
+    live_admin_ok_text(format!("{} {outcome}", volume_clone_line(summary, units)))
 }
 
 fn volume_clone_destroy_response(
     result: &tidefs_pool_runtime::VolumeCloneDestroyResult,
     wants_json: bool,
+    units: ByteUnits,
 ) -> LivePoolAdminResponse {
     if wants_json {
         return live_admin_ok_json(json!({
@@ -6635,7 +6682,7 @@ fn volume_clone_destroy_response(
     }
     live_admin_ok_text(format!(
         "{} logically destroyed\n{}",
-        volume_clone_line(&result.clone),
+        volume_clone_line(&result.clone, units),
         volume_reclaim_line(&result.reclaim),
     ))
 }
@@ -6680,10 +6727,18 @@ fn property_family_from_str(value: &str) -> Option<tidefs_dataset_properties::Pr
     }
 }
 
+fn live_property_text(value: &tidefs_dataset_properties::PropertyValue, units: ByteUnits) -> String {
+    match value {
+        tidefs_dataset_properties::PropertyValue::Size(value) => units.display(*value).to_string(),
+        value => value.to_string(),
+    }
+}
+
 fn live_property_table(
     operation: &str,
     props: &tidefs_dataset_properties::PropertySet,
     family: Option<&str>,
+    units: ByteUnits,
 ) -> LivePoolAdminResponse {
     let registry = tidefs_dataset_properties::build_registry();
     let defs: Vec<_> = if let Some(family_str) = family {
@@ -6726,7 +6781,7 @@ fn live_property_table(
             out,
             "\n{:<35} {:<20} {:<12} {}",
             def.name.as_str(),
-            value.to_string(),
+            live_property_text(&value, units),
             def.value_type.label(),
             source_str,
         );
@@ -8830,8 +8885,10 @@ mod tests {
             .expect("human unmounted child row")
             .split_whitespace()
             .collect::<Vec<_>>();
-        assert_eq!(root[2], expected_used.to_string());
-        assert_eq!(root[3], expected_available.to_string());
+        let units = tidefs_vfs_engine::ByteUnits::default();
+        let usage = units.display(expected_used).to_string();
+        let available = units.display(expected_available).to_string();
+        assert_eq!(root[2..6].join(" "), format!("{usage} {available}"));
         assert_eq!(&child[2..], &["-", "-", "-"]);
     }
 
