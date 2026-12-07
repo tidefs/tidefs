@@ -568,6 +568,13 @@ member capacities without reopening, then recover the acknowledged live and
 snapshot bytes after a power cut. This does not take over upper-layer write
 admission, either carrier's performance work, or clustered quorum recovery.
 
+The current allocator prerequisite is to bind the ordinary Pool root to a
+validated per-member record sequence, rather than a byte offset that could
+move backwards on reuse. Raw recovery must stop at an incomplete or stale
+active record instead of crediting bytes from an earlier use of the range.
+This does not change canonical Pool root selection or the named-volume flush
+barriers owned by the live-packs delivery agent.
+
 `e2f12871` prevents Pool-bound raw members from rewriting the existing append
 prefix for space. Immutable data batches check physical payload and receipt
 bytes by member before appending, leaving a small tail reserve. In four
