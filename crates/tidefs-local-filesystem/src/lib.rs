@@ -6496,7 +6496,7 @@ impl PoolDatasetOwner {
                     continue;
                 };
                 if matches!(preflight, StrictReclaimPreflight::Absent) {
-                    completed_keys.insert(local_key);
+                    completed_keys.insert(*object_key);
                     continue;
                 }
 
@@ -6506,7 +6506,7 @@ impl PoolDatasetOwner {
                 ) {
                     continue;
                 }
-                completed_keys.insert(local_key);
+                completed_keys.insert(*object_key);
                 performed_logical_handoff = true;
 
                 // Delete the redirect before decrementing its canonical
@@ -6566,12 +6566,14 @@ impl PoolDatasetOwner {
             // entries already retain their exact obligations; don't rewrite
             // them. Remove only the originals whose handoff completed.
             if !completed_keys.is_empty() {
-                {
-                    let mut q = self.filesystem.reclaim_queue.lock().unwrap();
-                    for key in completed_keys {
-                        q.delete(&ReclaimObjectKey(*key.as_bytes()));
-                    }
-                }
+                self.filesystem
+                    .reclaim_queue
+                    .lock()
+                    .unwrap()
+                    .delete_batch(&completed_keys)
+                    .map_err(|_| FileSystemError::CorruptState {
+                        reason: "mounted filesystem reclaim queue failed to rebuild after handoff",
+                    })?;
                 self.persist_local_reclaim_queue(true)?;
             }
             self.filesystem.total_reclaim_drains += 1;

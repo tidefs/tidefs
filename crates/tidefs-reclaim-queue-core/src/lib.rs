@@ -17,7 +17,9 @@
 
 extern crate alloc;
 
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
+use core::ops::Bound;
 
 use tidefs_binary_schema_checksum::blake3_domain_digest;
 use tidefs_binary_schema_core::{DomainTag, SchemaFamilyId, SchemaTypeId, SchemaVersion};
@@ -248,6 +250,27 @@ impl BPlusTreeReclaimQueue {
         self.tree.delete(key).is_some()
     }
 
+    /// Complete a batch of exact queue keys with a single authenticated rebuild.
+    /// Replace the live tree only after the remaining entries build successfully.
+    pub fn delete_batch(&mut self, keys: &BTreeSet<ObjectKey>) -> Result<usize, BTreeError> {
+        let removed = keys
+            .iter()
+            .filter(|key| self.tree.contains_key(key))
+            .count();
+        if removed == 0 {
+            return Ok(0);
+        }
+        let retained = self
+            .tree
+            .range_scan(..)
+            .filter(|(key, _)| !keys.contains(key))
+            .map(|(key, entry)| (*key, *entry));
+        let mut next = BPlusTree::new();
+        next.rebuild_compact_from_sorted_iter(self.len() - removed, retained)?;
+        self.tree = next;
+        Ok(removed)
+    }
+
     pub fn clear(&mut self) {
         self.tree.clear();
     }
@@ -306,22 +329,14 @@ impl BPlusTreeReclaimQueue {
         start_after: Option<&ObjectKey>,
         limit: usize,
     ) -> Vec<(ObjectKey, ReclaimQueueEntry)> {
-        if self.is_empty() || limit == 0 {
-            return Vec::new();
-        }
-        let all = self.tree.entries();
-        let idx = match start_after {
-            None => 0,
-            Some(k) => match all.binary_search_by_key(&k, |(qk, _)| qk) {
-                Ok(i) => i.saturating_add(1),
-                Err(i) => i,
-            },
-        };
-        if idx >= all.len() {
-            return Vec::new();
-        }
-        let end = (idx.saturating_add(limit)).min(all.len());
-        all[idx..end].to_vec()
+        let start = start_after
+            .copied()
+            .map_or(Bound::Unbounded, Bound::Excluded);
+        self.tree
+            .range_scan((start, Bound::Unbounded))
+            .take(limit)
+            .map(|(key, entry)| (*key, *entry))
+            .collect()
     }
 
     #[must_use]
@@ -869,6 +884,42 @@ mod tests {
         let result = q.dequeue_next(Some(&key(5)));
         assert!(result.is_some());
         assert_eq!(result.unwrap().0 .0[0], 10);
+    }
+
+    #[test]
+    fn delete_batch_preserves_exact_retained_entries_and_encoding() {
+        let mut original = BPlusTreeReclaimQueue::new();
+        for id in (0..4096).map(|id| id * 2) {
+            original.insert(numbered_entry(id, -i64::from(id) - 1));
+        }
+        let mut retained = BPlusTreeReclaimQueue::new();
+        let mut keys = BTreeSet::new();
+        for (index, (key, entry)) in original.entries().into_iter().enumerate() {
+            if index % 4 == 1 {
+                keys.insert(key);
+            } else {
+                retained.insert(entry);
+            }
+        }
+        keys.insert(numbered_entry(177, -1).object_key);
+        let mut batch = original.clone();
+        assert_eq!(batch.delete_batch(&keys).unwrap(), 1024);
+        assert_eq!(batch.delete_batch(&keys).unwrap(), 0);
+        batch.validate().unwrap();
+        assert_eq!(batch.encode(), retained.encode());
+        let missing_cursor = numbered_entry(177, -1).object_key;
+        let expected = retained
+            .entries()
+            .into_iter()
+            .filter(|(k, _)| *k > missing_cursor);
+        assert_eq!(
+            batch.dequeue_batch(Some(&missing_cursor), 19),
+            expected.take(19).collect::<Vec<_>>()
+        );
+        let rest = retained.entries().into_iter().map(|(key, _)| key).collect();
+        assert_eq!(batch.delete_batch(&rest).unwrap(), 3072);
+        batch.validate().unwrap();
+        assert!(batch.is_empty());
     }
 
     #[test]
