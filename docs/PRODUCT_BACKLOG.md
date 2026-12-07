@@ -1566,8 +1566,8 @@ physical RNICs.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused segment cleaner pressure model.
-Keep the documented design thresholds and current reclaim behavior.
+Removed the unused segment cleaner pressure model. The design thresholds
+remain documented, and current reclaim behavior is unchanged.
 
 Removed the unused liveness scanner from `tidefs-segment-cleaner`. The
 cleaner's selection and reclaim paths are unchanged.

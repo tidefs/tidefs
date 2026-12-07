@@ -62,8 +62,9 @@ BestEffort for ordinary scheduled passes, consistent with the background
 service design. The scheduler must not inspect segments, choose merge groups,
 or change compaction thresholds.
 
-The segment cleaner and allocator own pressure signals. The segment cleaner's
-existing free-space modes are the pressure vocabulary:
+The design assigns pressure signals to the segment cleaner and allocator.
+It uses the following free-space thresholds; they do not describe an active
+write-admission policy in the segment cleaner:
 
 - free space at or above 15 percent: deferred pressure, scheduled compaction
   may run only under the normal write-amplification cap;

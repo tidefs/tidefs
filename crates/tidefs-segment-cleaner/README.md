@@ -12,20 +12,8 @@ segment freeing through receipt-bound reclaim interfaces.
 |--------|---------|
 | `lib.rs` | Core types: `SegmentCleanerService` (IncrementalJob), `SegmentCleanerDriver`, `DeadObjectTracker`, `BackgroundVictimSelector`, `SegmentStore` |
 | `cleaner.rs` | `SegmentCleaner` decision engine: liveness queue management, `CleaningCandidate` schedule planning with age/dead-ratio filters |
-| `policy.rs` | `CleaningPolicy` (Auto/Deferred/Urgent) with space-pressure selection, `CleanerBackpressure` for write-path throttling, `SegmentScorer` for cost-benefit ranking |
 | `ledger.rs` | `CleanerLedger` with BLAKE3-verified `CleanerLedgerRecord` (magic VCLD, version 1, 80-byte encoded record) for local cleaner progress state |
 | `physical_reclaim.rs` | Receipt-bound physical reclaim bridge: consumes `DeadObjectReclaimQueue`, returns `ReclaimReceipt`, and frees through `SegmentFreer` without creating a capacity authority |
-
-## Cleaning Policy
-
-The `CleaningPolicy` selects aggressiveness based on pool free-space fraction:
-
-- **Deferred** (free >= 15%): skip cleaning unless segment is fully dead
-- **Auto** (free 5-15%): normal cost-benefit threshold
-- **Urgent** (free < 5%): clean all eligible segments, bypass age guard
-
-`CleanerBackpressure` is derived from policy + dead fraction and signals the
-write path: Normal, Throttle, RejectNonCritical, or RejectAll.
 
 ## Persistence
 
