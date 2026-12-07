@@ -16098,6 +16098,50 @@ mod tests {
     }
 
     #[test]
+    fn receipt_required_read_refuses_raw_and_preserves_ordinary_degraded_reads() {
+        let root = temp_dir("receipt-required-read");
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        };
+        let mut pool = Pool::create(
+            multi_data_device_config(&root, 3),
+            properties,
+            &test_options(),
+        )
+        .unwrap();
+        let class = IoClass::Data;
+        let raw_key = ObjectKey::from_name(b"receipt-required-read-raw");
+        let key = ObjectKey::from_name(b"receipt-required-read-placed");
+        let payload = b"mounted metadata";
+        pool.devices[0].put(raw_key, payload).unwrap();
+        assert_eq!(pool.get(class, raw_key).unwrap(), Some(payload.to_vec()));
+        assert_eq!(
+            pool.get_requiring_placement_receipt(class, raw_key)
+                .unwrap(),
+            None
+        );
+
+        let (_, receipt) = pool.put_with_receipt(class, key, payload).unwrap();
+        assert_eq!(
+            pool.get_requiring_placement_receipt(class, key).unwrap(),
+            Some(payload.to_vec())
+        );
+        let idx = pool.resolve_receipt_target(&receipt.targets[0]).unwrap();
+        assert!(pool.devices[idx]
+            .delete_pool_internal(placement_receipt_object_key(key))
+            .unwrap());
+        assert!(pool.devices[idx].delete(key).unwrap());
+        assert_eq!(
+            pool.get_requiring_placement_receipt(class, key).unwrap(),
+            Some(payload.to_vec())
+        );
+        assert!(pool.get_with_current_receipt(class, key).is_err());
+        drop(pool);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn strict_read_refuses_receiptless_raw_payload() {
         let root = temp_dir("strict-read-receiptless-raw");
         let _ = std::fs::remove_dir_all(&root);
