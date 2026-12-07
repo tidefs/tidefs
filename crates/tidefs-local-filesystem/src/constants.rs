@@ -61,7 +61,9 @@ pub const CONTENT_COMPRESSION_ALGORITHM_ZSTD: u16 = 1;
 pub const CONTENT_COMPRESSION_ZSTD_LEVEL: i32 = 3;
 pub const CONTENT_COMPRESSION_MIN_SAVINGS_BYTES: usize = 32;
 pub const DEFAULT_LOCAL_FILESYSTEM_CONTENT_CAPACITY_BYTES: u64 = 64 * 1024 * 1024;
-pub const DEFAULT_LOCAL_FILESYSTEM_INODE_CAPACITY: u64 = 65_536;
+// Admission ceiling, not a reservation: the inode bitmap grows with allocated IDs.
+// A default local pool must accommodate a source tree of more than 100,000 inodes.
+pub const DEFAULT_LOCAL_FILESYSTEM_INODE_CAPACITY: u64 = 1_048_576;
 pub const FILESYSTEM_ROOT_SLOT_COUNT: u64 = 4;
 pub const FILESYSTEM_ROOT_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.root-slot";
 pub const FILESYSTEM_TRANSACTION_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.transaction";
