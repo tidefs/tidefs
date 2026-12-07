@@ -2936,7 +2936,7 @@ fn inspect_pool_store_bootstrap(
             pool_guid: config.pool_guid,
             device_guid: member.device_guid,
         };
-        let inspection = LocalObjectStore::inspect_open_block_device_bootstrap(
+        let inspection = LocalObjectStore::inspect_pool_creation_bootstrap(
             &mut member.file,
             &member.path,
             member.capacity_bytes,
@@ -2961,10 +2961,10 @@ fn inspect_pool_store_bootstrap(
     Ok(inspections)
 }
 
-/// Prove that every target Store region is blank or one exact fresh retry.
+/// Admit an unformatted Store or an exact fresh retry on every member.
 ///
-/// This is the creator's read-only admission pass before it publishes any pool
-/// label.  It does not initialize, repair, or otherwise mutate media.
+/// Check fixed metadata and the bootstrap log boundary, not unused payload.
+/// This pass does not mutate media.
 pub fn preflight_labelled_pool_bootstrap(
     mut config: PoolBootstrapConfig,
 ) -> Result<PoolBootstrapAdmission> {
@@ -3020,8 +3020,8 @@ fn validate_pool_bootstrap_labels(config: &mut PoolBootstrapConfig) -> Result<()
 ///
 /// Every member is inspected before the first mutation.  Retry accepts only a
 /// missing header, a matching immutable header, and an optional exact
-/// same-Pool zero-generation marker.  Store inspection proves that no other
-/// physical record or non-zero tail exists.
+/// same-Pool zero-generation marker. Replay stops at the empty log or at
+/// the terminator immediately following that marker.
 pub fn bootstrap_labelled_pool(admission: PoolBootstrapAdmission) -> Result<()> {
     let PoolBootstrapAdmission {
         mut config,

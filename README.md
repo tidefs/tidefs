@@ -166,7 +166,13 @@ usable capacity rather than a fixed filesystem size. It prints the mountpoint. S
 that same key for later mounts. To choose the mountpoint, pass `--mountpoint`
 with a new directory path whose parent already exists. Use `--no-mount` to
 create an exported pool for a separate kernel, block-volume, or manual mount
-workflow. `tidefsctl pool export <pool>` unmounts and stops the FUSE owner.
+workflow. Pool creation checks TideFS metadata but does not scan or clear
+unused space. Use `--zero` to explicitly overwrite every byte of the fresh
+members with zeroes before initialization. Both modes refuse conflicting
+TideFS metadata; `--zero` also refuses any existing TideFS pool labels. Zeroing
+is not a secure-erase guarantee.
+
+`tidefsctl pool export <pool>` unmounts and stops the FUSE owner.
 To reopen an exported pool, run `tidefsctl pool mount <pool> <mountpoint> --devices <device>...`
 with the same authentication key. `tidefsctl pool import` contacts a live owner;
 it does not start a FUSE mount.

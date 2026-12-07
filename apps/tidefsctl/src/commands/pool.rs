@@ -64,6 +64,10 @@ pub enum PoolCommand {
         #[arg(long, conflicts_with = "mountpoint")]
         no_mount: bool,
 
+        /// Write zeroes over each fresh member before pool initialization (destructive)
+        #[arg(long = "zero", conflicts_with = "canonical_member")]
+        zero: bool,
+
         /// Mount the root filesystem at this new directory instead of the default runtime path
         #[arg(long, conflicts_with = "canonical_member")]
         mountpoint: Option<PathBuf>,
@@ -482,6 +486,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             json,
             file_devices,
             no_mount,
+            zero,
             mountpoint,
             canonical_member,
             member_bytes,
@@ -513,6 +518,7 @@ pub fn handle_pool(cmd: PoolCommand) {
                     encryption_envelope,
                     json,
                     file_devices,
+                    zero,
                     (!no_mount).then_some(mountpoint.as_deref()),
                 )
             }
@@ -820,6 +826,7 @@ fn handle_pool_create(
 
     json: bool,
     file_devices: bool,
+    zero: bool,
     automatic_mount: Option<Option<&std::path::Path>>,
 ) {
     // encryption is a pool-level feature; all other feature flags are
@@ -881,7 +888,12 @@ fn handle_pool_create(
         encryption_key: encryption_key.clone(),
     };
 
-    let outcome = match PoolCreator::create_pool(&devices, &config) {
+    let create = if zero {
+        PoolCreator::create_pool_zeroed
+    } else {
+        PoolCreator::create_pool
+    };
+    let outcome = match create(&devices, &config) {
         Ok(outcome) => outcome,
         Err(err) => {
             eprintln!("tidefsctl: pool create failed: {err}");
