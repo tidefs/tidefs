@@ -91,7 +91,9 @@ flush, or physical reuse. Also reduce redundant authenticated filesystem
 object lookups during healthy pressure commits. Use the existing exact Pool
 batch readback for the filesystem successor manifest and its staged metadata;
 keep independent cold verification and the existing publication barrier. This
-is not generic Pool root publication, cold import, or the named-volume path.
+overlaps session four’s staged metadata readback in #2733. Qualify one combined
+change here; do not add a second receipt path. This is not generic Pool root
+publication, cold import, or the named-volume path.
 
 Live batch reservations now extend the receipt ceiling through the same sync
 and exact marker readback used by immediate writes, without scanning the
@@ -112,6 +114,13 @@ The [local FUSE threading assessment](design/local-fuse-concurrency.md)
 traces request dispatch, the shared Pool lock, CPU work, member I/O and
 publication. It proposes bounded concurrent preparation and I/O without
 weakening durability. No concurrency implementation is claimed.
+
+The pinned xfstests `generic/002` hard-link row passed on ext4 and an
+installed FUSE candidate, with the independent link observer. The FUSE
+`generic/001` copy chain on `b21d30ab` was interrupted by a 360 s timeout;
+its summary still printed `Passed` but the run did not finish and no copy
+witness was published. These were harness checks, not matched performance
+runs. The timed xfstests and representative OpenZFS gates remain open.
 
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
@@ -459,7 +468,7 @@ Each row names a concrete concern to check against current `master` before doing
 | #2721 | Restore writable FUSE recovery and fsync after losing an unsynced symlink. Crash/reopen and new durable symlink verified on f90087c6; retain those checks in the combined run. |
 | #2722 | Avoid whole-tree logical capacity projection on every write to an uncapped local pool |
 | #2732 | Avoid whole-namespace quota lineage walks when no directory quotas exist |
-| #2733 | **Taken — session four:** bound the mounted raw intent retirement and publication path; preserve the replay fence on failure. Candidate `b41875f6` reduced the longest create from 661 s (`f90087c6`) to 37.49 s at create 65,536; final directory fsync took 10.16 s. Both owner-loss and clean reopen verified all 71,601 names and the fsynced sentinel. `38208a11` preserved the same cut/reopen checks and still stalled for 30.30 s. An instrumented rerun located most of the delay in filesystem metadata preparation and its pre-publication recheck, not Pool-root publication. Session four also owns that duplicate verification work in `persistence.rs`; keep authenticated readback and qualify on the combined revision. This excludes directory lookup, idle reclaim, full-pool commit admission and member allocation. |
+| #2733 | **Taken — session four:** bound the mounted raw intent retirement and publication path; preserve the replay fence on failure. Two unpublished release builds that include member-aware placement (`b21d30ab`) and raw inventories (`ce788b23`) each recovered all 71,601 names and the fsynced sentinel after owner `SIGKILL` and clean export. Longest create: 38.94 s and 23.61 s, respectively, versus 661 s in the historical `f90087c6` reproduction; final directory fsync: 29.63 s and 24.47 s. These are recovery runs, not matched timings. The five checked models assume successful media barriers where stated. Integrate and verify against the new record frontier and Pool checkpoint admission; share the exact metadata witness with session eight. This does not claim cold directory lookup, idle reclaim, full-pool commit admission, or member allocation. |
 | #2736 | Resolve one mounted pathname component without cloning its live directory |
 | #2738 | Stop rebuilding mounted dirty-page indexes for each inode at export |
 | #2739 | Resolve committed extent-map ownership once per inode during mount recovery |
