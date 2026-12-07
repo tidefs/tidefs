@@ -24,15 +24,17 @@
 
 `external-volume-after-reuse.img.zst` and `external-volume-after-reuse.tpack.zst`
 are the member and pack from the two retained ext4 disks of the `reused` cut
-in the format-4 writer test (`09c570eb`). After 64 writes to the original ublk
+in the single-pack writer test (`09c570eb`). After 64 writes to the original ublk
 attachment, the test killed its VM. A newly booted reader checked both disks;
-these fixtures are the resulting **file bytes**, not reconstructed metadata.
+the root descriptors, member frames and pack bytes are from that capture. Only
+the two identity labels were re-encoded for the current storage profile; their
+checksums were recomputed.
 Restoring ordinary files from the fixtures does not restore fs-verity. The
 Linux guest test explicitly enables it on a fresh copy of the pack before use.
 
 | File | Uncompressed bytes | SHA-256 |
 | --- | ---: | --- |
-| Member | 2,293,760 | `c13912508fb5a5fcc5c121e6951e620a5f39be43292182ee5668bc11f8024e44` |
+| Member | 2,293,760 | `d2c2564a15ddaaeb2dc6da1438a3c06a1831382181883ddd94d372442da0c07c` |
 | Pack | 8,192 | `8f1fbcb85397a80569ec1ddbb7712e1b0fd2c13a3180485fdaedcbd99682f3a4` |
 
 At generation 73 the complete packed frame is absent from the member. The

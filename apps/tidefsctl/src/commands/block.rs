@@ -62,7 +62,7 @@ pub struct CanonicalAttachOptions {
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "canonical_member", conflicts_with = "read_only")]
     job_socket: Option<PathBuf>,
-    /// Exclusive local pack directory for this pinned format-4 or format-5 volume.
+    /// Exclusive local pack directory for this pinned external-pack or pack-bank volume.
     #[arg(long,requires_all=["canonical_member","expected_root_digest"],conflicts_with_all=["read_only","pack_copy_dir"])]
     authoritative_pack_dir: Option<PathBuf>,
     /// Store auxiliary verified volume frames in this existing, privately owned local directory.
@@ -163,7 +163,7 @@ pub enum BlockCommand {
         canonical_member: String,
         #[arg(long)]
         device: PathBuf,
-        /// Locked directory containing the fs-verity packs for a format-4 or format-5 member.
+        /// Locked directory containing the fs-verity packs for a external-pack or pack-bank member.
         #[arg(long)]
         authoritative_pack_dir: Option<PathBuf>,
         /// Fresh socket name in an operator-owned private directory.

@@ -218,7 +218,7 @@ pub struct FilesystemCreateArgs {
 /// Arguments for `volume create`.
 #[derive(Args, Debug)]
 pub struct VolumeCreateArgs {
-    /// Explicit local pack directory for format 4 or 5; requires a pinned pool root.
+    /// Explicit local pack directory for members with external pack slots; requires a pinned pool root.
     #[arg(long,requires_all=["canonical_member","expected_root_digest"])]
     authoritative_pack_dir: Option<PathBuf>,
     /// Volume target in <pool>/<name> form

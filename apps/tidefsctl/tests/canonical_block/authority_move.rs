@@ -98,9 +98,9 @@ impl Fixture {
         assert_eq!(
             created["format"],
             if slots.is_some() {
-                "canonical-member-v5"
+                "canonical-member-pack-bank"
             } else {
-                "canonical-member-v4"
+                "canonical-member-external-pack"
             }
         );
         let args = [
