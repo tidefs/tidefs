@@ -20,7 +20,6 @@ import time
 
 HERE = Path(__file__).resolve().parent
 WRITERS = [str(n) * 32 for n in (1, 2, 3, 4)]
-DATASET = '34' * 16
 READERS = ['a4' * 16, 'b5' * 16]
 SOURCE_SLOT = 2
 
@@ -63,7 +62,7 @@ def certificates(out):
         run('pkcs8', '-topk8', '-nocrypt', '-in', 'leaf.pem', '-outform', 'DER', '-out', f'{name}.key')
 
 
-def stage(opts, pool, genesis, tmp):
+def stage(opts, pool, dataset, genesis, tmp):
     base, certs = tmp / 'base', tmp / 'certs'
     base.mkdir(); certs.mkdir()
     for name in ('bin', 'dev', 'etc', 'proc', 'sys', 'run', 'state'):
@@ -144,7 +143,7 @@ def stage(opts, pool, genesis, tmp):
                 'state_dir': '/state/private', 'socket': '/state/private/block.sock',
             }
             (role / 'writer.json').write_text(json.dumps(config))
-        (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={DATASET}\ngenesis={genesis}\n'
+        (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ngenesis={genesis}\n'
                                       f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n'
                                       f'writer4={WRITERS[3]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n')
         overlay = tmp / f'role-{slot}.gz'
@@ -461,7 +460,7 @@ def run(opts, tmp):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('cli', 'seed_test', 'kernel', 'busybox', 'ublk', 'out'):
+    for name in ('cli', 'kernel', 'busybox', 'ublk', 'out'):
         parser.add_argument(name, type=lambda s: Path(s).resolve())
     parser.add_argument('--blocks', type=int, default=1024, choices=range(1, 1025), metavar='1..1024')
     parser.add_argument('--member-mib', type=int, default=1536, metavar='96..2048',
@@ -496,13 +495,17 @@ def main():
     opts.out.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix='staging-', dir=opts.out) as temp:
         tmp = Path(temp)
-        seed = tmp / 'seed'
-        seed.mkdir()
-        quiet(opts.seed_test, '--ignored', '--exact', 'ublk::provision_machine_cut_seed',
-              env={**os.environ, 'TIDEFS_TEST_SEED_DIR': str(seed),
-                   'TIDEFS_TEST_MEMBER_MIB': str(opts.member_mib)})
-        pool, genesis = (seed / 'domain').read_text().split()
-        require(re.fullmatch(r'[0-9a-f]{32}', pool) and re.fullmatch(r'[0-9a-f]{64}', genesis), 'malformed seed domain')
+        seed = tmp / 'seed.img'
+        with seed.open('xb') as f:
+            f.truncate(opts.member_mib << 20)
+        target = 'tidecutseed/test'
+        quiet(opts.cli, 'pool', 'create', 'tidecutseed', '--no-mount', '--file-devices', '--devices', seed)
+        quiet(opts.cli, 'volume', 'create', target, '--size', str(64 << 20), '--devices', seed)
+        report = json.loads(sp.check_output([opts.cli, 'cluster', 'volume-seed', target, '--devices', seed]))
+        pool, dataset, genesis = (report[k] for k in ('pool_id', 'dataset_id', 'root'))
+        require(all(re.fullmatch(r'[0-9a-f]{32}', v) for v in (pool, dataset)) and
+                re.fullmatch(r'[0-9a-f]{64}', genesis) and report['volume_bytes'] == 64 << 20,
+                'malformed seed domain or unexpected capacity')
         for slot in range(1, opts.guests + 1):
             state = opts.out / f'state-{slot}.raw'
             with state.open('xb') as f:
@@ -510,11 +513,11 @@ def main():
             quiet('mkfs.ext4', '-q', '-F', state)
             if slot <= 3:
                 pool_disk = opts.out / f'pool-{slot}.raw'
-                quiet('cp', '--sparse=always', seed / 'seed.img', pool_disk)
-        (opts.out / 'domain').write_text(f'{pool}/{DATASET} {genesis}\n')
-        stage(opts, pool, genesis, tmp)
+                quiet('cp', '--sparse=always', seed, pool_disk)
+        (opts.out / 'domain').write_text(f'{pool}/{dataset} {genesis}\n')
+        stage(opts, pool, dataset, genesis, tmp)
         with (opts.out / 'sha256.txt').open('x') as out:
-            for p in (opts.cli, opts.seed_test, opts.kernel, opts.ublk, seed / 'seed.img'):
+            for p in (opts.cli, opts.kernel, opts.ublk, seed):
                 with p.open('rb') as f:
                     print(hashlib.file_digest(f, 'sha256').hexdigest(), p.name, file=out)
         run(opts, tmp)

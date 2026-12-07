@@ -10,8 +10,9 @@ must time out without creating a Linux device or a managed socket. After all
 three voters reopen their original disks without `--create`, a fresh VM and
 holder verify every block, an untouched final block, and bounds refusal.
 
-The fixture builds only the common seed from the ordinary Pool library. It
-does not simulate voters or the carrier. QEMU gets private raw images with
+The runner prepares an exported, 64 MiB seed with `pool create`, `volume
+create` and `cluster volume-seed` from the same CLI that starts the voters
+and holders. It does not simulate voters or the carrier. QEMU gets private raw images with
 `cache=none`; the only network is a private socket switch with no host or
 external interface. This is a whole-VM cut after acknowledged writes and
 clean grant return. It is not a cut during a particular disk write, a
@@ -21,14 +22,12 @@ The timings are diagnostics, not the matched OpenZFS comparison.
 From the repository on a Linux build and validation guest:
 
 ```sh
-cargo test --locked -p tidefsctl --features full --test cluster_voter --no-run
 python3 validation/clustered-ublk-cut/run.py \
-    /path/to/installed/bin/tidefsctl /path/to/cluster_voter-test-elf \
+    /path/to/installed/bin/tidefsctl \
     /path/to/vmlinuz /path/to/static/busybox /path/to/ublk.ko /path/to/new-output
 ```
 
-Use the `cluster_voter` executable printed by Cargo, built from the same
-revision as the installed CLI so the seed uses the same disk format. Supply an x86-64 kernel
+Supply an x86-64 kernel
 with built-in virtio PCI, block and network and ext4 and a matching,
 uncompressed ublk module. The runner needs Python 3.11+, QEMU with KVM
 access, GNU cpio and gzip, OpenSSL, mkfs.ext4, and a C compiler with static
@@ -41,6 +40,35 @@ Keep the CLI checksum, timings and console logs with the package provenance.
 A passing console ends with `PASS: 1024 exact blocks after all three voter
 machines restarted`. Do not count a Cargo-built CLI as installed-package
 evidence; pass the actual package output without stripping or modifying it.
+
+## Prepare the initial voter media
+
+For a **new cluster**, create the Pool on dedicated blank media. These
+commands write to the selected device; do not use a device containing data
+you need. Run them with no other owner of the media:
+
+```sh
+tidefsctl pool create tank --no-mount --devices /dev/disk/by-id/SEED
+tidefsctl volume create tank/test --size 67108864 --devices /dev/disk/by-id/SEED
+tidefsctl cluster volume-seed tank/test --devices /dev/disk/by-id/SEED
+```
+
+The last command takes the complete exported member roster and prints JSON
+containing `pool_id`, `dataset_id`, `root`, and `volume_bytes`. It checks the
+committed volume and its reachable data read-only. Keep the report with the
+cluster configuration. While the media is offline, copy the complete seed
+onto one private member set per voter, and keep the original offline. Pass
+`--pool-id`, `--dataset-id`, and `--root` from the report plus `--volume test`
+and the local member paths to each `cluster voter --create`. Use the same
+pinned three-voter roster on all three nodes; the VM runner's `init` shows
+how to supply the roster and distinct voter credentials. Writers and readers
+use `POOL_ID/DATASET_ID` and the same original `root` (named `genesis` in
+holder JSON) and `volume_bytes`.
+
+On restart use the original journal and local media, with the original
+report and without `--create`. This command does not enroll replicas, bind a
+Pool to a quorum, or recover an existing cluster. Do not copy media from a
+running or previously bound voter to start a new cluster.
 
 ## Read the recovered volume through RXE
 

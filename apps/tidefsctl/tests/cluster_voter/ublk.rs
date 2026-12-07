@@ -243,8 +243,6 @@ fn installed_ublk_writer_handoff_and_committed_data() {
     assert!(ublk_slots().is_empty() && !next.exists());
 }
 
-// Only the fixture constructs common initial media. Every subsequent open,
-// command and durable operation in the machine-cut run is the tested CLI.
 fn make_seed(seed: &Path, member_bytes: u64) -> (String, String) {
     OpenOptions::new()
         .create_new(true)
@@ -281,19 +279,4 @@ fn make_seed(seed: &Path, member_bytes: u64) -> (String, String) {
     let root = blake3::Hash::from_bytes(runtime.dataset_root(dataset).unwrap().digest).to_string();
     drop(runtime);
     (pool, root)
-}
-
-#[test]
-#[ignore = "creates one fresh private clustered-block validation seed"]
-fn provision_machine_cut_seed() {
-    let dir =
-        PathBuf::from(std::env::var_os("TIDEFS_TEST_SEED_DIR").expect("private seed directory"));
-    assert!(dir.is_absolute() && fs::read_dir(&dir).unwrap().next().is_none());
-    let mib: u64 = std::env::var("TIDEFS_TEST_MEMBER_MIB")
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!((96..=2048).contains(&mib));
-    let (pool, root) = make_seed(&dir.join("seed.img"), mib << 20);
-    fs::write(dir.join("domain"), format!("{pool} {root}\n")).unwrap();
 }

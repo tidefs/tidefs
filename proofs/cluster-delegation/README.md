@@ -13,6 +13,12 @@ example. `cannot_return_undrained` covers arbitrary interleavings lacking the
 matching completion, including duplicates of other completions. A write needs
 a write grant. Delayed or missing completions can prevent progress indefinitely.
 
+`PoolApply.v` also checks `seed_report_exact`: given a selected offline volume,
+inspection reports its exact identity, digest and capacity only for a complete,
+unbound Pool with a verified reachable closure. The model assumes import
+custody and closure verification supplied by the existing implementations.
+It does not prove hash properties, disk copying, voter bootstrap or grants.
+
 `Reservations.v` models a single dataset's committed reservation table. The
 issue sequence is dataset-wide (stronger than per-holder freshness). Acquire
 refuses incompatible holders. A recalling row remains incompatible until

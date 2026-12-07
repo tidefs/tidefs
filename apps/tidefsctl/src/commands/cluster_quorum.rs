@@ -26,6 +26,59 @@ use tokio::net::TcpListener;
 #[path = "cluster_frame_source.rs"]
 mod frame_source;
 
+const IMPORT_DIR: &str = "/run/tidefs/import";
+
+#[derive(clap::Args, Debug)]
+pub struct SeedArgs {
+    /// Exported volume in POOL/NAME form
+    #[arg(value_parser = crate::parser::parse_dataset_target)]
+    target: crate::parser::DatasetTarget,
+    /// The complete set of existing Pool members, opened read-only
+    #[arg(long, required = true, num_args = 1..)]
+    devices: Vec<PathBuf>,
+}
+
+pub(super) fn report_seed(args: SeedArgs) -> io::Result<()> {
+    use crate::commands::pool::canonical_hex;
+    use tidefs_types_pool_label_core::PoolState;
+
+    let owner = import(&args.devices, true)?;
+    let inspected = (|| {
+        let config = &owner.imported().config;
+        if config.pool_name != args.target.pool || config.state != PoolState::Exported {
+            return Err(bad("seed requires the named exported Pool"));
+        }
+        let pool = open_pool(
+            Path::new(IMPORT_DIR),
+            &args.devices,
+            config.pool_uuid,
+            &owner,
+            true,
+        )?;
+        let (root, geometry) = pool
+            .verified_cluster_seed(&args.target.dataset)
+            .map_err(io::Error::other)?;
+        let domain = Domain {
+            pool: config.pool_uuid,
+            dataset: *root.dataset_id.as_bytes(),
+            root: root.digest,
+            volume_bytes: geometry.capacity_bytes,
+        };
+        check_genesis(&domain)?;
+        Ok(serde_json::json!({
+            "pool_id": canonical_hex(domain.pool),
+            "dataset_id": canonical_hex(domain.dataset),
+            "root": blake3::Hash::from_bytes(domain.root).to_hex().as_str(),
+            "volume_bytes": domain.volume_bytes,
+        }))
+    })();
+    let released = export(owner);
+    let report = inspected?;
+    released?;
+    println!("{report}");
+    Ok(())
+}
+
 #[derive(clap::Args, Debug)]
 pub struct Args {
     /// Pool ID (32 hexadecimal digits)
@@ -185,13 +238,8 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         root: *args.root.as_bytes(),
         volume_bytes: 0,
     };
-    if domain.root == [0; 32]
-        || domain.root == Domain::empty_volume(domain.pool, domain.dataset).root
-    {
-        return Err(bad(
-            "voter requires a provisioned root, not an inline fixture",
-        ));
-    }
+    check_genesis(&domain)?;
+    let metadata_dir = args.state_dir.parent().expect("checked state parent");
     let mut roots = RootCertStore::empty();
     roots
         .add(read_der(&args.ca, false)?.into())
@@ -213,9 +261,9 @@ pub(super) fn run(args: Args) -> io::Result<()> {
     let addr = peers[args.slot as usize - 1].addr;
     let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(read_der(&args.private_key, true)?));
     if let Some(volume) = args.volume.as_deref() {
-        let owner = import(&args, true)?;
+        let owner = import(&args.devices, true)?;
         let verified = (|| {
-            let pool = open_pool(&args, &domain, &owner, true)?;
+            let pool = open_pool(metadata_dir, &args.devices, domain.pool, &owner, true)?;
             if args.create {
                 pool.verify_volume_commit(volume, domain.dataset, domain.root)
                     .map_err(io::Error::other)?;
@@ -255,9 +303,9 @@ pub(super) fn run(args: Args) -> io::Result<()> {
             None => None,
         };
         if let Some(volume) = args.volume.as_deref() {
-            let owner = import(&args, false)?;
+            let owner = import(&args.devices, false)?;
             let result = async {
-                let pool = open_pool(&args, &domain, &owner, false)?;
+                let pool = open_pool(metadata_dir, &args.devices, domain.pool, &owner, false)?;
                 eprintln!(
                     "cluster voter {}: verified canonical volume {volume}",
                     args.slot
@@ -363,14 +411,20 @@ fn holder_server(
     Ok(Some((address, server)))
 }
 
-fn import(args: &Args, read_only: bool) -> io::Result<tidefs_pool_import::PoolImportOwner> {
-    tidefs_pool_import::pool_import_owned(
-        &args.devices,
-        Path::new("/run/tidefs/import"),
-        read_only,
-        None,
-    )
-    .map_err(|e| io::Error::other(format!("import voter Pool: {e}")))
+fn check_genesis(domain: &Domain) -> io::Result<()> {
+    if domain.root == [0; 32]
+        || domain.root == Domain::empty_volume(domain.pool, domain.dataset).root
+    {
+        return Err(bad(
+            "voter requires a provisioned root, not an inline fixture",
+        ));
+    }
+    Ok(())
+}
+
+fn import(devices: &[PathBuf], read_only: bool) -> io::Result<tidefs_pool_import::PoolImportOwner> {
+    tidefs_pool_import::pool_import_owned(devices, Path::new(IMPORT_DIR), read_only, None)
+        .map_err(|e| io::Error::other(format!("import voter Pool: {e}")))
 }
 fn export(owner: tidefs_pool_import::PoolImportOwner) -> io::Result<()> {
     owner
@@ -379,15 +433,16 @@ fn export(owner: tidefs_pool_import::PoolImportOwner) -> io::Result<()> {
 }
 
 fn open_pool(
-    args: &Args,
-    domain: &Domain,
+    metadata_dir: &Path,
+    devices: &[PathBuf],
+    pool_id: [u8; 16],
     owner: &tidefs_pool_import::PoolImportOwner,
     read_only: bool,
 ) -> io::Result<tidefs_pool_runtime::PoolRuntime> {
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
     use tidefs_pool_runtime::PoolRuntime;
     let config = &owner.imported().config;
-    if config.pool_uuid != domain.pool || !config.is_complete() {
+    if config.pool_uuid != pool_id || !config.is_complete() {
         return Err(bad(
             "voter seed requires the exact complete Pool member roster",
         ));
@@ -398,16 +453,14 @@ fn open_pool(
         PoolRuntime::open_block_devices
     };
     let pool = open(
-        args.state_dir
-            .parent()
-            .ok_or_else(|| bad("missing voter state parent"))?,
-        &args.devices,
+        metadata_dir,
+        devices,
         &config.pool_name,
         PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
         &StoreOptions::default(),
     )
     .map_err(io::Error::other)?;
-    if pool.pool().pool_guid() != domain.pool {
+    if pool.pool().pool_guid() != pool_id {
         return Err(bad("recovered seed Pool identity differs from admission"));
     }
     Ok(pool)

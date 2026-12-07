@@ -72,3 +72,21 @@ Proof.
   apply replay_suffix_only. split; [reflexivity|]. destruct visible;
     [now rewrite <- app_assoc|reflexivity].
 Qed.
+
+(* Bootstrap inspection reports the authenticated, selected volume in an
+   offline unbound Pool. The report is not a voter, binding or grant. Pool
+   import supplies topology and custody; closure verification supplies the
+   validity of the selected volume and every reachable record. *)
+Record seed := Seed { pool_id : nat; dataset_id : nat; digest : nat; capacity : nat }.
+Definition inspect_seed (selected : seed) (complete bound verified : bool) : option seed :=
+  if complete && negb bound && verified then Some selected else None.
+
+Theorem seed_report_exact selected complete bound verified reported :
+  inspect_seed selected complete bound verified = Some reported <->
+  complete = true /\ bound = false /\ verified = true /\ selected = reported.
+Proof.
+  unfold inspect_seed. split.
+  - destruct complete, bound, verified; simpl; intro H; try discriminate H.
+    inversion H. repeat split.
+  - intros [-> [-> [-> ->]]]. reflexivity.
+Qed.

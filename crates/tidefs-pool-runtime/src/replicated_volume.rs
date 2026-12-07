@@ -168,6 +168,19 @@ pub(super) fn retain(
 }
 
 impl PoolRuntime {
+    /// Inspect an unbound volume for fresh cluster genesis. This reports the
+    /// selected root and geometry, not authority to start or replace a voter.
+    pub fn verified_cluster_seed(&self, path: &str) -> Result<(DatasetRootRef, VolumeGeometry)> {
+        if self.root.replicated_volume.is_some() {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "Pool is already bound to a voter quorum; use its original genesis",
+            ));
+        }
+        let volume = self.open_volume(path)?;
+        visit_volume_root_object_keys(&self.pool, &volume.root, &mut |_| ())?;
+        Ok((volume.committed_reference, volume.geometry()))
+    }
+
     /// Bind an exact, verified seed before the voter can apply writes. Reopen
     /// must check `replicated_volume_history` against the stable committed log
     /// before granting any authority; this method alone does not do that.

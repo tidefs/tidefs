@@ -52,6 +52,9 @@ pub enum ClusterCommand {
     /// Serve one fixed-roster quorum voter in the foreground; does not attach a device
     Voter(quorum::Args),
 
+    /// Report the verified genesis of an exported Pool volume without binding it
+    VolumeSeed(quorum::SeedArgs),
+
     /// Provision host-local node credentials and shareable peer identities
     Identity {
         #[command(subcommand)]
@@ -192,6 +195,12 @@ pub fn handle_cluster(cmd: ClusterCommand) {
         ClusterCommand::Voter(args) => {
             if let Err(e) = quorum::run(args) {
                 eprintln!("cluster voter: {e}");
+                process::exit(1);
+            }
+        }
+        ClusterCommand::VolumeSeed(args) => {
+            if let Err(e) = quorum::report_seed(args) {
+                eprintln!("cluster volume-seed: {e}");
                 process::exit(1);
             }
         }

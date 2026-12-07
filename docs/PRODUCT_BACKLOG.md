@@ -1927,11 +1927,24 @@ not the default Nix package. CLI SHA-256:
 Rerun after canonical Pool/journal improvements without weakening any
 acknowledgement or media ordering guarantee.
 
-**Taken — session nine:** close the canonical voter bootstrap gap. Expose
-the verified seed identity and committed volume digest through the public
-CLI, then reproduce fresh three-voter genesis from an ordinary offline
-volume without the test-only seed helper. Keep voter admission and write
-authority unchanged; no new format, journal, replication, or write path.
+`cluster volume-seed` now reports the exact committed root, Pool and dataset
+IDs, and capacity of an exported, complete, unbound Pool volume. It reads
+and verifies the volume without binding it. The machine-cut gate now uses
+only the CLI for provisioning; the test-only seed executable is gone. On
+the Linux 7.0.0-44 KVM candidate (CLI SHA-256
+`ab5857c59afe23920e02d890d210e6bf3e2bd0e14b9812c3c46b8efc45fe8ca3`), the
+three CLI-provisioned voters served a 64 MiB volume. A real ublk writer
+acknowledged and verified 1,024 distinct 4 KiB blocks, then returned its
+grant at index 1028. All three running voter kernels were killed. One
+restarted voter alone refused a writer; after the full roster reopened its
+original media, a fresh ublk reader recovered every block over RXE (32,896
+source-to-reader and 2,056 reverse RoCEv2 packets). Reader and source
+returned separately at indices 1032 and 1034. A separate seed inspection
+left the member hash unchanged and refused a wrong Pool name and missing
+volume. Console archive SHA-256:
+`30c8512126b555582536e6de09ddac9497f4b6f1bdbb1a21aa27a251a6d34679`.
+This was a release Cargo build, not a package, physical power cut, or RNIC
+qualification. See [the reproduction](../validation/clustered-ublk-cut/README.md).
 
 ### Unreleased cutover and removal of unused paths
 
