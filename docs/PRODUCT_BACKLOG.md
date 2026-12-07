@@ -975,6 +975,12 @@ a checkpoint that publishes reusable ranges without exposing them to a
 recoverable predecessor. Keep receipt versions needed by interrupted member
 replacement; a raw index entry disappearing is not retirement authority.
 
+**Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
+4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
+the same QA host and media, and verify exact data after reopen. Keep the
+successful flush's current recovery guarantee; do not take over physical
+reuse, cross-dataset admission, or clustered ublk.
+
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
 | Origin | Carry-forward work |
