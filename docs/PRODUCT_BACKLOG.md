@@ -718,7 +718,7 @@ power-loss or full mmap coherency qualification.
 | #2755 | Receipt-verified immutable root batch landed in `170a6804`/`ac12689d`; the final Pool-wide prepublication sync stays. On `37750462`, ordinary mounted recovery passed with both writeback settings, and named ublk recovered two same-size pools without crossing their disk identities. |
 | #2759 | Deleted the obsolete mounted journal cleaner in `6acefbb2`. On `425ae9b9`, all seven FUSE lifecycle tests passed; the capacity run preserved 108 MiB of acknowledged files through export and read-only reopen. A separate run on two 64 MiB Linux loop members refused a file fsync with `ENOSPC` after 88 MiB; every acknowledged byte and live integrity passed, and both exports succeeded. At 80 MiB, `statvfs` still reported 47,529,984 available bytes. Reconcile reported capacity with what the pool can actually commit and repeat the two-member journey across exhaustion and recovery. |
 | #2760 | Buffered shrink followed by sparse extension landed in `1ade72f4`/`37750462`. Ordinary FUSE with writeback cache off and on passed exact readback after file and directory fsync, owner kill, and clean export/reopen. This is not a result for every copy/resize combination. |
-| #2762 | Avoid linear inode ARC scans and recency memmove on mounted reads |
+| #2762 | **Taken — session five:** bound inode ARC lookup and recency updates without changing ownership, admission or eviction policy; verify mounted lookup cost with a populated cache. This is not mounted read scheduling or payload-cache work. |
 | #2767 | Limit FUSE release dirty-page ownership queries to the requested inode |
 
 ### Local pool lifecycle, retention and jobs
