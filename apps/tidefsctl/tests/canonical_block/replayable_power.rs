@@ -120,7 +120,6 @@ fn acknowledged_block_write() {
         u64::from_le_bytes(sector[56..64].try_into().unwrap()),
         generation
     );
-    sector[328..4064].fill(0); // recover the exact ordinary descriptor body
     println!(
         "POWER-CUT replayable {}",
         blake3::hash(&sector[..4064]).to_hex()

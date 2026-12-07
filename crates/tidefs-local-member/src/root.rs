@@ -408,7 +408,7 @@ impl FreshMember {
             for p in roots.refs() {
                 self.member.verify_frame(&p)?;
             }
-            seal.write(&self.member, &[])?;
+            seal.write(&self.member)?;
             self.head = Some((seal.stamp(), roots));
             self.fenced = false;
             return Ok(seal.stamp());
@@ -475,7 +475,7 @@ impl MemberReader {
     /// or graph is invented by either copy.
     pub(super) fn prepare_takeover(&self, scan: &RetainedRoots) -> Result<(), Error> {
         if let Some(redo) = &scan.redo {
-            return redo.prepare(self);
+            return redo.repair(self).map(|_| ());
         }
         let mut roots = scan.roots.iter().rev();
         let tip = roots.next().ok_or(Error::NoPublishedRoot)?;

@@ -3,9 +3,9 @@ From Stdlib Require Import Arith Bool List Lia String.
 Import ListNotations.
 
 (* A writer never starts a second candidate without confirming the first or
-   recovering under exclusive custody. Hash equality denotes exact bytes.
-   Filesystem/barrier contract: returning success stabilizes both seals and
-   every admitted frame; retiring a root cannot alter the prior protected two. *)
+   recovering under exclusive custody. A valid descriptor is issued only
+   after the graph has completed its persistence barrier. The rotation picks
+   the newest valid descriptor; graph failure is never a fallback to an old one. *)
 Definition slot (g:nat) := (g mod 4)%nat.
 Theorem next_slot_disjoint g : slot (S g) <> slot g /\ slot (S (S g)) <> slot g.
 Proof.
@@ -21,19 +21,18 @@ Proof.
     destruct Cases as [H|[H|[H|H]]]; rewrite H; vm_compute; discriminate.
 Qed.
 
-Definition eligible_with {A:Type} (both any:A->A->A) primary backup closure :=
-  both (any primary backup) closure.
-Definition eligible := eligible_with andb orb.
-Definition select g p b closure := if eligible p b closure then S g else g.
-Theorem exact_successor g p b closure : select g p b closure = S g <->
+Definition select (g:nat) (p b closure:bool) :=
+  if orb p b then (if closure then Some (S g) else None) else Some g.
+Theorem exact_successor g p b closure : select g p b closure = Some (S g) <->
   (p = true \/ b = true) /\ closure = true.
-Proof. unfold select,eligible,eligible_with; destruct p,b,closure; simpl; intuition (try discriminate; lia). Qed.
-Theorem incomplete_keeps_prior g p b : select g p b false = g.
-Proof. destruct p,b;reflexivity. Qed.
-Theorem confirmed_survives g : select g true true true = S g.
+Proof. unfold select; destruct p,b,closure; simpl; intuition (try discriminate; injection H as H; lia). Qed.
+Theorem published_corruption_is_not_rollback g p b :
+  (p = true \/ b = true) -> select g p b false = None.
+Proof. destruct p,b; simpl; intuition discriminate. Qed.
+Theorem confirmed_survives g : select g true true true = Some (S g).
 Proof. reflexivity. Qed.
 Theorem either_matching_seal_suffices g :
-  select g true false true = S g /\ select g false true true = S g.
+  select g true false true = Some (S g) /\ select g false true true = Some (S g).
 Proof. split; reflexivity. Qed.
 
 Local Open Scope string_scope.
