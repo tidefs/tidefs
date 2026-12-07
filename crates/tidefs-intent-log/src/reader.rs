@@ -102,113 +102,82 @@ impl IntentLogReader {
             Err(_) => return SegmentReadResult::Corrupt,
         };
 
-        if header.record_count == 0 {
+        let mut scan = Self::scan_records(&data[SEGMENT_HEADER_SIZE..], header.record_count);
+        if scan.records.is_empty() {
+            return SegmentReadResult::Corrupt;
+        }
+        let footer_bytes = &data[SEGMENT_HEADER_SIZE + scan.consumed_bytes..];
+        if let Ok(Some(footer)) = SegmentFooter::try_decode(footer_bytes) {
+            // Checksums authenticate the pieces individually. A seal must also
+            // bind the sequence and exact span of every decoded record.
+            let index = &footer.record_index;
+            if footer.encoded_len() != footer_bytes.len()
+                || scan.records.len() != header.record_count as usize
+                || index.len() != scan.records.len()
+                || index.first().map(|e| e.lsn) != Some(header.segment_lsn_start)
+                || index.last().map(|e| e.lsn) != Some(header.segment_lsn_end)
+                || index.windows(2).any(|p| p[0].lsn >= p[1].lsn)
+            {
+                return SegmentReadResult::Corrupt;
+            }
+            let mut offset = SEGMENT_HEADER_SIZE as u64;
+            for ((record, length), entry) in scan.records.iter_mut().zip(scan.lengths).zip(index) {
+                if entry.offset != offset || u64::from(entry.length) != length as u64 {
+                    return SegmentReadResult::Corrupt;
+                }
+                record.lsn = entry.lsn;
+                offset += length as u64;
+            }
             return SegmentReadResult::Complete {
                 header,
-                records: Vec::new(),
-                footer: SegmentFooter {
-                    record_index: Vec::new(),
-                },
+                records: scan.records,
+                footer,
             };
         }
 
-        // Step 2: scan records from start of payload area
-        let payload_start = SEGMENT_HEADER_SIZE;
-        let records_data = &data[payload_start..];
-
-        let record_results = Self::scan_records(records_data, header.record_count);
-
-        // Step 3: try to read footer after the last consumed byte
-        let after_records = payload_start + record_results.consumed_bytes;
-
-        if record_results.valid_records.is_empty() {
+        // A missing footer leaves only positional LSNs. Compacted segments
+        // may have gaps, so infer positions only for a contiguous range.
+        if header
+            .segment_lsn_start
+            .checked_add(u64::from(header.record_count - 1))
+            != Some(header.segment_lsn_end)
+        {
             return SegmentReadResult::Corrupt;
         }
-
-        match SegmentFooter::try_decode(&data[after_records..]) {
-            Ok(Some(footer)) => {
-                // Fully committed segment
-                // Remap LSNs from footer record_index for cross-segment consistency.
-                let mut records = record_results.valid_records;
-                for (j, entry) in footer.record_index.iter().enumerate() {
-                    if j < records.len() {
-                        records[j].lsn = entry.lsn;
-                    }
-                }
-                SegmentReadResult::Complete {
-                    header,
-                    records,
-                    footer,
-                }
-            }
-            Ok(None) => {
-                // Truncated: no valid footer
-                // Remap LSNs from header segment_lsn_start for partial replay.
-                let mut valid_records = record_results.valid_records;
-                for (j, rec) in valid_records.iter_mut().enumerate() {
-                    rec.lsn = header.segment_lsn_start + j as u64;
-                }
-                SegmentReadResult::Truncated {
-                    header,
-                    valid_records,
-                }
-            }
-            Err(_) => {
-                // Footer corrupt
-                // Remap LSNs from header segment_lsn_start for partial replay.
-                let mut valid_records = record_results.valid_records;
-                for (j, rec) in valid_records.iter_mut().enumerate() {
-                    rec.lsn = header.segment_lsn_start + j as u64;
-                }
-                SegmentReadResult::Truncated {
-                    header,
-                    valid_records,
-                }
-            }
+        for (i, record) in scan.records.iter_mut().enumerate() {
+            record.lsn = header.segment_lsn_start + i as u64;
+        }
+        SegmentReadResult::Truncated {
+            header,
+            valid_records: scan.records,
         }
     }
 
-    /// Scan records from the payload area, stopping when `expected_count`
-    /// records are found or when a record can no longer be decoded.
+    /// Scan physical record spans, stopping at an invalid or incomplete entry.
     fn scan_records(data: &[u8], expected_count: u32) -> RecordScanResult {
-        let mut valid_records = Vec::with_capacity(expected_count as usize);
-        let mut consumed_bytes: usize = 0;
-
-        for i in 0..expected_count as usize {
-            let remaining = &data[consumed_bytes..];
-            match try_decode_record_entry(remaining) {
-                Ok((0, _, _)) => {
-                    // Truncated mid-record: stop
-                    break;
-                }
-                Ok((record_type, payload, entry_size)) => {
-                    // Decode the IntentLogRecord from payload
-                    match IntentLogRecord::decode(&payload) {
-                        Ok(record) => {
-                            valid_records.push(SegmentRecord {
-                                lsn: i as u64, // base LSN; caller can remap
-                                record_type,
-                                record,
-                            });
-                            consumed_bytes += entry_size;
-                        }
-                        Err(_) => {
-                            // Payload doesn't decode as a valid record
-                            break;
-                        }
-                    }
-                }
-                Err(_) => {
-                    // Checksum mismatch
-                    break;
-                }
+        let mut scan = RecordScanResult::default();
+        // Do not allocate based on the record count before inspecting the bytes.
+        for _ in 0..expected_count {
+            let Ok((record_type, payload, length)) =
+                try_decode_record_entry(&data[scan.consumed_bytes..])
+            else {
+                break;
+            };
+            if record_type == 0 || payload.first() != Some(&record_type) {
+                break;
             }
+            let Ok(record) = IntentLogRecord::decode(&payload) else {
+                break;
+            };
+            scan.records.push(SegmentRecord {
+                lsn: 0,
+                record_type,
+                record,
+            });
+            scan.lengths.push(length);
+            scan.consumed_bytes += length;
         }
-
-        RecordScanResult {
-            valid_records,
-            consumed_bytes,
-        }
+        scan
     }
 
     /// Read a segment and return only records whose LSN is strictly greater
@@ -297,8 +266,10 @@ impl IntentLogReader {
     }
 }
 
+#[derive(Default)]
 struct RecordScanResult {
-    valid_records: Vec<SegmentRecord>,
+    records: Vec<SegmentRecord>,
+    lengths: Vec<usize>,
     consumed_bytes: usize,
 }
 
@@ -340,6 +311,76 @@ mod tests {
                 assert_eq!(records[2].lsn, 2);
             }
             _ => panic!("expected Complete, got {result:?}"),
+        }
+    }
+
+    #[test]
+    fn checksummed_index_cannot_rename_or_reorder_records() {
+        let mut writer = IntentLogWriter::new(1024 * 1024);
+        for lsn in [10, 12, 14] {
+            writer.append_frame(&make_frame(lsn, lsn + 100)).unwrap();
+        }
+        let sealed = writer.finish().unwrap().unwrap();
+        let SegmentReadResult::Complete {
+            header,
+            records,
+            footer,
+        } = IntentLogReader::read_segment(&sealed)
+        else {
+            panic!("writer must produce a sealed segment");
+        };
+        assert_eq!(
+            records.iter().map(|r| r.lsn).collect::<Vec<_>>(),
+            [10, 12, 14]
+        );
+        let payload_end = sealed.len() - footer.encoded_len();
+        for (case, modify) in [
+            (
+                "misplaced record",
+                (|f: &mut SegmentFooter| f.record_index[1].offset += 1) as fn(&mut SegmentFooter),
+            ),
+            ("wrong length", |f| f.record_index[1].length -= 1),
+            ("duplicate serial", |f| {
+                f.record_index[1].lsn = f.record_index[0].lsn
+            }),
+            ("wrong start", |f| f.record_index[0].lsn -= 1),
+            ("wrong end", |f| f.record_index[2].lsn += 1),
+            ("missing entry", |f| {
+                f.record_index.pop();
+            }),
+        ] {
+            let mut changed = footer.clone();
+            modify(&mut changed);
+            let mut image = sealed[..payload_end].to_vec();
+            image.extend(changed.encode());
+            assert!(
+                matches!(
+                    IntentLogReader::read_segment(&image),
+                    SegmentReadResult::Corrupt
+                ),
+                "{case}"
+            );
+        }
+        for case in ["wrong count", "trailing bytes", "header only"] {
+            let mut image = sealed.clone();
+            let mut changed = header.clone();
+            match case {
+                "wrong count" => changed.record_count += 1,
+                "trailing bytes" => image.push(0),
+                "header only" => {
+                    changed.record_count = 0;
+                    image.truncate(SEGMENT_HEADER_SIZE);
+                }
+                _ => unreachable!(),
+            }
+            image[..SEGMENT_HEADER_SIZE].copy_from_slice(&changed.encode());
+            assert!(
+                matches!(
+                    IntentLogReader::read_segment(&image),
+                    SegmentReadResult::Corrupt
+                ),
+                "{case}"
+            );
         }
     }
 
