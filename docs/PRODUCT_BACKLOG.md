@@ -688,6 +688,9 @@ runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused engine type parameter from
+`ConnectionManager`. Keep connection lifecycle and membership teardown.
+
 Removed the test-only path dispatch for local filesystem xattrs. The tests
 now exercise inode dispatch. The public path APIs are unchanged.
 
