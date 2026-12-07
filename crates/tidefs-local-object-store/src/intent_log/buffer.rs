@@ -564,6 +564,37 @@ mod tests {
     }
 
     #[test]
+    fn full_open_region_remains_identical_until_closed_or_aborted() {
+        let begin = IntentLogRecord::TxBegin { cg_id: 1 };
+        let commit = IntentLogRecord::TxCommit { cg_id: 1 };
+        let payload = test_write(1, &[0xA5; 64]);
+        let capacity = begin.encode().len() + payload.encode().len() + commit.encode().len();
+        let mut log = InMemoryIntentLog::new(capacity);
+        log.append(begin.clone()).unwrap();
+        log.append(payload.clone()).unwrap();
+        for _ in 0..32 {
+            assert!(log.append(payload.clone()).is_err());
+            assert_eq!(log.record_count(), 2);
+            assert_eq!(log.terminal_records, 0);
+        }
+        log.append(commit.clone()).unwrap();
+        assert_eq!(log.terminal_records, 1);
+        assert_eq!(
+            log.flush_committed().unwrap(),
+            vec![begin.encode(), payload.encode(), commit.encode()]
+        );
+        assert_eq!(log.terminal_records, 0);
+        assert_eq!(log.stored_bytes(), 0);
+
+        log.append(begin.clone()).unwrap();
+        log.append(payload.clone()).unwrap();
+        log.append(IntentLogRecord::TxAbort { cg_id: 1 }).unwrap();
+        assert!(log.flush_committed().is_none());
+        assert!(log.is_empty());
+        assert_eq!(log.terminal_records, 0);
+    }
+
+    #[test]
     fn append_auto_flushes_to_make_room() {
         let begin = IntentLogRecord::TxBegin { cg_id: 1 };
         let begin_bytes = begin.encode().len();
