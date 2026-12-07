@@ -10,7 +10,7 @@ use tidefs_types_vfs_core::InodeId;
 
 use crate::error::FileSystemError;
 use crate::helpers::parse_absolute_path;
-use crate::recovery::{load_state_from_transaction_pool, root_commit_from_summary};
+use crate::recovery::{load_state_from_transaction_pool_for_dataset, root_commit_from_summary};
 use crate::types::{CommittedRootSummary, SnapshotSummary};
 use crate::vfs_engine_impl::VfsLocalFileSystem;
 use crate::{FileSystemState, LocalFileSystem, LocalFileSystemOpenConfig, Result};
@@ -205,8 +205,9 @@ impl LocalFileSystem {
         let snapshot = self.snapshot_summary(snapshot_name)?;
         let exported_root = snapshot.source_root.clone();
         let root = root_commit_from_summary(&exported_root);
-        let exported_state = load_state_from_transaction_pool(
+        let exported_state = load_state_from_transaction_pool_for_dataset(
             self.store.pool(),
+            self.object_keyspace().dataset_id(),
             &root,
             self.root_authentication_key,
         )?;
@@ -358,6 +359,52 @@ mod tests {
         )
         .expect("extract absolute path");
         assert_eq!(absolute, b"snapshot payload");
+    }
+
+    #[test]
+    fn named_snapshot_extract_reads_only_its_source_dataset_after_reopen() {
+        use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
+
+        let dir = tempfile::tempdir().unwrap();
+        let datasets = [("alpha", 1u8), ("beta", 2u8)];
+        let open = |name| {
+            LocalFileSystem::open_named_pool_filesystem_dataset_with_allocator_policy_and_root_authentication_key(
+                dir.path(), "tidefs", Default::default(), name, open_config(),
+            ).unwrap()
+        };
+        let mut pool = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+            dir.path(),
+            open_config(),
+        )
+        .unwrap();
+        for (name, tag) in datasets {
+            pool.create_filesystem_dataset(
+                name,
+                DatasetId::from_bytes([tag; 16]),
+                Vec::new(),
+                DatasetFlags::default_create(),
+                SyncGuarantee::Local,
+            )
+            .unwrap();
+        }
+        drop(pool);
+        for (name, tag) in datasets {
+            let mut fs = open(name);
+            fs.create_file("/marker", 0o644).unwrap();
+            fs.write_file("/marker", 0, &[tag; 4096]).unwrap();
+            fs.create_snapshot("hold").unwrap();
+            fs.write_file("/marker", 0, &[tag + 2; 4096]).unwrap();
+            fs.sync_all().unwrap();
+        }
+        for (name, tag) in datasets {
+            let mut fs = open(name);
+            assert_eq!(
+                fs.extract_snapshot_file_from_open_pool("hold", "/marker")
+                    .unwrap(),
+                [tag; 4096]
+            );
+            assert_eq!(fs.read_file("/marker").unwrap(), [tag + 2; 4096]);
+        }
     }
 
     #[test]
