@@ -2,13 +2,16 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(fuser_libfuse2)");
     println!("cargo:rustc-check-cfg=cfg(fuser_libfuse3)");
 
-    #[cfg(all(not(feature = "libfuse"), not(target_os = "linux")))]
-    panic!("Building without libfuse is only supported on Linux");
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").expect("Cargo target OS");
+    #[cfg(not(feature = "libfuse"))]
+    assert_eq!(
+        target_os, "linux",
+        "Building without libfuse requires a Linux target"
+    );
 
     #[cfg(feature = "libfuse")]
     {
-        #[cfg(target_os = "macos")]
-        {
+        if target_os == "macos" {
             if pkg_config::Config::new()
                 .atleast_version("2.6.0")
                 .probe("fuse") // for macFUSE 4.x
@@ -24,9 +27,7 @@ fn main() {
                     .expect("Failed to find osxfuse via pkg-config");
                 println!("cargo:rustc-cfg=fuser_libfuse2");
             }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
+        } else {
             // First try to link with libfuse3
             if pkg_config::Config::new()
                 .atleast_version("3.0.0")

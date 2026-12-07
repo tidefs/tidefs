@@ -49,6 +49,7 @@
             cc -O2 -Wall ${./scripts/tidefs-mmap-workload.c} -o "$out/bin/tidefs-mmap-workload"
           '';
           xfstests = pkgs.xfstests.overrideAttrs (old: {
+            nativeBuildInputs = (old.nativeBuildInputs or []) ++ [ pkgs.ocaml ];
             buildInputs = (old.buildInputs or []) ++ [ pkgs.gdbm ];
             NIX_CFLAGS_COMPILE = (old.NIX_CFLAGS_COMPILE or "") + " -std=gnu99 -Wno-error=incompatible-pointer-types";
             src = pkgs.applyPatches {
@@ -56,9 +57,75 @@
               patches = [ (pkgs.fetchpatch {
                 url = "https://github.com/kdave/xfstests/commit/d9323ad7a05e2705fbd31d5e7c6031bba23b1706.diff";
                 hash = "sha256-gsDeo4c577KtukZLgbJDw9sfbhcuI1vdedK6GECVVow=";
-              }) ];
+              }) ./nix/vm/xfstests-atime-capture.patch ./nix/vm/xfstests-symlinks-capture.patch ./nix/vm/xfstests-permname-capture.patch ./nix/vm/xfstests-nametest-capture.patch ./nix/vm/xfstests-zerorange-capture.patch ./nix/vm/xfstests-extentmap-capture.patch ./nix/vm/xfstests-dbrecords-capture.patch ./nix/vm/xfstests-dirstress-capture.patch ./nix/vm/xfstests-collapse-capture.patch ./nix/vm/xfstests-fsstress-capture.patch ./nix/vm/xfstests-companion.patch ];
             };
+            postPatch = (old.postPatch or "") + ''
+              cp ${./nix/vm/xfstests-fsstress-observer.h} ltp/tidefs-fsstress-observer.h
+              bash ${./proofs/xfstests/test_nametest_namespace.sh} "$PWD"
+            '';
             postInstall = (old.postInstall or "") + ''
+              helpers="$out/lib/xfstests/src"
+              bash ${./proofs/xfstests/test_nametest_writer.sh} "$helpers/nametest"
+              cp ${./proofs/xfstests/copy_chain.ml} copy_chain.ml
+              cp ${./proofs/xfstests/observe_copies.ml} observe_copies.ml
+              ocamlopt -I +unix -o "$helpers/tidefs-observe-copies" unix.cmxa copy_chain.ml observe_copies.ml
+              cp ${./proofs/xfstests/oracle.ml} oracle.ml
+              cp ${./proofs/xfstests/observe_links.ml} observe_links.ml
+              ocamlopt -I +unix -o "$helpers/tidefs-observe-links" unix.cmxa oracle.ml observe_links.ml
+              install -m755 ${./scripts/xfstests-companion} "$helpers/tidefs-check-companion"
+              install -m755 ${./proofs/xfstests/observe_tmpfile.py} "$helpers/tidefs-observe-tmpfile"
+              substituteInPlace "$helpers/tidefs-observe-tmpfile" --replace-fail '/usr/bin/env python3' '${pkgs.python3}/bin/python3'
+              cp ${./proofs/xfstests/tmpfile.trace} "$helpers/tmpfile.trace"
+              cp ${./proofs/xfstests/atime_oracle.ml} atime_oracle.ml
+              cp ${./proofs/xfstests/check_atime.ml} check_atime.ml
+              install -m755 ${./proofs/xfstests/mount_witness.py} "$helpers/mount_witness.py"
+              substituteInPlace "$helpers/mount_witness.py" --replace-fail '/usr/bin/env python3' '${pkgs.python3}/bin/python3'
+              install -m755 ${./proofs/xfstests/observe_atime.py} "$helpers/tidefs-observe-atime"
+              substituteInPlace "$helpers/tidefs-observe-atime" --replace-fail '/usr/bin/env python3' '${pkgs.python3}/bin/python3'
+              ocamlopt -o "$out/lib/xfstests/src/tidefs-check-atime" atime_oracle.ml check_atime.ml
+              ${pkgs.python3}/bin/python3 ${./proofs/xfstests/test_atime.py} "$helpers/tidefs-check-atime" "$out/lib/xfstests"
+              cp ${./proofs/xfstests/symlink_oracle.ml} symlink_oracle.ml
+              cp ${./proofs/xfstests/check_symlinks.ml} check_symlinks.ml
+              ocamlopt -I +unix -o "$out/lib/xfstests/src/tidefs-check-symlinks" unix.cmxa symlink_oracle.ml check_symlinks.ml
+              cp ${./proofs/xfstests/permname_oracle.ml} permname_oracle.ml
+              cp ${./proofs/xfstests/check_permname.ml} check_permname.ml
+              ocamlopt -I +unix -o "$out/lib/xfstests/src/tidefs-check-permname" unix.cmxa permname_oracle.ml check_permname.ml
+              cp ${./proofs/xfstests/nametest_oracle.ml} nametest_oracle.ml
+              cp ${./proofs/xfstests/check_nametest.ml} check_nametest.ml
+              cc -O2 -fwrapv ${./proofs/xfstests/nametest_plan.c} lib/random.c -o nametest-plan
+              ./nametest-plan > 007.choices
+              echo '4d0dc466c7fc905da78e84652b894af84b7234371a92b5b5e9bab4103e82cb94  007.choices' | sha256sum -c -
+              install -m644 007.choices "$out/lib/xfstests/tests/generic/007.choices"
+              ocamlopt -o "$out/lib/xfstests/src/tidefs-check-nametest" nametest_oracle.ml check_nametest.ml
+              cp ${./proofs/xfstests/zerorange_oracle.ml} zerorange_oracle.ml
+              cp ${./proofs/xfstests/fallocate_receipt.ml} fallocate_receipt.ml
+              cp ${./proofs/xfstests/check_zerorange.ml} check_zerorange.ml
+              cp ${./proofs/xfstests/zerorange_identity.c} zerorange_identity.c
+              cp ${./proofs/xfstests/zerorange_identity.h} zerorange_identity.h
+              ocamlopt -I +unix -o "$out/lib/xfstests/src/tidefs-check-zerorange" unix.cmxa zerorange_identity.c fallocate_receipt.ml zerorange_oracle.ml check_zerorange.ml
+              install -m755 ${pkgs.strace}/bin/strace "$helpers/tidefs-strace"
+              ${pkgs.python3}/bin/python3 ${./proofs/xfstests/test_zerorange.py} --replay "$helpers/tidefs-check-zerorange" "$out/lib/xfstests"
+              cp ${./proofs/xfstests/extentmap_oracle.ml} extentmap_oracle.ml
+              cp ${./proofs/xfstests/check_extentmap.ml} check_extentmap.ml
+              install -m755 ${./proofs/xfstests/capture_extentmap.py} "$helpers/tidefs-capture-extentmap"
+              substituteInPlace "$helpers/tidefs-capture-extentmap" --replace-fail '/usr/bin/env python3' '${pkgs.python3}/bin/python3'
+              ocamlopt -o "$out/lib/xfstests/src/tidefs-check-extentmap" extentmap_oracle.ml check_extentmap.ml
+              ${pkgs.python3}/bin/python3 ${./proofs/xfstests/test_extentmap.py} "$helpers/tidefs-check-extentmap" "$out/lib/xfstests"
+              cp ${./proofs/xfstests/dbrecords_oracle.ml} dbrecords_oracle.ml
+              cp ${./proofs/xfstests/check_dbrecords.ml} check_dbrecords.ml
+              ocamlopt -o "$out/lib/xfstests/src/tidefs-check-dbrecords" dbrecords_oracle.ml check_dbrecords.ml
+              cp ${./proofs/xfstests/dirstress_oracle.ml} dirstress_oracle.ml
+              cp ${./proofs/xfstests/check_dirstress.ml} check_dirstress.ml
+              ocamlopt -o "$out/lib/xfstests/src/tidefs-check-dirstress" dirstress_oracle.ml check_dirstress.ml
+              cp ${./proofs/xfstests/collapse_oracle.ml} collapse_oracle.ml
+              cp ${./proofs/xfstests/check_collapse.ml} check_collapse.ml
+              install -m755 ${./proofs/xfstests/capture_collapse.py} "$helpers/tidefs-capture-collapse"
+              substituteInPlace "$helpers/tidefs-capture-collapse" --replace-fail '/usr/bin/env python3' '${pkgs.python3}/bin/python3'
+              ocamlopt -I +unix -o "$out/lib/xfstests/src/tidefs-check-collapse" unix.cmxa fallocate_receipt.ml collapse_oracle.ml check_collapse.ml
+              ${pkgs.python3}/bin/python3 ${./proofs/xfstests/test_collapse.py} "$helpers/tidefs-check-collapse" "$out/lib/xfstests"
+              cp ${./proofs/xfstests/fsstress_oracle.ml} fsstress_oracle.ml
+              cp ${./proofs/xfstests/check_fsstress.ml} check_fsstress.ml
+              ocamlopt -o "$out/lib/xfstests/src/tidefs-check-fsstress" fsstress_oracle.ml check_fsstress.ml
               substituteInPlace "$out/bin/xfstests-check" \
                 --replace-fail "  ln -s $out/lib/xfstests/\$f \$f" "  if [ \"\$f\" = tests ] || [ \"\$f\" = common ]; then
                 cp -R --no-preserve=mode,ownership $out/lib/xfstests/\$f \$f
@@ -2953,8 +3020,7 @@ EOF
           };
 
           kernelTruncateFallocateValidation = import ./nix/vm/kernel-truncate-fallocate-validation.nix {
-            inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit pkgs k7VfsXfstestsValidation;
           };
 
           fuseExtentValidation = import ./nix/vm/fuse-extent-validation.nix {

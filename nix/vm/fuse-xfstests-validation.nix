@@ -241,6 +241,10 @@ if false; then
         exit 2
       fi
     done
+    if [ ! -f "$XFSTESTS_BIN" ] || [ ! -x "$XFSTESTS_BIN" ] || [ ! -d "$XFSTESTS_LIB" ]; then
+      echo "ERROR: incomplete xfstests package: need $XFSTESTS_BIN and $XFSTESTS_LIB" >&2
+      exit 2
+    fi
 
     echo "=== TideFS FUSE xfstests Validation ==="
     echo "  Kernel:    $KERNEL_IMG"
@@ -399,6 +403,7 @@ if false; then
 
     # ── Populate initrd ────────────────────────────────────────────────
 
+    cp ${../../scripts/xfstests-single-pass.awk} "$RUN_DIR/etc/xfstests-single-pass.awk"
     cp "$BUSYBOX" "$RUN_DIR/bin/busybox"
     chmod +x "$RUN_DIR/bin/busybox"
     for applet in sh ls cat echo mount grep insmod rmmod dmesg sleep poweroff \
@@ -436,17 +441,14 @@ mount_slow_request_diagnostics="''${TIDEFS_FUSE_SLOW_REQUEST_DIAGNOSTICS:-1}"
 mount_slow_request_ms="''${TIDEFS_FUSE_SLOW_REQUEST_MS:-1000}"
 mount_slow_request_report_ms="''${TIDEFS_FUSE_SLOW_REQUEST_REPORT_MS:-5000}"
 merge_mount_opts() {
-    old_ifs="$IFS"
-    IFS=,
-    for opt in $1; do
+    # MountOptions::parse takes the last option in each family. Pass supported
+    # options in order, without expanding unknown tokens as filename patterns.
+    remaining="$1,"
+    while [ -n "$remaining" ]; do
+        opt="''${remaining%%,*}"
+        remaining="''${remaining#*,}"
         case "$opt" in
-            atime|strictatime|relatime|noatime)
-                mount_opts="$opt"
-                ;;
-            nodiratime|diratime)
-                mount_opts="$mount_opts,$opt"
-                ;;
-            sync|async|allow_other|noallow_other|dev|nodev)
+            atime|strictatime|relatime|noatime|nodiratime|diratime|sync|async|allow_other|noallow_other|dev|nodev)
                 mount_opts="$mount_opts,$opt"
                 ;;
             ro)
@@ -457,7 +459,6 @@ merge_mount_opts() {
                 ;;
         esac
     done
-    IFS="$old_ifs"
 }
 if [ "$#" -ge 2 ] && [ "''${2#/}" != "$2" ]; then
     dev="$1"
@@ -494,8 +495,30 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 [ -z "$mnt" ] && exit 1
-mkdir -p "$mnt" 2>/dev/null || true
-if mountpoint -q "$mnt" 2>/dev/null; then exit 0; fi
+mkdir -p "$mnt" || exit 1
+# The generated guest mountpoints and source labels contain no whitespace.
+# A cycle mount requests a fresh owner, even when the previous source matches.
+check_mount_state() {
+    awk -v target="$mnt" -v source="$dev" -v want="$1" '
+        function mode(opts,    ro,rw) {
+            ro = opts ~ /(^|,)ro(,|$)/; rw = opts ~ /(^|,)rw(,|$)/
+            return ro == rw ? "" : (ro ? "ro" : "rw")
+        }
+        NF < 10 || $(NF-3) != "-" { bad = 1; next }
+        $5 == target {
+            seen++
+            if ($4 != "/" || $(NF-2) != "fuse" || $(NF-1) != source) next
+            view = mode($6); sb = mode($NF)
+            if (view == "" || sb == "") next
+            if ((view == "ro" || sb == "ro" ? "ro" : "rw") == want) matched++
+        }
+        END { exit !(NR && !bad && (want == "vacant" ? seen == 0 : seen == 1 && matched == 1)) }
+    ' /proc/self/mountinfo
+}
+if ! check_mount_state vacant; then
+    echo "tidefs-preview: cannot confirm vacant mountpoint: $mnt" >&2
+    exit 1
+fi
 AUTH="000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 store_tag=$(printf '%s' "$dev" | tr -dc 'A-Za-z0-9._-' | head -c 48)
 [ -n "$store_tag" ] || store_tag=tidefs
@@ -553,10 +576,12 @@ report_mount_failure() {
     echo "--- tidefs mount log: $mount_log ---" >&2
     tail -120 "$mount_log" >&2 2>/dev/null || true
 }
+requested_mode=rw
+[ -z "$mount_read_only" ] || requested_mode=ro
 for i in $(seq 30); do
     if grep -q "Mounted TideFS" "$mount_log" 2>/dev/null; then
-        if ! mountpoint -q "$mnt" 2>/dev/null; then
-            report_mount_failure "mount owner reported ready but mountpoint is missing"
+        if ! kill -0 "$mount_pid" 2>/dev/null || ! check_mount_state "$requested_mode"; then
+            report_mount_failure "no live owner with the expected $requested_mode FUSE mount after readiness"
             exit 1
         fi
         echo "tidefs-preview: mounted after $i seconds" >> "$helper_log"
@@ -661,22 +686,63 @@ MOUNTHELPER
     fi
 
     # ── Copy xfstests lib ─────────────────────────────────────────────
-    if [ -d "$XFSTESTS_LIB" ]; then
-      ensure_run_dir "$RUN_DIR/$XFSTESTS_LIB"
-      cp -R --preserve=mode --no-preserve=ownership "$XFSTESTS_LIB"/. "$RUN_DIR/$XFSTESTS_LIB/" 2>/dev/null || true
-      find "$RUN_DIR/$XFSTESTS_LIB" -type d -exec chmod u+w {} + 2>/dev/null || true
-      echo "  Collecting xfstests helper library dependencies..."
-      for helper_root in "$XFSTESTS_LIB/src" "$XFSTESTS_LIB/ltp"; do
-        [ -d "$helper_root" ] || continue
-        find "$helper_root" -maxdepth 2 -type f -perm -0100 -print 2>/dev/null | while read -r helper; do
-          ldd_runtime_paths "$helper" | while read -r lib; do
-            [ -f "$lib" ] || continue
-            copy_nix_store_file "$lib" 0 2>/dev/null || true
-            cp -f "$lib" "$RUN_DIR/usr/lib/" 2>/dev/null || true
-          done
+    staged_suite="$RUN_DIR/$XFSTESTS_LIB"
+    ensure_run_dir "$staged_suite"
+    if ! cp -R --preserve=mode --no-preserve=ownership "$XFSTESTS_LIB"/. "$staged_suite/"; then
+      echo "ERROR: could not stage xfstests package in $staged_suite; no guest started" >&2
+      exit 2
+    fi
+    find "$staged_suite" -type d -exec chmod u+w {} +
+    required_exes=(check)
+    need_python_observer=0
+    for row in $TEST_LIST; do
+      case "$row" in
+        generic/003)
+          need_python_observer=1
+          required_exes+=(tests/generic/003 src/tidefs-observe-atime src/tidefs-check-atime src/mount_witness.py)
+          refs=(tests/generic/003.out) ;;
+        generic/004) need_python_observer=1; continue ;;
+        generic/007)
+          required_exes+=(tests/generic/007 src/nametest src/tidefs-check-nametest)
+          refs=(tests/generic/007.out tests/generic/007.choices) ;;
+        generic/008)
+          need_python_observer=1
+          required_exes+=(tests/generic/008 src/tidefs-strace src/tidefs-check-zerorange src/mount_witness.py)
+          refs=(tests/generic/008.out) ;;
+        generic/009)
+          need_python_observer=1
+          required_exes+=(tests/generic/009 src/tidefs-capture-extentmap src/tidefs-check-extentmap src/mount_witness.py)
+          refs=(tests/generic/009.out) ;;
+        generic/012)
+          need_python_observer=1
+          required_exes+=(tests/generic/012 src/tidefs-strace src/tidefs-capture-collapse src/tidefs-check-collapse src/mount_witness.py)
+          refs=(tests/generic/012.out) ;;
+        *) continue ;;
+      esac
+      for ref in "''${refs[@]}"; do
+        if [ ! -f "$staged_suite/$ref" ] || [ ! -s "$staged_suite/$ref" ]; then
+          echo "ERROR: staged xfstests package lacks $ref" >&2
+          exit 2
+        fi
+      done
+    done
+    for exe in "''${required_exes[@]}"; do
+      if [ ! -f "$staged_suite/$exe" ] || [ ! -s "$staged_suite/$exe" ] || [ ! -x "$staged_suite/$exe" ]; then
+        echo "ERROR: staged xfstests package lacks executable $exe" >&2
+        exit 2
+      fi
+    done
+    echo "  Collecting xfstests helper library dependencies..."
+    for helper_root in "$XFSTESTS_LIB/src" "$XFSTESTS_LIB/ltp"; do
+      [ -d "$helper_root" ] || continue
+      find "$helper_root" -maxdepth 2 -type f -perm -0100 -print 2>/dev/null | while read -r helper; do
+        ldd_runtime_paths "$helper" | while read -r lib; do
+          [ -f "$lib" ] || continue
+          copy_nix_store_file "$lib" 0 2>/dev/null || true
+          cp -f "$lib" "$RUN_DIR/usr/lib/" 2>/dev/null || true
         done
       done
-    fi
+    done
 
     # ── Create custom xfstests-check wrapper ──────────────────────────
     if [ -f "$XFSTESTS_BIN" ]; then
@@ -788,20 +854,25 @@ done
 if [ "$is_fuse" = "1" ]; then
     dev=""
     mnt=""
-    opts_args=""
+    # Normalize mount's spellings into one ordered -o list. The helper,
+    # not this wrapper, decides which options to use and which wins.
+    opts=""
     while [ "$#" -gt 0 ]; do
         case "$1" in
             -t) shift 2 ;;
-            -o)
+            -o|--options)
                 shift
                 [ "$#" -gt 0 ] || exit 1
-                opts_args="$opts_args -o $1"
+                opts="$opts,$1"
                 shift
                 ;;
             -o*)
-                opts_args="$opts_args $1"
+                opts="$opts,''${1#-o}"
                 shift
                 ;;
+            --options=*) opts="$opts,''${1#*=}"; shift ;;
+            -r|--read-only) opts="$opts,ro"; shift ;;
+            -w|--read-write|--rw) opts="$opts,rw"; shift ;;
             -*) shift ;;
             *)
                 if [ -z "$dev" ]; then
@@ -814,7 +885,7 @@ if [ "$is_fuse" = "1" ]; then
         esac
     done
     [ -n "$dev" ] && [ -n "$mnt" ] || exit 1
-    exec /bin/tidefs-preview "$dev" "$mnt" $opts_args
+    exec /bin/tidefs-preview "$dev" "$mnt" -o "$opts"
 fi
 
 exec /bin/mount.real "$@"
@@ -883,6 +954,7 @@ UMOUNTWRAP
     copy_runtime_binary "$TIMEOUT_BIN" timeout
     copy_runtime_binary "$MV_BIN" mv
     copy_runtime_binary "$RM_BIN" rm
+    copy_runtime_binary "${pkgs.coreutils}/bin/stat" stat
     copy_runtime_binary "$TRUNCATE_BIN" truncate
     copy_runtime_binary "$MD5SUM_BIN" md5sum
     copy_runtime_binary "$CHMOD_BIN" chmod
@@ -954,11 +1026,12 @@ BLOCKED=0
 SKIPPED=0
 UNSUPPORTED=0
 
-pass()    { echo "PASS: $1"; PASSED=$((PASSED + 1)); }
-fail()    { echo "FAIL: $1 -- $2"; FAILED=$((FAILED + 1)); }
-blocked() { echo "BLOCKED: $1 -- $2"; BLOCKED=$((BLOCKED + 1)); }
-skip()    { echo "SKIP: $1 -- $2"; SKIPPED=$((SKIPPED + 1)); }
-unsupported() { echo "UNSUPPORTED: $1 -- $2"; UNSUPPORTED=$((UNSUPPORTED + 1)); }
+# Start records on a new serial line even after unterminated test output.
+pass()    { printf '\nTIDEFS-ROW PASS: %s\n' "$1"; PASSED=$((PASSED + 1)); }
+fail()    { printf '\nTIDEFS-ROW FAIL: %s -- %s\n' "$1" "$2"; FAILED=$((FAILED + 1)); }
+blocked() { printf '\nTIDEFS-ROW BLOCKED: %s -- %s\n' "$1" "$2"; BLOCKED=$((BLOCKED + 1)); }
+skip()    { printf '\nTIDEFS-ROW SKIP: %s -- %s\n' "$1" "$2"; SKIPPED=$((SKIPPED + 1)); }
+unsupported() { printf '\nTIDEFS-ROW UNSUPPORTED: %s -- %s\n' "$1" "$2"; UNSUPPORTED=$((UNSUPPORTED + 1)); }
 classify_notrun() {
     reason_lc=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
     case "$reason_lc" in
@@ -1145,6 +1218,7 @@ echo ""
 echo "--- Phase 1: Mount TideFS FUSE ---"
 
 MOUNT_OWNER_PID=""
+ROW_CLEANUP_FAILED=0
 MOUNTED=0
 if [ "$FUSE_READY" -eq 1 ]; then
     mkdir -p "$MNT"
@@ -1252,6 +1326,7 @@ elif [ "$MOUNTED" -eq 1 ] && [ -x /bin/xfstests-check ]; then
     # Run xfstests with FUSE type
     # xfstests-check uses environment variables for configuration
     export FSTYP="fuse"
+    export TIDEFS_CAPTURE_COMPANION=1 TIDEFS_CAPTURE_ATIME=1 TIDEFS_CAPTURE_SYMLINKS=1 TIDEFS_CAPTURE_PERMNAME=1 TIDEFS_CAPTURE_NAMETEST=1 TIDEFS_CAPTURE_ZERORANGE=1 TIDEFS_CAPTURE_EXTENTMAP=1 TIDEFS_CAPTURE_DBRECORDS=1 TIDEFS_CAPTURE_DIRSTRESS=1 TIDEFS_CAPTURE_COLLAPSE=1 TIDEFS_CAPTURE_FSSTRESS=1
     export TEST_DEV="tidefs-xfstests-test"
     export TEST_DIR="$MNT/xfstests-test"
     export SCRATCH_DEV="tidefs-xfstests-scratch"
@@ -1272,92 +1347,75 @@ elif [ "$MOUNTED" -eq 1 ] && [ -x /bin/xfstests-check ]; then
     ACTIVE_XFSTESTS_PGID=""
 
     cleanup_xfstests_test() {
-        cleanup_tidefs_store() {
-            store_tag=$(printf '%s' "$1" | tr -dc 'A-Za-z0-9._-' | head -c 48)
-            [ -n "$store_tag" ] || store_tag=tidefs
-            rm -rf "/store/tidefs-store-$store_tag" "/store/tidefs-store-$store_tag-"* 2>/dev/null || true
+        # Classify only the exact row mount. Never traverse a nested mount,
+        # detach another source, or delete a store still mounted elsewhere.
+        row_mount_state() {
+            awk -v target="$1" -v source="$2" -v parent="$MNT" -v disk="$STORE_DEV" -v results="$RESULT_BASE" '
+                BEGIN { store = "/store/tidefs-store-" source }
+                NF < 10 || $(NF-3) != "-" { bad = 1; next }
+                $5 == parent { parents++; if ($4 != "/" || $(NF-2) != "fuse" || $(NF-1) != "tidefs-xfstests-root") bad = 1 }
+                $5 == "/store" { stores++; if ($4 != "/" || $(NF-2) != "ext4" || $(NF-1) != disk) bad = 1 }
+                $5 == store || index($5, store "/") == 1 || $5 == results || index($5, results "/") == 1 { bad = 1 }
+                index($5, target "/") == 1 { bad = 1 }
+                $(NF-2) == "fuse" && $(NF-1) == source && $5 != target { bad = 1 }
+                $5 == target { seen++; if ($4 != "/" || $(NF-2) != "fuse" || $(NF-1) != source) bad = 1 }
+                END { if (bad || parents != 1 || stores != 1 || seen > 1) exit 1; print seen ? "mounted" : "vacant" }
+            ' /proc/self/mountinfo
+        }
+        row_is_vacant() {
+            state=$(row_mount_state "$1" "$2") && [ "$state" = vacant ]
+        }
+        unmount_row_path() {
+            state=$(row_mount_state "$1" "$2") || return 1
+            if [ "$state" = mounted ]; then
+                timeout -k 5s 10s umount "$1" || return 1
+            fi
+            row_is_vacant "$1" "$2"
+        }
+        owner_stopped() {
+            target_tag=$(printf '%s' "$1" | tr -dc 'A-Za-z0-9._-' | head -c 48)
+            pid_file="/tmp/tidefs-mount-$target_tag.pid"
+            [ ! -L "$pid_file" ] || return 1
+            [ -e "$pid_file" ] || return 0
+            [ -f "$pid_file" ] || return 1
+            pid=$(cat "$pid_file") || return 1
+            case "$pid" in ""|0|1|*[!0-9]*) return 1 ;; esac
+            # A busy or ambiguous owner is not permission to signal it or
+            # discard its backing files. The caller has a cleanup deadline.
+            for i in 1 2 3; do
+                [ -d "/proc/$pid" ] || return 0
+                sleep 1
+            done
+            [ ! -d "/proc/$pid" ]
         }
         cleanup_mount_dir() {
-            mount_dir="$1"
-            [ -e "$mount_dir" ] || return 0
-            rmdir "$mount_dir" 2>/dev/null || {
-                if [ -d "$mount_dir" ]; then
-                    echo "cleanup: mount directory not empty or busy: $mount_dir"
-                fi
-            }
+            [ ! -e "$1" ] || rmdir "$1"
         }
-        is_mounted_path() {
-            mounts_target="$1"
-            awk -v target="$mounts_target" '$2 == target { found = 1 } END { exit(found ? 0 : 1) }' /proc/mounts
+        cleanup_tidefs_store() {
+            store_tag=$(printf '%s' "$1" | tr -dc 'A-Za-z0-9._-' | head -c 48)
+            [ "$store_tag" = "$1" ] && [ -n "$store_tag" ] || return 1
+            row_store="/store/tidefs-store-$store_tag"
+            [ ! -L "$row_store" ] || return 1
+            [ -e "$row_store" ] || return 0
+            [ -d "$row_store" ] || return 1
+            rm -f "$row_store/device0.tidefs" && rmdir "$row_store"
         }
-        stop_tidefs_mount_for_path() {
-            mount_target="$1"
-            target_tag=$(printf '%s' "$mount_target" | tr -dc 'A-Za-z0-9._-' | head -c 48)
-            [ -n "$target_tag" ] || target_tag=mount
-            pid_file="/tmp/tidefs-mount-$target_tag.pid"
-            [ -f "$pid_file" ] || return 0
-            pid=$(cat "$pid_file" 2>/dev/null || true)
-            case "$pid" in
-                ""|*[!0-9]*) return 0 ;;
-            esac
-            cmd=$(tr '\000' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)
-            case "$cmd" in
-                *"/bin/tidefsctl pool mount "*" $mount_target "*)
-                    echo "cleanup: stop TideFS mount owner pid=$pid mount=$mount_target"
-                    kill "$pid" 2>/dev/null || true
-                    ;;
-                *)
-                    rm -f "$pid_file"
-                    return 0
-                    ;;
-            esac
-            sleep 1
-            if kill -0 "$pid" 2>/dev/null; then
-                cmd=$(tr '\000' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)
-                case "$cmd" in
-                    *"/bin/tidefsctl pool mount "*" $mount_target "*)
-                        kill -9 "$pid" 2>/dev/null || true
-                        ;;
-                esac
-            fi
-            rm -f "$pid_file"
-        }
-        unmount_path_bounded() {
-            unmount_target="$1"
-            [ -e "$unmount_target" ] || return 0
-            is_mounted_path "$unmount_target" || return 0
-            if timeout -k 5s 10s umount "$unmount_target" 2>/tmp/tidefs-umount.err; then
-                return 0
-            fi
-            stop_tidefs_mount_for_path "$unmount_target"
-            if timeout -k 5s 10s umount -l "$unmount_target" 2>/tmp/tidefs-umount-lazy.err; then
-                return 0
-            fi
-            echo "cleanup: failed to unmount $unmount_target"
+        unmount_row_path "$SCRATCH_MNT" "$SCRATCH_DEV" &&
+            unmount_row_path "$TEST_DIR" "$TEST_DEV" &&
+            owner_stopped "$SCRATCH_MNT" && owner_stopped "$TEST_DIR" &&
+            row_is_vacant "$SCRATCH_MNT" "$SCRATCH_DEV" &&
+            row_is_vacant "$TEST_DIR" "$TEST_DEV" || {
+            echo "cleanup: cannot confirm both row mounts are gone and owners stopped; preserving stores and directories" >&2
             return 1
         }
-
-        echo "cleanup: unmount nested test mounts"
-        for nested_mnt in "$SCRATCH_MNT" "$TEST_DIR"; do
-            unmount_path_bounded "$nested_mnt" || true
-        done
-        for nested_mnt in "$MNT"/xfstests-*; do
-            [ -e "$nested_mnt" ] || continue
-            unmount_path_bounded "$nested_mnt" || true
-        done
-        echo "cleanup: stop nested TideFS mount owners"
-        stop_tidefs_mount_for_path "$TEST_DIR"
-        stop_tidefs_mount_for_path "$SCRATCH_MNT"
-        echo "cleanup: remove xfstests tmp"
-        rm -rf /tmp/xfstests.* /tmp/cutmp* 2>/dev/null || true
-        echo "cleanup: remove xfstests results"
-        rm -rf "$RESULT_BASE" 2>/dev/null || true
         echo "cleanup: remove empty mounted test directories"
-        cleanup_mount_dir "$TEST_DIR"
-        cleanup_mount_dir "$SCRATCH_MNT"
+        cleanup_mount_dir "$TEST_DIR" || return 1
+        cleanup_mount_dir "$SCRATCH_MNT" || return 1
         echo "cleanup: remove TideFS stores"
-        cleanup_tidefs_store "$TEST_DEV"
-        cleanup_tidefs_store "$SCRATCH_DEV"
+        cleanup_tidefs_store "$TEST_DEV" || return 1
+        cleanup_tidefs_store "$SCRATCH_DEV" || return 1
+        echo "cleanup: remove xfstests results"
+        rm -rf "$RESULT_BASE" || return 1
         echo "cleanup: done"
     }
 
@@ -1573,6 +1631,15 @@ elif [ "$MOUNTED" -eq 1 ] && [ -x /bin/xfstests-check ]; then
         esac
     }
 
+    check_row_witness() {
+        local checker=${xfstests}/lib/xfstests/src/tidefs-check-"$1"
+        case "$1" in
+            atime) set -- "$@" fuse "$SCRATCH_DEV" ;;
+            zerorange|extentmap|collapse) set -- "$@" fuse "$TEST_DEV" "$TEST_DIR" ;;
+        esac
+        shift
+        "$checker" "$@"
+    }
     run_xfstests_check_bounded() {
         bounded_test="$1"
         bounded_result_base="$2"
@@ -1614,7 +1681,6 @@ elif [ "$MOUNTED" -eq 1 ] && [ -x /bin/xfstests-check ]; then
     # Run each test individually with per-test timeout
     TESTS_RUN=0
     TESTS_PASS=0
-    TESTS_FAIL=0
 
     for test in __XFSTESTS_TESTS__; do
         TESTS_RUN=$((TESTS_RUN + 1))
@@ -1630,17 +1696,19 @@ elif [ "$MOUNTED" -eq 1 ] && [ -x /bin/xfstests-check ]; then
         # Run test with output visible on console for debugging
         echo "=== Running $test ==="
         if ! run_cleanup_xfstests_test_bounded "pre-$test" "$test" "$RESULT_BASE" /dev/null; then
-            fail "xfstests_$test" "pre-test cleanup timed out"
-            TESTS_FAIL=$((TESTS_FAIL + 1))
-            continue
+            fail "xfstests_$test" "pre-test cleanup failed or timed out"
+            ROW_CLEANUP_FAILED=1
+            break
         fi
-        rm -rf "$TEST_DIR" "$SCRATCH_MNT" 2>/dev/null || true
         if ! mkdir -p "$TEST_DIR" "$SCRATCH_MNT"; then
             blocked "xfstests_$test" "could not recreate per-test xfstests directories"
-            TESTS_FAIL=$((TESTS_FAIL + 1))
             continue
         fi
-        mkdir -p "$RESULT_BASE/$(dirname "$test")"
+        if ! mkdir "$RESULT_BASE" || ! mkdir -p "$RESULT_BASE/$(dirname "$test")"; then
+            blocked "xfstests_$test" "could not create fresh result directory"
+            continue
+        fi
+        verified_pass=0
         TEST_LOG="$RESULT_BASE/''${test#*/}.log"
         ACTIVE_TEST_TIMEOUT=$(xfstests_timeout_for "$test")
         echo "xfstests timeout for $test: ''${ACTIVE_TEST_TIMEOUT}s"
@@ -1648,18 +1716,52 @@ elif [ "$MOUNTED" -eq 1 ] && [ -x /bin/xfstests-check ]; then
             cat "$TEST_LOG"
             if grep -E "could not mount|test device.*not mounted" "$TEST_LOG" >/dev/null 2>&1; then
                 blocked "xfstests_$test" "xfstests setup did not mount TideFS test device"
-                TESTS_FAIL=$((TESTS_FAIL + 1))
-            elif grep -E "not run|No tests run" "$TEST_LOG" >/dev/null 2>&1; then
-                NOTRUN_DETAIL=$(grep -E '\[not run\]' "$TEST_LOG" 2>/dev/null | head -1 | sed 's/^.*\[not run\][[:space:]]*//' || true)
-                [ -n "$NOTRUN_DETAIL" ] || NOTRUN_DETAIL="xfstests reported notrun"
-                if [ "$(classify_notrun "$NOTRUN_DETAIL")" = "unsupported" ]; then
-                    unsupported "xfstests_$test" "$NOTRUN_DETAIL"
+            elif [ -e "$RESULT_BASE/$test.out.bad" ] || [ -L "$RESULT_BASE/$test.out.bad" ]; then
+                fail "xfstests_$test" "output mismatch despite zero exit"
+            elif [ -e "$RESULT_BASE/$test.notrun" ] || [ -L "$RESULT_BASE/$test.notrun" ]; then
+                notrun_file="$RESULT_BASE/$test.notrun"
+                if [ -f "$notrun_file" ] && [ ! -L "$notrun_file" ] && grep -q '[^[:space:]]' "$notrun_file" &&
+                    [ -f "$RESULT_BASE/check.log" ] && [ ! -L "$RESULT_BASE/check.log" ] &&
+                    awk -v row="$test" -v expect=skip -f /etc/xfstests-single-pass.awk "$RESULT_BASE/check.log"; then
+                    NOTRUN_DETAIL=$(head -c 240 "$notrun_file" | tr '\r\n' ' ')
+                    if [ "$(classify_notrun "$NOTRUN_DETAIL")" = "unsupported" ]; then
+                        unsupported "xfstests_$test" "$NOTRUN_DETAIL"
+                    else
+                        skip "xfstests_$test" "$NOTRUN_DETAIL"
+                    fi
                 else
-                    skip "xfstests_$test" "$NOTRUN_DETAIL"
+                    blocked "xfstests_$test" "inconsistent xfstests skip evidence"
+                fi
+            elif grep -E '\[not run\]|No tests run' "$TEST_LOG" >/dev/null 2>&1; then
+                blocked "xfstests_$test" "xfstests reported notrun without a row reason file"
+            elif awk -v row="$test" -f /etc/xfstests-single-pass.awk "$RESULT_BASE/check.log"; then
+                case "$test" in
+                    generic/001|generic/002|generic/004) witness=companion ;;
+                    generic/003) witness=atime ;;
+                    generic/005) witness=symlinks ;;
+                    generic/006) witness=permname ;;
+                    generic/007) witness=nametest ;;
+                    generic/008) witness=zerorange ;;
+                    generic/009) witness=extentmap ;;
+                    generic/010) witness=dbrecords ;;
+                    generic/011) witness=dirstress ;;
+                    generic/012) witness=collapse ;;
+                    generic/013) witness=fsstress ;;
+                    *) witness= ;;
+                esac
+                if [ -z "$witness" ]; then
+                    verified_pass=1
+                elif check_row_witness "$witness" "$RESULT_BASE/$test.$witness"; then
+                    verified_pass=1
+                else
+                    case "$witness:$?" in
+                        *:1) fail "xfstests_$test" "$witness observation disagrees with model" ;;
+                        atime:3) blocked "xfstests_$test" "timestamps matched under ro,noatime; ro,strictatime not observed" ;;
+                        *) blocked "xfstests_$test" "could not verify $witness evidence" ;;
+                    esac
                 fi
             else
-                pass "xfstests_$test"
-                TESTS_PASS=$((TESTS_PASS + 1))
+                blocked "xfstests_$test" "missing or inconsistent single-row check.log"
             fi
         else
             RC=$?
@@ -1669,25 +1771,9 @@ elif [ "$MOUNTED" -eq 1 ] && [ -x /bin/xfstests-check ]; then
             elif [ "$RC" -eq 143 ]; then
                 run_dump_xfstests_test_state_bounded "terminated-$test" "$test" "$RESULT_BASE" "$TEST_LOG" || true
                 fail "xfstests_$test" "test terminated after ''${ACTIVE_TEST_TIMEOUT}s window"
+            elif [ -f "$RESULT_BASE/$test.notrun" ] && [ ! -e "$RESULT_BASE/$test.out.bad" ]; then
+                blocked "xfstests_$test" "skip evidence with nonzero check exit $RC"
             else
-                NOTRUN_DETAIL=""
-                for f in "$RESULT_BASE/$test.notrun" "$RESULT_BASE/''${test#*/}.notrun"; do
-                    [ -f "$f" ] || continue
-                    NOTRUN_DETAIL=$(head -c 200 "$f" 2>/dev/null)
-                    break
-                done
-                if [ -n "$NOTRUN_DETAIL" ]; then
-                    if [ "$(classify_notrun "$NOTRUN_DETAIL")" = "unsupported" ]; then
-                        unsupported "xfstests_$test" "$NOTRUN_DETAIL"
-                    else
-                        skip "xfstests_$test" "xfstests notrun: $NOTRUN_DETAIL"
-                    fi
-                    if ! run_cleanup_xfstests_test_bounded "notrun-$test" "$test" "$RESULT_BASE" "$TEST_LOG"; then
-                        fail "xfstests_$test" "notrun cleanup timed out"
-                        TESTS_FAIL=$((TESTS_FAIL + 1))
-                    fi
-                    continue
-                fi
                 # Capture failure details from the test output
                 FAIL_DETAIL="exit_code=$RC"
                 for f in \
@@ -1716,16 +1802,22 @@ elif [ "$MOUNTED" -eq 1 ] && [ -x /bin/xfstests-check ]; then
                 run_dump_xfstests_test_state_bounded "failure-$test" "$test" "$RESULT_BASE" "$TEST_LOG" || true
                 fail "xfstests_$test" "$FAIL_DETAIL"
             fi
-            TESTS_FAIL=$((TESTS_FAIL + 1))
         fi
         if ! run_cleanup_xfstests_test_bounded "post-$test" "$test" "$RESULT_BASE" "$TEST_LOG"; then
-            fail "xfstests_$test" "post-test cleanup timed out"
-            TESTS_FAIL=$((TESTS_FAIL + 1))
+            fail "xfstests_$test" "post-test cleanup failed or timed out"
+            ROW_CLEANUP_FAILED=1
+            break
+        elif [ "$verified_pass" -eq 1 ]; then
+            pass "xfstests_$test"
+            TESTS_PASS=$((TESTS_PASS + 1))
         fi
     done
 
-    echo "xfstests completed: $TESTS_RUN run, $TESTS_PASS passed, $TESTS_FAIL failed"
-    pass "xfstests_summary"
+    echo "xfstests rows: $TESTS_RUN attempted, $TESTS_PASS verified"
+    # Individual records distinguish failures, skips and missing evidence.
+    if [ "$TESTS_RUN" -gt 0 ] && [ "$TESTS_PASS" -eq "$TESTS_RUN" ] && [ "$ROW_CLEANUP_FAILED" -eq 0 ]; then
+        pass "xfstests_summary"
+    fi
 
 elif [ "$MOUNTED" -eq 1 ] && [ ! -x /bin/xfstests-check ]; then
     blocked "xfstests_all" "xfstests-check binary not available in VM"
@@ -1737,19 +1829,10 @@ fi
 echo ""
 echo "--- Phase 4: Unmount and stop mount owner ---"
 
-if [ "$MOUNTED" -eq 1 ]; then
-    # xfstests may leave nested TEST_DIR/SCRATCH_MNT mounts active; unmount
-    # those before the parent FUSE mount so teardown failures stay meaningful.
-    if command -v run_cleanup_xfstests_test_bounded >/dev/null 2>&1; then
-        if ! run_cleanup_xfstests_test_bounded "phase4" "teardown" "$RESULTS" /dev/null; then
-            fail "cleanup" "phase4 cleanup timed out"
-        fi
-    else
-        echo "cleanup: xfstests cleanup helper unavailable; xfstests phase did not run"
-    fi
-    timeout -k 5s 10s umount "$MNT/xfstests-test" 2>/dev/null || timeout -k 5s 10s umount -l "$MNT/xfstests-test" 2>/dev/null || true
-    timeout -k 5s 10s umount "$MNT/xfstests-scratch" 2>/dev/null || timeout -k 5s 10s umount -l "$MNT/xfstests-scratch" 2>/dev/null || true
-    # Unmount the main mountpoint
+if [ "$ROW_CLEANUP_FAILED" -ne 0 ]; then
+    blocked "unmount" "row cleanup failed; leaving mounts for guest shutdown"
+elif [ "$MOUNTED" -eq 1 ]; then
+    # Row cleanup did not fail. Let a normal unmount refuse a busy parent.
     if timeout -k 5s 20s umount "$MNT" 2>/tmp/um.err; then
         pass "unmount"
     else
@@ -1773,27 +1856,31 @@ mount_owner_matches() {
     esac
 }
 
-for _wait in $(seq 10); do
-    if [ -z "$MOUNT_OWNER_PID" ] || ! kill -0 "$MOUNT_OWNER_PID" 2>/dev/null; then
-        break
-    fi
-    sleep 1
-done
-if [ -n "$MOUNT_OWNER_PID" ] && kill -0 "$MOUNT_OWNER_PID" 2>/dev/null; then
-    if mount_owner_matches "$MOUNT_OWNER_PID" "$MNT"; then
-        kill "$MOUNT_OWNER_PID" 2>/dev/null || true
-        sleep 1
-        if kill -0 "$MOUNT_OWNER_PID" 2>/dev/null && mount_owner_matches "$MOUNT_OWNER_PID" "$MNT"; then
-            kill -9 "$MOUNT_OWNER_PID" 2>/dev/null || true
+if [ "$ROW_CLEANUP_FAILED" -ne 0 ]; then
+    blocked "mount_owner_stop" "row cleanup failed; leaving owner for guest shutdown"
+else
+    for _wait in $(seq 10); do
+        if [ -z "$MOUNT_OWNER_PID" ] || ! kill -0 "$MOUNT_OWNER_PID" 2>/dev/null; then
+            break
         fi
-    else
-        fail "mount_owner_stop" "recorded PID no longer belongs to this TideFS mount; left untouched"
+        sleep 1
+    done
+    if [ -n "$MOUNT_OWNER_PID" ] && kill -0 "$MOUNT_OWNER_PID" 2>/dev/null; then
+        if mount_owner_matches "$MOUNT_OWNER_PID" "$MNT"; then
+            kill "$MOUNT_OWNER_PID" 2>/dev/null || true
+            sleep 1
+            if kill -0 "$MOUNT_OWNER_PID" 2>/dev/null && mount_owner_matches "$MOUNT_OWNER_PID" "$MNT"; then
+                kill -9 "$MOUNT_OWNER_PID" 2>/dev/null || true
+            fi
+        else
+            fail "mount_owner_stop" "recorded PID no longer belongs to this TideFS mount; left untouched"
+        fi
     fi
-fi
-if [ -z "$MOUNT_OWNER_PID" ] || ! kill -0 "$MOUNT_OWNER_PID" 2>/dev/null; then
-    pass "mount_owner_stop"
-elif mount_owner_matches "$MOUNT_OWNER_PID" "$MNT"; then
-    fail "mount_owner_stop" "exact mount owner still running after teardown"
+    if [ -z "$MOUNT_OWNER_PID" ] || ! kill -0 "$MOUNT_OWNER_PID" 2>/dev/null; then
+        pass "mount_owner_stop"
+    elif mount_owner_matches "$MOUNT_OWNER_PID" "$MNT"; then
+        fail "mount_owner_stop" "exact mount owner still running after teardown"
+    fi
 fi
 
 # ── Validation Summary ──────────────────────────────────────────────────
@@ -1827,6 +1914,13 @@ INITSCRIPT
     chmod +x "$RUN_DIR/init"
 
     # ── Build initrd ───────────────────────────────────────────────────
+
+    # Stage Python only for rows that use a Python observer.
+    # Merge, don't replace, programs already staged for the rest of the guest.
+    if [ "$need_python_observer" -eq 1 ]; then
+      ${pkgs.rsync}/bin/rsync -rlpR --ignore-existing --chmod=Du+w \
+        --files-from=${pkgs.closureInfo { rootPaths = [ pkgs.python3 ]; }}/store-paths / "$RUN_DIR/"
+    fi
 
     (cd "$RUN_DIR" && find . -path ./initrd.img -prune -o -print | "$CPIO" -o -H newc 2>/dev/null) > "$RUN_DIR/initrd.img"
 
@@ -1976,28 +2070,17 @@ CRASHCMDS
     SKIPC=0
     UNSUPC=0
 
-    # Collect all validation rows from the log. Some xfstests helpers can leave
-    # the serial console without a trailing newline before the harness prints a
-    # FAIL row, so match validation tokens anywhere on the line.
-    validation_ops() {
-      grep -aEo '(PASS|FAIL|BLOCKED|UNSUPPORTED|SKIP): [^[:space:]]+' "$VAL_LOG" 2>/dev/null \
-        | sed 's/^[A-Z]*: //' \
-        | tr -d '\r' \
-        | sort -u || true
+    # Reduce marked records once per snapshot. Counts and JSON consume the
+    # same exact-key verdict even if later cleanup also reports a failure.
+    ROWS="$RUN_DIR/guest-rows.tsv"
+    validation_rows() {
+      ${pkgs.gawk}/bin/awk -f ${../../scripts/xfstests-guest-rows.awk} "$VAL_LOG" | LC_ALL=C sort > "$ROWS"
     }
-    validation_detail() {
-      status="$1"
-      op="$2"
-      grep -aF "$status: $op" "$VAL_LOG" 2>/dev/null \
-        | head -1 \
-        | sed "s#.*$status: $op -- ##; s#.*$status: $op##" \
-        | tr -d '\r'
-    }
-
-    if ! grep -aE '(PASS|FAIL|BLOCKED|UNSUPPORTED|SKIP): [^[:space:]]+' "$VAL_LOG" >/dev/null 2>&1; then
-      echo "BLOCKED: harness_no_validation_rows -- no validation rows parsed from QEMU boot log" >> "$VAL_LOG"
+    validation_rows
+    if [ ! -s "$ROWS" ]; then
+      printf '\nTIDEFS-ROW BLOCKED: harness_no_validation_rows -- no validation rows parsed from QEMU boot log\n' >> "$VAL_LOG"
     fi
-    ALL_OPS=$(validation_ops)
+    ALL_OPS=$(cut -f1 "$ROWS")
 
     if [ "$QEMU_TIMED_OUT" -eq 1 ]; then
       ACTIVE_XFSTEST=$(
@@ -2009,46 +2092,32 @@ CRASHCMDS
       if [ -n "$ACTIVE_XFSTEST" ]; then
         active_op="xfstests_$ACTIVE_XFSTEST"
         if ! printf '%s\n' "$ALL_OPS" | grep -Fx "$active_op" >/dev/null 2>&1; then
-          echo "FAIL: $active_op -- QEMU timeout after ''${TIMEOUT_SEC}s while row was active" >> "$VAL_LOG"
-          ALL_OPS=$(validation_ops)
+          printf '\nTIDEFS-ROW FAIL: %s -- QEMU timeout after %ss while row was active\n' "$active_op" "$TIMEOUT_SEC" >> "$VAL_LOG"
+          ALL_OPS=$(printf '%s\n%s' "$ALL_OPS" "$active_op")
         fi
       else
-        echo "BLOCKED: qemu_timeout -- QEMU timeout after ''${TIMEOUT_SEC}s before an active xfstests row was identified" >> "$VAL_LOG"
-        ALL_OPS=$(validation_ops)
+        printf '\nTIDEFS-ROW BLOCKED: qemu_timeout -- QEMU timeout after %ss before an active xfstests row was identified\n' "$TIMEOUT_SEC" >> "$VAL_LOG"
       fi
     fi
 
     for requested in $TEST_LIST; do
       requested_op="xfstests_$requested"
       if ! printf '%s\n' "$ALL_OPS" | grep -Fx "$requested_op" >/dev/null 2>&1; then
-        echo "BLOCKED: $requested_op -- requested test produced no parsed validation row" >> "$VAL_LOG"
+        printf '\nTIDEFS-ROW BLOCKED: %s -- requested test produced no parsed validation row\n' "$requested_op" >> "$VAL_LOG"
       fi
     done
-    ALL_OPS=$(validation_ops)
-
-    for op in $ALL_OPS; do
-      [ -z "$op" ] && continue
-      if grep -q "PASS: $op" "$VAL_LOG" 2>/dev/null; then
-        echo "  PASS: $op"
-        PASSC=$((PASSC + 1))
-      elif grep -q "FAIL: $op" "$VAL_LOG" 2>/dev/null; then
-        detail=$(validation_detail FAIL "$op")
-        echo "  FAIL: $op -- $detail"
-        FAILC=$((FAILC + 1))
-      elif grep -q "BLOCKED: $op" "$VAL_LOG" 2>/dev/null; then
-        detail=$(validation_detail BLOCKED "$op")
-        echo "  BLOCKED: $op -- $detail"
-        BLOCKC=$((BLOCKC + 1))
-      elif grep -q "UNSUPPORTED: $op" "$VAL_LOG" 2>/dev/null; then
-        detail=$(validation_detail UNSUPPORTED "$op")
-        echo "  UNSUPPORTED: $op -- $detail"
-        UNSUPC=$((UNSUPC + 1))
-      elif grep -q "SKIP: $op" "$VAL_LOG" 2>/dev/null; then
-        detail=$(validation_detail SKIP "$op")
-        echo "  SKIP: $op -- $detail"
-        SKIPC=$((SKIPC + 1))
-      fi
-    done
+    validation_rows
+    while IFS=$'\t' read -r op status detail; do
+      echo "  $status: $op $detail"
+      case "$status" in
+        pass) PASSC=$((PASSC + 1)) ;;
+        fail) FAILC=$((FAILC + 1)) ;;
+        blocked) BLOCKC=$((BLOCKC + 1)) ;;
+        skip) SKIPC=$((SKIPC + 1)) ;;
+        unsupported) UNSUPC=$((UNSUPC + 1)) ;;
+        *) echo "invalid guest status: $status" >&2; exit 1 ;;
+      esac
+    done < "$ROWS"
 
     echo ""
     echo "Validation matrix: $PASSC passed, $FAILC failed, $BLOCKC blocked, $UNSUPC unsupported, $SKIPC skipped"
@@ -2091,26 +2160,7 @@ CRASHCMDS
 JSONEOF
 
     FIRST=1
-    for op in $ALL_OPS; do
-      [ -z "$op" ] && continue
-      STATUS="pass"
-      CLASS=""
-      DETAIL=""
-      if grep -q "PASS: $op" "$VAL_LOG" 2>/dev/null; then
-        STATUS="pass"
-      elif grep -q "FAIL: $op" "$VAL_LOG" 2>/dev/null; then
-        STATUS="fail"
-        DETAIL=$(validation_detail FAIL "$op" | head -c 256)
-      elif grep -q "BLOCKED: $op" "$VAL_LOG" 2>/dev/null; then
-        STATUS="blocked"
-        DETAIL=$(validation_detail BLOCKED "$op" | head -c 256)
-      elif grep -q "UNSUPPORTED: $op" "$VAL_LOG" 2>/dev/null; then
-        STATUS="unsupported"
-        DETAIL=$(validation_detail UNSUPPORTED "$op" | head -c 256)
-      elif grep -q "SKIP: $op" "$VAL_LOG" 2>/dev/null; then
-        STATUS="skip"
-        DETAIL=$(validation_detail SKIP "$op" | head -c 256)
-      fi
+    while IFS=$'\t' read -r op STATUS DETAIL; do
       JSON_OP=$(printf '%s' "$op" | tr -d '\r\n' | sed 's/\\/\\\\/g; s/"/\\"/g')
       JSON_DETAIL=$(printf '%s' "$DETAIL" | tr -d '\r\n' | sed 's/\\/\\\\/g; s/"/\\"/g')
 
@@ -2127,7 +2177,7 @@ JSONEOF
       "exit_code": null
     }
 ROWEOF
-    done
+    done < "$ROWS"
 
     printf '\n' >> "$JSON_FILE"
     echo '  ]' >> "$JSON_FILE"

@@ -1,0 +1,196 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import ZArith List Bool Lia.
+Import ListNotations.
+
+(* Signed nanoseconds, after filesystem clock quantization. The daily relatime
+   test compares the seconds fields, not elapsed nanoseconds. *)
+Open Scope Z_scope.
+Record stamp {A : Type} := Times { access : A; modify : A; change : A }.
+Arguments Times {A} _ _ _.
+
+Inductive policy := Relative | Strict | Never.
+Definition second t := t / 1000000000.
+Definition due now t := (access t <=? modify t) || (access t <=? change t) ||
+  (86400 <=? second now - second (access t)).
+Definition read_time writable nodir isdir p now t :=
+  if writable && negb (nodir && isdir) &&
+     match p with Relative => due now t | Strict => true | Never => false end
+  then Times now (modify t) (change t) else t.
+Theorem due_exact now t : due now t = true <-> access t <= modify t \/
+  access t <= change t \/ second (access t) + 86400 <= second now.
+Proof. unfold due; rewrite !orb_true_iff, !Z.leb_le. lia. Qed.
+Theorem read_only nodir isdir p now t : read_time false nodir isdir p now t = t.
+Proof. reflexivity. Qed.
+Theorem no_directory_atime w p now t : read_time w true true p now t = t.
+Proof. now destruct w. Qed.
+Theorem relatime_second first later t : due first t = true ->
+  modify t < first -> change t < first -> second later < second first + 86400 ->
+  let after := read_time true false false Relative first t in
+  after = Times first (modify t) (change t) /\ read_time true false false Relative later after = after.
+Proof.
+  intros D M C Fresh. unfold read_time; cbn [andb negb]; rewrite D. split; [reflexivity|].
+  unfold due; cbn [access modify change].
+  destruct (Z.leb_spec first (modify t)), (Z.leb_spec first (change t)),
+    (Z.leb_spec 86400 (second later - second first)); cbn; congruence || lia.
+Qed.
+
+(* The observable comparison doesn't decide update policy from elapsed wall
+   time: it compares the three returned fields separately, at full precision. *)
+Inductive mask := Same | AccessOnly | WriteTimes | ChangeOnly.
+Definition changes m := match m with Same => (false,false,false)
+  | AccessOnly => (true,false,false) | WriteTimes => (false,true,true)
+  | ChangeOnly => (false,false,true) end.
+Definition delta {A} (eqb : A -> A -> bool) (a b : @stamp A) :=
+  (negb (eqb (access a) (access b)), negb (eqb (modify a) (modify b)),
+   negb (eqb (change a) (change b))).
+Lemma unchanged a b : delta Z.eqb a b = changes Same <-> a = b.
+Proof.
+  destruct a as [a m c], b as [a' m' c']; unfold delta, changes; cbn.
+  destruct (Z.eqb_spec a a'), (Z.eqb_spec m m'), (Z.eqb_spec c c'); cbn; intuition congruence.
+Qed.
+Lemma strict_access now t : access t <> now ->
+  delta Z.eqb t (read_time true false false Strict now t) = changes AccessOnly.
+Proof. destruct t as [a m c]. cbn; intro Ne. unfold delta; cbn. rewrite !Z.eqb_refl. destruct (Z.eqb_spec a now); cbn; congruence. Qed.
+Theorem noatime_read w nodir isdir now t : read_time w nodir isdir Never now t = t.
+Proof. unfold read_time. now rewrite andb_false_r. Qed.
+Definition write_time (now : Z) t := Times (access t) now now.
+Definition rename_time (now : Z) t := Times (access t) (modify t) now.
+Lemma content_or_entry_change (now : Z) t : modify t <> now -> change t <> now ->
+  delta Z.eqb t (write_time now t) = changes WriteTimes.
+Proof.
+  destruct t as [a m c]. intros M C. cbn in M,C. unfold delta, write_time; cbn. rewrite Z.eqb_refl.
+  rewrite (proj2 (Z.eqb_neq _ _) M), (proj2 (Z.eqb_neq _ _) C). reflexivity.
+Qed.
+Lemma renamed (now : Z) t : change t <> now ->
+  delta Z.eqb t (rename_time now t) = changes ChangeOnly.
+Proof.
+  destruct t as [a m c]. intro C. cbn in C. unfold delta, rename_time; cbn. rewrite !Z.eqb_refl.
+  rewrite (proj2 (Z.eqb_neq _ _) C). reflexivity.
+Qed.
+Close Scope Z_scope.
+
+(* Index zero is unused; references are absolute, one-based sample positions.
+   The same object can have a different path after the rename. *)
+Inductive path := File1 | Renamed | Dir2 | File2 | File3.
+Definition sample := (path * option (nat * mask))%type.
+Definition row : list sample := [
+ (File1,None); (File1,Some (1,AccessOnly)); (File1,Some (2,Same)); (File1,Some (3,Same));
+ (Dir2,None); (Dir2,Some (5,WriteTimes)); (File2,None); (File2,Some (7,AccessOnly));
+ (Dir2,Some (6,Same)); (File3,None); (File3,Some (10,Same));
+ (File1,None); (File1,Some (12,WriteTimes)); (Renamed,Some (13,ChangeOnly));
+ (File3,Some (11,AccessOnly)); (File3,Some (15,AccessOnly));
+ (Dir2,None); (File3,None); (Dir2,Some (17,Same)); (File3,Some (18,Same))].
+Definition inode p := match p with Renamed => File1 | _ => p end.
+Fixpoint well_scoped (seen : list path) (samples : list sample) : Prop := match samples with
+  | [] => True | (p,ref)::rest =>
+    (match ref with None => True | Some (i,_) => 0 < i /\ nth_error seen (i-1) = Some (inode p) end) /\
+    well_scoped (seen ++ [inode p]) rest end.
+Theorem row_references_prior_inode : well_scoped [] row.
+Proof. vm_compute; repeat split; lia. Qed.
+
+Definition path_eq : forall p q : path, {p=q}+{p<>q}.
+Proof. decide equality. Defined.
+Definition mask_eq : forall x y : bool * bool * bool, {x=y}+{x<>y}.
+Proof. repeat decide equality. Defined.
+Section Observations.
+Context {A : Type} (eqb : A -> A -> bool).
+Definition observed := (path * @stamp A)%type.
+Definition fits seen (p : path) (r : option (nat * mask)) (o : observed) :=
+  fst o = p /\ match r with None => True | Some (i,m) => exists prior,
+    i > 0 /\ nth_error seen (i-1) = Some prior /\ delta eqb prior (snd o) = changes m end.
+Definition fitsb seen p r (o : observed) :=
+  if path_eq (fst o) p then match r with
+    | None => true | Some (0,_) => false | Some (S i,m) => match nth_error seen i with
+      | None => false | Some b => if mask_eq (delta eqb b (snd o)) (changes m) then true else false end end
+  else false.
+Lemma fitsb_exact s p r o : fitsb s p r o = true <-> fits s p r o.
+Proof.
+  unfold fitsb, fits. destruct path_eq as [E|Ne]; [|intuition discriminate].
+  destruct r as [[[|i] m]|]; cbn -[mask_eq delta]; try tauto.
+  - split; [discriminate|intros [_ [x [N _]]]; lia].
+  - rewrite Nat.sub_0_r. destruct (nth_error s i) as [b|]; [destruct (mask_eq (delta eqb b (snd o)) (changes m))|];
+      split; try discriminate; try (intros [_ [x [_ [F D]]]]; congruence).
+    + intro. split; [exact E|exists b; repeat split; auto; lia].
+Qed.
+Fixpoint check seen plan obs := match plan,obs with
+  | [],[] => true | (p,r)::ps, o::os => fitsb seen p r o && check (seen ++ [snd o]) ps os
+  | _,_ => false end.
+Inductive conforms : list (@stamp A) -> list sample -> list observed -> Prop :=
+  | Complete s : conforms s [] []
+  | Next s p r ps o os : fits s p r o -> conforms (s ++ [snd o]) ps os ->
+                         conforms s ((p,r)::ps) (o::os).
+Theorem check_exact s ps os : check s ps os = true <-> conforms s ps os.
+Proof.
+  revert s os. induction ps as [|[p r] ps IH]; intros s [|o os]; cbn;
+    try (split; [discriminate|inversion 1]); try (split; [constructor|reflexivity]).
+  rewrite andb_true_iff, fitsb_exact, IH. split; [intros [F Rest]; now constructor|inversion 1; auto].
+Qed.
+(* Wrong or missing capture sites are not evidence about inode timestamps. *)
+Inductive verdict := Match | FieldMismatch | Incomplete.
+Definition classify seen plan (obs : list observed) :=
+  if list_eq_dec path_eq (map fst plan) (map fst obs) then
+    if check seen plan obs then Match else FieldMismatch
+  else Incomplete.
+Lemma conforms_paths s ps os : conforms s ps os -> map fst ps = map fst os.
+Proof. induction 1 as [|s p r ps o os [E _] _ IH]; cbn; congruence. Qed.
+Theorem classify_exact s ps os :
+  (classify s ps os = Match <-> conforms s ps os) /\
+  (classify s ps os = FieldMismatch <-> map fst ps = map fst os /\ ~ conforms s ps os) /\
+  (classify s ps os = Incomplete <-> map fst ps <> map fst os).
+Proof.
+  unfold classify. destruct (list_eq_dec _ _ _) as [E|N].
+  - destruct (check s ps os) eqn:C.
+    + apply check_exact in C. intuition congruence.
+    + assert (~ conforms s ps os) by (intro H; apply check_exact in H; congruence).
+      intuition congruence.
+  - assert (~ conforms s ps os) by (intro H; apply conforms_paths in H; contradiction).
+    intuition congruence.
+Qed.
+End Observations.
+
+(* Effective scratch policies at the 20 stat calls in the non-Btrfs row.
+   Absence of a policy witness is not a timestamp contradiction. *)
+Inductive mount_phase := RelRW | NodiRW | NoRW | StrictRW | StrictRO | NoRO.
+Definition rw_phases := repeat RelRW 3 ++ repeat NodiRW 6 ++ repeat NoRW 5 ++ repeat StrictRW 4.
+Definition phases := rw_phases ++ repeat StrictRO 2.
+Lemma phases_cover_row : length phases = length row. Proof. reflexivity. Qed.
+Definition phase_eq : forall x y : mount_phase, {x=y}+{x<>y}.
+Proof. decide equality. Defined.
+(* A receipt is indexed by the next one-based stat site. Both accesses on
+   the read-only mount finish before either of the last two stats. *)
+Inductive access_op := ReadFile (p : path) | ListDir (p : path).
+Definition receipts : list (nat * access_op) :=
+  [(2,ReadFile File1); (3,ReadFile File1); (8,ReadFile File2);
+   (11,ReadFile File3); (15,ReadFile File3); (16,ReadFile File3);
+   (19,ListDir Dir2); (19,ReadFile File3)].
+Definition receipt_eq : forall x y : nat * access_op, {x=y}+{x<>y}.
+Proof. repeat decide equality. Defined.
+Definition on_scratch {A : Type} (eqb : A -> A -> bool) accesses seen_modes samples :=
+  if list_eq_dec receipt_eq accesses receipts then
+    if list_eq_dec phase_eq seen_modes phases then classify eqb [] row samples else Incomplete
+  else Incomplete.
+Theorem on_scratch_exact {A : Type} (eqb : A -> A -> bool) a modes samples :
+  (on_scratch eqb a modes samples = Match <-> a = receipts /\ modes = phases /\ conforms eqb [] row samples) /\
+  (on_scratch eqb a modes samples = FieldMismatch <-> a = receipts /\ modes = phases /\
+     map fst row = map fst samples /\ ~ conforms eqb [] row samples) /\
+  (on_scratch eqb a modes samples = Incomplete <-> a <> receipts \/ modes <> phases \/ map fst row <> map fst samples).
+Proof.
+  pose proof (classify_exact eqb [] row samples). unfold on_scratch.
+  repeat destruct list_eq_dec; intuition congruence.
+Qed.
+
+(* All timestamp comparisons can match even when noatime, not strictatime,
+   was active during the last two samples. This is diagnostic only. *)
+Definition no_ro_phases := rw_phases ++ repeat NoRO 2.
+Definition matched_under_no_ro {A : Type} (eqb : A -> A -> bool) a modes samples :=
+  if list_eq_dec receipt_eq a receipts then
+    if list_eq_dec phase_eq modes no_ro_phases then check eqb [] row samples else false
+  else false.
+Theorem matched_under_no_ro_exact {A : Type} (eqb : A -> A -> bool) a modes samples :
+  matched_under_no_ro eqb a modes samples = true <-> a = receipts /\ modes = no_ro_phases /\ conforms eqb [] row samples.
+Proof.
+  unfold matched_under_no_ro. repeat destruct list_eq_dec; try rewrite check_exact; intuition congruence.
+Qed.
+Theorem no_ro_is_not_a_pass {A : Type} (eqb : A -> A -> bool) a samples :
+  on_scratch eqb a no_ro_phases samples = Incomplete.
+Proof. unfold on_scratch. destruct list_eq_dec; reflexivity. Qed.

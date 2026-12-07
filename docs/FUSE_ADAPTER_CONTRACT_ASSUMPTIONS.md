@@ -18,7 +18,7 @@ VfsEngine/contract executor path rather than calling storage mutation APIs
 directly.
 
 Unsupported FUSE capabilities are explicit model outcomes. Known examples
-include `O_TMPFILE` and FIEMAP-class requests when the current mounted subset
+include FIEMAP-class requests when the current mounted subset
 does not implement them. These outcomes are classified as unsupported with a
 stable errno and are not harness failures.
 

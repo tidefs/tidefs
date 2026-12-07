@@ -1,0 +1,64 @@
+--- a/tests/generic/008
++++ b/tests/generic/008
+@@ -26,4 +26,52 @@
+ testfile=$TEST_DIR/008.$$
+
++if [ "${TIDEFS_CAPTURE_ZERORANGE:-0}" = 1 ]; then
++    tidefs_real_io=$XFS_IO_PROG
++    tidefs_trace=$seqres.zerorange
++    rm -f -- "$tidefs_trace" "$tidefs_trace.part" || _fail "cannot clear zero-range evidence"
++    : > "$tidefs_trace.part" || _fail "cannot start zero-range capture"
++    _tidefs_zero_io() {
++        if [[ ${!#} != "$testfile" || -L $testfile || ( -e $testfile && ! -f $testfile ) ]]; then
++            rm -f -- "$tidefs_trace.part"; return 2
++        fi
++        # Keep one descriptor across the command and its snapshot. xfs_io's
++        # -t still truncates the file at the start of each case.
++        _tidefs_held_io "$@" 8<> "$testfile"
++    }
++    _tidefs_held_io() {
++        local arg rc calls
++        calls=$(mktemp "$seqres.fallocate.XXXXXX") || { rm -f -- "$tidefs_trace.part"; return 2; }
++        # Bind this case to the configured test mount before issuing xfs_io.
++        # A missing receipt invalidates the trace, not the upstream command.
++        if [ -f "$tidefs_trace.part" ]; then
++            "$here/src/mount_witness.py" "$FSTYP" "$TEST_DEV" "$TEST_DIR" <&8 >> "$tidefs_trace.part" 2>> "$seqres.full" || rm -f -- "$tidefs_trace.part"
++        fi
++        # Trace this invocation only: probes and other cases cannot supply its call.
++        LC_ALL=C "$here/src/tidefs-strace" -qq -y -e trace=fallocate -e signal=none -o "$calls" -- \
++            "$tidefs_real_io" "${@:1:$#-1}" /proc/self/fd/8
++        rc=$?
++        for arg in "$@"; do
++            case "$arg" in
++                "fzero "*)
++                    # Each xfs_io runs in a pipeline subshell; a shell flag
++                    # cannot carry its collector failure to the next case.
++                    if [ -f "$tidefs_trace.part" ]; then
++                        "$here/src/tidefs-check-zerorange" --capture-held "$bs" "$arg" "$rc" "$testfile" "$calls" <&8 >> "$tidefs_trace.part" 2>> "$seqres.full" || rm -f -- "$tidefs_trace.part"
++                    fi ;;
++            esac
++        done
++        rm -f -- "$calls"
++        return "$rc"
++    }
++    # A missing tracer or denied ptrace is not a filesystem failure. In
++    # that case run the row normally, but never publish a witness for it.
++    if LC_ALL=C "$here/src/tidefs-strace" -qq -y -e trace=fallocate -e signal=none -o /dev/null -- \
++        "$tidefs_real_io" -V >> "$seqres.full" 2>&1; then
++        XFS_IO_PROG=_tidefs_zero_io
++    else
++        rm -f -- "$tidefs_trace.part" || _fail "cannot discard untraced evidence"
++    fi
++fi
++
+ _test_block_boundaries 1024 fzero _filter_xfs_io_unique $testfile
+ _test_block_boundaries 2048 fzero _filter_xfs_io_unique $testfile
+@@ -31,4 +79,8 @@
+ _test_block_boundaries 65536 fzero _filter_xfs_io_unique $testfile
+
++if [ "${TIDEFS_CAPTURE_ZERORANGE:-0}" = 1 ] && [ -f "$tidefs_trace.part" ]; then
++    mv -f -- "$tidefs_trace.part" "$tidefs_trace" || _fail "cannot publish zero-range capture"
++fi
++
+ # success, all done
+ status=0

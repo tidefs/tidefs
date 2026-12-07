@@ -25,13 +25,14 @@ let
     DISK_SIZE_MB="''${TIDEFS_K7_TFS_XFSTESTS_DISK_SIZE_MB:-2048}"
     REQUIRE_KVM="''${TIDEFS_K7_TFS_XFSTESTS_REQUIRE_KVM:-1}"
     ISOLATE_ROWS="''${TIDEFS_K7_TFS_XFSTESTS_ISOLATE_ROWS:-0}"
+    REQUIRE_ALL_PASS=0
     TMPDIR_ROOT="''${TIDEFS_K7_TFS_XFSTESTS_TMPDIR:-/tmp/tidefs-k7-vfs-xfstests-validation}"
 
     usage() {
       cat <<EOF
 Usage: tidefs-k7-vfs-xfstests-validation [--timeout SECONDS] [--per-test-timeout SECONDS]
        [--disk-size-mb MB] [--keep-tmp] [--isolate-rows] [--module PATH]
-       [--tests "generic/001 ..."|"generic/001-013"] [--output JSON]
+       [--tests "generic/001 ..."|"generic/001-013"] [--output JSON] [--require-all-pass]
 
 Run real upstream xfstests-check inside a NixOS VM booted with Linux 7.0 and a
 loaded tidefs_posix_vfs.ko. Nix builds the runner artifacts, then QEMU starts
@@ -42,7 +43,8 @@ unsupported/deferred classification.
 Options:
   --module PATH              tidefs_posix_vfs.ko built for the Linux 7.0 guest
                              (default: Nix-built module matching this VM kernel)
-  --tests "T1 T2 ..."        Space-separated tests or simple numeric ranges to run
+  --tests "T1 T2 ..."        Qualified group/number rows, same-group numeric ranges,
+                             or named tidefs/probe rows
                              (default: generic/001-generic/013 smoke subset)
   --timeout SECONDS          Artifact realization and VM runtime timeout
                              (default: $TIMEOUT_SEC)
@@ -51,6 +53,8 @@ Options:
   --disk-size-mb MB          Empty TideFS pool disk size (default: $DISK_SIZE_MB)
   --output PATH              Copy validation JSON to PATH
   --keep-tmp                 Keep wrapper temp directory
+  --require-all-pass         Return nonzero unless every selected row passed and
+                             no infrastructure failure or refusal was reported
   --isolate-rows             Boot one fresh QEMU VM per requested xfstests row,
                              then merge row validation into one output JSON
   --help, -h                 Show this message
@@ -74,6 +78,7 @@ EOF
         --per-test-timeout) PER_TEST_TIMEOUT_SEC="$2"; shift 2 ;;
         --disk-size-mb) DISK_SIZE_MB="$2"; shift 2 ;;
         --keep-tmp) KEEP_TMP=1; shift ;;
+        --require-all-pass) REQUIRE_ALL_PASS=1; shift ;;
         --tests) TEST_LIST="$2"; shift 2 ;;
         --module) KO_PATH_ARG="$2"; shift 2 ;;
         --output) JSON_OUT="$2"; shift 2 ;;
@@ -96,30 +101,34 @@ EOF
       *) echo "ERROR: TIDEFS_K7_TFS_XFSTESTS_ISOLATE_ROWS must be 0 or 1, got: $ISOLATE_ROWS" >&2; exit 2 ;;
     esac
 
-    RUN_DIR="$TMPDIR_ROOT/run-$$"
-    mkdir -p "$RUN_DIR"
-    RUN_COMPLETE=0
     JSON_DIR=""
     if [ -n "$JSON_OUT" ]; then
       JSON_DIR="$(${pkgs.coreutils}/bin/dirname "$JSON_OUT")"
       mkdir -p "$JSON_DIR"
-      VALIDATION_DIR="$JSON_DIR/vm-shared"
-    else
-      VALIDATION_DIR="$RUN_DIR/validation"
     fi
+    # Never read guest evidence from the publication directory, even on retry.
+    mkdir -p "$TMPDIR_ROOT"
+    RUN_DIR="$(${pkgs.coreutils}/bin/mktemp -d "$TMPDIR_ROOT/run.XXXXXXXXXX")"
+    VALIDATION_DIR="$RUN_DIR/validation"
+    RUN_COMPLETE=0
+    publish_report() {
+      local artifacts="$VALIDATION_DIR/tidefs-validation"
+      if [ -n "$JSON_OUT" ]; then
+        cp -a "$artifacts"/. "$JSON_DIR"/ || return 1
+        cp "$artifacts/validation.json" "$JSON_OUT" || return 1
+      fi
+      RUN_COMPLETE=1
+      echo "Validation JSON: ''${JSON_OUT:-$artifacts/validation.json}"
+    }
     cleanup() {
       local rc=$?
-      if [ -n "$JSON_OUT" ] && [ -d "$VALIDATION_DIR/tidefs-validation" ]; then
-        mkdir -p "$JSON_DIR"
-        cp -a "$VALIDATION_DIR/tidefs-validation"/. "$JSON_DIR"/ 2>/dev/null || true
-      fi
-      if [ "$KEEP_TMP" -eq 1 ] || [ -z "$JSON_OUT" ]; then
+      # An unexpected error can leave raw progress. Retain the workspace for
+      # diagnosis rather than copying an unsealed report to the output path.
+      if [ "$KEEP_TMP" -eq 1 ] || [ -z "$JSON_OUT" ] ||
+          { [ "$RUN_COMPLETE" -eq 0 ] && [ -d "$VALIDATION_DIR/tidefs-validation" ]; }; then
         echo "Keeping temp directory: $RUN_DIR"
       else
         rm -rf "$RUN_DIR"
-      fi
-      if [ "$RUN_COMPLETE" -eq 1 ] && [ "$KEEP_TMP" -eq 0 ] && [ -n "$JSON_OUT" ]; then
-        rm -rf "$VALIDATION_DIR"
       fi
       exit "$rc"
     }
@@ -135,60 +144,7 @@ EOF
     REPO_ROOT="$(${pkgs.coreutils}/bin/realpath "$REPO_ROOT")"
 
     TESTS_JSON="$RUN_DIR/tests.json"
-    TEST_LIST_RAW="$TEST_LIST" ${pkgs.python3}/bin/python3 - "$RUN_DIR/tests.list" <<'PY'
-import os
-import re
-import sys
-
-out_path = sys.argv[1]
-raw = os.environ.get("TEST_LIST_RAW", "")
-safe_re = re.compile(r"^[A-Za-z0-9_.+/-]+$")
-range_re = re.compile(r"^([A-Za-z0-9_.+-]+)/([0-9]+)-([0-9]+)$")
-qualified_range_re = re.compile(
-    r"^([A-Za-z0-9_.+-]+)/([0-9]+)-([A-Za-z0-9_.+-]+)/([0-9]+)$"
-)
-
-expanded = []
-for token in raw.split():
-    if not token or not safe_re.fullmatch(token):
-        print(f"ERROR: refusing unsafe xfstests name: {token}", file=sys.stderr)
-        sys.exit(2)
-
-    match = qualified_range_re.fullmatch(token)
-    if match:
-        group_a, start_s, group_b, end_s = match.groups()
-        if group_a != group_b:
-            print(f"ERROR: refusing cross-group xfstests range: {token}", file=sys.stderr)
-            sys.exit(2)
-        group = group_a
-    else:
-        match = range_re.fullmatch(token)
-        if not match:
-            expanded.append(token)
-            continue
-        group, start_s, end_s = match.groups()
-
-    start = int(start_s, 10)
-    end = int(end_s, 10)
-    if end < start:
-        print(f"ERROR: refusing descending xfstests range: {token}", file=sys.stderr)
-        sys.exit(2)
-    if end - start > 999:
-        print(f"ERROR: refusing oversized xfstests range: {token}", file=sys.stderr)
-        sys.exit(2)
-
-    width = max(len(start_s), len(end_s))
-    for number in range(start, end + 1):
-        expanded.append(f"{group}/{number:0{width}d}")
-
-if not expanded:
-    print("ERROR: no xfstests rows requested", file=sys.stderr)
-    sys.exit(2)
-
-with open(out_path, "w", encoding="utf-8") as out:
-    for test_name in expanded:
-        out.write(test_name + "\n")
-PY
+    ${pkgs.python3}/bin/python3 ${./k7-report}/k7_selection.py expand "$TEST_LIST" > "$RUN_DIR/tests.list"
     ${pkgs.jq}/bin/jq -R -s -c 'split("\n") | map(select(length > 0))' \
       < "$RUN_DIR/tests.list" > "$TESTS_JSON"
 
@@ -235,61 +191,6 @@ PY
           infrastructure_unsupported: 0,
           infrastructure_deferred: 0
         }' > "$out"
-    }
-
-    write_interrupted_json() {
-      local signal_name="$1"
-      local reason="$2"
-      local validation_json="$VALIDATION_DIR/tidefs-validation/validation.json"
-
-      if [ -f "$validation_json" ]; then
-        return 0
-      fi
-      mkdir -p "$VALIDATION_DIR/tidefs-validation"
-      ${pkgs.jq}/bin/jq -n \
-        --slurpfile tests "$TESTS_JSON" \
-        --arg signal "$signal_name" \
-        --arg reason "$reason" \
-        '{
-          test: "tidefs-k7-vfs-xfstests-validation",
-          version: 4,
-          harness: "nixos-vm-outside-nix-sandbox-upstream-xfstests",
-          scope: "kernel-vfs-linux-7.0",
-          execution_boundary: "qemu-launched-outside-nix-build-sandbox",
-          local_host_kernel_used: false,
-          requested_tests: $tests[0],
-          results: ([{
-            name: "host_wrapper_interrupted",
-            status: "harness-fail",
-            tier: "QemuGuest",
-            failure_class: "HostRunnerInterrupted",
-            output: ($reason + " (" + $signal + ")")
-          }] + ($tests[0] | map({
-            name: .,
-            status: "harness-fail",
-            tier: "QemuGuest",
-            failure_class: "HostRunnerInterrupted",
-            output: ($reason + " (" + $signal + ")")
-          }))),
-          passed: 0,
-          product_failures: 0,
-          harness_failures: ($tests[0] | length),
-          environment_refusals: 0,
-          skipped: 0,
-          unsupported: 0,
-          deferred: 0,
-          failed: ($tests[0] | length),
-          requested_result_count: ($tests[0] | length),
-          infrastructure_result_count: 1,
-          infrastructure_passed: 0,
-          infrastructure_product_failures: 0,
-          infrastructure_harness_failures: 1,
-          infrastructure_environment_refusals: 0,
-          infrastructure_skipped: 0,
-          infrastructure_unsupported: 0,
-          infrastructure_deferred: 0,
-          artifacts: { qemu: "qemu.log", qemu_wrapper: "qemu-wrapper.log" }
-        }' > "$validation_json"
     }
 
     write_vm_runner_failure_json() {
@@ -419,14 +320,22 @@ PY
     interrupt_run() {
       local rc="$1"
       local signal_name="$2"
-      local reason="host xfstests wrapper interrupted before guest completed validation"
-
+      trap "" HUP INT TERM
+      if [ "$RUN_COMPLETE" -eq 1 ]; then exit "$rc"; fi
       if [ -n "$VM_RUNNER_PID" ]; then
         kill -TERM "$VM_RUNNER_PID" 2>/dev/null || true
         wait "$VM_RUNNER_PID" 2>/dev/null || true
         VM_RUNNER_PID=""
       fi
-      write_interrupted_json "$signal_name" "$reason"
+      # Only indexed isolated rows came back from their assigned VM. Rebuild
+      # even if a signal arrived between the index append and aggregation.
+      if [ "$ISOLATE_ROWS" -eq 1 ] && [ -f "$RUN_DIR/isolated-rows.tsv" ]; then
+        aggregate_isolated_rows || exit "$rc"
+      fi
+      mkdir -p "$VALIDATION_DIR/tidefs-validation" || exit "$rc"
+      ${pkgs.python3}/bin/python3 ${./k7-report}/k7_report.py "$TESTS_JSON" \
+        "$VALIDATION_DIR/tidefs-validation/validation.json" --host-signal "$signal_name" || exit "$rc"
+      publish_report || echo "ERROR: interrupted report publication failed" >&2
       exit "$rc"
     }
     trap 'interrupt_run 129 HUP' HUP
@@ -513,22 +422,28 @@ PY
     run_vm_runner() {
       local result_path="$1"
       local shared_dir="$2"
-      mkdir -p "$shared_dir"
-      set +e
+      local rc=0
+      mkdir -p "$shared_dir" || return 1
       "$result_path/bin/tidefs-k7-vfs-xfstests-vm-runner" --shared-dir "$shared_dir" &
       VM_RUNNER_PID=$!
-      wait "$VM_RUNNER_PID"
-      vm_runner_rc=$?
+      wait "$VM_RUNNER_PID" || rc=$?
       VM_RUNNER_PID=""
-      set -e
-      return "$vm_runner_rc"
+      return "$rc"
+    }
+
+    finish_guest_report() {
+      local selection="$1" report="$2/tidefs-validation/validation.json"
+      if [ -f "$report" ]; then
+        ${pkgs.python3}/bin/python3 ${./k7-report}/k7_report.py "$selection" "$report" --runner-exit "$3"
+      fi
     }
 
     aggregate_isolated_rows() {
-      ${pkgs.python3}/bin/python3 - "$TESTS_JSON" "$VALIDATION_DIR/tidefs-validation" "$RUN_DIR/isolated-rows.tsv" <<'PY'
+      PYTHONPATH=${./k7-report} ${pkgs.python3}/bin/python3 - "$TESTS_JSON" "$VALIDATION_DIR/tidefs-validation" "$RUN_DIR/isolated-rows.tsv" <<'PY'
 import json
 import os
 import sys
+from k7_report import count_rows
 
 tests_json, artifact_root, rows_tsv = sys.argv[1:4]
 with open(tests_json, "r", encoding="utf-8") as fh:
@@ -542,7 +457,6 @@ if os.path.exists(rows_tsv):
             if len(parts) >= 3:
                 rows.append((parts[0], parts[1], parts[2]))
 
-requested_set = set(requested)
 results = []
 row_artifacts = {}
 kernel_versions = []
@@ -575,41 +489,12 @@ for test_name, case_name, row_rc in rows:
     for row in row_validation.get("results", []):
         entry = dict(row)
         original_name = str(entry.get("name", "unnamed"))
-        if original_name not in requested_set:
+        if original_name != test_name:
             entry["name"] = f"{test_name}::{original_name}"
         if entry.get("log_path"):
             entry["log_path"] = os.path.join(row_rel, entry["log_path"])
         entry["isolated_row"] = test_name
         results.append(entry)
-
-attempted_tests = [row[0] for row in rows]
-seen_tests = {row.get("name") for row in results if row.get("name") in requested_set}
-for test_name in attempted_tests:
-    if test_name not in seen_tests:
-        case_name = test_name.replace("/", "_")
-        row_rel = os.path.join("rows", case_name)
-        results.append({
-            "name": test_name,
-            "status": "harness-fail",
-            "tier": "QemuGuest",
-            "failure_class": "MissingRequestedRow",
-            "output": "isolated aggregate did not contain a structured row for the requested test",
-            "isolated_row": test_name,
-            "log_path": row_rel,
-        })
-        row_artifacts.setdefault(test_name, row_rel)
-
-def count(status):
-    return sum(
-        1 for row in results
-        if row.get("name") in requested_set and row.get("status") == status
-    )
-
-def count_infrastructure(status):
-    return sum(
-        1 for row in results
-        if row.get("name") not in requested_set and row.get("status") == status
-    )
 
 validation = {
     "test": "tidefs-k7-vfs-xfstests-validation",
@@ -623,23 +508,7 @@ validation = {
     "kernel_versions": kernel_versions,
     "results": results,
 }
-validation["passed"] = count("pass")
-validation["product_failures"] = count("product-fail")
-validation["harness_failures"] = count("harness-fail")
-validation["environment_refusals"] = count("environment-refusal")
-validation["skipped"] = count("skip")
-validation["unsupported"] = count("unsupported")
-validation["deferred"] = count("deferred")
-validation["failed"] = validation["product_failures"] + validation["harness_failures"]
-validation["requested_result_count"] = sum(1 for row in results if row.get("name") in requested_set)
-validation["infrastructure_result_count"] = sum(1 for row in results if row.get("name") not in requested_set)
-validation["infrastructure_passed"] = count_infrastructure("pass")
-validation["infrastructure_product_failures"] = count_infrastructure("product-fail")
-validation["infrastructure_harness_failures"] = count_infrastructure("harness-fail")
-validation["infrastructure_environment_refusals"] = count_infrastructure("environment-refusal")
-validation["infrastructure_skipped"] = count_infrastructure("skip")
-validation["infrastructure_unsupported"] = count_infrastructure("unsupported")
-validation["infrastructure_deferred"] = count_infrastructure("deferred")
+count_rows(validation)
 validation["artifacts"] = {
     "row_index": "isolated-rows.tsv",
     "rows": row_artifacts,
@@ -667,7 +536,7 @@ PY
       fi
       while IFS= read -r test_name; do
         [ -n "$test_name" ] || continue
-        case_name="$(${pkgs.coreutils}/bin/printf '%s' "$test_name" | ${pkgs.gnused}/bin/sed 's#[^A-Za-z0-9_.+-]#_#g')"
+        case_name="''${test_name//\//_}"
         row_tests_json="$RUN_DIR/tests-$case_name.json"
         ${pkgs.jq}/bin/jq -n --arg test "$test_name" '[$test]' > "$row_tests_json"
         row_shared="$VALIDATION_DIR/row-shared/$case_name"
@@ -697,8 +566,9 @@ PY
         run_vm_runner "$row_result_path" "$row_shared"
         row_rc=$?
         set -e
+        finish_guest_report "$row_tests_json" "$row_shared" "$row_rc"
         if [ -d "$row_shared/tidefs-validation" ]; then
-          cp -a "$row_shared/tidefs-validation"/. "$row_artifact_dir"/ 2>/dev/null || true
+          cp -a "$row_shared/tidefs-validation"/. "$row_artifact_dir"/
         fi
         printf '%s\t%s\t%s\n' "$test_name" "$case_name" "$row_rc" >> "$RUN_DIR/isolated-rows.tsv"
         aggregate_isolated_rows
@@ -724,6 +594,7 @@ PY
         run_vm_runner "$RESULT_PATH" "$VALIDATION_DIR"
         vm_runner_rc=$?
         set -e
+        finish_guest_report "$TESTS_JSON" "$VALIDATION_DIR" "$vm_runner_rc"
         if [ "$vm_runner_rc" -ne 0 ]; then
           write_vm_runner_failure_json "$vm_runner_rc" \
             "NixOS xfstests VM runner exited before producing guest validation"
@@ -738,15 +609,7 @@ PY
         "NixOS xfstests VM ended without a guest validation file"
     fi
 
-    if [ -n "$JSON_OUT" ]; then
-      mkdir -p "$JSON_DIR"
-      cp -a "$VALIDATION_DIR/tidefs-validation"/. "$JSON_DIR"/
-      cp "$VALIDATION_JSON" "$JSON_OUT"
-      RUN_COMPLETE=1
-      echo "Validation JSON: $JSON_OUT"
-    else
-      echo "Validation JSON: $VALIDATION_JSON"
-    fi
+    publish_report
 
     product_failures="$(${pkgs.jq}/bin/jq -r '.product_failures // 0' "$VALIDATION_JSON")"
     harness_failures="$(${pkgs.jq}/bin/jq -r '.harness_failures // 0' "$VALIDATION_JSON")"
@@ -761,6 +624,16 @@ PY
       exit 2
     fi
     if [ "$product_failures" -gt 0 ] || [ "$harness_failures" -gt 0 ]; then
+      exit 1
+    fi
+    # The report owner has accounted for missing/duplicate rows and recomputed
+    # the counters. Compare to the host's selection, never just absence of FAIL.
+    if [ "$REQUIRE_ALL_PASS" = 1 ] && ! ${pkgs.jq}/bin/jq -e --slurpfile selected "$TESTS_JSON" '
+        .requested_tests == $selected[0] and ($selected[0] | length) > 0 and
+        .passed == ($selected[0] | length) and .infrastructure_product_failures == 0 and
+        .infrastructure_harness_failures == 0 and .infrastructure_environment_refusals == 0
+      ' "$VALIDATION_JSON" >/dev/null; then
+      echo "Required a pass from every selected row and a failure-free runner; see validation JSON." >&2
       exit 1
     fi
   '';

@@ -1,0 +1,13 @@
+--- a/tests/generic/006
++++ b/tests/generic/006
+@@ -53,4 +53,10 @@
+ $here/src/permname -c 4 -l 6 -p 4 || echo "permname returned $?"
+ find . | _count
++if [ "${TIDEFS_CAPTURE_PERMNAME:-0}" = 1 ]; then
++    rm -f "$seqres.permname"
++    if "$here/src/tidefs-check-permname" --capture "$TEST_DIR/permname.$$" > "$seqres.permname.part" 2>> "$seqres.full"; then
++        mv -f "$seqres.permname.part" "$seqres.permname"
++    fi
++fi
+
+ exit

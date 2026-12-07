@@ -1240,6 +1240,28 @@ mod op {
         }
     }
 
+    /// Create and open an unnamed temporary regular file.
+    #[cfg(feature = "linux-tmpfile")]
+    #[derive(Debug)]
+    pub struct Tmpfile<'a> {
+        header: &'a fuse_in_header,
+        arg: &'a fuse_create_in,
+    }
+    #[cfg(feature = "linux-tmpfile")]
+    impl_request!(Tmpfile<'a>);
+    #[cfg(feature = "linux-tmpfile")]
+    impl<'a> Tmpfile<'a> {
+        pub fn mode(&self) -> u32 {
+            self.arg.mode
+        }
+        pub fn flags(&self) -> i32 {
+            self.arg.flags
+        }
+        pub fn umask(&self) -> u32 {
+            self.arg.umask
+        }
+    }
+
     /// If a process issuing a FUSE filesystem request is interrupted, the
     /// following will happen:
     ///
@@ -1926,6 +1948,12 @@ mod op {
                 header,
                 _arg: data.fetch()?,
             }),
+            #[cfg(feature = "linux-tmpfile")]
+            fuse_opcode::FUSE_TMPFILE => {
+                let arg = data.fetch()?;
+                let _name = data.fetch_str()?;
+                Operation::Tmpfile(Tmpfile { header, arg })
+            }
 
             #[cfg(target_os = "macos")]
             fuse_opcode::FUSE_SETVOLNAME => Operation::SetVolName(SetVolName {
@@ -2009,6 +2037,8 @@ pub enum Operation<'a> {
     Flock(Flock<'a>),
     #[cfg(feature = "abi-7-31")]
     SyncFs(SyncFs<'a>),
+    #[cfg(feature = "linux-tmpfile")]
+    Tmpfile(Tmpfile<'a>),
 
     #[cfg(target_os = "macos")]
     SetVolName(SetVolName<'a>),
@@ -2216,6 +2246,10 @@ impl<'a> fmt::Display for Operation<'a> {
             Operation::GetXTimes(_) => write!(f, "GETXTIMES"),
             #[cfg(feature = "abi-7-31")]
             Operation::SyncFs(_) => write!(f, "SYNCFS"),
+            #[cfg(feature = "linux-tmpfile")]
+            Operation::Tmpfile(x) => {
+                write!(f, "TMPFILE mode {:#05o}, flags {:#x}", x.mode(), x.flags())
+            }
             Operation::Exchange(x) => write!(
                 f,
                 "EXCHANGE from {:?}, to {:?}, options {:#x}",
@@ -2897,6 +2931,20 @@ mod tests {
         0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x00, 0x00, 0x00, // "hello\0"
     ]);
 
+    #[cfg(all(target_endian = "little", feature = "linux-tmpfile"))]
+    const TMPFILE_REQUEST: AlignedData<[u8; 58]> = AlignedData([
+        // Linux 6.12 arm64: O_TMPFILE|O_RDWR on the mount root. The trailing
+        // dentry label is not a request to create a named file.
+        0x3a, 0, 0, 0, 51, 0, 0, 0, // length, opcode
+        4, 0, 0, 0, 0, 0, 0, 0, // unique
+        1, 0, 0, 0, 0, 0, 0, 0, // parent inode
+        0, 0, 0, 0, 0, 0, 0, 0, // uid, gid
+        0x9c, 1, 0, 0, 0, 0, 0, 0, // pid, extension length, padding
+        2, 0x40, 0x42, 0, 0x80, 0x81, 0, 0, // flags, mode
+        0x12, 0, 0, 0, 0, 0, 0, 0, // umask, open_flags
+        b'/', 0,
+    ]);
+
     // READLINK (opcode 5): header only, no extra args
     #[cfg(target_endian = "little")]
     const READLINK_REQUEST: AlignedData<[u8; 40]> = AlignedData([
@@ -3053,6 +3101,22 @@ mod tests {
                 assert_eq!(x.name(), OsStr::new("hello"));
             }
             other => panic!("Expected Create, got {:?}", other),
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_endian = "little", feature = "linux-tmpfile"))]
+    fn parse_tmpfile() {
+        let req = AnyRequest::try_from(&TMPFILE_REQUEST[..]).unwrap();
+        assert_eq!(req.header.opcode, 51);
+        assert_eq!(req.header.nodeid, 1);
+        match req.operation().unwrap() {
+            Operation::Tmpfile(x) => {
+                assert_eq!(x.mode(), 0o100600);
+                assert_eq!(x.umask(), 0o22);
+                assert_eq!(x.flags(), 0x0042_4002);
+            }
+            other => panic!("Expected Tmpfile, got {:?}", other),
         }
     }
 

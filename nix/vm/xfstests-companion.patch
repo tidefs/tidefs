@@ -1,0 +1,24 @@
+--- a/tests/generic/001
++++ b/tests/generic/001
+@@ -296,2 +296,5 @@
+
++if [ "${TIDEFS_CAPTURE_COMPANION:-0}" = 1 ]; then
++    "$here/src/tidefs-check-companion" capture copies "$seqres" "$TEST_DIR" >> "$seqres.full" 2>&1
++fi
+ status=0
+--- a/tests/generic/002
++++ b/tests/generic/002
+@@ -51,2 +51,5 @@
+
++if [ "${TIDEFS_CAPTURE_COMPANION:-0}" = 1 ]; then
++    "$here/src/tidefs-check-companion" capture links "$seqres" "$TEST_DIR" >> "$seqres.full" 2>&1
++fi
+ # success, all done
+--- a/tests/generic/004
++++ b/tests/generic/004
+@@ -43,2 +43,5 @@
+ # success, all done
++if [ "${TIDEFS_CAPTURE_COMPANION:-0}" = 1 ]; then
++    "$here/src/tidefs-check-companion" capture tmpfile "$seqres" "$TEST_DIR" >> "$seqres.full" 2>&1
++fi
+ status=0

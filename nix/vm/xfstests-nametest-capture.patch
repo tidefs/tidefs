@@ -1,0 +1,160 @@
+--- a/src/nametest.c
++++ b/src/nametest.c
+@@ -9,2 +9,3 @@
+-
+-/*
++#include <dirent.h>
++
++/*
+@@ -57,2 +58,49 @@
+-
+-char *table_data;	/* char string storage for info table */
++
++/* Optional TideFS observation stream, separate from the golden output. */
++static FILE *nt_trace;
++static const char *nt_final;
++static char *nt_part;
++static void nt_start(const char *path)
++{
++	if (!path || !*path) return;
++	nt_final = path;
++	size_t len = strlen(path) + sizeof(".part");
++	nt_part = malloc(len);
++	if (!nt_part) return;
++	snprintf(nt_part, len, "%s.part", path);
++	nt_trace = fopen(nt_part, "wx");
++}
++static void nt_event(char tag, struct info *ip, unsigned long long ino)
++{
++	if (nt_trace) {
++		int saved = errno;
++		fprintf(nt_trace, "%c %s %llu\n", tag, ip->name, ino);
++		errno = saved;
++	}
++}
++static void nt_finish(void)
++{
++	DIR *dir;
++	struct dirent *entry;
++	int residue = 0, complete = 0;
++	if (!nt_trace) return;
++	dir = opendir(".");
++	if (dir) {
++		errno = 0;
++		while ((entry = readdir(dir)) != NULL) {
++			if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) {
++				residue = 1;
++				break;
++			}
++		}
++		int read_error = !entry && errno;
++		if (closedir(dir) == 0 && !read_error)
++			complete = fprintf(nt_trace, "end %s\n", residue ? "residue" : "empty") >= 0;
++	}
++	if (ferror(nt_trace)) complete = 0;
++	if (fclose(nt_trace) != 0) complete = 0;
++	if (!complete || rename(nt_part, nt_final) != 0) unlink(nt_part);
++	free(nt_part);
++}
++
++char *table_data;	/* char string storage for info table */
+@@ -194,1 +242,2 @@
+-	zone = -1;
++	nt_start(getenv("TIDEFS_NAMETEST_TRACE"));
++	zone = -1;
+@@ -272,1 +321,2 @@
+-		good_rms = 0;
++		if (nt_trace) fputs("cleanup\n", nt_trace);
++		good_rms = 0;
+@@ -278,1 +328,2 @@
+-			if (retval < 0) {
++			nt_event(retval == 0 ? 'D' : 'X', ip, 0);
++			if (retval < 0) {
+@@ -294,1 +345,2 @@
+-	return 0;
++	nt_finish();
++	return 0;
+@@ -326,1 +378,2 @@
+-		good_looks++;
++		nt_event('L', ip, statb.st_ino);
++		good_looks++;
+@@ -342,1 +395,2 @@
+-		bad_looks++;
++		nt_event('N', ip, 0);
++		bad_looks++;
+@@ -354,1 +408,2 @@
+-		printf("\"%s\"(%llu) on lookup: ",
++		nt_event('X', ip, 0);
++		printf("\"%s\"(%llu) on lookup: ",
+@@ -369,1 +424,1 @@
+-		close(retval);
++		int close_error = close(retval) < 0 ? errno : 0;
+@@ -376,1 +431,2 @@
+-		if (ip->exists == 1) {
++		nt_event(close_error ? 'K' : 'C', ip, close_error ? (unsigned long long)close_error : statb.st_ino);
++		if (ip->exists == 1) {
+@@ -386,1 +442,2 @@
+-		bad_adds++;
++		nt_event('E', ip, 0);
++		bad_adds++;
+@@ -403,1 +460,2 @@
+-		printf("\"%s\"(%llu) on create: ",
++		nt_event('X', ip, 0);
++		printf("\"%s\"(%llu) on create: ",
+@@ -417,1 +475,2 @@
+-		good_rms++;
++		nt_event('U', ip, 0);
++		good_rms++;
+@@ -430,1 +489,2 @@
+-		bad_rms++;
++		nt_event('M', ip, 0);
++		bad_rms++;
+@@ -443,1 +503,2 @@
+-		printf("\"%s\"(%llu) on remove: ",
++		nt_event('X', ip, 0);
++		printf("\"%s\"(%llu) on remove: ",
+--- a/tests/generic/007
++++ b/tests/generic/007
+@@ -15,1 +15,2 @@
+-status=0	# success is the default!
++status=1	# setup, workload and cleanup must succeed
++row_entered=0
+@@ -19,5 +20,12 @@
+ {
+-    cd /
+-    rm -f $tmp.*
+-    rm -rf $TEST_DIR/$seq
++    rm -f -- "$tmp".*
++    if [ "$row_entered" = 1 ]; then
++        if [ ! -L "$row_dir" ] && [ . -ef "$row_dir" ]; then
++            # Keep unexpected contents for diagnosis; never recursively delete.
++            rmdir -- "$row_dir" || status=1
++        else
++            echo "nametest directory changed; preserving $row_dir" >&2
++            status=1
++        fi
++    fi
+ }
+@@ -40,3 +48,3 @@
+ while [ $i -le $num_filenames ]; do
+-  echo "nametest.$i" >>$sourcefile
++  echo "nametest.$i" >>"$sourcefile" || _fail "cannot write nametest input"
+   let i=$i+1
+@@ -45,6 +53,13 @@
+-rm -rf $TEST_DIR/$seq
+-mkdir $TEST_DIR/$seq
+-cd $TEST_DIR/$seq
+-$here/src/nametest -l $sourcefile -s $seed -i $iterations -z
++case "$TEST_DIR" in /*) ;; *) _fail "nametest needs an absolute TEST_DIR" ;; esac
++row_dir=$TEST_DIR/$seq
++mkdir -- "$row_dir" || _fail "cannot create fresh nametest directory: $row_dir"
++cd -- "$row_dir" || _fail "cannot enter nametest directory: $row_dir"
++[ ! -L "$row_dir" ] && [ . -ef "$row_dir" ] || _fail "nametest directory changed: $row_dir"
++row_entered=1
++if [ "${TIDEFS_CAPTURE_NAMETEST:-0}" = 1 ]; then
++    export TIDEFS_NAMETEST_TRACE="$seqres.nametest"
++    rm -f -- "$TIDEFS_NAMETEST_TRACE" "$TIDEFS_NAMETEST_TRACE.part" || _fail "cannot clear nametest evidence"
++fi
++"$here/src/nametest" -l "$sourcefile" -s "$seed" -i "$iterations" -z || _fail "nametest exited with status $?"
+
+ # success, all done

@@ -1,0 +1,14 @@
+--- a/tests/generic/005
++++ b/tests/generic/005
+@@ -66,4 +66,11 @@
+ echo ""
+ _touch symlink_self
++if [ "${TIDEFS_CAPTURE_SYMLINKS:-0}" = 1 ]; then
++    # A full-looking stdout from a failed collector is not an observation.
++    rm -f "$seqres.symlinks"
++    if "$here/src/tidefs-check-symlinks" --capture "$TEST_DIR" > "$seqres.symlinks.part" 2>> "$seqres.full"; then
++        mv -f "$seqres.symlinks.part" "$seqres.symlinks"
++    fi
++fi
+
+ exit

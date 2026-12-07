@@ -1,0 +1,134 @@
+--- a/tests/generic/009
++++ b/tests/generic/009
+@@ -22,4 +22,71 @@
+ testfile=$TEST_DIR/009.$$
+
++tidefs_map_filter=_filter_fiemap
++if [ "${TIDEFS_CAPTURE_EXTENTMAP:-0}" = 1 ]; then
++    tidefs_trace=$seqres.extentmap
++    rm -f -- "$tidefs_trace" "$tidefs_trace.part" || _fail "cannot clear FIEMAP capture"
++    printf 'fiemap32 %s\n' "$(_get_file_block_size "$TEST_DIR")" > "$tidefs_trace.part" || _fail "cannot start FIEMAP capture"
++    # common/punch pipes xfs_io into a filter (and in case 17 also sed).
++    # The filter cannot see its upstream sibling's exit status. Keep positive
++    # completions separately: map output and these receipts are concurrent.
++    tidefs_io_log=$(mktemp "$tmp.fiemap-io.XXXXXX") || _fail "cannot create producer log"
++    tidefs_io_note=$(mktemp "$tmp.fiemap-note.XXXXXX") || _fail "cannot create held-file observation"
++    # Pipeline EOF follows the wrapper exit: the held-file observation is ready
++    # before the filter appends it. The next pipeline cannot reuse it yet.
++    tidefs_real_io=$XFS_IO_PROG
++    # Let the parent see a refused map even in case 17's three-stage pipe.
++    # Other producer exits retain the upstream filter's original status.
++    set -o pipefail
++    die_now() {
++        status=1
++        if [[ $(<"$tidefs_io_log") == *U ]]; then
++            rm -f -- "$tidefs_trace.part"
++            if [[ $(<"$tidefs_io_log") != *F* ]]; then status=77; fi
++        fi
++        exit "$status"
++    }
++    _tidefs_extentmap_io() {
++        local tag rc=0
++        case "${!#}" in
++            "$testfile") tag=M ;;
++            "$testfile.2") tag=R ;;
++            *) "$tidefs_real_io" "$@"; return ;;
++        esac
++        "$here/src/tidefs-capture-extentmap" "$tidefs_io_note" "$FSTYP" "$TEST_DEV" "$TEST_DIR" \
++            "$tidefs_real_io" "$@" || rc=$?
++        if (( rc == 77 )); then
++            cat "$tidefs_io_note" >> "$seqres.full"
++            printf U >> "$tidefs_io_log" || return 1
++            # The reference command is not in a pipeline; its caller ignores rc.
++            if [[ $tag == R ]]; then die_now; fi
++            return 77
++        fi
++        if (( rc != 0 )); then tag=F; fi
++        printf '%s' "$tag" >> "$tidefs_io_log"
++    }
++    XFS_IO_PROG=_tidefs_extentmap_io
++    _tidefs_filter_fiemap() {
++        local raw
++        local -a rc
++        if [ ! -f "$tidefs_trace.part" ]; then _filter_fiemap "$@"; return; fi
++        raw=$(mktemp "$seqres.fiemap.XXXXXX") || { rm -f -- "$tidefs_trace.part"; _filter_fiemap "$@"; return; }
++        # Feed the unmodified upstream filter and observe the same xfs_io output.
++        tee "$raw" | _filter_fiemap "$@"
++        rc=("${PIPESTATUS[@]}")
++        if [ "${rc[0]}" = 0 ] && [ "${rc[1]}" = 0 ] &&
++            printf 'map\n' >> "$tidefs_trace.part" &&
++            "$AWK_PROG" '
++                $1 ~ /^[0-9]+:/ || $2 ~ /^\[/ {
++                    if ($3 == "hole" && (NF == 3 || (NF == 4 && $4 ~ /^[0-9]+$/))) print $1, $2, "hole";
++                    else if (NF == 5 && $3 != "hole" && $4 ~ /^[0-9]+$/) print $1, $2, "mapped", $5;
++                    else print "invalid extent";
++                }' "$raw" >> "$tidefs_trace.part" && cat "$tidefs_io_note" >> "$tidefs_trace.part"; then :
++        else rm -f -- "$tidefs_trace.part"; fi
++        rm -f -- "$raw"
++        return "${rc[1]}"
++    }
++    tidefs_map_filter=_tidefs_filter_fiemap
++fi
++
+ # Disable extent zeroing for ext4 as that change where holes are created
+ if [ "$FSTYP" = "ext4" ]; then
+@@ -31,14 +98,24 @@
+
+ # Standard zero range tests
+-_test_generic_punch falloc fzero fzero fiemap _filter_fiemap $testfile
++_test_generic_punch falloc fzero fzero fiemap "$tidefs_map_filter" $testfile
+
+ # Delayed allocation zero range tests
+-_test_generic_punch -d falloc fzero fzero fiemap _filter_fiemap $testfile
++_test_generic_punch -d falloc fzero fzero fiemap "$tidefs_map_filter" $testfile
+
+ # Multi zero range tests
+-_test_generic_punch -k falloc fzero fzero fiemap _filter_fiemap $testfile
++_test_generic_punch -k falloc fzero fzero fiemap "$tidefs_map_filter" $testfile
+
+ # Delayed allocation multi zero range tests
+-_test_generic_punch -d -k falloc fzero fzero fiemap _filter_fiemap $testfile
++_test_generic_punch -d -k falloc fzero fzero fiemap "$tidefs_map_filter" $testfile
++
++if [ "${TIDEFS_CAPTURE_EXTENTMAP:-0}" = 1 ]; then
++    # Per phase: 15 map commands, case 16's reference file and map, then the final map.
++    tidefs_expected_io='^(M{15}RMM){4}$'
++    if [[ -f $tidefs_trace.part && $(<"$tidefs_io_log") =~ $tidefs_expected_io ]]; then
++        printf 'producers-ok\n' >> "$tidefs_trace.part" && mv -f -- "$tidefs_trace.part" "$tidefs_trace" || _fail "cannot publish FIEMAP capture"
++    else
++        rm -f -- "$tidefs_trace.part" || _fail "cannot discard incomplete FIEMAP capture"
++    fi
++fi
+
+ status=0 ; exit
+--- a/common/punch
++++ b/common/punch
+@@ -511 +511,2 @@
+-	diff $testfile $testfile.2
++	[ $? -ne 0 ] && die_now
++	diff $testfile $testfile.2
+--- a/check
++++ b/check
+@@ -979 +979,10 @@
+-		if [ $sts -ne 0 ]; then
++		# A refused generic/009 observation can stop mid-case. Compare all
++		# output so far, including upstream checksums, before allowing a skip.
++		# Still run the filesystem, dmesg and leak checks on the partial test.
++		local tidefs_incomplete=false
++		if [[ $seqnum == generic/009 && ${TIDEFS_CAPTURE_EXTENTMAP:-0} == 1 &&
++		      $sts == 77 && $tc_status == pass && -s $tmp.out ]] &&
++		   (set -o pipefail; head -c "$(wc -c < "$tmp.out" | tr -d '[:space:]')" "$seq.out" | cmp -s - "$tmp.out"); then
++			tidefs_incomplete=true
++		fi
++		if [ $sts -ne 0 ] && ! $tidefs_incomplete; then
+@@ -1038 +1047,9 @@
+-		if diff $seq.out $tmp.out >/dev/null 2>&1 ; then
++		if $tidefs_incomplete && [ "$tc_status" = pass ]; then
++			if echo 'FIEMAP fixture identity unavailable' > "$seqres.notrun"; then
++				echo "[not run] $(cat "$seqres.notrun")"
++				tc_status="notrun"
++			else
++				_dump_err "cannot record incomplete FIEMAP observation"
++				tc_status="fail"
++			fi
++		elif diff $seq.out $tmp.out >/dev/null 2>&1 ; then

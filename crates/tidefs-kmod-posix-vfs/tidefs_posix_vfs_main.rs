@@ -64,8 +64,7 @@ const ENGINE_INTENT_LOG_LIMIT_OFFSET: u64 = 16 * 1024 * 1024;
 const ENGINE_NAMESPACE_SNAPSHOT_OFFSET: u64 = ENGINE_INTENT_LOG_LIMIT_OFFSET;
 const ENGINE_NAMESPACE_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 const LIVE_EXTENT_BLOCK_SIZE: u64 = 4096;
-const LIVE_APPEND_RESERVATION_SIZE: u64 = 1024 * 1024;
-const LIVE_WRITE_BUFFER_ENTRY_LIMIT: u64 = LIVE_APPEND_RESERVATION_SIZE;
+const LIVE_WRITE_BUFFER_ENTRY_LIMIT: u64 = 1024 * 1024;
 
 // -- KernelEngine: kernel-resident VfsEngine stub ---------------------------------
 // Provides engine-backed superblock lifecycle operations for the C shim.
@@ -979,147 +978,35 @@ impl KernelEngine {
         Ok(out)
     }
 
-    fn write_live_inode_data_to_active_storage(
-        &self,
-        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
-        offset: u64,
-        data: &[u8],
-    ) -> core::result::Result<Option<u32>, crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        let len = data.len() as u32;
-        let len_u64 = len as u64;
-        if len == 0 {
-            return Ok(Some(0));
-        }
-        let Some(ref pool_core) = self.pool_core else {
-            return Ok(None);
-        };
-        let io_ctx = pool_core.committed_root_io_ctx();
-        if !io_ctx.is_active() || io_ctx.write_sectors_fn.is_none() {
-            return Ok(None);
-        }
-
-        self.write_live_data_range_to_storage(&io_ctx, inode, offset, len_u64, data)?;
-        self.clear_live_write_buffer_range(inode, offset, len_u64)?;
-        self.update_inode_size_after_write(inode.get(), offset.saturating_add(len_u64));
-        Ok(Some(len))
-    }
-
     fn stage_live_inode_write(
         &self,
         inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
         offset: u64,
         data: &[u8],
     ) -> core::result::Result<u32, crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        let len = data.len() as u32;
-        let len_u64 = len as u64;
-        if let Some(written) = self.write_live_inode_data_to_active_storage(inode, offset, data)? {
-            return Ok(written);
+        let len = u32::try_from(data.len())
+            .map_err(|_| crate::tidefs_kmod_bridge::kernel_types::Errno::EOVERFLOW)?;
+        if len == 0 {
+            return Ok(0);
         }
-        let wrote_direct = if let Some(ref pool_core) = self.pool_core {
-            let io_ctx = pool_core.committed_root_io_ctx();
-            if io_ctx.is_active() && io_ctx.write_sectors_fn.is_some() {
-                if len_u64 <= LIVE_EXTENT_BLOCK_SIZE {
-                    if self.can_extend_live_data_tail(inode, offset, len_u64)? {
-                        if self.try_append_live_write_buffer_tail(inode, offset, data)? {
-                            self.extend_live_data_tail_metadata(inode, offset, len_u64)?;
-                            self.update_inode_size_after_write(
-                                inode.get(),
-                                offset.saturating_add(len_u64),
-                            );
-                            return Ok(len);
-                        }
-                        self.flush_live_write_buffer_to_storage(Some(inode), 0, offset)?;
-                        self.set_live_write_buffer_range(inode, offset, len_u64, data, false)?;
-                        self.extend_live_data_tail_metadata(inode, offset, len_u64)?;
-                        self.update_inode_size_after_write(
-                            inode.get(),
-                            offset.saturating_add(len_u64),
-                        );
-                        return Ok(len);
-                    }
-                    let physical_start = self.allocate_live_data_range_with_reservation(
-                        len_u64,
-                        LIVE_APPEND_RESERVATION_SIZE,
-                    )?;
-                    let physical_reserved_end = physical_start
-                        .checked_add(Self::align_up_to_quantum(
-                            len_u64.max(LIVE_APPEND_RESERVATION_SIZE),
-                            LIVE_APPEND_RESERVATION_SIZE,
-                        )?)
-                        .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?;
-                    self.set_live_write_buffer_range(inode, offset, len_u64, data, false)?;
-                    self.set_live_data_extent_range_reserved(
-                        inode,
-                        offset,
-                        len_u64,
-                        physical_start,
-                        physical_reserved_end,
-                    )?;
-                    self.update_inode_size_after_write(inode.get(), offset.saturating_add(len_u64));
-                    return Ok(len);
-                }
-                if self.try_extend_live_data_tail(inode, offset, data, &io_ctx)? {
-                    self.update_inode_size_after_write(inode.get(), offset.saturating_add(len_u64));
-                    return Ok(len);
-                }
-                let reservation = if len_u64 <= LIVE_EXTENT_BLOCK_SIZE {
-                    LIVE_APPEND_RESERVATION_SIZE
-                } else {
-                    LIVE_EXTENT_BLOCK_SIZE
-                };
-                let physical_start =
-                    self.allocate_live_data_range_with_reservation(len_u64, reservation)?;
-                let physical_reserved_end = physical_start
-                    .checked_add(Self::align_up_to_quantum(
-                        len_u64.max(reservation),
-                        reservation,
-                    )?)
-                    .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?;
-                Self::write_live_entry_to_storage(&io_ctx, physical_start, len_u64, data, false)?;
-                self.clear_live_write_buffer_range(inode, offset, len_u64)?;
-                self.set_live_data_extent_range_reserved(
-                    inode,
-                    offset,
-                    len_u64,
-                    physical_start,
-                    physical_reserved_end,
-                )?;
-                true
-            } else {
-                false
-            }
+        let length = u64::from(len);
+        let end = Self::checked_range_end(offset, length)?;
+        // Reads overlay buffered bytes on the backing extents. Prepare the
+        // overlay edit before a storage write or a new mapping can be visible.
+        let mut writes = self.cleared_write_buffer(inode, offset, length)?;
+        let storage = self
+            .pool_core
+            .as_ref()
+            .map(|pool| pool.committed_root_io_ctx());
+        if let Some(io_ctx) = storage.filter(|io| io.is_active() && io.write_sectors_fn.is_some()) {
+            self.write_live_data_range_to_storage(&io_ctx, inode, offset, length, data)?;
         } else {
-            false
-        };
-        if !wrote_direct {
-            let physical_start = self.allocate_live_data_range(len_u64)?;
-            self.set_live_write_buffer_range(inode, offset, len_u64, data, false)?;
-            self.set_live_data_extent_range(inode, offset, len_u64, physical_start)?;
+            Self::push_write_buffer_entry(&mut writes, inode, offset, length, data, false)?;
+            self.set_live_extent_range(inode, offset, length, Some(LiveExtentEntry::DATA))?;
         }
-        self.update_inode_size_after_write(inode.get(), offset.saturating_add(len_u64));
+        *self.write_buffer.borrow_mut() = writes;
+        self.update_inode_size_after_write(inode.get(), end);
         Ok(len)
-    }
-
-    fn stage_live_zero_range(
-        &self,
-        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
-        offset: u64,
-        length: u64,
-        keep_size: bool,
-    ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        if length == 0 {
-            return Ok(());
-        }
-        if length > u32::MAX as u64 {
-            return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG);
-        }
-
-        self.set_live_write_buffer_range(inode, offset, length, &[], true)?;
-
-        if !keep_size {
-            self.update_inode_size_after_write(inode.get(), offset.saturating_add(length));
-        }
-        Ok(())
     }
 
     fn checked_range_end(
@@ -1240,7 +1127,18 @@ impl KernelEngine {
         &self,
         inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
     ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        let old = self.live_extents.borrow();
+        let sorted = Self::sorted_live_extents_for_inode(&self.live_extents.borrow(), inode)?;
+        *self.live_extents.borrow_mut() = sorted;
+        Ok(())
+    }
+
+    fn sorted_live_extents_for_inode(
+        old: &[LiveExtentEntry],
+        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
+    ) -> core::result::Result<
+        TideVec<LiveExtentEntry>,
+        crate::tidefs_kmod_bridge::kernel_types::Errno,
+    > {
         let mut others = crate::tidefs_kmod_bridge::kernel_types::KmodVec::new();
         let mut target = crate::tidefs_kmod_bridge::kernel_types::KmodVec::new();
 
@@ -1251,13 +1149,11 @@ impl KernelEngine {
                 Self::append_live_extent_entry_raw(&mut others, *entry)?;
             }
         }
-        drop(old);
 
         for entry in target.iter() {
             Self::push_live_extent_entry(&mut others, *entry)?;
         }
-        *self.live_extents.borrow_mut() = others;
-        Ok(())
+        Ok(others)
     }
 
     fn live_extent_entries_can_merge(left: &LiveExtentEntry, right: &LiveExtentEntry) -> bool {
@@ -1305,36 +1201,22 @@ impl KernelEngine {
         }
     }
 
-    fn allocate_live_data_range(
+    // Choose space without consuming it. Installing the extent map advances
+    // the live allocator tail under the same engine lock.
+    fn next_live_data_range(
         &self,
+        tail: u64,
         length: u64,
     ) -> core::result::Result<u64, crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        self.allocate_live_data_range_with_reservation(length, LIVE_EXTENT_BLOCK_SIZE)
-    }
-
-    fn allocate_live_data_range_with_reservation(
-        &self,
-        length: u64,
-        reservation: u64,
-    ) -> core::result::Result<u64, crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        if length == 0 {
-            return Ok(self.next_live_data_offset.get());
+        let start = Self::align_up_to_live_block(tail)?;
+        let end = Self::checked_range_end(start, Self::align_up_to_live_block(length)?)?;
+        if self
+            .live_data_capacity_bytes()
+            .is_some_and(|capacity| end > capacity)
+        {
+            return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::ENOSPC);
         }
-        let allocation_quantum = reservation.max(LIVE_EXTENT_BLOCK_SIZE);
-        let physical_start =
-            Self::align_up_to_quantum(self.next_live_data_offset.get(), allocation_quantum)?;
-        let allocation_len =
-            Self::align_up_to_quantum(length.max(allocation_quantum), allocation_quantum)?;
-        let next = physical_start
-            .checked_add(allocation_len)
-            .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?;
-        if let Some(capacity) = self.live_data_capacity_bytes() {
-            if next > capacity {
-                return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::ENOSPC);
-            }
-        }
-        self.next_live_data_offset.set(next);
-        Ok(physical_start)
+        Ok(start)
     }
 
     fn advance_live_data_allocator_for_entry(
@@ -1368,7 +1250,14 @@ impl KernelEngine {
     fn recompute_live_data_allocator_tail(
         &self,
     ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        let extents = self.live_extents.borrow();
+        let tail = Self::live_data_tail(&self.live_extents.borrow())?;
+        self.next_live_data_offset.set(tail);
+        Ok(())
+    }
+
+    fn live_data_tail(
+        extents: &[LiveExtentEntry],
+    ) -> core::result::Result<u64, crate::tidefs_kmod_bridge::kernel_types::Errno> {
         let mut tail = 0u64;
 
         for entry in extents.iter() {
@@ -1378,160 +1267,7 @@ impl KernelEngine {
             tail = tail.max(Self::live_data_allocator_tail_for_entry(entry)?);
         }
 
-        self.next_live_data_offset.set(tail);
-        Ok(())
-    }
-
-    fn can_extend_live_data_tail(
-        &self,
-        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
-        offset: u64,
-        length: u64,
-    ) -> core::result::Result<bool, crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        if length == 0 {
-            return Ok(true);
-        }
-        self.normalize_live_extents(inode)?;
-        let end = Self::checked_range_end(offset, length)?;
-        let mut has_tail_reservation = false;
-        {
-            let extents = self.live_extents.borrow();
-            for entry in extents.iter() {
-                if entry.inode != inode {
-                    continue;
-                }
-                if entry.start < end && entry.end > offset {
-                    return Ok(false);
-                }
-                if entry.kind != LiveExtentEntry::DATA {
-                    continue;
-                }
-                if entry.end != offset {
-                    continue;
-                }
-                let physical = entry
-                    .physical_start
-                    .checked_add(entry.end.saturating_sub(entry.start))
-                    .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?;
-                let physical_end = physical
-                    .checked_add(length)
-                    .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?;
-                if physical_end <= entry.physical_reserved_end {
-                    has_tail_reservation = true;
-                }
-            }
-        }
-        if !has_tail_reservation {
-            return Ok(false);
-        }
-        let buffer = self.write_buffer.borrow();
-        for entry in buffer.iter() {
-            if entry.inode != inode {
-                continue;
-            }
-            let entry_end = Self::checked_range_end(entry.offset, entry.len)?;
-            if entry.offset < end && entry_end > offset {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    fn extend_live_data_tail_metadata(
-        &self,
-        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
-        offset: u64,
-        length: u64,
-    ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        if length == 0 {
-            return Ok(());
-        }
-        let mut extents = self.live_extents.borrow_mut();
-        for entry in extents.iter_mut() {
-            if entry.inode != inode || entry.kind != LiveExtentEntry::DATA || entry.end != offset {
-                continue;
-            }
-            let current_len = entry.end.saturating_sub(entry.start);
-            let physical = entry
-                .physical_start
-                .checked_add(current_len)
-                .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?;
-            let physical_end = physical
-                .checked_add(length)
-                .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?;
-            if physical_end <= entry.physical_reserved_end {
-                entry.end = entry
-                    .end
-                    .checked_add(length)
-                    .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?;
-                return Ok(());
-            }
-        }
-        Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EIO)
-    }
-
-    fn try_extend_live_data_tail(
-        &self,
-        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
-        offset: u64,
-        data: &[u8],
-        io_ctx: &crate::tidefs_kmod_bridge::kernel_types::CommittedRootIoCtx,
-    ) -> core::result::Result<bool, crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        let length = data.len() as u64;
-        if length == 0 {
-            return Ok(true);
-        }
-
-        if !self.can_extend_live_data_tail(inode, offset, length)? {
-            return Ok(false);
-        }
-
-        self.normalize_live_extents(inode)?;
-        let mut target = None;
-        {
-            let extents = self.live_extents.borrow();
-            for entry in extents.iter() {
-                if entry.inode != inode
-                    || entry.kind != LiveExtentEntry::DATA
-                    || entry.end != offset
-                {
-                    continue;
-                }
-                let current_len = entry.end.saturating_sub(entry.start);
-                let physical = entry
-                    .physical_start
-                    .checked_add(current_len)
-                    .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?;
-                let physical_end = physical
-                    .checked_add(length)
-                    .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?;
-                if physical_end <= entry.physical_reserved_end {
-                    target = Some((entry.start, entry.end, entry.physical_start, physical));
-                    break;
-                }
-            }
-        }
-
-        let Some((start, end, physical_start, physical)) = target else {
-            return Ok(false);
-        };
-
-        Self::write_live_entry_to_storage(io_ctx, physical, length, data, false)?;
-
-        let mut extents = self.live_extents.borrow_mut();
-        for entry in extents.iter_mut() {
-            if entry.inode == inode
-                && entry.kind == LiveExtentEntry::DATA
-                && entry.start == start
-                && entry.end == end
-                && entry.physical_start == physical_start
-            {
-                entry.end = end.saturating_add(length);
-                return Ok(true);
-            }
-        }
-
-        Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EIO)
+        Ok(tail)
     }
 
     fn live_data_physical_start_for_range(
@@ -1730,8 +1466,44 @@ impl KernelEngine {
         &self,
         inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
     ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
+        if let Some(extents) = self.normalized_live_extents(inode)? {
+            self.install_live_extents(inode, extents)?;
+        }
+        Ok(())
+    }
+
+    // Validate the allocator tail before replacing the map or invalidating its hints.
+    fn install_live_extents(
+        &self,
+        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
+        extents: TideVec<LiveExtentEntry>,
+    ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
+        let tail = Self::live_data_tail(&extents)?;
+        self.publish_live_extents(inode, extents, tail);
+        Ok(())
+    }
+
+    fn publish_live_extents(
+        &self,
+        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
+        extents: TideVec<LiveExtentEntry>,
+        tail: u64,
+    ) {
+        *self.live_extents.borrow_mut() = extents;
+        self.next_live_data_offset.set(tail);
+        self.clear_live_extents_dirty(inode);
+        self.invalidate_live_collapse_cursor(inode);
+    }
+
+    fn normalized_live_extents(
+        &self,
+        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
+    ) -> core::result::Result<
+        Option<TideVec<LiveExtentEntry>>,
+        crate::tidefs_kmod_bridge::kernel_types::Errno,
+    > {
         if !self.live_extents_are_dirty(inode) {
-            return Ok(());
+            return Ok(None);
         }
 
         let old = self.live_extents.borrow();
@@ -1740,7 +1512,7 @@ impl KernelEngine {
 
         for entry in old.iter() {
             if entry.inode != inode {
-                Self::push_live_extent_entry(&mut next, *entry)?;
+                Self::append_live_extent_entry_raw(&mut next, *entry)?;
                 continue;
             }
 
@@ -1769,12 +1541,7 @@ impl KernelEngine {
             cursor = end;
         }
 
-        drop(old);
-        *self.live_extents.borrow_mut() = next;
-        self.clear_live_extents_dirty(inode);
-        self.invalidate_live_collapse_cursor(inode);
-        self.recompute_live_data_allocator_tail()?;
-        Ok(())
+        Ok(Some(next))
     }
 
     fn normalize_all_live_extents(
@@ -1804,85 +1571,42 @@ impl KernelEngine {
         length: u64,
         kind: Option<u8>,
     ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        let physical_start = if kind == Some(LiveExtentEntry::DATA) {
-            self.allocate_live_data_range(length)?
-        } else {
-            0
-        };
-        let physical_reserved_end = if kind == Some(LiveExtentEntry::DATA) {
-            physical_start
-                .checked_add(length)
-                .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?
-        } else {
-            0
-        };
-        self.set_live_extent_range_with_physical(
-            inode,
-            offset,
-            length,
-            kind,
-            physical_start,
-            physical_reserved_end,
-        )
-    }
-
-    fn set_live_data_extent_range(
-        &self,
-        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
-        offset: u64,
-        length: u64,
-        physical_start: u64,
-    ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        let physical_reserved_end = physical_start
-            .checked_add(length)
-            .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?;
-        self.set_live_data_extent_range_reserved(
-            inode,
-            offset,
-            length,
-            physical_start,
-            physical_reserved_end,
-        )
-    }
-
-    fn set_live_data_extent_range_reserved(
-        &self,
-        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
-        offset: u64,
-        length: u64,
-        physical_start: u64,
-        physical_reserved_end: u64,
-    ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        self.set_live_extent_range_with_physical(
-            inode,
-            offset,
-            length,
-            Some(LiveExtentEntry::DATA),
-            physical_start,
-            physical_reserved_end,
-        )
-    }
-
-    fn set_live_extent_range_with_physical(
-        &self,
-        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
-        offset: u64,
-        length: u64,
-        kind: Option<u8>,
-        physical_start: u64,
-        physical_reserved_end: u64,
-    ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
         if length == 0 {
             return Ok(());
         }
-        self.normalize_live_extents(inode)?;
-        self.invalidate_live_collapse_cursor(inode);
         let end = Self::checked_range_end(offset, length)?;
-        let old = self.live_extents.borrow();
+        let physical = if kind == Some(LiveExtentEntry::DATA) {
+            self.next_live_data_range(self.next_live_data_offset.get(), length)?
+        } else {
+            0
+        };
+        let normalized = self.normalized_live_extents(inode)?;
+        let current = self.live_extents.borrow();
+        let old = normalized.as_deref().unwrap_or(&current);
+        let next = Self::replaced_live_extent_range(old, inode, offset, end, kind, physical)?;
+        drop(current);
+        self.install_live_extents(inode, next)
+    }
+
+    fn replaced_live_extent_range(
+        old: &[LiveExtentEntry],
+        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
+        offset: u64,
+        end: u64,
+        kind: Option<u8>,
+        physical_start: u64,
+    ) -> core::result::Result<
+        TideVec<LiveExtentEntry>,
+        crate::tidefs_kmod_bridge::kernel_types::Errno,
+    > {
         let mut next = crate::tidefs_kmod_bridge::kernel_types::KmodVec::new();
 
         for entry in old.iter() {
-            if entry.inode != inode || entry.end <= offset || entry.start >= end {
+            if entry.inode != inode {
+                Self::append_live_extent_entry_raw(&mut next, *entry)?;
+                continue;
+            }
+            if entry.end <= offset || entry.start >= end {
                 Self::push_live_extent_entry(&mut next, *entry)?;
                 continue;
             }
@@ -1941,7 +1665,7 @@ impl KernelEngine {
                         0
                     },
                     physical_reserved_end: if kind == LiveExtentEntry::DATA {
-                        physical_reserved_end
+                        Self::checked_range_end(physical_start, end - offset)?
                     } else {
                         0
                     },
@@ -1950,113 +1674,54 @@ impl KernelEngine {
             )?;
         }
 
-        drop(old);
-        *self.live_extents.borrow_mut() = next;
-        self.sort_live_extents_for_inode(inode)?;
-        self.recompute_live_data_allocator_tail()?;
-        Ok(())
+        Self::sorted_live_extents_for_inode(&next, inode)
     }
 
-    fn fill_live_extent_holes(
+    fn reserve_live_extent_holes(
         &self,
         inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
         offset: u64,
         length: u64,
-        kind: u8,
     ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
         if length == 0 {
             return Ok(());
         }
-        self.normalize_live_extents(inode)?;
-        self.invalidate_live_collapse_cursor(inode);
         let end = Self::checked_range_end(offset, length)?;
-        let old = self.live_extents.borrow();
-        let mut gaps = crate::tidefs_kmod_bridge::kernel_types::KmodVec::new();
+        let sorted = {
+            let normalized = self.normalized_live_extents(inode)?;
+            let current = self.live_extents.borrow();
+            Self::sorted_live_extents_for_inode(normalized.as_deref().unwrap_or(&current), inode)?
+        };
+        let gap = |start, end| LiveExtentEntry {
+            inode,
+            start,
+            end,
+            physical_start: 0,
+            physical_reserved_end: 0,
+            kind: LiveExtentEntry::UNWRITTEN,
+        };
+        // Reserve only uncovered bytes. Existing DATA keeps its physical address;
+        // neither the gaps nor a normalized map become visible on allocation failure.
+        let mut next = TideVec::new();
         let mut cursor = offset;
-
-        while cursor < end {
-            let mut covered_end = cursor;
-            let mut next_start = end;
-
-            for entry in old.iter() {
-                if entry.inode != inode || entry.end <= cursor || entry.start >= end {
-                    continue;
-                }
-                if entry.start <= cursor {
-                    covered_end = core::cmp::max(covered_end, core::cmp::min(entry.end, end));
-                } else {
-                    next_start = core::cmp::min(next_start, entry.start);
-                }
-            }
-
-            if covered_end > cursor {
-                cursor = covered_end;
-                continue;
-            }
-
-            let gap_len = next_start.saturating_sub(cursor);
-            let physical_start = if kind == LiveExtentEntry::DATA {
-                self.allocate_live_data_range(gap_len)?
-            } else {
-                0
-            };
-            Self::push_live_extent_entry(
-                &mut gaps,
-                LiveExtentEntry {
-                    inode,
-                    start: cursor,
-                    end: next_start,
-                    physical_start,
-                    physical_reserved_end: if kind == LiveExtentEntry::DATA {
-                        physical_start.saturating_add(gap_len)
-                    } else {
-                        0
-                    },
-                    kind,
-                },
-            )?;
-            cursor = next_start;
-        }
-        drop(old);
-
-        let mut extents = self.live_extents.borrow_mut();
-        for entry in gaps.iter() {
-            Self::push_live_extent_entry(&mut extents, *entry)?;
-        }
-        drop(extents);
-        self.sort_live_extents_for_inode(inode)?;
-        self.recompute_live_data_allocator_tail()?;
-        Ok(())
-    }
-
-    fn truncate_live_extents(
-        &self,
-        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
-        new_size: u64,
-    ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        self.normalize_live_extents(inode)?;
-        self.invalidate_live_collapse_cursor(inode);
-        let old = self.live_extents.borrow();
-        let mut next = crate::tidefs_kmod_bridge::kernel_types::KmodVec::new();
-        for entry in old.iter() {
+        for entry in sorted.iter() {
             if entry.inode != inode {
-                Self::push_live_extent_entry(&mut next, *entry)?;
+                Self::append_live_extent_entry_raw(&mut next, *entry)?;
                 continue;
             }
-            if entry.start >= new_size {
-                continue;
+            if cursor < end {
+                let gap_end = entry.start.min(end);
+                if cursor < gap_end {
+                    Self::push_live_extent_entry(&mut next, gap(cursor, gap_end))?;
+                }
+                cursor = cursor.max(entry.end.min(end));
             }
-            let mut clipped = *entry;
-            if clipped.end > new_size {
-                clipped.end = new_size;
-            }
-            Self::push_live_extent_entry(&mut next, clipped)?;
+            Self::push_live_extent_entry(&mut next, *entry)?;
         }
-        drop(old);
-        *self.live_extents.borrow_mut() = next;
-        self.sort_live_extents_for_inode(inode)?;
-        self.recompute_live_data_allocator_tail()?;
-        Ok(())
+        if cursor < end {
+            Self::push_live_extent_entry(&mut next, gap(cursor, end))?;
+        }
+        self.install_live_extents(inode, next)
     }
 
     fn push_write_buffer_entry(
@@ -2132,45 +1797,6 @@ impl KernelEngine {
         Ok(())
     }
 
-    fn try_append_live_write_buffer_tail(
-        &self,
-        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
-        offset: u64,
-        data: &[u8],
-    ) -> core::result::Result<bool, crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        if data.is_empty() {
-            return Ok(true);
-        }
-        let mut buffer = self.write_buffer.borrow_mut();
-        for entry in buffer.iter_mut() {
-            if entry.inode != inode || entry.zero {
-                continue;
-            }
-            if entry
-                .offset
-                .checked_add(entry.len)
-                .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?
-                != offset
-            {
-                continue;
-            }
-            if entry.len.saturating_add(data.len() as u64) > LIVE_WRITE_BUFFER_ENTRY_LIMIT {
-                return Ok(false);
-            }
-            let before = entry.data.len();
-            entry.data.extend_from_slice(data);
-            if entry.data.len() != before.saturating_add(data.len()) {
-                return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::ENOMEM);
-            }
-            entry.len = entry
-                .len
-                .checked_add(data.len() as u64)
-                .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?;
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
     fn live_write_buffer_covers_range(&self, ino: u64, offset: u64, length: u64) -> bool {
         if length == 0 {
             return true;
@@ -2193,80 +1819,15 @@ impl KernelEngine {
         false
     }
 
-    fn set_live_write_buffer_range(
+    fn cleared_write_buffer(
         &self,
         inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
         offset: u64,
         length: u64,
-        data: &[u8],
-        zero: bool,
-    ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        if length == 0 {
-            return Ok(());
-        }
-        let end = Self::checked_range_end(offset, length)?;
-        let old = self.write_buffer.borrow();
-        let mut next = crate::tidefs_kmod_bridge::kernel_types::KmodVec::new();
-
-        for entry in old.iter() {
-            let entry_end = Self::checked_range_end(entry.offset, entry.len)?;
-            if entry.inode != inode || entry_end <= offset || entry.offset >= end {
-                Self::push_write_buffer_entry(
-                    &mut next,
-                    entry.inode,
-                    entry.offset,
-                    entry.len,
-                    &entry.data,
-                    entry.zero,
-                )?;
-                continue;
-            }
-
-            if entry.offset < offset {
-                let left_len = offset.saturating_sub(entry.offset);
-                Self::push_write_buffer_entry(
-                    &mut next,
-                    entry.inode,
-                    entry.offset,
-                    left_len,
-                    &entry.data,
-                    entry.zero,
-                )?;
-            }
-            if entry_end > end {
-                let data_start = usize::try_from(end.saturating_sub(entry.offset))
-                    .map_err(|_| crate::tidefs_kmod_bridge::kernel_types::Errno::EOVERFLOW)?;
-                let right_len = entry_end.saturating_sub(end);
-                let right_data = if entry.zero {
-                    &[][..]
-                } else {
-                    &entry.data[data_start..]
-                };
-                Self::push_write_buffer_entry(
-                    &mut next,
-                    entry.inode,
-                    end,
-                    right_len,
-                    right_data,
-                    entry.zero,
-                )?;
-            }
-        }
-        Self::push_write_buffer_entry(&mut next, inode, offset, length, data, zero)?;
-        drop(old);
-        *self.write_buffer.borrow_mut() = next;
-        Ok(())
-    }
-
-    fn clear_live_write_buffer_range(
-        &self,
-        inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
-        offset: u64,
-        length: u64,
-    ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        if length == 0 {
-            return Ok(());
-        }
+    ) -> core::result::Result<
+        TideVec<WriteBufferEntry>,
+        crate::tidefs_kmod_bridge::kernel_types::Errno,
+    > {
         let end = Self::checked_range_end(offset, length)?;
         let old = self.write_buffer.borrow();
         let mut next = crate::tidefs_kmod_bridge::kernel_types::KmodVec::new();
@@ -2316,54 +1877,41 @@ impl KernelEngine {
             }
         }
 
-        drop(old);
-        *self.write_buffer.borrow_mut() = next;
-        Ok(())
+        Ok(next)
     }
 
+    // Shrinking a buffered payload only removes bytes; it cannot fail and
+    // must not allocate or copy writes belonging to other inodes.
     fn truncate_live_write_buffer(
         &self,
         inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
         new_size: u64,
-    ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        let old = self.write_buffer.borrow();
-        let mut next = crate::tidefs_kmod_bridge::kernel_types::KmodVec::new();
-        for entry in old.iter() {
+    ) {
+        self.write_buffer.borrow_mut().retain(|entry| {
             if entry.inode != inode {
-                Self::push_write_buffer_entry(
-                    &mut next,
-                    entry.inode,
-                    entry.offset,
-                    entry.len,
-                    &entry.data,
-                    entry.zero,
-                )?;
-                continue;
+                return true;
             }
             if entry.offset >= new_size {
-                continue;
+                return false;
             }
-            let keep_len = core::cmp::min(entry.len, new_size.saturating_sub(entry.offset));
-            Self::push_write_buffer_entry(
-                &mut next,
-                entry.inode,
-                entry.offset,
-                keep_len,
-                &entry.data,
-                entry.zero,
-            )?;
-        }
-        drop(old);
-        *self.write_buffer.borrow_mut() = next;
-        Ok(())
+            entry.len = entry.len.min(new_size - entry.offset);
+            if !entry.zero {
+                // A data entry's length already fits its usize-sized payload.
+                entry.data.truncate(entry.len as usize);
+            }
+            true
+        });
     }
 
-    fn collapse_live_write_buffer(
+    fn collapsed_write_buffer(
         &self,
         inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
         offset: u64,
         length: u64,
-    ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
+    ) -> core::result::Result<
+        TideVec<WriteBufferEntry>,
+        crate::tidefs_kmod_bridge::kernel_types::Errno,
+    > {
         let end = Self::checked_range_end(offset, length)?;
         let old = self.write_buffer.borrow();
         let mut next = crate::tidefs_kmod_bridge::kernel_types::KmodVec::new();
@@ -2421,20 +1969,18 @@ impl KernelEngine {
                 )?;
             }
         }
-        drop(old);
-        *self.write_buffer.borrow_mut() = next;
-        Ok(())
+        Ok(next)
     }
 
-    fn insert_live_write_buffer(
+    fn inserted_write_buffer(
         &self,
         inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
         offset: u64,
         length: u64,
-    ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        if length == 0 {
-            return Ok(());
-        }
+    ) -> core::result::Result<
+        TideVec<WriteBufferEntry>,
+        crate::tidefs_kmod_bridge::kernel_types::Errno,
+    > {
         let old = self.write_buffer.borrow();
         let mut next = crate::tidefs_kmod_bridge::kernel_types::KmodVec::new();
         for entry in old.iter() {
@@ -2496,28 +2042,20 @@ impl KernelEngine {
                 entry.zero,
             )?;
         }
-        drop(old);
-        *self.write_buffer.borrow_mut() = next;
-        Ok(())
+        Ok(next)
     }
 
-    fn collapse_live_extents(
-        &self,
+    fn collapsed_live_extents(
+        old: &[LiveExtentEntry],
         inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
         offset: u64,
         length: u64,
-    ) -> core::result::Result<u64, crate::tidefs_kmod_bridge::kernel_types::Errno> {
+    ) -> core::result::Result<
+        TideVec<LiveExtentEntry>,
+        crate::tidefs_kmod_bridge::kernel_types::Errno,
+    > {
         let end = Self::checked_range_end(offset, length)?;
-        if length == 0 {
-            return Ok(0);
-        }
-
-        self.normalize_live_extents(inode)?;
-        self.invalidate_live_collapse_cursor(inode);
-
-        let old = self.live_extents.borrow();
         let mut next = crate::tidefs_kmod_bridge::kernel_types::KmodVec::new();
-        let mut removed_bytes = 0u64;
 
         for entry in old.iter() {
             if entry.inode != inode {
@@ -2553,9 +2091,7 @@ impl KernelEngine {
                 continue;
             }
 
-            let remove_start = core::cmp::max(offset, entry_start);
-            let remove_end = core::cmp::min(end, entry_end);
-            let left_len = remove_start.saturating_sub(entry_start);
+            let left_len = offset.saturating_sub(entry_start);
             if left_len > 0 {
                 Self::push_live_extent_entry(
                     &mut next,
@@ -2577,11 +2113,6 @@ impl KernelEngine {
                 )?;
             }
 
-            if remove_start < remove_end {
-                removed_bytes =
-                    removed_bytes.saturating_add(remove_end.saturating_sub(remove_start));
-            }
-
             if entry_end > end {
                 let shifted_start = end.saturating_sub(length);
                 let shifted_end = entry_end.saturating_sub(length);
@@ -2599,27 +2130,18 @@ impl KernelEngine {
             }
         }
 
-        drop(old);
-        *self.live_extents.borrow_mut() = next;
-        self.sort_live_extents_for_inode(inode)?;
-        self.recompute_live_data_allocator_tail()?;
-        Ok(Self::live_allocated_blocks_from_bytes(removed_bytes))
+        Self::sorted_live_extents_for_inode(&next, inode)
     }
 
-    fn insert_live_extents(
-        &self,
+    fn inserted_live_extents(
+        old: &[LiveExtentEntry],
         inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
         offset: u64,
         length: u64,
-    ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        if length == 0 {
-            return Ok(());
-        }
-
-        self.normalize_live_extents(inode)?;
-        self.invalidate_live_collapse_cursor(inode);
-
-        let old = self.live_extents.borrow();
+    ) -> core::result::Result<
+        TideVec<LiveExtentEntry>,
+        crate::tidefs_kmod_bridge::kernel_types::Errno,
+    > {
         let mut next = crate::tidefs_kmod_bridge::kernel_types::KmodVec::new();
 
         for entry in old.iter() {
@@ -2696,11 +2218,7 @@ impl KernelEngine {
             )?;
         }
 
-        drop(old);
-        *self.live_extents.borrow_mut() = next;
-        self.sort_live_extents_for_inode(inode)?;
-        self.recompute_live_data_allocator_tail()?;
-        Ok(())
+        Self::sorted_live_extents_for_inode(&next, inode)
     }
 
     fn live_allocated_blocks(&self, ino: u64) -> u64 {
@@ -3091,12 +2609,44 @@ impl KernelEngine {
         Ok(sector_size as usize)
     }
 
+    // A partial sector needs read-modify-write, possibly after earlier ranges
+    // have reached disk. Acquire its scratch space before the first transfer.
+    fn live_write_sector_buffer(
+        io_ctx: &crate::tidefs_kmod_bridge::kernel_types::CommittedRootIoCtx,
+        ranges: impl Iterator<Item = (u64, u64)>,
+        zero: bool,
+    ) -> core::result::Result<TideVec<u8>, crate::tidefs_kmod_bridge::kernel_types::Errno> {
+        let size = Self::valid_sector_size(io_ctx.sector_size)? as u64;
+        let mut needed = false;
+        for (physical, len) in ranges {
+            let start = Self::live_data_byte_offset(io_ctx.data_area_offset, physical)?;
+            if len == 0 {
+                continue;
+            }
+            Self::checked_range_end(start, len - 1)?;
+            let partial = start % size != 0 || len % size != 0;
+            if partial && io_ctx.read_sectors_fn.is_none() {
+                return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::ENODEV);
+            }
+            needed |= zero || partial;
+        }
+        if !needed {
+            return Ok(TideVec::new());
+        }
+        let buf = TideVec::from_elem(0, size as usize);
+        if buf.len() != size as usize {
+            return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::ENOMEM);
+        }
+        Ok(buf)
+    }
+
     fn write_live_entry_to_storage(
         io_ctx: &crate::tidefs_kmod_bridge::kernel_types::CommittedRootIoCtx,
         physical_start: u64,
         length: u64,
         data: &[u8],
         zero: bool,
+        sector_buf: &mut [u8],
     ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
         if length == 0 {
             return Ok(());
@@ -3112,7 +2662,6 @@ impl KernelEngine {
         }
 
         let mut cursor = 0usize;
-        let mut sector_buf = crate::tidefs_kmod_bridge::kernel_types::KmodVec::new();
         while cursor < length_usize {
             let physical = physical_start
                 .checked_add(cursor as u64)
@@ -3142,24 +2691,20 @@ impl KernelEngine {
 
             let take = core::cmp::min(sector_size.saturating_sub(sector_cursor), remaining);
             if sector_buf.len() != sector_size {
-                sector_buf =
-                    crate::tidefs_kmod_bridge::kernel_types::KmodVec::from_elem(0u8, sector_size);
-                if sector_buf.len() != sector_size {
-                    return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::ENOMEM);
-                }
+                return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EIO);
             }
-            for byte in &mut sector_buf[..] {
-                *byte = 0;
-            }
-            if let Some(read_fn) = io_ctx.read_sectors_fn {
+            // Only a partial sector needs its old bytes. A whole-sector zero
+            // can overwrite unreadable data if the device accepts the write.
+            if take != sector_size {
+                let read_fn = io_ctx
+                    .read_sectors_fn
+                    .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::ENODEV)?;
                 // SAFETY: read_fn is the live C shim block read callback and
                 // sector_buf has sector_size writable bytes.
                 let ret = unsafe { read_fn(sector, sector_buf.as_mut_ptr(), io_ctx.sector_size) };
                 if ret != 0 {
                     return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EIO);
                 }
-            } else if sector_cursor != 0 || take != sector_size {
-                return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::ENODEV);
             }
 
             if zero {
@@ -3286,50 +2831,61 @@ impl KernelEngine {
                 }
             }
         }
+        let mut scratch = Self::live_write_sector_buffer(io_ctx, ranges.iter().copied(), true)?;
         for (physical_start, overlap_len) in ranges.iter() {
-            Self::write_live_entry_to_storage(io_ctx, *physical_start, *overlap_len, &[], true)?;
+            Self::write_live_entry_to_storage(
+                io_ctx,
+                *physical_start,
+                *overlap_len,
+                &[],
+                true,
+                &mut scratch,
+            )?;
         }
         Ok(())
     }
 
-    fn ensure_live_data_extents_for_writeback(
+    // Existing DATA stays in place. New mappings (including unwritten-to-data
+    // conversions) remain private until their bytes have been written.
+    fn live_extents_for_writeback(
         &self,
         inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
         offset: u64,
-        length: u64,
-    ) -> core::result::Result<(), crate::tidefs_kmod_bridge::kernel_types::Errno> {
-        if length == 0 {
-            return Ok(());
-        }
-        let end = Self::checked_range_end(offset, length)?;
+        end: u64,
+    ) -> core::result::Result<
+        Option<TideVec<LiveExtentEntry>>,
+        crate::tidefs_kmod_bridge::kernel_types::Errno,
+    > {
+        let current = self.live_extents.borrow();
+        let mut next = self.normalized_live_extents(inode)?;
+        let mut tail = match &next {
+            Some(map) => Self::live_data_tail(map)?,
+            None => self.next_live_data_offset.get(),
+        };
         let mut cursor = offset;
-
         while cursor < end {
-            self.normalize_live_extents(inode)?;
+            let extents = next.as_deref().unwrap_or(&current);
             let mut data_end = None;
             let mut convert_end = None;
             let mut next_start = end;
 
-            {
-                let extents = self.live_extents.borrow();
-                for entry in extents.iter() {
-                    if entry.inode != inode || entry.end <= cursor || entry.start >= end {
-                        continue;
-                    }
-                    if entry.start <= cursor {
-                        let entry_end = core::cmp::min(entry.end, end);
-                        if entry.kind == LiveExtentEntry::DATA {
-                            data_end =
-                                Some(data_end.map_or(entry_end, |current| {
-                                    core::cmp::max(current, entry_end)
-                                }));
-                        } else {
-                            convert_end = Some(entry_end);
-                            break;
-                        }
+            for entry in extents.iter() {
+                if entry.inode != inode || entry.end <= cursor || entry.start >= end {
+                    continue;
+                }
+                if entry.start <= cursor {
+                    let entry_end = core::cmp::min(entry.end, end);
+                    if entry.kind == LiveExtentEntry::DATA {
+                        data_end = Some(
+                            data_end
+                                .map_or(entry_end, |current| core::cmp::max(current, entry_end)),
+                        );
                     } else {
-                        next_start = core::cmp::min(next_start, entry.start);
+                        convert_end = Some(entry_end);
+                        break;
                     }
+                } else {
+                    next_start = core::cmp::min(next_start, entry.start);
                 }
             }
 
@@ -3343,12 +2899,20 @@ impl KernelEngine {
                 return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EIO);
             }
             let allocate_len = allocate_end.saturating_sub(cursor);
-            let physical_start = self.allocate_live_data_range(allocate_len)?;
-            self.set_live_data_extent_range(inode, cursor, allocate_len, physical_start)?;
+            let physical = self.next_live_data_range(tail, allocate_len)?;
+            next = Some(Self::replaced_live_extent_range(
+                extents,
+                inode,
+                cursor,
+                allocate_end,
+                Some(LiveExtentEntry::DATA),
+                physical,
+            )?);
+            tail = Self::align_up_to_live_block(Self::checked_range_end(physical, allocate_len)?)?;
             cursor = allocate_end;
         }
 
-        Ok(())
+        Ok(next)
     }
 
     fn write_live_data_range_to_storage(
@@ -3368,58 +2932,59 @@ impl KernelEngine {
             return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EIO);
         }
 
-        self.ensure_live_data_extents_for_writeback(inode, offset, length)?;
-        self.normalize_live_extents(inode)?;
         let end = Self::checked_range_end(offset, length)?;
-        let mut ranges = crate::tidefs_kmod_bridge::kernel_types::KmodVec::<(u64, u64, u64)>::new();
+        let next = self.live_extents_for_writeback(inode, offset, end)?;
+        let tail = match &next {
+            Some(map) => Self::live_data_tail(map)?,
+            None => self.next_live_data_offset.get(),
+        };
+        // Check the whole transfer before the first in-place device write.
+        let mut ranges = TideVec::new();
+        let mut cursor = offset;
         {
-            let extents = self.live_extents.borrow();
+            let current = self.live_extents.borrow();
+            let extents = next.as_deref().unwrap_or(&current);
             for entry in extents.iter() {
-                if entry.inode != inode || entry.kind != LiveExtentEntry::DATA {
+                if entry.inode != inode || entry.end <= offset || entry.start >= end {
                     continue;
                 }
-                let overlap_start = core::cmp::max(offset, entry.start);
-                let overlap_end = core::cmp::min(end, entry.end);
-                if overlap_start >= overlap_end {
-                    continue;
+                let lo = entry.start.max(offset);
+                let hi = entry.end.min(end);
+                if lo != cursor || hi <= lo || entry.kind != LiveExtentEntry::DATA {
+                    return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EIO);
                 }
-                let physical_start = entry
-                    .physical_start
-                    .checked_add(overlap_start.saturating_sub(entry.start))
-                    .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?;
-                let overlap_len = overlap_end.saturating_sub(overlap_start);
+                let physical = Self::live_extent_physical_at(entry, lo)?;
                 let before = ranges.len();
-                ranges.push((overlap_start, physical_start, overlap_len));
-                if ranges.len() != before.saturating_add(1) {
+                // Both indices are within length, already checked to fit usize.
+                ranges.push((physical, (lo - offset) as usize..(hi - offset) as usize));
+                if ranges.len() == before {
                     return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::ENOMEM);
                 }
+                cursor = hi;
             }
         }
-
-        let mut bytes_written = 0u64;
-        for (overlap_start, physical_start, overlap_len) in ranges.iter() {
-            let data_start = usize::try_from(overlap_start.saturating_sub(offset))
-                .map_err(|_| crate::tidefs_kmod_bridge::kernel_types::Errno::EOVERFLOW)?;
-            let len = usize::try_from(*overlap_len)
-                .map_err(|_| crate::tidefs_kmod_bridge::kernel_types::Errno::EOVERFLOW)?;
-            let data_end = data_start
-                .checked_add(len)
-                .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EOVERFLOW)?;
-            if data_end > data.len() {
-                return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EIO);
-            }
+        if cursor != end {
+            return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EIO);
+        }
+        let mut scratch = Self::live_write_sector_buffer(
+            io_ctx,
+            ranges
+                .iter()
+                .map(|(physical, span)| (*physical, span.len() as u64)),
+            false,
+        )?;
+        for (physical, span) in ranges.iter() {
             Self::write_live_entry_to_storage(
                 io_ctx,
-                *physical_start,
-                *overlap_len,
-                &data[data_start..data_end],
+                *physical,
+                span.len() as u64,
+                &data[span.clone()],
                 false,
+                &mut scratch,
             )?;
-            bytes_written = bytes_written.saturating_add(*overlap_len);
         }
-
-        if bytes_written != length {
-            return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EIO);
+        if let Some(map) = next {
+            self.publish_live_extents(inode, map, tail);
         }
         Ok(())
     }
@@ -3762,7 +3327,16 @@ impl KernelEngine {
         }
 
         if let Some(last) = out.last_mut() {
-            last.fe_flags |= crate::tidefs_kmod_bridge::kernel_types::FiemapExtent::FLAG_LAST;
+            // LAST lets a caller stop paging the file, not just this query.
+            // A trailing hole is not a mapping; a clipped data or unwritten
+            // extent can continue past query_end even if no new extent starts.
+            let more = query_end < size
+                && self.live_extents.borrow().iter().any(|e| {
+                    e.inode == inode && e.start < size && e.end > query_end
+                });
+            if !more {
+                last.fe_flags |= crate::tidefs_kmod_bridge::kernel_types::FiemapExtent::FLAG_LAST;
+            }
         }
 
         Ok(out)
@@ -4989,8 +4563,8 @@ impl crate::tidefs_kmod_bridge::kernel_types::VfsEngine for KernelEngine {
     /// through the in-memory inode table. Truncate (FATTR_SIZE) adjusts the
     /// file size and recomputes block count via extent/object authority.
     ///
-    /// Errors: ENOENT, EACCES (deferred to bridge layer), EROFS (when pool
-    /// is read-only), ENOSPC (when truncate-extend cannot allocate), EIO.
+    /// Sparse growth needs no allocation. Refusing a shrink leaves the old
+    /// bytes, extent map, and attributes intact under the mounted-engine lock.
     fn setattr(
         &self,
         inode: crate::tidefs_kmod_bridge::kernel_types::InodeId,
@@ -5017,50 +4591,39 @@ impl crate::tidefs_kmod_bridge::kernel_types::VfsEngine for KernelEngine {
             .as_ref()
             .map(|pc| pc.committed_root_io_ctx().sector_size)
             .unwrap_or(512);
-        let mut truncate_to = None;
-        {
-            let mut inodes = self.inodes.borrow_mut();
-            let rec = &mut inodes[idx];
-
-            if (valid & FATTR_MODE) != 0 {
-                // Preserve file-type bits; only mutate permission bits.
-                let file_type = rec.mode & 0o170000;
-                rec.mode = file_type | (attr.mode & 0o7777);
+        let mut inodes = self.inodes.borrow_mut();
+        let rec = &mut inodes[idx];
+        if (valid & FATTR_SIZE) != 0 {
+            if attr.size < rec.size {
+                // Removing the suffix may fail when building the extent map.
+                // Do it before changing buffered bytes or any requested attributes.
+                self.set_live_extent_range(inode, attr.size, u64::MAX - attr.size, None)?;
+                self.truncate_live_write_buffer(inode, attr.size);
+                rec.blocks = self.live_allocated_blocks(ino);
             }
-            if (valid & FATTR_UID) != 0 {
-                rec.uid = attr.uid;
-            }
-            if (valid & FATTR_GID) != 0 {
-                rec.gid = attr.gid;
-            }
-            if (valid & FATTR_SIZE) != 0 {
-                let old_size = rec.size;
-                let new_size = attr.size;
-                if new_size != old_size {
-                    rec.size = new_size;
-                    truncate_to = Some(new_size);
-                }
-            }
-            if (valid & FATTR_ATIME) != 0 {
-                rec.atime_ns = attr.atime_ns;
-            }
-            if (valid & FATTR_MTIME) != 0 {
-                rec.mtime_ns = attr.mtime_ns;
-            }
-            if (valid & FATTR_CTIME) != 0 {
-                rec.ctime_ns = attr.ctime_ns;
-            }
+            // Sparse growth changes only EOF; it does not allocate data or blocks.
+            rec.size = attr.size;
         }
-        if let Some(new_size) = truncate_to {
-            self.truncate_live_extents(inode, new_size)?;
-            self.truncate_live_write_buffer(inode, new_size)?;
-            if let Some(idx) = self.find_inode(ino) {
-                self.inodes.borrow_mut()[idx].blocks = self.live_allocated_blocks(ino);
-            }
+        if (valid & FATTR_MODE) != 0 {
+            // Preserve file-type bits; only mutate permission bits.
+            let file_type = rec.mode & 0o170000;
+            rec.mode = file_type | (attr.mode & 0o7777);
         }
-        // Read back the updated record for the response.
-        let inodes = self.inodes.borrow();
-        let rec = &inodes[idx];
+        if (valid & FATTR_UID) != 0 {
+            rec.uid = attr.uid;
+        }
+        if (valid & FATTR_GID) != 0 {
+            rec.gid = attr.gid;
+        }
+        if (valid & FATTR_ATIME) != 0 {
+            rec.atime_ns = attr.atime_ns;
+        }
+        if (valid & FATTR_MTIME) != 0 {
+            rec.mtime_ns = attr.mtime_ns;
+        }
+        if (valid & FATTR_CTIME) != 0 {
+            rec.ctime_ns = attr.ctime_ns;
+        }
         Ok(KernelEngine::record_to_attr(rec, ss))
     }
     /// Engine-backed mkdir: allocate a directory inode through the authoritative
@@ -6203,7 +5766,7 @@ impl crate::tidefs_kmod_bridge::kernel_types::VfsEngine for KernelEngine {
     /// Engine-backed fallocate: space reservation, hole punch, and zero-range
     /// through the in-memory inode table with block-count adjustment.
     ///
-    /// FALLOC_FL_KEEP_SIZE: allocate space without changing the file size.
+    /// FALLOC_FL_KEEP_SIZE: allocate without changing size, within EOF only.
     /// FALLOC_FL_PUNCH_HOLE: deallocate backed storage; does not change size.
     /// FALLOC_FL_ZERO_RANGE: ensure the range reads as zeroes; extends size.
     /// FALLOC_FL_COLLAPSE_RANGE: remove bytes and shift later extents down.
@@ -6223,116 +5786,104 @@ impl crate::tidefs_kmod_bridge::kernel_types::VfsEngine for KernelEngine {
         let idx = self
             .find_inode(ino)
             .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::ENOENT)?;
-        // Classify the operation from raw Linux FALLOC_FL_* flags.
+        let op = FallocateMode::from_flags(mode);
         let keep_size = (mode & 0x01) != 0; // FALLOC_FL_KEEP_SIZE
-        let is_punch = (mode & 0x02) != 0; // FALLOC_FL_PUNCH_HOLE
-        let is_zero = (mode & 0x10) != 0; // FALLOC_FL_ZERO_RANGE
-        let is_collapse = (mode & 0x08) != 0; // FALLOC_FL_COLLAPSE_RANGE
-        let is_insert = (mode & 0x20) != 0; // FALLOC_FL_INSERT_RANGE
-
         let end = Self::checked_range_end(offset, length)?;
-        if is_collapse {
-            let size = self.inodes.borrow()[idx].size;
-            if end >= size {
-                return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EINVAL);
-            }
-            self.collapse_live_write_buffer(fh.inode_id, offset, length)?;
-            let removed_blocks = self.collapse_live_extents(fh.inode_id, offset, length)?;
-            {
-                let mut inodes = self.inodes.borrow_mut();
-                let rec = &mut inodes[idx];
-                rec.size = rec.size.saturating_sub(length);
-                rec.blocks = rec.blocks.saturating_sub(removed_blocks);
-            }
-            return Ok(());
-        }
-
-        if is_insert {
-            let size = self.inodes.borrow()[idx].size;
-            if offset >= size {
-                return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EINVAL);
-            }
-            let new_size = size
-                .checked_add(length)
-                .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?;
-            self.insert_live_write_buffer(fh.inode_id, offset, length)?;
-            self.insert_live_extents(fh.inode_id, offset, length)?;
-            {
-                let mut inodes = self.inodes.borrow_mut();
-                let rec = &mut inodes[idx];
-                rec.size = new_size;
-                rec.blocks = self.live_allocated_blocks(ino);
-            }
-            return Ok(());
-        }
-
-        if is_punch {
-            self.clear_live_write_buffer_range(fh.inode_id, offset, length)?;
-        } else if is_zero {
-            self.stage_live_zero_range(fh.inode_id, offset, length, true)?;
-        }
-        if is_punch {
-            self.set_live_extent_range(fh.inode_id, offset, length, None)?;
-        } else if is_zero {
-            let extent_len = if keep_size {
+        match op {
+            FallocateMode::CollapseRange | FallocateMode::InsertRange => {
                 let size = self.inodes.borrow()[idx].size;
-                if offset >= size {
-                    0
+                let collapse = op == FallocateMode::CollapseRange;
+                let new_size = if collapse {
+                    if end >= size {
+                        return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EINVAL);
+                    }
+                    size - length
                 } else {
-                    core::cmp::min(length, size.saturating_sub(offset))
+                    if offset >= size {
+                        return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EINVAL);
+                    }
+                    size.checked_add(length)
+                        .ok_or(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG)?
+                };
+                if length == 0 {
+                    return Ok(());
                 }
-            } else {
-                length
-            };
-            if let Some((extent_offset, extent_len)) =
-                Self::full_live_blocks_in_range(offset, extent_len)?
-            {
-                self.set_live_extent_range(
-                    fh.inode_id,
-                    extent_offset,
-                    extent_len,
-                    Some(LiveExtentEntry::UNWRITTEN),
-                )?;
-            }
-        } else {
-            let extent_len = if keep_size {
-                let size = self.inodes.borrow()[idx].size;
-                if offset >= size {
-                    0
-                } else {
-                    core::cmp::min(length, size.saturating_sub(offset))
-                }
-            } else {
-                length
-            };
-            self.fill_live_extent_holes(
-                fh.inode_id,
-                offset,
-                extent_len,
-                LiveExtentEntry::UNWRITTEN,
-            )?;
-        }
-        {
-            let mut inodes = self.inodes.borrow_mut();
-            let rec = &mut inodes[idx];
 
-            if is_punch {
-                // Hole punch: deallocate backed range. Size unchanged.
-                rec.blocks = self.live_allocated_blocks(ino);
-            } else if is_zero {
-                // Zero range: extend size if needed, then block count follows size.
-                if end > rec.size && !keep_size {
-                    rec.size = end;
+                // A failed shift must not leave buffered bytes at new offsets
+                // with the old extent map or EOF. Keep all fallible work local.
+                let extents = {
+                    let normalized = self.normalized_live_extents(fh.inode_id)?;
+                    let current = self.live_extents.borrow();
+                    let old = normalized.as_deref().unwrap_or(&current);
+                    if collapse {
+                        Self::collapsed_live_extents(old, fh.inode_id, offset, length)?
+                    } else {
+                        Self::inserted_live_extents(old, fh.inode_id, offset, length)?
+                    }
+                };
+                let writes = if collapse {
+                    self.collapsed_write_buffer(fh.inode_id, offset, length)?
+                } else {
+                    self.inserted_write_buffer(fh.inode_id, offset, length)?
+                };
+
+                self.install_live_extents(fh.inode_id, extents)?;
+                // The mounted engine is locked; nothing below can fail.
+                *self.write_buffer.borrow_mut() = writes;
+                let mut inodes = self.inodes.borrow_mut();
+                inodes[idx].size = new_size;
+                inodes[idx].blocks = self.live_allocated_blocks(ino);
+                return Ok(());
+            }
+            FallocateMode::Allocate | FallocateMode::ZeroRange
+                if keep_size && end > self.inodes.borrow()[idx].size =>
+            {
+                // This engine does not reserve backing storage past EOF. Refuse
+                // the whole request before zeroing even its in-file prefix.
+                return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EOPNOTSUPP);
+            }
+            FallocateMode::PunchHole | FallocateMode::ZeroRange if length != 0 => {
+                let zero = op == FallocateMode::ZeroRange;
+                if zero && length > u32::MAX as u64 {
+                    return Err(crate::tidefs_kmod_bridge::kernel_types::Errno::EFBIG);
                 }
-                rec.blocks = self.live_allocated_blocks(ino);
-            } else {
-                // Allocate: extend size unless KEEP_SIZE is set.
-                if end > rec.size && !keep_size {
-                    rec.size = end;
+                // Prepare the byte overlay without exposing it. The extent edit
+                // can still fail while sorting its map or checking the allocator tail.
+                let mut writes = self.cleared_write_buffer(fh.inode_id, offset, length)?;
+                if zero {
+                    Self::push_write_buffer_entry(
+                        &mut writes,
+                        fh.inode_id,
+                        offset,
+                        length,
+                        &[],
+                        true,
+                    )?;
+                    // The byte overlay includes partial blocks; only whole blocks become unwritten.
+                    if let Some((start, len)) = Self::full_live_blocks_in_range(offset, length)? {
+                        self.set_live_extent_range(
+                            fh.inode_id,
+                            start,
+                            len,
+                            Some(LiveExtentEntry::UNWRITTEN),
+                        )?;
+                    }
+                } else {
+                    self.set_live_extent_range(fh.inode_id, offset, length, None)?;
                 }
-                rec.blocks = self.live_allocated_blocks(ino);
+                *self.write_buffer.borrow_mut() = writes;
+            }
+            FallocateMode::PunchHole | FallocateMode::ZeroRange => {}
+            FallocateMode::Allocate => {
+                self.reserve_live_extent_holes(fh.inode_id, offset, length)?;
             }
         }
+        let mut inodes = self.inodes.borrow_mut();
+        let rec = &mut inodes[idx];
+        if op != FallocateMode::PunchHole && !keep_size {
+            rec.size = rec.size.max(end);
+        }
+        rec.blocks = self.live_allocated_blocks(ino);
         Ok(())
     }
 
@@ -10204,61 +9755,15 @@ pub extern "C" fn tidefs_posix_vfs_engine_llseek(
     fh_id: u64,
     offset: i64,
     whence: u32,
-    current_pos: i64,
 ) -> i64 {
-    use crate::tidefs_kmod_bridge::kernel_types::{Errno, VfsEngine};
+    use crate::tidefs_kmod_bridge::kernel_types::{
+        EngineFileHandle, Errno, FileHandleId, InodeId, RequestCtx,
+    };
 
-    let result: Result<i64, Errno> = (|| -> Result<i64, Errno> {
-        const SEEK_SET: u32 = 0;
-        const SEEK_CUR: u32 = 1;
-        const SEEK_END: u32 = 2;
-        const SEEK_DATA: u32 = 3;
-        const SEEK_HOLE: u32 = 4;
-
-        let fh = crate::tidefs_kmod_bridge::kernel_types::EngineFileHandle::new(
-            crate::tidefs_kmod_bridge::kernel_types::InodeId::new(fh_ino),
-            0,
-            crate::tidefs_kmod_bridge::kernel_types::FileHandleId::new(fh_id),
-            0,
-        );
-        let ctx = crate::tidefs_kmod_bridge::kernel_types::RequestCtx::default();
-
-        with_mounted_engine(Err(Errno::ENODEV), |engine| match whence {
-            SEEK_SET | SEEK_CUR | SEEK_END => {
-                let attr = engine.getattr(fh.inode_id, Some(&fh), &ctx)?;
-                let file_size = i64::try_from(attr.posix.size).map_err(|_| Errno::EFBIG)?;
-
-                let target = match whence {
-                    SEEK_SET => offset,
-                    SEEK_CUR => current_pos.checked_add(offset).ok_or(Errno::EINVAL)?,
-                    SEEK_END => file_size.checked_add(offset).ok_or(Errno::EINVAL)?,
-                    _ => unreachable!(),
-                };
-
-                if target < 0 {
-                    Err(Errno::EINVAL)
-                } else {
-                    Ok(target.min(file_size))
-                }
-            }
-            SEEK_DATA => {
-                let uoff = u64::try_from(offset).map_err(|_| Errno::EINVAL)?;
-                let remaining = u64::MAX - uoff;
-                let ranges = engine.data_ranges(&fh, uoff, remaining, &ctx)?;
-                seek_data_from_ranges(&ranges, uoff).map(|v| v as i64)
-            }
-            SEEK_HOLE => {
-                let uoff = u64::try_from(offset).map_err(|_| Errno::EINVAL)?;
-                let remaining = u64::MAX - uoff;
-                let ranges = engine.data_ranges(&fh, uoff, remaining, &ctx)?;
-                let attr = engine.getattr(fh.inode_id, Some(&fh), &ctx)?;
-                let file_size = attr.posix.size;
-                Ok(seek_hole_from_ranges(&ranges, uoff, file_size) as i64)
-            }
-            _ => Err(Errno::EINVAL),
-        })
-    })();
-
+    let fh = EngineFileHandle::new(InodeId::new(fh_ino), 0, FileHandleId::new(fh_id), 0);
+    let result = with_mounted_engine(Err(Errno::ENODEV), |engine| {
+        crate::llseek::resolve_sparse_seek(engine, &fh, offset, whence, &RequestCtx::default())
+    });
     match result {
         Ok(pos) => pos,
         Err(e) => -(e.0 as i64),
@@ -10347,44 +9852,6 @@ pub extern "C" fn tidefs_posix_vfs_engine_fiemap(
         }
         Err(e) => -(e.0 as core::ffi::c_int),
     }
-}
-
-/// Return the byte offset of the first data extent at or after .
-fn seek_data_from_ranges(
-    ranges: &[crate::tidefs_kmod_bridge::kernel_types::LseekDataRange],
-    offset: u64,
-) -> Result<u64, crate::tidefs_kmod_bridge::kernel_types::Errno> {
-    use crate::tidefs_kmod_bridge::kernel_types::Errno;
-    for r in ranges {
-        if r.end <= offset {
-            continue;
-        }
-        if r.start <= offset {
-            return Ok(offset);
-        }
-        return Ok(r.start);
-    }
-    Err(Errno::ENXIO)
-}
-
-/// Return the byte offset of the first hole at or after .
-fn seek_hole_from_ranges(
-    ranges: &[crate::tidefs_kmod_bridge::kernel_types::LseekDataRange],
-    offset: u64,
-    _file_size: u64,
-) -> u64 {
-    let mut cursor = offset;
-    for r in ranges {
-        if r.end <= cursor {
-            continue;
-        }
-        if r.start <= cursor {
-            cursor = r.end;
-            continue;
-        }
-        return cursor;
-    }
-    cursor
 }
 
 /// C-visible bridge: engine-backed fallocate for space reservation,

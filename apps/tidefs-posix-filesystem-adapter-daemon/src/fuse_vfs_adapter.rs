@@ -444,6 +444,9 @@ fn rename_mutation_preflight(
 const CREATE_METADATA_RESERVATION_BYTES: u64 = 4096;
 
 const LINUX_FMODE_EXEC_OPEN_FLAG: u32 = 0x20;
+#[cfg(target_os = "linux")]
+const LINUX_O_TMPFILE: u32 = libc::O_TMPFILE as u32;
+#[cfg(not(target_os = "linux"))]
 const LINUX_O_TMPFILE: u32 = 0o20200000;
 const POLL_READ_EVENTS: u32 =
     libc::POLLIN as u32 | libc::POLLRDNORM as u32 | libc::POLLRDBAND as u32 | libc::POLLPRI as u32;
@@ -2803,6 +2806,7 @@ enum FuseAdmissionOp {
     Bmap,
     CopyFileRange,
     Create,
+    Tmpfile,
     Exchange,
     Fallocate,
     Flock,
@@ -2849,6 +2853,7 @@ impl FuseAdmissionOp {
             self,
             Self::CopyFileRange
                 | Self::Create
+                | Self::Tmpfile
                 | Self::Exchange
                 | Self::Fallocate
                 | Self::Link
@@ -2877,6 +2882,7 @@ impl FuseAdmissionOp {
             | Self::Syncfs => FuseAdmissionClass::AlwaysAdmit,
             Self::CopyFileRange
             | Self::Create
+            | Self::Tmpfile
             | Self::Exchange
             | Self::Fallocate
             | Self::Flock
@@ -2927,6 +2933,7 @@ impl FuseAdmissionOp {
             Self::Access
             | Self::Bmap
             | Self::Create
+            | Self::Tmpfile
             | Self::Exchange
             | Self::Flush
             | Self::Fsync
@@ -5158,6 +5165,32 @@ impl FuseVfsAdapter {
             gid,
             pid,
             35, // opcode::FUSE_CREATE
+            PosixFilesystemAdapterRequestClass::NamespaceMut,
+            PosixFilesystemAdapterShardKeyPolicy::ParentDir,
+            parent,
+        )
+    }
+
+    /// P5-02 classification for an incoming FUSE tmpfile request.
+    #[must_use]
+    fn classify_fuse_tmpfile(
+        unique: u64,
+        parent: u64,
+        uid: u32,
+        gid: u32,
+        pid: u32,
+    ) -> tidefs_types_posix_filesystem_adapter_core::PosixFilesystemAdapterRequestContextMirrorRecord
+    {
+        use tidefs_types_posix_filesystem_adapter_core::{
+            PosixFilesystemAdapterRequestClass, PosixFilesystemAdapterShardKeyPolicy,
+        };
+        classify_request_context(
+            unique,
+            parent,
+            uid,
+            gid,
+            pid,
+            51, // opcode::FUSE_TMPFILE
             PosixFilesystemAdapterRequestClass::NamespaceMut,
             PosixFilesystemAdapterShardKeyPolicy::ParentDir,
             parent,
@@ -8693,7 +8726,7 @@ impl FuseVfsAdapter {
 
     fn validate_open_flags(open_flags: u32) -> Result<(), Errno> {
         let engine_open_flags = Self::engine_open_flags(open_flags);
-        if engine_open_flags & LINUX_O_TMPFILE != 0 {
+        if engine_open_flags & LINUX_O_TMPFILE == LINUX_O_TMPFILE {
             // O_TMPFILE requires O_WRONLY or O_RDWR; O_RDONLY is invalid.
             // Reject reserved access modes (mode 3) as well.
             if !open_flags_allow_write(engine_open_flags).unwrap_or(false) {
@@ -8728,7 +8761,7 @@ impl FuseVfsAdapter {
         // Route O_TMPFILE to the unnamed-file operation. The `ino` is the
         // parent directory; the engine creates a canonical zero-link inode
         // and returns (attr, handle).
-        if engine_open_flags & LINUX_O_TMPFILE != 0 {
+        if engine_open_flags & LINUX_O_TMPFILE == LINUX_O_TMPFILE {
             let file_mode = 0o666 & !ctx.umask;
             return self.dispatch_tmpfile(ctx, ino, file_mode, engine_open_flags);
         }
@@ -8800,13 +8833,16 @@ impl FuseVfsAdapter {
     /// Engine contract: `tmpfile(parent, mode, flags, ctx)` returns
     /// `(InodeAttr, EngineFileHandle)`.  The file data is discarded on
     /// release if never linked.
-    pub fn dispatch_tmpfile(
+    pub fn dispatch_tmpfile_entry(
         &self,
         ctx: &RequestCtx,
         parent_dir: u64,
         file_mode: u32,
         open_flags: u32,
-    ) -> Result<VfsOpenDispatch, Errno> {
+    ) -> Result<VfsCreateDispatch, Errno> {
+        self.check_not_read_only()?;
+        Self::validate_open_flags(open_flags)?;
+        let mount_identity = self.permission_mount_identity()?;
         // Strip O_TMPFILE from flags passed to the engine; the engine's
         // tmpfile method is already the TMPFILE path.  Use the stripped
         // flags for the handle table so the stored open_flags match what
@@ -8815,27 +8851,52 @@ impl FuseVfsAdapter {
         let (attr, engine_fh) = {
             let e = self.engine.lock().unwrap();
             let parent = InodeId::new(parent_dir);
+            check_parent_write_execute_mutation_preflight(&**e, parent, ctx, &mount_identity)?;
             e.tmpfile(parent, file_mode, engine_flags, ctx)?
         };
-        let ino = attr.inode_id.get();
-        let fuse_flags = self.fuse_open_flags_for_request(engine_flags);
+        self.dentry_invalidations
+            .lock()
+            .unwrap()
+            .observe_inode(attr.inode_id.get());
+        self.populate_getattr_cache(attr.inode_id.get(), &attr);
+        let fuse_open_flags = self.fuse_open_flags_for_request(engine_flags);
         let adapter_fh = {
             let mut handles = self.file_handles.lock().unwrap();
-            let adapter_fh = handles.allocate(ino, engine_flags, engine_fh);
+            let adapter_fh = handles.allocate(attr.inode_id.get(), engine_flags, engine_fh);
             if let Some(handle) = handles.handles.get_mut(&adapter_fh) {
-                handle.fuse_open_flags = fuse_flags;
+                handle.fuse_open_flags = fuse_open_flags;
             }
             adapter_fh
         };
         Self::emit_open_lifecycle_observation(OpenLifecycleObservation::opened(
-            ino, adapter_fh, engine_fh,
-        ));
-        self.file_handles.lock().unwrap().inc_open_ref(ino);
-        self.remember_writeback_inode(ino);
-        Ok(VfsOpenDispatch {
+            attr.inode_id.get(),
             adapter_fh,
-            open_flags: fuse_flags,
+            engine_fh,
+        ));
+        self.file_handles
+            .lock()
+            .unwrap()
+            .inc_open_ref(attr.inode_id.get());
+        self.remember_writeback_inode(attr.inode_id.get());
+        Ok(VfsCreateDispatch {
+            attr,
+            adapter_fh,
+            fuse_open_flags,
         })
+    }
+
+    pub fn dispatch_tmpfile(
+        &self,
+        ctx: &RequestCtx,
+        parent_dir: u64,
+        file_mode: u32,
+        open_flags: u32,
+    ) -> Result<VfsOpenDispatch, Errno> {
+        self.dispatch_tmpfile_entry(ctx, parent_dir, file_mode, open_flags)
+            .map(|dispatch| VfsOpenDispatch {
+                adapter_fh: dispatch.adapter_fh,
+                open_flags: dispatch.fuse_open_flags,
+            })
     }
 
     fn emit_open_lifecycle_observation(observation: OpenLifecycleObservation) {
@@ -10219,6 +10280,52 @@ impl Filesystem for FuseVfsAdapter {
             Err(errno) => {
                 crate::observability::HIST_CREATE.record(_start.elapsed());
                 crate::observability::FuseErrorCode::from_errno(errno, "create", parent).emit();
+                reply.reply_errno(errno)
+            }
+        }
+    }
+
+    fn tmpfile(
+        &mut self,
+        req: &Request<'_>,
+        parent: u64,
+        mode: u32,
+        umask: u32,
+        flags: i32,
+        reply: ReplyCreate,
+    ) {
+        let _start = std::time::Instant::now();
+        if let Err(errno) = self.admit_fuse_request(FuseAdmissionOp::Tmpfile) {
+            crate::observability::HIST_CREATE.record(_start.elapsed());
+            crate::observability::FuseErrorCode::from_errno(errno, "tmpfile", parent).emit();
+            reply.reply_errno(errno);
+            return;
+        }
+        let ctx = RequestCtx {
+            umask,
+            ..Self::ctx_from_req(req)
+        };
+
+        let _p5_02 =
+            Self::classify_fuse_tmpfile(req.unique(), parent, req.uid(), req.gid(), req.pid());
+
+        let requested_open_flags = flags as u32;
+        match self.dispatch_tmpfile_entry(&ctx, parent, mode, requested_open_flags) {
+            Ok(dispatch) => {
+                crate::observability::HIST_CREATE.record(_start.elapsed());
+                let fa = file_attr_from_inode_attr(&dispatch.attr);
+                reply.created_with_ttls(
+                    &self.dentry_policy.positive_entry_ttl,
+                    &self.dentry_policy.positive_attr_ttl,
+                    &fa,
+                    dispatch.attr.generation.get(),
+                    dispatch.adapter_fh,
+                    dispatch.fuse_open_flags,
+                );
+            }
+            Err(errno) => {
+                crate::observability::HIST_CREATE.record(_start.elapsed());
+                crate::observability::FuseErrorCode::from_errno(errno, "tmpfile", parent).emit();
                 reply.reply_errno(errno)
             }
         }
@@ -34878,6 +34985,19 @@ mod tests {
     // ── dispatch_tmpfile tests ───────────────────────────────────────────
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn directory_bit_alone_does_not_request_a_tmpfile() {
+        assert_eq!(
+            FuseVfsAdapter::validate_open_flags(libc::O_DIRECTORY as u32),
+            Ok(())
+        );
+        assert_eq!(
+            FuseVfsAdapter::validate_open_flags(LINUX_O_TMPFILE),
+            Err(Errno::EINVAL)
+        );
+    }
+
+    #[test]
     fn vfs_adapter_dispatch_tmpfile_creates_unnamed_inode_with_valid_handle() {
         let fixture = adapter_fixture();
         let ctx = access_ctx(1000, 1001, &[1001]);
@@ -34887,19 +35007,35 @@ mod tests {
         };
 
         let open_flags = (libc::O_RDWR | LINUX_O_TMPFILE as i32) as u32;
+        assert_eq!(
+            fixture
+                .adapter
+                .dispatch_tmpfile_entry(&ctx, root.get(), 0o666, open_flags)
+                .unwrap_err(),
+            Errno::EACCES
+        );
+        let parent = fixture
+            .adapter
+            .dispatch_mkdir(
+                &RequestCtx {
+                    umask: 0,
+                    ..root_ctx()
+                },
+                root.get(),
+                b"work",
+                0o777,
+            )
+            .expect("writable parent")
+            .inode_id;
+        let before = root_dir_entry_names(&fixture.adapter, &ctx, parent);
         let dispatch = fixture
             .adapter
-            .dispatch_tmpfile(&ctx, root.get(), 0o666, open_flags)
+            .dispatch_tmpfile_entry(&ctx, parent.get(), 0o666, open_flags)
             .expect("tmpfile dispatch");
-
         assert_ne!(dispatch.adapter_fh, 0);
-
-        // The tmpfile inode should NOT appear in a directory listing
-        let names = root_dir_entry_names(&fixture.adapter, &ctx, root);
-        assert!(
-            !names.iter().any(|n| n.starts_with(b"tmpfile")),
-            "tmpfile should not have a directory entry"
-        );
+        assert_ne!(dispatch.inode(), parent.get());
+        assert_eq!(dispatch.attr.posix.nlink, 0);
+        assert_eq!(root_dir_entry_names(&fixture.adapter, &ctx, parent), before);
     }
 
     #[test]
@@ -34931,7 +35067,7 @@ mod tests {
     }
 
     #[test]
-    fn vfs_adapter_dispatch_tmpfile_readonly_handle() {
+    fn vfs_adapter_dispatch_tmpfile_rejects_readonly_handle() {
         let fixture = adapter_fixture();
         let ctx = access_ctx(1000, 1001, &[1001]);
         let root = {
@@ -34940,18 +35076,18 @@ mod tests {
         };
 
         let open_flags = (libc::O_RDONLY | LINUX_O_TMPFILE as i32) as u32;
-        let dispatch = fixture
+        let error = fixture
             .adapter
             .dispatch_tmpfile(&ctx, root.get(), 0o644, open_flags)
-            .expect("tmpfile readonly dispatch");
+            .expect_err("read-only O_TMPFILE");
 
-        assert_ne!(dispatch.adapter_fh, 0);
+        assert_eq!(error, Errno::EINVAL);
     }
 
     #[test]
     fn vfs_adapter_dispatch_tmpfile_writeonly_handle() {
         let fixture = adapter_fixture();
-        let ctx = access_ctx(1000, 1001, &[1001]);
+        let ctx = root_ctx();
         let root = {
             let engine = fixture.adapter.engine.lock().unwrap();
             engine.get_root_inode(&ctx).expect("root inode")
