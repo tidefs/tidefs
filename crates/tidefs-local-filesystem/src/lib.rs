@@ -2426,6 +2426,9 @@ pub struct MountedAccessReadonlyProbeConfig<'a> {
 pub enum MountedAccessReadonlyProbe {
     /// The Pool exists but has no published catalog or filesystem root yet.
     NoPublishedCatalog,
+    /// A valid existing catalog has no root filesystem. A writable root mount
+    /// can add it without altering the existing datasets.
+    MissingRootFilesystem,
     /// The selected filesystem has a resolved local, inherited, or default
     /// `access.readonly` value.
     Resolved(bool),
@@ -4814,6 +4817,9 @@ impl PoolDatasetOwner {
         if runtime.is_unpublished() {
             return Ok(MountedAccessReadonlyProbe::NoPublishedCatalog);
         }
+        if dataset_path == "root" && !runtime.dataset_catalog().contains("root") {
+            return Ok(MountedAccessReadonlyProbe::MissingRootFilesystem);
+        }
         let dataset_id = runtime
             .dataset_catalog()
             .mount_lookup(dataset_path)
@@ -4907,71 +4913,87 @@ impl PoolDatasetOwner {
         let background_scrub_pool_properties = store.properties().clone();
         let mut store = PoolRuntime::open(store)?;
         check_crash_hook(CrashInjectionPoint::RecoveryBeforeRootSelect);
-        let (mut state, mounted_dataset_id, pending_replicated_repair_reconciliations) = if store
-            .is_unpublished()
-        {
-            if dataset_path != "root" {
-                return Err(FileSystemError::CorruptState {
-                    reason: "named filesystem dataset is absent from an unpublished Pool",
-                });
-            }
-            if !recovery_policy.allows_any_mutation() {
-                return Err(FileSystemError::CorruptState {
-                    reason: "read-only open requires an existing canonical filesystem root",
-                });
-            }
-            let state = initial_state();
-            let signed = prepare_state_with_pool_at_transaction(
-                store.pool_mut(),
-                &state,
-                state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID),
-                root_authentication_key,
-            )?;
-            let root_bytes = encode_root_commit(&signed);
-            store.create_dataset_with_root(
-                "root",
-                tidefs_pool_runtime::ROOT_DATASET_ID,
-                DatasetType::Filesystem,
-                Vec::new(),
-                DatasetFlags::NONE,
-                SyncGuarantee::default(),
-                signed.generation,
-                &root_bytes,
-            )?;
-            (state, tidefs_pool_runtime::ROOT_DATASET_ID, Vec::new())
-        } else {
-            let dataset_id = store
-                .dataset_catalog()
-                .mount_lookup(dataset_path)
-                .map_err(|_| FileSystemError::CorruptState {
-                    reason: "selected filesystem dataset is absent from the canonical catalog",
-                })?;
-            let Some((_path, _parent, dataset_type, _txg, _flags, lifecycle_state)) =
-                store.dataset_catalog().get_by_id(&dataset_id)
-            else {
-                return Err(FileSystemError::CorruptState {
-                    reason: "mounted dataset id is absent from the canonical catalog",
-                });
-            };
-            if dataset_type != DatasetType::Filesystem {
-                return Err(FileSystemError::CorruptState {
-                    reason: "mounted dataset typed root is not a filesystem",
-                });
-            }
-            if lifecycle_state.to_u8() != 0 {
-                return Err(FileSystemError::CorruptState {
-                    reason: "mounted filesystem dataset is not active",
-                });
-            }
-            let (state, _root, pending_repair) =
+        let unpublished = store.is_unpublished();
+        let missing_root = dataset_path == "root" && !store.dataset_catalog().contains("root");
+        let (mut state, mounted_dataset_id, pending_replicated_repair_reconciliations) =
+            if unpublished || missing_root {
+                if dataset_path != "root" {
+                    return Err(FileSystemError::CorruptState {
+                        reason: "named filesystem dataset is absent from an unpublished Pool",
+                    });
+                }
+                if !recovery_policy.allows_any_mutation() {
+                    return Err(FileSystemError::CorruptState {
+                        reason: "read-only open requires an existing canonical filesystem root",
+                    });
+                }
+                if !unpublished {
+                    // Do not publish a root with a different key over a catalog
+                    // whose filesystem roots are already authenticated.
+                    for (_, id, kind, _, _, _) in store.dataset_catalog().list_all() {
+                        if kind == DatasetType::Filesystem {
+                            let bytes = store.load_dataset_root(id, DatasetRootKind::Filesystem)?;
+                            validate_root_authentication_record(
+                                &decode_root_commit(&bytes)?,
+                                root_authentication_key,
+                            )?;
+                        }
+                    }
+                }
+                let state = initial_state();
+                let signed = prepare_state_with_pool_at_transaction(
+                    store.pool_mut(),
+                    &state,
+                    state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID),
+                    root_authentication_key,
+                )?;
+                let root_bytes = encode_root_commit(&signed);
+                store.create_dataset_with_root(
+                    "root",
+                    tidefs_pool_runtime::ROOT_DATASET_ID,
+                    DatasetType::Filesystem,
+                    Vec::new(),
+                    DatasetFlags::NONE,
+                    SyncGuarantee::default(),
+                    signed.generation,
+                    &root_bytes,
+                )?;
+                (state, tidefs_pool_runtime::ROOT_DATASET_ID, Vec::new())
+            } else {
+                let dataset_id =
+                    store
+                        .dataset_catalog()
+                        .mount_lookup(dataset_path)
+                        .map_err(|_| FileSystemError::CorruptState {
+                            reason:
+                                "selected filesystem dataset is absent from the canonical catalog",
+                        })?;
+                let Some((_path, _parent, dataset_type, _txg, _flags, lifecycle_state)) =
+                    store.dataset_catalog().get_by_id(&dataset_id)
+                else {
+                    return Err(FileSystemError::CorruptState {
+                        reason: "mounted dataset id is absent from the canonical catalog",
+                    });
+                };
+                if dataset_type != DatasetType::Filesystem {
+                    return Err(FileSystemError::CorruptState {
+                        reason: "mounted dataset typed root is not a filesystem",
+                    });
+                }
+                if lifecycle_state.to_u8() != 0 {
+                    return Err(FileSystemError::CorruptState {
+                        reason: "mounted filesystem dataset is not active",
+                    });
+                }
+                let (state, _root, pending_repair) =
                 recover_canonical_committed_state_for_dataset_admitting_pending_replicated_repair(
                     &mut store,
                     dataset_id,
                     root_authentication_key,
                     recovery_policy,
                 )?;
-            (state, dataset_id, pending_repair)
-        };
+                (state, dataset_id, pending_repair)
+            };
         let mounted_quota_bytes =
             mounted_space_quota_from_catalog(store.dataset_catalog(), dataset_path)?;
         let open_recovery = MountedOpenRecoveryAuthority::raw_only_for_dataset(
