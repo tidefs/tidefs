@@ -476,41 +476,10 @@ impl SpaceAccounting {
 
     // -- Reservation lifecycle (Phase 3) --
 
-    /// Reserve bytes for `fallocate(FALLOC_FL_KEEP_SIZE)`.
-    ///
-    /// **Deprecated for production**: the authoritative reservation lifecycle is
-    /// [`tidefs_local_filesystem::capacity_authority::CapacityAuthority::reserve`]
-    /// with [`CapacityReservationHandle::commit`]/[`CapacityReservationHandle::release`].
-    /// This method is retained for crate-local tests.
-    ///
-    /// The reservation is a hard guarantee: subsequent writes into the
-    /// reserved region cannot fail with ENOSPC.
-    pub fn reserve_bytes(&mut self, bytes: u64) -> Result<(), SpaceAccountingError> {
-        let delta = SpaceDelta::new_reservation(bytes);
-        self.commit_delta(delta)
-    }
-
-    /// Convert part of a reservation to actual data (UNWRITTEN -> DATA).
-    ///
-    /// `logical_used_bytes` does NOT change -- the bytes were already counted
-    /// as `reserved_bytes`.  `reserved_bytes` decreases by `bytes`.
-    pub fn consume_reservation(&mut self, bytes: u64) -> Result<(), SpaceAccountingError> {
-        let delta = SpaceDelta::new_write_into_unwritten(bytes);
-        self.commit_delta(delta)
-    }
-
     /// Release reserved or used bytes (punch hole / truncate / free).
     pub fn punch_hole(&mut self, bytes: u64) -> Result<(), SpaceAccountingError> {
         let delta = SpaceDelta::new_free(bytes);
         self.commit_delta(delta)
-    }
-
-    /// How many more bytes can be reserved before hitting quota/slop or
-    /// physical limits.  Returns the maximum reservation that would pass
-    /// `reserve_bytes()`.
-    #[must_use]
-    pub fn available_for_reservation(&self) -> u64 {
-        self.counters.logical_avail_bytes()
     }
 
     /// Run admission check and auto-record ENOSPC refusal if denied.
@@ -4042,7 +4011,8 @@ mod tests {
     #[test]
     fn reserve_bytes_adds_reserved_counter() {
         let mut sa = SpaceAccounting::new(test_counters(), SpaceDomainId::NONE);
-        sa.reserve_bytes(100_000).unwrap();
+        sa.commit_delta(SpaceDelta::new_reservation(100_000))
+            .unwrap();
         assert_eq!(sa.counters().reserved_bytes, 100_000);
         // logical_used is unchanged (reservation is separate).
         assert_eq!(sa.counters().logical_used_bytes, 0);
@@ -4051,8 +4021,10 @@ mod tests {
     #[test]
     fn consume_reservation_converts_to_data() {
         let mut sa = SpaceAccounting::new(test_counters(), SpaceDomainId::NONE);
-        sa.reserve_bytes(100_000).unwrap();
-        sa.consume_reservation(50_000).unwrap();
+        sa.commit_delta(SpaceDelta::new_reservation(100_000))
+            .unwrap();
+        sa.commit_delta(SpaceDelta::new_write_into_unwritten(50_000))
+            .unwrap();
         // 50K converted to data, 50K still reserved.
         assert_eq!(sa.counters().reserved_bytes, 50_000);
     }
@@ -4060,9 +4032,10 @@ mod tests {
     #[test]
     fn consume_more_than_reserved_fails() {
         let mut sa = SpaceAccounting::new(test_counters(), SpaceDomainId::NONE);
-        sa.reserve_bytes(10_000).unwrap();
+        sa.commit_delta(SpaceDelta::new_reservation(10_000))
+            .unwrap();
         // write_into_unwritten of 20K tries to release 20K reserved but only 10K exists.
-        let result = sa.consume_reservation(20_000);
+        let result = sa.commit_delta(SpaceDelta::new_write_into_unwritten(20_000));
         assert!(result.is_err());
     }
 
@@ -4100,15 +4073,17 @@ mod tests {
         let fill = SpaceDelta::new_write(TEST_QUOTA_BYTES - 10_000);
         sa.commit_delta(fill).unwrap();
         // Reserve the last 10 KB of quota headroom.
-        sa.reserve_bytes(10_000).unwrap();
+        sa.commit_delta(SpaceDelta::new_reservation(10_000))
+            .unwrap();
         // logical_alloc = (quota - 10K) + 10K = quota. Quota fully allocated.
         assert_eq!(sa.counters().logical_alloc_bytes(), TEST_QUOTA_BYTES);
         // A direct 1-byte write must ENOSPC — no quota room left.
         assert!(sa.commit_delta(SpaceDelta::new_write(1)).is_err());
         // But consuming the reservation (UNWRITTEN -> DATA) succeeds
         // because it doesn't request *new* alloc bytes — the space was
-        // already counted against quota when `reserve_bytes()` ran.
-        sa.consume_reservation(10_000).unwrap();
+        // already counted against quota when the reservation delta committed.
+        sa.commit_delta(SpaceDelta::new_write_into_unwritten(10_000))
+            .unwrap();
         // reserved bytes released; logical_used unchanged (design doc s3.1:
         // bytes were already counted as reserved, so logical_used doesn't
         // double-increment).
@@ -4129,7 +4104,7 @@ mod tests {
     #[test]
     fn reserve_beyond_quota_fails() {
         let mut sa = SpaceAccounting::new(test_counters(), SpaceDomainId::NONE);
-        let result = sa.reserve_bytes(TEST_QUOTA_BYTES + 1);
+        let result = sa.commit_delta(SpaceDelta::new_reservation(TEST_QUOTA_BYTES + 1));
         assert!(result.is_err());
     }
 
@@ -4141,22 +4116,21 @@ mod tests {
         // Physical ENOSPC check: 100 KB > 50 KB free → blocks
         assert!(sa.check_enospc_physical(100_000));
         // Small reservation (below free bytes) still passes.
-        let result = sa.reserve_bytes(10_000);
+        let result = sa.commit_delta(SpaceDelta::new_reservation(10_000));
         assert!(result.is_ok());
     }
 
     #[test]
     fn available_for_reservation_empty() {
         let sa = SpaceAccounting::new(test_counters(), SpaceDomainId::NONE);
-        // No quota set in test_counters? Actually test_counters has quota.
-        assert_eq!(sa.available_for_reservation(), TEST_QUOTA_BYTES);
+        assert_eq!(sa.counters().logical_avail_bytes(), TEST_QUOTA_BYTES);
     }
 
     #[test]
     fn available_for_reservation_consumed() {
         let mut sa = SpaceAccounting::new(test_counters(), SpaceDomainId::NONE);
         sa.commit_delta(SpaceDelta::new_write(500_000_000)).unwrap();
-        assert_eq!(sa.available_for_reservation(), 500_000_000);
+        assert_eq!(sa.counters().logical_avail_bytes(), 500_000_000);
     }
 
     // -- ENOSPC observability --
@@ -4224,12 +4198,16 @@ mod tests {
     #[test]
     fn reservation_then_multiple_consumes() {
         let mut sa = SpaceAccounting::new(test_counters(), SpaceDomainId::NONE);
-        sa.reserve_bytes(300_000).unwrap();
-        sa.consume_reservation(100_000).unwrap();
+        sa.commit_delta(SpaceDelta::new_reservation(300_000))
+            .unwrap();
+        sa.commit_delta(SpaceDelta::new_write_into_unwritten(100_000))
+            .unwrap();
         assert_eq!(sa.counters().reserved_bytes, 200_000);
-        sa.consume_reservation(100_000).unwrap();
+        sa.commit_delta(SpaceDelta::new_write_into_unwritten(100_000))
+            .unwrap();
         assert_eq!(sa.counters().reserved_bytes, 100_000);
-        sa.consume_reservation(100_000).unwrap();
+        sa.commit_delta(SpaceDelta::new_write_into_unwritten(100_000))
+            .unwrap();
         assert_eq!(sa.counters().reserved_bytes, 0);
     }
 
