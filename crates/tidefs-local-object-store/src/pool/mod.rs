@@ -24827,6 +24827,10 @@ mod tests {
         // A subsequent attempt must recover B, not the older complete A.
         pool.devices[0].put(key, staged).unwrap();
         pool.devices[0].sync_all().unwrap();
+        // The raw inventory must retain this non-queue predecessor even
+        // when it is not the newest indexed record.
+        let report = pool.compact_retaining(&[key], &[]).unwrap();
+        assert!(report.raw_checkpoint_bytes > 0);
         drop(pool);
 
         let pool = Pool::open(config, properties, &options).unwrap();
