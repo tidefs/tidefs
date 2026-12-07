@@ -14,7 +14,7 @@ use std::process;
 
 use clap::{Args, Subcommand};
 #[cfg(feature = "replication-io")]
-use tidefs_local_filesystem::{ChangedRecordExport, RootAuthenticationKey};
+use tidefs_local_filesystem::RootAuthenticationKey;
 use tidefs_local_filesystem::{
     LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy, RecoveryPolicy,
     SnapshotDescriptor, SnapshotKind, SnapshotRetentionPolicy, SnapshotRetentionReport,
@@ -30,7 +30,7 @@ use tidefs_transport::{NodeInfo, SessionCloseReason, Transport};
 use tidefs_vfs_engine::{LivePoolAdminArg, LivePoolAdminArgs};
 
 // ---------------------------------------------------------------------------
-// Snapshot network transfer protocol (simple VFSSEND1 push/pull via VSNP)
+// Snapshot push requests and replies over VSNP
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "remote-snapshot")]
@@ -40,11 +40,7 @@ const SNAP_KIND_ERROR: u8 = 0;
 #[cfg(feature = "remote-snapshot")]
 const SNAP_KIND_PUSH: u8 = 1;
 #[cfg(feature = "remote-snapshot")]
-const SNAP_KIND_PULL_REQUEST: u8 = 2;
-#[cfg(feature = "remote-snapshot")]
-const SNAP_KIND_PULL_RESPONSE: u8 = 3;
-#[cfg(feature = "remote-snapshot")]
-pub(crate) const SNAP_KIND_ACK: u8 = 4;
+const SNAP_KIND_ACK: u8 = 4;
 
 #[cfg(feature = "remote-snapshot")]
 pub(crate) fn build_push_message(export: &[u8], auth_key: &[u8; 32]) -> Vec<u8> {
@@ -58,122 +54,26 @@ pub(crate) fn build_push_message(export: &[u8], auth_key: &[u8; 32]) -> Vec<u8> 
     msg
 }
 
-#[allow(dead_code)]
 #[cfg(feature = "remote-snapshot")]
-pub(crate) fn build_ack(message: &str) -> Vec<u8> {
-    let b = message.as_bytes();
-    let mut msg = Vec::with_capacity(4 + 1 + 4 + b.len());
-    msg.extend_from_slice(SNAP_NET_MAGIC);
-    msg.push(SNAP_KIND_ACK);
-    msg.extend_from_slice(&(b.len() as u32).to_le_bytes());
-    msg.extend_from_slice(b);
-    msg
-}
-
-#[allow(dead_code)]
-#[cfg(feature = "remote-snapshot")]
-pub(crate) fn build_error(message: &str) -> Vec<u8> {
-    let b = message.as_bytes();
-    let mut msg = Vec::with_capacity(4 + 1 + 4 + b.len());
-    msg.extend_from_slice(SNAP_NET_MAGIC);
-    msg.push(SNAP_KIND_ERROR);
-    msg.extend_from_slice(&(b.len() as u32).to_le_bytes());
-    msg.extend_from_slice(b);
-    msg
-}
-
-#[allow(dead_code)]
-#[cfg(feature = "remote-snapshot")]
-pub(crate) enum SnapNetMessage {
-    Push { auth_key: [u8; 32], export: Vec<u8> },
-    PullRequest { auth_key: [u8; 32] },
-    PullResponse { export: Vec<u8> },
-    Ack { message: String },
-    Error { message: String },
+enum SnapshotPushReply {
+    Ack(String),
+    Error(String),
 }
 
 #[cfg(feature = "remote-snapshot")]
-pub(crate) fn parse_snap_net_message(data: &[u8]) -> Result<SnapNetMessage, String> {
-    if data.len() < 9 {
-        return Err("message too short for VSNP header".into());
+fn parse_snapshot_push_reply(data: &[u8]) -> Option<SnapshotPushReply> {
+    // Preserve the minimum reply size accepted by the CLI.
+    if data.len() < 13 || &data[..4] != SNAP_NET_MAGIC {
+        return None;
     }
-    if &data[0..4] != SNAP_NET_MAGIC {
-        return Err(format!("bad magic: {:?}", &data[0..4]));
-    }
-    let kind = data[4];
-    match kind {
-        SNAP_KIND_PUSH => {
-            if data.len() < 9 + 4 {
-                return Err("push too short".into());
-            }
-            let key_len = u32::from_le_bytes(data[5..9].try_into().unwrap()) as usize;
-            if key_len != 32 {
-                return Err(format!("push: key_len={key_len}, want 32"));
-            }
-            if data.len() < 9 + 32 + 4 {
-                return Err("push too short for key+export_len".into());
-            }
-            let mut auth_key = [0u8; 32];
-            auth_key.copy_from_slice(&data[9..9 + 32]);
-            let export_len = u32::from_le_bytes(data[9 + 32..13 + 32].try_into().unwrap()) as usize;
-            let start = 13 + 32;
-            if data.len() < start + export_len {
-                return Err(format!(
-                    "push: need {} bytes, got {}",
-                    start + export_len,
-                    data.len()
-                ));
-            }
-            Ok(SnapNetMessage::Push {
-                auth_key,
-                export: data[start..start + export_len].to_vec(),
-            })
-        }
-        SNAP_KIND_PULL_REQUEST => {
-            if data.len() < 9 + 4 {
-                return Err("pull_request too short".into());
-            }
-            let key_len = u32::from_le_bytes(data[5..9].try_into().unwrap()) as usize;
-            if key_len != 32 {
-                return Err(format!("pull_request: key_len={key_len}"));
-            }
-            if data.len() < 9 + 32 {
-                return Err("pull_request too short for key".into());
-            }
-            let mut auth_key = [0u8; 32];
-            auth_key.copy_from_slice(&data[9..9 + 32]);
-            Ok(SnapNetMessage::PullRequest { auth_key })
-        }
-        SNAP_KIND_PULL_RESPONSE => {
-            if data.len() < 9 + 4 {
-                return Err("pull_response too short".into());
-            }
-            let export_len = u32::from_le_bytes(data[5..9].try_into().unwrap()) as usize;
-            let start = 9;
-            if data.len() < start + export_len {
-                return Err(format!("pull_response: need {} bytes", start + export_len));
-            }
-            Ok(SnapNetMessage::PullResponse {
-                export: data[start..start + export_len].to_vec(),
-            })
-        }
-        _ => {
-            if data.len() < 9 + 4 {
-                return Err("response too short".into());
-            }
-            let msg_len = u32::from_le_bytes(data[5..9].try_into().unwrap()) as usize;
-            let start = 9;
-            if data.len() < start + msg_len {
-                return Err("response too short for message".into());
-            }
-            let message = String::from_utf8_lossy(&data[start..start + msg_len]).into_owned();
-            match kind {
-                SNAP_KIND_ACK => Ok(SnapNetMessage::Ack { message }),
-                SNAP_KIND_ERROR => Ok(SnapNetMessage::Error { message }),
-                other => Err(format!("unknown VSNP kind: {other}")),
-            }
-        }
-    }
+    let reply = match data[4] {
+        SNAP_KIND_ACK => SnapshotPushReply::Ack,
+        SNAP_KIND_ERROR => SnapshotPushReply::Error,
+        _ => return None,
+    };
+    let msg_len = u32::from_le_bytes(data[5..9].try_into().ok()?) as usize;
+    let message = data[9..].get(..msg_len)?;
+    Some(reply(String::from_utf8_lossy(message).into_owned()))
 }
 
 #[cfg(feature = "remote-snapshot")]
@@ -1460,29 +1360,6 @@ fn retention_report_lines(report: &SnapshotRetentionReport) -> Vec<String> {
     ]
 }
 
-#[allow(dead_code)]
-#[cfg(feature = "replication-io")]
-fn send_export_summary(export: &ChangedRecordExport) -> String {
-    format!(
-        "changed-record stream v{} (roots={}, records={}, payload={} bytes, snapshots={})",
-        export.stream_version,
-        export.roots.len(),
-        export.total_records,
-        export.payload_bytes,
-        export
-            .roots
-            .iter()
-            .flat_map(|root| root.records.iter())
-            .filter(|record| {
-                matches!(
-                    record.role,
-                    tidefs_local_filesystem::ChangedRecordObjectRole::TransactionSnapshotCatalogEntry
-                )
-            })
-            .count()
-    )
-}
-
 #[cfg(feature = "replication-io")]
 fn hex_to_bytes(hex_str: &str) -> Result<Vec<u8>, String> {
     let hex = hex_str.strip_prefix("0x").unwrap_or(hex_str);
@@ -2715,19 +2592,19 @@ fn handle_send(args: SnapshotSendArgs) {
             }
         };
 
-        match parse_snap_net_message(&response) {
-            Ok(SnapNetMessage::Ack { message }) => {
+        match parse_snapshot_push_reply(&response) {
+            Some(SnapshotPushReply::Ack(message)) => {
                 println!(
                     "pushed stream to {addr}: {message} ({} bytes, format={})",
                     encoded.len(),
                     args.format
                 );
             }
-            Ok(SnapNetMessage::Error { message }) => {
+            Some(SnapshotPushReply::Error(message)) => {
                 eprintln!("tidefsctl snapshot send: remote error: {message}");
                 process::exit(1);
             }
-            _ => {
+            None => {
                 eprintln!("tidefsctl snapshot send: bad response from {addr}");
                 process::exit(1);
             }
