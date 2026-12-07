@@ -289,6 +289,12 @@ One member's raw log contained 4,716 deletion records for 1,179 new objects:
 publication swept copies already proven absent. Keep replacement cleanup;
 verify that fresh writes omit that sweep and that both sync orders recover.
 
+The adaptive-pool work below owns the EC cleanup change. The shared-space
+work owns file reservations, stripe rounding, and the four-member saturation
+and recovery check. With the redundant deletes suppressed on a test build,
+the same 131 MiB volume flush and all twelve file syncs succeeded. Run both
+sync orders against the integrated cleanup; do not land a second EC sweeper.
+
 With the volume reservation candidate on `7505fcef`, a direct writer put
 56 MiB in an existing sparse mounted file. Mounted available space did not
 fall. A named volume on the same 96 MiB member then accepted another 56 MiB.
