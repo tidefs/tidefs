@@ -1433,12 +1433,19 @@ enrolled writer then received explicit busy and gained neither a device nor
 a socket. Same CLI SHA-256 as the healthy eight-block smoke. This does not
 recover the retained grant or qualify physical RNIC DMA.
 
-**Taken — session nine (within #2728):** connect an explicit operator writer
-handoff to the implemented quorum queue/withdrawal RPCs. Preserve ordinary
-try-attach and its refusal contract. Test writer-initiated recall and exact
-separate source/sink retirement on the existing Linux/RXE carrier. No new
-voter protocol, durable formats, provisioner, performance or force-fencing
-ownership in this slice.
+`block attach --cluster --handoff-timeout SECONDS` requests quorum recall;
+ordinary try-attach is unchanged. On the full Cargo build based on `1122b15ce`
+(CLI SHA-256 `9b37c3243188963fbc06482f2d4dc49e0284bebaf01157d3066956d73a6c83b3`),
+the 64 MiB RXE smoke test used ten independent Linux boots. After recovery,
+queue ticket 15 recalled both readers without manual signals. The source
+returned at index 16 and the sink at 17; the successor verified all eight
+old blocks, wrote and flushed nine blocks, reread them exactly and returned
+at index 29. With only peer RoCEv2 cut, the source stayed pinned after the
+sink returned: one writer refused immediately and another queued, timed
+out and committed withdrawal without a device. Console archive SHA-256:
+`90014c4da26c697335af114367cfbe859db387af60e7e6cecfc64824eb28c194`.
+The focused Rocq checks passed; this is not the final packaged workload,
+ambiguous issuance fault coverage or physical RNIC qualification.
 
 ### Unreleased cutover and removal of unused paths
 

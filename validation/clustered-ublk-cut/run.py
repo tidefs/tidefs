@@ -19,7 +19,7 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
-WRITERS = [str(n) * 32 for n in (1, 2, 3)]
+WRITERS = [str(n) * 32 for n in (1, 2, 3, 4)]
 DATASET = '34' * 16
 READERS = ['a4' * 16, 'b5' * 16]
 SOURCE_SLOT = 2
@@ -54,7 +54,7 @@ def certificates(out):
         '-nodes', '-days', '7', '-subj', '/CN=disposable TideFS cut test',
         '-keyout', 'ca.key', '-out', 'ca.pem')
     run('x509', '-in', 'ca.pem', '-outform', 'DER', '-out', 'ca.der')
-    for serial, name in enumerate(([f'{role}{i}' for role in 'vsw' for i in range(1, 4)] + ['r1', 'r2']), 1):
+    for serial, name in enumerate([f'{role}{i}' for role in 'vsw' for i in range(1, 4)] + ['w4', 'r1', 'r2'], 1):
         run('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
             '-nodes', '-subj', f'/CN={name}', '-keyout', 'leaf.pem', '-out', 'leaf.csr')
         (out / 'leaf.ext').write_text(f'subjectAltName=DNS:{name}\nextendedKeyUsage=serverAuth,clientAuth\n')
@@ -104,7 +104,7 @@ def stage(opts, pool, genesis, tmp):
     base_gz = tmp / 'base.gz'
     archive(base, base_gz)
     certificates(certs)
-    for slot in range(1, 7):
+    for slot in range(1, opts.guests + 1):
         role = tmp / f'role-{slot}'
         (role / 'cert').mkdir(parents=True)
         for p in certs.glob('*.der'):
@@ -146,7 +146,7 @@ def stage(opts, pool, genesis, tmp):
             (role / 'writer.json').write_text(json.dumps(config))
         (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={DATASET}\ngenesis={genesis}\n'
                                       f'writer1={WRITERS[0]}\nwriter2={WRITERS[1]}\nwriter3={WRITERS[2]}\ncount={opts.blocks}\n'
-                                      f'reader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n')
+                                      f'writer4={WRITERS[3]}\nreader1={READERS[0]}\nreader2={READERS[1]}\nrxe={int(bool(opts.rxe_root))}\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -180,7 +180,7 @@ class Lab:
         self.opts, self.tmp, self.stack = opts, tmp, stack
         self.poll = stack.enter_context(selectors.DefaultSelector())
         self.vm, self.wire, self.logs, self.lines, self.partial = {}, {}, {}, {}, {}
-        self.mac = {i: bytes((2, 0, 0, 0, 12, i)) for i in range(1, 7)}
+        self.mac = {i: bytes((2, 0, 0, 0, 12, i)) for i in range(1, opts.guests + 1)}
         self.traffic, self.roce, self.boot_ids = Counter(), Counter(), set()
         self.cut_rxe = False
         self.dropped_rxe = Counter()
@@ -231,7 +231,7 @@ class Lab:
         switch.close()
         self.logs.pop(slot).close()
 
-    def wait(self, what, done, limit, holder=None):
+    def wait(self, what, done, limit, holders=()):
         deadline = time.monotonic() + limit
         while not done():
             remain = deadline - time.monotonic()
@@ -267,7 +267,7 @@ class Lab:
                 chunk = os.read(key.fd, 65536)
                 if not chunk:
                     self.poll.unregister(key.fileobj)
-                    require(slot == holder, f'voter {slot} stopped unexpectedly')
+                    require(slot in holders, f'voter {slot} stopped unexpectedly')
                     self.take_down(slot, cut=False)
                     continue
                 self.logs[slot].write(chunk)
@@ -298,7 +298,7 @@ def run(opts, tmp):
             lab.spawn(s, 'create')
         lab.wait('initial quorum', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 90)
         lab.spawn(4, 'write')
-        lab.wait('old writer', lambda: 4 not in lab.vm, 1200, holder=4)
+        lab.wait('old writer', lambda: 4 not in lab.vm, 1200, holders=(4,))
         require(lab.has(4, f'CUT-EXACT write {opts.blocks} ') and lab.has(4, f'CUT-EXACT read {opts.blocks} ')
                 and lab.has(4, 'CUT-HOLDER-DONE write'), 'no usable old-writer evidence')
         first = 1 if opts.rxe_root else leader()
@@ -310,7 +310,7 @@ def run(opts, tmp):
         lab.spawn(first, 'reopen')
         lab.wait('lone listener', lambda: lab.has(first, 'holder service on'), 120)
         lab.spawn(5, 'probe')
-        lab.wait('lone holder refusal', lambda: 5 not in lab.vm, 90, holder=5)
+        lab.wait('lone holder refusal', lambda: 5 not in lab.vm, 90, holders=(5,))
         require(lab.has(5, 'CUT-LONE-REFUSED') and not leader() and
                 lab.traffic[5, first] and lab.traffic[first, 5], 'no real lone-voter refusal observed')
         source = SOURCE_SLOT
@@ -320,7 +320,8 @@ def run(opts, tmp):
         lab.wait('recovered quorum', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 120)
         if opts.rxe_root:
             lab.wait('source grant', lambda: lab.has(source, 'cluster frame source: grant '), 60)
-        lab.spawn(6, 'read-cut' if opts.rxe_cut else 'read', source if opts.rxe_root else 0)
+        lab.spawn(6, 'read-cut' if opts.rxe_cut else 'read-handoff' if opts.handoff else 'read',
+                  source if opts.rxe_root else 0)
         if opts.rxe_cut:
             lab.wait('cold read armed', lambda: lab.has(6, 'CUT-FAULT-ARM'), 60)
             before = lab.roce.copy()
@@ -335,11 +336,27 @@ def run(opts, tmp):
             require(not lab.has(source, 'grant returned at committed index'), 'source returned an unsettled SEND')
             with commands:
                 commands.write(b'TRY-WRITER\n')
-            lab.wait('competing writer refusal', lambda: 6 not in lab.vm, 30, holder=6)
+            lab.wait('competing writer refusal', lambda: 6 not in lab.vm, 30, holders=(6,))
             require(lab.has(6, 'CUT-WRITER-BUSY') and
                     not lab.has(source, 'grant returned at committed index'), 'unsettled source must exclude writer')
+            if opts.withdraw:
+                lab.spawn(7, 'withdraw')
+                lab.wait('queued writer withdrawal', lambda: 7 not in lab.vm, 40, holders=(7,))
+                require(lab.has(7, 'CUT-WRITER-WITHDRAWN') and
+                        not lab.has(source, 'grant returned at committed index'), 'withdrawal must not release the source')
+        elif opts.handoff:
+            lab.wait('cold reader before writer request', lambda: lab.has(6, 'CUT-HANDOFF-READY'), 900)
+            require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and
+                    lab.roce[source, 6] and lab.roce[6, source], 'no exact cold RXE read')
+            lab.spawn(7, 'handoff')
+            lab.wait('recalled reader and source return', lambda: 6 not in lab.vm and
+                     lab.has(source, 'cluster frame source: grant returned at committed index'), 90, holders=(6, 7))
+            require(lab.has(6, 'CUT-SINK-DONE'), 'no drain and committed return of the sink')
+            lab.wait('successor write and return', lambda: 7 not in lab.vm, 120, holders=(7,))
+            require(lab.has(7, 'queued writer ticket') and lab.has(7, 'CUT-HOLDER-DONE handoff') and
+                    lab.has(7, f'CUT-EXACT write {opts.blocks + 1} '), 'no queued writer read/write/return')
         else:
-            lab.wait('successor', lambda: 6 not in lab.vm, 900, holder=6)
+            lab.wait('successor', lambda: 6 not in lab.vm, 900, holders=(6,))
             require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and lab.has(6, 'CUT-HOLDER-DONE read'),
                     'no usable successor evidence')
             if opts.rxe_root:
@@ -347,13 +364,17 @@ def run(opts, tmp):
                 print('Observed cross-kernel RoCEv2 packets:', dict(lab.roce), flush=True)
                 with lab.vm[source].stdin as commands:
                     commands.write(b'STOP-SOURCE\n')
-                lab.wait('source return and clean stop', lambda: source not in lab.vm, 90, holder=source)
+                lab.wait('source return and clean stop', lambda: source not in lab.vm, 90, holders=(source,))
                 require(lab.has(source, 'cluster frame source: grant returned at committed index') and
                         lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
-        require(len(lab.boot_ids) == 9, f'expected nine independent Linux boots: {lab.boot_ids}')
-        if opts.rxe_cut:
+        require(len(lab.boot_ids) == opts.guests + 3, f'missing independent Linux boots: {lab.boot_ids}')
+        if opts.handoff:
+            print('PASS: writer recalled both RXE readers and wrote after separate committed returns', flush=True)
+        elif opts.rxe_cut:
             print('PASS: cold read refused, no RoCEv2 payload forwarded during cut, source retained, competing writer refused',
                   dict(lab.dropped_rxe), flush=True)
+            if opts.withdraw:
+                print('PASS: queued writer withdrew with no device; source remained pinned', flush=True)
         else:
             print(f'PASS: {opts.blocks} exact blocks after all three voter machines restarted', flush=True)
 
@@ -367,13 +388,19 @@ def main():
                         help='capacity of each voter member (not the exported volume)')
     parser.add_argument('--rxe-root', type=Path, help='guest tree with matching RXE modules, provider and userspace tools')
     parser.add_argument('--rxe-cut', action='store_true', help='drop only RoCEv2 during the recovery guest’s cold read')
+    parser.add_argument('--withdraw', action='store_true', help='also time out a queued writer after the RXE cut')
+    parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     opts = parser.parse_args()
     require(not opts.rxe_cut or opts.rxe_root, '--rxe-cut requires --rxe-root')
+    require(not opts.handoff or (opts.rxe_root and not opts.rxe_cut and opts.blocks < 1024),
+            '--handoff requires healthy RXE and room for one additional test block')
+    require(not opts.withdraw or opts.rxe_cut, '--withdraw requires --rxe-cut')
+    opts.guests = 7 if opts.handoff or opts.withdraw else 6
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for all six journals, three fully populated members, and staging.
-    estimate = ((6 * 384 + 3 * opts.member_mib + 128) << 20) + 10 * opts.cli.stat().st_size
+    estimate = ((opts.guests * 384 + 3 * opts.member_mib + 128) << 20) + 10 * opts.cli.stat().st_size
     require(shutil.disk_usage(opts.out.parent).free > estimate, 'insufficient space for private VM images')
     os.umask(0o077)
     opts.out.mkdir(mode=0o700)
@@ -386,7 +413,7 @@ def main():
                    'TIDEFS_TEST_MEMBER_MIB': str(opts.member_mib)})
         pool, genesis = (seed / 'domain').read_text().split()
         require(re.fullmatch(r'[0-9a-f]{32}', pool) and re.fullmatch(r'[0-9a-f]{64}', genesis), 'malformed seed domain')
-        for slot in range(1, 7):
+        for slot in range(1, opts.guests + 1):
             state = opts.out / f'state-{slot}.raw'
             with state.open('xb') as f:
                 f.truncate(384 << 20)

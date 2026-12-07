@@ -57,8 +57,8 @@ create|reopen|source)
         --peer-incarnation 1 1 1 --peer-certificate /cert/v1.der /cert/v2.der /cert/v3.der \
         --holder-service-address "192.0.2.$slot:19202" --holder-service-certificate "/cert/s$slot.der" \
         --holder-service-incarnation 1 --holder-service-key /cert/service.key \
-        --writer-id "$writer1" "$writer2" "$writer3" --writer-incarnation 1 1 1 \
-        --writer-certificate /cert/w1.der /cert/w2.der /cert/w3.der; }
+        --writer-id "$writer1" "$writer2" "$writer3" "$writer4" --writer-incarnation 1 1 1 1 \
+        --writer-certificate /cert/w1.der /cert/w2.der /cert/w3.der /cert/w4.der; }
     if [ "$mode" = source ]; then
         voter "$@" &
         pid=$!
@@ -72,7 +72,7 @@ create|reopen|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|probe|read|read-cut)
+write|probe|read|read-cut|read-handoff|handoff|withdraw)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ]; then
@@ -86,7 +86,21 @@ write|probe|read|read-cut)
         echo 'CUT-LONE-REFUSED'
         poweroff -f
     fi
-    if [ "$source" = 0 ]; then
+    if [ "$mode" = withdraw ]; then
+        if tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json --handoff-timeout 4 >/withdraw.log 2>&1; then
+            fail 'queued writer obtained a device despite pinned source'
+        fi
+        cat /withdraw.log
+        grep -q 'queued writer ticket' /withdraw.log || fail 'writer did not queue'
+        grep -Fq 'withdrawal committed; no device attached' /withdraw.log || fail 'withdrawal unconfirmed'
+        ! grep -q 'managed block endpoint serving' /withdraw.log || fail 'writer served while waiting'
+        [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'withdrawn writer left a disk or socket'
+        echo 'CUT-WRITER-WITHDRAWN'
+        poweroff -f
+    fi
+    if [ "$mode" = handoff ]; then
+        tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json --handoff-timeout 60 >/holder.log 2>&1 &
+    elif [ "$source" = 0 ]; then
         tidefsctl block attach "$pool/$dataset" --cluster --cluster-config /writer.json >/holder.log 2>&1 &
     else
         tidefsctl block attach-reader "$pool/$dataset" --quorum-config "/reader-$source.json" >/holder.log 2>&1 &
@@ -121,7 +135,21 @@ write|probe|read|read-cut)
         echo 'CUT-WRITER-BUSY'
         poweroff -f
     fi
-    if [ "$mode" = write ]; then
+    if [ "$mode" = read-handoff ]; then
+        consumer read "$socket" "$count" || { cat /holder.log; fail 'pre-handoff exact read'; }
+        echo 'CUT-HANDOFF-READY'
+        wait "$pid" || { cat /holder.log; fail 'reader did not drain on writer recall'; }
+        cat /holder.log
+        grep -q 'reader grant returned at committed index' /holder.log || fail 'unacknowledged sink return'
+        [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'stale reader endpoint or disk'
+        echo 'CUT-SINK-DONE'
+        poweroff -f
+    fi
+    if [ "$mode" = handoff ]; then
+        consumer read "$socket" "$count" || { cat /holder.log; fail 'successor did not recover exact existing data'; }
+        count=$((count+1))
+    fi
+    if [ "$mode" = write ] || [ "$mode" = handoff ]; then
         consumer write "$socket" "$count" || { cat /holder.log; fail 'managed ublk write or flush'; }
     fi
     consumer read "$socket" "$count" || { cat /holder.log; fail 'managed ublk readback'; }

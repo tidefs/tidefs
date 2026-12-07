@@ -27,15 +27,15 @@ python3 validation/clustered-ublk-cut/run.py \
     /path/to/vmlinuz /path/to/static/busybox /path/to/ublk.ko /path/to/new-output
 ```
 
-Use the `cluster_voter` executable printed by Cargo. Supply an x86-64 kernel
+Use the `cluster_voter` executable printed by Cargo, built from the same
+revision as the installed CLI so the seed uses the same disk format. Supply an x86-64 kernel
 with built-in virtio PCI, block and network and ext4 and a matching,
 uncompressed ublk module. The runner needs Python 3.11+, QEMU with KVM
 access, GNU cpio and gzip, OpenSSL, mkfs.ext4, and a C compiler with static
 libc. Use `--accel tcg` only when hardware acceleration is unavailable.
 The output directory must not exist; keep several GiB free on the test host.
 The default 1,536 MiB member size is independent of the exported 64 MiB
-volume. The append-only apply path currently stores a full 1 MiB chunk per
-write. `--blocks 8 --member-mib 192` is a smoke test, not the gate.
+volume. `--blocks 8 --member-mib 192` is a smoke test, not the gate.
 
 Keep the CLI checksum, timings and console logs with the package provenance.
 A passing console ends with `PASS: 1024 exact blocks after all three voter
@@ -59,9 +59,8 @@ its original disk. The source stages from that voter's applied Pool. The
 reader VM starts `block attach-reader POOL_ID/DATASET_ID --quorum-config …`;
 its managed socket owns the only consumer descriptor. The runner requires
 exact data, bidirectional RoCEv2 traffic, device and socket retirement, and
-separate committed sink and source returns. It sends `SIGTERM` to the source
-voter only after the sink exits. This checks orderly shutdown; it is not a
-writer-initiated recall or a competing takeover test.
+separate committed sink and source returns. Without `--handoff`, it sends `SIGTERM` to the source voter after the sink
+exits.
 
 On an operator network, use the actual pinned voter service addresses,
 leaves, DNS names and incarnations in `quorum.peers`. Configure the source
@@ -84,3 +83,29 @@ a committed sink return after the device and socket are gone, and an explicit
 busy decision for a distinct enrolled writer while the source retains its
 unsettled SEND. It does not interpret a provider error as completion or
 qualify recovery from the retained grant.
+
+## Request an orderly writer handoff
+
+```sh
+tidefsctl block attach POOL_ID/DATASET_ID --cluster --cluster-config /private/writer.json --handoff-timeout 60
+```
+
+Use a fresh enrolled writer activation. Without `--handoff-timeout`, attach
+never asks anyone to give up a grant. With it, quorum queues the new writer
+and recalls conflicting grants. A ticket is not a grant. Only after each
+reader or writer has stopped serving, drained its work and committed its
+own return can the queued writer attach. This is not a force-fencing option.
+
+The timeout covers waiting for the grant (1–600 seconds). On timeout or
+SIGINT/SIGTERM while waiting, allow up to 12 additional seconds for quorum
+cleanup. If issuance won the race, the CLI tries to return the unused grant;
+if it cannot confirm the outcome it reports that and leaves the activation
+marker intact. Withdrawal does not reverse recalls already committed. Do
+not reuse an activation or assume a partitioned holder has returned.
+
+Run the VM gate with `--rxe-root … --handoff` to check writer-initiated recall
+without signaling the source or sink. A fresh seventh VM verifies prior
+bytes, writes, reads back and returns its grant. For the refusal case, use
+`--rxe-root … --rxe-cut --withdraw`: the immediate writer is refused, then
+a separate writer queues for four seconds and confirms withdrawal while the
+source still retains its grant. No writer device may serve during that wait.
