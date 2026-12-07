@@ -539,7 +539,7 @@ impl Default for ReclaimConsumerConfig {
     }
 }
 
-/// Accumulated statistics for one invocation of [`drain_reclaim_queue`].
+/// Accumulated statistics for one reclaim drain.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ReclaimConsumerStats {
     /// Number of reclaim-queue entries examined.
@@ -1064,98 +1064,6 @@ impl fmt::Display for ReclaimReceiptDecodeError {
     }
 }
 
-// Test-only legacy helper retained for historical consumer coverage. Release
-// reclaim paths must use `drain_reclaim_queue_gated` or
-// `drain_receipt_bound_dead_objects`.
-#[cfg(test)]
-pub fn drain_reclaim_queue<R, F>(
-    entries: &[(ObjectKey, ReclaimQueueEntry)],
-    resolver: &impl SegmentResolver<Error = R>,
-    freer: &mut impl SegmentFreer<Error = F>,
-    live_counts: &mut SegmentLiveCounts,
-    config: &ReclaimConsumerConfig,
-) -> Result<ReclaimConsumerStats, DrainError<R, F>>
-where
-    R: fmt::Debug + fmt::Display,
-    F: fmt::Debug + fmt::Display,
-{
-    if entries.is_empty() {
-        return Ok(ReclaimConsumerStats {
-            reclaim_queue_depth: 0,
-            ..ReclaimConsumerStats::ZERO
-        });
-    }
-
-    let mut stats = ReclaimConsumerStats {
-        reclaim_queue_depth: entries.len(),
-        ..ReclaimConsumerStats::ZERO
-    };
-
-    // Phase 1: resolve segments and apply deltas.
-    let mut segment_entries: HashMap<u64, Vec<(ObjectKey, i64)>> = HashMap::new();
-    let mut segment_prior_counts: HashMap<u64, u64> = HashMap::new();
-
-    for (key, entry) in entries.iter().take(config.max_entries_per_drain) {
-        let segment_id = resolver
-            .resolve(key)
-            .map_err(|e| DrainError::ResolveError {
-                key: *key,
-                error: e,
-            })?;
-
-        let sid = match segment_id {
-            Some(id) => id,
-            None => continue, // object already reclaimed; skip
-        };
-
-        segment_prior_counts
-            .entry(sid)
-            .or_insert_with(|| live_counts.live_count(sid));
-        live_counts.apply_delta(sid, entry.delta);
-        segment_entries
-            .entry(sid)
-            .or_default()
-            .push((*key, entry.delta));
-        stats.entries_processed += 1;
-    }
-
-    // Phase 2: collect fully-dead segments.
-    let mut dead_segments: Vec<u64> = segment_entries
-        .keys()
-        .copied()
-        .filter(|sid| live_counts.is_dead(*sid))
-        .collect();
-    dead_segments.sort_unstable();
-
-    if dead_segments.is_empty() {
-        return Ok(stats);
-    }
-
-    // Phase 3: batch-free dead segments.
-    for batch in dead_segments.chunks(config.max_free_batch) {
-        for &segment_id in batch {
-            freer
-                .free_segment(segment_id)
-                .map_err(|e| DrainError::FreeError {
-                    segment_id,
-                    error: e,
-                })?;
-            live_counts.remove(segment_id);
-            stats.segments_reclaimed += 1;
-            // Count objects freed in this dead segment (sum of
-            // |negative deltas| from the reclaim-queue entries).
-            let seg_obj_count = segment_entries
-                .get(&segment_id)
-                .map(|entries| entries.iter().filter(|(_, d)| *d < 0).count() as u64)
-                .unwrap_or(0);
-            stats.blocks_freed += seg_obj_count;
-        }
-        stats.checkpoint_batches += 1;
-    }
-
-    Ok(stats)
-}
-
 /// Result of a gated drain operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GatedDrainResult {
@@ -1657,40 +1565,6 @@ impl ReclaimConsumerService {
             config,
             live_counts,
         }
-    }
-
-    /// Drain a batch of reclaim-queue entries, freeing fully-dead segments.
-    ///
-    /// Accepts entries produced by the reclaim-queue B+tree, resolves each
-    /// object key to its owning segment via `resolver`, applies refcount
-    /// deltas to `self.live_counts`, and calls `freer.free_segment()` for
-    /// every segment whose live count reaches zero.
-    ///
-    /// The per-segment live counts persist across calls so repeated drains
-    /// make progress toward zero on partially-dead segments.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DrainError::ResolveError`] when the resolver cannot map an
-    /// object key, or [`DrainError::FreeError`] when `freer` fails.
-    #[cfg(test)]
-    pub fn drain<R, F>(
-        &mut self,
-        entries: &[(ObjectKey, ReclaimQueueEntry)],
-        resolver: &impl SegmentResolver<Error = R>,
-        freer: &mut impl SegmentFreer<Error = F>,
-    ) -> Result<ReclaimConsumerStats, DrainError<R, F>>
-    where
-        R: fmt::Debug + fmt::Display,
-        F: fmt::Debug + fmt::Display,
-    {
-        drain_reclaim_queue(
-            entries,
-            resolver,
-            freer,
-            &mut self.live_counts,
-            &self.config,
-        )
     }
 
     /// Drain receipt-authorized dead objects while preserving queue mutation
@@ -2583,107 +2457,8 @@ mod tests {
         }
     }
 
-    // -- drain_reclaim_queue tests --
-
     #[test]
-    fn drain_empty_entries_is_noop() {
-        let mut live_counts = SegmentLiveCounts::new();
-        let resolver = MockResolver::new();
-        let mut freer = MockFreer::new();
-        let config = ReclaimConsumerConfig::default();
-
-        let stats = drain_reclaim_queue(&[], &resolver, &mut freer, &mut live_counts, &config)
-            .expect("drain should succeed on empty input");
-
-        assert!(stats.is_idle());
-        assert_eq!(stats.entries_processed, 0);
-        assert_eq!(stats.segments_reclaimed, 0);
-        assert_eq!(stats.blocks_freed, 0);
-        assert!(freer.freed_segments().is_empty());
-    }
-
-    #[test]
-    fn drain_single_fully_dead_segment_frees_it() {
-        let mut resolver = MockResolver::new();
-        resolver.set(1, 100);
-        resolver.set(2, 100);
-
-        let mut live_counts = SegmentLiveCounts::new();
-        // Segment 100 has two live objects
-        live_counts.set_live_count(100, 2);
-
-        let mut freer = MockFreer::new();
-        let config = ReclaimConsumerConfig::default();
-
-        let entries = vec![(obj_key(1), entry(1, -1)), (obj_key(2), entry(2, -1))];
-
-        let stats = drain_reclaim_queue(&entries, &resolver, &mut freer, &mut live_counts, &config)
-            .expect("drain should succeed");
-
-        assert_eq!(stats.entries_processed, 2);
-        assert_eq!(stats.segments_reclaimed, 1);
-        assert!(stats.checkpoint_batches >= 1);
-        assert_eq!(freer.freed_segments(), vec![100]);
-        assert!(!live_counts.is_empty() || live_counts.live_count(100) == 0);
-    }
-
-    #[test]
-    fn drain_partially_live_segment_not_freed() {
-        let mut resolver = MockResolver::new();
-        resolver.set(1, 100);
-        resolver.set(2, 100);
-        resolver.set(3, 100);
-
-        let mut live_counts = SegmentLiveCounts::new();
-        // Segment 100 has 3 live objects; we delete only 1
-        live_counts.set_live_count(100, 3);
-
-        let mut freer = MockFreer::new();
-        let config = ReclaimConsumerConfig::default();
-
-        let entries = vec![(obj_key(1), entry(1, -1))];
-
-        let stats = drain_reclaim_queue(&entries, &resolver, &mut freer, &mut live_counts, &config)
-            .expect("drain should succeed");
-
-        assert_eq!(stats.entries_processed, 1);
-        assert_eq!(stats.segments_reclaimed, 0);
-        assert!(freer.freed_segments().is_empty());
-        // Segment 100 still has 2 live objects
-        assert_eq!(live_counts.live_count(100), 2);
-    }
-
-    #[test]
-    fn drain_respects_max_entries_per_drain() {
-        let mut resolver = MockResolver::new();
-        for i in 0..20u8 {
-            resolver.set(i, (i % 4) as u64);
-        }
-
-        let mut live_counts = SegmentLiveCounts::new();
-        for seg in 0..4u64 {
-            live_counts.set_live_count(seg, 5); // each segment has 5 objects
-        }
-
-        let mut freer = MockFreer::new();
-        let config = ReclaimConsumerConfig {
-            max_entries_per_drain: 10,
-            ..ReclaimConsumerConfig::default()
-        };
-
-        let entries: Vec<_> = (0..20u8).map(|i| (obj_key(i), entry(i, -1))).collect();
-
-        let stats = drain_reclaim_queue(&entries, &resolver, &mut freer, &mut live_counts, &config)
-            .expect("drain should succeed");
-
-        // Only first 10 entries processed
-        assert_eq!(stats.entries_processed, 10);
-        // None should be dead yet (5 initial - ~2 deletes per seg = still live)
-        assert_eq!(stats.segments_reclaimed, 0);
-    }
-
-    #[test]
-    fn drain_batching_accumulates_dead_segments() {
+    fn gated_drain_batching_accumulates_dead_segments() {
         let mut resolver = MockResolver::new();
         for seg in 0..10u64 {
             for obj in 0..2u8 {
@@ -2713,8 +2488,17 @@ mod tests {
             })
             .collect();
 
-        let stats = drain_reclaim_queue(&entries, &resolver, &mut freer, &mut live_counts, &config)
-            .expect("drain should succeed");
+        let result = drain_reclaim_queue_gated(
+            &entries,
+            &resolver,
+            &mut freer,
+            &mut live_counts,
+            &config,
+            &AllowAllGate,
+        )
+        .expect("gated drain should succeed");
+        let stats = result.stats;
+        assert_eq!(result.receipt.unwrap().freed_segment_extents.len(), 20);
 
         assert_eq!(stats.entries_processed, 20);
         assert_eq!(stats.segments_reclaimed, 10);
@@ -2724,63 +2508,7 @@ mod tests {
     }
 
     #[test]
-    fn drain_unknown_object_key_skipped() {
-        let mut resolver = MockResolver::new();
-        // Object 1 and 3 are known, 2 is not
-        resolver.set(1, 100);
-        resolver.set(3, 100);
-
-        let mut live_counts = SegmentLiveCounts::new();
-        live_counts.set_live_count(100, 2);
-
-        let mut freer = MockFreer::new();
-        let config = ReclaimConsumerConfig::default();
-
-        let entries = vec![
-            (obj_key(1), entry(1, -1)),
-            (obj_key(2), entry(2, -1)), // unknown -> skip
-            (obj_key(3), entry(3, -1)),
-        ];
-
-        let stats = drain_reclaim_queue(&entries, &resolver, &mut freer, &mut live_counts, &config)
-            .expect("drain should succeed");
-
-        // 2 resolved + processed, 3rd skipped
-        assert_eq!(stats.entries_processed, 2);
-        assert_eq!(stats.segments_reclaimed, 1);
-        assert_eq!(freer.freed_segments(), vec![100]);
-    }
-
-    #[test]
-    fn drain_positive_delta_increments_live_count() {
-        let mut resolver = MockResolver::new();
-        resolver.set(1, 100);
-        resolver.set(2, 100);
-
-        let mut live_counts = SegmentLiveCounts::new();
-        live_counts.set_live_count(100, 1);
-
-        let mut freer = MockFreer::new();
-        let config = ReclaimConsumerConfig::default();
-
-        // Deletion then re-addition (snapshot clone reference)
-        let entries = vec![
-            (obj_key(1), entry(1, -1)), // live_count -> 0 (dead)
-            (obj_key(2), entry(2, 1)),  // live_count -> 1 (revived)
-        ];
-
-        let stats = drain_reclaim_queue(&entries, &resolver, &mut freer, &mut live_counts, &config)
-            .expect("drain should succeed");
-
-        assert_eq!(stats.entries_processed, 2);
-        // Segment went to 0 then back to 1; should not be freed
-        assert_eq!(stats.segments_reclaimed, 0);
-        assert!(freer.freed_segments().is_empty());
-        assert_eq!(live_counts.live_count(100), 1);
-    }
-
-    #[test]
-    fn drain_freer_error_propagates() {
+    fn gated_drain_freer_error_propagates() {
         let mut resolver = MockResolver::new();
         resolver.set(1, 100);
         resolver.set(2, 100);
@@ -2795,8 +2523,14 @@ mod tests {
 
         let entries = vec![(obj_key(1), entry(1, -1)), (obj_key(2), entry(2, -1))];
 
-        let result =
-            drain_reclaim_queue(&entries, &resolver, &mut freer, &mut live_counts, &config);
+        let result = drain_reclaim_queue_gated(
+            &entries,
+            &resolver,
+            &mut freer,
+            &mut live_counts,
+            &config,
+            &AllowAllGate,
+        );
 
         assert!(result.is_err());
         match result {
@@ -3406,56 +3140,6 @@ mod tests {
         assert!(s.contains("disk full"));
     }
 
-    // -- Integration scenario: write, delete, drain, reallocate --
-
-    #[test]
-    fn integration_write_delete_drain_reallocate() {
-        let mut resolver = MockResolver::new();
-        // 3 segments (10, 20, 30), each with 2 objects
-        resolver.set(1, 10);
-        resolver.set(2, 10);
-        resolver.set(3, 20);
-        resolver.set(4, 20);
-        resolver.set(5, 30);
-        resolver.set(6, 30);
-
-        let mut live_counts = SegmentLiveCounts::new();
-        live_counts.set_live_count(10, 2);
-        live_counts.set_live_count(20, 2);
-        live_counts.set_live_count(30, 2);
-
-        let mut freer = MockFreer::new();
-        let config = ReclaimConsumerConfig::default();
-
-        // Delete all objects in segment 10 and 30, but only one in 20
-        let entries = vec![
-            (obj_key(1), entry(1, -1)),
-            (obj_key(2), entry(2, -1)), // seg 10 -> fully dead
-            (obj_key(3), entry(3, -1)), // seg 20 -> partially dead
-            (obj_key(5), entry(5, -1)),
-            (obj_key(6), entry(6, -1)), // seg 30 -> fully dead
-        ];
-
-        let stats = drain_reclaim_queue(&entries, &resolver, &mut freer, &mut live_counts, &config)
-            .expect("drain should succeed");
-
-        assert_eq!(stats.entries_processed, 5);
-        assert_eq!(stats.segments_reclaimed, 2); // segs 10 and 30
-
-        let freed = freer.freed_segments();
-        assert!(freed.contains(&10));
-        assert!(freed.contains(&30));
-        assert!(!freed.contains(&20));
-
-        // Segment 20 still has 1 live object
-        assert_eq!(live_counts.live_count(20), 1);
-        assert!(!live_counts.is_dead(20));
-
-        // Verify dead segments are no longer tracked
-        assert!(live_counts.is_dead(10));
-        assert!(live_counts.is_dead(30));
-    }
-
     // ==================================================================
     // ReclaimConsumerService tests
     // ==================================================================
@@ -3477,68 +3161,6 @@ mod tests {
     }
 
     #[test]
-    fn consumer_service_drain_delegates_to_drain_reclaim_queue() {
-        let config = ReclaimConsumerConfig::default();
-
-        let mut resolver = MockResolver::new();
-        resolver.set(1, 100);
-        resolver.set(2, 100);
-
-        let mut live_counts = SegmentLiveCounts::new();
-        live_counts.set_live_count(100, 2);
-
-        let mut svc = ReclaimConsumerService::new(config, live_counts);
-
-        let mut freer = MockFreer::new();
-        let entries = vec![(obj_key(1), entry(1, -1)), (obj_key(2), entry(2, -1))];
-
-        let stats = svc
-            .drain(&entries, &resolver, &mut freer)
-            .expect("drain should succeed");
-
-        assert_eq!(stats.entries_processed, 2);
-        assert_eq!(stats.segments_reclaimed, 1);
-        assert_eq!(freer.freed_segments(), vec![100]);
-    }
-
-    #[test]
-    fn consumer_service_accumulates_across_drains() {
-        let config = ReclaimConsumerConfig::default();
-
-        let mut resolver = MockResolver::new();
-        resolver.set(1, 100);
-        resolver.set(2, 100);
-        resolver.set(3, 100);
-
-        // Segment 100 starts with 3 live objects
-        let mut live_counts = SegmentLiveCounts::new();
-        live_counts.set_live_count(100, 3);
-
-        let mut svc = ReclaimConsumerService::new(config, live_counts);
-
-        let mut freer = MockFreer::new();
-
-        // First drain: delete object 1 only
-        let entries_1 = vec![(obj_key(1), entry(1, -1))];
-        let stats_1 = svc
-            .drain(&entries_1, &resolver, &mut freer)
-            .expect("first drain");
-        assert_eq!(stats_1.entries_processed, 1);
-        assert_eq!(stats_1.segments_reclaimed, 0);
-        assert_eq!(svc.live_counts().live_count(100), 2);
-
-        // Second drain: delete objects 2 and 3 -> segment fully dead
-        let entries_2 = vec![(obj_key(2), entry(2, -1)), (obj_key(3), entry(3, -1))];
-        let stats_2 = svc
-            .drain(&entries_2, &resolver, &mut freer)
-            .expect("second drain");
-        assert_eq!(stats_2.entries_processed, 2);
-        assert_eq!(stats_2.segments_reclaimed, 1);
-        assert_eq!(freer.freed_segments(), vec![100]);
-        assert!(svc.live_counts().is_dead(100));
-    }
-
-    #[test]
     fn consumer_service_live_counts_mut_allows_reinitialisation() {
         let config = ReclaimConsumerConfig::default();
         let counts = SegmentLiveCounts::new();
@@ -3546,22 +3168,6 @@ mod tests {
 
         svc.live_counts_mut().set_live_count(42, 10);
         assert_eq!(svc.live_counts().live_count(42), 10);
-    }
-
-    #[test]
-    fn consumer_service_empty_entries_returns_idle_stats() {
-        let config = ReclaimConsumerConfig::default();
-        let counts = SegmentLiveCounts::new();
-        let mut svc = ReclaimConsumerService::new(config, counts);
-
-        let resolver = MockResolver::new();
-        let mut freer = MockFreer::new();
-
-        let stats = svc.drain(&[], &resolver, &mut freer).expect("empty drain");
-        assert!(stats.is_idle());
-        assert_eq!(stats.entries_processed, 0);
-        assert_eq!(stats.segments_reclaimed, 0);
-        assert!(freer.freed_segments().is_empty());
     }
 
     // ==================================================================
