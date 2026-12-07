@@ -212,6 +212,59 @@ fn check_corrupt_source(op: DamagedAccess) {
 }
 
 #[test]
+fn batched_verification_checks_snapshot_only_frames_before_an_intent() {
+    const SNAP: [u8; 16] = [9; 16];
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut pool = LocalPool::create_replayable(&path, ID, size(128)).unwrap();
+    pool.create_volume(VOL, 32768).unwrap();
+    let old = [0x71; 8192];
+    let stamp = pool.write_volume(VOL, 0, &old).unwrap();
+    drop(pool);
+    let snap =
+        LocalPool::snapshot_volume_offline(&path, ID, stamp.generation.get(), VOL, SNAP).unwrap();
+    let mut v =
+        tidefs_local_member::AttachedVolume::open(&path, ID, VOL, snap.generation.get()).unwrap();
+    let current = [0x93; 8192];
+    v.complete_block_write(0, &current).unwrap();
+    let last = v.flush().unwrap();
+
+    let f = OpenOptions::new().write(true).open(&path).unwrap();
+    let mut image = std::fs::read(&path).unwrap();
+    let offset = image[LABEL_AREA_BYTES as usize..image.len() - LABEL_AREA_BYTES as usize]
+        .chunks_exact(FRAME_BYTES)
+        .position(|frame| {
+            frame.starts_with(b"TIDEFRM\0") && frame[HEADER_BYTES..].iter().all(|&b| b == old[0])
+        })
+        .unwrap()
+        * FRAME_BYTES
+        + LABEL_AREA_BYTES as usize
+        + HEADER_BYTES;
+    f.write_all_at(b"!", offset as u64).unwrap();
+    f.sync_all().unwrap();
+    image[offset] = b'!';
+    // The exported range has no edge to the now damaged snapshot-only data.
+    assert_eq!(v.read(0, current.len()).unwrap(), current);
+    assert!(matches!(
+        v.complete_block_write(16384, &[0x35; FRAME_BYTES]),
+        Err(Error::Frame(FrameError::DigestMismatch))
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), image);
+    assert!(matches!(v.flush(), Err(Error::WriterFenced)));
+    f.write_all_at(&old[..1], offset as u64).unwrap();
+    f.sync_all().unwrap();
+    drop(v);
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let view = reader.recover_pool(last.generation.get()).unwrap();
+    assert_eq!(view.stamp(), last);
+    assert_eq!(
+        view.read_volume_snapshot(VOL, SNAP, 0, old.len()).unwrap(),
+        old
+    );
+    assert_eq!(view.read_volume(VOL, 0, current.len()).unwrap(), current);
+}
+
+#[test]
 fn interrupted_two_chunk_write_reopens_as_whole_old_or_whole_new_bytes() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
