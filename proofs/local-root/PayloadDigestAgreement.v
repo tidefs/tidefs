@@ -40,4 +40,10 @@ Proof.
   destruct (eqb (hash bytes) expected) eqn:E; [|reflexivity].
   apply (proj1 (eqb_exact _ _)) in E. now rewrite E.
 Qed.
+(* The decoder returns the same owned bytes it checked against its receipt.
+   Keep the outer length check, but do not hash those exact bytes twice. *)
+Theorem repeated_receipt_digest_is_redundant bytes expected length_ok :
+  eqb (hash bytes) expected && (length_ok && eqb (hash bytes) expected) =
+  eqb (hash bytes) expected && length_ok.
+Proof. now destruct (eqb (hash bytes) expected), length_ok. Qed.
 End Read.

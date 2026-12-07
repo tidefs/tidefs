@@ -9144,7 +9144,11 @@ impl Pool {
                 reason: "strict read payload length does not match placement receipt",
             });
         }
-        if digest32(&payload) != receipt.payload_digest {
+        // EC reconstruction already checked these same owned bytes against
+        // the receipt's logical payload digest, after truncating stripe padding.
+        if matches!(receipt.policy, PoolRedundancyPolicy::Replicated { .. })
+            && digest32(&payload) != receipt.payload_digest
+        {
             return Err(StoreError::InvalidOptions {
                 reason: "strict read payload digest does not match placement receipt",
             });
@@ -20403,6 +20407,49 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strict_erasure_read_rejects_wrong_logical_digest_with_good_shards() {
+        let root = tempfile::tempdir().unwrap();
+        let config = PoolConfig {
+            name: "strict-ec-logical-digest".into(),
+            root_path: root.path().join("metadata"),
+            devices: (0..3)
+                .map(|i| regular_file_device_config(root.path().join(format!("member-{i}.img"))))
+                .collect(),
+        };
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::erasure(2, 1),
+            ..Default::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let key = ObjectKey::from_name(b"strict logical EC payload");
+        let payload = b"odd sized, verified payload";
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, payload).unwrap();
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((payload.to_vec(), receipt.clone()))
+        );
+
+        // Publish matching, well-formed receipts without changing any shard or
+        // its digest. Only the decoded logical bytes can disprove this digest.
+        let mut wrong = receipt.clone();
+        wrong.payload_digest[0] ^= 1;
+        pool.write_placement_receipt(&[0, 1, 2], &wrong).unwrap();
+        assert_invalid_options_reason_contains(
+            pool.get_with_current_receipt(IoClass::Data, key),
+            "strict read could not recover the current receipted payload",
+        );
+
+        pool.write_placement_receipt(&[0, 1, 2], &receipt).unwrap();
+        drop(pool);
+        let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((payload.to_vec(), receipt))
+        );
     }
 
     #[test]
