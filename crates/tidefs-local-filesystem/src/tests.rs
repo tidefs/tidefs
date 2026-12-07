@@ -10645,6 +10645,48 @@ fn admission_check_write_exceeding_quota_is_rejected() {
 }
 
 #[test]
+fn inode_write_only_resolves_directory_lineage_for_active_quotas() {
+    let root = temp_root("inode-write-directory-quota");
+    let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
+    let parent = fs.create_dir("/parent", 0o755).unwrap().inode_id;
+    let inode = fs.create_file("/parent/file", 0o644).unwrap().inode_id;
+    assert!(fs.quota_ancestors_for_inode(inode).is_empty());
+    assert!(fs.quota_ancestors_for_parent(parent).is_empty());
+    assert!(fs
+        .quota_ancestor_chain_for_parts(&[b"parent".to_vec()])
+        .is_empty());
+
+    let chunk = u64::from(content_chunk_size());
+    let block = vec![0x57; chunk as usize];
+    fs.write_file_by_inode(inode, 0, &block).unwrap();
+    fs.filesystem.state.quota_table.set_quota(
+        parent,
+        QuotaConfig {
+            hard_limit_bytes: chunk,
+            ..QuotaConfig::default()
+        },
+    );
+    fs.write_file_by_inode(inode, chunk, &block).unwrap();
+    assert_eq!(
+        fs.filesystem
+            .state
+            .quota_table
+            .get(parent)
+            .unwrap()
+            .usage
+            .bytes_used,
+        chunk
+    );
+    assert!(matches!(
+        fs.write_file_by_inode(inode, chunk * 2, &block),
+        Err(FileSystemError::QuotaExceeded { .. })
+    ));
+    assert_eq!(fs.read_file("/parent/file").unwrap(), block.repeat(2));
+    drop(fs);
+    cleanup(&root);
+}
+
+#[test]
 fn admission_check_write_within_quota_succeeds() {
     let root = temp_root("admit_write_ok");
     let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");

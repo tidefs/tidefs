@@ -16820,8 +16820,12 @@ impl PoolDatasetOwner {
         *self.filesystem.state.space_accounting.counters()
     }
 
-    /// Return the current dataset space counters (used, reserved, orphan, etc.).
+    // These chains are only used by QuotaTable; dataset-wide admission and
+    // accounting do not depend on them.
     fn quota_ancestor_chain_for_parts(&self, parts: &[Vec<u8>]) -> Vec<InodeId> {
+        if self.filesystem.state.quota_table.is_empty() {
+            return Vec::new();
+        }
         let mut ancestors = vec![ROOT_INODE_ID];
         let mut current = ROOT_INODE_ID;
         for name in parts {
@@ -16840,6 +16844,9 @@ impl PoolDatasetOwner {
     }
 
     fn quota_ancestors_for_parent(&self, parent_id: InodeId) -> Vec<InodeId> {
+        if self.filesystem.state.quota_table.is_empty() {
+            return Vec::new();
+        }
         let mut ancestors = vec![ROOT_INODE_ID];
         for (&dir_id, directory) in self.filesystem.state.directories.iter() {
             for entry in directory.values() {
@@ -16862,6 +16869,9 @@ impl PoolDatasetOwner {
     }
 
     fn quota_ancestors_for_inode(&self, inode_id: InodeId) -> Vec<InodeId> {
+        if self.filesystem.state.quota_table.is_empty() {
+            return Vec::new();
+        }
         for (&parent_id, directory) in self.filesystem.state.directories.iter() {
             if directory.values().any(|entry| entry.inode_id == inode_id) {
                 let mut ancestors = self.quota_ancestors_for_parent(parent_id);
