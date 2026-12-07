@@ -417,11 +417,12 @@ respectively. This verifies error handling and prior-data recovery, not
 successful commit at the limit. The gate remains an early refusal of work
 that cannot finish, clean export, and exact readback on fresh import.
 
-**Taken — session three:** implement physical extent publication and reuse on
-ordinary raw Pool members. Start by binding the recovered member prefix to the
-shared Pool root, then move physical allocation to independently recoverable
-ranges. This does not cover reclaim-queue admission, volume map staging,
-carrier-specific write performance or clustered quorum recovery.
+**Taken — session three:** make space reuse repeatable on ordinary raw Pool
+members under the shared Pool commit. The first target is a fixed live set
+with an old snapshot on a small real member: keep overwriting through several
+member capacities without reopening, then recover the acknowledged live and
+snapshot bytes after a power cut. This does not take over upper-layer write
+admission, either carrier's performance work, or clustered quorum recovery.
 
 `e2f12871` prevents Pool-bound raw members from rewriting the existing append
 prefix for space. Immutable data batches check physical payload and receipt
@@ -496,12 +497,17 @@ At `1412b651`, Pool maintenance moved 8,596,190 raw bytes. The FUSE test erased
 the old record range on disposable media, recovered all 12 acknowledged MiB,
 then wrote and recovered a new file. Both named ublk recovery tests also passed.
 
-This is one relocation, not reclamation: foreground allocation still does not
-use the old range, and the relocation destination consumed append headroom.
-The next gate is to publish a retired range that a later append can safely
-allocate, then reclaim exact dead placements under sustained writes. Selector
-commit cuts were staged in tests, not imposed by power loss. Old development
-raw media are not migrated.
+The relocation preserved every record and consumed append headroom. It proved
+that old physical addresses can stop serving reads, not that space can be
+reclaimed. Do not extend the first-span special case into the allocator. The
+ordinary recovery path must select the live metadata and exact physical
+placements from a bounded Pool checkpoint, rather than keep every historical
+record replayable. Make allocations and exact retirements work for arbitrary
+ranges and recycle superseded metadata too. Retain everything reachable from
+any recoverable root or open reader. Use the same allocation state for FUSE
+and named ublk; the separate reclaimable member fixture does not establish
+that behavior. The proposed checkpoint and repeated reuse are not implemented.
+Selector cuts in the relocation test were staged, not actual power cuts.
 
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
