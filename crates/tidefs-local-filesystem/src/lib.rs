@@ -283,7 +283,6 @@
 pub mod ack_receipt;
 pub mod admission;
 mod allocation;
-mod background_cleaner;
 #[cfg(feature = "data-policy")]
 pub mod background_compaction;
 mod background_orphan_reclamation;
@@ -312,7 +311,6 @@ mod helpers;
 mod inode_authority;
 mod inode_cache;
 mod intent_log;
-mod journal_cleaner;
 mod namespace;
 mod object_keys;
 pub mod open_dispatch;
@@ -338,7 +336,6 @@ mod scrub_repair_integration;
 #[cfg(feature = "replication-io")]
 mod send_receive;
 mod snapshot;
-mod space_pressure;
 #[cfg(feature = "replication-io")]
 pub mod vfssend2_bridge;
 
@@ -620,7 +617,6 @@ use crate::inode_cache::*;
 // Intent-log sync write latency module (types used via glob re-export)
 // Intent-log sync write latency module (re-exported for future use)
 use crate::admission::{LocalAdmissionPermit, LocalWriteAdmission};
-use crate::background_cleaner::{BackgroundCleaner, BackgroundCleanerConfig};
 use crate::capacity_authority::{
     CapacityReservationHandle, CapacityStatfs, DatasetCapacityProjection, DatasetCapacitySnapshot,
 };
@@ -631,7 +627,6 @@ use crate::dirty_page_tracker::DirtyRange;
 use crate::intent_log::*;
 pub use crate::object_keys::*;
 use crate::page_cache::{CachedPage, DirtyPageTracker, PageCache, PageKey};
-use crate::space_pressure::{SpacePressure, SpacePressureConfig};
 use crate::write_buffer::{WriteBuffer, WriteBufferConfig};
 use crate::writeback::DirtySet;
 
@@ -2117,8 +2112,6 @@ pub struct FilesystemDatasetEngine {
     #[cfg(feature = "policy-observation")]
     budget_domain: BudgetDomain,
     auto_compaction_waste_threshold: f64,
-    space_pressure: SpacePressure,
-    background_cleaner: BackgroundCleaner,
     orphan_index: Arc<Mutex<OrphanIndex>>,
     /// Shared extent maps for background defrag service. This is the
     /// same [`Arc`] held by [`FileSystemState::extent_maps`], so defrag
@@ -5273,8 +5266,6 @@ impl PoolDatasetOwner {
                     allocator_policy.content_capacity_bytes / 10,
                     allocator_policy.content_capacity_bytes / 5,
                 ),
-                space_pressure: SpacePressure::new(SpacePressureConfig::default()),
-                background_cleaner: BackgroundCleaner::new(BackgroundCleanerConfig::default()),
                 auto_compaction_waste_threshold: DEFAULT_AUTO_COMPACTION_WASTE_THRESHOLD,
                 orphan_index: Arc::new(Mutex::new(orphan_index_inner)),
                 lifecycle,
@@ -6297,11 +6288,6 @@ impl PoolDatasetOwner {
         }
     }
 
-    /// Return background cleaner statistics for observability.
-    pub fn background_cleaner_stats(&self) -> &crate::background_cleaner::BackgroundCleanerStats {
-        self.filesystem.background_cleaner.stats()
-    }
-
     /// Return the latest online defrag counters published by the background job.
     #[cfg(feature = "data-policy")]
     pub fn online_defrag_stats(&self) -> Option<DefragStats> {
@@ -7236,15 +7222,6 @@ impl PoolDatasetOwner {
                         eprintln!("background-services: repair cycle from scrub flag failed: {e}");
                     }
                 }
-                // --- Duty 4: background segment cleaning with throttle ---
-                // Consults the watermark-based CleanerScheduler from
-                // tidefs-space-accounting.  When free segments drop below
-                // target_free_segments, activates the cleaner and runs one
-                // round of journal segment cleaning per tick, subject to
-                // the rate limiter so foreground I/O is not starved.
-                self.filesystem
-                    .background_cleaner
-                    .tick(self.store.pool_mut());
             }
         }
         Ok(())
@@ -15853,48 +15830,16 @@ impl PoolDatasetOwner {
         // queue even when a busy mount leaves no idle service window.
         let reclaim_in_commit = if self.idle_reclaim {
             let capacity = self.store.pool().pool_stats();
-            self.filesystem
-                .space_pressure
-                .update(capacity.total_capacity_bytes, capacity.used_bytes);
-            self.filesystem.space_pressure.should_sync_clean() || self.reclaim_queue_depth() >= 1024
+            // Run receipt-aware reclaim inline at 85% occupancy. This is
+            // a scheduling threshold, not an allocation or admission check.
+            let under_pressure = capacity.total_capacity_bytes > 0
+                && u128::from(capacity.used_bytes) * 100
+                    >= u128::from(capacity.total_capacity_bytes) * 85;
+            under_pressure || self.reclaim_queue_depth() >= 1024
         } else {
             true
         };
         self.tick_background_services_with_reclaim(reclaim_in_commit)?;
-
-        // ── Space pressure update after commit ──────────────────────────
-        // Update space pressure tracking from current pool capacity stats.
-        // If usage exceeds the sync threshold, attempt one round of journal
-        // segment cleaning. If still at critical level, future data writes
-        // will receive ENOSPC; metadata ops (unlink/rmdir) reserve emergency
-        // headroom for recovery.
-        {
-            let cap = self.store.pool().pool_stats();
-            self.filesystem
-                .space_pressure
-                .update(cap.total_capacity_bytes, cap.used_bytes);
-            if self.filesystem.space_pressure.should_sync_clean() {
-                match journal_cleaner::clean_oldest_segment(self.store.pool_mut()) {
-                    Ok(report) => {
-                        if !report.retired_segments.is_empty() {
-                            let cap_after = self.store.pool().pool_stats();
-                            self.filesystem
-                                .space_pressure
-                                .update(cap_after.total_capacity_bytes, cap_after.used_bytes);
-                            eprintln!(
-                                "tidefs journal cleaning: retired {} segments, protected {} objects, level is now {:?}",
-                                report.retired_segments.len(),
-                                report.protected_key_count,
-                                self.filesystem.space_pressure.current_level(),
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("tidefs journal cleaning failed: {e}");
-                    }
-                }
-            }
-        }
 
         // ── Intent log trimming after commit ───────────────────────────
         // Trim flushed entries from the intent log: after a successful
@@ -18287,63 +18232,6 @@ mod orphan_index_integration_tests {
             fs.create_file("/test", 0o644).expect("create_file");
             fs.tick_background_services()
                 .expect("tick background services");
-        }
-
-        #[test]
-        fn background_cleaner_integration_pipeline() {
-            // Tier 3 storage runtime validation: exercises the full background
-            // cleaner pipeline through tick_background_services().  Writes
-            // files to fill pool space, triggers cleaning via do_commit(),
-            // asserts the cleaner activates and foreground I/O is not starved.
-            let root = std::env::temp_dir().join("bs_test_bgcleaner_pipeline");
-            if root.exists() {
-                let _ = std::fs::remove_dir_all(&root);
-            }
-            let mut fs = LocalFileSystem::open(&root).expect("open");
-
-            // Write files to consume pool segments and trigger cleaning.
-            for i in 0..20 {
-                let path = format!("/file_{i}");
-                fs.create_file(&path, 0o644).expect("create_file");
-                // Write 64 KiB per file — accumulates segment pressure.
-                fs.write_file(&path, 0, &[i as u8; 65536])
-                    .expect("write_file");
-            }
-
-            // Commit, which triggers tick_background_services() including
-            // Duty 4: background_cleaner.tick().
-            fs.do_commit().expect("commit");
-
-            // Check cleaner stats — the cleaner should have attempted
-            // at least one round (depends on pool size and watermark config).
-            let cleaner_stats = fs.background_cleaner_stats();
-            eprintln!(
-                "background-cleaner pipeline stats: rounds_attempted={} rounds_completed={} rounds_throttled={} rounds_inactive={} segments_retired={} active={} free={}/{} total",
-                cleaner_stats.rounds_attempted,
-                cleaner_stats.rounds_completed,
-                cleaner_stats.rounds_throttled,
-                cleaner_stats.rounds_inactive,
-                cleaner_stats.total_segments_retired,
-                cleaner_stats.active,
-                cleaner_stats.last_free_segments,
-                cleaner_stats.last_total_segments,
-            );
-
-            // Foreground I/O must still work after cleaning.
-            let data = fs.read_file("/file_0").expect("read after clean");
-            assert!(
-                !data.is_empty(),
-                "foreground read must succeed after cleaning"
-            );
-
-            // Write another file — foreground write must not be starved.
-            fs.create_file("/post_clean", 0o644)
-                .expect("create after clean");
-            fs.write_file("/post_clean", 0, b"post-clean-data")
-                .expect("write after clean");
-            fs.do_commit().expect("commit after clean");
-
-            let _ = std::fs::remove_dir_all(&root);
         }
     }
 

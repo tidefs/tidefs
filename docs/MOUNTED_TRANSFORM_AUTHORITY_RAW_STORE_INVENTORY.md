@@ -62,7 +62,6 @@ not from whichever transform frame happened to be convenient to scan.
 | `crates/tidefs-local-filesystem/src/content.rs` | Mounted content and scrub authorities route mounted bytes through the Pool; explicit non-pool transaction helpers retain raw-store access. |
 | `crates/tidefs-local-filesystem/src/intent_log.rs` | `IntentLogRawStateAuthority` owns direct raw-store metadata and replay-payload access, classified separately below. |
 | `crates/tidefs-local-filesystem/src/crash_recovery.rs` | `CrashMatrixStagingAuthority` stages validation content through Pool receipt authority and uses raw access only for transaction/root control at deliberate crash boundaries. |
-| `crates/tidefs-local-filesystem/src/journal_cleaner.rs` | Production metadata key scanning plus focused tests. |
 | `crates/tidefs-local-filesystem/src/vfs_engine_impl.rs` | Mounted VFS/admin key-management paths plus focused tests. |
 
 New production raw-store access must be classified here by behavior and

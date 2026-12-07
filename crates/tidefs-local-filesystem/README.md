@@ -231,7 +231,6 @@ three categories:
 | `checksum.rs` | Block-level checksum computation and verification |
 | `background_compaction.rs` | `BackgroundCompaction`: B+tree compaction service |
 | `background_orphan_reclamation.rs` | `BackgroundOrphanReclamation`: orphan cleanup service |
-| `space_pressure.rs` | `SpacePressure`: auto-compaction trigger logic |
 | `fuse_fsync.rs` | FUSE `fsync`/`fsyncdir` dispatch |
 | `fuse_getattr.rs` | FUSE `getattr`/`statx` attribute resolution |
 | `fuse_setattr.rs` | FUSE `setattr` (chmod, chown, truncate, utimes) |
@@ -240,7 +239,6 @@ three categories:
 | `inode_cache.rs` | In-memory inode attribute cache (Authoritative) |
 | `object_keys.rs` | Object-key family constructors |
 | `orphan_cleanup.rs` | Orphan inode and block reclamation |
-| `journal_cleaner.rs` | Intent-log journal pruning |
 | `pool_label.rs` | Pool label management |
 | `persistence.rs` | Object-store persistence helpers |
 | `transaction.rs` | Transaction object management |
