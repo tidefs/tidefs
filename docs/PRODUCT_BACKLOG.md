@@ -1352,8 +1352,8 @@ ownership in this slice.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused fio CRC32C wrapper in
-`tidefs-validation`. Keep the registered fio runners and job files.
+Removed the unused fio CRC32C wrapper from `tidefs-validation`. Registered
+fio runners and job files are unchanged.
 
 Removed the unused GitHub issue triage module from `tidefs-validation`.
 Validation results and failure reporting are unchanged.
