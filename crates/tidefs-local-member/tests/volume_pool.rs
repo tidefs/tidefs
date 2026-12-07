@@ -82,7 +82,7 @@ fn sparse_volume_and_cross_frame_overwrite_survive_file_close_and_reopen() {
 }
 
 #[test]
-fn one_write_can_move_the_last_available_map_row() {
+fn one_write_can_move_a_row_after_map_promotion() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
     let mut pool = LocalPool::create_new(&path, ID, size(100)).unwrap();
@@ -93,11 +93,8 @@ fn one_write_can_move_the_last_available_map_row() {
     pool.write_volume(VOL, (32 * MAX_PAYLOAD) as u64, &vec![1; 23 * MAX_PAYLOAD])
         .unwrap();
     let hole = (55 * MAX_PAYLOAD) as u64;
-    assert!(matches!(
-        pool.write_volume(VOL, hole, &[2]),
-        Err(Error::ProfileLimit)
-    ));
-    // Move the row, don't grow the map: remove chunk 54 while adding 55.
+    pool.write_volume(VOL, hole, &[2]).unwrap();
+    // Clearing chunk 54 demotes the map. Its predecessor remains indexed.
     let mut data = vec![0; MAX_PAYLOAD + 1];
     data[MAX_PAYLOAD] = 2;
     let at = (54 * MAX_PAYLOAD) as u64;
@@ -318,10 +315,10 @@ fn captured_ublk_flush_and_torn_takeover_reopen_without_a_kernel_export() {
 }
 
 #[test]
-fn sparse_replacement_uses_the_final_map_limit_not_the_old_occupancy() {
+fn promotion_reserves_every_new_map_frame_before_staging() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
-    let mut pool = LocalPool::create_new(&path, ID, size(100)).unwrap();
+    let mut pool = LocalPool::create_new(&path, ID, size(71)).unwrap();
     let chunk = MAX_PAYLOAD;
     pool.create_volume(VOL, 56 * BLOCK).unwrap();
     // Fill the 55-entry leaf. The 56th logical chunk is a hole.
@@ -332,7 +329,7 @@ fn sparse_replacement_uses_the_final_map_limit_not_the_old_occupancy() {
     let before = std::fs::read(&path).unwrap();
     assert!(matches!(
         pool.write_volume(VOL, (chunk * 55) as u64, b"x"),
-        Err(Error::ProfileLimit)
+        Err(Error::NoSpace)
     ));
     assert!(std::fs::read(&path).unwrap() == before);
     let mut patch = vec![0; chunk + 1];
@@ -497,6 +494,97 @@ fn attached_barriers_require_the_predecessor_mirror_without_repairing_it() {
                 .unwrap()
                 .stamp(),
             held
+        );
+    }
+}
+
+#[test]
+fn a_sparse_indexed_snapshot_holds_every_page_through_a_live_edit() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut pool = LocalPool::create_reclaimable(&path, ID, size(196)).unwrap();
+    let capacity = 8 * 1024 * 1024;
+    pool.create_volume(VOL, capacity).unwrap();
+    let chunk = MAX_PAYLOAD as u64;
+    pool.write_volume(VOL, 0, &vec![0x31; MAX_PAYLOAD * 32])
+        .unwrap();
+    pool.write_volume(VOL, chunk * 32, &vec![0x72; MAX_PAYLOAD * 24])
+        .unwrap();
+    let far = capacity - BLOCK;
+    let tip = pool.write_volume(VOL, far, &[0x59; 4096]).unwrap();
+    drop(pool);
+    let snap = [0x73; 16];
+    let captured =
+        LocalPool::snapshot_volume_offline(&path, ID, tip.generation.get(), VOL, snap).unwrap();
+    let mut live =
+        tidefs_local_member::AttachedVolume::open(&path, ID, VOL, captured.generation.get())
+            .unwrap();
+    live.write(chunk * 32 - 4, &[0x12; 8]).unwrap();
+    let root = live.flush().unwrap();
+    drop(live);
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let view = reader.recover_pool(root.generation.get()).unwrap();
+    assert_eq!(
+        view.read_volume_snapshot(VOL, snap, chunk * 32 - 4, 8)
+            .unwrap(),
+        [0x31, 0x31, 0x31, 0x31, 0x72, 0x72, 0x72, 0x72]
+    );
+    assert_eq!(view.read_volume(VOL, chunk * 32 - 4, 8).unwrap(), [0x12; 8]);
+    assert_eq!(
+        view.read_volume_snapshot(VOL, snap, far, 4096).unwrap(),
+        [0x59; 4096]
+    );
+    assert_eq!(
+        view.read_volume_snapshot(VOL, snap, far - BLOCK, 4096)
+            .unwrap(),
+        [0; 4096]
+    );
+}
+
+#[test]
+fn a_cut_during_promotion_keeps_the_old_leaf_or_the_complete_index() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let size = size(100);
+    let mut pool = LocalPool::create_new(&path, ID, size).unwrap();
+    pool.create_volume(VOL, 64 * BLOCK).unwrap();
+    let chunk = MAX_PAYLOAD as u64;
+    pool.write_volume(VOL, 0, &vec![0x31; MAX_PAYLOAD * 32])
+        .unwrap();
+    let before = pool
+        .write_volume(VOL, chunk * 32, &vec![0x72; MAX_PAYLOAD * 23])
+        .unwrap();
+    let primary = (1 + (before.generation.get() + 1) % 2) * BLOCK;
+    let backup = size - LABEL_AREA_BYTES + primary;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut prior = [0; FRAME_BYTES];
+    file.read_exact_at(&mut prior, primary).unwrap();
+    let at = chunk * 55;
+    let after = pool.write_volume(VOL, at, b"indexed").unwrap();
+    drop(pool);
+    let mut current = [0; FRAME_BYTES];
+    file.read_exact_at(&mut current, primary).unwrap();
+    let mut torn = prior;
+    torn[..96].copy_from_slice(&current[..96]);
+    for (a, b, stamp, expected) in [
+        (&prior, &torn, before, b"\0\0\0\0\0\0\0"),
+        (&prior, &current, after, b"indexed"),
+        (&current, &current, after, b"indexed"),
+    ] {
+        file.write_all_at(a, primary).unwrap();
+        file.write_all_at(b, backup).unwrap();
+        file.sync_all().unwrap();
+        let reader = MemberReader::open(&path, ID).unwrap();
+        let view = reader.recover_pool(before.generation.get()).unwrap();
+        assert_eq!(view.stamp(), stamp);
+        assert_eq!(view.read_volume(VOL, at, expected.len()).unwrap(), expected);
+        assert_eq!(
+            view.read_volume(VOL, chunk * 32 - 1, 2).unwrap(),
+            [0x31, 0x72]
         );
     }
 }
