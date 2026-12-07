@@ -14,6 +14,12 @@ Work in connected operator flows. Land scoped, tested commits on `master` by nor
 
 ## Operator acceptance
 
+**Taken — release integration agent:** restore the default Nix package
+build. At `0f937126e`, the standalone FUSE daemon compiles an unused second
+copy of `live_owner` and cannot resolve the library's mount-init timeout.
+This covers the daemon binary's module list and package build, not FUSE
+owner behavior or hierarchical mounts.
+
 At `c2309d67b`, the pinned flake built `tidefsUblkRuntime` and the output
 installed into a fresh Nix profile. The installed binary initially could
 not start in the [power-cut guest](../validation/power-cut/README.md): the
