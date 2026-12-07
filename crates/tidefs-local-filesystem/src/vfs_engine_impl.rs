@@ -7528,10 +7528,7 @@ impl VfsEngine for VfsLocalFileSystem {
             record.kind()
         };
 
-        // Reject directories before mutating anything.
-        if kind == NodeKind::Dir {
-            return Err(Errno::EISDIR);
-        }
+        open_dispatch::check_file_open_target(kind, flags)?;
 
         // O_TRUNC: truncate before allocating the handle.
         if flags & O_TRUNC != 0 {
@@ -7541,15 +7538,7 @@ impl VfsEngine for VfsLocalFileSystem {
                 .map_err(|e| map_errno(&e))?;
         }
 
-        // Delegate handle allocation to the open dispatch module.
-        open_dispatch::engine_open(
-            &self.fs.borrow(),
-            &self.file_handle_table,
-            kind,
-            inode,
-            flags,
-            true,
-        )
+        self.register_file_handle(inode, flags, true)
     }
 
     fn release(&self, fh: &EngineFileHandle) -> std::result::Result<(), Errno> {
@@ -18280,6 +18269,56 @@ mod tests {
         assert_eq!(&data[4..8], b"AAAA", "AAAA must be at offset 4");
         assert_eq!(&data[8..12], b"BBBB", "BBBB must be at offset 8");
         engine.release(&rdonly).unwrap();
+    }
+
+    #[test]
+    fn directory_only_open_preserves_regular_inode_and_handle_table() {
+        let (engine, _td) = temp_fs();
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let (attr, held) = engine
+            .create(root, b"target", 0o644, O_RDWR, &ctx())
+            .unwrap();
+        engine.write(&held, 0, b"keep these bytes", &ctx()).unwrap();
+        let before = engine.getattr(attr.inode_id, None, &ctx()).unwrap();
+        let count = engine.file_handle_table().borrow().len();
+        for flags in [O_RDWR | O_TRUNC, 0] {
+            let opened = engine.open(
+                attr.inode_id,
+                flags | tidefs_posix_semantics::O_DIRECTORY,
+                &ctx(),
+            );
+            let after = engine.getattr(attr.inode_id, None, &ctx()).unwrap();
+            assert_eq!(
+                (
+                    opened.err(),
+                    after.posix.size,
+                    engine.file_handle_table().borrow().len()
+                ),
+                (Some(Errno::ENOTDIR), before.posix.size, count)
+            );
+            assert_eq!(
+                (after.posix.mtime_ns, after.posix.ctime_ns),
+                (before.posix.mtime_ns, before.posix.ctime_ns)
+            );
+            assert_eq!(
+                engine.read(&held, 0, 32, &ctx()).unwrap(),
+                b"keep these bytes"
+            );
+        }
+        let direct = engine
+            .open(attr.inode_id, tidefs_posix_semantics::O_DIRECT, &ctx())
+            .unwrap();
+        engine.release(&direct).unwrap();
+        assert_eq!(
+            engine
+                .open(root, tidefs_posix_semantics::O_DIRECTORY, &ctx())
+                .unwrap_err(),
+            Errno::EISDIR
+        );
+        let stream = engine.opendir(root, &ctx()).unwrap();
+        engine.releasedir(&stream).unwrap();
+        engine.release(&held).unwrap();
+        drop(engine);
     }
 
     #[test]

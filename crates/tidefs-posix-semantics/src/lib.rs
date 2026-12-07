@@ -90,8 +90,18 @@ pub const O_EXCL: u32 = 0o00000200;
 pub const O_TRUNC: u32 = 0o00001000;
 /// Append writes to end-of-file.
 pub use tidefs_types_vfs_core::O_APPEND;
+// FUSE passes native Linux open flags. Keep the existing generic Linux
+// values for non-Linux consumers of this Linux flag vocabulary.
 /// Require the target to be a directory.
+#[cfg(target_os = "linux")]
+pub const O_DIRECTORY: u32 = libc::O_DIRECTORY as u32;
+#[cfg(not(target_os = "linux"))]
 pub const O_DIRECTORY: u32 = 0o00200000;
+/// Request direct I/O, independently of target type.
+#[cfg(target_os = "linux")]
+pub const O_DIRECT: u32 = libc::O_DIRECT as u32;
+#[cfg(not(target_os = "linux"))]
+pub const O_DIRECT: u32 = 0o40000;
 /// Do not follow the final symlink component.
 pub const O_NOFOLLOW: u32 = 0o00400000;
 /// Write I/O completes only after data and metadata are on stable storage.

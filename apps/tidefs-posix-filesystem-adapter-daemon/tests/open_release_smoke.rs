@@ -297,6 +297,48 @@ fn open_trunc_clears_existing_content() {
 }
 
 #[test]
+fn directory_only_open_preserves_regular_file_on_host_and_mount() {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let _guard = serial_test_guard();
+    let host = tempfile::tempdir().unwrap();
+    let mount = MountedVfs::new(FS_NAME, &[], &[]);
+    for dir in [host.path().to_path_buf(), mount.path("/")] {
+        let path = dir.join("not-a-directory");
+        fs::write(&path, b"keep these bytes").unwrap();
+        let before = fs::metadata(&path).unwrap();
+        for truncate in [false, true] {
+            let mut opts = OpenOptions::new();
+            opts.read(true)
+                .write(truncate)
+                .truncate(truncate)
+                .custom_flags(libc::O_DIRECTORY);
+            assert_errno(
+                opts.open(&path),
+                libc::ENOTDIR,
+                "directory-only open of regular file",
+            );
+            let after = fs::metadata(&path).unwrap();
+            let stat = |m: &fs::Metadata| {
+                (
+                    m.len(),
+                    m.mtime(),
+                    m.mtime_nsec(),
+                    m.ctime(),
+                    m.ctime_nsec(),
+                )
+            };
+            assert_eq!(stat(&after), stat(&before));
+            assert_eq!(fs::read(&path).unwrap(), b"keep these bytes");
+        }
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(dir)
+            .unwrap();
+    }
+}
+
+#[test]
 fn open_directory_for_write_returns_eisdir() {
     let _guard = serial_test_guard();
     let mount = MountedVfs::new(FS_NAME, &[], &[]);

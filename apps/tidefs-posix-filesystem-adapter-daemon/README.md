@@ -71,6 +71,19 @@ checks the count; the [mounted copy tests](tests/copy_file_range_smoke.rs)
 check the bytes and both descriptor positions. A positive count is not a
 crash-durability guarantee.
 
+## Directory-only opens
+
+On a writable mount, opening a regular file with `O_DIRECTORY` returns
+`ENOTDIR`, even with `O_TRUNC`. The file keeps its contents and no handle is
+allocated. Directory streams use `OPENDIR`; `O_DIRECT` alone doesn't require
+a directory.
+
+Linux can reject the pathname before sending a FUSE request. The [mounted
+open tests](tests/open_release_smoke.rs) check the syscall result; the direct
+engine test checks the inode and handle table. The [target admission
+model](../../proofs/mount-admission/FileOpenTarget.v) distinguishes a
+rejected open from a successful truncation.
+
 ## Clean unmount in tests
 
 The [shared mount fixture](tests/fuse_mount_harness/mod.rs) joins the FUSE

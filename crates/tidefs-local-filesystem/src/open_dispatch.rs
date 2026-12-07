@@ -235,7 +235,7 @@ pub fn validate_open_flags(flags: u32) -> Result<(), OpenDispatchError> {
 /// - O_DIRECT → FOPEN_DIRECT_IO
 /// - Otherwise → 0 (no special flags)
 pub fn fuse_open_reply_flags(open_flags: u32) -> u32 {
-    const O_DIRECT: u32 = 0o40000;
+    use tidefs_posix_semantics::O_DIRECT;
     if (open_flags & O_DIRECT) != 0 {
         FOPEN_DIRECT_IO
     } else {
@@ -245,6 +245,18 @@ pub fn fuse_open_reply_flags(open_flags: u32) -> u32 {
 
 // ── Engine layer ─────────────────────────────────────────────────────────
 
+/// Admit a resolved target for file OPEN before truncation or handle allocation.
+/// Directory handles belong to OPENDIR, even when the file flags request one.
+pub(crate) fn check_file_open_target(kind: NodeKind, flags: u32) -> Result<(), Errno> {
+    if kind == NodeKind::Dir {
+        Err(Errno::EISDIR)
+    } else if flags & tidefs_posix_semantics::O_DIRECTORY != 0 {
+        Err(Errno::ENOTDIR)
+    } else {
+        Ok(())
+    }
+}
+
 /// Open a regular file by inode.
 ///
 /// The caller has already resolved the inode to a path and confirmed the
@@ -253,7 +265,7 @@ pub fn fuse_open_reply_flags(open_flags: u32) -> u32 {
 /// handle in `table` and returns the [`EngineFileHandle`].
 ///
 /// For `O_TRUNC`, the caller is responsible for performing the actual
-/// truncation *before* calling `engine_open`. This function records the
+/// truncation only after checking the target. This function records the
 /// flags for access-mode enforcement but does not mutate file data.
 pub fn engine_open(
     _fs: &LocalFileSystem,
@@ -263,10 +275,7 @@ pub fn engine_open(
     open_flags: u32,
     enforce_access_mode: bool,
 ) -> Result<EngineFileHandle, Errno> {
-    // Reject directories — they must go through opendir.
-    if kind == NodeKind::Dir {
-        return Err(Errno::EISDIR);
-    }
+    check_file_open_target(kind, open_flags)?;
 
     // Allocate handle.
     let fh = table
@@ -394,8 +403,25 @@ mod tests {
     }
 
     #[test]
+    fn resolved_open_target_uses_directory_flag_not_direct_io() {
+        use tidefs_posix_semantics::{O_DIRECT, O_DIRECTORY, O_TRUNC};
+        for flags in [0, O_TRUNC, O_DIRECT, O_DIRECT | O_TRUNC] {
+            assert_eq!(check_file_open_target(NodeKind::File, flags), Ok(()));
+            assert_eq!(
+                check_file_open_target(NodeKind::File, flags | O_DIRECTORY),
+                Err(Errno::ENOTDIR)
+            );
+            assert_eq!(
+                check_file_open_target(NodeKind::Dir, flags | O_DIRECTORY),
+                Err(Errno::EISDIR)
+            );
+        }
+        assert_eq!(fuse_open_reply_flags(O_DIRECTORY), 0);
+    }
+
+    #[test]
     fn fuse_reply_flags_direct() {
-        const O_DIRECT: u32 = 0o40000;
+        use tidefs_posix_semantics::O_DIRECT;
         assert_eq!(fuse_open_reply_flags(O_DIRECT), FOPEN_DIRECT_IO);
         assert_eq!(fuse_open_reply_flags(O_DIRECT | 2), FOPEN_DIRECT_IO);
     }

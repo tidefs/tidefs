@@ -23,3 +23,6 @@ alloc = []
 [dependencies]
 
 tidefs-types-vfs-core = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2", default-features = false }
