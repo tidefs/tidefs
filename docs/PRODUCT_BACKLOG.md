@@ -880,9 +880,10 @@ are unmapped, not passed or declared unsupported. See the
 [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 Next extend the sparse write/truncate family (`generic/014`) and check
 observable byte preservation, zero fill, EOF and refusal on real carriers.
-Repair the proof gate's extraction comparison: on Rocq 9.3 it stops at an
-`atime_oracle.ml` formatting difference after the kernel audit, before
-checking the downstream oracles. Do not equate that audit with a green gate.
+The proof gate now compares extracted OCaml using token boundaries, so line
+wrapping no longer masks whether the downstream oracle checks run. The full
+gate passed on Rocq 9.3 with OCaml 4.14 host controls; this is not a mounted
+carrier result.
 
 ## Work carried forward
 

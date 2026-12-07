@@ -5,6 +5,12 @@
 #include <caml/fail.h>
 #include <caml/memory.h>
 #include <caml/unixsupport.h>
+#include <caml/version.h>
+
+/* Unix renamed the errno-raising helper in OCaml 5.0. */
+#if OCAML_VERSION_MAJOR < 5
+#define caml_uerror uerror
+#endif
 
 CAMLprim value tidefs_zerorange_name_state(value fd, value path)
 {

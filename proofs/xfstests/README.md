@@ -121,10 +121,13 @@ checks assume the private guest runs one row at a time without disk hotplug:
 the exclusive-open check is released before the formatting tools open the disk.
 They are test-fixture safeguards, not TideFS's product device-admission policy.
 
-Run `proofs/xfstests/check.sh` with Rocq 9.3, `rocqchk`, OCaml with Unix,
-Python 3, and a C compiler. It runs the guest controls, checks the proof
-objects, extracts the oracle, and compares real link, unlink, lstat and fstat
-observations in a temporary **host control** directory.
+Run `proofs/xfstests/check.sh` with Rocq 9.3, `rocqchk`, OCaml with Unix
+and compiler-libs, Python 3, and a C compiler. It runs the guest controls,
+checks the proof objects, compares the extracted OCaml with the checked-in
+oracles, and runs the observer tests. The compiler's lexer identifies the
+OCaml token boundaries so line wrapping is ignored without changing
+identifiers, literals or operators. The link observer compares real link,
+unlink, lstat and fstat observations in a temporary **host control** directory.
 The driver binds model IDs to actual `(device, inode)` pairs on open. It walks
 one to twenty names and back, tests refused edits and reuses the last unlinked
 name for a different file while holding both descriptors.

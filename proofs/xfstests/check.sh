@@ -44,7 +44,10 @@ rocq c -q CopyChain.v
 rocqchk -silent -o Links Tmpfile RowRun CopyChain Atime Symlinks Permname Nametest NametestSchedule ZeroRange ExtentMap DbRecords DirStress FsStress Collapse > audit 2>&1 || { cat audit >&2; exit 1; }
 grep -Fq "* Axioms: <none>" audit && [ "$(grep -c ": <none>$" audit)" -eq 4 ] || { cat audit >&2; exit 1; }
 rocq c -q Extract.v
-diff -u "$src/atime_oracle.ml" atime_oracle.ml
+cp "$src/compare_extraction.ml" .
+ocamlc -I +compiler-libs -o compare-extraction ocamlcommon.cma compare_extraction.ml
+sh "$src/test_extraction_comparison.sh" ./compare-extraction
+./compare-extraction "$src/atime_oracle.ml" atime_oracle.ml
 ocamlopt -o tidefs-check-atime atime_oracle.mli atime_oracle.ml check_atime.ml
 python3 "$src/test_atime.py" ./tidefs-check-atime
 ocamlc -I +unix -o check-summary unix.cma row_run.mli row_run.ml check_summary.ml
@@ -56,8 +59,8 @@ ocamlc -o plan tmpfile.mli tmpfile.ml tmpfile_plan.ml
 ./plan > tmpfile.trace
 diff -u "$src/tmpfile.trace" tmpfile.trace
 echo "Rocq checked timestamp, link, copy-chain, tmpfile and row-result models; extracted plan and summary checks matched"
-diff -u "$src/oracle.ml" oracle.ml
-diff -u "$src/copy_chain.ml" copy_chain.ml
+./compare-extraction "$src/oracle.ml" oracle.ml
+./compare-extraction "$src/copy_chain.ml" copy_chain.ml
 python3 "$src/test_companion.py" "$src/../../scripts/xfstests-companion"
 ocamlc -I +unix -o observe-links unix.cma oracle.mli oracle.ml observe_links.ml
 if [ -z "$root" ]; then mkdir control; root=$PWD/control; fi
@@ -69,16 +72,16 @@ if [ -n "$linux_mount" ]; then
   python3 "$src/observe_tmpfile.py" "$root"
   python3 -B "$src/test_tmpfile_links.py" "$root"
 fi
-diff -u "$src/symlink_oracle.ml" symlink_oracle.ml
+./compare-extraction "$src/symlink_oracle.ml" symlink_oracle.ml
 ocamlopt -I +unix -o tidefs-check-symlinks unix.cmxa symlink_oracle.mli symlink_oracle.ml check_symlinks.ml
 python3 "$src/test_symlinks.py" ./tidefs-check-symlinks "$root"
-diff -u "$src/permname_oracle.ml" permname_oracle.ml
+./compare-extraction "$src/permname_oracle.ml" permname_oracle.ml
 ocamlopt -I +unix -o tidefs-check-permname unix.cmxa permname_oracle.mli permname_oracle.ml check_permname.ml
 python3 "$src/test_permname.py" ./tidefs-check-permname "$root"
-diff -u "$src/nametest_oracle.ml" nametest_oracle.ml
+./compare-extraction "$src/nametest_oracle.ml" nametest_oracle.ml
 ocamlopt -o tidefs-check-nametest nametest_oracle.mli nametest_oracle.ml check_nametest.ml
 python3 "$src/test_nametest.py" ./tidefs-check-nametest
-diff -u "$src/zerorange_oracle.ml" zerorange_oracle.ml
+./compare-extraction "$src/zerorange_oracle.ml" zerorange_oracle.ml
 cc -o test-zerorange-identity test_zerorange_identity.c
 ./test-zerorange-identity
 ocamlopt -I +unix -o tidefs-check-zerorange unix.cmxa zerorange_identity.c fallocate_receipt.ml zerorange_oracle.mli zerorange_oracle.ml check_zerorange.ml
@@ -87,18 +90,18 @@ if [ -n "$linux_mount" ]; then
 else
   python3 "$src/test_zerorange.py" ./tidefs-check-zerorange
 fi
-diff -u "$src/extentmap_oracle.ml" extentmap_oracle.ml
+./compare-extraction "$src/extentmap_oracle.ml" extentmap_oracle.ml
 ocamlopt -o tidefs-check-extentmap extentmap_oracle.mli extentmap_oracle.ml check_extentmap.ml
 python3 "$src/test_extentmap.py" ./tidefs-check-extentmap
-diff -u "$src/dbrecords_oracle.ml" dbrecords_oracle.ml
+./compare-extraction "$src/dbrecords_oracle.ml" dbrecords_oracle.ml
 ocamlopt -o tidefs-check-dbrecords dbrecords_oracle.mli dbrecords_oracle.ml check_dbrecords.ml
 python3 "$src/test_dbrecords.py" ./tidefs-check-dbrecords
-diff -u "$src/dirstress_oracle.ml" dirstress_oracle.ml
+./compare-extraction "$src/dirstress_oracle.ml" dirstress_oracle.ml
 ocamlopt -o tidefs-check-dirstress dirstress_oracle.mli dirstress_oracle.ml check_dirstress.ml
 python3 "$src/test_dirstress.py" ./tidefs-check-dirstress
-diff -u "$src/collapse_oracle.ml" collapse_oracle.ml
+./compare-extraction "$src/collapse_oracle.ml" collapse_oracle.ml
 ocamlopt -I +unix -o tidefs-check-collapse unix.cmxa fallocate_receipt.ml collapse_oracle.mli collapse_oracle.ml check_collapse.ml
 python3 "$src/test_collapse.py" ./tidefs-check-collapse
-diff -u "$src/fsstress_oracle.ml" fsstress_oracle.ml
+./compare-extraction "$src/fsstress_oracle.ml" fsstress_oracle.ml
 ocamlopt -o tidefs-check-fsstress fsstress_oracle.mli fsstress_oracle.ml check_fsstress.ml
 python3 "$src/test_fsstress.py" ./tidefs-check-fsstress
