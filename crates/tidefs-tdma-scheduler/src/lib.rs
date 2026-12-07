@@ -44,7 +44,6 @@ pub mod allocator;
 pub mod clock_sync;
 pub mod config;
 pub mod credit;
-pub mod frame;
 pub mod request_queue;
 pub mod scheduler;
 pub mod slot;
@@ -62,9 +61,6 @@ pub use clock_sync::TdmaClockSync;
 pub use config::{TdmaConfig, TdmaConfigError};
 pub use credit::{
     BandwidthSlot, CreditAccount, CreditScheduler, CreditSchedulerError, SlotAllocator, SlotTable,
-};
-pub use frame::{
-    arbitrate_slot, FrameScheduler, FrameSchedulerError, TdmaFrame, TdmaSlotAssignment,
 };
 pub use request_queue::{BackpressureSignal, QueueFull, SlotRequest, SlotRequestQueue};
 pub use scheduler::{

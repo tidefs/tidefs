@@ -1244,8 +1244,8 @@ ublk I/O and do not install an inline/TCP payload selector for canonical reads.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused frame scheduler from
-`tidefs-tdma-scheduler`. Keep the slot allocators and transport gate.
+Removed the unused frame scheduler from `tidefs-tdma-scheduler`. The slot
+allocators and transport gate are unchanged.
 
 Removed the broken standalone Kbuild setup script. The documented direct
 Kbuild workflow and the `k7-kbuild-toolchain` Nix app remain available.
