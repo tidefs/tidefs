@@ -2112,6 +2112,9 @@ pub struct FsyncStatsSnapshot {
 pub struct PoolDatasetOwner {
     store: PoolRuntime,
     filesystem: FilesystemDatasetEngine,
+    idle_reclaim: bool,
+    idle_reclaim_cursor: Option<ReclaimObjectKey>,
+    idle_reclaim_error: Option<FileSystemError>,
 }
 
 #[derive(Debug)]
@@ -2306,6 +2309,11 @@ impl SharedPoolDatasetOwner {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Idle services must yield rather than queue behind foreground I/O.
+    pub fn try_borrow_mut(&self) -> Option<MutexGuard<'_, PoolDatasetOwner>> {
+        self.0.try_lock().ok()
     }
 
     pub fn borrow_mut(&self) -> MutexGuard<'_, PoolDatasetOwner> {
@@ -4176,7 +4184,9 @@ impl PoolDatasetOwner {
             handle.shutdown();
         }
 
-        let result = if self.filesystem.recovery_policy.allows_any_mutation() {
+        let result = if let Some(error) = self.idle_reclaim_error.take() {
+            Err(error)
+        } else if self.filesystem.recovery_policy.allows_any_mutation() {
             if self.mounted_mutation_quiescence_failure().is_none() {
                 self.store
                     .pool_mut()
@@ -4188,6 +4198,12 @@ impl PoolDatasetOwner {
         } else {
             Ok(())
         };
+        let result = result.and_then(|()| {
+            if self.idle_reclaim && self.filesystem.recovery_policy.allows_any_mutation() {
+                self.drain_local_reclaim_queue_into_store()?;
+            }
+            Ok(())
+        });
         self.arm_mutation_reopen_fence();
         result
     }
@@ -5247,6 +5263,9 @@ impl PoolDatasetOwner {
 
         let mut fs = Self {
             store,
+            idle_reclaim: false,
+            idle_reclaim_cursor: None,
+            idle_reclaim_error: None,
             filesystem: FilesystemDatasetEngine {
                 #[cfg(feature = "quorum-write")]
                 quorum_store: None,
@@ -6361,6 +6380,38 @@ impl PoolDatasetOwner {
         self.filesystem.reclaim_queue.lock().unwrap().len()
     }
 
+    /// The local FUSE daemon drives bounded reclaim when idle. Other callers
+    /// keep the synchronous maintenance path.
+    pub fn enable_idle_reclaim(&mut self) {
+        self.idle_reclaim = true;
+    }
+
+    pub fn has_idle_reclaim_work(&self) -> bool {
+        self.idle_reclaim
+            && self.idle_reclaim_error.is_none()
+            && self.reclaim_queue_depth() != 0
+            && self.mounted_mutation_quiescence_failure().is_none()
+    }
+
+    /// Process already durable obligations under the live owner's lock.
+    /// A failed handoff must remain visible to future mutations and export.
+    pub fn drain_idle_reclaim(&mut self, max_items: usize) -> Result<usize> {
+        if max_items == 0 || !self.has_idle_reclaim_work() {
+            return Ok(0);
+        }
+        match self.drain_local_reclaim_queue_with_limit(max_items, true) {
+            Ok(stats) => Ok(stats.entries_drained),
+            Err(error) => {
+                eprintln!("background-reclaim: mounted reclaim requires reopen: {error}");
+                self.idle_reclaim_error = Some(error);
+                self.arm_mutation_reopen_fence();
+                Err(FileSystemError::MutationRequiresReopen {
+                    operation: "drain mounted reclaim queue",
+                })
+            }
+        }
+    }
+
     /// Collect object keys referenced by every currently mountable root-ring
     /// fallback and by recursively retained live snapshot/clone roots.
     /// Uncertainty is terminal for this read-only preflight so background
@@ -6393,8 +6444,15 @@ impl PoolDatasetOwner {
     /// reclaim consumer's normal batch size and the background-service
     /// DEFAULT_TICK item budget.
     pub fn drain_local_reclaim_queue_into_store(&mut self) -> Result<ReclaimDrainStats> {
+        self.drain_local_reclaim_queue_with_limit(1024, false)
+    }
+
+    fn drain_local_reclaim_queue_with_limit(
+        &mut self,
+        limit: usize,
+        idle: bool,
+    ) -> Result<ReclaimDrainStats> {
         self.ensure_mutation_allowed("drain local reclaim queue")?;
-        const MAX_RECLAIM_PER_TICK: usize = 1024;
 
         // Make every current obligation durable before any logical deletion.
         // Receipt-authority preflight below is read-only; entries without
@@ -6416,13 +6474,21 @@ impl PoolDatasetOwner {
             }
         };
 
-        let batch: Vec<(
-            tidefs_types_reclaim_queue_core::ObjectKey,
-            tidefs_types_reclaim_queue_core::ReclaimQueueEntry,
-        )> = {
+        let batch = {
             let q = self.filesystem.reclaim_queue.lock().unwrap();
-            q.dequeue_batch(None, MAX_RECLAIM_PER_TICK)
+            let limit = limit.min(1024);
+            let after = if idle { self.idle_reclaim_cursor.as_ref() } else { None };
+            let mut batch = q.dequeue_batch(after, limit);
+            if after.is_some() && batch.is_empty() {
+                batch = q.dequeue_batch(None, limit);
+            }
+            batch
         };
+        if idle {
+            // Protected keys must remain queued, but cannot permanently hide
+            // eligible keys later in the ordered queue from small idle slices.
+            self.idle_reclaim_cursor = batch.last().map(|(key, _)| *key);
+        }
         let mut entries_drained = 0;
 
         enum StrictReclaimPreflight {
@@ -7158,6 +7224,10 @@ impl PoolDatasetOwner {
     /// (e.g. after commits, on a timer, or from the embedding application)
     /// to keep background work progressing.
     pub fn tick_background_services(&mut self) -> Result<()> {
+        self.tick_background_services_with_reclaim(true)
+    }
+
+    fn tick_background_services_with_reclaim(&mut self, drain_reclaim: bool) -> Result<()> {
         self.ensure_mutation_allowed("run background mutation services")?;
         // --- Duty 1: record reclaim deltas for orphaned inodes ---
         let pending: Vec<u64> = {
@@ -7187,7 +7257,13 @@ impl PoolDatasetOwner {
         // Process deferred rewrite extent trims: promote old extent keys to
         // the reclaim queue once their replacement receipt is durable.
         // INTENT: rewrite-path extent trimming with receipt durability gating (issue #377)
+        let deferred_before = self.filesystem.deferred_rewrite_trims.len();
         self.process_deferred_rewrite_trims()?;
+        if !drain_reclaim && self.filesystem.deferred_rewrite_trims.len() < deferred_before {
+            // Promotion happens after publication. Do not lose the promoted
+            // obligations if the owner dies before the idle consumer runs.
+            self.persist_local_reclaim_queue(true)?;
+        }
 
         // --- Duty 2: drain reclaim queue into object-store authority ---
         // Hands off local B+tree reclaim queue entries through Pool::delete().
@@ -7195,7 +7271,9 @@ impl PoolDatasetOwner {
         // freeing needs exact obsolete-placement tokens bound to an
         // authenticated filesystem root, which the current queue does not
         // persist.
-        self.drain_local_reclaim_queue_into_store()?;
+        if drain_reclaim {
+            self.drain_local_reclaim_queue_into_store()?;
+        }
 
         // --- Duty 3: dispatch pending scrub-triggered repairs ---
         // The background scrubber sets scrub_corruption_detected when it finds
@@ -15766,10 +15844,18 @@ impl PoolDatasetOwner {
                 .notify_committed(CommitGroupId(commit_log.commit_group.0));
         }
         check_crash_hook(CrashInjectionPoint::CommitGroupAfterFlush);
-        // Progress background services after each commit so that
-        // orphan reclamation and other deferred work advances
-        // under per-tick budget without blocking mount or I/O.
-        self.tick_background_services()?;
+        // Preserve synchronous progress under space pressure and bound the
+        // queue even when a busy mount leaves no idle service window.
+        let reclaim_in_commit = if self.idle_reclaim {
+            let capacity = self.store.pool().pool_stats();
+            self.filesystem
+                .space_pressure
+                .update(capacity.total_capacity_bytes, capacity.used_bytes);
+            self.filesystem.space_pressure.should_sync_clean() || self.reclaim_queue_depth() >= 1024
+        } else {
+            true
+        };
+        self.tick_background_services_with_reclaim(reclaim_in_commit)?;
 
         // ── Space pressure update after commit ──────────────────────────
         // Update space pressure tracking from current pool capacity stats.
@@ -18780,6 +18866,84 @@ mod orphan_index_integration_tests {
         );
         let dest_attr = fs.stat("/new").expect("/new must exist after rename");
         assert_eq!(dest_attr.size, 2048, "/new size must match old content");
+    }
+
+    #[test]
+    fn mounted_idle_reclaim_keeps_pending_obligations_durable() {
+        let root = tempfile::tempdir().unwrap();
+        let mut fs = LocalFileSystem::open(root.path()).unwrap();
+        fs.stop_background_scheduler();
+        fs.enable_idle_reclaim();
+        fs.create_file("/keep", 0o644).unwrap();
+        fs.write_file("/keep", 0, &[0x33; 4096]).unwrap();
+        fs.create_file("/drop", 0o644).unwrap();
+        fs.write_file("/drop", 0, &[0x44; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        fs.set_auto_commit(false).unwrap();
+        fs.unlink("/drop").unwrap();
+        assert_eq!(
+            fs.drain_idle_reclaim(16).unwrap(),
+            0,
+            "private changes must not be handed off"
+        );
+        fs.sync_all().unwrap();
+        let persisted =
+            load_filesystem_reclaim_queue(fs.store.pool(), fs.object_keyspace()).unwrap();
+        assert!(
+            !persisted.is_empty(),
+            "the acknowledged unlink must retain its reclaim obligations"
+        );
+        assert_eq!(
+            persisted.entries(),
+            fs.reclaim_queue.lock().unwrap().entries()
+        );
+        assert!(fs.has_idle_reclaim_work());
+        assert_eq!(fs.drain_idle_reclaim(1).unwrap(), 1);
+        assert_eq!(fs.reclaim_queue_depth(), persisted.len() - 1);
+        fs.close_mounted().unwrap();
+        drop(fs);
+        let mut fs = LocalFileSystem::open(root.path()).unwrap();
+        assert!(fs.stat("/drop").is_err());
+        assert_eq!(fs.read_file("/keep").unwrap(), vec![0x33; 4096]);
+    }
+
+    #[test]
+    fn mounted_idle_reclaim_reports_fault_and_requires_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let mut fs = LocalFileSystem::open(root.path()).unwrap();
+        fs.stop_background_scheduler();
+        fs.enable_idle_reclaim();
+        fs.create_file("/keep", 0o644).unwrap();
+        fs.write_file("/keep", 0, &[0x33; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        // Force a new queue record in the idle consumer, and fail that write.
+        let key = ObjectKey::from_name(b"idle-reclaim-fault-fixture");
+        fs.reclaim_queue
+            .lock()
+            .unwrap()
+            .insert(ReclaimQueueEntry::new(
+                ReclaimObjectKey(*key.as_bytes()),
+                -1,
+                QueueFamily::Extent,
+            ));
+        let mut failure = tidefs_local_object_store::FaultInjectionConfig::off();
+        failure.write_failure_probability = 1.0;
+        fs.store
+            .pool_mut()
+            .raw_primary_store_mut()
+            .enable_fault_injection(failure);
+        assert!(matches!(
+            fs.drain_idle_reclaim(1),
+            Err(FileSystemError::MutationRequiresReopen { .. })
+        ));
+        assert!(matches!(
+            fs.fsync_all(),
+            Err(FileSystemError::MutationRequiresReopen { .. })
+        ));
+        assert!(fs.close_mounted().is_err());
+        drop(fs);
+        let mut fs = LocalFileSystem::open(root.path()).unwrap();
+        assert_eq!(fs.read_file("/keep").unwrap(), vec![0x33; 4096]);
     }
 
     #[test]

@@ -1483,6 +1483,58 @@ impl BackgroundService for MountedBackgroundScrubService {
     }
 }
 
+struct MountedIdleReclaim {
+    owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
+    next_tick: std::time::Instant,
+}
+
+impl BackgroundService for MountedIdleReclaim {
+    fn name(&self) -> &'static str {
+        "mounted-reclaim"
+    }
+
+    fn priority(&self) -> ServicePriority {
+        ServicePriority::BestEffort
+    }
+
+    fn has_work(&self) -> bool {
+        std::time::Instant::now() >= self.next_tick
+            && self
+                .owner
+                .try_borrow_mut()
+                .is_some_and(|owner| owner.has_idle_reclaim_work())
+    }
+
+    fn tick(&mut self, budget: &ServiceBudget) -> Result<TickReport, ServiceError> {
+        let Some(mut owner) = self.owner.try_borrow_mut() else {
+            return Ok(TickReport::default());
+        };
+        // Each entry can require synchronous receipt I/O. Use a much smaller
+        // slice than the pressure path; do not loop over protected entries.
+        let limit = if budget.max_items == 0 {
+            16
+        } else {
+            budget.max_items.min(16)
+        };
+        let drained =
+            owner
+                .drain_idle_reclaim(limit as usize)
+                .map_err(|_| ServiceError::Internal {
+                    service: "mounted-reclaim",
+                    message: "durable reclaim handoff failed",
+                })? as u64;
+        self.next_tick = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        Ok(TickReport {
+            processed: drained,
+            skipped: 0,
+            errors: 0,
+            items_consumed: drained,
+            bytes_consumed: 0,
+            has_more: owner.has_idle_reclaim_work(),
+        })
+    }
+}
+
 fn write_queue_depth_runtime_artifact(
     engine: &live_owner::LiveOwnerEngine,
     path: &Path,
@@ -1916,6 +1968,12 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
             .map_err(|error| format!("install clustered mutation deadline: {error}"))?;
     }
 
+    let idle_reclaim = !effective_mode.read_only
+        && config.block_devices.is_some()
+        && !config.mount_authority.is_cluster_authorized();
+    if idle_reclaim {
+        shared_pool_owner.borrow_mut().enable_idle_reclaim();
+    }
     let vfs_engine: Box<dyn tidefs_vfs_engine::VfsEngineStatFs + Send> = Box::new(base_engine);
     let mut adapter = fuse_vfs_adapter::FuseVfsAdapter::new(vfs_engine)
         .map_err(|e| format!("adapter init: {e:?}"))?
@@ -1924,6 +1982,12 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
     if !effective_mode.read_only {
         adapter = adapter
             .with_background_scheduler(BackgroundScheduler::new(ServiceBudget::MAINTENANCE_TICK));
+        if idle_reclaim {
+            adapter.register_background_service(Box::new(MountedIdleReclaim {
+                owner: shared_pool_owner.clone(),
+                next_tick: std::time::Instant::now(),
+            }));
+        }
     }
 
     // Attach the resolved stable DatasetId for lifecycle gating and metrics.
