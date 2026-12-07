@@ -1768,6 +1768,12 @@ zvol. Keep quorum durability, verify all 1,024 blocks on both sides, and
 report any host or topology limitation. This is measurement, not ownership
 of the journal or Pool write-path changes.
 
+**Taken — session nine:** close the canonical voter bootstrap gap. Expose
+the verified seed identity and committed volume digest through the public
+CLI, then reproduce fresh three-voter genesis from an ordinary offline
+volume without the test-only seed helper. Keep voter admission and write
+authority unchanged; no new format, journal, replication, or write path.
+
 ### Unreleased cutover and removal of unused paths
 
 Removed the unused scrub repair scheduler and its direct durability-layout
