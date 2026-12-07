@@ -4844,6 +4844,64 @@ mod tests {
     }
 
     #[test]
+    fn semantic_root_batch_refuses_a_conflicting_immutable_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        owner
+            .create_dataset_with_root(
+                "root",
+                ROOT_DATASET_ID,
+                DatasetType::Filesystem,
+                Vec::new(),
+                DatasetFlags::NONE,
+                SyncGuarantee::Local,
+                1,
+                b"previous",
+            )
+            .unwrap();
+        let next = DatasetRootUpdate {
+            dataset_id: ROOT_DATASET_ID,
+            kind: DatasetRootKind::Filesystem,
+            semantic_generation: 2,
+            bytes: b"next",
+        };
+        let key = make_dataset_root_ref(
+            next.dataset_id,
+            next.kind,
+            next.semantic_generation,
+            next.bytes,
+        )
+        .object_key;
+        owner
+            .pool_mut()
+            .put(DeviceIoClass::Data, key, b"occupied")
+            .unwrap();
+        owner.pool_mut().sync_all().unwrap();
+        let old_generation = owner.generation();
+
+        assert!(matches!(
+            owner.publish_metadata_with_roots(&[next]),
+            Err(PoolRuntimeError::Store(StoreError::InvalidOptions { .. }))
+        ));
+        assert_eq!(owner.generation(), old_generation);
+        assert!(!owner.publication_requires_reopen());
+        let owner = reopen(owner);
+        assert_eq!(owner.generation(), old_generation);
+        assert_eq!(
+            owner
+                .load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem)
+                .unwrap(),
+            b"previous",
+        );
+        let (payload, _) = owner
+            .pool()
+            .get_with_current_receipt(DeviceIoClass::Data, key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(payload, b"occupied");
+    }
+
+    #[test]
     fn invalid_metadata_candidate_does_not_change_live_root() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
