@@ -16,7 +16,9 @@ use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 
 #[path = "slot_pressure.rs"]
 mod slot_pressure;
-pub use slot_pressure::ReclaimWorker;
+pub use slot_pressure::{
+    NodeJobAction, NodeJobControl, NodeReclaimState, NodeReclaimStatus, ReclaimWorker,
+};
 
 #[path = "volume_pack.rs"]
 mod volume_pack;

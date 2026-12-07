@@ -90,7 +90,109 @@ impl SlotScan {
         p.member.install_free_slots(self.slots)
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NodeJobAction {
+    Status,
+    Pause,
+    Resume,
+    Cancel,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum NodeReclaimState {
+    Disabled,
+    #[default]
+    Idle,
+    Pending,
+    Running,
+    Complete,
+    Blocked,
+    Failed,
+}
+#[derive(Clone, Copy, Debug, Default)]
+struct Progress {
+    state: NodeReclaimState,
+    paused: bool,
+    dispatches: u64,
+    slots_examined: u64,
+}
+pub struct NodeReclaimStatus {
+    pub state: NodeReclaimState,
+    pub paused: bool,
+    pub dispatches: u64,
+    pub slots_examined: u64,
+    pub available: u64,
+    pub generation: u64,
+}
+/// A weak reference to the actual live block writer, never an import or lease.
+pub struct NodeJobControl {
+    owner: Weak<Mutex<AttachedVolume>>,
+    pid: u32,
+}
+impl NodeJobControl {
+    pub fn apply(&self, action: NodeJobAction) -> Result<NodeReclaimStatus, Error> {
+        if self.pid != std::process::id() {
+            return Err(Error::WriterFenced);
+        }
+        let owner = self.owner.upgrade().ok_or(Error::WriterFenced)?;
+        let mut v = owner.try_lock().map_err(|e| match e {
+            TryLockError::WouldBlock => Error::MemberBusy,
+            TryLockError::Poisoned(_) => Error::WriterFenced,
+        })?;
+        let p = &mut v.owner;
+        p.member.require_writer()?;
+        let progress = if let Some(link) = &mut p.pressure {
+            let wake = link.wake.upgrade().ok_or(Error::WriterFenced)?;
+            match action {
+                NodeJobAction::Status => (),
+                NodeJobAction::Pause => link.progress.paused = true,
+                NodeJobAction::Resume => {
+                    link.progress.paused = false;
+                    if link.pending.is_some() {
+                        let _ = wake.try_send(());
+                    }
+                }
+                NodeJobAction::Cancel => {
+                    link.progress.paused = true;
+                    link.pending = None;
+                    link.last = None;
+                    link.progress.state = NodeReclaimState::Idle;
+                }
+            }
+            link.progress
+        } else if action == NodeJobAction::Status {
+            Progress {
+                state: NodeReclaimState::Disabled,
+                ..Progress::default()
+            }
+        } else {
+            return Err(Error::UnsupportedAllocationGeneration);
+        };
+        Ok(NodeReclaimStatus {
+            state: progress.state,
+            paused: progress.paused,
+            dispatches: progress.dispatches,
+            slots_examined: progress.slots_examined,
+            available: p.member.recycled.len() as u64,
+            generation: p
+                .member
+                .head
+                .ok_or(Error::NoPublishedRoot)?
+                .0
+                .generation
+                .get(),
+        })
+    }
+}
+impl AttachedVolume {
+    pub fn job_control(owner: &Owner) -> NodeJobControl {
+        NodeJobControl {
+            owner: Arc::downgrade(owner),
+            pid: std::process::id(),
+        }
+    }
+}
 pub(super) struct Pressure {
+    progress: Progress,
     wake: Weak<SyncSender<()>>,
     last: Option<Cut>,
     pending: Option<SlotScan>,
@@ -109,11 +211,14 @@ impl LocalPool {
         };
         let scan = SlotScan::capture(self, retained, TARGET)?;
         let link = self.pressure.as_mut().expect("same owner lock");
+        link.progress.state = NodeReclaimState::Pending;
         link.last = Some(cut);
         link.pending = Some(scan);
         // Mailbox contains only a wake; replacing stale work cannot drop a wake
         // for its successor. A full mailbox already has an outstanding wake.
-        let _ = wake.try_send(());
+        if !link.progress.paused {
+            let _ = wake.try_send(());
+        }
         Ok(())
     }
 }
@@ -151,11 +256,28 @@ impl BackgroundService for Service {
             }
         };
         let p = &mut v.owner;
-        let Some(mut j) = p.pressure.as_mut().and_then(|l| l.pending.take()) else {
+        let Some(link) = &mut p.pressure else {
             return Ok(r);
         };
-        if !j.valid(p).unwrap_or(false) {
+        if link.progress.paused {
             return Ok(r);
+        }
+        let Some(mut j) = link.pending.take() else {
+            return Ok(r);
+        };
+        link.progress.dispatches = link.progress.dispatches.saturating_add(1);
+        match j.valid(p) {
+            Ok(true) => (),
+            Ok(false) => {
+                p.pressure.as_mut().unwrap().progress.state = NodeReclaimState::Idle;
+                return Ok(r);
+            }
+            Err(_) => {
+                p.pressure.as_mut().unwrap().progress.state = NodeReclaimState::Failed;
+                return Err(ServiceError::Stopped {
+                    service: self.name(),
+                });
+            }
         }
         let start = Instant::now();
         let limit = if b.max_items == 0 {
@@ -171,10 +293,21 @@ impl BackgroundService for Service {
             r.items_consumed += 1;
         }
         r.processed = r.items_consumed;
+        let progress = &mut p.pressure.as_mut().unwrap().progress;
+        progress.slots_examined = progress.slots_examined.saturating_add(r.items_consumed);
+        progress.state = NodeReclaimState::Running;
         if j.complete() {
-            j.install(p).map_err(|_| ServiceError::Stopped {
-                service: self.name(),
-            })?;
+            if j.install(p).is_err() {
+                p.pressure.as_mut().unwrap().progress.state = NodeReclaimState::Failed;
+                return Err(ServiceError::Stopped {
+                    service: self.name(),
+                });
+            }
+            p.pressure.as_mut().unwrap().progress.state = if p.member.recycled.is_empty() {
+                NodeReclaimState::Blocked
+            } else {
+                NodeReclaimState::Complete
+            };
         } else {
             p.pressure.as_mut().unwrap().pending = Some(j);
             self.active = true;
@@ -267,6 +400,7 @@ impl AttachedVolume {
         )?;
         if let Some(w) = &worker {
             v.owner.pressure = Some(Pressure {
+                progress: Progress::default(),
                 wake: Arc::downgrade(w.wake.as_ref().unwrap()),
                 pending: None,
                 last: None,
@@ -301,6 +435,7 @@ mod tests {
         let tx = Arc::new(tx);
         let mut v = owner.lock().unwrap();
         v.owner.pressure = Some(Pressure {
+            progress: Progress::default(),
             wake: Arc::downgrade(&tx),
             last: None,
             pending: None,

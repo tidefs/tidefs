@@ -566,6 +566,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::OfflineDiscoveryOrImportInput,
         summary: "serve an exclusively owned canonical volume to a private local VMM socket",
     },
+    #[cfg(all(feature = "block-volume", target_os = "linux"))]
+    CommandSurface {
+        path: "block reclaim",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwner,
+        summary: "observe or control reclaim on an exact live canonical block attachment",
+    },
     #[cfg(feature = "block-volume")]
     CommandSurface {
         path: "block detach",

@@ -12,6 +12,9 @@
 //! development/harness tool and must not be used as a production device
 //! lifecycle path.
 
+#[cfg(target_os = "linux")]
+#[path = "block_reclaim.rs"]
+mod reclaim;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::AtomicBool;
@@ -51,6 +54,10 @@ pub struct CanonicalAttachOptions {
     /// Expose a read-only canonical device without repairing roots or taking writer ownership.
     #[arg(long, requires = "canonical_member")]
     read_only: bool,
+    /// Serve reclaim controls at a fresh socket in an operator-owned private directory.
+    #[cfg(target_os = "linux")]
+    #[arg(long, requires = "canonical_member", conflicts_with = "read_only")]
+    job_socket: Option<PathBuf>,
     /// Store auxiliary verified volume frames in this existing, privately owned local directory.
     #[arg(long, requires_all = ["canonical_member", "pack_bytes"], conflicts_with = "read_only")]
     pack_copy_dir: Option<PathBuf>,
@@ -182,6 +189,9 @@ pub enum BlockCommand {
         device_id: u32,
     },
 
+    /// Query or control reclaim on one attached canonical writer, without opening the member.
+    #[cfg(target_os = "linux")]
+    Reclaim(reclaim::Args),
     /// List attached ublk block devices
     List,
 }
@@ -319,6 +329,14 @@ pub fn handle_block(cmd: BlockCommand) {
                 process::exit(1);
             }
         }
+        #[cfg(target_os = "linux")]
+        BlockCommand::Reclaim(args) => {
+            let _guard = super::authz::require_local_only("block reclaim");
+            if let Err(e) = reclaim::client(args) {
+                eprintln!("tidefsctl block reclaim: {e}");
+                process::exit(1)
+            }
+        }
         BlockCommand::Detach { device_id } => {
             if let Err(err) = handle_detach(device_id) {
                 eprintln!("tidefsctl block detach: {err}");
@@ -401,6 +419,19 @@ fn attach_canonical(
         "canonical block attach",
         Arc::clone(&shutdown),
     )?;
+    #[cfg(target_os = "linux")]
+    let mut jobs = match canonical
+        .job_socket
+        .as_ref()
+        .map(|p| reclaim::Endpoint::bind(p)?.reserve([pool_id, member_id, volume_id]))
+        .transpose()
+    {
+        Ok(j) => j,
+        Err(e) => {
+            signals.finish();
+            return Err(e.to_string());
+        }
+    };
     let mut backend = match open(
         path,
         pool_id,
@@ -417,6 +448,17 @@ fn attach_canonical(
             return Err(e.to_string());
         }
     };
+    #[cfg(target_os = "linux")]
+    if let Some(j) = jobs.as_mut() {
+        if let Err(e) = backend
+            .job_control()
+            .map_err(|e| e.to_string())
+            .and_then(|c| j.activate(c).map_err(|e| e.to_string()))
+        {
+            signals.finish();
+            return Err(e);
+        }
+    }
     let worker = match pack
         .map(|(dir, target)| backend.start_pack_service(dir, target, canonical.pack_follow, mirror))
         .transpose()
@@ -436,6 +478,8 @@ fn attach_canonical(
         queue_depth,
         drain_deadline_secs,
     );
+    #[cfg(target_os = "linux")]
+    drop(jobs);
     signals.finish();
     if let Some(worker) = worker {
         let stats = worker.finish().map_err(|e| e.to_string()).and_then(|report| {

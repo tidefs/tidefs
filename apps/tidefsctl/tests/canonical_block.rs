@@ -1476,7 +1476,66 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
     pool.create_volume(VOL, 8192).unwrap();
     let tip = pool.write_volume(VOL, 4096, &[0x5a; 4096]).unwrap();
     drop(pool);
-    let (server, dev, sys) = attach(&path, tip.generation.get());
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(t.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = t.path().join("job.sock");
+    let start = || {
+        let mut cmd = export_command(&path, VOL, tip.generation.get(), None);
+        cmd.arg("--job-socket").arg(&socket);
+        cmd
+    };
+    let job = |action: &str, token: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.args(["block", "reclaim", action, "--json", "--socket"])
+            .arg(&socket);
+        if let Some(token) = token {
+            cmd.args(["--instance", token]);
+        }
+        cmd.output().unwrap()
+    };
+    let report = |action: &str, token: Option<&str>| {
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            let r = job(action, token);
+            if r.status.success() {
+                break serde_json::from_slice::<serde_json::Value>(&r.stdout).unwrap();
+            }
+            let err = String::from_utf8_lossy(&r.stderr);
+            assert!(
+                err.contains("live writer busy") && Instant::now() < until,
+                "{err}"
+            );
+            thread::sleep(Duration::from_millis(5))
+        }
+    };
+    let before = fs::read(&path).unwrap();
+    fs::write(&socket, b"occupied").unwrap();
+    let refusal = start().output().unwrap();
+    assert!(!refusal.status.success());
+    assert_eq!(fs::read(&socket).unwrap(), b"occupied");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    fs::remove_file(&socket).unwrap();
+    let (first, old_fd, _) = ublk::wait_for_export(Server(start().spawn().unwrap()));
+    let old = report("status", None);
+    drop(old_fd);
+    stop_export(first);
+    assert!(!socket.exists());
+    let (server, dev, sys) = ublk::wait_for_export(Server(start().spawn().unwrap()));
+    let st = report("status", None);
+    let instance = st["instance"].as_str().unwrap();
+    assert_ne!(old["instance"], st["instance"]);
+    assert_eq!(st["owner_pid"], server.0.id());
+    assert_eq!(st["pool_id"], "07".repeat(16));
+    assert_eq!(st["member_id"], "08".repeat(16));
+    assert_eq!(st["volume_id"], "04".repeat(16));
+    let stale = job("pause", old["instance"].as_str());
+    assert!(
+        !stale.status.success()
+            && String::from_utf8_lossy(&stale.stderr).contains("stale attachment")
+    );
+    assert_eq!(report("status", None)["paused"], false);
+    assert_eq!(report("pause", Some(instance))["paused"], true);
+    let mut held = true;
     let direct = OpenOptions::new()
         .read(true)
         .write(true)
@@ -1493,6 +1552,22 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
             match direct.write_at(&page.0, 0) {
                 Ok(4096) => break,
                 Err(e) if e.raw_os_error() == Some(libc::ENOSPC) => {
+                    if held {
+                        let st = report("status", None);
+                        assert_eq!(st["state"], "pending");
+                        assert_eq!(st["paused"], true);
+                        assert_eq!(st["dispatches"], 0);
+                        let canceled = report("cancel", Some(instance));
+                        assert_eq!(canceled["state"], "idle");
+                        assert_eq!(canceled["paused"], true);
+                        assert_eq!(
+                            direct.write_at(&page.0, 0).unwrap_err().raw_os_error(),
+                            Some(libc::ENOSPC)
+                        );
+                        assert_eq!(report("status", None)["dispatches"], 0);
+                        assert_eq!(report("resume", Some(instance))["paused"], false);
+                        held = false;
+                    }
                     refused = true;
                     direct.read_exact_at(&mut seen.0, 0).unwrap();
                     assert_eq!(seen.0, [value - 1; 4096]);
@@ -1509,17 +1584,21 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
         assert_eq!(seen.0, [0x5a; 4096]);
         recovered += usize::from(refused);
     }
-    assert!(recovered > 1 && sys.exists());
+    let st = report("status", None);
+    assert!(recovered > 1 && sys.exists() && !held);
+    assert!(st["dispatches"].as_u64().unwrap() > 1 && st["slots_examined"].as_u64().unwrap() > 16);
     assert_eq!(fs::metadata(&path).unwrap().len(), size);
     drop(direct);
     drop(dev);
     stop_export(server);
+    assert!(!socket.exists());
+    assert!(!job("status", None).status.success());
     let r = MemberReader::open(&path, ID).unwrap();
     let v = r.recover_pool(tip.generation.get()).unwrap();
     assert_eq!(
         v.stamp().generation.get(),
-        tip.generation.get() + 1 + 64,
-        "one takeover, no extra publication for reclaim or failed requests"
+        tip.generation.get() + 2 + 64,
+        "two takeovers, no extra publication for reclaim or failed requests"
     );
     assert_eq!(v.read_volume(VOL, 0, 4096).unwrap(), [64; 4096]);
     eprintln!("same O_DIRECT fd: 64 acknowledged writes, {recovered} ENOSPC episodes followed by client retry; untouched page intact");

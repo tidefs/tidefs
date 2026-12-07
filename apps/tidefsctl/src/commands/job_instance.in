@@ -1,0 +1,2 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+match (a != Action::Status, q[16..] == token[..]) { (false,false) => false, (false,true) => false, (true,false) => true, (true,true) => false }
