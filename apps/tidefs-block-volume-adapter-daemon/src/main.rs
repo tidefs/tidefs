@@ -8,6 +8,7 @@
 mod kernel_check;
 
 mod block_device_validation;
+mod command_tail;
 mod backing_access;
 mod backing_write_check;
 mod block_projection;
@@ -259,82 +260,22 @@ fn diagnostic_queue_count(args: impl IntoIterator<Item = String>) -> Result<u16,
     Ok(queues.unwrap_or_else(host_queue_default))
 }
 
+fn unexpected_operand(command: &str, extra: &std::ffi::OsStr) -> Box<dyn Error> {
+    Box::new(AppError::new(format!(
+        "`{command}` takes no arguments; unexpected {extra:?}"
+    )))
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
-    match env::args().nth(1).as_deref() {
-        None | Some("summary") => {
-            print_summary();
-            Ok(())
-        }
-        Some("preflight-host") => {
-            let report = run_host_preflight()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-abi-plan") => {
-            let report = build_ublk_abi_plan_report();
-            report.print();
-            Ok(())
-        }
-        Some("ublk-control-open" | "ublk-control-open-preflight") => {
-            let report = run_ublk_control_open_preflight()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-control-readonly-probe" | "ublk-control-get-features") => {
-            let report = run_ublk_control_readonly_probe()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-control-add-dev" | "ublk-add-dev-boundary") => {
-            let report = run_ublk_control_add_dev_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-control-add-del-dev" | "ublk-del-dev-cleanup-boundary") => {
-            let report = run_ublk_control_add_del_dev_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-control-set-params" | "ublk-set-params-boundary") => {
-            let report = run_ublk_control_set_params_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-control-start-dev" | "ublk-start-dev-boundary") => {
-            let report = run_ublk_control_start_dev_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-acceptance-harness" | "ublk-acceptance") => {
-            let report = run_ublk_acceptance_harness()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-data-queue-fetch-req" | "ublk-fetch-req-readiness-boundary") => {
-            let report = run_ublk_data_queue_fetch_req_readiness_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-data-queue-open" | "ublk-data-open-boundary") => {
-            let report = run_ublk_data_queue_open_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-data-queue-fetch-req-submit" | "ublk-fetch-req-submit-boundary") => {
-            let report = run_ublk_data_queue_fetch_req_submission_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some(
-            "ublk-data-queue-commit-and-fetch"
-            | "ublk-commit-fetch-boundary"
-            | "ublk-data-commit-fetch",
-        ) => {
-            let report = run_ublk_data_queue_commit_and_fetch_boundary()?;
-            report.print();
-            Ok(())
-        }
-        Some("ublk-data-queue-io-loop" | "ublk-io-loop-boundary" | "ublk-data-io-loop") => {
+    let mut args = env::args_os().skip(1);
+    let name = args.next().unwrap_or_else(|| "summary".into());
+    let command = name
+        .to_str()
+        .ok_or_else(|| AppError::new(format!("unknown command {name:?}")))?;
+    // Serve and the queue diagnostic parse their own options. All other
+    // handlers wait until dispatch has checked that no operand follows.
+    let invoke: fn() -> Result<(), Box<dyn Error>> = match command {
+        "ublk-data-queue-io-loop" | "ublk-io-loop-boundary" | "ublk-data-io-loop" => {
             let io_uring_enabled = env::args().any(|arg| arg == "--io-uring");
             let nr_hw_queues = diagnostic_queue_count(env::args().skip(2))?;
             let geometry =
@@ -354,49 +295,124 @@ fn run() -> Result<(), Box<dyn Error>> {
             report.print();
             drop(image);
             let _ = backing.remove();
-            Ok(())
+            return Ok(());
         }
-        Some(
-            "ublk-device-appearance-validation" | "ublk-dev-appearance" | "ublk-block-device-check",
-        ) => {
-            let report = run_block_device_appearance_validation()?;
+        "ublk-serve" | "ublk-live" | "ublk-serve-device" => {
+            run_ublk_serve(host_queue_default())?;
+            return Ok(());
+        }
+
+        "summary" => || {
+            print_summary();
+            Ok(())
+        },
+        "preflight-host" => || {
+            let report = run_host_preflight()?;
             report.print();
             Ok(())
+        },
+        "ublk-abi-plan" => || {
+            let report = build_ublk_abi_plan_report();
+            report.print();
+            Ok(())
+        },
+        "ublk-control-open" | "ublk-control-open-preflight" => || {
+            let report = run_ublk_control_open_preflight()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-control-readonly-probe" | "ublk-control-get-features" => || {
+            let report = run_ublk_control_readonly_probe()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-control-add-dev" | "ublk-add-dev-boundary" => || {
+            let report = run_ublk_control_add_dev_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-control-add-del-dev" | "ublk-del-dev-cleanup-boundary" => || {
+            let report = run_ublk_control_add_del_dev_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-control-set-params" | "ublk-set-params-boundary" => || {
+            let report = run_ublk_control_set_params_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-control-start-dev" | "ublk-start-dev-boundary" => || {
+            let report = run_ublk_control_start_dev_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-acceptance-harness" | "ublk-acceptance" => || {
+            let report = run_ublk_acceptance_harness()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-data-queue-fetch-req" | "ublk-fetch-req-readiness-boundary" => || {
+            let report = run_ublk_data_queue_fetch_req_readiness_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-data-queue-open" | "ublk-data-open-boundary" => || {
+            let report = run_ublk_data_queue_open_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-data-queue-fetch-req-submit" | "ublk-fetch-req-submit-boundary" => || {
+            let report = run_ublk_data_queue_fetch_req_submission_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-data-queue-commit-and-fetch"
+        | "ublk-commit-fetch-boundary"
+        | "ublk-data-commit-fetch" => || {
+            let report = run_ublk_data_queue_commit_and_fetch_boundary()?;
+            report.print();
+            Ok(())
+        },
+        "ublk-device-appearance-validation" | "ublk-dev-appearance" | "ublk-block-device-check" => {
+            || {
+                let report = run_block_device_appearance_validation()?;
+                report.print();
+                Ok(())
+            }
         }
-        Some("ublk-enumerate-devices" | "ublk-device-enumerate") => {
+        "ublk-enumerate-devices" | "ublk-device-enumerate" => || {
             run_ublk_enumerate_devices()?;
             Ok(())
-        }
-        Some("ublk-serve" | "ublk-live" | "ublk-serve-device") => {
-            run_ublk_serve(host_queue_default())?;
-            Ok(())
-        }
-        Some("backing-file-smoke") => {
+        },
+        "backing-file-smoke" => || {
             let report = run_backing_file_smoke()?;
             report.print();
             Ok(())
-        }
-        Some("resize-fence-file-smoke") => {
+        },
+        "resize-fence-file-smoke" => || {
             let report = run_resize_fence_file_smoke()?;
             report.print();
             Ok(())
-        }
-        Some("resize-smoke") => {
+        },
+        "resize-smoke" => || {
             let report = run_ublk_control_resize_smoke_boundary()?;
             report.print();
             if !report.growth_verified() {
                 return Err(Box::new(AppError::new("online growth was not verified")));
             }
             Ok(())
-        }
-        Some("help" | "--help" | "-h") => {
+        },
+        "help" | "--help" | "-h" => || {
             print_help();
             Ok(())
+        },
+        other => {
+            return Err(Box::new(AppError::new(format!(
+                "unknown command `{other}`"
+            ))))
         }
-        Some(other) => Err(Box::new(AppError::new(format!(
-            "unknown command `{other}`"
-        )))),
-    }
+    };
+    command_tail::dispatch(command, args.next(), invoke)
 }
 
 fn print_summary() {
@@ -509,7 +525,7 @@ fn print_help() {
     println!("  ublk-block-device-check  alias for ublk-device-appearance-validation");
     println!("  backing-file-smoke  run the durable userspace backing-file smoke check");
     println!("  resize-fence-file-smoke  run the OW-301F resize/fence file-image smoke check");
-    println!("  resize-smoke  run the OW-301F resize/fence acceptance smoke check");
+    println!("  resize-smoke  verify growth of a temporary disk; takes no device argument");
     println!("  help         print this help");
 }
 

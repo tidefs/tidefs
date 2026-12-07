@@ -1129,3 +1129,123 @@ fn resize_probe_witnesses_its_disk_and_leaves_the_peer_unchanged() {
     assert_eq!(fs::read(path).unwrap(), bytes);
     assert!(disks().is_empty());
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk with no competing allocations"]
+fn fixed_command_tail_refuses_a_live_disk_selector_before_any_report() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    assert!(disks().is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("peer");
+    let bytes = vec![0xb2; 32768];
+    fs::write(&path, &bytes).unwrap();
+    let peer = LiveDisk::image(&path, &tmp.path().join("peer.log"), 8);
+    let before = peer.identity_and_size();
+    for name in [
+        "resize-smoke",
+        "ublk-dev-appearance",
+        "ublk-device-enumerate",
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon"))
+            .arg(name)
+            .arg(&peer.node)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "{name} reported success for an ignored peer selector: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            err.ends_with(&format!(
+                "`{name}` takes no arguments; unexpected {:?}\n",
+                peer.node
+            )),
+            "{err}"
+        );
+        assert_eq!(disks(), vec![peer.sys.clone()]);
+        assert_eq!(peer.identity_and_size(), before);
+    }
+    let mut read = vec![0; bytes.len()];
+    peer.disk.read_exact_at(&mut read, 0).unwrap();
+    assert_eq!(read, bytes);
+    peer.stop("-TERM");
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn fixed_command_tail_is_checked_for_every_name_and_alias() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let bin = env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon");
+    for name in [
+        "summary",
+        "help",
+        "--help",
+        "-h",
+        "preflight-host",
+        "ublk-abi-plan",
+        "ublk-control-open",
+        "ublk-control-open-preflight",
+        "ublk-control-readonly-probe",
+        "ublk-control-get-features",
+        "ublk-control-add-dev",
+        "ublk-add-dev-boundary",
+        "ublk-control-add-del-dev",
+        "ublk-del-dev-cleanup-boundary",
+        "ublk-control-set-params",
+        "ublk-set-params-boundary",
+        "ublk-control-start-dev",
+        "ublk-start-dev-boundary",
+        "ublk-acceptance-harness",
+        "ublk-acceptance",
+        "ublk-data-queue-fetch-req",
+        "ublk-fetch-req-readiness-boundary",
+        "ublk-data-queue-open",
+        "ublk-data-open-boundary",
+        "ublk-data-queue-fetch-req-submit",
+        "ublk-fetch-req-submit-boundary",
+        "ublk-data-queue-commit-and-fetch",
+        "ublk-commit-fetch-boundary",
+        "ublk-data-commit-fetch",
+        "ublk-device-appearance-validation",
+        "ublk-dev-appearance",
+        "ublk-block-device-check",
+        "ublk-enumerate-devices",
+        "ublk-device-enumerate",
+        "backing-file-smoke",
+        "resize-fence-file-smoke",
+        "resize-smoke",
+    ] {
+        for extra in [
+            OsStr::new(""),
+            OsStr::new("--help"),
+            OsStr::from_bytes(b"\xff"),
+        ] {
+            let out = Command::new(bin).arg(name).arg(extra).output().unwrap();
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "{name} accepted extra word {extra:?}"
+            );
+            assert!(out.stdout.is_empty(), "unexpected report for {name}");
+            let err = String::from_utf8(out.stderr).unwrap();
+            assert!(
+                err.ends_with(&format!(
+                    "`{name}` takes no arguments; unexpected {extra:?}\n"
+                )),
+                "{err}"
+            );
+        }
+    }
+    let default = Command::new(bin).output().unwrap();
+    let explicit = Command::new(bin).arg("summary").output().unwrap();
+    assert!(default.status.success() && explicit.status.success());
+    assert!(!default.stdout.is_empty());
+    assert_eq!(default.stdout, explicit.stdout);
+}
