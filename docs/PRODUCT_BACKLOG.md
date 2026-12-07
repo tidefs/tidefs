@@ -1442,8 +1442,8 @@ ownership in this slice.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused transport reorder buffer.
-Keep the live receive loop, flow control, and session framing.
+Removed the unused transport reorder buffer. The receive loop, flow control,
+and session framing are unchanged.
 
 Removed the unused transport vectored-write helper. The send drainer,
 queue ordering, and backpressure are unchanged.

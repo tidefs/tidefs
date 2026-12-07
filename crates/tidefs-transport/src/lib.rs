@@ -301,7 +301,6 @@ pub mod receive_loop;
 pub mod reconnect;
 pub mod reconnect_state_push;
 pub mod recv_batch;
-pub mod reorder_buffer;
 pub mod replication;
 pub mod request_concurrency;
 pub mod request_response;
@@ -438,7 +437,6 @@ pub use boundedness::{
     GLOBAL_MAX_BYTES_PER_TICK, GLOBAL_MAX_DELIVERIES_PER_TICK, HELLO_TIMEOUT_MS, MAX_FRAME_BYTES,
     MAX_INFLIGHT_BULK_TOKENS, MAX_INFLIGHT_FRAMES, METADATA_LANE_CAP, TRANSPORT_TICK_INTERVAL_MS,
 };
-pub use reorder_buffer::{GapEvent, InsertResult, ReorderBuffer};
 
 pub use broadcast::{
     BroadcastConfig, BroadcastError, BroadcastFailureMode, BroadcastOutcome, BroadcastResults,
