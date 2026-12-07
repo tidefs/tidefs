@@ -116,7 +116,7 @@ it does not establish kernel, media, carrier, or performance behavior.
 
 **Taken — locking audit (snajpagent, documentation only):** Trace lock scope,
 blocking work, fencing, and starvation across local and clustered carriers.
-Keep the audit cursor and design alternatives in `docs/design/locking-audit.md`.
+Keep the [audit findings and work cursor](design/locking-audit.md) current.
 This does not claim implementation work in the mounted read, write, or
 clustered paths.
 
