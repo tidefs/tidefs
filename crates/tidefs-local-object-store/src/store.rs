@@ -13319,7 +13319,7 @@ mod block_device_open_tests {
         owner.sync_data().unwrap();
         assert_eq!(owner.get(key).unwrap().unwrap(), b"successor");
         let epoch = owner.raw_span.unwrap().epoch();
-        assert_eq!(owner.checkpoint_raw_inventory(&[], false).unwrap(), (0, 0));
+        assert_eq!(owner.checkpoint_raw_inventory(&[], false, None).unwrap(), (0, 0));
         assert_eq!(owner.raw_span.unwrap().epoch(), epoch);
         assert_eq!(lease.read(&held).unwrap().as_deref(), Some(&b"predecessor"[..]));
         disk.write_all_at(b"X", held.location.payload_offset).unwrap();
@@ -13327,7 +13327,7 @@ mod block_device_open_tests {
         disk.write_all_at(b"p", held.location.payload_offset).unwrap();
         disk.sync_all().unwrap();
         drop(lease);
-        assert!(owner.checkpoint_raw_inventory(&[], false).unwrap().0 > 0);
+        assert!(owner.checkpoint_raw_inventory(&[], false, None).unwrap().0 > 0);
         assert!(owner.raw_span.unwrap().epoch() > epoch);
         assert_eq!(owner.get(key).unwrap().unwrap(), b"successor");
     }

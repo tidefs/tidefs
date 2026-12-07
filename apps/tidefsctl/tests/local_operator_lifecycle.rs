@@ -2461,7 +2461,7 @@ fn mounted_reuse_with_snapshot_without_export() {
     let mut last = Vec::new();
     let mut prior = selector();
     let mut reused = false;
-    for i in 0..(3 * CAPACITY / MIB) {
+    for i in 0..(5 * CAPACITY / MIB) {
         if i != 0 {
             fs::remove_file(&victim).unwrap();
             root.sync_all().unwrap();

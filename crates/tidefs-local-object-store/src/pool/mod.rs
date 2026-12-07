@@ -25291,6 +25291,104 @@ mod tests {
     }
 
     #[test]
+    fn raw_checkpoint_prunes_only_a_verified_current_pool_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        create_regular_file_device_with_size(&config.devices[0].path, 4 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let receipt_key = placement_receipt_object_key(root);
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        for payload in [b"checkpoint A", b"checkpoint B"] {
+            pool.put_with_receipt(IoClass::Data, root, payload).unwrap();
+        }
+        pool.sync_all().unwrap();
+        let store = pool.devices[0].store();
+        let old = store.version_locations_of(root)[0];
+        assert_eq!(store.version_locations_of(receipt_key).len(), 2);
+        assert_eq!(
+            store
+                .receipt_bound_dead_object_lifetimes_for_logical_key_pool_internal(root)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            pool.plan_raw_pool_checkpoint_projection()
+                .unwrap()
+                .is_some()
+        );
+        // B is still the only selected payload. The newer append may not
+        // license forgetting B (nor any associated placement history).
+        pool.devices[0].put(root, b"checkpoint C").unwrap();
+        pool.sync_all().unwrap();
+        assert!(
+            pool.plan_raw_pool_checkpoint_projection()
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, root)
+                .unwrap()
+                .unwrap()
+                .0,
+            b"checkpoint B"
+        );
+        let (_, receipt) = pool
+            .put_with_receipt(IoClass::Data, root, b"checkpoint D")
+            .unwrap();
+        // Push the member into ordinary checkpoint pressure using retired
+        // scratch, not live ballast that a cleaner would have to move.
+        let scratch = ObjectKey::from_name(b"canonical-checkpoint-pressure");
+        pool.devices[0].put(scratch, &vec![0x75; 2 << 20]).unwrap();
+        pool.devices[0]
+            .retire_deleted_raw_current(scratch)
+            .unwrap()
+            .unwrap();
+        pool.sync_all().unwrap();
+        let next = pool.raw_member_next_records();
+        assert!(pool.checkpoint_one_raw_member_online().unwrap() > 0);
+        let store = pool.devices[0].store();
+        assert_eq!(store.version_locations_of(root).len(), 1);
+        assert_eq!(store.version_locations_of(receipt_key).len(), 1);
+        assert!(
+            store
+                .receipt_bound_dead_object_lifetimes_for_logical_key_pool_internal(root)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(pool.raw_member_next_records(), next);
+        drop(pool);
+        let disk = fs::OpenOptions::new()
+            .write(true)
+            .open(&config.devices[0].path)
+            .unwrap();
+        disk.write_all_at(&[0; 8], old.record_offset).unwrap();
+        disk.sync_data().unwrap();
+        let mut pool = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(pool.raw_member_next_records(), next);
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, root).unwrap(),
+            Some((b"checkpoint D".to_vec(), receipt))
+        );
+        pool.devices[0].put(root, b"checkpoint E").unwrap();
+        pool.sync_all().unwrap();
+        assert!(
+            pool.plan_raw_pool_checkpoint_projection()
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, root)
+                .unwrap()
+                .unwrap()
+                .0,
+            b"checkpoint D"
+        );
+    }
+
+    #[test]
     fn prepublication_batch_uses_the_second_member_when_the_first_has_only_receipt_space() {
         let root = temp_dir("prepublication-uneven-raw-tails");
         let config = two_regular_file_pool_config(&root);
