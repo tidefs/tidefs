@@ -1247,13 +1247,14 @@ fn unsupported_future_record_version_rejected() {
 fn record_kind_decode_preserves_invalid_tag() {
     assert_eq!(RecordKind::try_from(1), Ok(RecordKind::Put));
     assert_eq!(RecordKind::try_from(2), Ok(RecordKind::Delete));
+    assert_eq!(RecordKind::try_from(3), Ok(RecordKind::Retire));
     assert_eq!(
         RecordKind::try_from(0),
         Err(RecordKindDecodeError::UnknownRecordKind(0))
     );
     assert_eq!(
-        RecordKind::try_from(3),
-        Err(RecordKindDecodeError::UnknownRecordKind(3))
+        RecordKind::try_from(4),
+        Err(RecordKindDecodeError::UnknownRecordKind(4))
     );
     assert_eq!(
         RecordKind::try_from(u16::MAX),

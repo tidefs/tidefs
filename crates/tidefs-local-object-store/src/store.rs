@@ -12756,6 +12756,82 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_retirement_survives_reopen_and_preserves_a_held_birth_and_new_put() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let id = block_test_identity();
+        let open = || {
+            LocalObjectStore::open_block_device_writable_existing(
+                &image,
+                block_options(raw_span::TARGET),
+                id,
+            )
+        };
+        let mut owner = open().unwrap();
+        let held = ObjectKey::from_name(b"held even after a retirement record");
+        let collected = ObjectKey::from_name(b"retired then republished");
+        let not_retired = ObjectKey::from_name(b"a normal delete is not retirement");
+        let put = |owner: &mut LocalObjectStore, key, bytes: &[u8]| {
+            owner.put(key, bytes).unwrap();
+            owner.location_of(key).unwrap()
+        };
+        let guard = put(&mut owner, held, b"protected exact bytes");
+        let old = put(&mut owner, collected, b"old copy");
+        let ordinary = put(&mut owner, not_retired, b"old ordinary copy");
+        owner.delete_and_retire_raw_current(held).unwrap();
+        owner.delete_and_retire_raw_current(collected).unwrap();
+        owner.delete(not_retired).unwrap();
+        let new = put(&mut owner, collected, b"new copy");
+        owner.sync_strict_pool_authority().unwrap();
+        drop(owner);
+        let mut owner = open().unwrap();
+        assert_eq!(
+            owner.retired_raw_births,
+            BTreeSet::from([guard.sequence, old.sequence])
+        );
+        assert!(
+            owner
+                .compact_retaining(&[], &[guard])
+                .unwrap()
+                .raw_checkpoint_bytes
+                > 0
+        );
+        drop(owner);
+        let mut owner = open().unwrap();
+        assert_eq!(owner.retired_raw_births, BTreeSet::from([guard.sequence]));
+        assert!(owner
+            .version_locations_of(collected)
+            .iter()
+            .all(|l| *l == new));
+        assert_eq!(
+            owner.get_at_location(guard).unwrap(),
+            b"protected exact bytes"
+        );
+        assert_eq!(
+            owner.get_at_location(ordinary).unwrap(),
+            b"old ordinary copy"
+        );
+        assert_eq!(owner.get_at_location(new).unwrap(), b"new copy");
+        put(
+            &mut owner,
+            ObjectKey::from_name(b"successor progress"),
+            b"new",
+        );
+        assert!(
+            owner
+                .compact_retaining(&[], &[])
+                .unwrap()
+                .raw_checkpoint_bytes
+                > 0
+        );
+        drop(owner);
+        let owner = open().unwrap();
+        assert!(owner.retired_raw_births.is_empty());
+        assert!(owner.version_locations_of(held).is_empty());
+        assert_eq!(owner.get_at_location(new).unwrap(), b"new copy");
+    }
+
+    #[test]
     fn raw_checkpoint_reuses_ranges_for_several_device_capacities() {
         let dir = tempdir().unwrap();
         let image = create_block_image(&dir);

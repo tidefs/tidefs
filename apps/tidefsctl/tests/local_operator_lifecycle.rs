@@ -1796,6 +1796,126 @@ fn mounted_snapshot_holds_survive_owner_loss_until_explicit_release() {
     fs::remove_dir_all(work).unwrap();
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_retirement_omits_unlinked_payload_but_preserves_snapshot() {
+    use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap().keep();
+    let mut pool = Pool::new(&work, "retired-payload");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let guard = pool.mount.join("guard");
+    let extracted = work.join("snapshot-guard");
+    let victim = pool.mount.join("victim");
+    let checkpoint_dir = work.join("maintenance");
+    fs::create_dir(&checkpoint_dir).unwrap();
+    let mut payload = vec![0_u8; 1 << 20];
+    let mut word = 0xb55a_a51e_b451_0eff_u64;
+    for chunk in payload.chunks_exact_mut(8) {
+        word ^= word << 13;
+        word ^= word >> 7;
+        word ^= word << 17;
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+    let sync_root = || File::open(&pool.mount).unwrap().sync_all().unwrap();
+    fs::write(&guard, &payload).unwrap();
+    File::open(&guard).unwrap().sync_all().unwrap();
+    sync_root();
+    success(
+        ctl()
+            .args([
+                "snapshot",
+                "create",
+                &format!("{}/root@retained", pool.name),
+            ])
+            .output()
+            .unwrap(),
+    );
+    payload.iter_mut().for_each(|byte| *byte ^= 0x96);
+    fs::write(&victim, &payload).unwrap();
+    File::open(&victim).unwrap().sync_all().unwrap();
+    sync_root();
+    pool.export();
+    let inspect = |pool: &Pool<'_>| {
+        PoolRuntime::open_block_devices(
+            &checkpoint_dir,
+            std::slice::from_ref(&pool.member),
+            &pool.name,
+            PoolRedundancyPolicy::default(),
+            &StoreOptions::default(),
+        )
+        .unwrap()
+    };
+    let owner = inspect(&pool);
+    let raw = owner.pool().raw_primary_store();
+    let victim_locations = raw
+        .list_keys()
+        .into_iter()
+        .filter_map(|key| {
+            let location = raw.location_of(key)?;
+            let matches_victim = location.payload_len >= 64 << 10
+                && raw
+                    .get_at_location(location)
+                    .unwrap()
+                    .windows(4096)
+                    .any(|sample| sample == &payload[..4096]);
+            matches_victim.then_some(location)
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        !victim_locations.is_empty(),
+        "could not locate acknowledged file payload"
+    );
+    drop(owner);
+    pool.mount_again(&[]);
+    fs::remove_file(&victim).unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    pool.export();
+    let mut owner = inspect(&pool);
+    let protected = owner.canonical_root_object_keys().unwrap();
+    let report = owner.pool_mut().compact_retaining(&protected, &[]).unwrap();
+    assert!(report.raw_checkpoint_bytes > 0);
+    drop(owner);
+    let owner = inspect(&pool);
+    for location in victim_locations {
+        assert!(
+            !owner
+                .pool()
+                .raw_primary_store()
+                .version_locations_of(location.key)
+                .contains(&location),
+            "retired mounted payload remained in checkpoint: {location:?}"
+        );
+    }
+    drop(owner);
+    pool.mount_again(&["--read-only"]);
+    assert!(!victim.exists());
+    let expected = payload
+        .into_iter()
+        .map(|byte| byte ^ 0x96)
+        .collect::<Vec<_>>();
+    assert_eq!(fs::read(&guard).unwrap(), expected);
+    success(
+        ctl()
+            .args([
+                "snapshot",
+                "extract",
+                &format!("{}@retained", pool.name),
+                "guard",
+                "-o",
+            ])
+            .arg(&extracted)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fs::read(extracted).unwrap(), expected);
+    pool.export();
+    drop(pool);
+    fs::remove_dir_all(work).unwrap();
+}
+
 #[cfg(feature = "block-volume")]
 #[path = "local_operator_lifecycle/shared_space.rs"]
 mod shared_space;
