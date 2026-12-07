@@ -689,6 +689,35 @@ An unloaded sibling is no substitute for space for metadata and receipts on
 all required members. The gate remains refusal before accepting work that
 cannot finish, clean export, and exact readback on fresh import.
 
+`521927cc` plans immutable filesystem root objects and their canonical Pool
+checkpoint together. The raw-member regression refuses oversized publication
+without advancing the record frontier, reopens the predecessor, and publishes
+and reopens a fitting successor inside the existing payload reserve. All 42
+PoolRuntime tests passed on the landed commit. On two ordinary FUSE runs with
+paired 64 MiB Linux loop members, the landed build recovered all 95 and 108
+file-and-directory-synced MiB. At 108 MiB the next write returned `ENOSPC`
+and both exports were clean; at 95 MiB the next write was accepted, file sync
+returned `ENOSPC`, and export refused until owner loss. The commit reserve
+at publication does not yet reserve the earlier file writeback.
+
+`6e9f6e7b` stops advertising ordinary append capacity when a raw authority
+member cannot fit one new placement receipt. A two-member fixture previously
+advertised 1,502,478 bytes even though the next single-object batch refused;
+it now reports zero, leaves both member frontiers unchanged and reopens the
+prior object exactly. On the exact landed release CLI, three ordinary FUSE
+runs on paired 64 MiB Linux loop members returned `ENOSPC` on the next
+write after 85, 90 and 107 MiB of file-and-directory-synced data. Live
+integrity, both exports and every byte after read-only reopen passed. Named
+ublk refused overwrite 60 on write, recovered the last flushed page and its
+guard after owner loss, and exported. The two-pool same-size recovery control
+also passed. These are Linux carrier results, not power cuts.
+
+Session six still owns the append-utilization gap: under the same FUSE
+workload one authority tail ran out while the sibling had space, and the
+usable total varied by 22 MiB. Keep strict receipt copies and the commit
+reserve; balance fresh payload placement using the member append credit.
+This does not claim whole-transaction admission or physical window reuse.
+
 **Taken — session three:** make space reuse repeatable on ordinary raw Pool
 members under the shared Pool commit. The first target is a fixed live set
 with an old snapshot on a small real member: keep overwriting through several
@@ -845,16 +874,6 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 | #2780 | Measure load and durable staging for sparse 4 KiB writes on named ublk; avoid whole old-chunk amplification. |
 
 
-`521927cc` plans immutable filesystem root objects and their canonical Pool
-checkpoint together. The raw-member regression refuses oversized publication
-without advancing the record frontier, reopens the predecessor, and publishes
-and reopens a fitting successor inside the existing payload reserve. All 42
-PoolRuntime tests passed on the landed commit. On two ordinary FUSE runs with
-paired 64 MiB Linux loop members, the landed build recovered all 95 and 108
-file-and-directory-synced MiB. At 108 MiB the next write returned `ENOSPC`
-and both exports were clean; at 95 MiB the next write was accepted, file sync
-returned `ENOSPC`, and export refused until owner loss. The commit reserve
-at publication does not yet reserve the earlier file writeback.
 
 ### Cluster custody, operator services and recovery
 
