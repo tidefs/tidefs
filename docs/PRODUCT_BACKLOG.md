@@ -1293,12 +1293,21 @@ and the sink must not publish a partial block if recall, a mismatched frame,
 or a failed transfer interrupts it. This slice does not change the stored
 Pool format, voter provisioning, writer attachment, or ordinary ublk reads.
 
-**Taken — session nine (within #2719):** wire the installed canonical RDMA
-reader and frame source, including read-only peer enrollment. Serve source
-bytes from the voter process that already owns the applied Pool, under a
-separate source-holder grant. Reuse managed ublk descriptor custody for the
-sink. Do not change writer configuration, voter persistence, or ordinary
-ublk I/O and do not install an inline/TCP payload selector for canonical reads.
+The Linux CLI wiring landed in `7fe959878`, with the private KVM/RXE runner
+in `7dd235805`. The pre-publication smoke built the full CLI from `e27a7eb61`
+(SHA-256 `014756e716f84ff21905798939170ab759e4badc87dd86eab4a2720c02142ab7`).
+It wrote and flushed eight blocks, cut all three voter kernels, refused a
+lone-voter attach, then recovered every byte via read-only ublk. The link saw
+384 forward and 24 reverse RoCEv2 packets; reader and source both committed a
+return. The runner was staged on sparse tmpfs with its space preflight adjusted
+for eight blocks. This was not a release package, the 1,024-block gate, a
+writer-initiated recall, or RNIC hardware qualification.
+
+**Taken — session nine (within #2719):** cut the cold canonical RDMA peer link
+in the integrated CLI runner. Keep quorum traffic alive and distinguish a
+bounded refusal with no delivered bytes from device teardown, matched CQ drain
+and a committed return. This does not claim successor writer admission,
+voter persistence changes, or physical RNIC coverage.
 
 ### Unreleased cutover and removal of unused paths
 
