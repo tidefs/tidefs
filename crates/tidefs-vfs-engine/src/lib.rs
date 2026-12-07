@@ -984,7 +984,9 @@ pub trait VfsEngine {
     /// A carrier may support fewer operations than the local engine. Do not
     /// execute part of an unsupported combination. Mode 0 may extend the file;
     /// KEEP_SIZE alone reserves space without changing its size.
-    /// Errors include `EBADF`, `ENOSPC`, `EOPNOTSUPP` and `EINVAL`.
+    /// An empty length or negative signed argument returns `EINVAL`; an
+    /// otherwise valid range ending past `i64::MAX` returns `EFBIG`.
+    /// Other errors include `EBADF`, `ENOSPC`, and `EOPNOTSUPP`.
     /// Corresponds to §6.7.
     fn fallocate(
         &self,
@@ -3627,16 +3629,15 @@ mod tests {
         ) -> Result<(), Errno> {
             let mut state = self.state.borrow_mut();
             let live = Self::live_handle(&state, fh)?;
-            if !Self::can_write(live.open_flags) {
-                return Err(Errno::EBADF);
-            }
-
-            use tidefs_types_vfs_core::FallocateOperation as Op;
+            use tidefs_types_vfs_core::{FallocateOperation as Op, FallocateRange};
+            let range = FallocateRange::new(offset, length)?;
             if matches!(Op::from_mode(mode)?, Op::Collapse | Op::Insert) {
                 return Err(Errno::EOPNOTSUPP);
             }
-
-            let end = offset.checked_add(length).ok_or(Errno::EINVAL)?;
+            if !Self::can_write(live.open_flags) {
+                return Err(Errno::EBADF);
+            }
+            let end = range.checked_end()?;
             let offset = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
             let end = usize::try_from(end).map_err(|_| Errno::EINVAL)?;
             let (attr, stored_data, _) =

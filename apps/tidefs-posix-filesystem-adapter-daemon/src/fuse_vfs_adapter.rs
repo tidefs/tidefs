@@ -7660,6 +7660,7 @@ impl FuseVfsAdapter {
     ) -> Result<(), Errno> {
         use tidefs_types_vfs_core::FallocateOperation as Op;
         let diagnostic = fuse_op_diagnostics_enabled();
+        let range = tidefs_types_vfs_core::FallocateRange::new(offset, length)?;
         let op = Op::from_mode(mode)?;
         // Linux FUSE does not forward these two otherwise valid operations.
         if matches!(op, Op::Collapse | Op::Insert) {
@@ -7681,6 +7682,7 @@ impl FuseVfsAdapter {
         if op == Op::Punch {
             enforce_append_only_write_guard(raw_flags, false)?;
         }
+        let end = range.checked_end()?;
         let engine_start = std::time::Instant::now();
         let is_hole_or_zero = matches!(op, Op::Punch | Op::Zero { .. });
         let old_size = attr.posix.size;
@@ -7732,7 +7734,6 @@ impl FuseVfsAdapter {
                 }
                 self.invalidate_caches_after_engine_data_mutation(ino, offset, length);
             } else if op == Op::Allocate {
-                let end = offset.saturating_add(length);
                 if end > old_size {
                     self.invalidate_caches_after_engine_data_mutation(
                         ino,
@@ -18525,7 +18526,7 @@ mod tests {
     }
 
     #[test]
-    fn vfs_adapter_dispatch_fallocate_zero_length_noop() {
+    fn vfs_adapter_dispatch_fallocate_rejects_empty_range() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();
         let (inode, adapter_fh, _) = create_adapter_file_handle(
@@ -18535,12 +18536,11 @@ mod tests {
             libc::O_RDWR as u32,
         );
 
-        // Zero-length fallocate is a no-op.
         assert_eq!(
             fixture
                 .adapter
                 .dispatch_fallocate_file(&ctx, inode.get(), adapter_fh, 0, 0, 0,),
-            Ok(())
+            Err(Errno::EINVAL)
         );
     }
 

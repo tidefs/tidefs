@@ -258,33 +258,15 @@ pub fn classify_fallocate_mode(mode: i32) -> Result<FallocateMode, c_int> {
 // validate_fallocate_bounds
 // ---------------------------------------------------------------------------
 
-/// Validate offset and length for a fallocate operation against filesystem
-/// limits.
-///
-/// # Returns
-///
-/// `Ok(())` when offset and length are within acceptable bounds.
-///
-/// `Err(EINVAL)` when offset or length is negative, or the range would
-/// overflow `u64`.
-///
-/// `Err(EFBIG)` when offset exceeds [`MAX_FALLOCATE_OFFSET`] or length
-/// exceeds [`MAX_FALLOCATE_LENGTH`].
+/// Return the nonnegative offset and positive length, provided the exclusive
+/// end fits a signed `loff_t`. Invalid scalars return `EINVAL`; a valid pair
+/// whose sum exceeds the ABI limit returns `EFBIG`.
 #[inline]
 pub fn validate_fallocate_bounds(offset: i64, length: i64) -> Result<(u64, u64), c_int> {
-    if offset < 0 || length < 0 {
-        return Err(libc::EINVAL);
-    }
-    let off = offset as u64;
-    let len = length as u64;
-    if off > MAX_FALLOCATE_OFFSET {
-        return Err(libc::EFBIG);
-    }
-    if len > MAX_FALLOCATE_LENGTH {
-        return Err(libc::EFBIG);
-    }
-    // Check for u64 overflow: offset + length
-    off.checked_add(len).ok_or(libc::EFBIG)?;
+    let (off, len) = (offset as u64, length as u64);
+    tidefs_types_vfs_core::FallocateRange::new(off, len)
+        .and_then(|r| r.checked_end())
+        .map_err(|errno| i32::from(errno.0))?;
     Ok((off, len))
 }
 
@@ -329,14 +311,9 @@ pub fn validate_fallocate_mode_requirements(
             }
             Ok(())
         }
-        FallocateMode::PunchHole => {
-            // Zero-length punch is a no-op (allowed).
-            Ok(())
-        }
-        FallocateMode::Allocate { .. } => {
-            // Any offset and length are acceptable for plain allocation.
-            Ok(())
-        }
+        // A nonempty range was checked by validate_fallocate_bounds. Neither
+        // operation imposes any additional alignment requirement here.
+        FallocateMode::PunchHole | FallocateMode::Allocate { .. } => Ok(()),
     }
 }
 
@@ -631,8 +608,13 @@ mod tests {
     }
 
     #[test]
-    fn bounds_zero_length_ok() {
-        assert_eq!(validate_fallocate_bounds(0, 0), Ok((0, 0)));
+    fn bounds_empty_and_signed_end() {
+        assert_eq!(validate_fallocate_bounds(0, 0), Err(libc::EINVAL));
+        assert_eq!(
+            validate_fallocate_bounds(i64::MAX - 1, 1),
+            Ok(((i64::MAX - 1) as u64, 1))
+        );
+        assert_eq!(validate_fallocate_bounds(i64::MAX, 1), Err(libc::EFBIG));
     }
 
     #[test]

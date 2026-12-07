@@ -39,6 +39,12 @@ and insert as separate operations; the Linux FUSE adapter does not expose them.
 See the [mode admission model](../../proofs/mount-admission/FallocateAdmission.v)
 and the [descriptor and file-state tests](tests/fallocate_punch_hole_integration.rs).
 
+On a regular file, a negative offset or nonpositive length returns `EINVAL`,
+including for a read-only descriptor. For an otherwise admissible request,
+an exclusive end beyond `i64::MAX` returns `EFBIG`. These errors leave the
+file unchanged. The [range model](../../proofs/mount-admission/FallocateRange.v)
+checks the signed ABI limit, not the filesystem’s maximum file size.
+
 ## Range copies
 
 `copy_file_range` returns `EBADF` if the destination descriptor has `O_APPEND`,

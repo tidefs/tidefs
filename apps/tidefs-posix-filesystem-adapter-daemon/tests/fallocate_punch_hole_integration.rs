@@ -526,6 +526,41 @@ fn rejected_modes() -> [i32; 7] {
     [P, P | Z, K | P | C, K | C, I | Z, K | P | Z, 0x80]
 }
 
+// Compare identical failures through the syscall and engine. Both descriptors
+// are valid and refer to the same regular file on a writable filesystem.
+fn check_rejected_ranges(mut check: impl FnMut(bool, i32, i64, i64, i32)) {
+    let punch = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
+    for writable in [false, true] {
+        for mode in [
+            0,
+            libc::FALLOC_FL_KEEP_SIZE,
+            punch,
+            libc::FALLOC_FL_COLLAPSE_RANGE,
+            libc::FALLOC_FL_ZERO_RANGE,
+            libc::FALLOC_FL_ZERO_RANGE | libc::FALLOC_FL_KEEP_SIZE,
+            libc::FALLOC_FL_INSERT_RANGE,
+            0x80,
+        ] {
+            for off in [0, 4096, LEN as i64 + 4096] {
+                check(writable, mode, off, 0, libc::EINVAL);
+            }
+        }
+        for mode in [punch, 0x80] {
+            check(writable, mode, -1, 1, libc::EINVAL);
+            check(writable, mode, 0, -1, libc::EINVAL);
+        }
+        // Unsupported mode and read-only access precede the end-limit check.
+        check(writable, 0x80, i64::MAX, 1, libc::EOPNOTSUPP);
+        check(
+            writable,
+            punch,
+            i64::MAX,
+            1,
+            if writable { libc::EFBIG } else { libc::EBADF },
+        );
+    }
+}
+
 fn check_admission(path: &Path) {
     use std::os::unix::fs::MetadataExt;
     let data = vec![0x5a; LEN];
@@ -545,6 +580,15 @@ fn check_admission(path: &Path) {
         )
     };
     let before = state();
+    check_rejected_ranges(|writable, mode, off, len, errno| {
+        let file = if writable { &writer } else { &reader };
+        let err = do_fallocate(file.as_raw_fd(), mode, off, len).unwrap_err();
+        assert_eq!(
+            err.raw_os_error(),
+            Some(errno),
+            "range ({off},{len}) mode {mode:#x} writable={writable}"
+        );
+    });
     for mode in rejected_modes() {
         let err = do_fallocate(writer.as_raw_fd(), mode, 4096, 4096).unwrap_err();
         assert_eq!(err.raw_os_error(), Some(libc::EOPNOTSUPP), "mode {mode:#x}");
@@ -599,6 +643,14 @@ fn fallocate_admission_local_engine() {
         .unwrap();
     let stat = || engine.getattr(a.inode_id, Some(&r), &ctx).unwrap().posix;
     let before = stat();
+    check_rejected_ranges(|writable, mode, off, len, errno| {
+        let handle = if writable { &w } else { &r };
+        assert_eq!(
+            engine.fallocate(handle, mode as u32, off as u64, len as u64, &ctx),
+            Err(Errno(errno as u16)),
+            "range ({off},{len}) mode {mode:#x} writable={writable}"
+        );
+    });
     for mode in rejected_modes() {
         assert_eq!(
             engine.fallocate(&w, mode as u32, 4096, 4096, &ctx),

@@ -715,6 +715,36 @@ impl FallocateOperation {
     }
 }
 
+/// Linux fallocate scalar arguments, before checking the filesystem's size limit.
+/// The VFS transports signed `loff_t` bit patterns in unsigned fields.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FallocateRange {
+    offset: u64,
+    length: u64,
+}
+
+impl FallocateRange {
+    /// Reject negative arguments and empty requests before decoding the mode.
+    pub const fn new(offset: u64, length: u64) -> Result<Self, Errno> {
+        if offset > i64::MAX as u64 || length == 0 || length > i64::MAX as u64 {
+            Err(Errno::EINVAL)
+        } else {
+            Ok(Self { offset, length })
+        }
+    }
+
+    /// Check the exclusive end after mode and descriptor admission. Each
+    /// scalar fits in a signed word, so their sum cannot overflow `u64`.
+    pub const fn checked_end(self) -> Result<u64, Errno> {
+        let end = self.offset + self.length;
+        if end > i64::MAX as u64 {
+            Err(Errno::EFBIG)
+        } else {
+            Ok(end)
+        }
+    }
+}
+
 /// POSIX projection shape over [].
 ///
 /// Design rule Rule 4: , , , and the remaining POSIX

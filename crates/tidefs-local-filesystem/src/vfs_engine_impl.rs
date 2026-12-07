@@ -7725,18 +7725,16 @@ impl VfsEngine for VfsLocalFileSystem {
         use tidefs_types_vfs_core::FallocateOperation as Op;
         self.ensure_writable()?;
         let live = self.validate_file_handle(fh)?;
+        let range = tidefs_types_vfs_core::FallocateRange::new(offset, length)?;
         let op = Op::from_mode(mode)?;
         if live.enforce_access_mode && !open_flags_allow_write(live.open_flags) {
             return Err(Errno::EBADF);
         }
+        let end = range.checked_end()?;
         let inode = live.inode_id;
         let mut fs = self.fs.borrow_mut();
         let timestamp = match op {
             Op::Allocate => {
-                if length == 0 {
-                    return Ok(());
-                }
-                offset.checked_add(length).ok_or(Errno::EINVAL)?;
                 fs.fallocate_file_by_inode(inode, offset, length)
                     .map_err(|e| map_errno(&e))?;
                 TimestampUpdate::Write
@@ -7752,8 +7750,7 @@ impl VfsEngine for VfsLocalFileSystem {
                 TimestampUpdate::Write
             }
             Op::Zero { keep_size } => {
-                if !keep_size && length > 0 {
-                    let end = offset.checked_add(length).ok_or(Errno::EINVAL)?;
+                if !keep_size {
                     if end > fs.get_inode_by_id(inode).ok_or(Errno::ENOENT)?.size {
                         fs.truncate_file_by_inode(inode, end)
                             .map_err(|e| map_errno(&e))?;
@@ -19015,7 +19012,7 @@ mod tests {
     }
 
     #[test]
-    fn fallocate_collapse_range_zero_length_is_noop() {
+    fn fallocate_collapse_range_rejects_zero_length() {
         let (engine, _td) = temp_fs();
         let root = engine.get_root_inode(&ctx()).unwrap();
         let (_attr, fh) = engine
@@ -19025,9 +19022,10 @@ mod tests {
         engine.write(&fh, 0, b"data", &ctx()).unwrap();
         engine.flush(&fh, &ctx()).unwrap();
 
-        engine
-            .fallocate(&fh, FALLOC_FL_COLLAPSE_RANGE, 0, 0, &ctx())
-            .unwrap();
+        assert_eq!(
+            engine.fallocate(&fh, FALLOC_FL_COLLAPSE_RANGE, 0, 0, &ctx()),
+            Err(Errno::EINVAL)
+        );
 
         let attr = engine.getattr(fh.inode_id, Some(&fh), &ctx()).unwrap();
         assert_eq!(attr.posix.size, 4);
@@ -19058,7 +19056,7 @@ mod tests {
     }
 
     #[test]
-    fn fallocate_insert_range_zero_length_is_noop() {
+    fn fallocate_insert_range_rejects_zero_length() {
         let (engine, _td) = temp_fs();
         let root = engine.get_root_inode(&ctx()).unwrap();
         let (_attr, fh) = engine
@@ -19068,9 +19066,10 @@ mod tests {
         engine.write(&fh, 0, b"data", &ctx()).unwrap();
         engine.flush(&fh, &ctx()).unwrap();
 
-        engine
-            .fallocate(&fh, FALLOC_FL_INSERT_RANGE, 2, 0, &ctx())
-            .unwrap();
+        assert_eq!(
+            engine.fallocate(&fh, FALLOC_FL_INSERT_RANGE, 2, 0, &ctx()),
+            Err(Errno::EINVAL)
+        );
 
         let attr = engine.getattr(fh.inode_id, Some(&fh), &ctx()).unwrap();
         assert_eq!(attr.posix.size, 4);
