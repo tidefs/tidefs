@@ -1629,6 +1629,29 @@ longer updates the private raw commit group. The shared Pool still persists
 and verifies the exact payload before writing its selecting receipt. Neither
 carrier selects a root.
 
+
+The exact release build at `53b98d20` (CLI SHA-256
+`426c4e8954095fe8143a5d153a5c2bf42bf5608d32c6181f61411dd511c74904`)
+passed both Linux 7.0.0-44 VM crash suites and all 55 fault-enabled Runtime
+tests. Three named ublk tests passed: idle close in 352 ms, recovery of two
+same-size Pools without crossing devices, and `ENOSPC` on write 504 of an
+8 MiB Pool. The last flushed data and the independent guard survived killing
+the owner. These are VM and process cuts, not physical power loss.
+
+On an identical parent/candidate pair (`f7c8ca21` and `c6a860ab`), alternating
+160 direct durable 4 KiB overwrites per arm reduced the backing flushes from
+1,600 to 1,280 and 512-byte sectors written from 13,384 to 11,960. The
+candidate reached 66.4–73.0 ops/s and 20.27–22.51 ms p95, versus 55.4–61.8
+ops/s and 25.40–28.62 ms p95 on its parent. All arms reopened exactly.
+
+On the exact landed build, the same workload in TideFS/OpenZFS/OpenZFS/TideFS
+order reached 97.3–97.8 ops/s at 14.44–14.75 ms p95 versus 488.5–495.2 ops/s at
+3.86–4.09 ms p95 for the OpenZFS zvol (`sync=standard`, 4 KiB blocks, no
+compression). TideFS completed eight backing flushes per overwrite; OpenZFS
+completed 162 flushes per 160 overwrites. Both used the same Linux guest and
+loop device and verified all overwritten pages and a guard after reopen.
+The throughput target is still unmet.
+
 At `5b19f6a8`, two paired runs on Linux 7.0.0-44 measured 160 direct 4 KiB
 overwrites each, one `fsync` after every write. Both used fresh 64 MiB block
 devices, backed by equivalent 1 GiB files on the same host and loop device.
