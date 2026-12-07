@@ -323,9 +323,18 @@ exhaustion test returned `ENOSPC`, then exported and reopened with all 97 MiB
 of acknowledged files intact. Both ordinary ublk recovery tests passed,
 including exact recovery of the last flushed page and its guard after owner
 loss. These tests do not cut kernel or device power. A span is not free just
-because it sealed. The next step is a durable placement/extent selector
-outside the spans it can retire, so recovery need not follow seals through
-reused space.
+because it sealed.
+
+`9cf9edfc` selects ordinary raw member spans from two fixed sectors. Both
+sectors must name the successor before new writes enter it; a writable
+owner repairs a missing or stale copy before appending, and read-only open
+never repairs it. On `119cc1b9`, replay ignored damaged old terminators,
+rejected an unpublished descriptor, recovered from one surviving current
+copy, and refused corruption in a selected descriptor. Mounted FUSE
+snapshot and accounting recovery and both named ublk recovery tests passed.
+The descriptor chain still names every old span. Relocate a selected span
+out of place and publish a new range map before exposing any retired space
+to the writer. Old development raw media are not migrated.
 
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
