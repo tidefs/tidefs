@@ -135,7 +135,7 @@ struct Volume {
 // keep, stage or unmap, and whether a successor root is necessary.
 #[derive(Clone, Copy)]
 enum VolumeUpdate<'a> {
-    Write(&'a [u8]),
+    Write { data: &'a [u8], reclaim: bool },
     Zero(usize),
     Discard(usize),
 }
@@ -1276,7 +1276,14 @@ impl LocalPool {
         offset: u64,
         data: &[u8],
     ) -> Result<RootStamp, Error> {
-        self.update_volume(id, offset, VolumeUpdate::Write(data))
+        self.update_volume(
+            id,
+            offset,
+            VolumeUpdate::Write {
+                data,
+                reclaim: false,
+            },
+        )
     }
     /// Clear a logical range. A verified no-change discard spends no append
     /// space. Unmapping does not free frames from this append-only member.
@@ -1300,7 +1307,7 @@ impl LocalPool {
         };
         let capacity = held.capacity;
         let len = match update {
-            VolumeUpdate::Write(data) => data.len(),
+            VolumeUpdate::Write { data, .. } => data.len(),
             VolumeUpdate::Zero(len) | VolumeUpdate::Discard(len) => len,
         };
         let zero_write = matches!(update, VolumeUpdate::Zero(_));
@@ -1352,7 +1359,7 @@ impl LocalPool {
             let i = (pos - offset) as usize;
             let window = &mut bytes[within..within + take];
             let same = match update {
-                VolumeUpdate::Write(data) => {
+                VolumeUpdate::Write { data, .. } => {
                     let input = &data[i..i + take];
                     let same = window == input;
                     if !same {
@@ -1389,7 +1396,11 @@ impl LocalPool {
         // publishes the map, catalog and allocator before returning success.
         let map = MapEdit::plan(v, updates.iter().map(|(ordinal, _)| *ordinal), first..=last);
         let frames = updates.len() + map.frames() + 2;
-        self.reserve_marked(frames as u64, retained)?;
+        if matches!(update, VolumeUpdate::Write { reclaim: true, .. }) {
+            self.reserve_block_write(frames as u64, retained)?;
+        } else {
+            self.reserve_marked(frames as u64, retained)?;
+        }
         let pool = self.member.member.identity.pool;
         let layout = self.member.member.layout;
         let lifecycle = self.member.head.expect("initialized pool").1.lifecycle;
@@ -1724,6 +1735,17 @@ impl AttachedVolume {
     }
     pub fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<RootStamp, Error> {
         self.owner.write_volume(self.id, offset, bytes)
+    }
+    /// A host block write may reclaim a bounded set of slots before staging.
+    pub fn write_with_reclaim(&mut self, offset: u64, data: &[u8]) -> Result<RootStamp, Error> {
+        self.owner.update_volume(
+            self.id,
+            offset,
+            VolumeUpdate::Write {
+                data,
+                reclaim: true,
+            },
+        )
     }
     /// Write zeroes without turning a mapped chunk into a hole. Already absent
     /// chunks stay absent; as with an ordinary write, a nonempty request commits.

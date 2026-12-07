@@ -199,7 +199,9 @@ impl BlockVolumeStorageBackend for CanonicalVolumeBackend {
         size: usize,
     ) -> Result<BackendWriteResult, BackendError> {
         let off = self.offset(start, payload.len(), size)?;
-        self.writer()?.write(off, payload).map_err(data_error)?;
+        self.writer()?
+            .write_with_reclaim(off, payload)
+            .map_err(data_error)?;
         Ok(BackendWriteResult {
             completion_class: BlockVolumeCompletionClass::Completed,
         })

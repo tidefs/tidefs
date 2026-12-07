@@ -17,6 +17,8 @@ use tidefs_background_scheduler::{
     TickReport,
 };
 const TARGET: u16 = 64;
+// One in-memory pass over occupied-prefix addresses; no scheduling or I/O.
+const FOREGROUND_LIMIT: usize = 256;
 const BUDGET: ServiceBudget = ServiceBudget {
     max_items: 16,
     max_bytes: 0,
@@ -257,6 +259,47 @@ pub(super) struct Pressure {
     compact: Option<(Cut, bool, u8)>,
 }
 impl LocalPool {
+    pub(super) fn reserve_block_write(
+        &mut self,
+        frames: u64,
+        retained: Option<Retained>,
+    ) -> Result<(), Error> {
+        let result = self.reserve(frames);
+        let (Err(Error::NoSpace), Some(retained)) = (&result, retained) else {
+            return result;
+        };
+        // A grant replaces the old list, so cover the full append deficit,
+        // not just the deficit left after counting existing recycled slots.
+        let suffix = (self.member.member.layout.backup() - self.member.next) / BLOCK;
+        let needed = frames.saturating_sub(suffix);
+        if self.format() == MemberFormat::Reclaimable
+            && needed <= FOREGROUND_LIMIT as u64
+            && self.pressure.as_ref().is_some_and(|p| !p.progress.paused)
+        {
+            let mut scan = SlotScan::capture(self, retained, needed as u16)?;
+            if scan.valid(self)? {
+                let mut examined = 0;
+                while examined < FOREGROUND_LIMIT && !scan.complete() {
+                    scan.advance();
+                    examined += 1;
+                }
+                let progress = &mut self.pressure.as_mut().expect("same owner lock").progress;
+                progress.slots_examined = progress.slots_examined.saturating_add(examined as u64);
+                if scan.slots.len() == usize::from(scan.target) {
+                    scan.install(self)?;
+                    let link = self.pressure.as_mut().expect("same owner lock");
+                    link.pending = None;
+                    link.progress.state = NodeReclaimState::Complete;
+                    return self.reserve(frames);
+                }
+            }
+            self.request_reclaim(scan.retained)?;
+        } else {
+            self.request_reclaim(retained)?;
+        }
+        result
+    }
+
     pub(super) fn request_reclaim(&mut self, retained: Retained) -> Result<(), Error> {
         let cut = Cut::current(self)?;
         let Some(link) = &self.pressure else {

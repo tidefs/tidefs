@@ -151,15 +151,20 @@ does not rewind the append frontier. Unknown I/O or Join completion fences the
 writer. This step reuses fixed-size member slots; it does not shrink the member
 file or extend its address space.
 
-On a reclaimable canonical block export, a preflight space refusal now wakes a
-node-local background job. **The write still fails with ENOSPC.** Only a new
-client request can commit. The job takes the retained-address set from the
-failed transaction’s ordinary verified walk and scans at most 16 candidate
-addresses per dispatch, aiming for up to 64 free slots. The scan does no disk
-I/O. That budget does not bound the foreground verification walk or host I/O
-latency. There is one pending scan and one wake per writer; repeated requests
-at the same cut do not queue more work. Append-only and read-only exports do not
-start this job.
+For a local software ublk write on a reclaimable member, a reservation that
+cannot fit first checks up to 256 prefix addresses in memory under the same
+exclusive owner. It uses the transaction's freshly verified retained set and
+open-file pins. It installs a grant only if it finds enough slots for the full
+reservation. Nothing has been staged at that point. A paused job does not run
+this pass. The pass does not read media or wait for the background job.
+
+If the pass cannot supply the entire reservation, the write still returns
+`ENOSPC` and wakes the existing background job. That job also handles other
+preflight space refusals. It checks at most 16 candidate addresses per dispatch,
+aiming for up to 64 free slots. Only a new client request can commit after a
+refusal. Neither budget bounds the verified walk or host I/O latency. Repeated
+requests at the same cut do not queue more work. Append-only and read-only
+exports do not start the job.
 
 Before installing a complete scan, the writer checks the exact incarnation,
 root, append frontier, open-file serial, and that no slot has been spent at the
@@ -174,7 +179,7 @@ the same member at the same socket path invalidates the old instance ID. The
 endpoint accepts only a peer with the server’s effective UID. Use `--json`
 for machine-readable output; the ordinary report is text.
 
-Pause stops new scan dispatches. Cancel discards a provisional scan and leaves
+Pause stops new foreground scans and background dispatches. Cancel discards a provisional scan and leaves
 the job paused; it does not revoke slots the writer has already verified. A
 failed foreground request stays failed. After resume, retry it explicitly.
 A busy writer refuses a control request rather than delaying I/O. Status on
