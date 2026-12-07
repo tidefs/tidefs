@@ -21,7 +21,6 @@ pub mod integrity_verifier;
 #[cfg(any(feature = "distributed-repair", test))]
 pub mod multi_node_scrub;
 pub mod object_scanner;
-pub mod rate_limiter;
 #[cfg(any(feature = "distributed-repair", test))]
 pub mod repair_scheduling;
 #[cfg(any(feature = "distributed-repair", test))]

@@ -102,7 +102,6 @@ types:
 | `repair_scheduling` | Bridge between scrub findings and prioritized repair dispatch |
 | `object_scanner` | Abstract object traversal for scrub workers |
 | `integrity_verifier` | Per-object BLAKE3 integrity verification |
-| `rate_limiter` | I/O rate limiting for background scrub |
 | `scheduler` | Scrub scheduling policy |
 | `detector` | Segment-level corruption detection |
 | `scrub_ledger` | Record-level scrub outcome logging |
