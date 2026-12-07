@@ -1219,9 +1219,8 @@ ublk I/O and do not install an inline/TCP payload selector for canonical reads.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused directory-backed segment scanner
-from `tidefs-pool-scan`. Keep device discovery, label scanning, Pool import,
-and mounted scrub unchanged.
+Removed the unused directory-backed segment scanner from `tidefs-pool-scan`.
+Device discovery, label scanning, Pool import, and mounted scrub are unchanged.
 
 Removed the unused block adapter range validator. The ublk control runtime
 still performs its own range validation and completion handling.

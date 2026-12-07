@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Pool device scanner and integrity verification.
+//! Pool device discovery and label scanning.
 //!
 //! This crate provides:
 //! - Device enumeration and classification (via /sys/block)
@@ -7,9 +7,6 @@
 //! - Segment table enumeration from device system areas
 //! - Committed-root discovery for crash-consistent recovery points
 //! - Pool assembly from labelled devices
-//! - [`scanner::SegmentScanner`]: segment-level integrity verification
-//!   with BLAKE3-256 record checksums, suspect tracking, and pooled
-//!   health reporting via [`scanner::PoolScanReport`].
 //! - Device removal planning with evacuation and redundancy checks
 //!
 //! Pool import/export behavior is summarized by
@@ -58,7 +55,6 @@ use tidefs_types_pool_label_core::{
 
 #[cfg(any(feature = "distributed-repair", test))]
 pub mod device_removal;
-pub mod scanner;
 #[cfg(any(feature = "distributed-repair", test))]
 pub use device_removal::{
     build_object_placements, check_removal_redundancy, run_device_removal,

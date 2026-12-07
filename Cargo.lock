@@ -3425,7 +3425,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
- "tidefs-local-object-store",
  "tidefs-membership-epoch",
  "tidefs-replication-model",
  "tidefs-types-pool-label-core",
