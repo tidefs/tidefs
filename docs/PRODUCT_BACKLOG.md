@@ -12,6 +12,23 @@ The [README product contract](../README.md#product-contract) defines the product
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+## Operator acceptance
+
+The [README Product Contract](../README.md#product-contract) defines the product.
+Start with the complete local FUSE journey, then local block and the clustered
+modes. Run each journey with a release build on the exact shipped revision.
+Record revision, carrier and devices, measured outcome, and reference timings.
+Mark an unrun or skipped check as unverified. A proof establishes its model;
+it does not establish kernel, media, carrier, or performance behavior.
+
+| Journey | Real carrier | What passes |
+| --- | --- | --- |
+| Install and take ownership | Packaged tools on a clean Linux host; `tidefsctl` and real member devices | Discover and admit intended media, refuse conflicting ownership and wrong devices, report actual state, export and reimport without losing access. |
+| Local filesystem | Ordinary `tidefsctl` FUSE mount | Create a Pool and root/named filesystem; exercise file, directory, mmap and namespace operations with documented barriers. Crash, reopen and compare data and metadata. Verify snapshot read/restore, accounting, reclaim, scrub, busy export and clean shutdown. Run timed xfstests and source-tree extraction/readback against the references in the Product Contract. |
+| Local block | Named volume exported to Linux ublk | Exercise concurrent volumes, open/busy detach, flush/FUA, resize and discard. Restart and verify acknowledged sectors, stale and current incarnations, snapshot/restore, and bounded space on sustained overwrites. Compare durable throughput and tail latency with OpenZFS. |
+| Clustered filesystem and block | Real owners and clients on independent Linux guests; qualify each carrier separately | Establish membership, transfer authority with fencing, refuse stale writers, lose a device/peer or quorum and regain service with exact acknowledged data and truthful status. Verify sustained workload and required transport on the relevant mode. |
+| Package and release | Exact GitHub `master` revision built and installed outside the development tree | Repeat required journeys and refusals with shipped artifacts. A fast-forward, isolated test, or passing mock alone is not release acceptance. |
+
 ## Work carried forward
 
 Each row names a concrete concern to check against current `master` before doing it again. Some source branches already contain a candidate or part of the fix; no row asserts a current failure solely from historical reports.
@@ -23,21 +40,21 @@ Each row names a concrete concern to check against current `master` before doing
 | #2644 | Batch durable content receipts; verify the ordinary mounted sparse writeback path and unchanged generic/074 deadline. |
 | #2646 | Missing CLI in mounted crash tests must fail setup, never report a pass. |
 | #2647 | Exercise real O_TMPFILE through FUSE and verify orphan cleanup after a crash. |
-| #2686 | Make source-tree extraction, listing and warm reads usable on the ordinary local pool mount |
+| #2686 | Make source-tree extraction, listing and warm reads usable on the ordinary local pool mount. Extract, list and read a Linux source tree, export, reimport and verify hashes; compare against the same-host OpenZFS workload. Earlier archive/read times are not current-master results. |
 | #2693 | Document actual per-file fsync, directory fsync and explicit pool barriers; do not promise Linux syncfs dispatch on plain FUSE. |
 | #2695 | Preserve warm data pages across read-only opens on the exclusive local noatime mount |
 | #2697 | Remove per-file close serialization without losing mounted write errors or durability |
 | #2703 | Project local inode attributes from one lookup on the ordinary mount |
 | #2716 | Commit and reopen mounted trees whose authenticated transaction manifest exceeds one object |
 | #2720 | Raise the default mounted inode limit above a Linux source tree |
-| #2721 | Restore writable FUSE recovery and fsync after losing an unsynced symlink |
+| #2721 | Restore writable FUSE recovery and fsync after losing an unsynced symlink. Crash/reopen and new durable symlink verified on f90087c6; retain those checks in the combined run. |
 | #2722 | Avoid whole-tree logical capacity projection on every write to an uncapped local pool |
 | #2732 | Avoid whole-namespace quota lineage walks when no directory quotas exist |
-| #2733 | Avoid one member sync per retired intent object on mounted commit |
+| #2733 | Avoid one member sync per retired intent object on mounted commit. On f90087c6, create 65,536 stalled for 661 s (the whole 71,601-name crash/readback passed). Trace located per-entry intent barriers. Candidate 8dc1350e passed 77 intent-log tests and still needs the timed mounted run and recovery cuts on the combined head. |
 | #2736 | Resolve one mounted pathname component without cloning its live directory |
 | #2738 | Stop rebuilding mounted dirty-page indexes for each inode at export |
 | #2739 | Resolve committed extent-map ownership once per inode during mount recovery |
-| #2744 | Restore the adapter regression gate and verify mounted writeback data behavior |
+| #2744 | Restore the adapter regression gate and verify mounted writeback data behavior. Reported 36 adapter failures and a hang in a 950-test lane. Separate fixture lock lifetime from product errors; verify explicit writeback through mounted FUSE. |
 | #2746 | Avoid rebuilding page lifecycle indexes on automatic cache capacity eviction |
 | #2755 | Use a single exact barrier for immutable semantic roots before canonical publication |
 | #2759 | Use a real two-member local pool; distinguish allocator exhaustion from I/O failure and reconcile statvfs with physical admission. |
@@ -57,8 +74,8 @@ Each row names a concrete concern to check against current `master` before doing
 | #2745 | Keep protected local reclaim entries in place during foreground commit |
 | #2749 | Avoid two backing reads per small strict receipt record at Pool reopen |
 | #2751 | Avoid rebuilding an entire retained-object union for each foreground reclaim batch |
-| #2752 | Ordinary Pool export can hang waiting for FUSE receive after mount detaches |
-| #2753 | Scrub the selected committed root of an ordinary mounted filesystem |
+| #2752 | Ordinary Pool export can hang waiting for FUSE receive after mount detaches. Busy ordinary FUSE export was fixed on f90087c6. On a9e477e2, offline export removed the import lock of a still-serving snapshot. Candidate aa82dabc guards offline export and destroy; verify force cannot bypass it and the operator can unmount and reopen. |
+| #2753 | Scrub the selected committed root of an ordinary mounted filesystem. Shipped in a9e477e2 and verified on that exact build for the root and a named filesystem; recheck the combined build, including retained snapshot verification. |
 | #2757 | Run already-durable reclaim work off the mounted foreground commit path |
 | #2761 | Complete mounted reclaim batches with one compact B+tree rebuild |
 | #2764 | Ordinary mounted Pool refuses documented snapshot hold through its live owner |
@@ -68,7 +85,7 @@ Each row names a concrete concern to check against current `master` before doing
 
 | Origin | Carry-forward work |
 | --- | --- |
-| #2691 | Use actual ublk, equivalent durable 4 KiB writes and fresh paired throughput/p95 evidence; verify the working set does not exhaust space. |
+| #2691 | Use actual ublk, equivalent durable 4 KiB writes and fresh paired throughput/p95 evidence; verify the working set does not exhaust space. Earlier paired 4 KiB durable writes measured 114 ops/s TideFS vs 1,770 OpenZFS. Reproduce at equal durability; measure p95 and verify bytes after reopening. |
 | #2715 | Stop idle named ublk detach from spending the entire drain deadline |
 | #2731 | Canonical ublk detach can strand the disk when a Linux device probe is still active |
 | #2770 | One per-imported-pool transaction/TXG authority orders frontend mutations and pool metadata, with one durable prefix and replay path. |
