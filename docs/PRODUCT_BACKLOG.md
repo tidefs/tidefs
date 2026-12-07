@@ -14,11 +14,15 @@ Work in connected operator flows. Land scoped, tested commits on `master` by nor
 
 ## Operator acceptance
 
-**Taken — release integration agent:** qualify the installed ublk package
-with `validation/power-cut/run.py`. The package builds and installs, but
-this harness stages the host ELF loader instead of the packaged loader and
-the test guest cannot execute `tidefsctl`. Fix staging without changing the
-binary or weakening the cuts; rerun the local power-cut workload.
+At `c2309d67b`, the pinned flake built `tidefsUblkRuntime` and the output
+installed into a fresh Nix profile. The installed binary initially could
+not start in the [power-cut guest](../validation/power-cut/README.md): the
+staging step copied the host loader instead of the one named by the binary.
+With that fixed, the same unmodified binary recovered the FUSE replacement
+and ublk blocks after both VM cuts, including the torn takeover, and refused
+a corrupted frame. An ordinary Cargo binary passed through the same staging
+path. This is the local explicit-member recovery run, not the named-volume,
+clustered, physical-power or full release gate.
 
 The [README Product Contract](../README.md#product-contract) defines the product.
 Start with the complete local FUSE journey, then local block and the clustered

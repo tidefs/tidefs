@@ -13,6 +13,31 @@ import tempfile
 import time
 
 
+def elf_runtime_paths(cli):
+    # The kernel uses the interpreter in PT_INTERP, not the default loader
+    # chosen by the host's ldd. Nix outputs encode an absolute store path.
+    env = {key: value for key, value in os.environ.items() if not key.startswith('LD_')}
+    env['LC_ALL'] = 'C'
+    headers = sp.check_output(['readelf', '-lW', cli], text=True, env=env)
+    prefix = '[Requesting program interpreter: '
+    candidates = [line.strip().removeprefix(prefix).removesuffix(']')
+                  for line in headers.splitlines() if line.strip().startswith(prefix)]
+    if not candidates and not any(line.split()[:1] == ['INTERP'] for line in headers.splitlines()):
+        return []
+    if len(candidates) != 1 or not Path(candidates[0]).is_absolute():
+        raise RuntimeError('invalid executable interpreter')
+    loader = Path(candidates[0])
+    paths = {loader}
+    listing = sp.check_output([loader, '--list', cli], text=True, env=env)
+    for line in listing.splitlines():
+        if 'not found' in line:
+            raise RuntimeError(line)
+        resolved = line.rsplit('=>', 1)[-1].strip().rsplit(' (', 1)[0]
+        if resolved.startswith('/'):
+            paths.add(Path(resolved))
+    return sorted(paths)
+
+
 def stage(opts, dst):
     def run(*cmd, **kwargs):
         sp.run(cmd, check=True, **kwargs)
@@ -31,15 +56,11 @@ def stage(opts, dst):
             '-o', out / 'bin/m2-consumer')
         run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
             here / 'torn.c', '-o', out / 'torn.so', '-ldl')
-        for line in sp.check_output(['ldd', opts.cli], text=True).splitlines():
-            if 'not found' in line:
-                raise RuntimeError(line)
-            left = line.split('=>')[-1].strip().split()[0]
-            if left.startswith('/'):
-                lib = out / left.lstrip('/')
-                lib.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(left, lib)
-                lib.chmod(0o755)
+        for source in elf_runtime_paths(opts.cli):
+            lib = out / source.relative_to('/')
+            lib.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, lib)
+            lib.chmod(0o755)
         # The guest runs the tested foreground CLI as root, without a mount helper.
         with (dst / 'boot.cpio').open('wb') as archive:
             names = list(map(lambda p: './' + str(p.relative_to(out)), sorted(out.rglob('*'))))

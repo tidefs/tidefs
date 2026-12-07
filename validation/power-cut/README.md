@@ -25,10 +25,13 @@ board integration.
 ## Run just the mounted recovery test
 
 Run in an authorized Linux test environment with QEMU TCG, Python 3.11+,
-`cpio`, `gzip`, `mkfs.ext4`, a C toolchain, and a trusted x86-64 kernel with
+`cpio`, `gzip`, `readelf`, `mkfs.ext4`, a C toolchain, and a trusted x86-64 kernel with
 ext4, FUSE, virtio-blk, io_uring and support for the supplied ublk module.
-Build the CLI from the same checkout with `--features block-volume` (or
-`clustered-block`). Supply static BusyBox and the matching uncompressed
+Set `CLI` to the installed `tidefsUblkRuntime` binary for a package check,
+or build it from the same checkout with `--features block-volume` for a
+development check. The runner stages the executable, its recorded ELF
+interpreter and libraries without patching the binary. Supply static
+BusyBox and the matching uncompressed
 `ublk_drv.ko`. The command does not need host root, mount host media, or load a
 module on the host. It creates a new private artifact directory and a 64 MiB
 scratch image; do not point it at an existing disk or artifact directory.
@@ -62,5 +65,5 @@ on `8b0560b` in the Proxmox Linux development guest retained them under
 `~/build/native7/m2-power.D4ztmT/run`. QEMU used `cache=none` at the virtual
 block boundary. This covers abrupt loss of the nested machine and a
 persisted torn descriptor, not power removal from the Proxmox host or a
-physical drive. The recovery test alone does not check proof/circuit correspondence. Neither
-command installs or qualifies a release package.
+physical drive. The recovery test alone does not check proof/circuit correspondence, install
+the supplied executable, or qualify a complete release.
