@@ -181,6 +181,10 @@ pub enum Error {
     },
     ProfileLimit,
     AmbiguousRoots,
+    BrokenRootLink {
+        previous: NonZeroU64,
+        current: NonZeroU64,
+    },
     UnwitnessedRootPair {
         odd: bool,
         observed: RootPair,
@@ -226,6 +230,8 @@ impl fmt::Display for Error {
                 f.write_str("requested dataset is a volume, not a filesystem")
             }
             Self::ExpectedVolume => f.write_str("requested dataset is a filesystem, not a volume"),
+            Self::BrokenRootLink { previous, current } => write!(f,
+                "retained root generation {current} does not follow generation {previous}"),
             Self::UnwitnessedRootPair { odd, observed } => write!(f,"member storage: AmbiguousRoots: {} root pair has no valid copy (primary: {}, backup: {})",if *odd {"odd"} else {"even"},observed.primary,observed.backup),
             Self::RepairUnconfirmed { inspected, confirmed, cause } => write!(f,
                 "repair incomplete for inspected generation {} ({}); descriptor copies confirmed: {confirmed}; {cause}; run pool status before retrying",

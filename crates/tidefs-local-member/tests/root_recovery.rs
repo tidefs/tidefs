@@ -243,6 +243,7 @@ fn rejects_conflicting_tips_and_broken_predecessors_with_valid_checksums() {
     overwrite(&p, even, &bad);
     assert!(matches!(
         read(&p).recover_root(0),
-        Err(Error::AmbiguousRoots)
+        Err(Error::BrokenRootLink { previous, current })
+            if previous.get() == 1 && current.get() == 2
     ));
 }
