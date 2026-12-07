@@ -45,7 +45,7 @@ impl Cut {
 }
 pub(super) struct SlotScan {
     cut: Cut,
-    retained: Retained,
+    retained: Arc<Retained>,
     pinned: BTreeSet<u64>,
     cursor: u64,
     slots: Vec<u64>,
@@ -54,7 +54,7 @@ pub(super) struct SlotScan {
 impl SlotScan {
     pub(super) fn capture(
         p: &LocalPool,
-        retained: Retained,
+        retained: Arc<Retained>,
         target: impl Into<usize>,
     ) -> Result<Self, Error> {
         Ok(Self {
@@ -289,7 +289,7 @@ impl LocalPool {
     pub(super) fn reserve_block_write(
         &mut self,
         frames: u64,
-        retained: Option<Retained>,
+        retained: Option<Arc<Retained>>,
     ) -> Result<(), Error> {
         let result = self.reserve(frames);
         let (Err(Error::NoSpace), Some(retained)) = (&result, retained) else {
@@ -299,8 +299,10 @@ impl LocalPool {
         // not just the deficit left after counting existing recycled slots.
         let suffix = (self.member.member.layout.backup() - self.member.next) / BLOCK;
         let needed = frames.saturating_sub(suffix);
-        if matches!(self.format(), MemberFormat::Reclaimable | MemberFormat::Replayable)
-            && self.pressure.as_ref().is_some_and(|p| !p.progress.paused)
+        if matches!(
+            self.format(),
+            MemberFormat::Reclaimable | MemberFormat::Replayable
+        ) && self.pressure.as_ref().is_some_and(|p| !p.progress.paused)
         {
             let target = usize::try_from(needed).map_err(|_| Error::NoSpace)?;
             let mut scan = SlotScan::capture(self, retained, target)?;
@@ -324,7 +326,7 @@ impl LocalPool {
         result
     }
 
-    pub(super) fn request_reclaim(&mut self, retained: Retained) -> Result<(), Error> {
+    pub(super) fn request_reclaim(&mut self, retained: Arc<Retained>) -> Result<(), Error> {
         let cut = Cut::current(self)?;
         let Some(link) = &self.pressure else {
             return Ok(());

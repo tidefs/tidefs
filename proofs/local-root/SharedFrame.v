@@ -76,6 +76,14 @@ Theorem verify_on_accept first deferred verified_here verified_marked :
   (deferred = true -> verified_marked = true) ->
   verified_here = true \/ verified_marked = true.
 Proof. intros ->; destruct deferred; cbn; auto. Qed.
+(* Retain structural facts only for the same exact bindings. Receipt
+   validity still depends on a fresh authentication for every named sector. *)
+Definition match_source same_roots same_frontier := same_roots && same_frontier.
+Theorem reuse_requires_fresh_authentication {P : Type} (named : list P)
+    (fresh : P -> bool) same_roots same_frontier :
+  match_source same_roots same_frontier = true -> forallb fresh named = true ->
+  same_roots = true /\ same_frontier = true /\ forall p, In p named -> fresh p = true.
+Proof. unfold match_source; rewrite andb_true_iff, forallb_forall; tauto. Qed.
 Local Open Scope string_scope.
 Set Printing Width 10000.
 Definition binding_code := repeat_with
@@ -86,3 +94,5 @@ Definition verify_shared_code := first_with
  (fun b yes no=>"{ if "++b++" { "++yes++" } else { "++no++" } }")
  "self.shared_frame(p)? && !self.defer_data" "self.reader.verify_frame(&p)" "Ok(())".
 Redirect "verify-shared-data" Eval vm_compute in verify_shared_code.
+
+Redirect "match-intent-source" Eval vm_compute in "same_roots && same_frontier".

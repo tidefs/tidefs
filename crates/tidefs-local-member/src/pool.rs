@@ -12,6 +12,7 @@ use std::{
     num::NonZeroU64,
     os::unix::fs::FileExt,
     path::Path,
+    sync::Arc,
 };
 use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES, MAX_PAYLOAD};
 
@@ -423,13 +424,10 @@ impl Retained {
     // allocation order. Read a bounded span of nearby sectors at once. We never
     // use or authenticate intervening bytes, and on an I/O failure retry only
     // the named sectors: a free/corrupt sector cannot veto an unrelated edit.
-    fn verify_data(&self, reader: &MemberReader) -> Result<(), Error> {
+    fn verify_frames(&self, reader: &MemberReader, data_only: bool) -> Result<(), Error> {
         const SPAN: usize = 64;
-        let mut frames = self
-            .places
-            .values()
-            .filter(|p| p.frame.key.kind == Kind::Data)
-            .peekable();
+        let wanted = |p: &FramePlacement| !data_only || p.frame.key.kind == Kind::Data;
+        let mut frames = self.places.values().filter(|p| wanted(p)).peekable();
         let mut bytes = Vec::new();
         while let Some(first) = frames.next() {
             let mut last = first.offset;
@@ -447,7 +445,7 @@ impl Retained {
             bytes.resize((last - first.offset) as usize + FRAME_BYTES, 0);
             let read = reader.file.read_exact_at(&mut bytes, first.offset);
             for (_, p) in self.places.range(first.offset..=last) {
-                if p.frame.key.kind != Kind::Data {
+                if !wanted(p) {
                     continue;
                 }
                 reader.check_placement(p)?;
@@ -690,7 +688,7 @@ impl MemberReader {
         }
         let view = view.ok_or(Error::NoPublishedRoot)?;
         if defer_data {
-            retained.verify_data(self)?;
+            retained.verify_frames(self, true)?;
         }
         Ok((view, retired))
     }
@@ -699,7 +697,7 @@ impl MemberReader {
 // A successor is built from the recovered catalog, not the attachment's
 // lookup cache. The only other constructor is the initial empty pool.
 struct PoolEdit {
-    retained: Option<Retained>,
+    retained: Option<Arc<Retained>>,
     generation: NonZeroU64,
     catalog: Catalog,
 }
@@ -711,7 +709,19 @@ pub struct LocalPool {
     handles: OpenFiles,
     pressure: Option<slot_pressure::Pressure>,
     intent: Option<volume_intent::Batch>,
+    intent_source: Option<IntentSource>,
 }
+
+// A memo of parsing and checking the canonical DAG, not evidence that any
+// sector is still readable. Each intent must reauthenticate this complete
+// set under a fresh scan of the exact descriptor chain before it can mutate.
+struct IntentSource {
+    roots: Vec<RecoveredRoot>,
+    first_free: u64,
+    catalog: Catalog,
+    retained: Arc<Retained>,
+}
+
 // Keep the verified selection and the same exclusive member lock between
 // inspection and mutation. An unchanged offline request may drop this value
 // without queue reservation, owner publication or descriptor repair.
@@ -848,6 +858,7 @@ impl PendingTakeover {
                 handles: OpenFiles::default(),
                 pressure: None,
                 intent: Some(batch),
+                intent_source: None,
             };
             owner.fold_intents(false)?;
             let (stamp, roots) = owner.member.head.ok_or(Error::NoPublishedRoot)?;
@@ -900,6 +911,7 @@ impl PendingTakeover {
                 handles: OpenFiles::default(),
                 pressure: None,
                 intent: None,
+                intent_source: None,
             },
             prepared,
         ))
@@ -1063,6 +1075,7 @@ impl LocalPool {
             handles: OpenFiles::default(),
             pressure: None,
             intent: None,
+            intent_source: None,
         };
         p.commit(PoolEdit {
             retained: None,
@@ -1274,7 +1287,7 @@ impl LocalPool {
     fn inspect_edit<T>(
         &mut self,
         select: impl FnOnce(PoolView<'_>) -> T,
-    ) -> Result<(T, NonZeroU64, Option<Retained>), Error> {
+    ) -> Result<(T, NonZeroU64, Option<Arc<Retained>>), Error> {
         self.checkpoint_intents()?;
         let mut retained = Retained::default();
         let scheduled = self.pressure.is_some();
@@ -1286,7 +1299,11 @@ impl LocalPool {
             if !crate::root::may_rotate(view.stamp().generation, &view.pairs) {
                 return Err(Error::AmbiguousRoots);
             }
-            Ok((select(view), generation, scheduled.then_some(retained)))
+            Ok((
+                select(view),
+                generation,
+                scheduled.then(|| Arc::new(retained)),
+            ))
         });
         result.inspect_err(|_| self.member.fence())
     }
@@ -1320,7 +1337,7 @@ impl LocalPool {
             }
         });
         check.inspect_err(|_| self.member.fence())?;
-        let mut scan = slot_pressure::SlotScan::capture(self, retained, limit)?;
+        let mut scan = slot_pressure::SlotScan::capture(self, Arc::new(retained), limit)?;
         while !scan.complete() {
             scan.advance();
         }
@@ -1329,7 +1346,11 @@ impl LocalPool {
     }
     // A verified edit can offer its mark only at the whole-operation preflight,
     // before staging any frames. Logical/profile limits do not request cleaning.
-    fn reserve_marked(&mut self, frames: u64, retained: Option<Retained>) -> Result<(), Error> {
+    fn reserve_marked(
+        &mut self,
+        frames: u64,
+        retained: Option<Arc<Retained>>,
+    ) -> Result<(), Error> {
         let result = self.reserve(frames);
         if let (true, Some(mark)) = (include!("pressure_cause.in"), retained) {
             self.request_reclaim(mark)?;
@@ -1448,7 +1469,7 @@ impl LocalPool {
         id: DatasetId,
         offset: u64,
         update: VolumeUpdate<'_>,
-        reserve: fn(&mut Self, u64, Option<Retained>) -> Result<(), Error>,
+        reserve: fn(&mut Self, u64, Option<Arc<Retained>>) -> Result<(), Error>,
     ) -> Result<RootStamp, Error> {
         self.member.require_writer()?;
         let Some(Dataset::Volume(held)) = self.catalog.get(&id.0) else {
@@ -1524,19 +1545,49 @@ impl LocalPool {
         self.publish_volume_edit(edit, id, updates, map, frames, g)
     }
 
+    fn intent_source(&mut self) -> Result<(Catalog, Arc<Retained>), Error> {
+        let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+        let reader = self.member.reader();
+        let scan = reader.retained_roots(stamp.generation.get())?;
+        scan.held_tip(RecoveredRoot { stamp, roots })?;
+        if !crate::root::may_rotate(stamp.generation, &scan.pairs) {
+            return Err(Error::AmbiguousRoots);
+        }
+        if !reader.replay_frames {
+            if let Some(source) = &self.intent_source {
+                let same_roots = source.roots == scan.roots;
+                let same_frontier = source.first_free == self.member.next;
+                if include!("match_intent_source.inc") {
+                    source.retained.verify_frames(reader, false)?;
+                    return Ok((source.catalog.clone(), source.retained.clone()));
+                }
+            }
+        }
+        let mut mark = Retained::default();
+        let (view, _) = reader.walk_marked(&scan, CatalogUse::Ordinary, &mut mark)?;
+        if view.first_free != self.member.next {
+            return Err(Error::InvalidAllocation);
+        }
+        let mark = Arc::new(mark);
+        if !reader.replay_frames {
+            self.intent_source = Some(IntentSource {
+                roots: scan.roots,
+                first_free: view.first_free,
+                catalog: view.catalog.clone(),
+                retained: mark.clone(),
+            });
+        }
+        Ok((view.catalog, mark))
+    }
+
     fn intent_edit<'a>(
         &mut self,
         id: DatasetId,
         updates: impl Iterator<Item = (u64, VolumeUpdate<'a>)>,
     ) -> Result<(PoolEdit, BTreeMap<u64, Vec<u8>>, MapEdit, usize), Error> {
-        let mut mark = Retained::default();
         let generation = self.revision()?;
         let result = (|| {
-            let view = self.recover_held_marked(&mut mark)?;
-            if !crate::root::may_rotate(view.stamp().generation, &view.pairs) {
-                return Err(Error::AmbiguousRoots);
-            }
-            let mut catalog = view.catalog;
+            let (mut catalog, mark) = self.intent_source()?;
             let Some(Dataset::Volume(v)) = catalog.get_mut(&id.0) else {
                 return Err(Error::VolumeNotFound);
             };
