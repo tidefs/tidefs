@@ -35,6 +35,20 @@ layout. Transaction generations, object revisions, and fencing epochs still
 advance: they identify changes to data or ownership, not changes to its encoding.
 See `docs/UNRELEASED_AUTHORITY_POLICY.md` for external boundaries.
 
+### Performance before richer functionality
+
+Before implementing richer functionality, demonstrate that the existing TideFS
+path it builds on is competitive. **The minimum target is OpenZFS performance
+on representative workloads with equivalent durability.** Passing xfstests is
+necessary for the filesystem behavior it covers, but a pass that takes several
+times as long as ext4, XFS, or OpenZFS on the same host is not acceptance.
+
+Apply the [performance acceptance gate](docs/TEST_SIGNAL_POLICY.md#performance-acceptance)
+before starting the feature and again before accepting it. If the baseline is
+missing or the path is too slow, measure and fix that path first. Correctness,
+recovery, measurement, and performance fixes may proceed while the gate is
+closed. This is a development requirement, not a claim that TideFS meets it.
+
 ### Canonical Shape
 
 TideFS is installable host storage software. The finished product manages

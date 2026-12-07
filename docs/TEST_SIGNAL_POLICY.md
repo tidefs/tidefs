@@ -28,6 +28,44 @@ product test plus the smallest useful diagnostic invariant. Separate tests are
 justified when different platforms or fault modes carry distinct risks. Remove
 tests that provide no product, diagnostic, or necessary harness signal.
 
+## Performance acceptance
+
+Use a representative workload to check the OpenZFS performance target. For
+filesystem behavior covered by xfstests, also time the affected tests. Neither
+comparison substitutes for the other.
+
+- **xfstests:** Choose the affected generic rows and a local reference that
+  supports them (ext4, XFS, or OpenZFS) **before** running the tests. Each row
+  must pass on both filesystems. For each row and the selected set as a whole,
+  TideFS median elapsed time must be **at most 1.25× the reference median**.
+  For example, a 40-second reference permits 50 seconds, not 51. A fast row
+  cannot cancel out a slow one. A skip, timeout, or reduced iteration count
+  is not a pass. Report unsupported rows separately; do not silently drop one
+  after seeing the results.
+- **Representative workload:** Measure the existing path that the feature
+  would extend: for example, create/stat/unlink for namespace work, durable
+  4 KiB writes for a volume, or foreground I/O during reclaim. Compare at the
+  same load with OpenZFS (a zvol for a block device). Target at least its
+  throughput and no worse p95 latency. Compare the median run for each metric;
+  allow only measured run-to-run noise, capped at 5% in either metric. An ext4 or XFS time is useful for xfstests;
+  it does not establish OpenZFS parity. If OpenZFS is unavailable locally,
+  use a matched host for **both** sides of that comparison before feature work.
+
+Run the real mount or block device on disposable, equivalent storage. Match
+hardware or VM limits, kernel, workload/xfstests revision, data size, cache
+state, concurrency, and persistence guarantees. Do not trade away flushes,
+checksums, or replicas to win a comparison. Time the same boundaries: exclude
+VM boot and harness installation on both sides; include sync or drain when it
+is part of the operation. For very short rows, time identical batches rather
+than using rounded zero-second results.
+
+Alternate the filesystems for at least three measured runs each. Record the
+revisions, configuration, commands, individual timings, medians, ratios, and
+workload throughput/p95 in the issue or review. Keep mount types distinct:
+a native result does not qualify FUSE, or vice versa. A missing, noisy, or
+unmatched baseline does not qualify the path for richer features. A fix may land below target if it preserves correctness and reports
+the remaining gap; it does not qualify the next feature.
+
 ## Fixtures
 
 A test must not imply behavior that its fixture weakens or bypasses.

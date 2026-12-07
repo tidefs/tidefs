@@ -5,6 +5,11 @@ This document records the concrete xfstests dispatch contract as observed in
 flake validation commands. It is a documentation-only reference; it does not
 change any workflow, source, flake, or runtime behaviour.
 
+A green dispatch establishes the reported test outcomes, not performance
+acceptance. For feature work, compare the same passing rows on a nearby
+reference filesystem under the [timing rule](TEST_SIGNAL_POLICY.md#performance-acceptance).
+The workflow timeout is not the allowed performance margin.
+
 ## Workflow Summary
 
 - **Workflow name**: `xfstests`

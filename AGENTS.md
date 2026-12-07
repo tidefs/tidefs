@@ -64,6 +64,8 @@ machinery. It must name the product risk and current consumer; test-count
   peak with available space. If it cannot fit while leaving enough space to
   abort and remove this task's own output, use a focused run or ask the
   operator; do not invent a fixed host threshold or delete another task's data.
+- Before implementing richer functionality, apply the performance gate in
+  `CONTRIBUTING.md`. A passing but untimed xfstests run does not qualify it.
 - Use the narrowest checks that cover the changed risk. Reserve broad xfstests,
   RDMA, kernel, distributed, and release-candidate runs for relevant pull
   request or milestone gates.
