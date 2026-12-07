@@ -1946,6 +1946,9 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
     if effective_mode.read_only {
         adapter = adapter.with_read_only();
     }
+    if config.block_devices.is_some() && !config.mount_authority.is_cluster_authorized() {
+        adapter = adapter.with_local_read_cache_retention();
+    }
     if config.runtime.mount_options.sync {
         adapter = adapter.with_force_sync_writes();
     }

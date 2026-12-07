@@ -30,11 +30,17 @@ pub const DEFAULT_READ_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// truth.  Cache entries only accelerate repeated reads.
 #[derive(Debug)]
 pub struct ReadCache {
-    data: HashMap<u64, Vec<u8>>,
+    data: HashMap<u64, ReadCacheEntry>,
     order: VecDeque<u64>,
     bound: usize,
     max_bytes: usize,
     current_bytes: usize,
+}
+
+#[derive(Debug)]
+struct ReadCacheEntry {
+    bytes: Vec<u8>,
+    generation: u64,
 }
 
 impl ReadCache {
@@ -80,7 +86,7 @@ impl ReadCache {
         if self.data.contains_key(&ino) {
             self.order.retain(|&i| i != ino);
             self.order.push_back(ino);
-            self.data.get(&ino)
+            self.data.get(&ino).map(|entry| &entry.bytes)
         } else {
             None
         }
@@ -92,15 +98,20 @@ impl ReadCache {
     /// This enables page-cache fill-on-miss semantics: the cache stores the
     /// file contents known at the last fill, and `get_range` serves only
     /// when the requested range is fully contained in the cached data.
-    pub fn get_range(&self, ino: u64, offset: u64, size: u32) -> Option<Vec<u8>> {
-        let data = self.data.get(&ino)?;
-        let start = offset as usize;
-        let end = start + size as usize;
-        if end <= data.len() {
-            Some(data[start..end].to_vec())
-        } else {
-            None
+    pub fn get_range(
+        &self,
+        ino: u64,
+        offset: u64,
+        size: u32,
+        minimum_generation: u64,
+    ) -> Option<Vec<u8>> {
+        let entry = self.data.get(&ino)?;
+        if entry.generation < minimum_generation {
+            return None;
         }
+        let start = usize::try_from(offset).ok()?;
+        let end = start.checked_add(size as usize)?;
+        entry.bytes.get(start..end).map(<[u8]>::to_vec)
     }
 
     /// Insert `data` for `ino` into the cache.  Enforces both entry-count
@@ -112,12 +123,16 @@ impl ReadCache {
     ///
     /// Otherwise, LRU entries are evicted until both the entry-count bound
     /// and `max_bytes` are satisfied.
-    pub fn insert(&mut self, ino: u64, data: Vec<u8>) {
+    pub fn insert(&mut self, ino: u64, data: Vec<u8>, generation: u64) {
+        let entry_len = data.len();
+        if entry_len > self.max_bytes {
+            return;
+        }
         if !self.data.contains_key(&ino) {
             // Evict for entry-count bound
             while self.data.len() >= self.bound && !self.order.is_empty() {
                 if let Some(evicted) = self.order.pop_front() {
-                    self.current_bytes -= self.data[&evicted].len();
+                    self.current_bytes -= self.data[&evicted].bytes.len();
                     self.data.remove(&evicted);
                 } else {
                     break;
@@ -127,26 +142,27 @@ impl ReadCache {
             self.order.retain(|&i| i != ino);
             // Replace existing entry: free its old bytes
             if let Some(old) = self.data.get(&ino) {
-                self.current_bytes = self.current_bytes.saturating_sub(old.len());
+                self.current_bytes = self.current_bytes.saturating_sub(old.bytes.len());
             }
-        }
-
-        let entry_len = data.len();
-
-        // Admission bypass: entry larger than the entire cache capacity
-        if entry_len > self.max_bytes {
-            return;
         }
 
         // Evict LRU entries until there is enough byte headroom
         while self.current_bytes + entry_len > self.max_bytes && !self.order.is_empty() {
             if let Some(evicted) = self.order.pop_front() {
-                self.current_bytes = self.current_bytes.saturating_sub(self.data[&evicted].len());
+                self.current_bytes = self
+                    .current_bytes
+                    .saturating_sub(self.data[&evicted].bytes.len());
                 self.data.remove(&evicted);
             }
         }
 
-        self.data.insert(ino, data);
+        self.data.insert(
+            ino,
+            ReadCacheEntry {
+                bytes: data,
+                generation,
+            },
+        );
         self.current_bytes += entry_len;
         self.order.push_back(ino);
     }
@@ -154,7 +170,7 @@ impl ReadCache {
     /// Remove a cached entry. Safe to call even if `ino` is not cached.
     pub fn invalidate(&mut self, ino: u64) {
         if let Some(removed) = self.data.remove(&ino) {
-            self.current_bytes = self.current_bytes.saturating_sub(removed.len());
+            self.current_bytes = self.current_bytes.saturating_sub(removed.bytes.len());
         }
         self.order.retain(|&i| i != ino);
     }
@@ -181,7 +197,7 @@ mod tests {
     #[test]
     fn insert_and_get() {
         let mut cache = ReadCache::new(4);
-        cache.insert(1, b"hello".to_vec());
+        cache.insert(1, b"hello".to_vec(), 0);
         assert_eq!(cache.get(1), Some(&b"hello".to_vec()));
         assert_eq!(cache.used_bytes(), 5);
     }
@@ -195,10 +211,10 @@ mod tests {
     #[test]
     fn evicts_lru_on_entry_capacity() {
         let mut cache = ReadCache::new(2);
-        cache.insert(1, b"a".to_vec());
-        cache.insert(2, b"b".to_vec());
+        cache.insert(1, b"a".to_vec(), 0);
+        cache.insert(2, b"b".to_vec(), 0);
         cache.get(1);
-        cache.insert(3, b"c".to_vec());
+        cache.insert(3, b"c".to_vec(), 0);
         assert_eq!(cache.get(2), None);
         assert_eq!(cache.get(1), Some(&b"a".to_vec()));
         assert_eq!(cache.get(3), Some(&b"c".to_vec()));
@@ -207,7 +223,7 @@ mod tests {
     #[test]
     fn invalidate_removes_entry_and_tracks_bytes() {
         let mut cache = ReadCache::new(4);
-        cache.insert(1, b"data".to_vec());
+        cache.insert(1, b"data".to_vec(), 0);
         assert_eq!(cache.used_bytes(), 4);
         cache.invalidate(1);
         assert_eq!(cache.get(1), None);
@@ -224,8 +240,8 @@ mod tests {
     #[test]
     fn clear_removes_every_dataset_generation_entry() {
         let mut cache = ReadCache::new(4);
-        cache.insert(1, b"old-one".to_vec());
-        cache.insert(2, b"old-two".to_vec());
+        cache.insert(1, b"old-one".to_vec(), 0);
+        cache.insert(2, b"old-two".to_vec(), 0);
         assert_eq!(cache.inode_ids().len(), 2);
 
         cache.clear();
@@ -239,8 +255,8 @@ mod tests {
     #[test]
     fn update_existing_replaces_value() {
         let mut cache = ReadCache::new(4);
-        cache.insert(1, b"old".to_vec());
-        cache.insert(1, b"new".to_vec());
+        cache.insert(1, b"old".to_vec(), 0);
+        cache.insert(1, b"new".to_vec(), 0);
         assert_eq!(cache.get(1), Some(&b"new".to_vec()));
         assert_eq!(cache.used_bytes(), 3);
     }
@@ -248,12 +264,12 @@ mod tests {
     #[test]
     fn lru_order_respected_under_churn() {
         let mut cache = ReadCache::new(3);
-        cache.insert(1, b"1".to_vec());
-        cache.insert(2, b"2".to_vec());
-        cache.insert(3, b"3".to_vec());
+        cache.insert(1, b"1".to_vec(), 0);
+        cache.insert(2, b"2".to_vec(), 0);
+        cache.insert(3, b"3".to_vec(), 0);
         cache.get(1);
         cache.get(2);
-        cache.insert(4, b"4".to_vec());
+        cache.insert(4, b"4".to_vec(), 0);
         assert_eq!(cache.get(3), None);
         assert!(cache.get(1).is_some());
         assert!(cache.get(2).is_some());
@@ -263,12 +279,12 @@ mod tests {
     #[test]
     fn byte_limit_evicts_lru_entries() {
         let mut cache = ReadCache::with_byte_limit(10, 30);
-        cache.insert(1, vec![0u8; 10]);
-        cache.insert(2, vec![0u8; 10]);
-        cache.insert(3, vec![0u8; 10]);
+        cache.insert(1, vec![0u8; 10], 0);
+        cache.insert(2, vec![0u8; 10], 0);
+        cache.insert(3, vec![0u8; 10], 0);
         assert_eq!(cache.used_bytes(), 30);
 
-        cache.insert(4, vec![0u8; 10]);
+        cache.insert(4, vec![0u8; 10], 0);
         assert_eq!(
             cache.get(1),
             None,
@@ -281,11 +297,11 @@ mod tests {
     #[test]
     fn oversized_entry_bypasses_cache() {
         let mut cache = ReadCache::with_byte_limit(10, 10);
-        cache.insert(1, vec![0u8; 20]);
+        cache.insert(1, vec![0u8; 20], 0);
         assert_eq!(cache.used_bytes(), 0);
         assert_eq!(cache.get(1), None);
 
-        cache.insert(2, vec![0u8; 5]);
+        cache.insert(2, vec![0u8; 5], 0);
         assert_eq!(cache.used_bytes(), 5);
         assert!(cache.get(2).is_some());
     }
@@ -300,13 +316,13 @@ mod tests {
     #[test]
     fn byte_eviction_evicts_multiple_for_large_entry() {
         let mut cache = ReadCache::with_byte_limit(10, 20);
-        cache.insert(1, vec![0u8; 8]);
-        cache.insert(2, vec![0u8; 8]);
+        cache.insert(1, vec![0u8; 8], 0);
+        cache.insert(2, vec![0u8; 8], 0);
         assert_eq!(cache.used_bytes(), 16);
 
         // 14-byte entry: after evicting one 8-byte entry, 8+14=22>20,
         // so both must go
-        cache.insert(3, vec![0u8; 14]);
+        cache.insert(3, vec![0u8; 14], 0);
         assert_eq!(cache.get(1), None);
         assert_eq!(cache.get(2), None);
         assert!(cache.get(3).is_some());
@@ -316,7 +332,7 @@ mod tests {
     #[test]
     fn byte_limit_with_no_entries_is_noop() {
         let mut cache = ReadCache::with_byte_limit(10, 0);
-        cache.insert(1, vec![0u8; 1]);
+        cache.insert(1, vec![0u8; 1], 0);
         assert_eq!(cache.used_bytes(), 0);
         assert_eq!(cache.get(1), None);
     }
@@ -324,49 +340,61 @@ mod tests {
     #[test]
     fn used_bytes_correct_after_eviction_and_replace() {
         let mut cache = ReadCache::with_byte_limit(10, 50);
-        cache.insert(1, vec![0u8; 20]);
+        cache.insert(1, vec![0u8; 20], 0);
         assert_eq!(cache.used_bytes(), 20);
-        cache.insert(1, vec![0u8; 30]);
+        cache.insert(1, vec![0u8; 30], 0);
         assert_eq!(cache.used_bytes(), 30);
         cache.invalidate(1);
         assert_eq!(cache.used_bytes(), 0);
     }
 
     #[test]
+    fn eviction_replaces_bytes_and_their_generation_together() {
+        let mut cache = ReadCache::new(1);
+        cache.insert(1, b"old".to_vec(), 8);
+        assert_eq!(cache.get_range(1, 0, 3, 8), Some(b"old".to_vec()));
+        assert_eq!(cache.get_range(1, 0, 3, 9), None);
+        cache.insert(2, b"new".to_vec(), 9);
+        assert_eq!(cache.get_range(1, 0, 3, 0), None);
+        cache.insert(1, b"old".to_vec(), 8);
+        assert_eq!(cache.get_range(1, 0, 3, 9), None);
+    }
+
+    #[test]
     fn get_range_full_hit() {
         let mut cache = ReadCache::new(4);
-        cache.insert(1, b"hello world".to_vec());
-        assert_eq!(cache.get_range(1, 0, 5), Some(b"hello".to_vec()));
-        assert_eq!(cache.get_range(1, 6, 5), Some(b"world".to_vec()));
+        cache.insert(1, b"hello world".to_vec(), 0);
+        assert_eq!(cache.get_range(1, 0, 5, 0), Some(b"hello".to_vec()));
+        assert_eq!(cache.get_range(1, 6, 5, 0), Some(b"world".to_vec()));
     }
 
     #[test]
     fn get_range_partial_coverage_returns_none() {
         let mut cache = ReadCache::new(4);
-        cache.insert(1, b"short".to_vec());
+        cache.insert(1, b"short".to_vec(), 0);
         // Request extends beyond cached data
-        assert_eq!(cache.get_range(1, 0, 10), None);
+        assert_eq!(cache.get_range(1, 0, 10, 0), None);
     }
 
     #[test]
     fn get_range_offset_past_length_is_partial() {
         let mut cache = ReadCache::new(4);
-        cache.insert(1, b"data".to_vec());
+        cache.insert(1, b"data".to_vec(), 0);
         // Offset 2 + size 4 = 6 > 4
-        assert_eq!(cache.get_range(1, 2, 4), None);
+        assert_eq!(cache.get_range(1, 2, 4, 0), None);
     }
 
     #[test]
     fn get_range_exact_length_hit() {
         let mut cache = ReadCache::new(4);
-        cache.insert(1, b"exact".to_vec());
-        assert_eq!(cache.get_range(1, 0, 5), Some(b"exact".to_vec()));
+        cache.insert(1, b"exact".to_vec(), 0);
+        assert_eq!(cache.get_range(1, 0, 5, 0), Some(b"exact".to_vec()));
     }
 
     #[test]
     fn get_range_miss_returns_none() {
         let cache = ReadCache::new(4);
-        assert_eq!(cache.get_range(99, 0, 5), None);
+        assert_eq!(cache.get_range(99, 0, 5, 0), None);
     }
 
     #[test]
