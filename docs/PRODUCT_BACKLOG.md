@@ -53,6 +53,17 @@ a corrupted frame. An ordinary Cargo binary passed through the same staging
 path. This is the local explicit-member recovery run, not the named-volume,
 clustered, physical-power or full release gate.
 
+The default Nix package from `271e0301` installed into a clean profile on
+Linux `7.0.0-44-generic`. CLI SHA-256:
+`84fa8a9d4f1a9d70b9d7ba8c03c753b1066f896f0edde251141f16fc33b967f5`.
+The local KVM workload recovered the acknowledged FUSE replacement and ublk
+blocks after the first guest cut and again after interrupted root publication.
+It refused a corrupted frame. Separately, a named 64 MiB ublk volume on a
+768 MiB loop member survived ext4 file and directory fsync, detach and export,
+and fresh attach. Read-only `e2fsck` was clean and both files matched.
+The named-volume case was an orderly reopen, not a cut. These checks cover
+this installed revision, not the current combined release or performance.
+
 The [README Product Contract](../README.md#product-contract) defines the product.
 Start with the complete local FUSE journey, then local block and the clustered
 modes. Run each journey with a release build on the exact shipped revision.
