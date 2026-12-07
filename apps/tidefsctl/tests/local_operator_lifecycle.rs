@@ -1608,6 +1608,45 @@ fn direct_sync_writes_survive_owner_crash() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn large_buffered_write_survives_owner_loss_with_holes_and_partial_tail() {
+    use std::io::Write;
+    use std::os::unix::process::ExitStatusExt;
+
+    const CHUNK: usize = 128 * 1024;
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "write-chunks");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let path = pool.mount.join("file");
+    let expected: Vec<u8> = (0_usize..(18 * CHUNK + 417))
+        .map(|i| {
+            let chunk = i / CHUNK;
+            if [2, 8, 15].contains(&chunk) {
+                0
+            } else {
+                ((i.wrapping_mul(17) ^ chunk.wrapping_mul(53)) % 251) as u8
+            }
+        })
+        .collect();
+    let mut file = File::create(&path).unwrap();
+    file.write_all(&expected).unwrap();
+    file.sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), expected);
+
+    let mut owner = pool.child.take().unwrap();
+    owner.kill().unwrap();
+    assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
+    drop(file);
+    success(Command::new("umount").arg(&pool.mount).output().unwrap());
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    success(Command::new("umount").arg(&pool.mount).output().unwrap());
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn truncate_regrow_keeps_removed_bytes_zero() {
     for extend_with_set_len in [false, true] {
         check_truncate_regrow(extend_with_set_len);
