@@ -73,19 +73,19 @@ impl ManagedEndpoint {
     /// Run a peer-backed reader. In addition to kernel/consumer teardown, wait
     /// for the peer receive drain before releasing the local attachment pin.
     #[cfg(feature = "delegated-peer-reader")]
-    pub fn run_peer_reader(
+    pub fn run_peer_reader<'a>(
         self,
-        spec: ReaderDevice<'_>,
-        source: PeerSource<'_>,
+        spec: ReaderDevice<'a>,
+        sink: tidefs_pool_log::write_rpc::FrameSink<'a>,
         stop: Arc<AtomicBool>,
     ) -> io::Result<()> {
         let mut stopped = self.serve(
             spec.holder,
             spec.offer,
             false,
-            tidefs_pool_log::VOLUME_BYTES,
+            spec.client.volume_bytes(),
             &stop,
-            |ready| peer_reader::serve_with_ready(spec, source, stop.clone(), Some(ready)),
+            |ready| peer_reader::serve_canonical_with_ready(spec, sink, stop.clone(), ready),
         )?;
         stopped.finish_until(Instant::now() + IO_WAIT, || Ok(()))
     }
@@ -292,7 +292,7 @@ mod tests {
             &server,
             &disk,
             false,
-            tidefs_pool_log::VOLUME_BYTES,
+            spec.client.volume_bytes(),
             &mut Aligned([0; BLOCK]),
             &AtomicBool::new(false),
             |b| response.write(b),

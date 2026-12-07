@@ -114,6 +114,16 @@ pub enum BlockCommand {
         cluster_config: Option<PathBuf>,
     },
 
+    /// Attach a fresh managed read-only clustered volume; cold blocks require native RDMA.
+    #[cfg(all(target_os = "linux", feature = "cluster"))]
+    AttachReader {
+        /// Exact POOL_ID/VOLUME_ID (32 hex digits each).
+        target: String,
+        /// Private reader JSON with its voter roster and pinned source route.
+        #[arg(long, value_name = "PATH")]
+        quorum_config: PathBuf,
+    },
+
     /// Serve one read-only canonical volume to one local vhost-user-blk VMM.
     #[cfg(all(target_os = "linux", target_endian = "little"))]
     GuestReadOnly {
@@ -179,6 +189,17 @@ pub enum BlockCommand {
 /// Route a [`BlockCommand`] to the appropriate handler.
 pub fn handle_block(cmd: BlockCommand) {
     match cmd {
+        #[cfg(all(target_os = "linux", feature = "cluster"))]
+        BlockCommand::AttachReader {
+            target,
+            quorum_config,
+        } => {
+            let _guard = super::authz::require_local_only("block attach-reader");
+            if let Err(e) = quorum::attach_reader(&target, &quorum_config) {
+                eprintln!("tidefsctl block attach-reader: {e}");
+                process::exit(1);
+            }
+        }
         BlockCommand::Attach {
             target,
             canonical_member,
@@ -388,7 +409,11 @@ fn attach_canonical(
     let pack = canonical
         .pack_copy_dir
         .as_ref()
-        .zip(canonical.pack_bytes.map(|size| crate::output::size_or_exit("--pack-bytes", size)))
+        .zip(
+            canonical
+                .pack_bytes
+                .map(|size| crate::output::size_or_exit("--pack-bytes", size)),
+        )
         .map(|(path, n)| {
             let target = tidefs_local_member::PackTarget::from_bytes(n)?;
             Ok::<_, tidefs_local_member::Error>((

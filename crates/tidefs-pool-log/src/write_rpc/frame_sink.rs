@@ -119,6 +119,13 @@ impl<'a> FrameSink<'a> {
     pub fn preferred(&self) -> u64 {
         self.slot
     }
+    /// Before exposing the device, require a quorum-checked pair for the
+    /// exact offer. Later cache misses still obtain new decisions.
+    pub async fn check_source(&mut self) -> io::Result<u64> {
+        let (slot, _) = self.client.locate_read_pair(self.slot, self.lookup).await?;
+        self.slot = slot;
+        Ok(slot)
+    }
     /// Drive the owner runtime (including its I/O driver on current-thread
     /// runtimes). Only a verified pair can start a peer connection. `Ok(())`
     /// asks the caller to check the cache; it does not promise a resident frame.

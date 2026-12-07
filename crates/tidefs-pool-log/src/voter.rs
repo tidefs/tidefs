@@ -319,6 +319,22 @@ impl Voter {
         self.data_barrier().await?;
         self.applied.canonical_block_for(offer, at, leaf)
     }
+    /// A local projection, not an authority check. The RDMA source first
+    /// obtains the exact live pair and block witness from a current majority.
+    /// Read the row, applied root and bytes together under the same Pool owner.
+    #[cfg(all(target_os = "linux", feature = "delegated-frame-source"))]
+    pub(crate) fn stage_canonical_block(
+        &self,
+        domain: &Domain,
+        offer: tidefs_delegation_rpc::GrantOffer,
+        at: u64,
+        leaf: &[u8],
+    ) -> io::Result<[u8; tidefs_delegation_rpc::INLINE_BLOCK_BYTES]> {
+        if &self.domain != domain {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.applied.canonical_block_for(offer, at, leaf)
+    }
     /// A mediated read: no unmanaged caller may observe a writer's current
     /// state or ignore its pending operation. Take the pin before the barrier so
     /// a writer cannot slip in between consensus validation and observation.

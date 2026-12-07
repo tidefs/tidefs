@@ -117,6 +117,8 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "snapshot prune-scheduled enable",
     "snapshot prune-scheduled disable",
     "block attach",
+    #[cfg(all(feature = "cluster", target_os = "linux"))]
+    "block attach-reader",
     #[cfg(target_os = "linux")]
     "block pack-move",
     #[cfg(target_os = "linux")]
@@ -215,7 +217,13 @@ pub(crate) fn command_admission(command: &str) -> Option<CommandAdmission> {
 }
 
 fn command_is_enabled(command: &str) -> bool {
-    if command.starts_with("block ") {
+    if command == "block attach-reader" {
+        cfg!(all(
+            feature = "block-volume",
+            feature = "cluster",
+            target_os = "linux"
+        ))
+    } else if command.starts_with("block ") {
         cfg!(feature = "block-volume")
     } else if command.starts_with("cluster ") {
         cfg!(feature = "cluster")
@@ -420,6 +428,8 @@ mod tests {
             "snapshot prune",
             #[cfg(feature = "block-volume")]
             "block attach",
+            #[cfg(all(feature = "block-volume", feature = "cluster", target_os = "linux"))]
+            "block attach-reader",
             #[cfg(all(feature = "block-volume", target_os = "linux"))]
             "block pack-move",
             #[cfg(all(feature = "block-volume", target_os = "linux"))]

@@ -21,6 +21,8 @@ pub mod merge;
 pub mod mount;
 mod offline_pool;
 pub mod pool;
+#[cfg(all(target_os = "linux", feature = "cluster"))]
+mod quorum_holder;
 pub mod snapshot;
 #[cfg(feature = "storage-intent")]
 pub mod storage_intent;

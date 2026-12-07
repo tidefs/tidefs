@@ -56,6 +56,37 @@ pub(super) fn serve_with_ready<'a>(
         sink: sink.into_inner(),
     })
 }
+pub(super) fn serve_canonical_with_ready<'a>(
+    spec: ReaderDevice<'a>,
+    sink: FrameSink<'a>,
+    stop: Arc<AtomicBool>,
+    ready: Ready<'_>,
+) -> io::Result<StoppedPeerReader<'a>> {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let rt = runtime()?;
+    let first = sink.preferred();
+    let capacity = spec.client.volume_bytes();
+    let sink = RefCell::new(sink);
+    let queue = super::reader::serve_reads(
+        ReaderDevice { first, ..spec },
+        capacity,
+        stop,
+        Some(ready),
+        |_, block| {
+            sink.borrow_mut()
+                .prepare_block(&rt, block as u64)?
+                .publish_owned()
+                .map(Some)
+                .map_err(|e| io::Error::other(format!("delegated canonical read: {e:?}")))
+        },
+    )?;
+    Ok(StoppedPeerReader {
+        queue: Some(queue),
+        sink: sink.into_inner(),
+    })
+}
 /// Dropping before successful confirmation strands the device pin. This handle
 /// is process-local; it cannot fence a device or recover after holder death.
 #[must_use = "confirm teardown or retain the stopped reader"]

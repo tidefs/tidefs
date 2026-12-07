@@ -23,6 +23,9 @@ use tidefs_pool_log::{
 };
 use tokio::net::TcpListener;
 
+#[path = "cluster_frame_source.rs"]
+mod frame_source;
+
 #[derive(clap::Args, Debug)]
 pub struct Args {
     /// Pool ID (32 hexadecimal digits)
@@ -91,6 +94,18 @@ pub struct Args {
     /// Pinned writer incarnations, one per writer ID.
     #[arg(long, num_args = 1..=128, requires = "holder_service_address")]
     writer_incarnation: Vec<NonZeroU64>,
+    /// Enrolled read-only holder IDs, in leaf and incarnation list order.
+    #[arg(long, num_args = 1..=128, value_parser = identity, requires_all = ["holder_service_address", "reader_certificate", "reader_incarnation"])]
+    reader_id: Vec<[u8; 16]>,
+    /// Pinned reader leaves (DER).
+    #[arg(long, num_args = 1..=128, requires = "reader_id")]
+    reader_certificate: Vec<PathBuf>,
+    /// Nonzero reader incarnations.
+    #[arg(long, num_args = 1..=128, requires = "reader_id")]
+    reader_incarnation: Vec<NonZeroU64>,
+    /// Private JSON for a colocated read-only RDMA frame-source holder.
+    #[arg(long, requires_all = ["volume", "holder_service_address", "reader_id"])]
+    frame_source_config: Option<PathBuf>,
 }
 
 pub(in crate::commands) fn identity(s: &str) -> Result<[u8; 16], &'static str> {
@@ -282,13 +297,6 @@ fn holder_server(
             "holder service needs a concrete address distinct from voter addresses",
         ));
     }
-    let n = args.writer_id.len();
-    if n == 0 || n > 128 || args.writer_incarnation.len() != n || args.writer_certificate.len() != n
-    {
-        return Err(bad(
-            "writer roster must have matching lists of 1–128 IDs, certificates and incarnations",
-        ));
-    }
     let leaf = CertificateDer::from(read_der(
         args.holder_service_certificate.as_ref().unwrap(),
         false,
@@ -300,24 +308,48 @@ fn holder_server(
         args.holder_service_key.as_ref().unwrap(),
         true,
     )?));
-    let mut enrolled = Vec::with_capacity(n);
-    for i in 0..n {
-        let leaf = CertificateDer::from(read_der(&args.writer_certificate[i], false)?);
-        if peers.iter().any(|p| p.leaf == leaf) {
-            return Err(bad("writer leaf cannot be a voter credential"));
+    let mut enrolled = Vec::new();
+    for (ids, certificates, incarnations, maximum) in [
+        (
+            &args.writer_id,
+            &args.writer_certificate,
+            &args.writer_incarnation,
+            Access::Write,
+        ),
+        (
+            &args.reader_id,
+            &args.reader_certificate,
+            &args.reader_incarnation,
+            Access::Read,
+        ),
+    ] {
+        if certificates.len() != ids.len()
+            || incarnations.len() != ids.len()
+            || (maximum == Access::Write && ids.is_empty())
+            || enrolled.len() + ids.len() > 128
+        {
+            return Err(bad(
+                "holder roster requires matching lists and 1–128 distinct entries",
+            ));
         }
-        enrolled.push(Enrollment {
-            holder: EnrolledHolder {
-                scope: Scope {
-                    pool: domain.pool,
-                    dataset: domain.dataset,
-                    holder: args.writer_id[i],
-                    incarnation: args.writer_incarnation[i],
+        for ((holder, certificate), incarnation) in ids.iter().zip(certificates).zip(incarnations) {
+            let leaf = CertificateDer::from(read_der(certificate, false)?);
+            if peers.iter().any(|p| p.leaf == leaf) {
+                return Err(bad("holder leaf cannot be a voter credential"));
+            }
+            enrolled.push(Enrollment {
+                holder: EnrolledHolder {
+                    scope: Scope {
+                        pool: domain.pool,
+                        dataset: domain.dataset,
+                        holder: *holder,
+                        incarnation: *incarnation,
+                    },
+                    leaf,
                 },
-                leaf,
-            },
-            maximum: Access::Write,
-        });
+                maximum,
+            });
+        }
     }
     let server = Server::new(
         domain.clone(),
@@ -390,6 +422,20 @@ async fn serve(
     volume: Option<(tidefs_pool_runtime::PoolRuntime, String)>,
 ) -> io::Result<()> {
     let addr = listener.local_addr()?;
+    let source = args
+        .frame_source_config
+        .as_deref()
+        .map(|p| frame_source::Prepared::bind(p, &domain))
+        .transpose()?;
+    let signals = if source.is_some() {
+        use tokio::signal::unix::{signal, SignalKind};
+        Some((
+            signal(SignalKind::interrupt())?,
+            signal(SignalKind::terminate())?,
+        ))
+    } else {
+        None
+    };
     let v = if let Some((pool, path)) = volume {
         Voter::open_canonical(
             &args.state_dir,
@@ -410,17 +456,44 @@ async fn serve(
         v.bootstrap().await?;
     }
     eprintln!("cluster voter {}: listening on {addr}", args.slot);
-    let result = tokio::select! {
-        result = net.serve(listener, v.clone()) => result,
-        result = monitor(&v, args.slot) => result,
-        result = async {
-            if let Some((listener, server)) = holders {
-                eprintln!("cluster voter {}: holder service on {}", args.slot, listener.local_addr()?);
-                server.serve(listener, v.clone()).await
-            } else {
-                std::future::pending().await
+    let source = source.map(|prepared| prepared.spawn(v.clone()));
+    let services = async {
+        tokio::select! {
+            result = net.serve(listener, v.clone()) => result,
+            result = monitor(&v, args.slot) => result,
+            result = async {
+                if let Some((listener, server)) = holders {
+                    eprintln!("cluster voter {}: holder service on {}", args.slot, listener.local_addr()?);
+                    server.serve(listener, v.clone()).await
+                } else {
+                    std::future::pending().await
+                }
+            } => result,
+        }
+    };
+    tokio::pin!(services);
+    let result = if let (Some(source), Some((mut interrupt, mut terminate))) = (source, signals) {
+        let stop = async {
+            tokio::select! {
+                _ = interrupt.recv() => (),
+                _ = terminate.recv() => (),
             }
-        } => result,
+        };
+        tokio::select! {
+            result = &mut services => result.and(source.stop().await),
+            _ = stop => {
+                // Keep Raft and holder RPCs live until the source has drained
+                // and committed its own return, even if this voter is leader.
+                let draining = source.stop();
+                tokio::pin!(draining);
+                tokio::select! {
+                    result = &mut draining => result,
+                    result = &mut services => result.and(draining.await),
+                }
+            }
+        }
+    } else {
+        services.await
     };
     result.and(v.stop().await)
 }

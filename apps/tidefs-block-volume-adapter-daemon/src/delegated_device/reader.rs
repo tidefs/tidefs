@@ -36,7 +36,7 @@ pub fn run_member_read_device(
             "member is not the granted inline volume map",
         ));
     }
-    serve_reads(spec, stop, None, |_, block| {
+    serve_reads(spec, VOLUME_BYTES, stop, None, |_, block| {
         if block >= VOLUME_BYTES as usize / BLOCK {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -49,6 +49,7 @@ pub fn run_member_read_device(
     .finish_quiesced(confirm)
 }
 struct Backend<F> {
+    block_count: usize,
     read: F,
     stop: Arc<AtomicBool>,
 }
@@ -60,7 +61,7 @@ impl<F: Fn(usize) -> io::Result<Option<Vec<u8>>>> BlockVolumeStorageBackend for 
         Some(BLOCK as u32)
     }
     fn geometry(&self) -> BlockDeviceGeometry {
-        geometry(VOLUME_BYTES as usize / BLOCK)
+        geometry(self.block_count)
     }
     fn read_blocks(
         &self,
@@ -130,12 +131,13 @@ pub(super) fn serve_reader_queue<'a>(
     ready: Option<Ready<'_>>,
     fetch: impl Fn(FrameRef) -> io::Result<()>,
 ) -> io::Result<ReaderQueue<'a>> {
-    serve_reads(spec, stop, ready, |q, block| {
+    serve_reads(spec, VOLUME_BYTES, stop, ready, |q, block| {
         q.read_owned_if_available(block, &fetch)
     })
 }
-fn serve_reads<'a>(
+pub(super) fn serve_reads<'a>(
     spec: ReaderDevice<'a>,
+    capacity: u64,
     stop: Arc<AtomicBool>,
     ready: Option<Ready<'_>>,
     read: impl Fn(&ReaderQueue<'_>, usize) -> io::Result<Option<Vec<u8>>>,
@@ -151,7 +153,10 @@ fn serve_reads<'a>(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let q = client.attach_reader_queue(holder, offer, cache)?;
+    let block_count =
+        usize::try_from(capacity / BLOCK as u64).map_err(|_| io::ErrorKind::InvalidInput)?;
     let mut dev = Backend {
+        block_count,
         stop: stop.clone(),
         read: |block| read(&q, block),
     };

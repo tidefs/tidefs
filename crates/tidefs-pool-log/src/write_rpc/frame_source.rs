@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Source side of one authenticated, receiver-selected RC frame request.
-use super::{block_witness, denied, Client};
+use super::{block_witness, denied, Client, Voter};
 use std::io;
 use tidefs_canonical_frame::{encode_into, MAX_PAYLOAD};
 use tidefs_delegation_rpc::{
     authority::{pairing::Lookup, ReadPair},
     GrantOffer, Holder, Scope, VolumeCache,
 };
-use tidefs_pool_runtime::PoolRuntime;
 use tidefs_rdma_stage::peer::{
     DemandEndpoint, DemandPeer, Identity, IncomingDemand, PeerFlight, PreparedSend, Role, SendError,
 };
@@ -24,16 +23,14 @@ pub struct FrameSource<'a> {
     pub identity: &'a Identity,
     pub gids: [[u8; 16]; 2],
 }
-/// A peer source holding an independently provisioned canonical Pool replica.
-/// The member reader is not authority: every demand checks the current pair,
-/// a voter witness, and the local immutable root before touching the payload.
+/// A registered source holder colocated with a voter that already owns the
+/// canonical Pool. Its local replica supplies bytes, never authority.
 pub struct CanonicalFrameSource<'a> {
     pub client: &'a Client,
     pub holder: &'a Holder,
     pub offer: GrantOffer,
     pub sink: Scope,
-    pub pool: &'a PoolRuntime,
-    pub path: &'a str,
+    pub voter: &'a Voter,
     pub identity: &'a Identity,
     pub gids: [[u8; 16]; 2],
 }
@@ -168,7 +165,7 @@ impl<'a> CanonicalFrameSource<'a> {
         let block = ordinal / 2;
         let part = (ordinal % 2) as usize;
         let d = &self.client.domain;
-        block_witness::offset(d, block).map_err(FrameSourceError::NotPosted)?;
+        let at = block_witness::offset(d, block).map_err(FrameSourceError::NotPosted)?;
         let (voter, pair) = live_pair(self.client, self.holder, self.offer, self.sink, rt, first)?;
         let references = rt
             .block_on(
@@ -185,23 +182,12 @@ impl<'a> CanonicalFrameSource<'a> {
         };
         let send = req
             .prepare_witnessed_send(&endpoint, reference, |frame| {
-                let vol = self.pool.open_volume(self.path).map_err(io::Error::other)?;
-                let id = vol.dataset_id();
-                let geometry = vol.geometry();
-                if self.pool.pool().pool_guid() != d.pool
-                    || id.as_bytes() != &d.dataset
-                    || geometry.capacity_bytes != d.volume_bytes
-                    || geometry.block_size_bytes != tidefs_delegation_rpc::INLINE_BLOCK_BYTES as u32
-                    || self
-                        .pool
-                        .dataset_root(id)
-                        .is_none_or(|r| r.digest != self.offer.view.root_digest)
-                {
-                    return Err(denied());
-                }
-                let bytes = vol
-                    .read_blocks(self.pool, block, 1)
-                    .map_err(io::Error::other)?;
+                let bytes = self.voter.stage_canonical_block(
+                    d,
+                    self.offer,
+                    at,
+                    pair.source().1.as_ref(),
+                )?;
                 let fragment = bytes.chunks(MAX_PAYLOAD).nth(part).ok_or_else(denied)?;
                 encode_into(reference.key, fragment, frame)
                     .map_err(|_| denied())

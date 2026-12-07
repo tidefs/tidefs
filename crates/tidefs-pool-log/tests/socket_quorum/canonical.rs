@@ -265,11 +265,6 @@ async fn canonical_journey(native: bool) {
     .unwrap();
     stop(nodes, tasks).await;
 
-    let source_member = dir.join("source-member");
-    if native {
-        copy_member(&members[0], &source_member);
-    }
-
     // Slot 1 already applied. Slot 2 has the same committed journal but the
     // Pool at the pre-apply cut. Slot 3 has a plausible index and identical
     // data, but its selected physical entry stamp is from a different write.
@@ -428,9 +423,9 @@ async fn canonical_journey(native: bool) {
         feature = "delegated-frame-sink"
     ))]
     if native {
-        // Both readers have independent keys and grants. The source has a
-        // private regular-file copy at the committed Pool root, not voter TCP
-        // payload access. Each side configures its own software RNIC route.
+        // Both readers have independent keys and grants. The source is on
+        // the surviving follower, using its own applied Pool under its owner.
+        // Metadata authority is still routed through the elected leader.
         use std::{net::Ipv6Addr, time::Instant};
         use tidefs_delegation_rpc::VolumeCache;
         use tidefs_pool_log::write_rpc::{CanonicalFrameSource, PeerSource};
@@ -448,6 +443,14 @@ async fn canonical_journey(native: bool) {
             )
             .unwrap()
         };
+        let replica = nodes.iter().find(|(&id, _)| id != new).unwrap().1.clone();
+        timeout(Duration::from_secs(3), async {
+            while replica.inspect(|t| t.read_pair(ra, rb)).is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
         let src_id = identity(4);
         let dst_id = identity(5);
         let listen = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -477,12 +480,9 @@ async fn canonical_journey(native: bool) {
             for interrupt_tail in [true, false] {
                 std::thread::scope(|t| {
                     let worker = t.spawn(|| {
-                    let pool = PoolRuntime::open_block_devices_read_only(
-                        dir, std::slice::from_ref(&source_member), "tank", PoolRedundancyPolicy::default(), &StoreOptions::default(),
-                    ).unwrap();
                     let src = CanonicalFrameSource {
                         client: &a, holder: &readers[0], offer: ra, sink: rb.scope,
-                        pool: &pool, path: "vol", identity: &src_id, gids,
+                        voter: &replica, identity: &src_id, gids,
                     };
                     listen.set_nonblocking(true).unwrap();
                     for (n, want) in refs.iter().enumerate() {

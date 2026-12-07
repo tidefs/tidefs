@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Common fixed holder-service roster, credential loading and exact control retries.
+use super::cluster::quorum::{identity, read_der};
+use rustls::{
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName},
+    RootCertStore,
+};
+use serde::Deserialize;
+use std::{
+    fs, io, net::SocketAddr, num::NonZeroU64 as Nz, os::unix::fs::MetadataExt, path::PathBuf,
+};
+use tidefs_delegation_rpc::{Access, GrantOffer, Holder, Scope};
+use tidefs_pool_log::{
+    transport::Peer,
+    write_rpc::{Client, TryGrant},
+    Domain,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PeerConfig {
+    address: SocketAddr,
+    name: String,
+    incarnation: Nz,
+    certificate: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Quorum {
+    pub genesis: String,
+    pub volume_bytes: u64,
+    pub ca: PathBuf,
+    /// Fixed voter slots 1, 2, 3. Pin service leaves, not Raft leaves.
+    pub peers: [PeerConfig; 3],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Credential {
+    pub id: String,
+    pub incarnation: Nz,
+    pub certificate: PathBuf,
+    pub key: PathBuf,
+    pub state_dir: PathBuf,
+}
+
+pub(super) struct Owner {
+    pub scope: Scope,
+    roots: RootCertStore,
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+    dir: PathBuf,
+    client: Client,
+}
+
+pub(super) fn bad(why: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, why)
+}
+
+impl Quorum {
+    pub fn open(self, target: &str, credential: Credential) -> io::Result<Owner> {
+        let domain = self.domain(target)?;
+        self.open_domain(domain, credential)
+    }
+
+    pub fn open_domain(self, domain: Domain, credential: Credential) -> io::Result<Owner> {
+        if self.domain_values()? != (domain.root, domain.volume_bytes) {
+            return Err(bad(
+                "holder genesis/capacity does not match the canonical voter",
+            ));
+        }
+        let scope = peer_scope(&domain, &credential.id, credential.incarnation)?;
+        let dir = credential.state_dir;
+        let md = fs::symlink_metadata(&dir)?;
+        if !dir.is_absolute()
+            || !md.is_dir()
+            || md.mode() & 0o077 != 0
+            || md.uid() != rustix::process::geteuid().as_raw()
+        {
+            return Err(bad(
+                "holder state_dir must be an absolute owner-only directory",
+            ));
+        }
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(read_der(&self.ca, false)?.into())
+            .map_err(io::Error::other)?;
+        let chain = vec![CertificateDer::from(read_der(
+            &credential.certificate,
+            false,
+        )?)];
+        let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(read_der(&credential.key, true)?));
+        let mut peers = Vec::with_capacity(3);
+        for p in self.peers {
+            check_address(p.address)?;
+            peers.push(Peer {
+                addr: p.address,
+                name: ServerName::try_from(p.name).map_err(io::Error::other)?,
+                incarnation: p.incarnation,
+                leaf: read_der(&p.certificate, false)?.into(),
+            });
+        }
+        let client = Client::new(
+            domain,
+            peers.try_into().map_err(|_| bad("expected three voters"))?,
+            roots.clone(),
+            chain.clone(),
+            key.clone_key(),
+        )?;
+        Ok(Owner {
+            scope,
+            roots,
+            chain,
+            key,
+            dir,
+            client,
+        })
+    }
+
+    fn domain_values(&self) -> io::Result<([u8; 32], u64)> {
+        let root = *self
+            .genesis
+            .parse::<blake3::Hash>()
+            .map_err(io::Error::other)?
+            .as_bytes();
+        Ok((root, self.volume_bytes))
+    }
+
+    fn domain(&self, target: &str) -> io::Result<Domain> {
+        let (p, d) = target
+            .split_once('/')
+            .ok_or_else(|| bad("cluster target requires POOL_ID/VOLUME_ID"))?;
+        let (pool, dataset) = (identity(p).map_err(bad)?, identity(d).map_err(bad)?);
+        let (root, volume_bytes) = self.domain_values()?;
+        let domain = Domain {
+            pool,
+            dataset,
+            root,
+            volume_bytes,
+        };
+        if volume_bytes == 0
+            || !volume_bytes.is_multiple_of(4096)
+            || root == [0; 32]
+            || root == Domain::empty_volume(pool, dataset).root
+        {
+            return Err(bad(
+                "expected a non-fixture volume genesis and nonzero 4 KiB aligned capacity",
+            ));
+        }
+        Ok(domain)
+    }
+}
+
+impl Owner {
+    pub fn start(self) -> io::Result<(Client, Holder)> {
+        Ok((
+            self.client,
+            Holder::start(&self.dir, self.scope, self.roots, self.chain, self.key)?,
+        ))
+    }
+    pub fn rdma_identity(&self) -> io::Result<tidefs_rdma_stage::peer::Identity> {
+        tidefs_rdma_stage::peer::Identity::new(
+            self.roots.clone(),
+            self.chain.clone(),
+            self.key.clone_key(),
+        )
+    }
+}
+
+pub(super) fn peer_scope(domain: &Domain, id: &str, incarnation: Nz) -> io::Result<Scope> {
+    Ok(Scope {
+        pool: domain.pool,
+        dataset: domain.dataset,
+        holder: identity(id).map_err(bad)?,
+        incarnation,
+    })
+}
+
+pub(super) fn check_address(addr: SocketAddr) -> io::Result<()> {
+    if addr.ip().is_unspecified() || addr.ip().is_multicast() || addr.port() == 0 {
+        return Err(bad("expected a concrete unicast endpoint"));
+    }
+    Ok(())
+}
+
+pub(super) async fn acquire(
+    client: &Client,
+    holder: &Holder,
+    mode: Access,
+    first: u64,
+) -> io::Result<(u64, GrantOffer)> {
+    let (id, answer) = route(first, async |id| {
+        client.try_acquire(id, holder, mode, Nz::MIN).await
+    })
+    .await?;
+    match answer {
+        TryGrant::Granted(o) => Ok((id, o)),
+        TryGrant::Busy => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            match mode {
+                Access::Read => "reader grant busy; no device attached",
+                Access::Write => "writer grant busy; no device attached",
+            },
+        )),
+        TryGrant::Stale => Err(io::Error::other(match mode {
+            Access::Read => "reader activation is stale; no device attached",
+            Access::Write => "writer activation is stale; no device attached",
+        })),
+    }
+}
+
+pub(super) async fn return_grant(
+    client: &Client,
+    h: &Holder,
+    offer: GrantOffer,
+    first: u64,
+) -> io::Result<u64> {
+    let (id, permit) = route(first, async |id| {
+        client.prepare_return(id, h, offer.serial).await
+    })
+    .await?;
+    let permit =
+        permit.ok_or_else(|| io::Error::other("holder has not drained; grant not returned"))?;
+    let (_, committed) = route(id, async |id| client.finish_return(id, &permit).await).await?;
+    Ok(committed.get())
+}
+
+// A follower or interrupted connection may not supply a decision. A new
+// route repeats only the same attempt/return; it never infers success.
+pub(super) async fn route<T>(
+    first: u64,
+    call: impl AsyncFn(u64) -> io::Result<T>,
+) -> io::Result<(u64, T)> {
+    use io::ErrorKind::*;
+    let mut last = io::Error::from(NotConnected);
+    for n in 0..3 {
+        let id = (first - 1 + n) % 3 + 1;
+        match call(id).await {
+            Ok(value) => return Ok((id, value)),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ConnectionRefused
+                        | ConnectionAborted
+                        | ConnectionReset
+                        | NotConnected
+                        | UnexpectedEof
+                        | TimedOut
+                        | BrokenPipe
+                        | HostUnreachable
+                        | NetworkUnreachable
+                ) =>
+            {
+                last = e
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RoutePeer {
+    pub id: String,
+    pub incarnation: Nz,
+    pub gid: std::net::Ipv6Addr,
+}
+
+impl Owner {
+    pub fn peer(
+        &self,
+        remote: &RoutePeer,
+        local_gid: std::net::Ipv6Addr,
+    ) -> io::Result<(Scope, [[u8; 16]; 2])> {
+        let peer = Scope {
+            holder: identity(&remote.id).map_err(bad)?,
+            incarnation: remote.incarnation,
+            ..self.scope
+        };
+        let gids = [local_gid.octets(), remote.gid.octets()];
+        if peer.holder == self.scope.holder
+            || !gids.iter().all(tidefs_rdma_stage::peer::valid_unicast_gid)
+        {
+            return Err(bad("expected distinct holders and unicast RDMA GIDs"));
+        }
+        Ok((peer, gids))
+    }
+}

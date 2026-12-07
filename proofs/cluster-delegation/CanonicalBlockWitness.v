@@ -74,3 +74,24 @@ Proof. intro L. unfold publish_block. now apply late_block_refuses. Qed.
 Theorem block_fragment_bounds n b : b<n -> 4096*n<=18446744073709551615 ->
  2*b < 2*b+1 /\ 2*b+1<18446744073709551615.
 Proof. intros. split; lia. Qed.
+
+(* The colocated follower supplies bytes, not authority. The caller has
+   already obtained a current pair and witness. Check the exact local grant
+   and applied view before reading under the owner lock; independently
+   verify the staged fragment against the authoritative reference. *)
+Definition local_grant q := Query (requested q) (holder_id q) (incarnation q) (grant_serial q) 0.
+Definition stage_from_replica trusted current (local : request)
+    q (fragment expected : nat) :=
+ if trusted && current && same_request (local_grant q) (local_grant local) && (fragment =? expected)
+ then Some fragment else None.
+Theorem replica_stages_only_exact_fragment trusted current local q fragment expected copied :
+ stage_from_replica trusted current local q fragment expected=Some copied ->
+ trusted=true /\ current=true /\ local_grant q=local_grant local /\ copied=expected.
+Proof.
+ unfold stage_from_replica.
+ destruct (trusted && current && same_request (local_grant q) (local_grant local) && (fragment =? expected)) eqn:E;
+   [|discriminate].
+ intros [= <-]. apply andb_true_iff in E as [E B].
+ apply andb_true_iff in E as [E Q]. apply andb_true_iff in E as [T C].
+ now rewrite same_request_exact in Q; rewrite Nat.eqb_eq in B.
+Qed.

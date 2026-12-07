@@ -29,7 +29,9 @@ cluster = [
     "dep:rustls",
     "dep:tidefs-pool-log",
     "dep:tidefs-delegation-rpc",
-    "tidefs-block-volume-adapter-daemon?/delegated-volume",
+    "tidefs-block-volume-adapter-daemon?/delegated-peer-reader",
+    "tidefs-pool-log/delegated-frame-source",
+    "dep:tidefs-rdma-stage",
     "dep:tokio",
     "dep:tidefs-cluster",
     "dep:tidefs-membership-epoch",
@@ -67,8 +69,9 @@ full = [
 [dependencies]
 rustls = { version = "0.23", default-features = false, features = ["std"], optional = true }
 tidefs-delegation-rpc = { path = "../../crates/tidefs-delegation-rpc", optional = true }
+
 tidefs-pool-log = { path = "../../crates/tidefs-pool-log", optional = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"], optional = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"], optional = true }
 tidefs-auth = { workspace = true }
 tidefs-posix-filesystem-adapter-daemon = { workspace = true }
 tidefs-block-volume-adapter-core = { workspace = true, optional = true }
@@ -118,6 +121,7 @@ path = "src/main.rs"
 tidefs-guest-block = { path = "../../crates/tidefs-guest-block", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+tidefs-rdma-stage = { path = "../../crates/tidefs-rdma-stage", optional = true }
 tidefs-linux-fsverity = { path = "../../crates/tidefs-linux-fsverity", optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
