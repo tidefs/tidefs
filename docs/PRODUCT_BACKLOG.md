@@ -31,6 +31,12 @@ it does not establish kernel, media, carrier, or performance behavior.
 
 ### Local filesystem: repeat the source-tree gate
 
+**Taken — session eight:** keep ordinary FUSE reads responsive during idle
+filesystem reclaim after owner recovery. Scope: the mounted idle protection
+walk and its owner-lock lifetime, plus a mounted read/recovery comparison.
+This does not cover raw reclaim queue publication, named-volume staging, or
+physical space reuse.
+
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
 fresh empty test mount for each backend. Keep the archive and oracle outside
