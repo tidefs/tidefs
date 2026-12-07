@@ -45,11 +45,6 @@ use tidefs_types_incremental_job_core::{
 mod cleaner;
 pub use cleaner::{CleaningCandidate, SegmentCleaner};
 
-mod ledger;
-pub use ledger::{
-    CleanerLedger, CleanerLedgerRecord, CLEANER_LEDGER_MAGIC, CLEANER_LEDGER_RECORD_SIZE,
-    CLEANER_LEDGER_VERSION,
-};
 mod physical_reclaim;
 pub use physical_reclaim::{
     drain_receipt_bound_physical_reclaim, PhysicalReclaimAuthority, PhysicalReclaimConfig,

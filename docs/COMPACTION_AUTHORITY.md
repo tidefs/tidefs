@@ -144,7 +144,7 @@ The segment cleaner owns:
 - free-space watermarks and cleaner backpressure;
 - fully-dead segment freeing;
 - pin-set filtering for cleaner candidates;
-- crash-safe cleanup queue and cleaner ledger state;
+- crash-safe cleanup queue and recovery of pending cleanup work;
 - handoff of partial live/dead candidates to the compaction authority.
 
 The compaction authority owns only the partial-live rewrite. After a verified
@@ -207,7 +207,7 @@ implementation work is split into non-overlapping GitHub issues:
 | Issue | Scope | Expected write set |
 |---|---|---|
 | #802 | Add the compaction policy facade, trigger admission, deterministic merge ordering, and explicit write-amplification caps. | `crates/tidefs-compaction/` |
-| #803 | Route segment-cleaner partial victims through the compaction authority while preserving pressure, fully-dead freeing, pin filtering, and cleaner ledger ownership. | `crates/tidefs-segment-cleaner/` |
+| #803 | Route segment-cleaner partial victims through the compaction authority while preserving pressure, fully-dead freeing, pin filtering, and cleanup queue ownership. | `crates/tidefs-segment-cleaner/` |
 | #804 | Historical: modeled refcount-delta handoff without physical free authority. The model was never wired into mounted reclaim and was removed in #2778. | — |
 | #805 | Align reclaim with refcount/liveness/deadlist publication and remove independent partial-segment compaction policy. | `crates/tidefs-reclaim/`, `crates/tidefs-reclaim-queue-core/` |
 | #806 | Register compaction authority ticks through the background scheduler without moving merge policy into scheduler or local-filesystem glue. | `crates/tidefs-background-scheduler/`, `crates/tidefs-local-filesystem/src/background_compaction.rs` |

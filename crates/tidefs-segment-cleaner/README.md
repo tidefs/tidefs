@@ -12,16 +12,13 @@ segment freeing through receipt-bound reclaim interfaces.
 |--------|---------|
 | `lib.rs` | Core types: `SegmentCleanerService` (IncrementalJob), `SegmentCleanerDriver`, `DeadObjectTracker`, `BackgroundVictimSelector`, `SegmentStore` |
 | `cleaner.rs` | `SegmentCleaner` decision engine: liveness queue management, `CleaningCandidate` schedule planning with age/dead-ratio filters |
-| `ledger.rs` | `CleanerLedger` with BLAKE3-verified `CleanerLedgerRecord` (magic VCLD, version 1, 80-byte encoded record) for local cleaner progress state |
 | `physical_reclaim.rs` | Receipt-bound physical reclaim bridge: consumes `DeadObjectReclaimQueue`, returns `ReclaimReceipt`, and frees through `SegmentFreer` without creating a capacity authority |
 
 ## Persistence
 
-The `CleanerLedger` tracks cleaned/freed segments, bytes migrated, and a
-resumption cursor in an 80-byte BLAKE3-verified record (magic `VCLD`, version 1).
-This crate encodes and decodes that record for cleaner-local progress state.
-Filesystem recovery, allocator publication, and mounted capacity authority are
-owned by the broader TideFS authority documents and validation claims.
+`SegmentCleanerDriver` can commit the cleanup queue, recover it, and replay
+pending work. Filesystem recovery, allocator publication, and mounted capacity
+accounting remain outside this crate.
 
 ## Integration Points
 

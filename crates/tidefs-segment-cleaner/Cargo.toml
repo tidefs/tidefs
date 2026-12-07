@@ -24,4 +24,6 @@ tidefs-cleanup-queue-core = { workspace = true }
 tidefs-commit_group = { workspace = true }
 tidefs-reclaim = { workspace = true }
 tidefs-types-reclaim-queue-core = { workspace = true }
+
+[dev-dependencies]
 blake3 = "1"
