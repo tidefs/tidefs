@@ -498,6 +498,10 @@ fn full_pool_preserves_last_flushed_ublk_overwrite_after_owner_loss() {
     wait(|| disks().is_empty().then_some(()));
     member.assert_exported();
     assert_eq!(
+        stage, "write",
+        "capacity must be refused before an accepted write"
+    );
+    assert_eq!(
         error.raw_os_error(),
         Some(libc::ENOSPC),
         "{stage} after {ordinal} writes"

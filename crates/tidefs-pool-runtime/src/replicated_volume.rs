@@ -288,7 +288,7 @@ impl PoolRuntime {
         }
         let receipt = encode(binding.head, write, reference.digest);
         binding.head = *blake3::hash(&receipt).as_bytes();
-        self.stage_semantic_roots(&[
+        self.stage_immutable_dependencies(&[
             (reference.object_key, root_bytes),
             (object_key(binding.head), &receipt),
         ])?;

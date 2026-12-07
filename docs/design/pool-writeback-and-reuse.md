@@ -50,6 +50,15 @@ with volumes after updating. Placement, receipt durability, and physical
 reuse still belong to the Pool. `VolumeRanges.v` proves the logical slice
 and hole rules; carrier tests, not that model, qualify I/O and recovery.
 
+For an ordinary single-copy raw volume flush, Runtime puts the immutable
+semantic volume root in the same strict prepare batch as the changed payload,
+leaves, and map nodes. All use ordinary Data credit. The batch validates exact
+receipts and contents; Runtime also syncs pending Pool-wide authority before it
+captures the member frontiers and writes the canonical root. A prepare conflict
+cannot select the successor. Uncertainty after canonical publication begins
+still fences the owner until reopen. `LocalVolumeBatch.v` models this order;
+it assumes the storage barriers operate as specified.
+
 ## The write path
 
 1. **Admit.** Reserve resident payload and copies, mutation/dirty-path entries,

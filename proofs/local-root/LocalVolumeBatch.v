@@ -54,3 +54,23 @@ Theorem ack_requires_both prepare publish :
 Proof. destruct prepare, publish; discriminate || auto. Qed.
 Theorem uncertain_publication_fences : complete Prepared RootUnknown = Fence.
 Proof. reflexivity. Qed.
+
+(* The semantic root is another immutable dependency. Giving it the same
+   verifier as payload and map nodes does not make it the selection point.
+   Pool-wide authority may have unbound pending writes of its own. *)
+Definition seal (graph semantic pool_authority : bool) (publish : root_effect) :=
+  complete (if graph && semantic && pool_authority then Prepared else PrepareFailed)
+    publish.
+
+Theorem one_prepare_ack_requires_all_dependencies graph semantic authority publish :
+  seal graph semantic authority publish = Acknowledge ->
+  graph = true /\ semantic = true /\ authority = true /\ publish = RootDurable.
+Proof. destruct graph, semantic, authority, publish; discriminate || auto. Qed.
+
+Theorem one_prepare_never_selects_after_bad_semantic graph authority publish :
+  seal graph false authority publish = RetainOld.
+Proof. destruct graph; reflexivity. Qed.
+
+Theorem one_prepare_keeps_uncertain_publication_fenced :
+  seal true true true RootUnknown = Fence.
+Proof. reflexivity. Qed.

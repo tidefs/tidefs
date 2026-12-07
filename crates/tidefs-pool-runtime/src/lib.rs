@@ -717,7 +717,7 @@ impl PoolRuntime {
             ));
         }
         let reference = make_dataset_root_ref(id, kind, semantic_generation, bytes);
-        self.stage_semantic_roots(&[(reference.object_key, bytes)])?;
+        self.stage_immutable_dependencies(&[(reference.object_key, bytes)])?;
         Ok(reference)
     }
 
@@ -896,13 +896,17 @@ impl PoolRuntime {
         }
         validate_catalog_dataset_type(&self.root.catalog, id, kind)?;
         let reference = make_dataset_root_ref(id, kind, semantic_generation, bytes);
-        self.stage_semantic_roots(&[(reference.object_key, bytes)])?;
+        self.stage_immutable_dependencies(&[(reference.object_key, bytes)])?;
 
+        self.publish_prepared_dataset_root(reference)?;
+        Ok(reference)
+    }
+
+    fn publish_prepared_dataset_root(&mut self, reference: DatasetRootRef) -> Result<()> {
         let mut next = self.root.clone();
         next.generation = next_generation(next.generation)?;
-        next.dataset_roots.insert(id, reference);
-        self.publish_root(next)?;
-        Ok(reference)
+        next.dataset_roots.insert(reference.dataset_id, reference);
+        self.publish_root(next)
     }
 
     /// Publish caller-staged catalog and property changes only after the
@@ -946,7 +950,7 @@ impl PoolRuntime {
         if !updates.iter().any(|update| update.kind == DatasetRootKind::Filesystem)
             || self.pool.raw_member_next_records().is_empty()
         {
-            self.stage_semantic_roots(&encoded_updates)?;
+            self.stage_immutable_dependencies(&encoded_updates)?;
             self.publish_root(next)?;
         } else {
             // With fixed-width member rows, preparing dependencies changes
@@ -1010,7 +1014,7 @@ impl PoolRuntime {
         next.dataset_roots.insert(id, reference);
         next.generation = next_generation(next.generation)?;
 
-        self.stage_semantic_roots(&[(reference.object_key, semantic_root)])?;
+        self.stage_immutable_dependencies(&[(reference.object_key, semantic_root)])?;
         self.publish_root(next)?;
         Ok(reference)
     }
@@ -1137,7 +1141,7 @@ impl PoolRuntime {
                         &[(final_chunk_index, replacement)],
                         &mut objects,
                     )?;
-                    append_volume_dependencies(&mut self.pool, &objects, false)?;
+                    append_volume_dependencies(&mut self.pool, &objects)?;
                 }
             }
         }
@@ -1987,7 +1991,7 @@ impl PoolRuntime {
         outcome
     }
 
-    fn stage_semantic_roots(&mut self, entries: &[(ObjectKey, &[u8])]) -> Result<()> {
+    fn stage_immutable_dependencies(&mut self, entries: &[(ObjectKey, &[u8])]) -> Result<()> {
         if entries.is_empty() {
             return Ok(());
         }
@@ -2687,7 +2691,9 @@ impl PoolVolume {
         let batch = replicated.is_none()
             && runtime.pool.redundancy_policy() == (PoolRedundancyPolicy::Replicated { copies: 1 })
             && !runtime.root.member_next_records.is_empty();
-        let map_root = self.prepare_volume_write(runtime, next_volume_generation, batch)?;
+        let mut objects = Vec::new();
+        let map_root =
+            self.prepare_volume_write(runtime.pool(), next_volume_generation, &mut objects)?;
         let next_root = VolumeRoot {
             geometry: self.root.geometry,
             generation: next_volume_generation,
@@ -2696,23 +2702,36 @@ impl PoolVolume {
             map_root,
         };
         let bytes = encode_volume_root(&next_root);
-        let reference = if let Some(write) = replicated {
-            let reference = make_dataset_root_ref(
-                self.dataset_id,
-                DatasetRootKind::Volume,
-                next_root.generation,
-                &bytes,
-            );
-            runtime.publish_replicated_volume_root(reference, &bytes, write)?;
-            reference
+        let reference = make_dataset_root_ref(
+            self.dataset_id,
+            DatasetRootKind::Volume,
+            next_root.generation,
+            &bytes,
+        );
+        if batch {
+            // Prepare the semantic root with the immutable graph it names.
+            // Neither makes the successor reachable. The shared stage keeps
+            // the Pool-wide barrier, and none of these writes may use commit reserve.
+            let mut dependencies: Vec<_> = objects
+                .iter()
+                .map(|(key, bytes)| (*key, bytes.as_slice()))
+                .collect();
+            dependencies.push((reference.object_key, bytes.as_slice()));
+            runtime.stage_immutable_dependencies(&dependencies)?;
+            runtime.publish_prepared_dataset_root(reference)?;
         } else {
-            runtime.publish_dataset_root(
-                self.dataset_id,
-                DatasetRootKind::Volume,
-                next_root.generation,
-                &bytes,
-            )?
-        };
+            append_volume_dependencies(&mut runtime.pool, &objects)?;
+            if let Some(write) = replicated {
+                runtime.publish_replicated_volume_root(reference, &bytes, write)?;
+            } else {
+                runtime.publish_dataset_root(
+                    self.dataset_id,
+                    DatasetRootKind::Volume,
+                    next_root.generation,
+                    &bytes,
+                )?;
+            }
+        }
         self.root = next_root;
         self.committed_reference = reference;
         self.dirty_ranges.clear();
@@ -2723,13 +2742,12 @@ impl PoolVolume {
 
     fn prepare_volume_write(
         &self,
-        runtime: &mut PoolRuntime,
+        pool: &Pool,
         generation: u64,
-        batch: bool,
+        objects: &mut Vec<(ObjectKey, Vec<u8>)>,
     ) -> Result<Option<ImmutableObjectRef>> {
         use volume_ranges::{BLOCK, Span};
         let mut edits = Vec::with_capacity(self.dirty_ranges.len());
-        let mut objects = Vec::new();
         for (&index, dirty) in &self.dirty_ranges {
             let mut payload = Vec::new();
             for block in dirty.edits.values().flatten() {
@@ -2770,19 +2788,17 @@ impl PoolVolume {
                 };
                 volume_ranges::replace(&mut spans, start, end, replacement);
             }
-            let leaf = prepare_volume_leaf(self.dataset_id, &spans, &mut objects);
+            let leaf = prepare_volume_leaf(self.dataset_id, &spans, objects);
             edits.push((index, leaf));
         }
-        let root = prepare_volume_map(
-            &runtime.pool,
+        prepare_volume_map(
+            pool,
             self.dataset_id,
             self.root.map_root,
             VOLUME_MAP_ROOT_LEVEL,
             &edits,
-            &mut objects,
-        )?;
-        append_volume_dependencies(&mut runtime.pool, &objects, batch)?;
-        Ok(root)
+            objects,
+        )
     }
 
     fn read_chunk_range(
@@ -3020,19 +3036,9 @@ fn prepare_volume_leaf(
     Some(ImmutableObjectRef { object_key, digest })
 }
 
-fn append_volume_dependencies(
-    pool: &mut Pool,
-    objects: &[(ObjectKey, Vec<u8>)],
-    batch: bool,
-) -> Result<()> {
-    // Strict batching is qualified on the ordinary single-copy raw path.
-    // Other placement policies use the same graph with their existing puts.
-    if batch {
-        pool.put_prepublication_data_batch(objects)?;
-    } else {
-        for (key, bytes) in objects {
-            pool.put(DeviceIoClass::Data, *key, bytes)?;
-        }
+fn append_volume_dependencies(pool: &mut Pool, objects: &[(ObjectKey, Vec<u8>)]) -> Result<()> {
+    for (key, bytes) in objects {
+        pool.put(DeviceIoClass::Data, *key, bytes)?;
     }
     Ok(())
 }
@@ -4091,6 +4097,52 @@ mod tests {
             volume.read_blocks(&owner, 6, 4).unwrap(),
             [vec![0x71; 4096], vec![0x27; 4096], vec![0; 8192]].concat()
         );
+    }
+
+    #[test]
+    fn semantic_root_conflict_refuses_before_any_volume_dependency_appends() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = create_volume(&mut owner, "vol", 77);
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 0, &[0x51; 8192]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        let old = volume.committed_reference;
+        volume.write_blocks(&owner, 0, &[0x77; 4096]).unwrap();
+        let generation = next_generation(volume.root.generation).unwrap();
+        let mut abandoned = Vec::new();
+        let map_root = volume
+            .prepare_volume_write(owner.pool(), generation, &mut abandoned)
+            .unwrap();
+        let candidate = VolumeRoot {
+            generation,
+            map_root,
+            ..volume.root.clone()
+        };
+        let semantic = make_dataset_root_ref(
+            id,
+            DatasetRootKind::Volume,
+            generation,
+            &encode_volume_root(&candidate),
+        );
+        owner
+            .pool
+            .put(
+                DeviceIoClass::Data,
+                semantic.object_key,
+                b"conflicting immutable bytes",
+            )
+            .unwrap();
+        let before = owner.pool.raw_member_next_records();
+        assert!(matches!(
+            volume.flush(&mut owner),
+            Err(PoolRuntimeError::Store(_))
+        ));
+        assert_eq!(owner.pool.raw_member_next_records(), before);
+        assert_eq!(owner.dataset_root(id), Some(&old));
+        let owner = reopen(owner);
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.read_blocks(&owner, 0, 2).unwrap(), [0x51; 8192]);
     }
 
     #[cfg(feature = "root-sync-fault")]
