@@ -1581,6 +1581,10 @@ loss. The VM cuts do not establish physical power-loss behavior.
 the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
+The canonical checkpoint on an ordinary single synchronous raw member no
+longer updates the private raw commit group. The shared Pool still persists
+and verifies the exact payload before writing its selecting receipt. Neither
+carrier selects a root.
 
 At `5b19f6a8`, two paired runs on Linux 7.0.0-44 measured 160 direct 4 KiB
 overwrites each, one `fsync` after every write. Both used fresh 64 MiB block

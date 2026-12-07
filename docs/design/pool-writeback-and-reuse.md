@@ -59,6 +59,29 @@ cannot select the successor. Uncertainty after canonical publication begins
 still fences the owner until reopen. `LocalVolumeBatch.v` models this order;
 it assumes the storage barriers operate as specified.
 
+## Ordinary single-member checkpoint publication
+
+Raw Pool reopen scans integrity-checked member records and selects the canonical
+Pool root through its placement receipt. It does not replay the private raw
+store's commit-group log to select that root. Writing a second commit record for
+the same root adds work after the selection point without making the checkpoint
+safer. The named ublk baseline at `b23c1dfa` measured ten member flushes per
+4 KiB acknowledged overwrite and 92.1–93.1 durable operations/s versus
+560.3–572.1 for OpenZFS on the same host and media. Both reopened with exact
+bytes. The trace shows an additional 48-byte raw commit-group record and its
+flushes after the canonical placement receipt.
+
+For one synchronous, unreplicated raw Pool member, prepare the canonical root
+payload without recording it in that second log. Keep the existing payload
+barrier and verify the exact persisted bytes before writing the selecting receipt.
+Keep the strict receipt barrier and verification, the Runtime's final Pool
+barrier, and their fail-closed error handling. Until the receipt can select the
+successor, reopen uses the retained receipt-backed predecessor; the Runtime only
+acknowledges after the final barrier. This changes neither the member encoding
+nor multi-member, replicated, directory, or asynchronous placement. It does not
+move retirement or reuse into the publication path. `ReceiptedCheckpoint.v`
+models these decisions, not the device's implementation of durability.
+
 ## The write path
 
 1. **Admit.** Reserve resident payload and copies, mutation/dirty-path entries,

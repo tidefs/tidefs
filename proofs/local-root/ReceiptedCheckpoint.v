@@ -62,3 +62,45 @@ Proof.
   simpl. now rewrite H.
 Qed.
 End Recovery.
+
+(* The single-member publisher owns a receipt transition, not a second store
+   transaction. PayloadExact means that the append's barrier completed and
+   an integrity-checked read returned exactly the requested bytes. The old
+   receipt and its exact lifetime remain eligible until a successor receipt
+   can be selected. Assume the carrier implements these barriers and record
+   verification; no filesystem or device effects are proved here. *)
+Inductive checkpoint_step :=
+| PayloadPending | PayloadRejected | PayloadExact
+| ReceiptUncertain | ReceiptExact | FinalBarrier.
+
+Definition may_append_receipt step :=
+  match step with PayloadExact => true | _ => false end.
+
+Definition recovery_candidates step (previous successor : nat) :=
+  match step with
+  | PayloadPending | PayloadRejected | PayloadExact => [previous]
+  | ReceiptUncertain => [previous; successor]
+  | ReceiptExact | FinalBarrier => [successor]
+  end.
+
+Definition may_acknowledge step :=
+  match step with FinalBarrier => true | _ => false end.
+
+Theorem no_receipt_without_exact_payload step :
+  may_append_receipt step = true -> step = PayloadExact.
+Proof. now destruct step. Qed.
+
+Theorem rejected_payload_preserves_predecessor previous successor :
+  recovery_candidates PayloadRejected previous successor = [previous] /\
+  may_append_receipt PayloadRejected = false.
+Proof. auto. Qed.
+
+Theorem no_acknowledgement_on_uncertain_receipt previous successor :
+  recovery_candidates ReceiptUncertain previous successor = [previous; successor] /\
+  may_acknowledge ReceiptUncertain = false.
+Proof. auto. Qed.
+
+Theorem acknowledgement_requires_final_barrier step previous successor :
+  may_acknowledge step = true ->
+  step = FinalBarrier /\ recovery_candidates step previous successor = [successor].
+Proof. now destruct step. Qed.

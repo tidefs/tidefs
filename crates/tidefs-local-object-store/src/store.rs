@@ -6539,11 +6539,17 @@ impl LocalObjectStore {
         self.put_authorized(key, payload)
     }
 
-    /// Store one immutable Pool-prepublication payload without copying it into
-    /// the raw store's separate commit group and intent log.
+    /// A receipt-selected checkpoint prepare must finish its own append
+    /// barrier before the Pool may write the selecting receipt.
+    pub(crate) fn has_synchronous_record_appends(&self) -> bool {
+        self.options.sync_on_write && !self.prepublication_tail_verification_deferred
+    }
+
+    /// Prepare a Pool payload without copying it into the raw store's separate
+    /// commit group and intent log.
     ///
-    /// The caller must publish and durably verify the corresponding Pool
-    /// placement receipt before making the object reachable. All ordinary raw
+    /// The Pool must publish and durably verify the corresponding placement
+    /// receipt before exposing this version. All ordinary raw
     /// storage behavior, including fault injection, transforms, replication,
     /// liveness accounting and read-verification checksums, remains active.
     pub(crate) fn put_prepublication_pool_internal(
