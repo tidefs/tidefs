@@ -5222,6 +5222,13 @@ mod tests {
         let stats = device.stats();
         assert_eq!(stats.live_objects, 4); // 2 objects x 2 members
         assert_eq!(stats.write_ops, 4);
+        assert_eq!(device.live_bytes(), 8);
+        assert_eq!(device.live_bytes(), stats.live_bytes);
+        device.put(ObjectKey::from_name(b"a"), b"new").unwrap();
+        assert_eq!(device.live_bytes(), 10);
+        assert!(device.delete(ObjectKey::from_name(b"b")).unwrap());
+        assert_eq!(device.live_bytes(), 6);
+        assert_eq!(device.live_bytes(), device.stats().live_bytes);
         let _ = std::fs::remove_dir_all(&p1);
         let _ = std::fs::remove_dir_all(&p2);
     }
@@ -6173,6 +6180,8 @@ mod tests {
         device.put(ObjectKey::from_name(b"b"), b"bbb").unwrap();
         let stats = device.stats();
         assert!(stats.live_objects > 0);
+        assert!(stats.live_bytes > 0);
+        assert_eq!(device.live_bytes(), stats.live_bytes);
         assert!(stats.write_ops > 0);
         let status = device.status();
         assert_eq!(status.state, DeviceState::Online);
