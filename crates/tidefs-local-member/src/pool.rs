@@ -671,7 +671,17 @@ impl PendingTakeover {
         expectation: RootExpectation,
         select: impl FnOnce(&PoolView<'_>) -> Result<T, Error>,
     ) -> Result<(Self, T), Error> {
-        let member = MemberReader::open_exclusive_synced(path, id)?;
+        Self::inspect_member(
+            MemberReader::open_exclusive_synced(path, id)?,
+            expectation,
+            select,
+        )
+    }
+    fn inspect_member<T>(
+        member: MemberReader,
+        expectation: RootExpectation,
+        select: impl FnOnce(&PoolView<'_>) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
         let (scanned, view) = member.inspect_pool(expectation)?;
         let selected = select(&view)?;
         let root = view.root;
@@ -1439,8 +1449,7 @@ impl AttachedVolume {
         port: Box<dyn crate::FileJoinPort>,
     ) -> Result<Self, Error> {
         Self::open_using(
-            path,
-            identity,
+            MemberReader::open_exclusive_synced(path, identity)?,
             id,
             minimum,
             |_| Ok(()),
@@ -1483,8 +1492,7 @@ impl AttachedVolume {
         reserve: impl FnOnce(S) -> Result<T, Error>,
     ) -> Result<(Self, T), Error> {
         Self::open_using(
-            path,
-            identity,
+            MemberReader::open_exclusive_synced(path, identity)?,
             id,
             expectation,
             |_| Ok(()),
@@ -1517,8 +1525,7 @@ impl AttachedVolume {
         reserve: impl FnOnce(S) -> Result<T, Error>,
     ) -> Result<(Self, T), Error> {
         Self::open_using(
-            path,
-            identity,
+            MemberReader::open_exclusive_synced(path, identity)?,
             id,
             root.generation.get(),
             |stamp| root.confirm_exact(stamp),
@@ -1528,8 +1535,7 @@ impl AttachedVolume {
         )
     }
     fn open_using<S, T>(
-        path: &Path,
-        identity: MemberIdentity,
+        member: MemberReader,
         id: DatasetId,
         expectation: impl Into<RootExpectation>,
         check_root: impl FnOnce(RootStamp) -> Result<(), Error>,
@@ -1537,20 +1543,15 @@ impl AttachedVolume {
         reserve: impl FnOnce(S) -> Result<T, Error>,
         join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
     ) -> Result<(Self, T), Error> {
-        let (owner, (capacity, geometry)) = LocalPool::import_using(
-            path,
-            identity,
-            expectation,
-            0,
-            |view| {
+        let (pending, selected) =
+            PendingTakeover::inspect_member(member, expectation.into(), |view| {
                 check_root(view.stamp())?;
                 let capacity = mount_selection::volume(&view.catalog, id)?.capacity;
                 Ok((capacity, admit(capacity, view.reader.format())?))
-            },
-            |(capacity, selected)| Ok((capacity, reserve(selected)?)),
-            join,
-            JoinedMember::publish_root,
-        )?;
+            })?;
+        let (capacity, geometry) = selected;
+        let (owner, geometry) =
+            pending.finish(0, || reserve(geometry), join, JoinedMember::publish_root)?;
         Ok((
             Self {
                 owner,

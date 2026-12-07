@@ -395,7 +395,14 @@ impl MemberReader {
 
     // Settle earlier I/O under exclusive custody before examining the roots.
     fn open_exclusive_synced(path: &Path, expected: MemberIdentity) -> Result<Self, Error> {
-        let member = Self::open_locked(path, expected, true)?;
+        Self::open_writer_synced(path, expected, None)
+    }
+    fn open_writer_synced(
+        path: &Path,
+        expected: MemberIdentity,
+        pack: Option<&Path>,
+    ) -> Result<Self, Error> {
+        let member = Self::open_using(path, expected, true, pack)?;
         member.file.sync_all()?;
         Ok(member)
     }
@@ -421,8 +428,8 @@ impl MemberReader {
         let (file, layout) = Self::lock_file(path, writer)?;
         let (_, layout) = read_labels(&file, layout, Some(expected))?;
         let authority = match (layout.format, pack) {
-            (MemberFormat::ExternalVolume, Some(dir)) if !writer => {
-                Some(authority_pack::AuthorityPack::open(dir, expected)?)
+            (MemberFormat::ExternalVolume, Some(dir)) => {
+                Some(authority_pack::AuthorityPack::open(dir, expected, writer)?)
             }
             (MemberFormat::ExternalVolume, _) | (_, Some(_)) => {
                 return Err(Error::UnsupportedBacking)

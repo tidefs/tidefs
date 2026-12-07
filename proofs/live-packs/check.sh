@@ -32,3 +32,4 @@ check capture_instance apps/tidefsctl/src/commands/capture_instance.in
 check capture_generation crates/tidefs-local-member/src/capture_generation.in
 check pressure_cause crates/tidefs-local-member/src/pressure_cause.in
 check external_read crates/tidefs-local-member/src/external_read.in
+check pack_takeover crates/tidefs-local-member/src/pack_takeover.in

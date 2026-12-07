@@ -86,8 +86,19 @@ pub fn serve_writable(
     floor: u64,
     digest: [u8; 32],
 ) -> Result<()> {
+    serve_writable_with_pack(socket, member, id, dataset, floor, digest, None)
+}
+pub fn serve_writable_with_pack(
+    socket: &Path,
+    member: &Path,
+    id: MemberIdentity,
+    dataset: DatasetId,
+    floor: u64,
+    digest: [u8; 32],
+    pack: Option<&Path>,
+) -> Result<()> {
     serve_writer(socket, || {
-        StableExport::open_reserved(member, id, dataset, floor, digest, || {
+        StableExport::open_reserved_with_pack(member, id, dataset, floor, digest, pack, || {
             reserve_socket(socket)
         })
     })

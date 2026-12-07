@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Read-only custody for the format-4 one-frame external volume profile.
+//! Pinned inode custody for the format-4 one-frame external volume profile.
 use super::*;
 use rustix::fs::{openat, Mode, OFlags};
 use std::os::unix::fs::MetadataExt;
@@ -10,8 +10,8 @@ pub(super) struct AuthorityPack {
     digest: [u8; 32],
 }
 impl AuthorityPack {
-    pub(super) fn open(path: &Path, id: MemberIdentity) -> Result<Self, Error> {
-        let dir = PackDirectory::lock_directory(path, false)?;
+    pub(super) fn open(path: &Path, id: MemberIdentity, writer: bool) -> Result<Self, Error> {
+        let dir = PackDirectory::lock_directory(path, writer)?;
         let inode: File = openat(
             &dir,
             "tidefs-authority-1.tpack",
@@ -33,6 +33,12 @@ impl AuthorityPack {
             || h[80..].iter().any(|b| *b != 0)
         {
             return Err(Error::InvalidPack);
+        }
+        // A new writable root may continue to depend on this name after a crash.
+        // Flush the sealed inode and its directory under retained exclusive custody.
+        if writer {
+            inode.sync_all()?;
+            dir.sync_all()?;
         }
         Ok(Self {
             _dir: dir,
