@@ -28,7 +28,7 @@ int tds_close(struct stage *s) {
     return 0;
 }
 int tds_open(struct stage **out, int *retained) {
-    int n = 0;
+    int n = 0, error = EIO;
     *out = NULL;
     *retained = 0;
     struct ibv_device **list = ibv_get_device_list(&n);
@@ -41,7 +41,13 @@ int tds_open(struct stage **out, int *retained) {
     if (!s->ctx || ibv_query_port(s->ctx, 1, &s->port) || s->port.state != IBV_PORT_ACTIVE) goto fail;
     if (ibv_query_gid(s->ctx, 1, 0, &s->gid)) goto fail;
     if (!(s->pd = ibv_alloc_pd(s->ctx))) goto fail;
-    if (!(s->mr = ibv_reg_mr(s->pd, s->bytes, sizeof(s->bytes), IBV_ACCESS_LOCAL_WRITE))) goto fail;
+    // Capture the registration failure before dismantling the idle endpoint.
+    // Some providers need not set errno; do not report an earlier call's error.
+    errno = 0;
+    if (!(s->mr = ibv_reg_mr(s->pd, s->bytes, sizeof(s->bytes), IBV_ACCESS_LOCAL_WRITE))) {
+        if (errno) error = errno;
+        goto fail;
+    }
     if (!(s->cq = ibv_create_cq(s->ctx, 2, NULL, NULL, 0))) goto fail;
     struct ibv_qp_init_attr q = {0};
     q.qp_type = IBV_QPT_RC;
@@ -56,7 +62,7 @@ int tds_open(struct stage **out, int *retained) {
     return 0;
 fail:
     *retained = tds_close(s) != 0;
-    return EIO;
+    return error;
 }
 // The private Rust caller validates the authenticated descriptor. No remote
 // address, memory key, access right or arbitrary port comes through this ABI.
