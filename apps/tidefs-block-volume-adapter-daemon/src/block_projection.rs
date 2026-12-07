@@ -10,7 +10,7 @@ pub(crate) enum Error {
 }
 use tidefs_block_volume_adapter_ublk_control_runtime::runtime_byte_span;
 const SECTOR: usize = runtime_byte_span::SECTOR_BYTES as usize;
-const _: () = assert!(crate::LINUX_SECTOR_SIZE_BYTES as usize == SECTOR);
+const _: () = assert!(crate::LINUX_SECTOR_SIZE_BYTES == SECTOR);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Span {
     pub start_block: usize,

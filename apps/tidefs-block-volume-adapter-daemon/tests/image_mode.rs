@@ -1205,6 +1205,7 @@ fn fixed_command_tail_is_checked_for_every_name_and_alias() {
         "ublk-acceptance-harness",
         "ublk-acceptance",
         "ublk-ext4-smoke",
+        "ublk-fio-verify",
         "ublk-data-queue-fetch-req",
         "ublk-fetch-req-readiness-boundary",
         "ublk-data-queue-open",
@@ -1422,4 +1423,66 @@ fn ext4_smoke_preserves_existing_disk_and_leaves_no_mount() {
     assert_eq!(read, bytes);
     peer.stop("-TERM");
     assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+#[ignore = "requires a disposable Linux ublk guest, fio and the installed wrapper"]
+fn fio_suite_preserves_populated_peer() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    assert!(disks().is_empty());
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("peer");
+    let bytes: Vec<_> = (0..4 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+    fs::write(&path, &bytes).unwrap();
+    let peer = LiveDisk::image(&path, &tmp.path().join("peer.log"), 1024);
+    let before = peer.identity_and_size();
+    let mut actual = vec![0; bytes.len()];
+    peer.disk.read_exact_at(&mut actual, 0).unwrap();
+    assert_eq!(actual[..], bytes[..]);
+    let reports = tmp.path().join("reports");
+    let out = Command::new("ublk-fio-verify.sh")
+        .env("TIDEFS_BINARY_MODE", "installed")
+        .env("TIDEFS_VALIDATION_DIR", &reports)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(fs::read_dir(&reports).unwrap().count(), 5);
+    for name in ["seq-write", "seq-read", "rand-write", "rand-read", "trim"] {
+        let doc: serde_json::Value =
+            serde_json::from_slice(&fs::read(reports.join(format!("fio-{name}.json"))).unwrap())
+                .unwrap();
+        assert_eq!(doc["jobs"][0]["jobname"], name);
+    }
+    // A successful fio process with plausible JSON cannot stand in for transfers.
+    let fake = tmp.path().join("fake");
+    fs::create_dir(&fake).unwrap();
+    let tool = fake.join("fio");
+    fs::write(&tool, b"#!/bin/sh\necho '{\"jobs\":[{\"jobname\":\"seq-write\",\"error\":0,\"write\":{\"io_bytes\":3145728}}]}'\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut paths = vec![fake];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let rejected = tmp.path().join("rejected");
+    let out = Command::new("ublk-fio-verify.sh")
+        .env("TIDEFS_BINARY_MODE", "installed")
+        .env("TIDEFS_VALIDATION_DIR", &rejected)
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success()
+            && String::from_utf8_lossy(&out.stderr)
+                .contains("expected 3145728 completed write bytes"),
+        "{out:?}"
+    );
+    assert!(!rejected.exists());
+    assert_eq!(disks(), vec![peer.sys.clone()]);
+    assert_eq!(peer.identity_and_size(), before);
+    peer.disk.read_exact_at(&mut actual, 0).unwrap();
+    assert_eq!(actual[..], bytes[..]);
+    peer.stop("-TERM");
+    assert!(fs::read(path).unwrap() == bytes);
 }

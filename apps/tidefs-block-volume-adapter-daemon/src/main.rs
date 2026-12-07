@@ -329,6 +329,10 @@ fn run() -> Result<(), Box<dyn Error>> {
             report.print();
             Ok(())
         },
+        "ublk-fio-verify" => || {
+            ublk_control_open::run_fio_suite()?;
+            Ok(())
+        },
         "ublk-ext4-smoke" => || {
             ublk_control_open::run_ext4_smoke()?;
             println!("ext4.reopen_verified=true");
@@ -507,6 +511,7 @@ fn print_help() {
     println!("    regular files allow multiple read-only exports or one writer, including through hard links");
     println!("  ublk-live  alias for ublk-serve");
     println!("  ublk-serve-device  alias for ublk-serve");
+    println!("  ublk-fio-verify  verify a new private export with fio (isolated Linux guest only)");
     println!("  ublk-ext4-smoke  format a private image and verify its file on a fresh read-only export (isolated Linux guest only)");
     println!("  ublk-acceptance-harness  run the full ublk acceptance harness (ADD_DEV→IO→fio→DEL_DEV→durability re-verify)");
     println!("  ublk-acceptance  alias for ublk-acceptance-harness");
