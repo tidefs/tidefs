@@ -256,6 +256,15 @@ admission is not a durability acknowledgement.
 sibling named volume's Pool admission. This is the cross-dataset reservation,
 not the separate mounted filesystem commit/export or reclaim work.
 
+On the four-member `erasure=3+1` candidate, the named volume accepted
+131 MiB while twelve sparse files held reservations. Its first flush
+returned `ENOSPC`. A fresh owner opened copies of all four members, read all
+twelve previously synced file prefixes and the entire previous, all-zero
+192 MiB volume, then exported cleanly. The original hashes did not change.
+One member's raw log contained 4,716 deletion records for 1,179 new objects:
+publication swept copies already proven absent. Keep replacement cleanup;
+verify that fresh writes omit that sweep and that both sync orders recover.
+
 With the volume reservation candidate on `7505fcef`, a direct writer put
 56 MiB in an existing sparse mounted file. Mounted available space did not
 fall. A named volume on the same 96 MiB member then accepted another 56 MiB.
