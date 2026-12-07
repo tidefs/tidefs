@@ -186,19 +186,10 @@ fn encode_catalog(catalog: &Catalog) -> Result<Vec<u8>, Error> {
     Tree::Catalog.encode(&rows)
 }
 fn encode_allocator(start: u64, layout: crate::Layout) -> Result<Vec<u8>, Error> {
-    let len = layout.append_suffix_len(start).ok_or_else(|| {
-        if start > layout.backup() {
-            Error::NoSpace
-        } else {
-            Error::InvalidAllocation
-        }
-    })?;
-    if len == 0 {
-        return Tree::Free.encode(&[]);
-    }
-    let mut row = start.to_le_bytes().to_vec();
-    row.extend_from_slice(&len.to_le_bytes());
-    Tree::Free.encode(&row)
+    use tidefs_canonical_frame::leaf_wire::{append_suffix, APPEND_SUFFIX_BYTES};
+    append_suffix(start, layout.backup(), &mut [0; APPEND_SUFFIX_BYTES])
+        .map(<[u8]>::to_vec)
+        .ok_or(if start > layout.backup() { Error::NoSpace } else { Error::InvalidAllocation })
 }
 fn free_start(reader: &MemberReader, root: RecoveredRoot) -> Result<u64, Error> {
     let bytes = reader.read_frame(&root.roots.allocator)?;

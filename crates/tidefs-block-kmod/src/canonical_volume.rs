@@ -35,6 +35,9 @@ mod volume_wire;
 #[path = "../../tidefs-canonical-frame/src/wire.rs"]
 mod wire;
 
+#[path = "canonical_volume_rw.rs"]
+pub(crate) mod writable;
+
 use fs_graph::{GraphError, Volume, Workspace, VOLUME_SECTORS};
 use wire::FRAME_BYTES;
 const MAX_PLACEMENTS: usize = 8192;
@@ -99,7 +102,7 @@ pub(super) struct Canonical {
     volume: Volume,
 }
 fn hash(data: &[u8]) -> [u8; 32] {
-    *crate::blake3::hash(data).as_bytes()
+    *crate::blake3::hash_sector(data).as_bytes()
 }
 
 impl Canonical {

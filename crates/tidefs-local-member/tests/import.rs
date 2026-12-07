@@ -332,3 +332,6 @@ fn member_modes_share_one_label_encoding_and_refuse_unknown_configuration() {
         }
     }
 }
+
+#[path = "import/clean_native.rs"]
+mod clean_native;

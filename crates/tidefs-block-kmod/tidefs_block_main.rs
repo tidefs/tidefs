@@ -214,7 +214,8 @@ struct TidefsBlockModule {
     /// Retained cluster node identity for carrier disclosure (issue #6671).
     _cluster_node_id: Option<&'static [u8]>,
     _pool_core: Option<crate::tidefs_kmod_bridge::kernel_types::KernelPoolCore>,
-    _disk: TidefsDisk<TidefsBlockDriver>,
+    _disk: Option<TidefsDisk<TidefsBlockDriver>>,
+    _rw: Option<canonical_volume::writable::Disk>,
 }
 
 // SAFETY: Module state is created once by module init and dropped only by module
@@ -324,6 +325,29 @@ unsafe extern "C" fn tidefs_block_ioctl(
 
 impl kernel::Module for TidefsBlockModule {
     fn init(_module: &'static ThisModule) -> Result<Self> {
+        if canonical_volume::writable::requested() {
+            let fd = *module_parameters::canonical_member_fd.value();
+            let spec = canonical_volume::spec();
+            // SAFETY: immutable module configuration after parameter parsing.
+            let cluster = unsafe { matches!(BLOCK_CLUSTER_NODE_ID, Some(_)) || matches!(BLOCK_TRANSPORT_CARRIER, Some(_)) };
+            if fd < 0 || spec.is_empty() || cluster
+                || *module_parameters::pack_fd.value() != -1
+                || *module_parameters::pack_sectors.value() != 0
+                || [*module_parameters::pack_id0.value(), *module_parameters::pack_id1.value(),
+                    *module_parameters::pack_id2.value(), *module_parameters::pack_id3.value()] != [0; 4]
+            {
+                return Err(code::EINVAL);
+            }
+            let rw = canonical_volume::writable::Disk::load(fd as u32, spec)?;
+            return Ok(Self { _cluster_node_id: None, _pool_core: None, _disk: None, _rw: Some(rw) });
+        }
+        Self::init_legacy_and_read_only()
+    }
+}
+
+impl TidefsBlockModule {
+    #[inline(never)] // Keep the legacy setup's large temporaries off the writable stack.
+    fn init_legacy_and_read_only() -> Result<Self> {
         let capacity: u64 = DEFAULT_CAPACITY_SECTORS;
         let nr_hw_queues: u32 = cpu::nr_cpu_ids();
         let tagset_depth: u32 = DEFAULT_TAGSET_DEPTH;
@@ -411,7 +435,7 @@ impl kernel::Module for TidefsBlockModule {
             }), GFP_KERNEL)?;
             let disk = TidefsDisk::register(DEVICE_NAME, &limits, tagset, data)?;
             pr_info!("registered pinned read-only canonical volume: {} sectors\n", capacity);
-            return Ok(Self { _cluster_node_id: cluster_node_id, _pool_core: None, _disk: disk });
+            return Ok(Self { _cluster_node_id: cluster_node_id, _pool_core: None, _disk: Some(disk), _rw: None });
         }
         if fd != -1 || sectors != 0 || words != [0; 4] {
             let mut id = [0; 32];
@@ -434,7 +458,7 @@ impl kernel::Module for TidefsBlockModule {
             }), GFP_KERNEL)?;
             let disk = TidefsDisk::register(DEVICE_NAME, &limits, tagset, data)?;
             pr_info!("registered read-only verified volume pack image: {} sectors\n", sectors);
-            return Ok(Self { _cluster_node_id: cluster_node_id, _pool_core: None, _disk: disk });
+            return Ok(Self { _cluster_node_id: cluster_node_id, _pool_core: None, _disk: Some(disk), _rw: None });
         }
         let backing_path = b"/dev/tidefs_pool_member\0";
         let (device, pool_core): (crate::device::TidefsBlockDevice, Option<crate::tidefs_kmod_bridge::kernel_types::KernelPoolCore>) = match crate::raw_block_file::RawBlockFile::open(backing_path, 512) {
@@ -578,7 +602,7 @@ impl kernel::Module for TidefsBlockModule {
             (capacity * 512) / (1024 * 1024)
         );
 
-        Ok(Self { _cluster_node_id: cluster_node_id, _disk: disk, _pool_core: pool_core })
+        Ok(Self { _cluster_node_id: cluster_node_id, _disk: Some(disk), _rw: None, _pool_core: pool_core })
     }
 }
 

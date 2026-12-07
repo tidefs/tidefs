@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Verify same-member ublk-to-native read-only handoff in disposable Linux."""
+"""Verify both directions of same-member ublk and native block handoff in disposable Linux."""
 import argparse
 import hashlib
 import os
 from pathlib import Path
 import runpy
+import selectors
+import signal
 import shutil
 import subprocess as sp
 import tempfile
@@ -46,6 +48,7 @@ def main():
     for name in ('cli', 'kernel', 'busybox', 'module', 'ublk', 'artifacts'):
         p.add_argument(name, type=lambda s: Path(s).resolve())
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
+    p.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut'))
     opts = p.parse_args()
     dst = opts.artifacts
     if ',' in str(dst):
@@ -53,7 +56,7 @@ def main():
     os.umask(0o077)
     dst.mkdir(mode=0o700)
     stage(opts, dst)
-    for profile in ('flat', 'indexed'):
+    for profile in opts.profile or ('flat', 'indexed', 'native-rw', 'native-cut'):
         exercise(opts, dst, profile)
 
 
@@ -62,6 +65,12 @@ def exercise(opts, dst, profile):
     with disk.open('xb') as image:
         image.truncate(64 * 1024 * 1024)
     sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
+    boot(opts, dst, disk, profile)
+    if profile == 'native-cut':
+        boot(opts, dst, disk, 'ublk-recovery')
+
+
+def boot(opts, dst, disk, profile):
     console = dst / f'{profile}.console'
     start = time.monotonic()
     argv = ['qemu-system-x86_64', '-machine', f'q35,accel={opts.accel}',
@@ -71,18 +80,31 @@ def exercise(opts, dst, profile):
             '-initrd', dst / 'boot.cpio.gz', '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_m3b={profile}',
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3b-test']
-    with console.open('xb') as log:
-        sp.run(argv, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=100, check=True)
+    if profile == 'native-cut':
+        cut_at_ack(argv, console)
+    else:
+        with console.open('xb') as log:
+            sp.run(argv, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=100, check=True)
     lines = console.read_text(errors='replace').splitlines()
     markers = ['M3B:ublk-flushed-verified-detached', 'M3B:stale-digest-refused', 'M3B:active-writer-refused',
                'M3B:native-read-exact-bytes-and-holes', 'M3B:released-native-inode-pin', 'M3B:exit=0']
+    if profile == 'native-rw':
+        markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
+                   'M3B:ublk-reopened-native-write', 'M3B:exit=0']
+    if profile == 'native-cut':
+        markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
+                   'M3B-host: SIGKILL QEMU after block flush']
+        if any(line.startswith('M3B:exit=') for line in lines):
+            raise SystemExit(f'native writer exited before cut; see {console}')
+    if profile == 'ublk-recovery':
+        markers = ['M3B:ublk-recovered-native-write-after-cut', 'M3B:exit=0']
     if profile == 'indexed':
         markers.append('M3B:reachable-indexed-data-corruption-refused')
     if (any(lines.count(m) != 1 for m in markers) or
             any(any(bad in line for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall'))
                 for line in lines)):
         raise SystemExit(f'native handoff did not pass; see {console}')
-    print(f'{profile}: fixture boot through shutdown: {time.monotonic() - start:.3f}s')
+    print(f'{profile}: fixture boot through stop: {time.monotonic() - start:.3f}s')
     for line in lines:
         if line.startswith('M3B:'):
             print(line)
@@ -90,6 +112,33 @@ def exercise(opts, dst, profile):
         for image in (opts.cli, opts.kernel, opts.module, opts.ublk, console):
             with image.open('rb') as src:
                 print(hashlib.file_digest(src, 'sha256').hexdigest(), image, file=out)
+
+
+def cut_at_ack(argv, console):
+    marker = b'M3B:native-write-flush-acked'
+    with sp.Popen(argv, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm, \
+            console.open('xb') as log, selectors.DefaultSelector() as poll:
+        poll.register(vm.stdout, selectors.EVENT_READ)
+        deadline = time.monotonic() + 100
+        pending = b''
+        try:
+            while (remaining := deadline - time.monotonic()) > 0 and poll.select(remaining):
+                chunk = os.read(vm.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                log.write(chunk)
+                *lines, pending = (pending + chunk).split(b'\n')
+                if marker in [line.rstrip(b'\r') for line in lines]:
+                    vm.kill()
+                    if vm.wait(timeout=5) != -signal.SIGKILL:
+                        break
+                    log.write(b'M3B-host: SIGKILL QEMU after block flush\n')
+                    return
+            raise SystemExit(f'no guest flush acknowledgment before whole-VM cut; see {console}')
+        finally:
+            if vm.poll() is None:
+                vm.kill()
+                vm.wait(timeout=5)
 
 
 if __name__ == '__main__':

@@ -19,7 +19,7 @@
 #   - rustc 1.78+ with rust-src component
 
 obj-m := tidefs_block_kmod.o
-tidefs_block_kmod-y := tidefs_block_main.o canonical_member.o
+tidefs_block_kmod-y := tidefs_block_main.o canonical_member.o canonical_rw.o
 
 # Strict warning policy: -Wall -Wextra enables broad diagnostics; -Werror
 # promotes warnings to errors so the CI gate catches regressions.

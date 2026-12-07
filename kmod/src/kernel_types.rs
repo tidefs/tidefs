@@ -3623,7 +3623,22 @@ pub mod blake3 {
         }
     }
 
+    /// One canonical sector contains at most four BLAKE3 chunks. The stack
+    /// represents the first three chunks, so at most two subtrees are live.
+    /// Keep a full-width fallback for any other caller input.
+    pub fn hash_sector(data: &[u8]) -> Hash {
+        if data.len() > 4 * CHUNK_LEN {
+            return hash(data);
+        }
+        Hash(hash_with_key_depth::<2>(data, IV, 0))
+    }
+
     fn hash_with_key(data: &[u8], key_words: [u32; 8], flags: u32) -> [u8; OUT_LEN] {
+        hash_with_key_depth::<64>(data, key_words, flags)
+    }
+
+    #[inline(never)]
+    fn hash_with_key_depth<const N: usize>(data: &[u8], key_words: [u32; 8], flags: u32) -> [u8; OUT_LEN] {
         let chunk_count = if data.is_empty() {
             1
         } else {
@@ -3634,7 +3649,7 @@ pub mod blake3 {
             return chunk_output(data, 0, key_words, flags).root_hash();
         }
 
-        let mut stack = [[0u32; 8]; 64];
+        let mut stack = [[0u32; 8]; N];
         let mut stack_len = 0usize;
 
         for chunk_index in 0..(chunk_count - 1) {
@@ -3669,7 +3684,7 @@ pub mod blake3 {
     }
 
     fn add_chunk_cv(
-        stack: &mut [[u32; 8]; 64],
+        stack: &mut [[u32; 8]],
         stack_len: &mut usize,
         mut cv: [u32; 8],
         mut total_chunks: usize,

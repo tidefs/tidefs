@@ -60,6 +60,20 @@ impl Tree {
     }
 }
 
+/// The one canonical append-only free-leaf encoder. An exhausted member
+/// encodes an empty leaf, not a row with a zero length.
+pub fn append_suffix(start: u64, end: u64, out: &mut [u8; HEADER + 16]) -> Option<&[u8]> {
+    let len = super::member_label::append_suffix_len(start, end)?;
+    out[..HEADER].copy_from_slice(&Tree::Free.header(usize::from(len != 0)).ok()?);
+    if len == 0 {
+        return Some(&out[..HEADER]);
+    }
+    out[HEADER..HEADER + 8].copy_from_slice(&start.to_le_bytes());
+    out[HEADER + 8..].copy_from_slice(&len.to_le_bytes());
+    Some(out)
+}
+pub const APPEND_SUFFIX_BYTES: usize = HEADER + 16;
+
 pub fn u64_at(row: &[u8], i: usize) -> u64 {
     u64::from_le_bytes(row[i..i + 8].try_into().unwrap())
 }

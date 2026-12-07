@@ -1,0 +1,528 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Restricted writable takeover on the same retained graph as native reads.
+//! No repair, redo, reuse, or dirty-suffix recovery takes place here. Those
+//! remain an explicit recovery operation through the existing writer.
+use super::{
+    inspect_member, member_label, root_wire, GraphError, Inspection, Record, Request, Sector, Tree,
+    View, Volume, Workspace, BLOCK, CHUNK, LABEL_AREA_BYTES, VOLUME_SECTORS,
+};
+
+use super::{data_edge, leaf_wire, read_payload, row_err, volume_wire, wire};
+use core::num::NonZeroU64;
+use wire::{FrameKey, Kind};
+
+// A first bounded native writer can carry the full map in one leaf. Every
+// aligned 4 KiB request changes at most two 4032-byte logical chunks: starts
+// advance in 64-byte steps within a chunk, so at least 64 bytes remain.
+const NATIVE_MEMBER_LIMIT: u64 = 64 * 1024 * 1024;
+const EDIT_FRAMES: u64 = 5; // two changed chunks plus map, catalog, allocator
+
+/// The port owns exclusive synchronous custody of one fixed-length member
+/// (including its inactive slots) until dropped. It must not be clonable to
+/// an independent writer. `put` and `read` transfer complete sectors only.
+/// `sync` covers all previously accepted writes, not just the last range.
+pub trait ExclusiveMember {
+    fn held(&self) -> bool;
+    fn read(&mut self, offset: u64, out: &mut Sector) -> Result<(), GraphError>;
+    fn put(&mut self, offset: u64, image: &Sector) -> Result<(), GraphError>;
+    fn sync(&mut self) -> Result<(), GraphError>;
+}
+
+pub struct Scratch<'a> {
+    pub graph: Workspace<'a>,
+    pub map: &'a mut [Sector; VOLUME_SECTORS],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OpenError {
+    NotExclusive,
+    NotClean,
+    NoSpace,
+    Clock,
+    Graph(GraphError),
+    Unconfirmed { offset: u64, backup: bool },
+    Unverified,
+}
+
+impl From<GraphError> for OpenError {
+    fn from(value: GraphError) -> Self {
+        Self::Graph(value)
+    }
+}
+
+/// Private ownership of the exact admitted catalog and freshly confirmed root.
+/// A Linux adapter can store this in its sleepable queue context. This object
+/// cannot outlive or be detached from the lower port acquired at admission.
+pub struct CleanWriter<P> {
+    port: P,
+    volume: Volume,
+    tip: Record,
+    frontier: u64,
+    bytes: u64,
+    request: Request,
+    fenced: bool,
+}
+
+fn inspect(
+    member_bytes: u64,
+    req: Request,
+    p: &mut impl ExclusiveMember,
+    work: &mut Scratch<'_>,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+) -> Result<Inspection, GraphError> {
+    work.graph.marks.fill(None);
+    inspect_member(
+        member_bytes,
+        req,
+        Workspace {
+            sectors: work.graph.sectors,
+            marks: work.graph.marks,
+        },
+        Some(work.map),
+        |off, out| p.read(off, out),
+        hash,
+    )
+}
+
+impl<P: ExclusiveMember> CleanWriter<P> {
+    /// Synchronize and verify the whole retained graph independently of the
+    /// expected digest. Refuse nonempty abandoned space instead of overwriting
+    /// it. Verify the old and new pairs again before returning ownership.
+    #[inline(never)] // Separate admission from adapter and graph stack frames.
+    pub fn acquire(
+        mut port: P,
+        member_bytes: u64,
+        req: Request,
+        mut work: Scratch<'_>,
+        hash: impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<Self, OpenError> {
+        let held = port.held();
+        if !held {
+            return Err(OpenError::NotExclusive);
+        }
+        if member_bytes > NATIVE_MEMBER_LIMIT || !member_label::valid_capacity(member_bytes) {
+            return Err(GraphError::UnsupportedProfile.into());
+        }
+        port.sync()?;
+        let before = inspect(member_bytes, req, &mut port, &mut work, &hash)?;
+        let View::Volume(volume) = before.view else {
+            return Err(GraphError::MissingFilesystem.into());
+        };
+        if volume.capacity() > Tree::Volume.limit() as u64 * CHUNK {
+            return Err(GraphError::UnsupportedProfile.into());
+        }
+        let manifest = read_payload(
+            &volume.manifest,
+            &mut work.map[0],
+            &mut |o, b| port.read(o, b),
+            &hash,
+        )?;
+        if super::top(manifest)?.is_some() {
+            return Err(GraphError::UnsupportedProfile.into());
+        }
+        let epoch = before
+            .tip
+            .descriptor
+            .generation
+            .checked_add(1)
+            .ok_or(OpenError::Clock)?;
+        epoch.checked_add(1).ok_or(OpenError::Clock)?;
+        let end = member_bytes - LABEL_AREA_BYTES;
+        let room = member_label::append_suffix_len(before.frontier, end)
+            .is_some_and(|len| len >= EDIT_FRAMES * BLOCK);
+        if !room {
+            return Err(OpenError::NoSpace);
+        }
+        let mirrored = before.mirrored;
+        if !mirrored {
+            return Err(OpenError::NotClean);
+        }
+        let mut zero_suffix = true;
+        let [image, readback, scratch] = &mut *work.graph.sectors;
+        for off in (before.frontier..end).step_by(BLOCK as usize) {
+            port.read(off, scratch)?;
+            if scratch.iter().any(|b| *b != 0) {
+                zero_suffix = false;
+                break;
+            }
+        }
+        if !include!("native_clean_takeover.inc") {
+            return Err(OpenError::NotClean);
+        }
+        let descriptor = root_wire::Descriptor {
+            generation: epoch,
+            parent: before.tip.digest,
+            refs: before.tip.descriptor.refs,
+        };
+        root_wire::encode_into(req.identity, descriptor, image, &hash);
+        let digest = image[root_wire::CHECKSUM..].try_into().unwrap();
+        let primary = root_wire::slot_offset(epoch.get());
+        confirm(&mut port, end, primary, image, readback)?;
+        let after = inspect(
+            member_bytes,
+            Request {
+                root_digest: digest,
+                ..req
+            },
+            &mut port,
+            &mut work,
+            &hash,
+        )
+        .map_err(|_| OpenError::Unverified)?;
+        let View::Volume(reopened) = after.view else {
+            return Err(OpenError::Unverified);
+        };
+        if !after.mirrored
+            || after.tip.descriptor != descriptor
+            || after.preceding != Some(before.tip)
+            || after.frontier != before.frontier
+            || reopened != volume
+        {
+            return Err(OpenError::Unverified);
+        }
+        Ok(Self {
+            port,
+            volume,
+            tip: after.tip,
+            frontier: after.frontier,
+            bytes: member_bytes,
+            request: Request {
+                root_digest: digest,
+                ..req
+            },
+            fenced: false,
+        })
+    }
+
+    pub fn capacity(&self) -> u64 {
+        self.volume.capacity()
+    }
+    pub fn digest(&self) -> [u8; 32] {
+        self.tip.digest
+    }
+    pub fn frontier(&self) -> u64 {
+        self.frontier
+    }
+
+    /// Reauthenticate the bound view on every read rather than caching bytes
+    /// from a different owner. Stage output until the request can succeed.
+    pub fn read(
+        &mut self,
+        offset: u64,
+        out: &mut [u8],
+        scratch: &mut Sector,
+        hash: impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<(), GraphError> {
+        if self.fenced || !self.port.held() {
+            return Err(GraphError::Io);
+        }
+        super::read_volume(
+            self.volume,
+            offset,
+            out,
+            scratch,
+            |off, dst| self.port.read(off, dst),
+            hash,
+        )
+    }
+}
+
+fn confirm(
+    port: &mut impl ExclusiveMember,
+    end: u64,
+    primary: u64,
+    image: &Sector,
+    readback: &mut Sector,
+) -> Result<(), OpenError> {
+    root_wire::confirm_pair(end + primary, primary, |offset, backup| {
+        let mut verify = || -> Result<(), GraphError> {
+            port.put(offset, image)?;
+            port.sync()?;
+            port.read(offset, readback)?;
+            if image != readback {
+                return Err(GraphError::Descriptor);
+            }
+            Ok(())
+        };
+        verify().map_err(|_| OpenError::Unconfirmed { offset, backup })
+    })
+}
+
+struct Batch<'a, P> {
+    port: &'a mut P,
+    next: u64,
+    end: u64,
+    image: &'a mut Sector,
+    readback: &'a mut Sector,
+}
+impl<P: ExclusiveMember> Batch<'_, P> {
+    fn stage(
+        &mut self,
+        key: FrameKey,
+        data: &[u8],
+        hash: &impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<leaf_wire::Edge, GraphError> {
+        let offset = self.next;
+        self.next = offset
+            .checked_add(BLOCK)
+            .filter(|n| *n <= self.end)
+            .ok_or(GraphError::InvalidGraph)?;
+        let frame = wire::encode_with_hash(key, data, self.image, hash)
+            .map_err(|_| GraphError::InvalidFrame)?;
+        self.port.put(offset, self.image)?;
+        self.port.read(offset, self.readback)?;
+        if self.image != self.readback {
+            return Err(GraphError::InvalidFrame);
+        }
+        Ok(leaf_wire::Edge {
+            offset,
+            allocation_generation: NonZeroU64::MIN,
+            frame,
+        })
+    }
+}
+
+fn reference(edge: leaf_wire::Edge, version: NonZeroU64) -> root_wire::Reference {
+    root_wire::Reference {
+        offset: edge.offset,
+        allocation_generation: edge.allocation_generation,
+        version,
+        payload_len: edge.frame.payload_len,
+        digest: edge.frame.digest,
+    }
+}
+
+impl<P: ExclusiveMember> CleanWriter<P> {
+    /// A flush acknowledges only a live writer. A failed barrier fences all
+    /// subsequent service until this ownership is discarded and recovered.
+    pub fn flush(&mut self) -> Result<(), GraphError> {
+        if self.fenced || !self.port.held() {
+            return Err(GraphError::Io);
+        }
+        self.port.sync().inspect_err(|_| self.fenced = true)
+    }
+
+    /// Publish one aligned logical sector as an atomic append-only edit.
+    /// All successful writes are stable, including FUA. No request may reuse
+    /// a reservation after an uncertain I/O or partially confirmed root.
+    #[inline(never)] // A queue adapter may have unrelated read temporaries.
+    pub fn write_sector(
+        &mut self,
+        offset: u64,
+        data: &Sector,
+        mut work: Scratch<'_>,
+        candidate: &mut Sector,
+        hash: impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<(), OpenError> {
+        if self.fenced || !self.port.held() {
+            return Err(OpenError::NotExclusive);
+        }
+        if offset % BLOCK != 0
+            || offset
+                .checked_add(BLOCK)
+                .is_none_or(|n| n > self.volume.capacity)
+        {
+            return Err(GraphError::InvalidGraph.into());
+        }
+        let end = self.bytes - LABEL_AREA_BYTES;
+        if member_label::append_suffix_len(self.frontier, end)
+            .is_none_or(|n| n < EDIT_FRAMES * BLOCK)
+        {
+            return Err(OpenError::NoSpace);
+        }
+        let g = self
+            .tip
+            .descriptor
+            .generation
+            .checked_add(1)
+            .ok_or(OpenError::Clock)?;
+        // Pre-fence before any write, even to unreachable frames. All early
+        // errors from here until fresh verification retain that fence.
+        self.fenced = true;
+        let [image, readback, scratch] = &mut *work.graph.sectors;
+        let [map, catalog, chunk, ..] = &mut *work.map;
+        let volume = self.volume;
+        let old = read_payload(
+            &volume.manifest,
+            scratch,
+            &mut |o, b| self.port.read(o, b),
+            &hash,
+        )?;
+        let rows = row_err(Tree::Volume.rows(old))?;
+        let count = rows.len();
+        let h = row_err(Tree::Volume.header(count))?.len();
+        let mut used = old.len();
+        map[..used].copy_from_slice(old);
+        let mut batch = Batch {
+            port: &mut self.port,
+            next: self.frontier,
+            end,
+            image,
+            readback,
+        };
+        let mut done = 0;
+        while done < data.len() {
+            let pos = offset + done as u64;
+            let ordinal = pos / CHUNK;
+            let within = (pos % CHUNK) as usize;
+            let len =
+                volume_wire::chunk_len(volume.capacity, ordinal).ok_or(GraphError::InvalidGraph)?;
+            let n = (data.len() - done).min(len - within);
+            let stride = Tree::Volume.stride();
+            let mut rows = map[h..used].chunks_exact(stride);
+            let skip = rows
+                .by_ref()
+                .take_while(|row| leaf_wire::u64_at(row, 0) < ordinal)
+                .count();
+            let i = h + skip * stride;
+            let old = map
+                .get(i..i + stride)
+                .filter(|row| i < used && leaf_wire::u64_at(row, 0) == ordinal);
+            let present = old.is_some();
+            if let Some(row) = old {
+                let prior = data_edge(volume, volume.manifest, row)?;
+                chunk[..len].copy_from_slice(read_payload(
+                    &prior,
+                    scratch,
+                    &mut |o, b| batch.port.read(o, b),
+                    &hash,
+                )?);
+            } else {
+                chunk[..len].fill(0);
+            }
+            if chunk[within..within + n] != data[done..done + n] {
+                chunk[within..within + n].copy_from_slice(&data[done..done + n]);
+                // An all-zero chunk is an ordinary hole. Do not retain an
+                // unreachable placement in the replacement manifest.
+                if chunk[..len].iter().all(|&b| b == 0) {
+                    if present {
+                        map.copy_within(i + stride..used, i);
+                        used -= stride;
+                    }
+                } else {
+                    let edge = batch.stage(
+                        volume_wire::key(volume.id, Kind::Data, ordinal, g),
+                        &chunk[..len],
+                        &hash,
+                    )?;
+                    if !present {
+                        if used + stride > wire::MAX_PAYLOAD {
+                            return Err(GraphError::InvalidGraph.into());
+                        }
+                        map.copy_within(i..used, i + stride);
+                        used += stride;
+                    }
+                    map[i..i + 8].copy_from_slice(&ordinal.to_le_bytes());
+                    map[i + 8..i + stride].copy_from_slice(&leaf_wire::encode_ref(&edge));
+                }
+            }
+            done += n;
+        }
+        map[..h].copy_from_slice(&row_err(
+            Tree::Volume.header((used - h) / Tree::Volume.stride()),
+        )?);
+        let manifest = batch.stage(
+            volume_wire::key(volume.id, Kind::Metadata, 0, g),
+            &map[..used],
+            &hash,
+        )?;
+        let old = read_payload(
+            &volume.catalog,
+            scratch,
+            &mut |o, b| batch.port.read(o, b),
+            &hash,
+        )?;
+        let count = row_err(Tree::Catalog.rows(old))?.len();
+        let h = row_err(Tree::Catalog.header(count))?.len();
+        catalog[..old.len()].copy_from_slice(old);
+        let row = catalog[h..old.len()]
+            .chunks_exact_mut(Tree::Catalog.stride())
+            .find(|row| row[8..24] == volume.id.0)
+            .ok_or(GraphError::InvalidGraph)?;
+        row[32..].copy_from_slice(&leaf_wire::encode_ref(&manifest));
+        let id = self.request.identity;
+        let parent = batch.stage(
+            super::PoolTree::Catalog.key(id.pool, g),
+            &catalog[..old.len()],
+            &hash,
+        )?;
+        let frontier = batch.next + BLOCK;
+        let free = leaf_wire::append_suffix(
+            frontier,
+            end,
+            (&mut chunk[..leaf_wire::APPEND_SUFFIX_BYTES])
+                .try_into()
+                .unwrap(),
+        )
+        .ok_or(GraphError::InvalidGraph)?;
+        let alloc = batch.stage(super::PoolTree::Allocator.key(id.pool, g), free, &hash)?;
+        batch.port.sync()?;
+        let descriptor = root_wire::Descriptor {
+            generation: g,
+            parent: self.tip.digest,
+            refs: [
+                reference(parent, g),
+                reference(alloc, g),
+                self.tip.descriptor.refs[2],
+            ],
+        };
+        root_wire::encode_into(id, descriptor, candidate, &hash);
+        let digest = candidate[root_wire::CHECKSUM..].try_into().unwrap();
+        let req = Request {
+            root_digest: digest,
+            ..self.request
+        };
+        let primary = root_wire::slot_offset(g.get());
+        // Authenticate the stable prospective graph before either descriptor
+        // write, with only the exact proposed pair supplied by the writer.
+        let check = |obs: &Inspection| {
+            obs.mirrored
+                && obs.tip.descriptor == descriptor
+                && obs.preceding == Some(self.tip)
+                && obs.frontier == frontier
+                && matches!(obs.view, View::Volume(v) if v.catalog == parent && v.manifest == manifest)
+        };
+        let predicted = inspect_member(
+            self.bytes,
+            req,
+            Workspace {
+                sectors: work.graph.sectors,
+                marks: work.graph.marks,
+            },
+            Some(work.map),
+            |o, out| {
+                if o == primary || o == end + primary {
+                    out.copy_from_slice(candidate);
+                    Ok(())
+                } else {
+                    self.port.read(o, out)
+                }
+            },
+            &hash,
+        )?;
+        if !check(&predicted) {
+            return Err(GraphError::InvalidGraph.into());
+        }
+        confirm(
+            &mut self.port,
+            end,
+            primary,
+            candidate,
+            &mut work.graph.sectors[0],
+        )?;
+        let after = inspect(self.bytes, req, &mut self.port, &mut work, &hash)
+            .map_err(|_| OpenError::Unverified)?;
+        if !check(&after) {
+            return Err(OpenError::Unverified);
+        }
+        let View::Volume(volume) = after.view else {
+            return Err(OpenError::Unverified);
+        };
+        self.volume = volume;
+        self.tip = after.tip;
+        self.frontier = frontier;
+        self.request = req;
+        self.fenced = false;
+        Ok(())
+    }
+}

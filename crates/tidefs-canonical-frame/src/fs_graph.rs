@@ -112,6 +112,17 @@ enum View {
     Volume(Volume),
 }
 
+struct Inspection {
+    view: View,
+    tip: Record,
+    preceding: Option<Record>,
+    frontier: u64,
+    mirrored: bool,
+}
+
+#[path = "fs_graph/clean_writer.rs"]
+pub mod clean_writer;
+
 pub const VOLUME_SECTORS: usize = MAX_LEVEL as usize + 2;
 
 pub struct Workspace<'a> {
@@ -196,7 +207,7 @@ pub fn inspect(
     read: impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
     hash: impl Fn(&[u8]) -> [u8; 32],
 ) -> Result<Namespace, GraphError> {
-    match inspect_member(capacity, req, work, None, read, hash)? {
+    match inspect_member(capacity, req, work, None, read, hash)?.view {
         View::Filesystem(fs) => Ok(fs),
         View::Volume(_) => Err(GraphError::MissingFilesystem),
     }
@@ -212,20 +223,61 @@ pub fn inspect_volume(
     read: impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
     hash: impl Fn(&[u8]) -> [u8; 32],
 ) -> Result<Volume, GraphError> {
-    match inspect_member(capacity, req, work, Some(map_sectors), read, hash)? {
+    match inspect_member(capacity, req, work, Some(map_sectors), read, hash)?.view {
         View::Volume(v) => Ok(v),
         View::Filesystem(_) => Err(GraphError::MissingFilesystem),
     }
+}
+
+#[inline(never)] // Never stack descriptor decode temporaries atop graph traversal.
+fn gather(
+    id: MemberIdentity,
+    end: u64,
+    scratch: &mut Sector,
+    candidates: &mut [Option<Record>; 4],
+    read: &mut impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+) -> Result<(usize, bool), GraphError> {
+    let mut n = 0;
+    let mut mirrored = true;
+    for parity in 0..2 {
+        let off = (1 + parity) * BLOCK;
+        read(off, scratch)?;
+        let before = descriptor(scratch, id, parity, end, &hash)?;
+        read(end + off, scratch)?;
+        let after = descriptor(scratch, id, parity, end, &hash)?;
+        match root_history::retain_pair(before, after, |r| r.descriptor.generation)
+            .map_err(|_| GraphError::Descriptor)?
+        {
+            RetainedPair::Unused => (),
+            RetainedPair::Mirror(r) => {
+                candidates[n] = Some(r);
+                n += 1;
+            }
+            RetainedPair::Single(r) => {
+                mirrored = false;
+                candidates[n] = Some(r);
+                n += 1;
+            }
+            RetainedPair::Rotation(old, new) => {
+                mirrored = false;
+                candidates[n] = Some(old);
+                candidates[n + 1] = Some(new);
+                n += 2;
+            }
+        }
+    }
+    Ok((n, mirrored))
 }
 
 fn inspect_member(
     capacity: u64,
     req: Request,
     work: Workspace<'_>,
-    mut volume_sectors: Option<&mut [Sector; VOLUME_SECTORS]>,
+    volume_sectors: Option<&mut [Sector; VOLUME_SECTORS]>,
     mut read: impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
     hash: impl Fn(&[u8]) -> [u8; 32],
-) -> Result<View, GraphError> {
+) -> Result<Inspection, GraphError> {
     if !member_label::valid_capacity(capacity) {
         return Err(GraphError::Identity);
     }
@@ -241,29 +293,36 @@ fn inspect_member(
     }
 
     let mut candidates = [None; 4];
-    let mut n = 0;
-    for parity in 0..2 {
-        let off = (1 + parity) * BLOCK;
-        read(off, a)?;
-        let before = descriptor(a, id, parity, end, &hash)?;
-        read(end + off, a)?;
-        let after = descriptor(a, id, parity, end, &hash)?;
-        match root_history::retain_pair(before, after, |r| r.descriptor.generation)
-            .map_err(|_| GraphError::Descriptor)?
-        {
-            RetainedPair::Unused => (),
-            RetainedPair::Single(r) | RetainedPair::Mirror(r) => {
-                candidates[n] = Some(r);
-                n += 1;
-            }
-            RetainedPair::Rotation(old, new) => {
-                candidates[n] = Some(old);
-                candidates[n + 1] = Some(new);
-                n += 2;
-            }
-        }
-    }
-    let candidates = &mut candidates[..n];
+    let (n, mirrored) = gather(id, end, a, &mut candidates, &mut read, &hash)?;
+    traverse(
+        id,
+        req,
+        end,
+        [a, b, c],
+        work.marks,
+        &mut candidates[..n],
+        mirrored,
+        volume_sectors,
+        &mut read,
+        &hash,
+    )
+}
+
+#[allow(clippy::too_many_arguments)] // The caller supplies and retains all scratch.
+#[inline(never)]
+fn traverse(
+    id: MemberIdentity,
+    req: Request,
+    end: u64,
+    [a, b, c]: [&mut Sector; 3],
+    marks: &mut [Option<Edge>],
+    candidates: &mut [Option<Record>],
+    mirrored: bool,
+    mut volume_sectors: Option<&mut [Sector; VOLUME_SECTORS]>,
+    read: &mut impl FnMut(u64, &mut Sector) -> Result<(), GraphError>,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+) -> Result<Inspection, GraphError> {
+    let n = candidates.len();
     let generation = |r: &Option<Record>| r.as_ref().unwrap().descriptor.generation;
     candidates.sort_unstable_by_key(generation);
     let tip = root_history::select_chain(candidates, 0, generation, |a, b| {
@@ -295,7 +354,7 @@ fn inspect_member(
     let mut used = 0;
     for (i, record) in candidates.iter().flatten().enumerate() {
         let alloc = root_edge(id, record, 1, PoolTree::Allocator);
-        let mut rows = row_err(Tree::Free.rows(read_payload(&alloc, a, &mut read, &hash)?))?;
+        let mut rows = row_err(Tree::Free.rows(read_payload(&alloc, a, read, hash)?))?;
         let frontier = if let Some(row) = rows.next() {
             let start = leaf_wire::u64_at(row, 0);
             if rows.next().is_some()
@@ -312,7 +371,7 @@ fn inspect_member(
             return Err(GraphError::InvalidGraph);
         }
         let life = root_edge(id, record, 2, PoolTree::Lifecycle);
-        let life = read_payload(&life, a, &mut read, &hash)?;
+        let life = read_payload(&life, a, read, hash)?;
         if life.get(10..12) == Some(&(Tree::VolumeSnapshots as u16).to_le_bytes()) {
             return Err(GraphError::UnsupportedProfile);
         }
@@ -320,13 +379,13 @@ fn inspect_member(
             return Err(GraphError::UnsupportedProfile);
         }
         let catalog = root_edge(id, record, 0, PoolTree::Catalog);
-        let bytes = read_payload(&catalog, a, &mut read, &hash)?;
+        let bytes = read_payload(&catalog, a, read, hash)?;
         let start = used;
         let mut mark = |p: Edge| {
             if !bounded(p.offset, frontier) || p.allocation_generation != NonZeroU64::MIN {
                 return Err(GraphError::InvalidGraph);
             }
-            *work.marks.get_mut(used).ok_or(GraphError::Workspace)? = Some(p);
+            *marks.get_mut(used).ok_or(GraphError::Workspace)? = Some(p);
             used += 1;
             Ok(())
         };
@@ -356,8 +415,8 @@ fn inspect_member(
                     View::Filesystem(inspect_fs(
                         Filesystem { id: ds, edge },
                         [b, c],
-                        &mut read,
-                        &hash,
+                        read,
+                        hash,
                         &mut mark,
                     )?)
                 }
@@ -377,7 +436,7 @@ fn inspect_member(
                         catalog,
                         manifest,
                     };
-                    inspect_map(volume, scratch, &mut read, &hash, &mut mark)?;
+                    inspect_map(volume, scratch, read, hash, &mut mark)?;
                     View::Volume(volume)
                 }
                 _ => return Err(GraphError::InvalidGraph),
@@ -395,7 +454,7 @@ fn inspect_member(
         }
         previous_catalog = catalog_ids;
 
-        let (prior, current) = work.marks[..used].split_at_mut(start);
+        let (prior, current) = marks[..used].split_at_mut(start);
         let current = &mut *current;
         current.sort_unstable_by_key(|e| e.unwrap().offset);
         if current
@@ -424,7 +483,7 @@ fn inspect_member(
         previous_frontier = frontier;
     }
     // Immutable identity must agree even at different physical placements.
-    let all = &mut work.marks[..used];
+    let all = &mut marks[..used];
     all.sort_unstable_by_key(|e| e.unwrap().frame.key);
     if all.windows(2).any(|p| {
         let (l, r) = (p[0].unwrap().frame, p[1].unwrap().frame);
@@ -435,9 +494,16 @@ fn inspect_member(
     if tip.digest != req.root_digest {
         return Err(GraphError::StaleRoot);
     }
-    selected.ok_or(GraphError::MissingFilesystem)
+    Ok(Inspection {
+        view: selected.ok_or(GraphError::MissingFilesystem)?,
+        tip: *tip,
+        preceding: n.checked_sub(2).and_then(|i| candidates[i]),
+        frontier: previous_frontier,
+        mirrored,
+    })
 }
 
+#[inline(never)]
 fn inspect_fs(
     fs: Filesystem,
     [b, c]: [&mut Sector; 2],
@@ -504,6 +570,7 @@ fn top(bytes: &[u8]) -> Result<Option<Node>, GraphError> {
     }))
 }
 
+#[inline(never)]
 fn inspect_map(
     volume: Volume,
     mut scratch: &mut [Sector],

@@ -15,7 +15,7 @@ $bb insmod /ublk.ko
 mode=flat
 for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_m3b=*) mode=${arg#*=};; esac; done
 case "$mode" in
-    flat) space=8388608; capacity=131072; sectors=256 ;;
+    flat|native-rw|native-cut|ublk-recovery) space=8388608; capacity=131072; sectors=256 ;;
     indexed) space=33554432; capacity=2097152; sectors=4096 ;;
     *) exit 3 ;;
 esac
@@ -52,10 +52,61 @@ block_exists() {
     $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /block-carrier.log &&
         [ -b /dev/ublkb0 ] && [ "$($bb cat /sys/class/block/ublkb0/size)" = "$sectors" ]
 }
+if [ "$mode" = ublk-recovery ]; then
+    [ -f "$v" ]
+    run_block & srv=$!
+    wait_for block_exists
+    check_volume verify /dev/ublkb0
+    echo M3B:ublk-recovered-native-write-after-cut
+    kill -TERM "$srv"
+    wait "$srv"
+    $bb umount /work
+    exit 0
+fi
 umask 077
 tidefsctl pool create "$pool" --canonical-member "$member" --file-devices --member-bytes "$space" --devices "$v"
 tidefsctl volume create "$pool/$dataset" --size "$capacity" --canonical-member "$member" --devices "$v"
 old=$(tidefsctl pool status "$pool" --canonical-member "$member" --devices "$v" | $bb sed -n 's/^Root digest: //p')
+if [ "$mode" = native-rw ] || [ "$mode" = native-cut ]; then
+    spec="${pool}/${member}/${dataset}/${old}"
+    # The caller only supplies an identifying read descriptor, not the
+    # writable descriptor or lock that the controller must own itself.
+    exec 9<"$v"
+    $bb chmod 0600 "$v"
+    expect_refusal 'Stale file handle' canonical_member_fd=9 canonical_writable=1         "canonical_spec=${pool}/${member}/${dataset}/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    run_block & srv=$!
+    wait_for block_exists
+    expect_refusal 'Device or resource busy' canonical_member_fd=9 canonical_writable=1 "canonical_spec=$spec"
+    kill -TERM "$srv"
+    wait "$srv"
+    old=$(tidefsctl pool status "$pool" --canonical-member "$member" --devices "$v" | $bb sed -n 's/^Root digest: //p')
+    spec="${pool}/${member}/${dataset}/${old}"
+    $bb insmod /block.ko canonical_member_fd=9 canonical_writable=1 "canonical_spec=$spec"
+    exec 9<&-
+    [ "$($bb cat /sys/class/block/tidefs/ro)" = 0 ]
+    [ "$($bb cat /sys/class/block/tidefs/size)" = "$sectors" ]
+    [ "$($bb cat /sys/class/block/tidefs/queue/logical_block_size)" = 4096 ]
+    $bb ln "$v" /work/alias.member
+    if tidefsctl pool status "$pool" --canonical-member "$member" --devices /work/alias.member; then exit 29; fi
+    echo M3B:native-writer-excludes-alternate-name
+    check_volume write /dev/tidefs
+    check_volume verify /dev/tidefs
+    echo M3B:native-write-flush-acked
+    if [ "$mode" = native-cut ]; then
+        # No clean export, unmount or lower sync after the consumer's flush.
+        while :; do $bb sleep 10; done
+    fi
+    $bb rmmod tidefs_block_kmod
+    [ ! -e /sys/class/block/tidefs ]
+    run_block & srv=$!
+    wait_for block_exists
+    check_volume verify /dev/ublkb0
+    echo M3B:ublk-reopened-native-write
+    kill -TERM "$srv"
+    wait "$srv"
+    $bb umount /work
+    exit 0
+fi
 run_block & srv=$!
 wait_for block_exists
 check_volume write /dev/ublkb0

@@ -81,6 +81,32 @@ alias. A valid attachment exposes `/dev/tidefs` with 4 KiB logical sectors.
 The module denies writes and keeps the lower inode fenced against normal
 Linux writers until unload. It pins the admitted pages; this bounded path
 supports only the append-only, snapshot-free profile and does not support
-native writes or clustered membership. It never falls back to raw export if
+clustered membership. It never falls back to raw export if
 canonical attachment fails. See `validation/ublk-to-native/run.py` for the
 Linux regression.
+
+## Write and flush a clean canonical volume
+
+Stop the old exporter and wait for it to detach. Refresh the expected root
+from trusted pool status, then use the read-only member FD as above, with
+`canonical_writable=1` added to `insmod`. A successful load takes a new
+exclusive lease on the same inode and publishes an ownership generation.
+Unload the module before attaching the volume through ublk. Closing FD 9
+after load does not release the module's lease.
+
+This path requires a private root-owned ext4 regular file with no group or
+other access (for example mode `0600`). It takes the same exclusive `flock`
+as the userspace member writer, including through hard links. It assumes the
+operator excludes anyone who writes around the lease, including privileged
+raw or shared-host I/O; it does not prevent such writes. Live read-only
+native views exclude writable open through their Linux inode pin.
+
+The writable profile is append-only and snapshot-free, with a member of at
+most 64 MiB and a selected volume whose entire map fits in a single leaf
+(up to 55 canonical 4032-byte chunks, with volume capacity aligned to 4 KiB).
+It requires both retained descriptor pairs to be healthy and the free suffix
+to be clean. Recover an interrupted publication or abandoned suffix with
+userspace before retrying—it is not repaired or reused by this path. All
+successful 4 KiB writes are stable, and the block device also accepts flush
+and FUA. Discard, write-zeroes, indexed writes, and clustered writes are not
+supported by this attachment. An uncertain I/O fences the current exporter.

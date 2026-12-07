@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool.Bool Lists.List.
+From Stdlib Require Import Bool.Bool Lists.List Strings.String.
 Import ListNotations.
 
 (* Media walks refine the listed checks within each retained root. This rule
@@ -66,3 +66,51 @@ Theorem direct_mount_refusal_stays_refused target :
   kernel_mount_ro target = false -> direct_mount (Some target) = false.
 Proof. exact (fun H => H). Qed.
 End Launcher.
+
+(* Restricted clean writable handoff. The lower port supplies exclusive
+   custody and synchronous I/O; refusing the dirty suffix must never spend
+   or zero an abandoned slot. Read-only recovery is not this predicate. *)
+Definition clean_takeover_with {B} (both : B -> B -> B)
+  (held mirrored zero_suffix room : B) :=
+  both (both held mirrored) (both zero_suffix room).
+Definition clean_takeover := @clean_takeover_with bool andb.
+
+Theorem native_clean_takeover_exact held mirrored zero_suffix room :
+  clean_takeover held mirrored zero_suffix room = true <->
+    held = true /\ mirrored = true /\ zero_suffix = true /\ room = true.
+Proof. unfold clean_takeover, clean_takeover_with. rewrite !andb_true_iff. tauto. Qed.
+
+Theorem native_dirty_suffix_has_no_grant held mirrored room :
+  clean_takeover held mirrored false room = false.
+Proof. unfold clean_takeover, clean_takeover_with; now rewrite andb_false_r. Qed.
+
+(* Do not return an owner if either copy was uncertain or if the final
+   independent observation does not match the previous and new pairs. *)
+Definition native_open {A} (backup primary final : bool) (owner : A) :=
+  if backup && primary && final then Some owner else None.
+Theorem native_open_exact {A} backup primary final (owner : A) :
+  native_open backup primary final owner = Some owner <->
+    backup = true /\ primary = true /\ final = true.
+Proof. unfold native_open. destruct backup, primary, final; simpl; intuition congruence. Qed.
+
+Local Open Scope string_scope.
+Definition clean_takeover_code := clean_takeover_with
+  (fun a b => a ++ " && " ++ b)
+  "held" "mirrored" "zero_suffix" "room".
+Redirect "native-clean-takeover" Eval vm_compute in clean_takeover_code.
+
+(* Stable-on-every-write, even without FUA: failures may have spent suffix
+   slots and must poison the in-memory writer. A later sync cannot forgive
+   an uncertain publication, whether or not recovery sees the new root. *)
+Definition writer_uses_with {B} (both:B->B->B) (success live:B) := both success live.
+Definition may_use := @writer_uses_with bool andb.
+Theorem native_fenced_cannot_ack success : may_use success false = false.
+Proof. unfold may_use,writer_uses_with; apply andb_false_r. Qed.
+Theorem native_ack_exact success live : may_use success live = true <-> success=true /\ live=true.
+Proof. apply andb_true_iff. Qed.
+Definition write_receipt staged dependencies backup primary checked :=
+  staged && dependencies && backup && primary && checked.
+Theorem native_write_receipt_exact staged dependencies backup primary checked :
+  write_receipt staged dependencies backup primary checked = true <->
+    staged=true /\ dependencies=true /\ backup=true /\ primary=true /\ checked=true.
+Proof. unfold write_receipt. rewrite !andb_true_iff. tauto. Qed.
