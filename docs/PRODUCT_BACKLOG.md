@@ -547,15 +547,12 @@ batching, placement publication speed, shared admission, or block work.
 
 ### Local pool lifecycle, retention and jobs
 
-**Taken — session two:** check the running build's redundancy support before
-ordinary local pool creation modifies any member. A `block-volume` CLI
-without `distributed-repair` accepted `erasure=3+1` on four blank 48 MiB
-members. Automatic creation changed all four members, then failed to mount;
-status reported an exported, online pool. With `--no-mount`, creation
-reported success but the same CLI refused to create the first volume because
-erasure support was absent. Test that an unsupported automatic mount refuses
-before formatting, including with `--zero`. Keep the separate exported-pool
-workflow explicit; this is not erasure data-path qualification.
+`0858221f` checks local erasure support before automatic pool creation.
+On Linux, ordinary creation and `--zero` both refused `erasure=3+1` in a
+build without `distributed-repair`. Full digests of all four 48 MiB members
+were unchanged, and no mountpoint was created. With `--no-mount`, the same
+CLI formatted all four members and reported an exported pool with no owner.
+This verifies safe creation refusal, not erasure reads, writes or rebuilds.
 
 A local two-member mirror can export and reimport with one member
 administratively offline. On `b4f7fb1`, the installed CLI and Linux FUSE
