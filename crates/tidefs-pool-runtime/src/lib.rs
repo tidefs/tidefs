@@ -29,6 +29,9 @@ use tidefs_local_object_store::{
     ObjectKey, StoreError, StoreOptions,
 };
 
+mod replicated_volume;
+pub use replicated_volume::{CommittedVolumeWrite, PublishedVolumeWrite};
+
 const POOL_ROOT_MAGIC: &[u8; 8] = b"TFSPOOL1";
 const POOL_ROOT_VERSION: u16 = 2;
 const VOLUME_ROOT_MAGIC: &[u8; 8] = b"TFSVOL02";
@@ -407,6 +410,7 @@ struct CanonicalPoolRoot {
     pool_properties: PropertySet,
     dataset_roots: BTreeMap<DatasetId, DatasetRootRef>,
     volume_reclaim_cursors: Vec<VolumeReclaimCursor>,
+    replicated_volume: Option<replicated_volume::Binding>,
     member_next_records: BTreeMap<[u8; 16], u64>,
 }
 
@@ -451,11 +455,13 @@ impl PoolRuntime {
                 pool_properties: PropertySet::new(),
                 dataset_roots: BTreeMap::new(),
                 volume_reclaim_cursors: Vec::new(),
+                replicated_volume: None,
                 member_next_records: BTreeMap::new(),
             },
         };
         validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
         pool.verify_raw_member_next_records(&root.member_next_records)?;
+        replicated_volume::verify_head(&pool, &root)?;
         for reference in root.dataset_roots.values().copied() {
             let _ = load_immutable_object(&pool, reference)?;
         }
@@ -1671,6 +1677,15 @@ impl PoolRuntime {
     /// canonical Pool root or a host-side file.
     pub fn open_volume_export(&self, path: &str) -> Result<PoolVolume> {
         let mut volume = self.open_volume(path)?;
+        if self
+            .root
+            .replicated_volume
+            .is_some_and(|b| b.dataset == volume.dataset_id)
+        {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "replicated volume requires the voter quorum",
+            ));
+        }
         volume.export_pin = Some(self.active_volume_exports.pin(volume.dataset_id)?);
         Ok(volume)
     }
@@ -1977,6 +1992,23 @@ impl PoolRuntime {
     fn publish_root(&mut self, mut next: CanonicalPoolRoot) -> Result<()> {
         self.ensure_publishable()?;
         validate_catalog_root_types(&next.catalog, &next.dataset_roots)?;
+        if let Some(old) = self.root.replicated_volume {
+            let new = next.replicated_volume.ok_or(PoolRuntimeError::CorruptRoot(
+                "missing replicated volume binding",
+            ))?;
+            if (old.dataset, old.genesis) != (new.dataset, new.genesis)
+                || (old.head == new.head
+                    && self.root.dataset_roots.get(&old.dataset)
+                        != next.dataset_roots.get(&old.dataset))
+            {
+                return Err(PoolRuntimeError::InvalidVolume(
+                    "replicated volume requires the voter quorum",
+                ));
+            }
+        }
+        if next.replicated_volume != self.root.replicated_volume {
+            replicated_volume::verify_head(&self.pool, &next)?;
+        }
         // The root's usual strict placement barrier syncs its dependencies
         // and the root records. Capture the record frontiers before
         // appending the root so its own record is not a dependency.
@@ -2511,7 +2543,11 @@ impl PoolVolume {
     /// scan of the existing volume or the accumulated dirty set. A level can
     /// never contain more children than are addressable by this geometry.
     fn commit_bound(&self, runtime: &PoolRuntime, paths: u64, payloads: u64) -> Result<u64> {
-        if paths == 0 {
+        let replicated = runtime
+            .root
+            .replicated_volume
+            .is_some_and(|binding| binding.dataset == self.dataset_id);
+        if paths == 0 && !replicated {
             return Ok(0);
         }
         let cost = |bytes| {
@@ -2537,11 +2573,17 @@ impl PoolVolume {
         let chunk_cost = cost(VOLUME_CHUNK_SIZE as u64)?;
         let volume_root = cost((VOLUME_ROOT_PAYLOAD_LEN + CHECKSUM_LEN) as u64)?;
         let pool_root = cost(runtime.canonical_root_len)?;
+        let receipt = if replicated {
+            cost(replicated_volume::record_size())?
+        } else {
+            0
+        };
         per_path
             .checked_mul(paths)
             .and_then(|p| p.checked_add(payloads.checked_mul(chunk_cost)?))
             .and_then(|p| p.checked_add(volume_root))
             .and_then(|p| p.checked_add(pool_root))
+            .and_then(|p| p.checked_add(receipt))
             .ok_or(PoolRuntimeError::Bounds)
     }
 
@@ -2549,6 +2591,24 @@ impl PoolVolume {
     /// canonical Pool root. A stale handle or a non-export handle competing
     /// with the active export is refused before it writes.
     pub fn flush(&mut self, runtime: &mut PoolRuntime) -> Result<()> {
+        self.flush_inner(runtime, None)
+    }
+
+    fn flush_inner(
+        &mut self,
+        runtime: &mut PoolRuntime,
+        replicated: Option<CommittedVolumeWrite>,
+    ) -> Result<()> {
+        if replicated.is_some()
+            != runtime
+                .root
+                .replicated_volume
+                .is_some_and(|b| b.dataset == self.dataset_id)
+        {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "replicated volume requires the voter quorum",
+            ));
+        }
         runtime.ensure_external_mutation_authority("volume flush")?;
         self.claim.check_owner(runtime, self.dataset_id)?;
         match &self.export_pin {
@@ -2568,7 +2628,18 @@ impl PoolVolume {
             return Err(PoolRuntimeError::StaleVolumeHandle(self.dataset_id));
         }
         if self.dirty_chunks.is_empty() {
-            runtime.pool_mut().sync_all()?;
+            if let Some(write) = replicated {
+                // A zero write to a hole still needs an exact durable receipt.
+                self.claim.check_flush(runtime)?;
+                runtime.publish_replicated_volume_root(
+                    self.committed_reference,
+                    &encode_volume_root(&self.root),
+                    write,
+                )?;
+                self.claim.clear();
+            } else {
+                runtime.pool_mut().sync_all()?;
+            }
             return Ok(());
         }
 
@@ -2614,12 +2685,24 @@ impl PoolVolume {
             snapshot_generation: self.root.snapshot_generation,
             map_root,
         };
-        let reference = runtime.publish_dataset_root(
-            self.dataset_id,
-            DatasetRootKind::Volume,
-            next_root.generation,
-            &encode_volume_root(&next_root),
-        )?;
+        let bytes = encode_volume_root(&next_root);
+        let reference = if let Some(write) = replicated {
+            let reference = make_dataset_root_ref(
+                self.dataset_id,
+                DatasetRootKind::Volume,
+                next_root.generation,
+                &bytes,
+            );
+            runtime.publish_replicated_volume_root(reference, &bytes, write)?;
+            reference
+        } else {
+            runtime.publish_dataset_root(
+                self.dataset_id,
+                DatasetRootKind::Volume,
+                next_root.generation,
+                &bytes,
+            )?
+        };
         self.root = next_root;
         self.committed_reference = reference;
         self.dirty_chunks.clear();
@@ -2903,6 +2986,7 @@ fn canonical_root_object_keys_for(pool: &Pool, root: &CanonicalPoolRoot) -> Resu
             }
         }
     }
+    replicated_volume::retain(pool, root, &mut keys)?;
     keys.sort_unstable();
     keys.dedup();
     Ok(keys)
@@ -3209,6 +3293,7 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     bytes.extend_from_slice(&(root.dataset_roots.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(root.volume_reclaim_cursors.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(root.member_next_records.len() as u32).to_le_bytes());
+    bytes.push(u8::from(root.replicated_volume.is_some()));
     bytes.extend_from_slice(&catalog);
     bytes.extend_from_slice(&properties);
     for reference in root.dataset_roots.values() {
@@ -3224,6 +3309,9 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
         bytes.extend_from_slice(&cursor.candidate_count.to_le_bytes());
         bytes.extend_from_slice(&cursor.next_index.to_le_bytes());
     }
+    if let Some(binding) = root.replicated_volume {
+        binding.encode(&mut bytes);
+    }
     for (guid, next) in &root.member_next_records {
         bytes.extend_from_slice(guid);
         bytes.extend_from_slice(&next.to_le_bytes());
@@ -3234,7 +3322,7 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
 }
 
 fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
-    const HEADER: usize = 8 + 2 + 8 + 4 * 5;
+    const HEADER: usize = 8 + 2 + 8 + 4 * 5 + 1;
     const MEMBER_NEXT_RECORD: usize = 16 + 8;
     const ROOT_RECORD: usize = 16 + 1 + 8 + 32 + 32;
     const RECLAIM_CURSOR_RECORD: usize = 32 + 32 + 8 + 8;
@@ -3258,6 +3346,15 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
     let root_count = take_u32(bytes, &mut offset)? as usize;
     let reclaim_cursor_count = take_u32(bytes, &mut offset)? as usize;
     let member_count = take_u32(bytes, &mut offset)? as usize;
+    let has_replica = match take_u8(bytes, &mut offset)? {
+        0 => false,
+        1 => true,
+        _ => {
+            return Err(PoolRuntimeError::CorruptRoot(
+                "invalid replicated volume presence",
+            ))
+        }
+    };
     let member_frontiers_len = member_count
         .checked_mul(MEMBER_NEXT_RECORD)
         .ok_or(PoolRuntimeError::CorruptRoot("Pool-root length overflow"))?;
@@ -3278,6 +3375,13 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
         .and_then(|value| value.checked_add(roots_len))
         .and_then(|value| value.checked_add(reclaim_cursors_len))
         .and_then(|value| value.checked_add(member_frontiers_len))
+        .and_then(|value| {
+            value.checked_add(if has_replica {
+                replicated_volume::BINDING_BYTES
+            } else {
+                0
+            })
+        })
         != Some(payload_len)
     {
         return Err(PoolRuntimeError::CorruptRoot(
@@ -3339,6 +3443,11 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
             next_index,
         });
     }
+    let replicated_volume = if has_replica {
+        Some(replicated_volume::Binding::decode(bytes, &mut offset)?)
+    } else {
+        None
+    };
     let mut member_next_records = BTreeMap::new();
     for _ in 0..member_count {
         let guid = take_array::<16>(bytes, &mut offset)?;
@@ -3355,6 +3464,7 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
         pool_properties,
         dataset_roots,
         volume_reclaim_cursors,
+        replicated_volume,
         member_next_records,
     };
     validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
@@ -3621,7 +3731,7 @@ mod tests {
     use super::*;
     use std::fs::OpenOptions;
 
-    fn runtime(path: &Path) -> PoolRuntime {
+    pub(super) fn runtime(path: &Path) -> PoolRuntime {
         let device = path.join("device.img");
         OpenOptions::new()
             .create(true)
@@ -3641,7 +3751,7 @@ mod tests {
         .unwrap()
     }
 
-    fn create_volume(runtime: &mut PoolRuntime, name: &str, byte: u8) -> DatasetId {
+    pub(super) fn create_volume(runtime: &mut PoolRuntime, name: &str, byte: u8) -> DatasetId {
         let id = DatasetId::from_bytes([byte; 16]);
         runtime
             .create_volume(
@@ -3939,6 +4049,7 @@ mod tests {
             pool_properties: PropertySet::new(),
             dataset_roots: BTreeMap::new(),
             volume_reclaim_cursors: Vec::new(),
+            replicated_volume: None,
             member_next_records: BTreeMap::new(),
         };
         let mut bytes = encode_pool_root(&root);
