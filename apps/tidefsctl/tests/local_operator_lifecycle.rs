@@ -207,7 +207,7 @@ fn create_mounts_and_unqualified_inventory_follows_live_owners() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|row| row["name"] == format!("{}/root", pool.name)));
+                .any(|row| row["name"] == pool.name && row["path"] == ""));
         }
         assert!(dataset["items"]
             .as_array()
@@ -244,6 +244,59 @@ fn create_mounts_and_unqualified_inventory_follows_live_owners() {
         b.export();
     }
     fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "names");
+    json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    for path in ["abc", "root/abc", "root/abc/grandchild"] {
+        let target = format!("{}/{path}", pool.name);
+        json(ctl().args(["filesystem", "create", &target]));
+    }
+    json(ctl().args(["filesystem", "get", &pool.name, "access.readonly"]));
+    let verify_names = |devices: bool| {
+        let mut command = ctl();
+        command.args(["dataset", "list", "--pool", &pool.name]);
+        if devices {
+            command.arg("--devices").arg(&pool.member);
+        }
+        let listed = json(&mut command);
+        let rows = listed["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 4, "{listed}");
+        for path in ["", "abc", "root/abc", "root/abc/grandchild"] {
+            let expected = if path.is_empty() {
+                pool.name.clone()
+            } else {
+                format!("{}/{path}", pool.name)
+            };
+            assert!(
+                rows.iter()
+                    .any(|row| row["name"] == expected && row["path"] == path),
+                "{listed}"
+            );
+        }
+    };
+    verify_names(false);
+    pool.export();
+    verify_names(true);
+    pool.mount_again(&["--filesystem", "root/abc"]);
+    let listed = json(ctl().args(["dataset", "list", "--pool", &pool.name]));
+    let rows = listed["items"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row["path"] == "root/abc"
+                && row["mountpoint"] == pool.mount.to_str().unwrap()),
+        "{listed}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["path"] == "abc" && row["mountpoint"].is_null()),
+        "{listed}"
+    );
+    pool.export();
 }
 
 #[test]
@@ -303,9 +356,9 @@ fn default_mount_adds_a_missing_root_and_preserves_a_named_filesystem() {
         pool.mount_again(&[]);
         let datasets = json(ctl().args(["dataset", "list", "--pool", &pool.name]));
         let rows = datasets["items"].as_array().unwrap();
-        assert!(rows
-            .iter()
-            .any(|row| row["path"] == "root" && row["mountpoint"] == pool.mount.to_str().unwrap()));
+        assert!(rows.iter().any(|row| row["name"] == pool.name
+            && row["path"] == ""
+            && row["mountpoint"] == pool.mount.to_str().unwrap()));
         assert!(rows
             .iter()
             .any(|row| row["path"] == "play" && row["mountpoint"].is_null()));

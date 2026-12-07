@@ -829,9 +829,9 @@ fn filesystem_root_create_lists_canonical_root_after_named_filesystem() {
     let items = listed["items"].as_array().expect("filesystem list items");
     assert_eq!(items.len(), 2, "{listed}");
     assert!(
-        items
-            .iter()
-            .any(|item| item["path"] == "root" && item["type"] == "filesystem"),
+        items.iter().any(|item| item["name"] == pool_name
+            && item["path"] == ""
+            && item["type"] == "filesystem"),
         "{listed}"
     );
 
