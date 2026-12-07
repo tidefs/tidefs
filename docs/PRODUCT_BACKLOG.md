@@ -989,6 +989,10 @@ Pool format, voter provisioning, writer attachment, or ordinary ublk reads.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused score-based liveness tracker in
+`tidefs-membership-live/src/peer_liveness.rs`. Keep heartbeat handling and
+the active failure detector.
+
 Removed the unused liveness-to-epoch dispatcher from `tidefs-membership-live`.
 The live liveness tracking, epoch coordination, and eviction paths are unchanged.
 
