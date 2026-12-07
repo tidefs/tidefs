@@ -81,9 +81,7 @@ fn root_reserve_blocks_withheld_from_public_allocation() {
     assert_eq!(ba.alloc(1), Err(AllocError::NoSpace));
     assert_eq!(ba.alloc_contiguous(1), Err(AllocError::NoSpace));
     assert_eq!(ba.alloc_any(1), Err(AllocError::NoSpace));
-    let s = ba.allocator_statfs();
-    assert_eq!(s.f_bfree, 4);
-    assert_eq!(s.f_bavail, 0);
+    assert_eq!(ba.free_count(), 4);
 }
 
 #[test]
@@ -91,8 +89,6 @@ fn root_reserve_can_be_zero() {
     let ba = BlockAllocator::with_root_reserve(16, 4096, region(16), 0);
     ba.alloc_any(16).unwrap();
     assert_eq!(ba.free_count(), 0);
-    let s = ba.allocator_statfs();
-    assert_eq!(s.f_bavail, 0);
 }
 
 #[test]

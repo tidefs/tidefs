@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 
 use proptest::prelude::*;
-use tidefs_block_allocator::{BlockAllocator, BlockId, Region};
+use tidefs_block_allocator::{AllocError, BlockAllocator, BlockId, Region};
 
 // ── helpers ───────────────────────────────────────────────────────────
 
@@ -654,18 +654,14 @@ proptest! {
     }
 }
 
-// ── Statfs consistency under random workloads ─────────────────────────
+// ── Reserve admission under random workloads ──────────────────────────
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
-    /// After arbitrary interleaved alloc/free sequences, the `Statfs`
-    /// output must be internally consistent and match the allocator's
-    /// own counters: `f_blocks == block_count`, `f_bfree == free_count`,
-    /// `f_bavail` accounts for root reserve, and `f_bsize` matches
-    /// the configured block size. This verifies that statfs remains
-    /// correct across at least 1,000 randomized scenarios.
+    /// Allocations fit in the independently tracked free space outside the
+    /// root reserve, and free_count agrees with the still-held allocations.
     #[test]
-    fn statfs_consistency_under_random_workload(
+    fn root_reserve_admission_under_random_workload(
         ops in op_strategy(),
         pool_size in prop_oneof![Just(16u64), Just(64u64), Just(256u64)],
         with_root_reserve in any::<bool>(),
@@ -675,14 +671,21 @@ proptest! {
             pool_size, 4096, region(pool_size),
             Default::default(), root_reserve,
         );
-        let total = ba.block_count();
-        let block_size = ba.block_size() as u64;
+        prop_assert_eq!(ba.block_count(), pool_size);
+        prop_assert_eq!(ba.block_size(), 4096);
         let mut held: Vec<Vec<BlockId>> = Vec::new();
 
         for op in &ops {
             match op {
                 Op::Alloc(n) => {
-                    if let Ok(blocks) = ba.alloc(*n) {
+                    let used: u64 = held.iter().map(|batch| batch.len() as u64).sum();
+                    let available = (pool_size - used).saturating_sub(root_reserve);
+                    let result = ba.alloc(*n);
+                    if u64::from(*n) > available {
+                        prop_assert_eq!(result, Err(AllocError::NoSpace));
+                    } else {
+                        let blocks = result.unwrap();
+                        prop_assert_eq!(blocks.len(), *n as usize);
                         held.push(blocks);
                     }
                 }
@@ -695,39 +698,14 @@ proptest! {
                 }
             }
 
-            let s = ba.allocator_statfs();
-            prop_assert_eq!(s.f_blocks, total,
-                "statfs.f_blocks mismatch: {} != {}", s.f_blocks, total);
-            prop_assert_eq!(s.f_bfree, ba.free_count(),
-                "statfs.f_bfree {} != free_count {}", s.f_bfree, ba.free_count());
-            prop_assert_eq!(s.f_bsize, block_size,
-                "statfs.f_bsize mismatch");
-            prop_assert_eq!(s.f_frsize, block_size,
-                "statfs.f_frsize != f_bsize");
-
-            // f_bavail: free blocks minus root reserve (floor at 0).
-            let expected_bavail = ba.free_count().saturating_sub(root_reserve);
-            prop_assert_eq!(s.f_bavail, expected_bavail,
-                "statfs.f_bavail {} != free_count({}) - root_reserve({})",
-                s.f_bavail, ba.free_count(), root_reserve);
-
-            // f_bfree + used <= f_blocks (integer invariant).
-            let used = total - ba.free_count();
-            prop_assert!(ba.free_count() + used == total,
-                "free + used != total");
-
-            // f_bavail <= f_bfree.
-            prop_assert!(s.f_bavail <= s.f_bfree,
-                "f_bavail {} > f_bfree {}", s.f_bavail, s.f_bfree);
+            let used: u64 = held.iter().map(|batch| batch.len() as u64).sum();
+            prop_assert_eq!(ba.free_count(), pool_size - used);
         }
 
         // Cleanup.
         for batch in held {
             ba.free(&batch);
         }
-        let s = ba.allocator_statfs();
-        prop_assert_eq!(s.f_bfree, total, "final f_bfree not total");
-        prop_assert_eq!(s.f_bavail, total.saturating_sub(root_reserve),
-            "final f_bavail incorrect");
+        prop_assert_eq!(ba.free_count(), pool_size);
     }
 }

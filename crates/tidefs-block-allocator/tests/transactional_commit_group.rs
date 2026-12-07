@@ -86,21 +86,15 @@ fn pending_free_space_is_reported_only_after_commit_group_durability() {
     let epoch = fence(20);
     let blocks = ba.alloc_any(12).unwrap();
 
-    let before = ba.allocator_statfs();
-    assert_eq!(before.f_bfree, 116);
+    assert_eq!(ba.free_count(), 116);
 
     let pending = ba.free_on_commit(epoch, &blocks).unwrap();
     assert_eq!(pending.len(), 12);
-    let while_pending = ba.allocator_statfs();
-    assert_eq!(while_pending.f_bfree, 116);
-    assert_eq!(while_pending.f_bavail, 116);
     assert_eq!(ba.free_count(), 116);
 
     let delta = ba.mark_commit_group_durable(epoch).unwrap();
     assert_eq!(delta.frees, 12);
-    let after = ba.allocator_statfs();
-    assert_eq!(after.f_bfree, 128);
-    assert_eq!(after.f_bavail, 128);
+    assert_eq!(ba.free_count(), 128);
 }
 
 #[test]

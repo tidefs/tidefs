@@ -241,10 +241,10 @@ fn concurrent_mixed_alloc_paths() {
     assert_all_blocks_free(&ba);
 }
 
-// ── statfs consistency under concurrent mutations ───────────────────────
+// ── free-block accounting under concurrent mutations ────────────────────
 
 #[test]
-fn concurrent_statfs_consistency() {
+fn concurrent_free_count_stays_within_capacity() {
     let ba = Arc::new(BlockAllocator::new(128, 4096, region(128)));
     let total = ba.block_count();
     let stop = Arc::new(AtomicBool::new(false));
@@ -276,7 +276,7 @@ fn concurrent_statfs_consistency() {
         }));
     }
 
-    // 1 reader thread checking statfs invariants.
+    // 1 reader thread checking free-block accounting during mutations.
     {
         let ba = Arc::clone(&ba);
         let stop = Arc::clone(&stop);
@@ -285,24 +285,8 @@ fn concurrent_statfs_consistency() {
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
-                let s = ba.allocator_statfs();
-                assert!(
-                    s.f_bfree <= total,
-                    "statfs.f_bfree {} > total {}",
-                    s.f_bfree,
-                    total
-                );
-                let allocated = total.saturating_sub(s.f_bfree);
-                assert!(
-                    allocated <= total,
-                    "implied allocated {allocated} > total {total}"
-                );
-                assert!(
-                    s.f_bavail <= s.f_bfree,
-                    "statfs.f_bavail {} > f_bfree {}",
-                    s.f_bavail,
-                    s.f_bfree
-                );
+                let free = ba.free_count();
+                assert!(free <= total, "free blocks {free} exceed total {total}");
             }
         }));
     }
