@@ -295,6 +295,49 @@ mod barrier_tests {
     use super::*;
     use tidefs_canonical_frame::{DatasetId, Kind, ObjectId};
     #[test]
+    fn software_join_refuses_a_genuine_receipt_for_another_operation_before_admission() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = crate::MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let raw =
+            FreshMember::create_new(&path, id, 2 * crate::LABEL_AREA_BYTES + 4 * BLOCK).unwrap();
+        let mut writer = JoinedMember::new(raw).unwrap();
+        let key = FrameKey {
+            kind: Kind::Data,
+            object: ObjectId([3; 16]),
+            version: 1,
+            ordinal: 0,
+            dataset: DatasetId([4; 16]),
+        };
+        {
+            let mut batch = writer.software_batch(2);
+            batch.stage(key, b"first").unwrap();
+            batch
+                .stage(FrameKey { ordinal: 1, ..key }, b"second")
+                .unwrap();
+            let joined = &mut *batch.pending.writer;
+            let mut confirmations = joined
+                .session
+                .persist_software_batch(File::sync_all)
+                .unwrap();
+            let (_, wrong) = confirmations.pop().unwrap();
+            let (first, _) = confirmations.pop().unwrap();
+            let cmd = joined.session.command_head().unwrap().unwrap();
+            assert!(matches!(
+                joined.finish_join(first, wrong),
+                Err(Error::ReceiptBindingMismatch)
+            ));
+            assert_eq!(joined.session.command_head().unwrap(), Some(cmd));
+            assert!(joined.session.receipt_head().unwrap().is_none());
+            assert!(joined.session.poll_completion().unwrap().is_none());
+        }
+        assert!(matches!(writer.require_writer(), Err(Error::WriterFenced)));
+    }
+
+    #[test]
     fn batch_sets_no_stable_receipt_on_unconfirmed_file_bytes() {
         use std::os::unix::fs::FileExt;
         for bad_readback in [false, true] {
