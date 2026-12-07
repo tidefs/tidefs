@@ -344,8 +344,8 @@ pub struct MountRuntimeOptions {
     pub mount_options: mount_options::MountOptions,
     /// Per-dataset write-acknowledgment durability guarantee.
     pub sync_guarantee: SyncGuarantee,
-    /// Content capacity admitted by the local storage allocator.
-    pub content_capacity_bytes: u64,
+    /// Optional content limit below the mounted Pool's own capacity.
+    pub content_capacity_bytes: Option<u64>,
     /// Maximum dirty-page age for the FUSE writeback cache.
     pub writeback_cache_timeout_secs: u64,
     /// Grace period for in-flight requests after shutdown admission.
@@ -378,8 +378,7 @@ impl Default for MountRuntimeOptions {
             root_authentication_key: None,
             mount_options,
             sync_guarantee: SyncGuarantee::Local,
-            content_capacity_bytes: tidefs_local_filesystem::LocalStorageAllocatorPolicy::default()
-                .content_capacity_bytes,
+            content_capacity_bytes: None,
             writeback_cache_timeout_secs: 60,
             drain_timeout_secs: 0,
             background_scrub_interval_secs: 0,
@@ -690,17 +689,12 @@ mod effective_mount_mode_tests {
             .contains("refuses writeback"));
 
         config.runtime.enable_reclaim = false;
-        config.runtime.content_capacity_bytes = config
-            .runtime
-            .content_capacity_bytes
-            .checked_add(1)
-            .unwrap();
+        config.runtime.content_capacity_bytes = Some(4096);
         assert!(validate_rebuild_only_config(&config)
             .unwrap_err()
             .contains("capacity"));
 
-        config.runtime.content_capacity_bytes =
-            MountRuntimeOptions::default().content_capacity_bytes;
+        config.runtime.content_capacity_bytes = None;
         config.encryption = Some(tidefs_local_object_store::encrypt::EncryptionConfig::new(
             tidefs_local_object_store::encrypt::StoreEncryptionKey::generate(),
         ));
@@ -1643,21 +1637,29 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
         }
     }
 
+    // Explicit members have live Pool capacity authority. Only the hidden
+    // development image needs a finite default to size the image itself.
+    let mut allocator_policy = tidefs_local_filesystem::LocalStorageAllocatorPolicy::default();
+    if let Some(limit) = config.runtime.content_capacity_bytes {
+        allocator_policy.content_capacity_bytes = limit;
+    } else if config
+        .block_devices
+        .as_deref()
+        .is_some_and(|devices| !devices.is_empty())
+    {
+        allocator_policy = tidefs_local_filesystem::LocalStorageAllocatorPolicy::pool_backed();
+    }
     let (base_engine, writeback_tracker, dataset_id) = if let Some(ref snapshot_name) =
         config.snapshot_name
     {
         // Snapshot export: open the snapshot's committed root as a
         // read-only namespace with no writeback, scrub, or reclaim.
         use tidefs_local_filesystem::LocalFileSystemOpenConfig;
-        use tidefs_local_filesystem::LocalStorageAllocatorPolicy;
         use tidefs_recovery_loop::RecoveryPolicy;
 
         let open_config = LocalFileSystemOpenConfig {
             options: StoreOptions::default(),
-            allocator_policy: LocalStorageAllocatorPolicy {
-                content_capacity_bytes: config.runtime.content_capacity_bytes,
-                ..LocalStorageAllocatorPolicy::default()
-            },
+            allocator_policy,
             root_authentication_key: root_auth_key,
             encryption: None,
             compression: config.runtime.compression.clone(),
@@ -1684,8 +1686,7 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
         (engine, None, dataset_id)
     } else {
         use tidefs_local_filesystem::{
-            LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy, MountedAccessReadonlyProbe,
-            MountedAccessReadonlyProbeConfig,
+            LocalFileSystemOpenConfig, MountedAccessReadonlyProbe, MountedAccessReadonlyProbeConfig,
         };
         use tidefs_recovery_loop::RecoveryPolicy;
 
@@ -1731,10 +1732,7 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
                 selected_dataset_path,
                 LocalFileSystemOpenConfig {
                     options: store_options_for_mode(mode),
-                    allocator_policy: LocalStorageAllocatorPolicy {
-                        content_capacity_bytes: config.runtime.content_capacity_bytes,
-                        ..LocalStorageAllocatorPolicy::default()
-                    },
+                    allocator_policy,
                     root_authentication_key: root_auth_key,
                     encryption: config.encryption.clone(),
                     compression: config.runtime.compression.clone(),
@@ -1763,10 +1761,7 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
                 selected_dataset_path,
                 MountedAccessReadonlyProbeConfig {
                     options: store_options_for_mode(property_read_only_mode),
-                    allocator_policy: LocalStorageAllocatorPolicy {
-                        content_capacity_bytes: config.runtime.content_capacity_bytes,
-                        ..LocalStorageAllocatorPolicy::default()
-                    },
+                    allocator_policy,
                     encryption: config.encryption.clone(),
                     compression: config.runtime.compression.clone(),
                     block_devices: config.block_devices.as_deref(),

@@ -1100,6 +1100,12 @@ impl LocalStorageAllocatorPolicy {
         }
     }
 
+    /// Do not impose a separate content limit on an explicitly backed Pool.
+    /// Mounted admission and statfs still consult live physical Pool capacity.
+    pub const fn pool_backed() -> Self {
+        Self::new(u64::MAX, DEFAULT_LOCAL_FILESYSTEM_INODE_CAPACITY)
+    }
+
     pub const fn default_coherency() -> Self {
         Self {
             content_capacity_bytes: DEFAULT_LOCAL_FILESYSTEM_CONTENT_CAPACITY_BYTES,

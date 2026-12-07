@@ -408,7 +408,7 @@ fn build_mount_runtime(
         if bytes == 0 {
             return Err("--content-capacity-bytes must be greater than zero".to_string());
         }
-        runtime.content_capacity_bytes = bytes;
+        runtime.content_capacity_bytes = Some(bytes);
     }
     if let Some(seconds) = args.runtime.writeback_cache_timeout_secs {
         if seconds == 0 {
