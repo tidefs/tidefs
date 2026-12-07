@@ -204,6 +204,13 @@ its summary still printed `Passed` but the run did not finish and no copy
 witness was published. These were harness checks, not matched performance
 runs. The timed xfstests and representative OpenZFS gates remain open.
 
+**Taken — session four, local xfstests comparison:** retest the ordinary
+FUSE `generic/001` copy chain against ext4 on Linux RAID1 with two equivalent
+loop members per filesystem. Use the same pinned row, verify that it runs
+in full on both sides, and retain the independent copy witness. This claim
+covers the local test and timing evidence, not writeback implementation or
+the separate OpenZFS comparison.
+
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
 fresh empty test mount for each backend. Keep the archive and oracle outside
