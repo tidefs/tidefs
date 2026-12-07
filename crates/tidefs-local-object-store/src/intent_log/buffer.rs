@@ -35,6 +35,10 @@ struct RingEntry {
     discriminant: u16,
 }
 
+fn is_terminal(discriminant: u16) -> usize {
+    usize::from(matches!(discriminant, DISCR_TX_COMMIT | DISCR_TX_ABORT))
+}
+
 // ---------------------------------------------------------------------------
 // InMemoryIntentLog
 // ---------------------------------------------------------------------------
@@ -62,6 +66,8 @@ pub struct InMemoryIntentLog {
     entries: VecDeque<RingEntry>,
     /// Total encoded bytes currently stored.
     total_bytes: usize,
+    /// Terminal records still in the ring; zero rules out a matching close.
+    terminal_records: usize,
     /// Maximum capacity in bytes.
     capacity: usize,
 }
@@ -75,6 +81,7 @@ impl InMemoryIntentLog {
         Self {
             entries: VecDeque::new(),
             total_bytes: 0,
+            terminal_records: 0,
             capacity,
         }
     }
@@ -119,6 +126,7 @@ impl InMemoryIntentLog {
         }
 
         self.total_bytes += record_bytes;
+        self.terminal_records += is_terminal(discr);
         self.entries.push_back(RingEntry {
             encoded,
             discriminant: discr,
@@ -157,6 +165,14 @@ impl InMemoryIntentLog {
                 }
             };
 
+            // A full open group can reject thousands of later appends. If
+            // no terminal record exists, scanning its payloads cannot find a
+            // commit. Keep the same orphan-prefix cleanup and refusal.
+            if self.terminal_records == 0 {
+                self.remove_front_n(begin_idx);
+                return None;
+            }
+
             // Scan forward for matching TxCommit or TxAbort.
             let mut found_end: Option<usize> = None;
             let mut is_commit = false;
@@ -187,13 +203,10 @@ impl InMemoryIntentLog {
                 Some(end_idx) if is_commit => {
                     // Extract and return the committed region.
                     let mut flushed = Vec::with_capacity(end_idx + 1);
-                    let mut bytes_freed = 0usize;
                     for _ in 0..=end_idx {
-                        let entry = self.entries.pop_front().unwrap();
-                        bytes_freed += entry.encoded.len();
+                        let entry = self.pop_front().expect("matched region was scanned");
                         flushed.push(entry.encoded);
                     }
-                    self.total_bytes = self.total_bytes.saturating_sub(bytes_freed);
                     return Some(flushed);
                 }
                 Some(end_idx) => {
@@ -344,20 +357,27 @@ impl InMemoryIntentLog {
         ]))
     }
 
-    /// Remove the first `n` entries, updating `total_bytes`.
+    fn account_removal(&mut self, entry: &RingEntry) {
+        self.total_bytes -= entry.encoded.len();
+        self.terminal_records -= is_terminal(entry.discriminant);
+    }
+
+    fn pop_front(&mut self) -> Option<RingEntry> {
+        let entry = self.entries.pop_front()?;
+        self.account_removal(&entry);
+        Some(entry)
+    }
+
     fn remove_front_n(&mut self, n: usize) {
         for _ in 0..n {
-            if let Some(entry) = self.entries.pop_front() {
-                self.total_bytes = self.total_bytes.saturating_sub(entry.encoded.len());
-            }
+            let _ = self.pop_front();
         }
     }
 
-    /// Remove the last `n` entries, updating `total_bytes`.
     fn remove_back_n(&mut self, n: usize) {
         for _ in 0..n {
             if let Some(entry) = self.entries.pop_back() {
-                self.total_bytes = self.total_bytes.saturating_sub(entry.encoded.len());
+                self.account_removal(&entry);
             }
         }
     }
