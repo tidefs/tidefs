@@ -113,7 +113,17 @@ module! {
     authors: ["TideFS Project"],
     description: "TideFS block-volume kernel driver (blk-mq)",
     license: "GPL",
+    params: {
+        pack_sectors: u64 { default: 0, description: "Exact logical volume capacity for a read-only dense pack", },
+        pack_id0: u64 { default: 0, description: "Pack digest bits 255..192, big endian", },
+        pack_id1: u64 { default: 0, description: "Pack digest bits 191..128, big endian", },
+        pack_id2: u64 { default: 0, description: "Pack digest bits 127..64, big endian", },
+        pack_id3: u64 { default: 0, description: "Pack digest bits 63..0, big endian", },
+    },
 }
+
+#[path = "src/pack_image.rs"]
+mod pack_image;
 
 const DEVICE_NAME: &CStr = c"tidefs";
 const SECTOR_SHIFT: u32 = 9;
@@ -145,8 +155,9 @@ const KBUILD_BACKEND_MODE: crate::backend_mode::BackendMode =
 
 #[pin_data]
 struct BlockQueueData {
+    image: Option<pack_image::PackImage>,
     #[pin]
-    device: Mutex<device::TidefsBlockDevice>,
+    device: Mutex<Option<device::TidefsBlockDevice>>,
 }
 
 struct TidefsBlockDriver;
@@ -241,7 +252,8 @@ unsafe extern "C" fn tidefs_block_ioctl(
 
         // SAFETY: qdata_ptr is the KBox<BlockQueueData> from register().
         let qdata = unsafe { &*(qdata_ptr as *const BlockQueueData) };
-        let mut device = qdata.device.lock();
+        let mut held = qdata.device.lock();
+        let Some(device) = Option::as_mut(&mut *held) else { return ENOTTY; };
 
         if cmd == TIDEFS_BLK_DISCARD_STATS {
             let stats = device.discard_stats_payload();
@@ -343,6 +355,30 @@ impl kernel::Module for TidefsBlockModule {
         // The default policy refuses registration when the member device is
         // absent. Kbuild smoke tests may opt into the in-memory bring-up
         // buffer with --cfg tidefs_block_kmod_bringup_backend.
+        let words = [
+            *module_parameters::pack_id0.value(), *module_parameters::pack_id1.value(),
+            *module_parameters::pack_id2.value(), *module_parameters::pack_id3.value(),
+        ];
+        let sectors = *module_parameters::pack_sectors.value();
+        if sectors != 0 || words != [0; 4] {
+            let mut id = [0; 32];
+            for (dst, w) in id.chunks_exact_mut(8).zip(words) {
+                dst.copy_from_slice(&w.to_be_bytes());
+            }
+            let image = pack_image::PackImage::load(sectors, id)?;
+            let mut limits = BlockQueueLimits::fixed_capacity(sectors);
+            limits.writable = false;
+            limits.flush_supported = false;
+            limits.discard_supported = false;
+            limits.max_hw_sectors = 128; // matched by the 64 KiB image request bound below
+            let data = KBox::pin_init(pin_init!(BlockQueueData {
+                image: Some(image),
+                device <- new_mutex!(None, "tidefs_block::pack"),
+            }), GFP_KERNEL)?;
+            let disk = TidefsDisk::register(DEVICE_NAME, &limits, tagset, data)?;
+            pr_info!("registered read-only verified volume pack image: {} sectors\n", sectors);
+            return Ok(Self { _cluster_node_id: cluster_node_id, _pool_core: None, _disk: disk });
+        }
         let backing_path = b"/dev/tidefs_pool_member\0";
         let (device, pool_core): (crate::device::TidefsBlockDevice, Option<crate::tidefs_kmod_bridge::kernel_types::KernelPoolCore>) = match crate::raw_block_file::RawBlockFile::open(backing_path, 512) {
             Ok(rbf) => {
@@ -471,7 +507,8 @@ impl kernel::Module for TidefsBlockModule {
         let block_limits = device.limits().clone();
         let queue_data = KBox::pin_init(
             pin_init!(BlockQueueData {
-                device <- new_mutex!(device, "tidefs_block::device"),
+                image: None,
+                device <- new_mutex!(Some(device), "tidefs_block::device"),
             }),
             GFP_KERNEL,
         )?;
@@ -581,7 +618,8 @@ impl<T: Operations> TidefsDisk<T> {
             devnode: None,
             alternative_gpt_sector: None,
             get_unique_id: None,
-            owner: core::ptr::null_mut(),
+            // Pin this loadable module across every open block description.
+            owner: THIS_MODULE.as_ptr(),
             pr_ops: core::ptr::null_mut(),
             free_disk: None,
             poll_bio: None,
@@ -592,8 +630,21 @@ impl<T: Operations> TidefsDisk<T> {
         // kernel-expected lifetimes.  set_capacity only reads
         // gendisk->part0 which is valid post-allocation.
         unsafe { (*gendisk).fops = &TABLE };
-        write_disk_name(gendisk, name)?;
+        write_disk_name(gendisk, name).inspect_err(|_| {
+            // SAFETY: disk not yet registered; reverse both private allocations.
+            unsafe {
+                bindings::put_disk(gendisk);
+                drop(T::QueueData::from_foreign(data));
+            }
+        })?;
         unsafe { bindings::set_capacity(gendisk, limits.capacity_sectors) };
+        if !limits.writable {
+            // SAFETY: the disk is private until device_add_disk below. No partition scan for a pack image.
+            unsafe {
+                (*gendisk).flags |= bindings::GENHD_FL_NO_PART as i32;
+                bindings::set_disk_ro(gendisk, true);
+            }
+        }
         // Partition reread works via kernel blkdev_ioctl (BLKRRPART → disk_scan_partitions).
         // SAFETY: gendisk is fully initialised (fops assigned, disk name
         // written, capacity set).  device_add_disk makes the device live
@@ -605,6 +656,7 @@ impl<T: Operations> TidefsDisk<T> {
         // SAFETY: device_add_disk failed; recover queue data ownership
         // before returning the error so the caller does not leak memory.
         .inspect_err(|_| unsafe {
+            bindings::put_disk(gendisk);
             drop(T::QueueData::from_foreign(data));
         })?;
 
@@ -642,7 +694,10 @@ impl<T: Operations> Drop for TidefsDisk<T> {
         // SAFETY: queues are quiesced and we hold the only remaining
         // reference to the gendisk.  del_gendisk removes the device
         // from userspace and begins freeing kernel structures.
-        unsafe { bindings::del_gendisk(self.gendisk) };
+        unsafe {
+            bindings::del_gendisk(self.gendisk);
+            bindings::put_disk(self.gendisk);
+        }
         pr_info!("teardown: del_gendisk completed\n");
 
         // SAFETY: queue_data was obtained before del_gendisk freed the
@@ -705,8 +760,22 @@ impl Operations for TidefsBlockDriver {
         let start_sector = unsafe { (*rq_ptr).__sector };
         let bytes = unsafe { (*rq_ptr).__data_len as usize };
 
+        if let Some(image) = &queue_data.image {
+            if op != bindings::req_op_REQ_OP_READ || needs_preflush || needs_fua {
+                return Err(code::EROFS);
+            }
+            if bytes == 0 || bytes % SECTOR_SIZE != 0 || bytes > 65536 {
+                return Err(code::EINVAL);
+            }
+            let mut buf = KVec::from_elem(0u8, bytes, GFP_ATOMIC)?;
+            image.read(start_sector, &mut buf)?;
+            // SAFETY: this live request is READ, and buf holds precisely its verified payload.
+            unsafe { copy_request_payload(rq_ptr, &mut buf, false)? };
+            return mq::Request::end_ok(rq).map_err(|_| code::EIO);
+        }
         if op == bindings::req_op_REQ_OP_FLUSH {
-            let mut device = queue_data.device.lock();
+            let mut held = queue_data.device.lock();
+            let device = Option::as_mut(&mut *held).ok_or(code::ENODEV)?;
             device.submit_kernel_flush().map_err(|_| code::EIO)?;
             pr_info!("flush request completed\n");
             mq::Request::end_ok(rq)
@@ -716,7 +785,8 @@ impl Operations for TidefsBlockDriver {
         }
 
         if needs_preflush {
-            let mut device = queue_data.device.lock();
+            let mut held = queue_data.device.lock();
+            let device = Option::as_mut(&mut *held).ok_or(code::ENODEV)?;
             device.submit_kernel_flush().map_err(|_| code::EIO)?;
             pr_info!("preflush request completed\n");
         }
@@ -743,7 +813,8 @@ impl Operations for TidefsBlockDriver {
         }
 
         {
-            let mut device = queue_data.device.lock();
+            let mut held = queue_data.device.lock();
+            let device = Option::as_mut(&mut *held).ok_or(code::ENODEV)?;
 
             // Check for timed-out inflight requests before dispatching.
             // Uses jiffies-based monotonic time for precise deadline tracking.
@@ -863,20 +934,21 @@ unsafe fn copy_request_payload(
             if available == 0 {
                 return Err(code::EIO);
             }
-            let n = cmp::min(available, remaining);
-            if copied.checked_add(n).ok_or(code::EIO)? > buf.len() {
+            // Match Linux bvec_iter_page/offset/len. A single bio_vec can
+            // span several pages; a kmap_local_page mapping cannot.
+            let pos = (bvec.bv_offset as usize).checked_add(done).ok_or(code::EIO)?;
+            let size = kernel::page::PAGE_SIZE;
+            let page_offset = pos % size;
+            let n = cmp::min(cmp::min(available, remaining), size - page_offset);
+            if copied.checked_add(n).ok_or(code::EIO)? > buf.len() || bvec.bv_page.is_null() {
                 return Err(code::EIO);
             }
-
-            // SAFETY: bvec.bv_page is a valid struct page pointer from
-            // the bio.  kmap_local_page returns a temporary kernel mapping
-            // that is valid until kunmap_local below.
-            let mapped = unsafe { bindings::kmap_local_page(bvec.bv_page) }.cast::<u8>();
+            // SAFETY: the bio pins the contiguous pages covered by this bvec;
+            // pos remains inside the segment and n ends within the selected page.
+            let mapped = unsafe { bindings::kmap_local_page(bvec.bv_page.add(pos / size)) }.cast::<u8>();
             if mapped.is_null() {
                 return Err(code::EIO);
             }
-
-            let page_offset = bvec.bv_offset as usize + done;
             // SAFETY: mapped is a valid kernel mapping from kmap_local_page.
             // page_offset + n stays within the mapped page (bv_len bounds).
             // copied + n was checked above not to exceed buf.len().
@@ -906,8 +978,11 @@ unsafe fn copy_request_payload(
 
             copied += n;
             remaining -= n;
-            index += 1;
-            done = 0;
+            done += n;
+            if done == bvec.bv_len as usize {
+                index += 1;
+                done = 0;
+            }
         }
 
         // SAFETY: bio is live; bi_next is a standard Linux kernel

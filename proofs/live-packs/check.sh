@@ -3,10 +3,10 @@
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
-cp "$here"/RawAdmission.v "$here"/PackLayout.v "$here"/PackRetire.v "$here"/MirrorCheck.v "$here"/MirrorRetry.v "$here"/RemoteRead.v "$here"/SlotReuse.v "$here"/SlotResume.v "$here"/JobInstance.v "$here"/SnapshotCapture.v "$here"/ExternalRead.v "$here"/AuthorityPlacement.v "$out/"
+cp "$here"/RawAdmission.v "$here"/PackLayout.v "$here"/PackRetire.v "$here"/MirrorCheck.v "$here"/MirrorRetry.v "$here"/RemoteRead.v "$here"/SlotReuse.v "$here"/SlotResume.v "$here"/JobInstance.v "$here"/SnapshotCapture.v "$here"/ExternalRead.v "$here"/AuthorityPlacement.v "$here"/NativePackImage.v "$out/"
 cd "$out"
-for unit in RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry RemoteRead SlotReuse SlotResume JobInstance SnapshotCapture ExternalRead AuthorityPlacement; do rocq compile -q -output-directory . "$unit.v"; done
-rocq check -silent RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry RemoteRead SlotReuse SlotResume JobInstance SnapshotCapture ExternalRead AuthorityPlacement
+for unit in RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry RemoteRead SlotReuse SlotResume JobInstance SnapshotCapture ExternalRead AuthorityPlacement NativePackImage; do rocq compile -q -output-directory . "$unit.v"; done
+rocq check -silent RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry RemoteRead SlotReuse SlotResume JobInstance SnapshotCapture ExternalRead AuthorityPlacement NativePackImage
 check() {
   { printf '%s\n' '// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note';
     sed -n 's/^ *=[[:space:]]*"\([^"\\]*\)"$/\1/p' "$1.out"; } > guard.in
@@ -39,3 +39,4 @@ check pack_prepare_order crates/tidefs-local-member/src/pack_prepare_order.in
 check authority_mark crates/tidefs-local-member/src/authority_mark.in
 check authority_unmarked crates/tidefs-local-member/src/authority_unmarked.in
 check authority_page crates/tidefs-local-member/src/authority_page.in
+check native_image_guard crates/tidefs-block-kmod/src/pack_image_publish.in

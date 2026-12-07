@@ -2072,9 +2072,7 @@ mod kbuild_impl {
             }
         } else {
             // Verify checksum: hash everything before the checksum field.
-            let mut hasher = super::blake3::Hasher::new();
-            hasher.update(&buf[0..checksum_offset]);
-            let computed = hasher.finalize();
+            let computed = super::blake3::hash(&buf[..checksum_offset]);
             if computed.as_bytes() != &checksum {
                 return Err(LabelError::ChecksumMismatch);
             }
@@ -3487,50 +3485,97 @@ pub mod blake3 {
 
     /// Compute a BLAKE3-256 hash of data.
     pub fn hash(data: &[u8]) -> Hash {
-        let mut hasher = Hasher::new();
-        hasher.update(data);
-        hasher.finalize()
+        Hash(hash_with_key(data, IV, 0))
     }
 
-    /// A minimal BLAKE3 hasher for kernel label and committed-root integrity.
+    /// Infallible streaming state. No allocation can silently omit a suffix
+    /// of an authenticated message. Keep the final block pending until we
+    /// know whether it needs CHUNK_END/ROOT, even at an exact chunk boundary.
     pub struct Hasher {
         key_words: [u32; 8],
         flags: u32,
-        buf: kernel::alloc::KVec<u8>,
+        cv: [u32; 8],
+        chunk: u64,
+        blocks: u8,
+        block: [u8; BLOCK_LEN],
+        used: usize,
+        // Binary frontier of completed chunks; 2^64 bytes permit 54 levels.
+        frontier: [[u32; 8]; 54],
+        depth: usize,
     }
-
     impl Hasher {
+        const fn keyed(key_words: [u32; 8], flags: u32) -> Self {
+            Self {
+                key_words,
+                flags,
+                cv: key_words,
+                chunk: 0,
+                blocks: 0,
+                block: [0; BLOCK_LEN],
+                used: 0,
+                frontier: [[0; 8]; 54],
+                depth: 0,
+            }
+        }
         #[must_use]
         pub const fn new() -> Self {
-            Self {
-                key_words: IV,
-                flags: 0,
-                buf: kernel::alloc::KVec::<u8>::new(),
-            }
+            Self::keyed(IV, 0)
         }
-
         #[must_use]
         pub fn new_derive_key(context: &str) -> Self {
-            Self {
-                key_words: derive_key_context_key(context.as_bytes()),
-                flags: DERIVE_KEY_MATERIAL,
-                buf: kernel::alloc::KVec::<u8>::new(),
+            Self::keyed(
+                derive_key_context_key(context.as_bytes()),
+                DERIVE_KEY_MATERIAL,
+            )
+        }
+        fn output(&self, end: u32) -> Output {
+            Output {
+                input_cv: self.cv,
+                block_words: load_block(&self.block[..self.used]),
+                counter: self.chunk,
+                block_len: self.used as u32,
+                flags: self.flags | end | if self.blocks == 0 { CHUNK_START } else { 0 },
             }
         }
-
-        pub fn update(&mut self, data: &[u8]) {
-            let _ = self
-                .buf
-                .extend_from_slice(data, kernel::alloc::flags::GFP_KERNEL);
+        pub fn update(&mut self, mut data: &[u8]) {
+            while !data.is_empty() {
+                if self.used == BLOCK_LEN {
+                    if self.blocks == 15 {
+                        let mut cv = self.output(CHUNK_END).chaining_value();
+                        self.chunk += 1;
+                        for _ in 0..self.chunk.trailing_zeros() {
+                            self.depth -= 1;
+                            cv = parent_output(
+                                self.frontier[self.depth],
+                                cv,
+                                self.key_words,
+                                self.flags,
+                            )
+                            .chaining_value();
+                        }
+                        self.frontier[self.depth] = cv;
+                        self.depth += 1;
+                        self.cv = self.key_words;
+                        self.blocks = 0;
+                    } else {
+                        self.cv = self.output(0).chaining_value();
+                        self.blocks += 1;
+                    }
+                    self.used = 0;
+                }
+                let n = data.len().min(BLOCK_LEN - self.used);
+                self.block[self.used..self.used + n].copy_from_slice(&data[..n]);
+                self.used += n;
+                data = &data[n..];
+            }
         }
-
         #[must_use]
         pub fn finalize(&self) -> Hash {
-            Hash(hash_with_key(
-                self.buf.as_slice(),
-                self.key_words,
-                self.flags,
-            ))
+            let mut out = self.output(CHUNK_END);
+            for left in self.frontier[..self.depth].iter().rev() {
+                out = parent_output(*left, out.chaining_value(), self.key_words, self.flags);
+            }
+            Hash(out.root_hash())
         }
     }
 

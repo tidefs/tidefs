@@ -57,3 +57,8 @@ block-volume behavior.
 - Keep runtime inspection recipes in workflow or validation docs, not here.
 - Do not add product-claim evidence to this README; update the claim registry
   inputs and authority docs instead.
+
+The narrow read-only pack backend and its module parameters are described in
+[the tiered-storage design](../../openspec/changes/design-verified-tidefs/tiered-storage.md#native-read-only-export-of-a-dense-volume-pack).
+`tests/pack_image_fixture.rs` builds its input with the userspace volume packer;
+`tests/pack_image_guest.sh` consumes that input in a disposable Linux VM.

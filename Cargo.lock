@@ -2964,6 +2964,7 @@ dependencies = [
 name = "tidefs-kmod-bridge"
 version = "0.421.0"
 dependencies = [
+ "blake3",
  "tidefs-types-vfs-core",
  "tidefs-vfs-engine",
 ]
