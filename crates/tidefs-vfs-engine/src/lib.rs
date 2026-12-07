@@ -533,6 +533,38 @@ pub const PAGE_SIZE: u32 = 4096;
 /// Maximum chunk size used by the default VFS `copy_file_range` implementation.
 pub const VFS_COPY_FILE_RANGE_MAX_CHUNK: u64 = 4096;
 
+/// Bound a copy to the reply count and validate its offsets. For two handles
+/// on the same inode, pass its size *before* any writes. Only intersecting
+/// readable ranges overlap; appending must not create new source bytes.
+pub fn checked_copy_file_range_len(
+    offset_in: u64,
+    offset_out: u64,
+    length: u64,
+    same_inode_size: Option<u64>,
+) -> Result<u64, Errno> {
+    let requested = length.min(u64::from(u32::MAX));
+    offset_in.checked_add(requested).ok_or(Errno::EINVAL)?;
+    offset_out.checked_add(requested).ok_or(Errno::EINVAL)?;
+    if let Some(size) = same_inode_size {
+        let count = requested.min(size.saturating_sub(offset_in));
+        if offset_in.abs_diff(offset_out) < count {
+            return Err(Errno::EINVAL);
+        }
+        Ok(count)
+    } else {
+        Ok(requested)
+    }
+}
+
+/// Finish a sequential range copy. A later I/O error cannot undo a prefix
+/// already accepted by the destination. Never include bytes merely read.
+pub fn finish_copy_file_range(accepted: u64, error: Option<Errno>) -> Result<u32, Errno> {
+    match (accepted, error) {
+        (0, Some(errno)) => Err(errno),
+        _ => u32::try_from(accepted).map_err(|_| Errno::EFBIG),
+    }
+}
+
 /// The canonical VFS Engine trait — one contract, many surfaces.
 ///
 /// Every frontend adapter implements this trait. The engine operates in inode space:
@@ -867,7 +899,10 @@ pub trait VfsEngine {
     ///
     /// The default implementation uses bounded `read` + `write` chunks and
     /// clips at source EOF, so success may copy fewer bytes than requested.
+    /// An O_APPEND destination returns EBADF, even for an empty copy.
     /// Same-inode overlapping ranges are rejected.
+    /// If a later read or write fails, return the count already accepted by
+    /// the destination. Return the I/O error when no bytes were accepted.
     /// Errors: `EBADF`, `EINVAL`, `EFBIG`, `EIO`, or errors surfaced by
     /// `read`/`write`.
     fn copy_file_range(
@@ -879,17 +914,24 @@ pub trait VfsEngine {
         length: u64,
         ctx: &RequestCtx,
     ) -> Result<u32, Errno> {
+        if dest_fh.open_flags & tidefs_types_vfs_core::O_APPEND != 0 {
+            return Err(Errno::EBADF);
+        }
         if length == 0 {
             return Ok(0);
         }
 
-        let requested = length.min(u64::from(u32::MAX));
-        let source_end = offset_in.checked_add(requested).ok_or(Errno::EINVAL)?;
-        let dest_end = offset_out.checked_add(requested).ok_or(Errno::EINVAL)?;
-        if source_fh.inode_id == dest_fh.inode_id && offset_in < dest_end && offset_out < source_end
-        {
-            return Err(Errno::EINVAL);
-        }
+        let same_inode_size = if source_fh.inode_id == dest_fh.inode_id {
+            Some(
+                self.getattr(source_fh.inode_id, Some(source_fh), ctx)?
+                    .posix
+                    .size,
+            )
+        } else {
+            None
+        };
+        let requested =
+            checked_copy_file_range_len(offset_in, offset_out, length, same_inode_size)?;
 
         let mut copied = 0_u64;
         while copied < requested {
@@ -897,20 +939,26 @@ pub trait VfsEngine {
             let chunk_len = remaining.min(VFS_COPY_FILE_RANGE_MAX_CHUNK);
             let chunk_size = u32::try_from(chunk_len).map_err(|_| Errno::EFBIG)?;
             let read_offset = offset_in.checked_add(copied).ok_or(Errno::EINVAL)?;
-            let chunk = self.read(source_fh, read_offset, chunk_size, ctx)?;
+            let chunk = match self.read(source_fh, read_offset, chunk_size, ctx) {
+                Ok(bytes) => bytes,
+                Err(errno) => return finish_copy_file_range(copied, Some(errno)),
+            };
             if chunk.is_empty() {
                 break;
             }
 
             let write_offset = offset_out.checked_add(copied).ok_or(Errno::EINVAL)?;
-            let written = self.write(dest_fh, write_offset, &chunk, ctx)?;
+            let written = match self.write(dest_fh, write_offset, &chunk, ctx) {
+                Ok(n) => n,
+                Err(errno) => return finish_copy_file_range(copied, Some(errno)),
+            };
             copied = copied.checked_add(u64::from(written)).ok_or(Errno::EFBIG)?;
             if written == 0 || u64::from(written) < chunk.len() as u64 {
                 break;
             }
         }
 
-        u32::try_from(copied).map_err(|_| Errno::EFBIG)
+        finish_copy_file_range(copied, None)
     }
 
     /// Flush dirty data for `fh`.
@@ -2601,6 +2649,8 @@ mod tests {
 
     struct FileIoTestEngine {
         state: RefCell<FileIoState>,
+        fail_read_at: Option<u64>,
+        fail_write_at: Option<u64>,
     }
 
     impl FileIoTestEngine {
@@ -2616,6 +2666,8 @@ mod tests {
             );
 
             Self {
+                fail_read_at: None,
+                fail_write_at: None,
                 state: RefCell::new(FileIoState {
                     next_inode: ROOT_INODE_ID.get() + 1,
                     next_fh: 1,
@@ -3499,6 +3551,9 @@ mod tests {
             size: u32,
             ctx: &RequestCtx,
         ) -> Result<Vec<u8>, Errno> {
+            if self.fail_read_at == Some(offset) {
+                return Err(Errno::EIO);
+            }
             let state = self.state.borrow();
             let live = Self::live_handle(&state, fh)?;
             if !Self::can_read(live.open_flags) {
@@ -3520,6 +3575,9 @@ mod tests {
             data: &[u8],
             ctx: &RequestCtx,
         ) -> Result<u32, Errno> {
+            if self.fail_write_at == Some(offset) {
+                return Err(Errno::ENOSPC);
+            }
             let mut state = self.state.borrow_mut();
             let live = Self::live_handle(&state, fh)?;
             if !Self::can_write(live.open_flags) {
@@ -6460,6 +6518,68 @@ mod tests {
     }
 
     #[test]
+    fn file_io_copy_file_range_rejects_append_dest_before_copy_or_empty_success() {
+        let engine = FileIoTestEngine::new();
+        let ctx = file_io_ctx();
+        let (_, src) = create_file(&engine, b"src", O_RDWR, &ctx);
+        let (attr, dst) = create_file(&engine, b"dst", O_RDWR, &ctx);
+        engine.write(&src, 0, b"source", &ctx).unwrap();
+        engine.write(&dst, 0, b"target", &ctx).unwrap();
+        let app = engine
+            .open(
+                attr.inode_id,
+                O_WRONLY | tidefs_types_vfs_core::O_APPEND,
+                &ctx,
+            )
+            .unwrap();
+        for (off, len) in [(0, 2), (6, 2), (0, 0)] {
+            assert_eq!(
+                engine.copy_file_range(&src, off, &app, 0, len, &ctx),
+                Err(Errno::EBADF)
+            );
+        }
+        assert_eq!(engine.read(&dst, 0, 9, &ctx).unwrap(), b"target");
+    }
+
+    #[test]
+    fn file_io_copy_file_range_error_reports_only_written_prefix() {
+        let chunk = VFS_COPY_FILE_RANGE_MAX_CHUNK;
+        let payload = alloc::vec![0x71; 2 * chunk as usize];
+        for (read, error) in [(true, Errno::EIO), (false, Errno::ENOSPC)] {
+            for at in [0, chunk] {
+                let mut engine = FileIoTestEngine::new();
+                let ctx = file_io_ctx();
+                let (_, src) = create_file(&engine, b"src", O_RDWR, &ctx);
+                let (_, dst) = create_file(&engine, b"dst", O_RDWR, &ctx);
+                engine.write(&src, 0, &payload, &ctx).unwrap();
+                if read {
+                    engine.fail_read_at = Some(at);
+                } else {
+                    engine.fail_write_at = Some(at);
+                }
+                let got = engine.copy_file_range(&src, 0, &dst, 0, 2 * chunk, &ctx);
+                engine.fail_read_at = None;
+                engine.fail_write_at = None;
+                assert_eq!(
+                    engine.read(&dst, 0, (2 * chunk) as u32, &ctx).unwrap(),
+                    payload[..at as usize]
+                );
+                assert_eq!(got, if at == 0 { Err(error) } else { Ok(at as u32) });
+                let resume = u64::from(got.unwrap_or(0));
+                let remaining = 2 * chunk - resume;
+                assert_eq!(
+                    engine.copy_file_range(&src, resume, &dst, resume, remaining, &ctx),
+                    Ok(remaining as u32)
+                );
+                assert_eq!(
+                    engine.read(&dst, 0, (2 * chunk) as u32, &ctx).unwrap(),
+                    payload
+                );
+            }
+        }
+    }
+
+    #[test]
     fn file_io_copy_file_range_zero_length_returns_zero() {
         let engine = FileIoTestEngine::new();
         let ctx = file_io_ctx();
@@ -6501,6 +6621,30 @@ mod tests {
             engine.copy_file_range(&fh, 0, &fh, 2, 4, &ctx),
             Err(Errno::EINVAL)
         );
+    }
+
+    #[test]
+    fn file_io_copy_file_range_self_append_stops_at_original_eof() {
+        let engine = FileIoTestEngine::new();
+        let ctx = file_io_ctx();
+        let (_, fh) = create_file(&engine, b"adjacent", O_RDWR, &ctx);
+        // Force two read/write batches; the first write extends the source.
+        let payload = alloc::vec![0x5a; VFS_COPY_FILE_RANGE_MAX_CHUNK as usize + 1];
+        let eof = payload.len() as u64;
+        engine.write(&fh, 0, &payload, &ctx).unwrap();
+        assert_eq!(
+            engine.copy_file_range(&fh, 0, &fh, eof, 3 * eof, &ctx),
+            Ok(eof as u32)
+        );
+        assert_eq!(
+            engine
+                .getattr(fh.inode_id, Some(&fh), &ctx)
+                .unwrap()
+                .posix
+                .size,
+            2 * eof
+        );
+        assert_eq!(engine.read(&fh, eof, eof as u32, &ctx).unwrap(), payload);
     }
 
     #[test]

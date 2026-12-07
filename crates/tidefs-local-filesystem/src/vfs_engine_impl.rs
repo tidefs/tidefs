@@ -23,8 +23,8 @@ use tidefs_types_vfs_core::{
     DirEntry, DirHandleId, EngineDirHandle, EngineFileHandle, Errno, Generation, InodeAttr,
     InodeId, LockSpec, NodeKind, RequestCtx, SetAttr, StatFs, FATTR_ATIME, FATTR_ATIME_NOW,
     FATTR_CTIME, FATTR_FH, FATTR_GID, FATTR_LOCKOWNER, FATTR_MODE, FATTR_MTIME, FATTR_MTIME_NOW,
-    FATTR_SIZE, FATTR_UID, ROOT_INODE_ID, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFMT, S_IFREG,
-    S_IFSOCK,
+    FATTR_SIZE, FATTR_UID, O_APPEND, ROOT_INODE_ID, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFMT,
+    S_IFREG, S_IFSOCK,
 };
 use tidefs_types_vfs_core::{LockRange, LockType};
 #[cfg(test)]
@@ -81,7 +81,6 @@ const O_RDWR: u32 = 0o2;
 const O_ACCMODE: u32 = 0o3;
 const O_EXCL: u32 = 0o200;
 const O_TRUNC: u32 = 0o1000;
-const O_APPEND: u32 = 0o2000;
 const COPY_FILE_RANGE_DIRECT_FALLBACK_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
 fn open_flags_allow_read(flags: u32) -> bool {
@@ -6591,54 +6590,21 @@ fn live_property_table(
 }
 
 impl VfsLocalFileSystem {
-    fn flush_copy_file_range_direct_segments(
+    fn flush_copy_file_range_batch(
         &self,
         dest_path: &str,
-        source_fh: &EngineFileHandle,
-        dest_fh: &EngineFileHandle,
-        segments: &mut Vec<(u64, Vec<u8>)>,
-        batch_bytes: &mut usize,
-        copied: u64,
-        requested: u64,
-    ) -> std::result::Result<bool, Errno> {
-        if segments.is_empty() {
-            return Ok(false);
-        }
-        let segment_count = segments.len();
-        let first_write_offset = segments
-            .first()
-            .map(|(offset, _)| *offset)
-            .unwrap_or_default();
-        let batch_len = *batch_bytes;
-        let batch = std::mem::take(segments);
-        *batch_bytes = 0;
-        match self
-            .fs
+        offset: u64,
+        pending: &mut Vec<u8>,
+    ) -> std::result::Result<u64, Errno> {
+        // A copy batch is contiguous. Submit one patch, so even the store's
+        // per-patch fallback has just one acknowledgement boundary.
+        let len = pending.len() as u64;
+        let batch = vec![(offset, std::mem::take(pending))];
+        self.fs
             .borrow_mut()
             .write_file_ranges_direct(dest_path, batch)
-        {
-            Ok(_) => Ok(true),
-            Err(err) => {
-                let errno = map_errno(&err);
-                if vfs_op_diagnostics_enabled() {
-                    eprintln!(
-                        "tidefs-diagnostic: vfs copy_file_range direct batch write error src_ino={} src_fh={} dst_ino={} dst_fh={} first_write_offset={} batch_bytes={} segments={} copied={} requested={} errno={:?} err={:?}",
-                        source_fh.inode_id.get(),
-                        source_fh.fh_id.0,
-                        dest_fh.inode_id.get(),
-                        dest_fh.fh_id.0,
-                        first_write_offset,
-                        batch_len,
-                        segment_count,
-                        copied,
-                        requested,
-                        errno,
-                        err
-                    );
-                }
-                Err(errno)
-            }
-        }
+            .map(|_| len)
+            .map_err(|error| map_errno(&error))
     }
 
     fn try_reflink_whole_file_copy(
@@ -7822,25 +7788,32 @@ impl VfsEngine for VfsLocalFileSystem {
         ctx: &RequestCtx,
     ) -> std::result::Result<u32, Errno> {
         self.ensure_writable()?;
-        if length == 0 {
-            return Ok(0);
-        }
 
         let src = self.validate_file_handle(source_fh)?;
         let dst = self.validate_file_handle(dest_fh)?;
         if src.enforce_access_mode && !open_flags_allow_read(src.open_flags) {
             return Err(Errno::EBADF);
         }
-        if dst.enforce_access_mode && !open_flags_allow_write(dst.open_flags) {
+        if dst.open_flags & O_APPEND != 0
+            || (dst.enforce_access_mode && !open_flags_allow_write(dst.open_flags))
+        {
             return Err(Errno::EBADF);
         }
 
-        let requested = length.min(u64::from(u32::MAX));
-        let source_end = offset_in.checked_add(requested).ok_or(Errno::EINVAL)?;
-        let dest_end = offset_out.checked_add(requested).ok_or(Errno::EINVAL)?;
-        if source_fh.inode_id == dest_fh.inode_id && offset_in < dest_end && offset_out < source_end
-        {
-            return Err(Errno::EINVAL);
+        if length == 0 {
+            return Ok(0);
+        }
+
+        let same_inode_size = (source_fh.inode_id == dest_fh.inode_id)
+            .then(|| self.fs.borrow().effective_file_size(source_fh.inode_id));
+        let requested = tidefs_vfs_engine::checked_copy_file_range_len(
+            offset_in,
+            offset_out,
+            length,
+            same_inode_size,
+        )?;
+        if requested == 0 {
+            return Ok(0);
         }
 
         self.fs
@@ -7852,7 +7825,7 @@ impl VfsEngine for VfsLocalFileSystem {
                 dst_fh: dest_fh.fh_id.0,
                 src_offset: offset_in,
                 dst_offset: offset_out,
-                len: length,
+                len: requested,
             })
             .map_err(|e| map_errno(&e))?;
 
@@ -7901,228 +7874,92 @@ impl VfsEngine for VfsLocalFileSystem {
             }
         }
 
-        let direct_dest_path = if dst.enforce_access_mode && dst.open_flags & O_APPEND != 0 {
-            None
-        } else {
-            dest_path
-        };
-
-        // Perform the copy via the read/write path.
-        let mut copied = 0_u64;
+        let mut accepted = 0_u64;
+        let mut pending = Vec::new();
         let mut source_was_read = false;
-        let mut dest_was_direct_written = false;
-        let mut direct_segments = Vec::new();
-        let mut direct_batch_bytes = 0_usize;
-        while copied < requested {
-            let remaining = requested - copied;
-            let chunk_len = remaining.min(131_072);
-            let chunk_size = u32::try_from(chunk_len).map_err(|_| Errno::EFBIG)?;
-            let read_offset = offset_in.checked_add(copied).ok_or(Errno::EINVAL)?;
-            let chunk = match self.read_impl(source_fh, read_offset, chunk_size, ctx, false) {
-                Ok(chunk) => chunk,
-                Err(errno) => {
-                    if let Some(dest_path) = direct_dest_path.as_deref() {
-                        match self.flush_copy_file_range_direct_segments(
-                            dest_path,
-                            source_fh,
-                            dest_fh,
-                            &mut direct_segments,
-                            &mut direct_batch_bytes,
-                            copied,
-                            requested,
-                        ) {
-                            Ok(flushed) => {
-                                dest_was_direct_written |= flushed;
-                            }
-                            Err(write_errno) => {
-                                if source_was_read || dest_was_direct_written {
-                                    let mut fs = self.fs.borrow_mut();
-                                    if source_was_read {
-                                        let _ = fs.apply_deferred_timestamp_update(
-                                            source_fh.inode_id,
-                                            TimestampUpdate::Read,
-                                            self.timestamp_policy,
-                                        );
-                                    }
-                                    if dest_was_direct_written {
-                                        let _ = fs.apply_deferred_timestamp_update(
-                                            dest_fh.inode_id,
-                                            TimestampUpdate::Write,
-                                            self.timestamp_policy,
-                                        );
-                                    }
-                                }
-                                return Err(write_errno);
-                            }
-                        }
-                    }
-                    if vfs_op_diagnostics_enabled() {
-                        eprintln!(
-                            "tidefs-diagnostic: vfs copy_file_range read error src_ino={} src_fh={} dst_ino={} dst_fh={} read_offset={} write_offset={} chunk_size={} copied={} requested={} errno={:?}",
-                            source_fh.inode_id.get(),
-                            source_fh.fh_id.0,
-                            dest_fh.inode_id.get(),
-                            dest_fh.fh_id.0,
-                            read_offset,
-                            offset_out.saturating_add(copied),
-                            chunk_size,
-                            copied,
-                            requested,
-                            errno
-                        );
-                    }
-                    if source_was_read {
-                        let mut fs = self.fs.borrow_mut();
-                        let _ = fs.apply_deferred_timestamp_update(
-                            source_fh.inode_id,
-                            TimestampUpdate::Read,
-                            self.timestamp_policy,
-                        );
-                        if dest_was_direct_written {
-                            let _ = fs.apply_deferred_timestamp_update(
-                                dest_fh.inode_id,
-                                TimestampUpdate::Write,
-                                self.timestamp_policy,
-                            );
-                        }
-                    }
-                    return Err(errno);
-                }
-            };
-            if chunk.is_empty() {
+        let mut error = None;
+        loop {
+            // checked_copy_file_range_len validated both ends. Reads can run
+            // ahead of writes, but only accepted bytes belong in the reply.
+            let next = accepted + pending.len() as u64;
+            if next == requested {
                 break;
             }
+            let size = (requested - next).min(131_072) as u32;
+            let chunk = match self.read_impl(source_fh, offset_in + next, size, ctx, false) {
+                Ok(chunk) if chunk.is_empty() => break,
+                Ok(chunk) => chunk,
+                Err(errno) => {
+                    error = Some(errno);
+                    break;
+                }
+            };
             source_was_read = true;
-            let write_offset = offset_out.checked_add(copied).ok_or(Errno::EINVAL)?;
-            if let Some(dest_path) = direct_dest_path.as_deref() {
-                let chunk_len = chunk.len();
-                let chunk_len_u64 = u64::try_from(chunk_len).map_err(|_| Errno::EFBIG)?;
-                direct_batch_bytes = direct_batch_bytes
-                    .checked_add(chunk_len)
-                    .ok_or(Errno::EFBIG)?;
-                direct_segments.push((write_offset, chunk));
-                copied = copied.checked_add(chunk_len_u64).ok_or(Errno::EFBIG)?;
-                if direct_batch_bytes >= COPY_FILE_RANGE_DIRECT_FALLBACK_BATCH_BYTES {
-                    match self.flush_copy_file_range_direct_segments(
-                        dest_path,
-                        source_fh,
-                        dest_fh,
-                        &mut direct_segments,
-                        &mut direct_batch_bytes,
-                        copied,
-                        requested,
-                    ) {
-                        Ok(flushed) => {
-                            dest_was_direct_written |= flushed;
-                        }
-                        Err(errno) => {
-                            if source_was_read || dest_was_direct_written {
-                                let mut fs = self.fs.borrow_mut();
-                                if source_was_read {
-                                    let _ = fs.apply_deferred_timestamp_update(
-                                        source_fh.inode_id,
-                                        TimestampUpdate::Read,
-                                        self.timestamp_policy,
-                                    );
-                                }
-                                if dest_was_direct_written {
-                                    let _ = fs.apply_deferred_timestamp_update(
-                                        dest_fh.inode_id,
-                                        TimestampUpdate::Write,
-                                        self.timestamp_policy,
-                                    );
-                                }
-                            }
-                            return Err(errno);
-                        }
+            if let Some(path) = dest_path.as_deref() {
+                if pending.is_empty() {
+                    pending = chunk;
+                } else {
+                    pending.extend_from_slice(&chunk);
+                }
+                if pending.len() < COPY_FILE_RANGE_DIRECT_FALLBACK_BATCH_BYTES {
+                    continue;
+                }
+                match self.flush_copy_file_range_batch(path, offset_out + accepted, &mut pending) {
+                    Ok(n) => accepted += n,
+                    Err(errno) => {
+                        error = Some(errno);
+                        break;
                     }
                 }
             } else {
-                let written = match self.write(dest_fh, write_offset, &chunk, ctx) {
-                    Ok(written) => written,
+                match self.write(dest_fh, offset_out + accepted, &chunk, ctx) {
+                    Ok(n) => {
+                        accepted += u64::from(n);
+                        if (n as usize) < chunk.len() {
+                            break;
+                        }
+                    }
                     Err(errno) => {
-                        if vfs_op_diagnostics_enabled() {
-                            eprintln!(
-                                "tidefs-diagnostic: vfs copy_file_range write error src_ino={} src_fh={} dst_ino={} dst_fh={} read_offset={} write_offset={} chunk_len={} copied={} requested={} errno={:?}",
-                                source_fh.inode_id.get(),
-                                source_fh.fh_id.0,
-                                dest_fh.inode_id.get(),
-                                dest_fh.fh_id.0,
-                                read_offset,
-                                write_offset,
-                                chunk.len(),
-                                copied,
-                                requested,
-                                errno
-                            );
-                        }
-                        let _ = self.fs.borrow_mut().apply_deferred_timestamp_update(
-                            source_fh.inode_id,
-                            TimestampUpdate::Read,
-                            self.timestamp_policy,
-                        );
-                        return Err(errno);
+                        error = Some(errno);
+                        break;
                     }
-                };
-                copied = copied.checked_add(u64::from(written)).ok_or(Errno::EFBIG)?;
-                if written == 0 || u64::from(written) < chunk.len() as u64 {
-                    break;
                 }
             }
         }
-
-        if let Some(dest_path) = direct_dest_path.as_deref() {
-            match self.flush_copy_file_range_direct_segments(
-                dest_path,
-                source_fh,
-                dest_fh,
-                &mut direct_segments,
-                &mut direct_batch_bytes,
-                copied,
-                requested,
-            ) {
-                Ok(flushed) => {
-                    dest_was_direct_written |= flushed;
-                }
-                Err(errno) => {
-                    if source_was_read || dest_was_direct_written {
-                        let mut fs = self.fs.borrow_mut();
-                        if source_was_read {
-                            let _ = fs.apply_deferred_timestamp_update(
-                                source_fh.inode_id,
-                                TimestampUpdate::Read,
-                                self.timestamp_policy,
-                            );
-                        }
-                        if dest_was_direct_written {
-                            let _ = fs.apply_deferred_timestamp_update(
-                                dest_fh.inode_id,
-                                TimestampUpdate::Write,
-                                self.timestamp_policy,
-                            );
-                        }
-                    }
-                    return Err(errno);
+        // Drain earlier successful reads on EOF or a read error. A failed
+        // write consumed its batch and is never retried here.
+        if let Some(path) = dest_path.as_deref() {
+            if !pending.is_empty() {
+                match self.flush_copy_file_range_batch(path, offset_out + accepted, &mut pending) {
+                    Ok(n) => accepted += n,
+                    Err(errno) => error = Some(errno),
                 }
             }
         }
-
         if source_was_read {
-            let _ = self.fs.borrow_mut().apply_deferred_timestamp_update(
+            let mut fs = self.fs.borrow_mut();
+            let _ = fs.apply_deferred_timestamp_update(
                 source_fh.inode_id,
                 TimestampUpdate::Read,
                 self.timestamp_policy,
             );
+            if dest_path.is_some() && accepted != 0 {
+                let _ = fs.apply_deferred_timestamp_update(
+                    dest_fh.inode_id,
+                    TimestampUpdate::Write,
+                    self.timestamp_policy,
+                );
+            }
         }
-        if dest_was_direct_written {
-            let _ = self.fs.borrow_mut().apply_deferred_timestamp_update(
-                dest_fh.inode_id,
-                TimestampUpdate::Write,
-                self.timestamp_policy,
-            );
+        if let Some(errno) = error {
+            if vfs_op_diagnostics_enabled() {
+                eprintln!(
+                    "tidefs-diagnostic: vfs copy_file_range src_ino={} dst_ino={} offset_in={offset_in} offset_out={offset_out} accepted={accepted} requested={requested} errno={errno:?}",
+                    source_fh.inode_id.get(), dest_fh.inode_id.get(),
+                );
+            }
         }
-
-        u32::try_from(copied).map_err(|_| Errno::EFBIG)
+        tidefs_vfs_engine::finish_copy_file_range(accepted, error)
     }
 
     fn data_ranges(
