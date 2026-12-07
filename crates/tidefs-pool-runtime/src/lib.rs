@@ -10,7 +10,8 @@
 //! successor.
 
 mod pending_payload;
-use pending_payload::{PayloadClaim, PendingPayload};
+pub use pending_payload::PayloadClaim;
+use pending_payload::PendingPayload;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -71,6 +72,7 @@ pub enum PoolRuntimeError {
     InvalidVolume(&'static str),
     InvalidSnapshot(&'static str),
     StaleVolumeHandle(DatasetId),
+    InvalidPayloadClaim,
     VolumeAlreadyExported(DatasetId),
     VolumeExportActive {
         dataset_id: DatasetId,
@@ -116,6 +118,7 @@ impl fmt::Display for PoolRuntimeError {
             Self::InvalidFilesystem(reason) => write!(f, "invalid filesystem: {reason}"),
             Self::InvalidVolume(reason) => write!(f, "invalid volume: {reason}"),
             Self::InvalidSnapshot(reason) => write!(f, "invalid snapshot: {reason}"),
+            Self::InvalidPayloadClaim => write!(f, "payload reservation belongs to another Pool owner"),
             Self::StaleVolumeHandle(id) => {
                 write!(f, "volume {id} was changed through another open handle")
             }
@@ -804,6 +807,11 @@ impl PoolRuntime {
         &self.pool
     }
 
+    /// Start a transient claim for one dataset's outstanding payload writes.
+    pub fn payload_claim(&self) -> PayloadClaim {
+        PayloadClaim::new(&self.pending_payload)
+    }
+
     /// Return the current physical capacity owned by the opened Pool.
     ///
     /// Filesystem and volume carriers sharing this runtime therefore observe
@@ -999,7 +1007,9 @@ impl PoolRuntime {
             next.dataset_roots.insert(update.dataset_id, reference);
         }
         validate_catalog_root_types(&next.catalog, &next.dataset_roots)?;
-        if !updates.iter().any(|update| update.kind == DatasetRootKind::Filesystem)
+        if !updates
+            .iter()
+            .any(|update| update.kind == DatasetRootKind::Filesystem)
             || self.pool.raw_member_next_records().is_empty()
         {
             self.stage_immutable_dependencies(&encoded_updates)?;
@@ -2722,6 +2732,15 @@ impl PoolVolume {
     /// scan of the existing volume or the accumulated dirty set. A level can
     /// never contain more children than are addressable by this geometry.
     fn commit_bound(&self, runtime: &PoolRuntime, paths: u64) -> Result<u64> {
+        self.map_publication_bound(runtime, paths, false)
+    }
+
+    fn map_publication_bound(
+        &self,
+        runtime: &PoolRuntime,
+        paths: u64,
+        shared: bool,
+    ) -> Result<u64> {
         let replicated = runtime
             .root
             .replicated_volume
@@ -2740,14 +2759,17 @@ impl PoolVolume {
             .geometry
             .capacity_bytes
             .div_ceil(VOLUME_CHUNK_SIZE as u64);
-        let mut per_path = 0u64;
+        let mut map = 0u64;
         for _ in 0..=VOLUME_MAP_ROOT_LEVEL {
-            let children = n.min(256);
-            let size = volume_map_encoded_len(children);
-            per_path = per_path
-                .checked_add(cost(size)?)
-                .ok_or(PoolRuntimeError::Bounds)?;
+            let size = volume_map_encoded_len(n.min(256));
             n = n.div_ceil(256);
+            // prepare_volume_map groups all edits in each child before emitting
+            // its parent once. There cannot be more parents than this level has.
+            let nodes = if shared { paths.min(n) } else { paths };
+            let level = cost(size)?
+                .checked_mul(nodes)
+                .ok_or(PoolRuntimeError::Bounds)?;
+            map = map.checked_add(level).ok_or(PoolRuntimeError::Bounds)?;
         }
         let volume_root = cost((VOLUME_ROOT_PAYLOAD_LEN + CHECKSUM_LEN) as u64)?;
         let pool_root = cost(runtime.canonical_root_len)?;
@@ -2756,9 +2778,7 @@ impl PoolVolume {
         } else {
             0
         };
-        per_path
-            .checked_mul(paths)
-            .and_then(|p| p.checked_add(volume_root))
+        map.checked_add(volume_root)
             .and_then(|p| p.checked_add(pool_root))
             .and_then(|p| p.checked_add(receipt))
             .ok_or(PoolRuntimeError::Bounds)
@@ -2827,7 +2847,21 @@ impl PoolVolume {
                 "pending metadata must publish before volume flush",
             ));
         }
-        self.claim.check_flush(runtime)?;
+        match self.claim.check_flush(runtime) {
+            Err(PoolRuntimeError::PhysicalNoSpace { .. }) if replicated.is_none() => {
+                // Sibling publication can consume space since admission. Refine
+                // only duplicate map paths. Keep dirty leaf/payload demand, both
+                // roots, sibling debits, and all Pool allocator checks intact.
+                let map_and_roots =
+                    self.map_publication_bound(runtime, self.dirty_ranges.len() as u64, true)?;
+                let planned = self
+                    .range_append_bytes
+                    .checked_add(map_and_roots)
+                    .ok_or(PoolRuntimeError::Bounds)?;
+                self.claim.check_planned_flush(runtime, planned)?;
+            }
+            other => other?,
+        }
 
         let next_volume_generation = next_generation(self.root.generation)?;
         let batch = replicated.is_none()
@@ -4440,7 +4474,11 @@ mod tests {
         assert_eq!(owner.pool.raw_member_next_records(), after);
         let reopened = reopen(owner);
         let live = reopened.open_volume("vol").unwrap();
-        let expected = if live.committed_reference == prior { 0x35 } else { 0x46 };
+        let expected = if live.committed_reference == prior {
+            0x35
+        } else {
+            0x46
+        };
         assert_eq!(live.read_blocks(&reopened, 0, 1).unwrap(), [expected; 4096]);
         assert_eq!(live.read_blocks(&reopened, 1, 1).unwrap(), [0x35; 4096]);
     }
@@ -4479,6 +4517,55 @@ mod tests {
         assert_eq!(
             reopened_volume.read_blocks(&reopened, 0, 1).unwrap(),
             [0x5a; 4096]
+        );
+    }
+
+    #[test]
+    fn volume_flush_shares_paths_but_never_a_sibling_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "alpha", 31);
+        create_volume(&mut pool, "beta", 32);
+        let mut alpha = pool.open_volume_export("alpha").unwrap();
+        let mut beta = pool.open_volume_export("beta").unwrap();
+        let second = (VOLUME_CHUNK_SIZE / 4096) as u64;
+        alpha.write_blocks(&pool, 0, &[1; 4096]).unwrap();
+        alpha.write_blocks(&pool, second, &[2; 4096]).unwrap();
+        beta.write_blocks(&pool, 0, &[3; 4096]).unwrap();
+        let own = alpha.range_append_bytes + alpha.commit_bound(&pool, 2).unwrap();
+        let plan = alpha.range_append_bytes + alpha.map_publication_bound(&pool, 2, true).unwrap();
+        let sibling = beta.range_append_bytes + beta.commit_bound(&pool, 1).unwrap();
+        assert!(plan < own);
+        assert_eq!(pool.pending_payload.total(), own + sibling);
+        assert!(alpha.claim.check_planned_flush(&pool, own + 1).is_err());
+        let free = pool.pool().pool_stats().available_bytes;
+        pool.pool_mut()
+            .set_low_watermark_bytes(free - sibling - plan + 1);
+        let before = pool.pool().raw_member_next_records();
+        assert!(matches!(
+            alpha.flush(&mut pool),
+            Err(PoolRuntimeError::PhysicalNoSpace { .. })
+        ));
+        assert_eq!(pool.pool().raw_member_next_records(), before);
+        assert_eq!(pool.pending_payload.total(), own + sibling);
+        pool.pool_mut()
+            .set_low_watermark_bytes(free - sibling - plan);
+        assert!(alpha.claim.check_flush(&pool).is_err());
+        alpha.flush(&mut pool).unwrap();
+        assert_eq!(pool.pending_payload.total(), sibling);
+        pool.pool_mut().set_low_watermark_bytes(0);
+        beta.flush(&mut pool).unwrap();
+        drop((alpha, beta));
+        let pool = reopen(pool);
+        let alpha = pool.open_volume("alpha").unwrap();
+        assert_eq!(alpha.read_blocks(&pool, 0, 1).unwrap(), [1; 4096]);
+        assert_eq!(alpha.read_blocks(&pool, second, 1).unwrap(), [2; 4096]);
+        assert_eq!(
+            pool.open_volume("beta")
+                .unwrap()
+                .read_blocks(&pool, 0, 1)
+                .unwrap(),
+            [3; 4096]
         );
     }
 

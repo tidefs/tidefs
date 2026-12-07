@@ -1386,6 +1386,13 @@ pub(crate) fn encode_content_manifest_sparse(manifest: &ContentManifestObject) -
     encode_content_manifest_impl(manifest, true)
 }
 
+pub(super) const MANIFEST_ENTRY_WIRE_BYTES: u64 = 4 * 8 + 2 * 4;
+pub(super) fn manifest_wire_len(entries: u64) -> Option<u64> {
+    entries
+        .checked_mul(MANIFEST_ENTRY_WIRE_BYTES)?
+        .checked_add(8 + 2 * 2 + 4 * 8 + 2 * 4)
+}
+
 fn encode_content_manifest_impl(manifest: &ContentManifestObject, sparse: bool) -> Vec<u8> {
     let mut out = Vec::new();
     if sparse {
@@ -1493,6 +1500,11 @@ pub(crate) fn decode_content_manifest(bytes: &[u8]) -> Result<ContentManifestObj
         chunk_size,
         chunks,
     })
+}
+
+/// Maximum encoded length: compression is only selected if smaller.
+pub(super) fn chunk_wire_len(payload: u64) -> u64 {
+    payload + (8 + 2 * 2 + 4 * 8)
 }
 
 pub(crate) fn encode_content_chunk(

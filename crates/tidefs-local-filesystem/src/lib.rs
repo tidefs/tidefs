@@ -349,6 +349,7 @@ mod transaction;
 mod types;
 pub mod vfs_engine_impl;
 mod write_buffer;
+mod write_buffer_space;
 mod writeback;
 mod xattr_dispatch;
 use std::cell::RefCell;
@@ -2138,6 +2139,7 @@ pub struct FilesystemDatasetEngine {
     /// disconnected ranges add dirty-operation debt without another slot.
     /// Permits are released when dirty_set is cleared after a successful SYNC.
     pending_permits: BTreeMap<InodeId, LocalAdmissionPermit>,
+    buffered_space: BTreeMap<InodeId, tidefs_pool_runtime::PayloadClaim>,
     /// Centralised dirty-state tracker for the writeback layer (§4 of #1190).
     /// Accounts data bytes, metadata ops, inode/dir dirty sets, and catalog
     /// dirty flag.  Read by commit_group auto-sync triggers; cleared on successful SYNC.
@@ -3467,7 +3469,7 @@ impl PoolDatasetOwner {
             .map_err(|_| self.capacity_reservation_error(requested_bytes))
     }
 
-    fn reserve_with_hierarchy_replacement_credit(
+    fn reserve_dataset_replacement(
         &self,
         requested_bytes: u64,
         replacement_credit_bytes: u64,
@@ -3480,12 +3482,6 @@ impl PoolDatasetOwner {
                 .map_err(|_| self.capacity_reservation_error(0));
         }
         let net_new_bytes = requested_bytes.saturating_sub(replacement_credit_bytes);
-        // Copy-on-write replacement needs physical room for the complete new
-        // object until its predecessor can be reclaimed. Dataset quota only
-        // grows by the net delta below.
-        self.store
-            .ensure_physical_capacity(requested_bytes)
-            .map_err(|error| self.map_physical_capacity_error(error, requested_bytes))?;
         if let Some(ref hierarchy) = self.filesystem.quota_hierarchy {
             let pool_free = self.filesystem.dataset_capacity.free_bytes();
             let decision = hierarchy.check_delta(
@@ -5826,6 +5822,7 @@ impl PoolDatasetOwner {
             state_before_transaction: None,
             write_admission: LocalWriteAdmission::new(Default::default())?,
             pending_permits: BTreeMap::new(),
+            buffered_space: BTreeMap::new(),
             dirty_set: DirtySet::default(),
             intent_log,
             ack_receipts: LocalAckReceiptLedger::new(),
@@ -8826,6 +8823,7 @@ impl PoolDatasetOwner {
         self.filesystem.dataset_capacity = restored_capacity;
         // Clear stale write buffers so queued overwrites do not corrupt the restored state.
         self.filesystem.write_buffers.clear();
+        self.filesystem.buffered_space.clear();
         self.mark_all_state_dirty();
         self.commit_state_replacement(previous_state, report)
     }
@@ -10363,7 +10361,10 @@ impl PoolDatasetOwner {
         })();
         if let Some(buffer) = buffer {
             match result {
-                Ok(true) => self.finalize_write_buffer(inode_id, &buffer),
+                Ok(true) => {
+                    self.filesystem.buffered_space.remove(&inode_id);
+                    self.finalize_write_buffer(inode_id, &buffer);
+                }
                 Ok(false) => {}
                 Err(_) => {
                     self.filesystem.write_buffers.insert(inode_id, buffer);
@@ -10791,6 +10792,7 @@ impl PoolDatasetOwner {
                 .buffered_write_base_records
                 .remove(&inode_id);
         }
+        self.reconcile_buffered_claim(inode_id);
         freed
     }
 
@@ -10801,10 +10803,12 @@ impl PoolDatasetOwner {
     /// close, or commit-group pressure materializes the final layout.
     fn truncate_pending_write_buffer_for_inode(&mut self, inode_id: InodeId, size: u64) -> u64 {
         self.snapshot_write_buffers_for_rollback();
-        self.filesystem
+        let freed = self
+            .filesystem
             .write_buffers
             .get_mut(&inode_id)
-            .map_or(0, |write_buffer| write_buffer.truncate(size) as u64)
+            .map_or(0, |b| b.truncate(size) as u64);
+        freed
     }
 
     fn clear_write_buffer_ranges(&mut self, inode_id: InodeId, ranges: &[(u64, u64)]) -> u64 {
@@ -10828,6 +10832,7 @@ impl PoolDatasetOwner {
                 .buffered_write_base_records
                 .remove(&inode_id);
         }
+        self.reconcile_buffered_claim(inode_id);
         cleared
     }
 
@@ -11208,10 +11213,9 @@ impl PoolDatasetOwner {
         self.begin_mutation("write mounted file data")?;
         if physical_admit_bytes > 0 {
             let reservation_error = {
-                match self.reserve_with_hierarchy_replacement_credit(
-                    physical_admit_bytes,
-                    replacement_credit_bytes,
-                ) {
+                match self
+                    .reserve_dataset_replacement(physical_admit_bytes, replacement_credit_bytes)
+                {
                     Ok(handle) => {
                         // Immediately commit: reserved bytes become transient
                         // used bytes until the dirty buffer either flushes or
@@ -11282,10 +11286,18 @@ impl PoolDatasetOwner {
             None
         };
         self.snapshot_write_buffers_for_rollback();
+        let previous_claim = self
+            .buffered_space
+            .get(&inode_id)
+            .map_or(0, |c| c.reserved_bytes());
+        let admitted = self.reserve_buffered_write(inode_id, offset, end, new_size, &committed_record);
         // Acquire a write-admission permit before dirty bytes enter
         // any tracked buffer.  The permit conserves dirty-byte and
         // dirty-op budget until the commit group SYNC releases it.
-        if let Err(err) = self.try_admit_write(inode_id, physical_admit_bytes, dirty_ops) {
+        if let Err(err) =
+            admitted.and_then(|_| self.try_admit_write(inode_id, physical_admit_bytes, dirty_ops))
+        {
+            self.restore_buffered_claim(inode_id, previous_claim);
             if mutation_was_active {
                 self.filesystem
                     .dataset_capacity
@@ -11433,6 +11445,7 @@ impl PoolDatasetOwner {
                             .lock()
                             .expect("locked")
                             .restore_ranges(old_dirty_ranges);
+                        self.restore_buffered_claim(inode_id, previous_claim);
                     }
                 }
                 return Err(err);
@@ -11530,10 +11543,13 @@ impl PoolDatasetOwner {
         let capacity_admit_bytes = physical_admit_bytes.saturating_sub(replacement_credit_bytes);
         let write_space_delta = self.data_write_space_delta(inode_id, &written_ranges)?;
         if physical_admit_bytes > 0 {
-            let handle = self.reserve_with_hierarchy_replacement_credit(
-                physical_admit_bytes,
-                replacement_credit_bytes,
-            )?;
+            // Unlike buffered writes below their materialization threshold,
+            // a direct copy needs the append space immediately.
+            self.store
+                .ensure_physical_capacity(physical_admit_bytes)
+                .map_err(|error| self.map_physical_capacity_error(error, physical_admit_bytes))?;
+            let handle =
+                self.reserve_dataset_replacement(physical_admit_bytes, replacement_credit_bytes)?;
             handle.commit();
         }
 
@@ -12046,6 +12062,11 @@ impl PoolDatasetOwner {
             .buffered_write_base_records
             .contains_key(&inode_id);
         let pending_record = has_pending_content.then_some(record.clone());
+        if has_pending_content && size != old_effective_size {
+            // Plan against the requested EOF before discarding bytes or
+            // publishing a larger last chunk. A refusal preserves the file.
+            self.resize_buffered_epoch(inode_id, size)?;
+        }
         // Keep an ordinary buffered write plus its following truncate in the
         // same open content epoch. Explicit durability, clean close, writeback
         // thresholds, and commit-group pressure still materialize that epoch
@@ -16545,6 +16566,7 @@ impl PoolDatasetOwner {
     }
 
     fn forget_removed_inode_state(&mut self, inode_id: InodeId) {
+        self.filesystem.buffered_space.remove(&inode_id);
         self.snapshot_write_buffers_for_rollback();
         let freed = self
             .write_buffers
@@ -16811,6 +16833,9 @@ impl PoolDatasetOwner {
                 self.filesystem.write_buffers = old_write_buffers;
             }
             self.filesystem.buffered_write_base_records = delta.old_buffered_write_base_records;
+            // Rollback can restore previously staged buffers. Never expose an
+            // unreserved restored buffer to a sibling writer.
+            self.reconcile_all_buffered_claims();
             self.filesystem.state.quota_table = delta.old_quota_table;
             self.filesystem.state.space_accounting = delta.old_space_accounting;
             self.filesystem

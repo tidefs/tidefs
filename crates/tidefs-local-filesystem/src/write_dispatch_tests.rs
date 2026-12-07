@@ -2070,3 +2070,54 @@ fn buffer_cleared_after_flush() {
     drop(fs);
     wd_cleanup(&root);
 }
+
+#[test]
+fn physical_claim_tracks_immutable_chunks_and_shrink_not_write_calls() {
+    let (mut fs, root) = wb_open_temp("shared-append-claim");
+    fs.set_auto_commit(false).unwrap();
+    fs.set_write_buffer_flush_threshold_bytes(16 << 20).unwrap();
+    let id = fs.create_file("/active", 0o644).unwrap().inode_id;
+    let grain = u64::from(content_chunk_size());
+    fs.truncate_file("/active", 3 * grain).unwrap();
+    fs.fsync_all().unwrap();
+    let claim = |fs: &LocalFileSystem| fs.buffered_space.get(&id).map_or(0, |c| c.reserved_bytes());
+    let available = |fs: &LocalFileSystem| fs.store.physical_capacity().unwrap().available_bytes;
+    let initial = available(&fs);
+    fs.write_file("/active", 0, &[1; 4096]).unwrap();
+    let one = claim(&fs);
+    assert!(one >= grain);
+    fs.write_file("/active", 0, &[2; 4096]).unwrap();
+    fs.write_file("/active", grain - 1, &[3]).unwrap();
+    assert_eq!(claim(&fs), one);
+    fs.write_file("/active", 2 * grain, &[4; 4096]).unwrap();
+    assert!(claim(&fs) >= one + grain);
+    assert_eq!(initial - available(&fs), claim(&fs));
+    fs.truncate_file("/active", grain).unwrap();
+    assert_eq!(claim(&fs), one);
+    fs.truncate_file("/active", 4096).unwrap();
+    assert!(
+        claim(&fs) < one,
+        "shortened tail should release unused space"
+    );
+    fs.fsync_all().unwrap();
+    assert_eq!(claim(&fs), 0);
+    assert_eq!(fs.read_file("/active").unwrap(), vec![2; 4096]);
+    // Growing beyond the committed tail forces a new physical incarnation
+    // of chunk zero even if the only patch lies two chunks beyond it.
+    fs.write_file("/active", 2 * grain, &[4; 4096]).unwrap();
+    let far = claim(&fs);
+    assert!(far >= grain + 4096);
+    fs.write_file("/active", 0, &[7; 4096]).unwrap();
+    assert_eq!(
+        claim(&fs),
+        far,
+        "explicitly dirtying the retained tail must not charge it twice"
+    );
+    fs.fsync_all().unwrap();
+    let bytes = fs.read_file("/active").unwrap();
+    assert_eq!(&bytes[..4096], &[7; 4096]);
+    assert!(bytes[4096..2 * grain as usize].iter().all(|&b| b == 0));
+    assert_eq!(&bytes[2 * grain as usize..], &[4; 4096]);
+    drop(fs);
+    wd_cleanup(&root);
+}

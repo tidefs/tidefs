@@ -187,6 +187,29 @@ impl PoolRedundancyPolicy {
         }
     }
 
+    fn logical_data_width(self) -> u64 {
+        match self {
+            Self::Replicated { .. } => 1,
+            Self::Erasure { data_shards, .. } => u64::from(data_shards),
+        }
+    }
+
+    /// Upper bound on the extra logical append bytes for growth of one
+    /// existing object. Its framing and receipt size do not change. The old
+    /// payload can end anywhere in a stripe, so round the increment up.
+    pub fn payload_growth_cost(self, extra: u64) -> Result<u64> {
+        let width = self.logical_data_width();
+        if width == 0 {
+            return Err(StoreError::InvalidOptions {
+                reason: "erasure placement requires at least one data shard",
+            });
+        }
+        extra
+            .div_ceil(width)
+            .checked_mul(width)
+            .ok_or(StoreError::NoSpace)
+    }
+
     fn target_payload_len(self, len: u64) -> u64 {
         match self {
             Self::Replicated { .. } => len,
@@ -12488,10 +12511,7 @@ impl Pool {
         }) {
             return Ok(Some(0));
         }
-        let logical_targets = match self.properties.redundancy_policy {
-            PoolRedundancyPolicy::Replicated { .. } => 1,
-            PoolRedundancyPolicy::Erasure { data_shards, .. } => u64::from(data_shards),
-        };
+        let logical_targets = self.properties.redundancy_policy.logical_data_width();
         // If the layout needs every eligible target, the smallest tail is
         // the limiter. Otherwise start with the aggregate upper bound.
         let shard_bytes = if count == required {
@@ -12534,10 +12554,7 @@ impl Pool {
     pub fn data_object_append_cost(&self, len: u64) -> Result<u64> {
         let policy = self.redundancy_policy();
         let width = u64::from(policy.target_width());
-        let logical_targets = match policy {
-            PoolRedundancyPolicy::Replicated { .. } => 1,
-            PoolRedundancyPolicy::Erasure { data_shards, .. } => u64::from(data_shards),
-        };
+        let logical_targets = policy.logical_data_width();
         let part = policy.target_payload_len(len);
         let data = LocalObjectStore::checked_record_total_len_u64(part)
             .checked_mul(width)
@@ -25982,6 +25999,28 @@ mod tests {
     }
 
     // -- pool-wide placement: redundancy determines target width ------------
+
+    #[test]
+    fn manifest_growth_bounds_every_old_stripe_remainder() {
+        for k in 1..=16 {
+            let policy = PoolRedundancyPolicy::erasure(k, 1);
+            let credit = policy.payload_growth_cost(40).unwrap();
+            // Fixed record and receipt widths cancel. Measure actual changes
+            // to the shard payload for every possible old remainder.
+            let width = u64::from(k);
+            let mut largest = 0;
+            for old in 132..132 + width {
+                let delta = policy.target_payload_len(old + 40) - policy.target_payload_len(old);
+                largest = largest.max(delta * width);
+            }
+            assert_eq!(credit, largest);
+        }
+        let three = PoolRedundancyPolicy::erasure(3, 1);
+        assert_eq!(three.payload_growth_cost(40).unwrap(), 42);
+        assert_eq!(three.payload_growth_cost(0).unwrap(), 0);
+        assert!(PoolRedundancyPolicy::erasure(2, 1).payload_growth_cost(u64::MAX).is_err());
+        assert_eq!(PoolRedundancyPolicy::replicated(2).payload_growth_cost(40).unwrap(), 40);
+    }
 
     #[test]
     fn redundancy_policy_determines_placement_target_width() {

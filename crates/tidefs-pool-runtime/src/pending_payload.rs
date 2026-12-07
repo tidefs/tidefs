@@ -15,7 +15,10 @@ impl PendingPayload {
     }
 }
 
-pub(super) struct PayloadClaim {
+/// One dataset writer's unpublished physical append cost, in Pool credit units.
+/// Dropping the claim abandons its reservation, not any durable data.
+#[derive(Debug)]
+pub struct PayloadClaim {
     owner: Arc<PendingPayload>,
     bytes: u64,
 }
@@ -33,7 +36,16 @@ impl PayloadClaim {
             Err(PoolRuntimeError::StaleVolumeHandle(id))
         }
     }
-    pub(super) fn replace(&mut self, runtime: &PoolRuntime, next: u64, request: u64) -> Result<()> {
+    pub fn reserved_bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Resize this writer's reservation without changing any sibling's share.
+    /// A refusal leaves the original reservation in place.
+    pub fn replace(&mut self, runtime: &PoolRuntime, next: u64, request: u64) -> Result<()> {
+        if !Arc::ptr_eq(&self.owner, &runtime.pending_payload) {
+            return Err(PoolRuntimeError::InvalidPayloadClaim);
+        }
         if self.bytes == next {
             return Ok(());
         }
@@ -52,6 +64,16 @@ impl PayloadClaim {
     }
     pub(super) fn check_flush(&self, runtime: &PoolRuntime) -> Result<()> {
         runtime.check_payload_capacity(self.bytes, self.owner.total() - self.bytes, self.bytes)
+    }
+    /// Recheck a smaller publication bound without releasing the original claim.
+    pub(super) fn check_planned_flush(&self, runtime: &PoolRuntime, planned: u64) -> Result<()> {
+        if planned > self.bytes {
+            return Err(PoolRuntimeError::PhysicalNoSpace {
+                requested_bytes: planned,
+                available_bytes: self.bytes,
+            });
+        }
+        runtime.check_payload_capacity(planned, self.owner.total() - self.bytes, planned)
     }
     pub(super) fn clear(&mut self) {
         if self.bytes != 0 {

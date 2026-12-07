@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Reserve the immutable content a buffered inode can append. Logical quota
+//! and dirty-memory permits do not pay for copy-on-write publication.
+use super::*;
+
+impl PoolDatasetOwner {
+    fn buffered_chunk_cost(&self, len: u64) -> Result<u64> {
+        // Both costs are in logical Pool append units. A new sparse entry
+        // grows the manifest payload; its record and receipts are paid once.
+        let pool = self.store.pool();
+        let chunk = pool.data_object_append_cost(encoding::chunk_wire_len(len))?;
+        let entry = pool
+            .redundancy_policy()
+            .payload_growth_cost(encoding::MANIFEST_ENTRY_WIRE_BYTES)?;
+        chunk
+            .checked_add(entry)
+            .ok_or(FileSystemError::SizeOverflow { requested: len })
+    }
+
+    fn buffered_base_cost(&self, layout: &ContentLayout) -> Result<u64> {
+        // Sparse files pay for actual retained entries, never size/grain.
+        // Inline predecessors must materialize their bytes on conversion.
+        let grain = u64::from(content_chunk_size());
+        let (entries, migration) = match layout {
+            ContentLayout::Chunked(manifest) => (manifest.chunks.len() as u64, 0),
+            ContentLayout::Inline(inline) => {
+                let size = inline.bytes.len() as u64;
+                let full = size / grain;
+                let last = size % grain;
+                let tail = if last == 0 {
+                    0
+                } else {
+                    self.buffered_chunk_cost(last)?
+                };
+                let cost = self
+                    .buffered_chunk_cost(grain)?
+                    .checked_mul(full)
+                    .and_then(|n| n.checked_add(tail))
+                    .ok_or(FileSystemError::SizeOverflow { requested: size })?;
+                (0, cost)
+            }
+        };
+        let bytes = encoding::manifest_wire_len(entries).ok_or(FileSystemError::SizeOverflow {
+            requested: u64::MAX,
+        })?;
+        self.store
+            .pool()
+            .data_object_append_cost(bytes)?
+            .checked_add(migration)
+            .ok_or(FileSystemError::SizeOverflow {
+                requested: u64::MAX,
+            })
+    }
+
+    // A changed EOF can give a retained chunk a new encoded length even
+    // when no patch touches it. Staging then copies the old data to a new
+    // object. Reserve it once, alongside (not in addition to) dirty chunks.
+    fn uncovered_tail(
+        &self,
+        id: InodeId,
+        base: u64,
+        size: u64,
+        write: Option<(u64, u64)>,
+    ) -> Option<(u64, u64)> {
+        let grain = u64::from(content_chunk_size());
+        let shorter = base.min(size);
+        if base == size || shorter % grain == 0 {
+            return None;
+        }
+        let index = shorter / grain;
+        let start = index * grain;
+        if self
+            .filesystem
+            .write_buffers
+            .get(&id)
+            .is_some_and(|b| b.overlaps_range(start, grain))
+            || write.is_some_and(|(lo, hi)| lo < start.saturating_add(grain) && start < hi)
+        {
+            return None;
+        }
+        Some((index, grain.min(size - start)))
+    }
+
+    fn retained_tail_cost(&self, layout: &ContentLayout, tail: Option<(u64, u64)>) -> Result<u64> {
+        let Some((index, len)) = tail else {
+            return Ok(0);
+        };
+        match layout {
+            ContentLayout::Chunked(m)
+                if content::find_chunk_in_manifest(m, index)
+                    .is_some_and(|chunk| !chunk.is_hole()) =>
+            {
+                self.buffered_chunk_cost(len)
+            }
+            // Inline conversion already reserves the predecessor's bytes.
+            // Only the extra zero extension is unpaid.
+            ContentLayout::Inline(inline) => {
+                let grain = u64::from(content_chunk_size());
+                let old = grain.min((inline.bytes.len() as u64).saturating_sub(index * grain));
+                Ok(self
+                    .buffered_chunk_cost(len)?
+                    .saturating_sub(self.buffered_chunk_cost(old)?))
+            }
+            _ => Ok(0),
+        }
+    }
+
+    fn change_buffered_claim(&mut self, id: InodeId, next: u64) -> Result<()> {
+        if next == 0 {
+            self.filesystem.buffered_space.remove(&id);
+            return Ok(());
+        }
+        let claim = self
+            .filesystem
+            .buffered_space
+            .entry(id)
+            .or_insert_with(|| self.store.payload_claim());
+        let old = claim.reserved_bytes();
+        let result = claim.replace(&self.store, next, next.saturating_sub(old));
+        if result.is_err() && old == 0 {
+            self.filesystem.buffered_space.remove(&id);
+        }
+        result.map_err(|e| self.map_physical_capacity_error(e, next.saturating_sub(old)))
+    }
+
+    /// Only walk chunks affected by this request. A second write into the
+    /// same pending chunk replaces data rather than allocating another chunk.
+    pub(super) fn reserve_buffered_write(
+        &mut self,
+        id: InodeId,
+        offset: u64,
+        end: u64,
+        size: u64,
+        base: &InodeRecord,
+    ) -> Result<()> {
+        let grain = u64::from(content_chunk_size());
+        let old_size = self.inode(id)?.size;
+        let buffer = self.filesystem.write_buffers.get(&id);
+        let mut next = self
+            .filesystem
+            .buffered_space
+            .get(&id)
+            .map_or(0, |c| c.reserved_bytes());
+        let before = if next == 0 {
+            None
+        } else {
+            self.uncovered_tail(id, base.size, old_size, None)
+        };
+        let after = self.uncovered_tail(id, base.size, size, Some((offset, end)));
+        // Healthy steady writes away from the boundary need no layout read.
+        if next == 0 || before != after {
+            let layout = self.read_committed_content_layout(id, base)?;
+            if next == 0 {
+                next = self.buffered_base_cost(&layout)?;
+            }
+            if before != after {
+                next = next
+                    .checked_sub(self.retained_tail_cost(&layout, before)?)
+                    .ok_or(FileSystemError::CorruptState {
+                        reason: "pending file claim omits its retained tail",
+                    })?;
+                next = next
+                    .checked_add(self.retained_tail_cost(&layout, after)?)
+                    .ok_or(FileSystemError::SizeOverflow { requested: size })?;
+            }
+        }
+        let mut add = |index: u64| -> Result<()> {
+            let start = index * grain;
+            let len = grain.min(size - start);
+            let old = if buffer.is_some_and(|b| b.overlaps_range(start, grain)) {
+                self.buffered_chunk_cost(grain.min(old_size.saturating_sub(start)))?
+            } else {
+                0
+            };
+            let growth = self.buffered_chunk_cost(len)?.saturating_sub(old);
+            next = next
+                .checked_add(growth)
+                .ok_or(FileSystemError::SizeOverflow {
+                    requested: u64::MAX,
+                })?;
+            Ok(())
+        };
+        if size > old_size
+            && old_size % grain != 0
+            && old_size / grain < offset / grain
+            && buffer.is_some_and(|b| b.overlaps_range(old_size / grain * grain, grain))
+        {
+            add(old_size / grain)?;
+        }
+        for chunk in offset / grain..=(end - 1) / grain {
+            add(chunk)?;
+        }
+        self.change_buffered_claim(id, next)
+    }
+
+    pub(super) fn restore_buffered_claim(&mut self, id: InodeId, bytes: u64) {
+        if self.change_buffered_claim(id, bytes).is_err() {
+            self.filesystem.mutation_requires_reopen = true;
+        }
+    }
+
+    // Non-growth operations (truncate/punch/rollback) may split or remove
+    // several ranges. Reconstruct coverage from the authoritative buffer.
+    pub(super) fn buffered_cost_at_size(&self, id: InodeId, size: u64) -> Result<u64> {
+        let Some(buffer) = self.filesystem.write_buffers.get(&id) else {
+            return Ok(0);
+        };
+        let grain = u64::from(content_chunk_size());
+        let mut end_chunk = 0;
+        let mut total = 0u64;
+        for (off, bytes) in buffer.segments() {
+            let end = size.min(off.saturating_add(bytes.len() as u64));
+            if end <= off {
+                continue;
+            }
+            let last = (end - 1) / grain;
+            let first = end_chunk.max(off / grain);
+            if first <= last {
+                let cost = self
+                    .buffered_chunk_cost(grain)?
+                    .checked_mul(last - first)
+                    .and_then(|v| total.checked_add(v))
+                    .ok_or(FileSystemError::SizeOverflow {
+                        requested: u64::MAX,
+                    })?;
+                total = cost
+                    .checked_add(self.buffered_chunk_cost(grain.min(size - last * grain))?)
+                    .ok_or(FileSystemError::SizeOverflow {
+                        requested: u64::MAX,
+                    })?;
+            }
+            end_chunk = last + 1;
+        }
+        if total == 0
+            && !self
+                .filesystem
+                .buffered_write_base_records
+                .contains_key(&id)
+        {
+            return Ok(0);
+        }
+        let base = self.committed_inode_record(id)?;
+        let layout = self.read_committed_content_layout(id, &base)?;
+        let tail =
+            self.retained_tail_cost(&layout, self.uncovered_tail(id, base.size, size, None))?;
+        total
+            .checked_add(self.buffered_base_cost(&layout)?)
+            .and_then(|n| n.checked_add(tail))
+            .ok_or(FileSystemError::SizeOverflow {
+                requested: u64::MAX,
+            })
+    }
+
+    pub(super) fn resize_buffered_epoch(&mut self, id: InodeId, size: u64) -> Result<()> {
+        let next = self.buffered_cost_at_size(id, size)?;
+        self.change_buffered_claim(id, next)
+    }
+
+    pub(super) fn reconcile_buffered_claim(&mut self, id: InodeId) {
+        if !self.filesystem.write_buffers.contains_key(&id) {
+            self.filesystem.buffered_space.remove(&id);
+        } else if self
+            .inode(id)
+            .map(|r| r.size)
+            .and_then(|size| self.resize_buffered_epoch(id, size))
+            .is_err()
+        {
+            self.filesystem.mutation_requires_reopen = true;
+        }
+    }
+
+    pub(super) fn reconcile_all_buffered_claims(&mut self) {
+        self.filesystem
+            .buffered_space
+            .retain(|id, _| self.filesystem.write_buffers.contains_key(id));
+        let ids: Vec<_> = self.filesystem.write_buffers.keys().copied().collect();
+        for id in ids {
+            self.reconcile_buffered_claim(id);
+        }
+    }
+}

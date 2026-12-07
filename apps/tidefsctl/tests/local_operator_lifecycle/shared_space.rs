@@ -90,6 +90,35 @@ fn content(tag: usize, block: usize, buf: &mut [u8]) {
 #[test]
 #[ignore = "requires an isolated Linux guest with writable FUSE, ublk, and Pool runtime directories"]
 fn two_volumes_share_last_space_across_owner_loss() {
+    exercise_shared_space(false);
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with writable FUSE, ublk, and Pool runtime directories"]
+fn regular_file_and_volume_share_last_space_across_owner_loss() {
+    exercise_shared_space(true);
+}
+
+fn endpoints(pool: &Pool<'_>, mixed: bool) -> [(Option<AttachClient>, File); 2] {
+    let (a, fd) = attach(pool, "a", 0);
+    let other = if mixed {
+        (
+            None,
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_DIRECT)
+                .open(pool.mount.join("active"))
+                .unwrap(),
+        )
+    } else {
+        let (b, fd) = attach(pool, "b", 1);
+        (Some(b), fd)
+    };
+    [(Some(a), fd), other]
+}
+
+fn exercise_shared_space(mixed: bool) {
     let work = tempfile::tempdir().unwrap().keep();
     for (suffix, order) in [("forward", [0, 1]), ("reverse", [1, 0])] {
         let mut pool = Pool::new(&work, suffix);
@@ -100,7 +129,7 @@ fn two_volumes_share_last_space_across_owner_loss() {
             .set_len(96 * MIB as u64)
             .unwrap();
         json(pool.create().arg("--no-mount"));
-        for name in ["a", "b"] {
+        for &name in if mixed { &["a"][..] } else { &["a", "b"][..] } {
             json(
                 ctl()
                     .args([
@@ -118,13 +147,22 @@ fn two_volumes_share_last_space_across_owner_loss() {
         let marker = pool.mount.join("control");
         fs::write(&marker, b"independently committed file").unwrap();
         File::open(&marker).unwrap().sync_all().unwrap();
+        if mixed {
+            // Sparse size is durable before payloads: this checks physical
+            // COW demand rather than logical file growth or a quota failure.
+            let file = File::create(pool.mount.join("active")).unwrap();
+            file.set_len(64 * MIB as u64).unwrap();
+            file.sync_all().unwrap();
+        }
         File::open(&pool.mount).unwrap().sync_all().unwrap();
-        let disks = [attach(&pool, "a", 0), attach(&pool, "b", 1)];
+        let disks = endpoints(&pool, mixed);
         let mut alloc = vec![0u8; MIB + 4095];
         let aligned = alloc.as_ptr().align_offset(4096);
         let buf = &mut alloc[aligned..aligned + MIB];
         let mut count = [0; 2];
-        for (tag, (_, fd)) in disks.iter().enumerate() {
+        let writers = if mixed { [order[1], order[0]] } else { [0, 1] };
+        for tag in writers {
+            let fd = &disks[tag].1;
             for i in 0..WANTED {
                 content(tag, i, buf);
                 match fd.write_at(buf, (i * MIB) as u64) {
@@ -141,8 +179,8 @@ fn two_volumes_share_last_space_across_owner_loss() {
                 }
             }
         }
-        assert_eq!(count[0], WANTED);
-        assert!((1..WANTED).contains(&count[1]));
+        assert_eq!(count[writers[0]], WANTED);
+        assert!((1..WANTED).contains(&count[writers[1]]));
         for tag in order {
             disks[tag].1.sync_all().unwrap();
         }
@@ -153,19 +191,19 @@ fn two_volumes_share_last_space_across_owner_loss() {
         success(Command::new("umount").arg(&pool.mount).output().unwrap());
         pool.mount_again(&[]);
         assert_eq!(fs::read(&marker).unwrap(), b"independently committed file");
-        let disks = [attach(&pool, "a", 0), attach(&pool, "b", 1)];
+        let disks = endpoints(&pool, mixed);
         let mut expected = vec![0u8; MIB];
         for (tag, (_, fd)) in disks.iter().enumerate() {
             for i in 0..count[tag] {
                 fd.read_exact_at(buf, (i * MIB) as u64).unwrap();
                 content(tag, i, &mut expected);
-                assert!(buf == expected.as_slice(), "{suffix} volume {tag} MiB {i}");
+                assert!(buf == expected.as_slice(), "{suffix} writer {tag} MiB {i}");
             }
             for i in [count[tag], WANTED + 1] {
                 fd.read_exact_at(buf, (i * MIB) as u64).unwrap();
                 assert!(
                     buf.iter().all(|&b| b == 0),
-                    "{suffix} volume {tag} guard {i}"
+                    "{suffix} writer {tag} guard {i}"
                 );
             }
         }
@@ -177,3 +215,6 @@ fn two_volumes_share_last_space_across_owner_loss() {
     }
     fs::remove_dir_all(work).unwrap();
 }
+
+#[path = "erasure_shared_space.rs"]
+mod erasure;
