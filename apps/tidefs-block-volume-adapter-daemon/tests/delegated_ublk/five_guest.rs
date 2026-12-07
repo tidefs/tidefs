@@ -38,7 +38,9 @@ fn direct() {
     fs::write("retained.tmp", blake3::hash(&saved.0).as_bytes()).unwrap();
     fs::rename("retained.tmp", "retained").unwrap();
     await_file(Path::new("exit"));
-    println!("five guests: owned read-only ublkb{n}, verified 4096 bytes, repeat and hole in voter-stop test; consumer retained the block after deletion");
+    println!(
+        "five guests: owned read-only ublkb{n}, verified 4096 bytes, repeat and hole in voter-stop test; consumer retained the block after deletion"
+    );
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "five isolated guests: real ublk reader with separate Raft voters"]
@@ -58,55 +60,16 @@ async fn run(early: bool) {
     assert_eq!(get(&mut f), b"TideFS/test/three-voters/1");
     assert_eq!(get(&mut f), [5]);
     assert_eq!(get(&mut f), b"TideFS/test/peer-failover/1");
-    let (roots, peers) = guest_roster(&mut f);
-    let me: CertificateDer = get(&mut f).into();
-    let key: PrivateKeyDer = PrivatePkcs8KeyDer::from(get(&mut f)).into();
+    let roster = guest_roster(&mut f);
+    let owner = GuestHolder::read(&mut f, tmp.path(), 44, &roster);
     let expected: [u8; 32] = get(&mut f).try_into().unwrap();
     assert_eq!(Read::read(&mut f, &mut [0]).unwrap(), 0);
     fs::write(tmp.path().join("expected"), expected).unwrap();
-    let scope = Scope {
-        pool: [41; 16],
-        dataset: [42; 16],
-        holder: [44; 16],
-        incarnation: Nz::MIN,
-    };
-    let idn = Identity::new(roots.clone(), vec![me.clone()], key.clone_key()).unwrap();
-    let h = Arc::new(
-        Holder::start(
-            tmp.path(),
-            scope,
-            roots.clone(),
-            vec![me.clone()],
-            key.clone_key(),
-        )
-        .unwrap(),
-    );
-    let c = Arc::new(
-        Client::new(
-            Domain::empty_volume(scope.pool, scope.dataset),
-            peers,
-            roots,
-            vec![me],
-            key,
-        )
-        .unwrap(),
-    );
-    let mut ctl = timeout(BUDGET, async {
-        loop {
-            if let Ok(s) = tokio::net::TcpStream::connect("192.0.2.4:19301").await {
-                break s;
-            }
-            sleep(Duration::from_millis(40)).await;
-        }
-    })
-    .await
-    .unwrap();
-    async fn expect(s: &mut tokio::net::TcpStream, w: u8) {
-        assert_eq!(timeout(BUDGET, s.read_u8()).await.unwrap().unwrap(), w);
-    }
+    let (c, h) = (&owner.c, &owner.h);
+    let mut ctl = source_control().await;
     expect(&mut ctl, b'I').await;
     let (id, TryGrant::Granted(o)) =
-        exact(async |i| c.try_acquire(i, &h, Access::Read, Nz::MIN).await).await
+        exact(async |i| c.try_acquire(i, h, Access::Read, Nz::MIN).await).await
     else {
         panic!("no read grant")
     };
@@ -118,46 +81,14 @@ async fn run(early: bool) {
     } else {
         ctl.write_u8(b'M').await.unwrap();
     }
-    let gids = ["TIDEFS_TEST_LOCAL_RC_GID", "TIDEFS_TEST_REMOTE_RC_GID"].map(|n| {
-        std::env::var(n)
-            .unwrap()
-            .parse::<Ipv6Addr>()
-            .unwrap()
-            .octets()
-    });
+    let cache = Arc::new(VolumeCache::default());
+    cache.set_frame_limit(2).unwrap();
     let (deleted, teardown) = mpsc::channel();
     let (confirm, wait) = mpsc::channel();
-    let srv = {
-        let (c, h) = (c.clone(), h.clone());
-        thread::spawn(move || {
-            let cache = VolumeCache::default();
-            cache.set_frame_limit(2).unwrap();
-            run_peer_read_device(
-                ReaderDevice {
-                    client: &c,
-                    holder: &h,
-                    offer: o,
-                    cache: &cache,
-                    first: id,
-                },
-                PeerSource {
-                    scope: Scope {
-                        holder: [45; 16],
-                        ..scope
-                    },
-                    addr: ([192, 0, 2, 4], 19302).into(),
-                    name: "localhost",
-                    gids,
-                    local_identity: &idn,
-                },
-                Arc::new(AtomicBool::new(false)),
-                || {
-                    deleted.send(()).unwrap();
-                    wait.recv_timeout(BUDGET).map_err(io::Error::other)
-                },
-            )
-        })
-    };
+    let srv = owner.device(id, o, cache, move || {
+        deleted.send(()).unwrap();
+        wait.recv_timeout(BUDGET).map_err(io::Error::other)
+    });
     let mut child = Consumer(
         Command::new(std::env::current_exe().unwrap())
             .args([
@@ -195,7 +126,7 @@ async fn run(early: bool) {
     await_file(&path("retained"));
     assert_eq!(fs::read(path("retained")).unwrap(), expected);
     assert!(child.0.try_wait().unwrap().is_none());
-    let (successor, recall) = exact(async |i| c.poll_recall(i, &h, o.serial).await).await;
+    let (successor, recall) = exact(async |i| c.poll_recall(i, h, o.serial).await).await;
     assert_ne!(id, successor);
     assert!(matches!(recall, RecallPoll::Draining));
     ctl.write_u8(b'D').await.unwrap();
@@ -204,11 +135,34 @@ async fn run(early: bool) {
     assert!(child.0.wait().unwrap().success());
     confirm.send(()).unwrap();
     srv.join().unwrap().unwrap();
-    let RecallPoll::Ready(p) = c.poll_recall(successor, &h, o.serial).await.unwrap() else {
+    let RecallPoll::Ready(p) = c.poll_recall(successor, h, o.serial).await.unwrap() else {
         panic!("sink did not drain")
     };
     let idx = c.finish_return(successor, &p).await.unwrap();
     println!("S9-SINK-RETURNED");
     std::io::stdout().flush().unwrap();
-    println!("five guests: survivor {successor} committed reader return at {idx} after device deletion and consumer exit");
+    println!(
+        "five guests: survivor {successor} committed reader return at {idx} after device deletion and consumer exit"
+    );
+}
+
+#[path = "guest_holder.rs"]
+mod guest_holder;
+use guest_holder::GuestHolder;
+#[path = "block_source_loss.rs"]
+mod source_loss;
+async fn source_control() -> tokio::net::TcpStream {
+    timeout(BUDGET, async {
+        loop {
+            if let Ok(s) = tokio::net::TcpStream::connect("192.0.2.4:19301").await {
+                break s;
+            }
+            sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+async fn expect(s: &mut tokio::net::TcpStream, w: u8) {
+    assert_eq!(timeout(BUDGET, s.read_u8()).await.unwrap().unwrap(), w);
 }
