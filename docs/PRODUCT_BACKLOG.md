@@ -182,6 +182,12 @@ ublk recovery checks, and the paired OpenZFS run. Keep the existing durability
 contract and verify exact recovery. This does not claim FUSE-only work, cluster
 quorum recovery, the native kernel path, or S3 integration.
 
+**Taken — session six:** make a capacity-refused reclaim update leave the
+prior Pool member queue syncable. This covers raw member reclaim admission
+in `tidefs-local-object-store` and the ordinary FUSE full-pool close/export
+check on Linux loop devices. It does not cover named volume flush or map
+staging, performance comparisons, or physical space reuse.
+
 `e2f12871` prevents Pool-bound raw members from rewriting the existing append
 prefix for space. Immutable data batches check physical payload and receipt
 bytes by member before appending, leaving a small tail reserve. In four
