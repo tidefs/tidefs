@@ -4082,6 +4082,18 @@ impl Device {
         }
     }
 
+    pub(crate) fn payload_append_cost(&self, len: u64) -> u64 {
+        match self {
+            Self::Compressed(device) => device
+                .inner
+                .payload_append_cost(len.saturating_add(crate::compress::FRAME_HEADER_LEN as u64)),
+            Self::Encrypted(device) => device.inner.payload_append_cost(
+                len.saturating_add(crate::encrypt::ENCRYPTION_OVERHEAD as u64),
+            ),
+            _ => self.store().payload_append_cost(len),
+        }
+    }
+
     pub(crate) fn begin_prepublication_append_batch(&mut self) {
         match self {
             Self::Single(device) => device.store.begin_prepublication_append_batch(),
