@@ -237,6 +237,28 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
+The installed block-enabled package at `59238192` served a 64 MiB volume
+and a clone of its snapshot on Linux `7.0.0-44-generic`. The source's seeded
+32 MiB matched exactly after closing and reopening the ublk export. OpenZFS
+used a 64 MiB zvol and its clone on a separate, equivalent single virtual
+member in the same guest (16 KiB volblocksize, checksum on, compression and
+dedup off). fio 3.36 issued seeded, direct, queue-depth-one 4 KiB random reads
+over the same initialized range. After a warmup, three alternating pairs
+gave the following results (p95 for the slower reader in each dual run):
+
+| Workload | TideFS IOPS by run | OpenZFS IOPS by run | Median-run p95, TideFS / OpenZFS |
+| --- | --- | --- | --- |
+| One reader, 512 reads | 80.1, 72.5, 68.1 | 792.6, 440.2, 2,015.7 | 29.5 / 2.0 ms |
+| Base and clone, 256 reads each | 97.7, 87.0, 90.3 | 4,392.2, 3,232.9, 2,857.4 | 61.1 / 2.9 ms |
+
+Neither guest member recorded a block read during the timed runs. The warm
+gap is large despite variable reference timings; this is not a cold-media
+result or a parity pass. A separate `strace` attach to the live owner caused
+an I/O error and unclean ublk shutdown before capturing any member reads.
+Do not use it to attribute the warm gap. Repeat on the current ordinary
+Pool format and separate map, payload and owner-lock costs without stopping
+the userspace block queues.
+
 ### Clustered block: durable recovery and write cost
 
 **Taken — release integration agent:** bind replicated canonical Pool roots
