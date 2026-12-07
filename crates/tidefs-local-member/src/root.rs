@@ -168,8 +168,14 @@ pub struct RootPair {
     pub primary: RootCopy,
     pub backup: RootCopy,
 }
+#[path = "rotation_guard.rs"]
+mod rotation_guard;
 pub(super) fn may_rotate(tip: NonZeroU64, pairs: &[RootPair; 2]) -> bool {
-    include!("may_rotate.inc")
+    let primary_generation = |pair: &RootPair| match pair.primary {
+        RootCopy::Valid(n) => n.get(),
+        RootCopy::Blank | RootCopy::Damaged => 0,
+    };
+    rotation_guard::guard(tip.get(), primary_generation(&pairs[0]), primary_generation(&pairs[1]))
 }
 impl Slot {
     fn observation(self) -> RootCopy {

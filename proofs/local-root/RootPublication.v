@@ -1,7 +1,7 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 (* Stable generation projection of the two alternating root descriptor pairs.
    See assurance.md for what is assumed about bytes, barriers and custody. *)
-From Stdlib Require Import Arith.PeanoNat Bool.Bool Lia.
+From Coq Require Import Arith.PeanoNat Bool.Bool Lia.
 
 Inductive sector := Blank | Damaged | Valid (generation : nat).
 Inductive copy := Primary | Backup.

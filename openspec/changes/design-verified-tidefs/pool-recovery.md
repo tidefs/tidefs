@@ -331,3 +331,18 @@ then causes a fresh mount to reject the member with `DigestMismatch`. The
 runner retains both post-cut media images and the histories. This is a result
 at the virtual block boundary, not a physical power-loss qualification or
 proof of the storage refinement.
+
+The local writer's [root rotation guard](../../../crates/tidefs-local-member/src/rotation_guard.rs)
+requires the exact predecessor primary before publication can overwrite its
+backup. [The proof](../../../proofs/local-root/EmitRotation.v) relates the
+bounded guard to the stable-sector model, and checks that lowering its rule
+to integer expressions preserves the result. Run
+`python3 proofs/local-root/verify-rotation.py` with Coq 8.20.1 and Verus
+`0.2026.11.29.f823b28` (Rust `1.100.0`); set `VERUS` to its absolute path
+if needed. The checker supplies the rendered postcondition to Verus and
+leaves the production Rust body unchanged. It rejects a wrong-parity
+primary and a zero generation accepted as a tip. The parser adapter and
+Verus toolchain remain trusted; the proof starts at valid descriptor
+observations. It does not prove descriptor decoding, physical barriers, or
+that a caller's observed primary is current without custody. The mounted
+VM cuts also passed with this guard compiled into `tidefsctl`.
