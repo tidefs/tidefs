@@ -139,6 +139,8 @@ pub enum Error {
     UnsupportedBacking,
     NoPublishedRoot,
     InvalidRoot,
+    InvalidVolumeIntent,
+    VolumeIntentNeedsReplay,
     InvalidLeaf,
     InvalidRetirementHistory,
     LiveDatasetDiscontinuity {

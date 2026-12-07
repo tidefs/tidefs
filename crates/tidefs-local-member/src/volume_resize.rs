@@ -93,6 +93,7 @@ impl LocalPool {
             first_free: view.first_free,
             scanned,
             member,
+            intent: None,
         };
         let (mut owner, ()) = pending.finish(
             frames,

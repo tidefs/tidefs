@@ -13,7 +13,7 @@ fn direct(dev: &File) -> File {
         .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
         .unwrap()
 }
-use tidefs_local_member::{MemberReader, ReadOnlyVolume, RootExpectation};
+use tidefs_local_member::{Error, MemberReader};
 
 #[test]
 #[ignore = "isolated nested VM created by validation/pack-power/run.py --replayable"]
@@ -29,46 +29,50 @@ fn acknowledged_block_write() {
     let old = [0x5a; 4096];
     let new = [0xa7; 4096];
     let want = if preack { old } else { new };
-    let mut output = [0; 4096];
     if let Ok(digest) = std::env::var("TIDEFS_TEST_POWER_DIGEST") {
         let reader = MemberReader::open(member, ID).unwrap();
+        let expected = if preack {
+            let view = reader.recover_pool(0).unwrap();
+            assert_eq!(
+                blake3::Hash::from_bytes(view.stamp().digest)
+                    .to_hex()
+                    .as_str(),
+                digest
+            );
+            assert_eq!(view.read_volume(VOL, 0, old.len()).unwrap(), old);
+            view.stamp().generation.get()
+        } else {
+            assert!(matches!(
+                reader.recover_pool(0),
+                Err(Error::VolumeIntentNeedsReplay)
+            ));
+            0
+        };
+        drop(reader);
+        let mut export = export_command(member, VOL, expected, None);
+        export.args(["--expected-root-digest", &digest]);
+        let (server, dev, _) = ublk::wait_for_export(Server(export.spawn().unwrap()));
+        let io = direct(&dev);
+        let mut output = Page([0; 4096]);
+        io.read_exact_at(&mut output.0, 0).unwrap();
+        assert_eq!(output.0, want);
+        assert_eq!(io.write_at(&Page(old).0, 4096).unwrap(), old.len());
+        io.sync_all().unwrap();
+        drop(io);
+        drop(dev);
+        stop_export(server);
+        let reader = MemberReader::open(member, ID).unwrap();
         let view = reader.recover_pool(0).unwrap();
-        assert_eq!(
-            blake3::Hash::from_bytes(view.stamp().digest)
-                .to_hex()
-                .as_str(),
-            digest
-        );
+        assert_eq!(view.read_volume(VOL, 0, old.len()).unwrap(), want);
+        assert_eq!(view.read_volume(VOL, 4096, old.len()).unwrap(), old);
         assert_eq!(
             view.read_volume_snapshot(VOL, snapshot, 0, old.len())
                 .unwrap(),
             old
         );
-        let expected = view.stamp();
-        drop(view);
-        drop(reader);
-        let recovered = ReadOnlyVolume::open(
-            member,
-            ID,
-            VOL,
-            RootExpectation {
-                minimum_generation: expected.generation.get(),
-                expected_digest: Some(expected.digest),
-            },
-        )
-        .unwrap();
-        assert_eq!(recovered.read(0, want.len()).unwrap(), want);
-        drop(recovered);
-        let (server, dev, _) = attach(member, expected.generation.get());
-        dev.read_exact_at(&mut output, 0).unwrap();
-        assert_eq!(output, want);
-        assert_eq!(dev.write_at(&old, 4096).unwrap(), old.len());
-        dev.sync_all().unwrap();
-        drop(dev);
-        stop_export(server);
         println!(
             "COLD-CHECKED {point} generation={} digest={digest}",
-            expected.generation
+            view.stamp().generation
         );
         return;
     }
@@ -104,7 +108,7 @@ fn acknowledged_block_write() {
         LocalPool::snapshot_volume_offline(member, ID, before.generation.get(), VOL, snapshot)
             .unwrap();
     const MEMBER_BYTES: u64 = 8388608;
-    let generation = before.generation.get() + 2; // takeover then one write
+    let generation = before.generation.get() + 1; // write must not advance the exact base
     let rel = |g| (3 + 17 * (g % 4)) * 4096;
     let raw = File::open(member).unwrap();
     let exact = |generation| {
@@ -128,12 +132,13 @@ fn acknowledged_block_write() {
                 .env("TIDEFS_TEST_CUT_POINT", &point)
                 .env(
                     "TIDEFS_TEST_CUT_SEAL",
-                    (MEMBER_BYTES - LABEL_AREA_BYTES + rel(generation)).to_string(),
+                    (MEMBER_BYTES - LABEL_AREA_BYTES + (80 + 32 * (generation % 2)) * 4096)
+                        .to_string(),
                 )
                 .spawn()
                 .unwrap(),
         ));
-        fs::write("/run/replayable-cut-prior", exact(generation - 1)).unwrap();
+        fs::write("/run/replayable-cut-prior", exact(generation)).unwrap();
         // If the request returns, the cut missed the real publication.
         let result = direct(&dev).write_at(&Page(new).0, 0);
         drop(server);
@@ -148,14 +153,14 @@ fn acknowledged_block_write() {
     );
     let counter = flushes(&sys);
     let dev = direct(&dev);
+    let base = exact(generation);
     assert_eq!(dev.write_at(&Page(new).0, 0).unwrap(), new.len());
     dev.sync_all().unwrap();
     assert_eq!(flushes(&sys), counter);
     let mut page = Page([0; 4096]);
     dev.read_exact_at(&mut page.0, 0).unwrap();
     assert_eq!(page.0, new);
-    // Extract the expected descriptor hash without acquiring a second owner.
-    // The test will fail if the write used the preexisting descriptor pairs.
+    // The post-ACK cut must still have only the base descriptor.
     let mut sector = [0; 4096];
     for off in [
         4096,
@@ -166,7 +171,13 @@ fn acknowledged_block_write() {
         raw.read_exact_at(&mut sector, off).unwrap();
         assert_eq!(sector, [0; 4096]);
     }
-    println!("POWER-CUT {point} {}", exact(generation));
+    raw.read_exact_at(&mut sector, rel(generation + 1)).unwrap();
+    assert_ne!(
+        u64::from_le_bytes(sector[56..64].try_into().unwrap()),
+        generation + 1
+    );
+    assert_eq!(exact(generation), base);
+    println!("POWER-CUT {point} {base}");
     // Do not close the client or server: wait for the runner to kill the VM.
     loop {
         thread::park();

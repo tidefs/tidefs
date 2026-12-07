@@ -37,6 +37,8 @@ enum CatalogUse {
     Ordinary,
     VerifyRetirements,
 }
+#[path = "volume_intent.rs"]
+mod volume_intent;
 #[path = "volume_map.rs"]
 mod volume_map;
 use volume_map::MapEdit;
@@ -557,6 +559,9 @@ impl MemberReader {
     ) -> Result<(crate::root::RetainedRoots, PoolView<'_>, Retirements), Error> {
         let scanned = self.retained_roots(expectation.minimum_generation)?;
         let (view, records) = self.walk_retained(&scanned, usage)?;
+        if self.replay_frames && volume_intent::Batch::read(self, view.stamp())?.is_some() {
+            return Err(Error::VolumeIntentNeedsReplay);
+        }
         expectation.confirm(view.stamp())?;
         Ok((scanned, view, records))
     }
@@ -641,6 +646,7 @@ pub struct LocalPool {
     catalog: Catalog,
     handles: OpenFiles,
     pressure: Option<slot_pressure::Pressure>,
+    intent: Option<volume_intent::Batch>,
 }
 // Keep the verified selection and the same exclusive member lock between
 // inspection and mutation. An unchanged offline request may drop this value
@@ -650,6 +656,7 @@ struct PendingTakeover {
     scanned: crate::root::RetainedRoots,
     root: RecoveredRoot,
     first_free: u64,
+    intent: Option<volume_intent::Batch>,
 }
 impl PendingTakeover {
     fn inspect<T>(
@@ -669,9 +676,15 @@ impl PendingTakeover {
         expectation: RootExpectation,
         select: impl FnOnce(&PoolView<'_>) -> Result<T, Error>,
     ) -> Result<(Self, T), Error> {
-        let (scanned, view) = member.inspect_pool(expectation)?;
-        let selected = select(&view)?;
+        let scanned = member.retained_roots(expectation.minimum_generation)?;
+        let view = member.verify_retained(&scanned)?;
         let root = view.root;
+        expectation.confirm(root.stamp)?;
+        let intent = volume_intent::Batch::read(&member, root.stamp)?;
+        if let Some(batch) = &intent {
+            batch.check_range(mount_selection::volume(&view.catalog, batch.dataset)?.capacity)?;
+        }
+        let selected = select(&view)?;
         let first_free = view.first_free;
         drop(view);
         Ok((
@@ -680,6 +693,7 @@ impl PendingTakeover {
                 scanned,
                 root,
                 first_free,
+                intent,
             },
             selected,
         ))
@@ -696,13 +710,29 @@ impl PendingTakeover {
             scanned,
             root,
             first_free,
+            intent,
         } = self;
+        // Offline edit admission may have used pre-replay view contents.
+        if intent.is_some() && mutation_frames != 0 {
+            return Err(Error::VolumeIntentNeedsReplay);
+        }
         let id = member.identity;
         let g = root.stamp.generation;
         let generation =
             takeover_generation(g, mutation_frames).ok_or(Error::RootGenerationExhausted)?;
         let layout = member.layout;
-        let (next, space) = append_frontier(&member, first_free)?;
+        // If checkpointing was interrupted, its arena writes cannot contain
+        // a different transaction: the intent's base has exclusive custody.
+        // Replan from the selected root, without exposing those abandoned bytes.
+        let (next, space) = if intent.is_some() {
+            (
+                first_free,
+                takeover_budget(first_free, first_free, layout.backup())
+                    .ok_or(Error::InvalidAllocation)?,
+            )
+        } else {
+            append_frontier(&member, first_free)?
+        };
         let allocator_slot = if append_fits(space.post_takeover_append_bytes, mutation_frames) {
             None
         } else {
@@ -740,7 +770,31 @@ impl PendingTakeover {
             owner_pid: std::process::id(),
         })?;
         // Neither reservation nor port refusal may repair a descriptor.
+        if intent.is_some() && !writer.can_batch(1) {
+            return Err(Error::UnsupportedBacking);
+        }
         writer.prepare_takeover(&scanned)?;
+        if let Some(batch) = intent {
+            // Replay is the successor that takes custody. Publishing a blank
+            // takeover first would make this acknowledged prefix disappear.
+            let catalog = writer.reader().verify_retained(&scanned)?.catalog;
+            let mut owner = LocalPool {
+                member: writer,
+                catalog,
+                handles: OpenFiles::default(),
+                pressure: None,
+                intent: Some(batch),
+            };
+            owner.checkpoint_intents()?;
+            let (stamp, roots) = owner.member.head.ok_or(Error::NoPublishedRoot)?;
+            let after = owner.member.reader().retained_roots(generation.get())?;
+            after.check_takeover(&scanned, RecoveredRoot { stamp, roots })?;
+            let view = owner.member.reader().verify_retained(&after)?;
+            if view.first_free != owner.member.next {
+                return Err(Error::InvalidAllocation);
+            }
+            return Ok((owner, prepared));
+        }
         let mut roots = root.roots;
         if space.abandoned_prefix_bytes != 0 {
             let frontier = if allocator_slot.is_some() {
@@ -776,6 +830,7 @@ impl PendingTakeover {
                 catalog,
                 handles: OpenFiles::default(),
                 pressure: None,
+                intent: None,
             },
             prepared,
         ))
@@ -938,6 +993,7 @@ impl LocalPool {
             catalog: Catalog::new(),
             handles: OpenFiles::default(),
             pressure: None,
+            intent: None,
         };
         p.commit(PoolEdit {
             retained: None,
@@ -966,6 +1022,9 @@ impl LocalPool {
     /// Borrow the current verified view without acquiring a competing shared lock.
     pub fn view(&self) -> Result<PoolView<'_>, Error> {
         self.member.require_writer()?;
+        if self.intent.is_some() {
+            return Err(Error::VolumeIntentNeedsReplay);
+        }
         self.member.reader().recover_pool(0)
     }
 
@@ -1147,6 +1206,7 @@ impl LocalPool {
         &mut self,
         select: impl FnOnce(PoolView<'_>) -> T,
     ) -> Result<(T, NonZeroU64, Option<Retained>), Error> {
+        self.checkpoint_intents()?;
         let mut retained = Retained::default();
         let scheduled = self.pressure.is_some();
         let generation = self.revision()?;
@@ -1172,6 +1232,7 @@ impl LocalPool {
     /// Mark every retained descriptor and live file handle under the exclusive
     /// writer. The grant is volatile, bounded, and cannot be replayed after loss.
     pub fn reclaim_live_frames(&mut self, limit: u16) -> Result<usize, Error> {
+        self.checkpoint_intents()?;
         self.member.require_writer()?;
         let reader = self.member.reader();
         if !reader.layout.format.supports_reuse() {
@@ -1329,7 +1390,6 @@ impl LocalPool {
             VolumeUpdate::Write(data) => data.len(),
             VolumeUpdate::Zero(len) | VolumeUpdate::Discard(len) => len,
         };
-        let zero_write = matches!(update, VolumeUpdate::Zero(_));
         let discard = matches!(update, VolumeUpdate::Discard(_));
         let end = range(capacity, offset, len)?;
         if len == 0 {
@@ -1350,72 +1410,187 @@ impl LocalPool {
                 return Err(Error::InvalidVolume);
             }
         };
-        let first = offset / CHUNK;
-        let last = (end - 1) / CHUNK;
-        // Keep verified placements in this private map until their replacement
-        // is known. A carried placement still counts against the row limit.
-        enum Change {
-            Hole,
-            Carry,
-            Stage,
-        }
-        let mut removed = false;
-        let mut updates = Vec::new();
-        let mut pos = offset;
-        for ord in first..=last {
-            let placement = v.chunks.get(&ord);
-            let present = placement.is_some();
-            let mut bytes = match placement {
-                Some(p) => self
-                    .member
-                    .member
-                    .read_frame(p)
-                    .inspect_err(|_| self.member.fence())?,
-                None => vec![0; chunk_len(v.capacity, ord)?],
-            };
-            let within = (pos % CHUNK) as usize;
-            let take = (bytes.len() - within).min((end - pos) as usize);
-            let i = (pos - offset) as usize;
-            let window = &mut bytes[within..within + take];
-            let same = match update {
-                VolumeUpdate::Write(data) => {
-                    let input = &data[i..i + take];
-                    let same = window == input;
-                    if !same {
-                        window.copy_from_slice(input);
-                    }
-                    same
-                }
-                VolumeUpdate::Zero(_) | VolumeUpdate::Discard(_) => {
-                    let same = window.iter().all(|&b| b == 0);
-                    if !same {
-                        window.fill(0);
-                    }
-                    same
-                }
-            };
-            pos += take as u64;
-            let nonzero = include!("sparse_store.inc");
-            let keep_mapping = include!("zero_mapping.inc");
-            match include!("chunk_change.inc") {
-                Change::Carry => (),
-                Change::Hole => {
-                    removed |= v.chunks.remove(&ord).is_some();
-                }
-                Change::Stage => {
-                    v.chunks.remove(&ord);
-                    updates.push((ord, bytes));
-                }
-            }
-        }
+        let mut changes = VolumeChanges::default();
+        changes
+            .apply(v, offset, end, update, |p| {
+                self.member.reader().read_frame(p)
+            })
+            .inspect_err(|_| self.member.fence())?;
+        let removed = changes.removed;
+        let updates = changes.staged;
         if !include!("trim_publish.inc") {
             return Ok(self.member.head.expect("initialized pool").0);
         }
-        // The remaining entries are untouched or carried. Even an identical write
-        // publishes the map, catalog and allocator before returning success.
-        let map = MapEdit::plan(v, updates.iter().map(|(ordinal, _)| *ordinal), first..=last);
+        let map = MapEdit::plan(v, updates.keys().copied(), changes.dirty.unwrap());
         let frames = updates.len() + map.frames() + 2;
         reserve(self, frames as u64, retained)?;
+        self.publish_volume_edit(edit, id, updates, map, frames, g)
+    }
+
+    fn intent_edit<'a>(
+        &mut self,
+        id: DatasetId,
+        writes: impl Iterator<Item = (u64, &'a [u8])>,
+    ) -> Result<(PoolEdit, BTreeMap<u64, Vec<u8>>, MapEdit, usize), Error> {
+        let mut mark = Retained::default();
+        let generation = self.revision()?;
+        let result = (|| {
+            let view = self.recover_held_marked(&mut mark)?;
+            if !crate::root::may_rotate(view.stamp().generation, &view.pairs) {
+                return Err(Error::AmbiguousRoots);
+            }
+            let mut catalog = view.catalog;
+            let Some(Dataset::Volume(v)) = catalog.get_mut(&id.0) else {
+                return Err(Error::VolumeNotFound);
+            };
+            let mut changes = VolumeChanges::default();
+            for (at, data) in writes {
+                let end = range(v.capacity, at, data.len())?;
+                changes.apply(
+                    v,
+                    at,
+                    end,
+                    VolumeUpdate::Write(data),
+                    |p| self.member.reader().read_frame(p),
+                )?;
+            }
+            let span = changes.dirty.ok_or(Error::InvalidVolumeIntent)?;
+            let map = MapEdit::plan(v, changes.staged.keys().copied(), span);
+            let frames = changes.staged.len() + map.frames() + 2;
+            Ok((
+                PoolEdit {
+                    catalog,
+                    generation,
+                    retained: Some(mark),
+                },
+                changes.staged,
+                map,
+                frames,
+            ))
+        })();
+        result.inspect_err(|_| self.member.fence())
+    }
+
+    fn checkpoint_intents(&mut self) -> Result<(), Error> {
+        let Some(batch) = self.intent.take() else {
+            return Ok(());
+        };
+        let result = (|| {
+            let (mut edit, staged, map, frames) = self.intent_edit(
+                batch.dataset,
+                batch.writes.iter().map(|w| (w.offset, w.bytes.as_slice())),
+            )?;
+            if self.member.head.map(|h| h.0) != Some(batch.base) || !self.member.can_batch(frames) {
+                return Err(Error::InvalidVolumeIntent);
+            }
+            let mark = edit.retained.take().ok_or(Error::InvalidVolumeIntent)?;
+            // The live owner already reserved this checkpoint. Cold recovery
+            // rederives the grant from the verified graph, with no inherited pins.
+            if matches!(self.reserve(frames as u64), Err(Error::NoSpace)) && self.pressure.is_none()
+            {
+                let mut scan = slot_pressure::SlotScan::capture(self, mark, frames)?;
+                while !scan.complete() {
+                    scan.advance();
+                }
+                scan.install(self)?;
+                self.reserve(frames as u64)?;
+            } else {
+                self.reserve_block_write(frames as u64, Some(mark))?;
+            }
+            let g = edit.generation;
+            self.publish_volume_edit(edit, batch.dataset, staged, map, frames, g)?;
+            Ok(())
+        })();
+        result.inspect_err(|_| self.member.fence())
+    }
+
+    fn log_volume_write(&mut self, id: DatasetId, at: u64, data: &[u8]) -> Result<(), Error> {
+        if self.format() != crate::MemberFormat::Replayable
+            || data.len() != volume_intent::WRITE_BYTES
+            || at % volume_intent::WRITE_BYTES as u64 != 0
+            || !self.member.can_batch(1)
+        {
+            return self
+                .update_volume(
+                    id,
+                    at,
+                    VolumeUpdate::Write(data),
+                    Self::reserve_block_write,
+                )
+                .map(|_| ());
+        }
+        let capacity = mount_selection::volume(&self.catalog, id)?.capacity;
+        range(capacity, at, data.len())?;
+        loop {
+            if self
+                .intent
+                .as_ref()
+                .is_some_and(|b| b.dataset != id || b.writes.len() >= volume_intent::LIMIT)
+            {
+                self.checkpoint_intents()?;
+            }
+            let mut prior = self.intent.take();
+            let writes = prior
+                .iter()
+                .flat_map(|b| b.writes.iter())
+                .map(|w| (w.offset, w.bytes.as_slice()));
+            let (mut edit, _, _, frames) =
+                self.intent_edit(id, writes.chain(std::iter::once((at, data))))?;
+            if !self.member.can_batch(frames) {
+                self.intent = prior;
+                return self
+                    .update_volume(
+                        id,
+                        at,
+                        VolumeUpdate::Write(data),
+                        Self::reserve_block_write,
+                    )
+                    .map(|_| ());
+            }
+            match self.reserve_block_write(frames as u64, edit.retained.take()) {
+                Err(Error::NoSpace) if prior.is_some() => {
+                    self.intent = prior;
+                    self.checkpoint_intents()?;
+                    continue;
+                }
+                Err(error) => {
+                    self.intent = prior;
+                    return Err(error);
+                }
+                Ok(()) => (),
+            }
+            let base = self.member.head.ok_or(Error::NoPublishedRoot)?.0;
+            let batch = prior.get_or_insert_with(|| volume_intent::Batch::new(base, id));
+            if batch.base != base {
+                self.member.fence();
+                return Err(Error::InvalidVolumeIntent);
+            }
+            batch
+                .append(
+                    self.member.reader(),
+                    volume_intent::Write {
+                        offset: at,
+                        bytes: data.try_into().unwrap(),
+                    },
+                )
+                .inspect_err(|_| self.member.fence())?;
+            self.intent = prior;
+            return Ok(());
+        }
+    }
+
+    fn publish_volume_edit(
+        &mut self,
+        mut edit: PoolEdit,
+        id: DatasetId,
+        updates: BTreeMap<u64, Vec<u8>>,
+        map: MapEdit,
+        frames: usize,
+        g: NonZeroU64,
+    ) -> Result<RootStamp, Error> {
+        let Some(Dataset::Volume(v)) = edit.catalog.get_mut(&id.0) else {
+            return Err(Error::VolumeNotFound);
+        };
         let pool = self.member.member.identity.pool;
         let layout = self.member.member.layout;
         let lifecycle = self.member.head.expect("initialized pool").1.lifecycle;
@@ -1449,6 +1624,90 @@ impl LocalPool {
         }
         map.persist(v, id, g, |k, bytes| self.member.persist_frame(k, bytes))?;
         self.commit(edit)
+    }
+}
+
+#[derive(Default)]
+struct VolumeChanges {
+    staged: BTreeMap<u64, Vec<u8>>,
+    removed: bool,
+    dirty: Option<std::ops::RangeInclusive<u64>>,
+}
+impl VolumeChanges {
+    fn apply(
+        &mut self,
+        v: &mut Volume,
+        offset: u64,
+        end: u64,
+        update: VolumeUpdate<'_>,
+        mut read: impl FnMut(&FramePlacement) -> Result<Vec<u8>, Error>,
+    ) -> Result<(), Error> {
+        let first = offset / CHUNK;
+        let last = (end - 1) / CHUNK;
+        self.dirty = Some(match self.dirty.take() {
+            Some(r) => first.min(*r.start())..=last.max(*r.end()),
+            None => first..=last,
+        });
+        let zero_write = matches!(update, VolumeUpdate::Zero(_));
+        // Keep verified placements in this private map until their replacement
+        // is known. A carried placement still counts against the row limit.
+        enum Change {
+            Hole,
+            Carry,
+            Stage,
+        }
+        let mut pos = offset;
+        for ord in first..=last {
+            let placement = v.chunks.get(&ord);
+            let staged = self.staged.contains_key(&ord);
+            let present = placement.is_some() || staged;
+            let mut bytes = if let Some(bytes) = self.staged.remove(&ord) {
+                bytes
+            } else if let Some(p) = placement {
+                read(p)?
+            } else {
+                vec![0; chunk_len(v.capacity, ord)?]
+            };
+            let within = (pos % CHUNK) as usize;
+            let take = (bytes.len() - within).min((end - pos) as usize);
+            let i = (pos - offset) as usize;
+            let window = &mut bytes[within..within + take];
+            let same = match update {
+                VolumeUpdate::Write(data) => {
+                    let input = &data[i..i + take];
+                    let same = window == input;
+                    if !same {
+                        window.copy_from_slice(input);
+                    }
+                    same
+                }
+                VolumeUpdate::Zero(_) | VolumeUpdate::Discard(_) => {
+                    let same = window.iter().all(|&b| b == 0);
+                    if !same {
+                        window.fill(0);
+                    }
+                    same
+                }
+            };
+            pos += take as u64;
+            let nonzero = include!("sparse_store.inc");
+            let keep_mapping = include!("zero_mapping.inc");
+            match include!("chunk_change.inc") {
+                Change::Carry => {
+                    if staged {
+                        self.staged.insert(ord, bytes);
+                    }
+                }
+                Change::Hole => {
+                    self.removed |= staged || v.chunks.remove(&ord).is_some();
+                }
+                Change::Stage => {
+                    v.chunks.remove(&ord);
+                    self.staged.insert(ord, bytes);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1743,7 +2002,14 @@ impl AttachedVolume {
             })
         })();
         match result {
-            Ok(bytes) => Ok(std::ops::ControlFlow::Continue(bytes)),
+            Ok(mut bytes) => {
+                if let Some(intent) = &self.owner.intent {
+                    if intent.dataset == self.id {
+                        intent.overlay(offset, &mut bytes);
+                    }
+                }
+                Ok(std::ops::ControlFlow::Continue(bytes))
+            }
             Err(Stop::Pending(probe)) => Ok(std::ops::ControlFlow::Break(probe)),
             Err(Stop::Storage(e)) => {
                 self.owner.member.fence();
@@ -1762,6 +2028,10 @@ impl AttachedVolume {
             VolumeUpdate::Write(data),
             LocalPool::reserve_block_write,
         )
+    }
+    /// Complete a stable block write without fabricating a checkpoint stamp.
+    pub fn complete_block_write(&mut self, offset: u64, data: &[u8]) -> Result<(), Error> {
+        self.owner.log_volume_write(self.id, offset, data)
     }
     /// Write zeroes without turning a mapped chunk into a hole. Already absent
     /// chunks stay absent; as with an ordinary write, a nonempty request commits.
@@ -1782,6 +2052,7 @@ impl AttachedVolume {
         )
     }
     pub fn flush(&mut self) -> Result<RootStamp, Error> {
+        self.owner.checkpoint_intents()?;
         let (id, capacity) = (self.id, self.capacity);
         self.owner
             .member
