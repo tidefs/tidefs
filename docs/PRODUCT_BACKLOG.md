@@ -400,6 +400,9 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused `DegradedReadResolver` from
+`tidefs-quorum-write-runtime`. Keep the coordinator's `DegradedReadProtocol`.
+
 Removed the unused `PoolAddVdev` prototype and its tests from `tidefs-pool-scan`.
 Pool device management and label handling are unchanged. The existing
 `explicit_blake3_validation_passes` failure still needs investigation.
