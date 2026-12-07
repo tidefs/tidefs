@@ -2244,6 +2244,116 @@ fn mounted_retirement_omits_unlinked_payload_but_preserves_snapshot() {
     fs::remove_dir_all(work).unwrap();
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_reuse_with_snapshot_without_export() {
+    use std::os::unix::fs::FileExt;
+    use std::os::unix::process::ExitStatusExt;
+
+    const MIB: usize = 1 << 20;
+    const CAPACITY: usize = 64 * MIB;
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "online-reuse");
+    File::options()
+        .write(true)
+        .open(&pool.member)
+        .unwrap()
+        .set_len(CAPACITY as u64)
+        .unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let snapshot = format!("{}/root@saved", pool.name);
+    let guard = pool.mount.join("guard");
+    let victim = pool.mount.join("working");
+    let mut rng = 0xb55a_a51e_b451_0eff_u64;
+    let mut bytes = vec![0_u8; MIB];
+    let mut write = |path: &Path| {
+        for chunk in bytes.chunks_exact_mut(8) {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            chunk.copy_from_slice(&rng.to_le_bytes());
+        }
+        fs::write(path, &bytes).unwrap();
+        File::open(path).unwrap().sync_all().unwrap();
+        bytes.clone()
+    };
+    let root = File::open(&pool.mount).unwrap();
+    let guard_bytes = write(&guard);
+    root.sync_all().unwrap();
+    success(
+        ctl()
+            .args(["snapshot", "create", &snapshot])
+            .output()
+            .unwrap(),
+    );
+
+    // Incompressible data, always one live scratch file. The on-disk selector
+    // epoch is a second observation; advancing only logical offsets cannot pass.
+    let media = File::open(&pool.member).unwrap();
+    let selector = || -> (u64, u64) {
+        let mut bytes = [0; 24];
+        // The raw member layout has two fixed selector sectors.
+        [274_432, 278_528]
+            .into_iter()
+            .filter_map(|offset| {
+                media.read_exact_at(&mut bytes, offset).unwrap();
+                (&bytes[..8] == b"TFRAWSEL").then(|| {
+                    (
+                        u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
+                        u64::from_le_bytes(bytes[16..].try_into().unwrap()),
+                    )
+                })
+            })
+            .max()
+            .unwrap_or_default()
+    };
+    let mut last = Vec::new();
+    let mut prior = selector();
+    let mut reused = false;
+    for i in 0..(3 * CAPACITY / MIB) {
+        if i != 0 {
+            fs::remove_file(&victim).unwrap();
+            root.sync_all().unwrap();
+        }
+        let current = selector();
+        if current.0 > prior.0 {
+            reused |= current.1 < prior.1;
+            prior = current;
+        }
+        eprintln!("mounted reuse before write {i}: raw selector {current:?}");
+        last = write(&victim);
+        root.sync_all().unwrap();
+        // Give the ordinary bounded idle maintainer a quiescent owner.
+        thread::sleep(Duration::from_millis(1150));
+    }
+    assert!(reused, "no checkpoint reused an earlier descriptor range");
+    drop(root);
+    let mut owner = pool.child.take().unwrap();
+    owner.kill().unwrap();
+    assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
+    success(Command::new("umount").arg(&pool.mount).output().unwrap());
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(&victim).unwrap(), last);
+    assert_eq!(fs::read(&guard).unwrap(), guard_bytes);
+    let output = work.path().join("extract");
+    success(
+        ctl()
+            .args([
+                "snapshot",
+                "extract",
+                &format!("{}@saved", pool.name),
+                "guard",
+                "-o",
+            ])
+            .arg(&output)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fs::read(output).unwrap(), guard_bytes);
+    pool.export();
+}
+
 #[cfg(feature = "block-volume")]
 #[path = "local_operator_lifecycle/shared_space.rs"]
 mod shared_space;
