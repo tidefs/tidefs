@@ -614,7 +614,7 @@ pub(crate) use crate::inode_authority::DatasetInodeAuthority;
 use crate::inode_cache::*;
 // Intent-log sync write latency module (types used via glob re-export)
 // Intent-log sync write latency module (re-exported for future use)
-use crate::admission::{LocalAdmissionPermit, LocalWriteAdmission};
+use crate::admission::{LocalAdmissionError, LocalAdmissionPermit, LocalWriteAdmission};
 use crate::capacity_authority::{
     CapacityReservationHandle, CapacityStatfs, DatasetCapacityProjection, DatasetCapacitySnapshot,
 };
@@ -6383,6 +6383,42 @@ impl PoolDatasetOwner {
         }
     }
 
+    /// Admit a short-lived namespace mutation before recording its intent.
+    /// A saturated own deferred group can release its dirty permits through
+    /// the normal root commit. Do not roll back earlier accepted writes if
+    /// that commit fails; the new namespace mutation has not started yet.
+    fn admit_namespace_mutation(&mut self) -> Result<LocalAdmissionPermit> {
+        match self
+            .filesystem
+            .write_admission
+            .try_admit_metadata_mutation()
+        {
+            Err(LocalAdmissionError::PermitHardCap { .. })
+                if !self.filesystem.in_transaction
+                    && !self.filesystem.pending_permits.is_empty() =>
+            {
+                self.do_commit()?;
+                Ok(self
+                    .filesystem
+                    .write_admission
+                    .try_admit_metadata_mutation()?)
+            }
+            result => Ok(result?),
+        }
+    }
+
+    fn begin_namespace_mutation(
+        &mut self,
+        operation: &'static str,
+        permit: &mut Option<LocalAdmissionPermit>,
+    ) -> Result<()> {
+        if let Err(error) = self.begin_mutation(operation) {
+            self.release_optional_metadata_admission_permit(permit.take())?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn release_metadata_admission_permit(&mut self, permit: LocalAdmissionPermit) -> Result<()> {
         self.filesystem
             .write_admission
@@ -6444,12 +6480,11 @@ impl PoolDatasetOwner {
         }
         self.ensure_inode_capacity_for_new_inode()?;
 
-        let mut orphan_md_permit = Some(
-            self.filesystem
-                .write_admission
-                .try_admit_metadata_mutation()?,
-        );
-        self.begin_mutation("create unnamed mounted regular file")?;
+        let mut orphan_md_permit = Some(self.admit_namespace_mutation()?);
+        self.begin_namespace_mutation(
+            "create unnamed mounted regular file",
+            &mut orphan_md_permit,
+        )?;
         if !self.filesystem.state.inodes.contains_key(&parent_id) {
             let release_result =
                 self.release_optional_metadata_admission_permit(orphan_md_permit.take());
@@ -12961,17 +12996,13 @@ impl PoolDatasetOwner {
         let mut orphan_md_permit = if was_multilinked {
             None
         } else {
-            Some(
-                self.filesystem
-                    .write_admission
-                    .try_admit_metadata_mutation()?,
-            )
+            Some(self.admit_namespace_mutation()?)
         };
 
-        self.begin_mutation("unlink namespace child")?; // was: let previous_state = self.filesystem.state.clone()
-                                                        // Accumulate space delta for unlink only when this removes the last link.
-                                                        // File size can include sparse holes; only data extents release logical
-                                                        // bytes, while unwritten extents release reservation bytes.
+        self.begin_namespace_mutation("unlink namespace child", &mut orphan_md_permit)?;
+        // Accumulate space delta for unlink only when this removes the last link.
+        // File size can include sparse holes; only data extents release logical
+        // bytes, while unwritten extents release reservation bytes.
         if !was_multilinked && !retain_last_link_inode && record.size > 0 {
             let (data_bytes, reserved_bytes) =
                 self.accounted_extent_bytes(entry.inode_id, 0, record.size);
@@ -13376,6 +13407,8 @@ impl PoolDatasetOwner {
         }
 
         check_crash_hook(CrashInjectionPoint::OpRenameAfterResolve);
+        // A cap-triggered commit must not publish the upcoming rename intent.
+        let mut rename_md_permit = Some(self.admit_namespace_mutation()?);
         // ── Intent-log: record rename before mutation for crash recovery ──
         let _ = self.filesystem.intent_log_buffer.as_ref().map(|buf| {
             let _frame = buf.append(
@@ -13400,16 +13433,7 @@ impl PoolDatasetOwner {
             crate::namespace::rename::acquire_lock_order(old_parent_id, new_parent_id);
         // ── Steps 3-5: Mutation + commit ───────────────────────────
 
-        // Acquire a metadata-mutation admission permit before the rename
-        // mutation, but keep it separate from dirty-write pending permits:
-        // dirty permits survive until SYNC, while this slot-only metadata
-        // permit is released when this mutation finishes or rolls back.
-        let mut rename_md_permit = Some(
-            self.filesystem
-                .write_admission
-                .try_admit_metadata_mutation()?,
-        );
-        self.begin_mutation("rename namespace entry")?;
+        self.begin_namespace_mutation("rename namespace entry", &mut rename_md_permit)?;
         // Re-verify both parents exist after lock acquisition.
         if !self.filesystem.state.inodes.contains_key(&old_parent_id)
             || !self.filesystem.state.inodes.contains_key(&new_parent_id)
@@ -17992,6 +18016,78 @@ mod mutation_reopen_fence_tests {
             b"durable close"
         );
         assert!(reopened.lookup("/late.txt").is_err());
+    }
+
+    #[test]
+    fn namespace_admission_drains_only_owned_deferred_work() {
+        let root = tempfile::tempdir().unwrap();
+        let mut fs = LocalFileSystem::open(root.path()).unwrap();
+        let target = fs.create_file("/placeholder", 0).unwrap().inode_id;
+        let dirty = fs
+            .create_file("/dirty", DEFAULT_FILE_PERMISSIONS)
+            .unwrap()
+            .inode_id;
+        fs.fsync_all().unwrap();
+        fs.set_auto_commit(false).unwrap();
+        fs.filesystem.write_admission = LocalWriteAdmission::new(
+            crate::admission::LocalAdmissionConfig::new(1 << 20, 128, 128, 1),
+        )
+        .unwrap();
+        let before = fs.selected_committed_root_summary().unwrap();
+        // If there is no own pending group, a filled ledger cannot be drained.
+        let foreign_to_group = fs.admit_namespace_mutation().unwrap();
+        assert!(matches!(
+            fs.unlink("/placeholder"),
+            Err(FileSystemError::DirtyAdmissionRejected { .. })
+        ));
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), before);
+        fs.release_metadata_admission_permit(foreign_to_group)
+            .unwrap();
+
+        fs.begin_transaction().unwrap();
+        fs.write_file("/dirty", 0, b"explicit transaction").unwrap();
+        assert_eq!(fs.filesystem.pending_permits.len(), 1);
+        assert!(matches!(
+            fs.unlink("/placeholder"),
+            Err(FileSystemError::DirtyAdmissionRejected { .. })
+        ));
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), before);
+        assert_eq!(fs.lookup("/placeholder").unwrap(), target);
+        fs.rollback_transaction().unwrap();
+        assert!(fs.filesystem.pending_permits.is_empty());
+
+        let payload = vec![0x4d; 4096];
+        fs.set_write_buffer_flush_threshold_bytes(1 << 20).unwrap();
+        fs.write_file("/dirty", 0, &payload).unwrap();
+        assert_eq!(fs.filesystem.pending_permits.len(), 1);
+        fs.store.pool_mut().set_low_watermark_bytes(u64::MAX);
+        assert!(matches!(
+            fs.unlink("/placeholder"),
+            Err(FileSystemError::Store(StoreError::NoSpace))
+        ));
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), before);
+        assert_eq!(fs.lookup("/placeholder").unwrap(), target);
+        assert_eq!(fs.inode(target).unwrap().nlink, 1);
+        assert_eq!(fs.read_file("/dirty").unwrap(), payload);
+        assert!(fs.filesystem.pending_permits.contains_key(&dirty));
+
+        fs.store.pool_mut().set_low_watermark_bytes(0);
+        fs.unlink("/placeholder").unwrap();
+        assert!(matches!(
+            fs.lookup("/placeholder"),
+            Err(FileSystemError::NotFound { .. })
+        ));
+        assert!(fs.filesystem.pending_permits.is_empty());
+        assert_eq!(fs.filesystem.write_admission.usage().outstanding_permits, 0);
+        assert_ne!(fs.selected_committed_root_summary().unwrap(), before);
+        fs.close_mounted().unwrap();
+        drop(fs);
+        let fs = LocalFileSystem::open(root.path()).unwrap();
+        assert_eq!(fs.read_file("/dirty").unwrap(), payload);
+        assert!(matches!(
+            fs.lookup("/placeholder"),
+            Err(FileSystemError::NotFound { .. })
+        ));
     }
 
     #[test]

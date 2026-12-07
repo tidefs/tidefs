@@ -109,15 +109,19 @@ preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
 flush, or physical reuse.
 
-**Taken — session eight:** make mounted orphan-producing namespace operations
-progress when this filesystem’s own dirty writes fill its admission permits.
-The 32,768-file Linux 7.0 archive slice failed twice: tar reached its delayed
-symlink pass, then two mode-zero orphan-producing unlinks returned `EIO` at
-2,048/2,048 permits. A 16,384-file slice recovered all 17,314 paths after
-owner kill and clean reopen, but extraction plus explicit fsync took 102.32 s
-versus 2.90 s on comparable OpenZFS storage. Keep the 600-second full-unpack
-gate. Reuse the deferred group’s existing publication boundary; do not raise
-caps, split an explicit transaction, or change shared Pool admission.
+The 32,768-file Linux 7.0 archive slice exposed two delayed tar symlink
+replacements that returned `EIO` while unlinking mode-zero placeholders at
+2,048/2,048 dirty permits. Namespace admission now commits its own existing
+deferred group and retries once before starting the namespace mutation. The
+cap, explicit transactions, and shared Pool admission are unchanged. The
+mounted regression reproduces the failure after 2,048 ordinary closes on
+the old build and recovers the exact acknowledged bytes and symlink twice
+after owner kill on the fix.
+
+A 16,384-file slice recovered all 17,314 paths after owner kill and clean
+reopen, but extraction plus explicit fsync took 102.32 s versus 2.90 s on
+comparable OpenZFS storage. Keep the 600-second full-unpack gate. The source
+archive performance acceptance remains open.
 
 The mounted filesystem now validates the successor manifest and changed
 metadata against the exact bytes supplied to the Pool batch. The Pool still
