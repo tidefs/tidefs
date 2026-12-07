@@ -117,9 +117,9 @@ voter and holder launch path and this recovery gate. Do not count the
 separate development carrier checks below as the installed workload.
 
 **Taken — session nine:** reduce durable clustered 4 KiB write cost in the
-voter journal and its canonical member storage. Preserve the committed prefix
-and exact acknowledged data across interruption. This does not cover voter
-network scheduling, writer reads, or ordinary Pool extent reuse.
+delegated Linux queue and the voter journal. Preserve the committed prefix and
+exact acknowledged data across interruption. This does not cover voter network
+scheduling, writer reads, or ordinary Pool extent reuse.
 
 Candidate `fcfa7a5d` used a 64 MiB volume on five separate Linux guest
 kernels. The writer returned cleanly after 1,024 distinct direct, synchronous
