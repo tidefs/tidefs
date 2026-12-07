@@ -273,6 +273,11 @@ median write plus file and directory sync was 3.99 s before and 3.53 s after
 and activation evidence, not an OpenZFS or general speed claim. The member
 read, durability barrier, and publication still wait in order.
 
+**Taken — mounted scrub execution (snajpagent):** batch the ordinary
+live `pool scrub` scan over independently verifiable plain chunks on a
+single raw member. Keep report ordering and the existing diagnostic
+fallback. No change to snapshot scrub or repair publication authority.
+
 **Taken — mounted independent read progress (snajpagent):** reproduce an
 unrelated cold read blocked by a held ordinary local FUSE write barrier,
 then take the exact read-selection and reply path out of that dependency.
