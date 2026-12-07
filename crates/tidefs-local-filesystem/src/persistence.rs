@@ -390,8 +390,10 @@ fn load_authenticated_runtime_manifest(
     Ok(manifest)
 }
 
-fn validate_prepared_runtime_successor(
-    pool: &Pool,
+// Check exactly the bytes to be submitted, not arbitrary pre-existing objects.
+// Pool batch success then proves exact receipt-backed readback of this batch.
+fn validate_staged_runtime_successor(
+    batch: &PoolTransactionMetadataBatch<'_>,
     dataset_id: DatasetId,
     root: &RootCommitRecord,
     root_authentication_key: RootAuthenticationKey,
@@ -400,20 +402,21 @@ fn validate_prepared_runtime_successor(
     let authentication = validate_root_authentication_record(root, root_authentication_key)?;
     let keyspace = FilesystemObjectKeyspace::new(dataset_id);
 
-    let superblock_bytes =
-        get_pool_transaction_metadata(pool, keyspace.transaction_superblock(root.transaction_id))?
-            .ok_or(FileSystemError::CorruptState {
-                reason: "prepared filesystem transaction superblock is missing",
-            })?;
-    if checksum64(&superblock_bytes) != root.superblock_checksum
-        || root_authentication_digest(ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN, &superblock_bytes)
+    let superblock_bytes = batch
+        .pending
+        .get(&keyspace.transaction_superblock(root.transaction_id))
+        .ok_or(FileSystemError::CorruptState {
+            reason: "staged filesystem transaction superblock is missing",
+        })?;
+    if checksum64(superblock_bytes) != root.superblock_checksum
+        || root_authentication_digest(ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN, superblock_bytes)
             != authentication.superblock_digest
     {
         return Err(FileSystemError::CorruptState {
             reason: "prepared filesystem transaction superblock failed root authentication",
         });
     }
-    let superblock = decode_superblock(&superblock_bytes)?;
+    let superblock = decode_superblock(superblock_bytes)?;
     if superblock.generation != root.generation
         || superblock.next_inode_id != root.next_inode_id
         || superblock.inode_count != root.inode_count
@@ -423,14 +426,21 @@ fn validate_prepared_runtime_successor(
         });
     }
 
-    let manifest_bytes = get_pool_transaction_manifest_payload(
-        pool,
-        keyspace.transaction_manifest(root.transaction_id),
-        root,
-    )?
-    .ok_or(FileSystemError::CorruptState {
-        reason: "prepared filesystem transaction manifest is missing",
-    })?;
+    let manifest_key = keyspace.transaction_manifest(root.transaction_id);
+    let manifest_bytes =
+        batch
+            .pending
+            .get(&manifest_key)
+            .cloned()
+            .ok_or(FileSystemError::CorruptState {
+                reason: "staged filesystem transaction manifest is missing",
+            })?;
+    let manifest_bytes = read_transaction_manifest_payload(
+        manifest_key,
+        manifest_bytes,
+        Some(root.manifest_entry_count),
+        |key| Ok(batch.pending.get(&key).cloned()),
+    )?;
     if checksum64(&manifest_bytes) != root.manifest_checksum
         || root_authentication_digest(ROOT_AUTHENTICATION_MANIFEST_DOMAIN, &manifest_bytes)
             != authentication.manifest_digest
@@ -472,12 +482,14 @@ fn validate_prepared_runtime_successor(
             | TransactionManifestObjectRole::TransactionDirectory
             | TransactionManifestObjectRole::TransactionSnapshotCatalogEntry
             | TransactionManifestObjectRole::TransactionExtentMap => {
-                let bytes = get_pool_transaction_metadata(pool, entry.object_key)?.ok_or(
-                    FileSystemError::CorruptState {
-                        reason: "prepared manifest metadata entry is missing",
-                    },
-                )?;
-                if checksum64(&bytes) != entry.checksum {
+                let bytes =
+                    batch
+                        .pending
+                        .get(&entry.object_key)
+                        .ok_or(FileSystemError::CorruptState {
+                            reason: "staged manifest metadata entry is missing",
+                        })?;
+                if checksum64(bytes) != entry.checksum {
                     return Err(FileSystemError::CorruptState {
                         reason: "prepared manifest metadata entry checksum mismatch",
                     });
@@ -618,20 +630,17 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     let source_dataset_id = state.dataset_id();
     let prior_manifest =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
-    let signed = prepare_state_with_pool_at_transaction_inner(
-        runtime.pool_mut(),
-        state,
-        identity,
-        root_authentication_key,
-        Some(&prior_manifest),
-    )?;
-    let successor_manifest = validate_prepared_runtime_successor(
-        runtime.pool(),
-        source_dataset_id,
-        &signed,
-        root_authentication_key,
-        &prior_manifest,
-    )?;
+    let PreparedFilesystemTransaction { signed, manifest } =
+        prepare_state_with_pool_at_transaction_inner(
+            runtime.pool_mut(),
+            state,
+            identity,
+            root_authentication_key,
+            Some(&prior_manifest),
+        )?;
+    let successor_manifest = manifest.ok_or(FileSystemError::CorruptState {
+        reason: "mounted successor was sealed without a validated manifest",
+    })?;
     let (inode_write_ids, directory_write_ids) = current_transaction_metadata_writes(
         state,
         &successor_manifest,
@@ -718,6 +727,7 @@ pub(crate) fn prepare_state_with_pool_at_transaction(
         root_authentication_key,
         None,
     )
+    .map(|prepared| prepared.signed)
 }
 
 /// Prepare a new snapshot source without using an occupied transaction.
@@ -734,6 +744,14 @@ pub(crate) fn prepare_vacant_snapshot_transaction(
         root_authentication_key,
         None,
     )
+    .map(|prepared| prepared.signed)
+}
+
+// Only constructed after the exact staged batch was sealed by the Pool.
+// A cold caller without an authenticated predecessor needs only its signed root.
+struct PreparedFilesystemTransaction {
+    signed: RootCommitRecord,
+    manifest: Option<TransactionManifestRecord>,
 }
 
 fn prepare_state_with_pool_at_transaction_inner(
@@ -742,7 +760,7 @@ fn prepare_state_with_pool_at_transaction_inner(
     identity: TransactionIdentity,
     root_authentication_key: RootAuthenticationKey,
     prior_manifest: Option<&TransactionManifestRecord>,
-) -> Result<RootCommitRecord> {
+) -> Result<PreparedFilesystemTransaction> {
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
     let (mut transaction_id, stride) = match identity {
         TransactionIdentity::Exact(id) => (id, None),
@@ -786,8 +804,20 @@ fn prepare_state_with_pool_at_transaction_inner(
                 continue;
             }
         }
+        let signed = sign_root_commit(&root, root_authentication_key)?;
+        let manifest = prior_manifest
+            .map(|prior| {
+                validate_staged_runtime_successor(
+                    &batch,
+                    state.dataset_id(),
+                    &signed,
+                    root_authentication_key,
+                    prior,
+                )
+            })
+            .transpose()?;
         batch.finish()?;
-        return sign_root_commit(&root, root_authentication_key);
+        return Ok(PreparedFilesystemTransaction { signed, manifest });
     }
 }
 
@@ -1551,6 +1581,91 @@ mod prior_manifest_tests {
     }
 
     #[test]
+    fn staged_successor_requires_exact_batch_objects_without_falling_back_to_disk() {
+        use tidefs_local_object_store::{
+            DeviceBacking, DeviceClass, DeviceConfig, DeviceKind, PoolConfig, PoolProperties,
+            StoreOptions,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let mut pool = Pool::create(
+            PoolConfig {
+                name: "staged-successor".into(),
+                root_path: dir.path().to_path_buf(),
+                devices: vec![DeviceConfig {
+                    path: data.clone(),
+                    backing: DeviceBacking::DirectoryObjectStoreCompat,
+                    media_class: Default::default(),
+                    class: DeviceClass::Data,
+                    kind: DeviceKind::Single { path: data },
+                    encryption: None,
+                    compression: None,
+                }],
+            },
+            PoolProperties::default(),
+            &StoreOptions::test_fast(),
+        )
+        .unwrap();
+        let state = crate::recovery::initial_state();
+        let keyspace = FilesystemObjectKeyspace::new(state.dataset_id());
+        let auth = RootAuthenticationKey::demo_key();
+        let transaction_id = 8;
+        let mut batch = PoolTransactionMetadataBatch::new(&mut pool);
+        let root = persist_transaction_objects_with_precomputed_content(
+            &mut batch,
+            &state,
+            transaction_id,
+            &BTreeMap::new(),
+            keyspace,
+            None,
+        )
+        .unwrap();
+        let signed = sign_root_commit(&root, auth).unwrap();
+        let prior = TransactionManifestRecord {
+            transaction_id: 7,
+            generation: 1,
+            entries: Vec::new(),
+        };
+        let manifest =
+            validate_staged_runtime_successor(&batch, state.dataset_id(), &signed, auth, &prior)
+                .unwrap();
+        let key = manifest
+            .entries
+            .iter()
+            .find(|e| e.role == TransactionManifestObjectRole::TransactionInode)
+            .unwrap()
+            .object_key;
+        let exact = batch.pending.remove(&key).unwrap();
+        batch
+            .pool
+            .put_prepublication_metadata_batch(&[(key, exact.clone())])
+            .unwrap();
+        assert_eq!(
+            get_pool_transaction_metadata(batch.pool, key)
+                .unwrap()
+                .as_deref(),
+            Some(exact.as_slice())
+        );
+        assert!(matches!(
+            validate_staged_runtime_successor(&batch, state.dataset_id(), &signed, auth, &prior),
+            Err(FileSystemError::CorruptState {
+                reason: "staged manifest metadata entry is missing"
+            })
+        ));
+        batch.pending.insert(key, b"different bytes".to_vec());
+        assert!(matches!(
+            validate_staged_runtime_successor(&batch, state.dataset_id(), &signed, auth, &prior),
+            Err(FileSystemError::CorruptState {
+                reason: "prepared manifest metadata entry checksum mismatch"
+            })
+        ));
+        batch.pending.insert(key, exact);
+        validate_staged_runtime_successor(&batch, state.dataset_id(), &signed, auth, &prior)
+            .unwrap();
+        batch.finish().unwrap();
+    }
+
+    #[test]
     fn lifecycle_transaction_identity_preserves_occupied_keys_and_advances_ring() {
         use tidefs_local_object_store::{
             DeviceBacking, DeviceClass, DeviceConfig, DeviceKind, PoolConfig, PoolProperties,
@@ -1595,7 +1710,8 @@ mod prior_manifest_tests {
             auth,
             None,
         )
-        .unwrap();
+        .unwrap()
+        .signed;
         assert_eq!(root.transaction_id, first + FILESYSTEM_ROOT_SLOT_COUNT);
         assert_eq!(root.slot, root_slot_for_transaction(first));
         assert_eq!(

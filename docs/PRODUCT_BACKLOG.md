@@ -93,13 +93,21 @@ boundaries so a burst of small closes does not require one device barrier per
 file. Keep dirty data visible and ordered, surface writeback failures, and
 preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
-flush, or physical reuse. Also reduce redundant authenticated filesystem
-object lookups during healthy pressure commits. Use the existing exact Pool
-batch readback for the filesystem successor manifest and its staged metadata;
-keep independent cold verification and the existing publication barrier. This
-overlaps session four’s staged metadata readback in #2733. Qualify one combined
-change here; do not add a second receipt path. This is not generic Pool root
-publication, cold import, or the named-volume path.
+flush, or physical reuse.
+
+The mounted filesystem now validates the successor manifest and changed
+metadata against the exact bytes supplied to the Pool batch. The Pool still
+syncs and reads those bytes back before root publication; cold recovery still
+validates independently. In alternating releases built from the same parent,
+a traced 64-file FUSE directory fsync used 1,536 member reads instead of
+2,856, with unchanged write and sync call counts. The patched stock runtime
+verified the 4,096-file archive slice twice after owner loss and once after
+clean reopen. This is not cross-close batching or archive-scale parity.
+
+The legacy development-store crash matrix fails its first, no-crash row on
+the unchanged `0944e4d8` parent as well as the successor change. Repair the
+matrix path without widening its allowed recovery outcomes. This was separate
+from the ordinary mounted owner-cut check above.
 
 Live batch reservations now extend the receipt ceiling through the same sync
 and exact marker readback used by immediate writes, without scanning the
