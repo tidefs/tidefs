@@ -980,8 +980,8 @@ Pool format, voter provisioning, writer attachment, or ordinary ublk reads.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused liveness-to-epoch dispatcher
-from `tidefs-membership-live`. Keep the live liveness and epoch paths.
+Removed the unused liveness-to-epoch dispatcher from `tidefs-membership-live`.
+The live liveness tracking, epoch coordination, and eviction paths are unchanged.
 
 Removed the mock-only liveness tracker from `tidefs-replica-health`.
 Authenticated probes, quorum checks, and repair-evidence tests are unchanged.

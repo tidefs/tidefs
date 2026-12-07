@@ -92,7 +92,6 @@ pub mod heartbeat;
 pub mod indirect_ping;
 pub mod lease_messages;
 pub mod liveness;
-pub mod liveness_trigger;
 pub mod membership_inbound_dispatch;
 pub mod membership_outbound_dispatch;
 pub mod peer_add_connector;
@@ -199,7 +198,6 @@ pub use lease_messages::{
     build_lease_revoke, build_lease_revoke_at, LeaseId, LeaseTerm,
 };
 pub use liveness::{LivenessConfig, LivenessTracker};
-pub use liveness_trigger::{LivenessTriggerConfig, LivenessTriggerDispatcher, TriggerOutcome};
 pub use membership_inbound_dispatch::{HandlerSet, MembershipInboundDispatch};
 pub use membership_outbound_dispatch::{
     BroadcastResult, MembershipOutboundDispatch, MembershipOutboundMessage, OutboundDispatchError,
