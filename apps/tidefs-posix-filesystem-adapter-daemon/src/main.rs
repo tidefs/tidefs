@@ -16,7 +16,6 @@ mod fuse_vfs_adapter;
 mod fusewire;
 mod handler_prelude;
 mod ingress;
-mod live_owner;
 mod lock_dispatch;
 mod maintenance;
 #[cfg(feature = "workload-telemetry")]
@@ -42,6 +41,9 @@ use std::env;
 #[cfg(feature = "receipt-demo")]
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
+
+// The mounted owner belongs to the library used by tidefsctl.
+use tidefs_posix_filesystem_adapter_daemon::live_owner;
 
 #[cfg(feature = "receipt-demo")]
 use crate::runtime::{
