@@ -1118,6 +1118,10 @@ ublk I/O and do not install an inline/TCP payload selector for canonical reads.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused in-memory epoch log in
+`tidefs-membership-epoch/src/persistence.rs`. Keep roster persistence and the
+transition journal.
+
 Removed the unused ublk descriptor handler from the daemon. The live queue,
 dispatch, and durability paths are unchanged.
 
