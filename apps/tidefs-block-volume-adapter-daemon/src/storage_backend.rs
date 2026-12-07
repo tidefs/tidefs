@@ -155,6 +155,11 @@ pub trait BlockVolumeStorageBackend {
     fn fresh_only_max_io(&self) -> Option<u32> {
         None
     }
+    /// Fresh ordinary Pool volumes accept contiguous requests up to the
+    /// existing device byte limit, independently of discard granularity.
+    fn accepts_whole_pool_requests(&self) -> bool {
+        false
+    }
     /// Every successful mutating request is already power-loss durable.
     /// A Linux write-through device needs no separate flush for those writes.
     fn writes_through(&self) -> bool {
@@ -777,6 +782,10 @@ impl PoolVolumeBackend {
 }
 
 impl BlockVolumeStorageBackend for PoolVolumeBackend {
+    fn accepts_whole_pool_requests(&self) -> bool {
+        self.clustered_authority.is_none()
+    }
+
     fn maintain_writer_authority(&mut self) -> Result<(), BackendError> {
         self.maintain_clustered_authority()
     }

@@ -689,13 +689,20 @@ fn run_ublk_data_queue_io_loop_impl(
                             if backend.writes_through() {
                                 parameter_report.params.basic.attrs &= !tidefs_ublk_abi::UBLK_ATTR_VOLATILE_CACHE;
                             }
-                            if let Some(bytes) = fixed {
+                            // Keep request geometry distinct from recovery mode. An ordinary
+                            // Pool accepts a whole edit under one capacity check; splitting
+                            // at discard or page boundaries can expose a refused write prefix.
+                            let transfer = fixed.or_else(|| {
+                                (!from_reconnect && backend.accepts_whole_pool_requests())
+                                    .then_some(add_dev_input.max_io_buf_bytes)
+                            });
+                            if let Some(bytes) = transfer {
                                 parameter_report.params.basic.max_sectors = bytes / 512;
                                 parameter_report.params.basic.chunk_sectors = 0;
                                 let discard = &mut parameter_report.params.discard;
                                 discard.max_discard_sectors =
                                     discard.max_discard_sectors.min(bytes / 512);
-                                // The fixed transfer limit can cap, but not enable, zeroing.
+                                // The transfer limit can cap, but not enable, zeroing.
                                 discard.max_write_zeroes_sectors =
                                     discard.max_write_zeroes_sectors.min(bytes / 512);
                                 parameter_report.params.seg.max_segment_size = bytes;
