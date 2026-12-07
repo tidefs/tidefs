@@ -806,6 +806,16 @@ reopened on the same members. A fresh Linux ublk successor verified all
 Keep the commit marker durable until the canonical Pool apply path can
 recover its exact committed position without it.
 
+## xfstests formal verification
+
+**Taken — session five, xfstests formal verification:** inventory the pinned
+upstream corpus and the actual FUSE and native row selectors. Track applicable,
+conditional and foreign-filesystem rows without treating skips as passes. Map
+observable success, refusal and recovery obligations to checked models; keep
+carrier conformance separate. Start with the existing
+[observation models](../proofs/xfstests/). This does not claim the timed
+comparison, the source-tree workload, or other sessions' runtime fixes.
+
 ## Work carried forward
 
 Each row names a concrete concern to check against current `master` before doing it again. Some source branches already contain a candidate or part of the fix; no row asserts a current failure solely from historical reports.
@@ -827,7 +837,7 @@ power-loss or full mmap coherency qualification.
 | #2644 | Batch durable content receipts; verify the ordinary mounted sparse writeback path and unchanged generic/074 deadline. |
 | #2646 | Missing CLI in mounted crash tests must fail setup, never report a pass. |
 | #2647 | Ordinary Linux FUSE on `70438129` opened an unnamed file and published it with `linkat`. The mounted crash regression verifies that a separate, fsynced unnamed file returns its inode charge after owner loss without publishing a name, and that previously committed data remains readable. |
-| #2686 | **Taken — session five:** test the exact integrated Linux FUSE CLI through extraction, listing, warm reads, export and read-only reimport of the full Linux source tree; use the same archive, oracle and host layout for the OpenZFS control. Own functional failures found in that journey without taking other sessions’ claimed writeback, publication or reclaim changes. Existing obligation: make source-tree extraction, listing and warm reads usable on the ordinary local pool mount. Extract, list and read a Linux source tree, export, reimport and verify hashes; compare against the same-host OpenZFS workload. Earlier archive/read times are not current-master results. |
+| #2686 | Make source-tree extraction, listing and warm reads usable on the ordinary local pool mount. Extract, list and read a Linux source tree, export, reimport and verify hashes; compare against the same-host OpenZFS workload. Earlier archive/read times are not current-master results. |
 | #2693 | Document actual per-file fsync, directory fsync and explicit pool barriers; do not promise Linux syncfs dispatch on plain FUSE. |
 | #2695 | Preserve warm data pages across read-only opens on the exclusive local noatime mount |
 | #2697 | Remove per-file close serialization without losing mounted write errors or durability |
