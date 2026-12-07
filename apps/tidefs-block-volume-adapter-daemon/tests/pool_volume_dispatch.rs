@@ -76,10 +76,7 @@ impl ClusterLeaseSession for MockLeaseSession {
         }
         let mut renewed = token.clone();
         renewed.expiration_deadline_ms += 60_000;
-        Ok(ClusterLeaseGrant {
-            token: renewed,
-            valid_until: Instant::now() + Duration::from_secs(60),
-        })
+        Ok(grant_for(renewed, Duration::from_secs(60)))
     }
 
     fn release(&mut self, _token: &PoolLeaseToken) -> Result<(), String> {
@@ -88,10 +85,10 @@ impl ClusterLeaseSession for MockLeaseSession {
     }
 }
 
-fn renewable_grant(token: PoolLeaseToken) -> ClusterLeaseGrant {
+fn grant_for(token: PoolLeaseToken, lifetime: Duration) -> ClusterLeaseGrant {
     ClusterLeaseGrant {
         token,
-        valid_until: Instant::now() + Duration::from_millis(300),
+        valid_until: Instant::now() + lifetime,
     }
 }
 
@@ -563,7 +560,7 @@ fn clustered_pool_volume_live_carrier_renews_and_release_fences() {
         runtime,
         "vol",
         false,
-        renewable_grant(lease),
+        grant_for(lease, Duration::from_millis(300)),
         Box::new(session),
     )
     .expect("open renewable clustered backend");
@@ -603,7 +600,7 @@ fn clustered_pool_volume_renewal_loss_fences_before_teardown_release() {
         runtime,
         "vol",
         false,
-        renewable_grant(lease),
+        grant_for(lease, Duration::from_millis(300)),
         Box::new(session),
     )
     .expect("open renewable clustered backend");
@@ -628,12 +625,14 @@ fn higher_fence_successor_reopens_released_clustered_volume() {
     create_volume(&mut runtime, "vol", 13);
     let pool_guid = runtime.pool().pool_guid();
     let predecessor = clustered_lease(&runtime, pool_guid);
+    // This case tests release and reopen, not renewal during the disk flush.
+    let handoff_lifetime = Duration::from_secs(60);
     let predecessor_events = Arc::new(Mutex::new(Vec::new()));
     let mut backend = PoolVolumeBackend::open_renewable_clustered(
         runtime,
         "vol",
         false,
-        renewable_grant(predecessor.clone()),
+        grant_for(predecessor.clone(), handoff_lifetime),
         Box::new(MockLeaseSession {
             events: Arc::clone(&predecessor_events),
             fail_renewal: false,
@@ -647,6 +646,10 @@ fn higher_fence_successor_reopens_released_clustered_volume() {
     backend
         .release_clustered_authority()
         .expect("release predecessor");
+    assert!(matches!(
+        backend.write_blocks(2, &[0x7b; 4096], 4096),
+        Err(BackendError::ClusterAuthorityExpired)
+    ));
     drop(backend);
 
     let runtime = PoolRuntime::open_block_devices(
@@ -667,7 +670,7 @@ fn higher_fence_successor_reopens_released_clustered_volume() {
         runtime,
         "vol",
         false,
-        renewable_grant(successor),
+        grant_for(successor, handoff_lifetime),
         Box::new(MockLeaseSession {
             events: Arc::clone(&successor_events),
             fail_renewal: false,
