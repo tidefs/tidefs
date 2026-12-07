@@ -358,6 +358,9 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused `mount_admit` helper from
+`tidefs-kmod-posix-vfs/src/superblock.rs`. Keep the active mount validation.
+
 Removed unused snapshot message helpers and request decoding from
 `tidefsctl`. The snapshot push client still handles acknowledgement and
 error replies; the storage-node protocol implementation is unchanged.
