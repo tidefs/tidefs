@@ -22,8 +22,11 @@ def stage(opts, dst):
         out = Path(tmp)
         for name in ('bin', 'dev', 'proc', 'sys', 'work', 'etc'):
             (out / name).mkdir()
-        for candidate, name in [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
-                                (opts.module, 'block.ko'), (opts.ublk, 'ublk.ko'), (HERE / 'init', 'init')]:
+        files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
+                 (opts.module, 'block.ko'), (HERE / 'init', 'init')]
+        if opts.ublk is not None:
+            files.append((opts.ublk, 'ublk.ko'))
+        for candidate, name in files:
             shutil.copyfile(candidate, out / name)
             (out / name).chmod(0o755)
         (out / 'bin/sh').symlink_to('busybox')
@@ -45,8 +48,11 @@ def stage(opts, dst):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ('cli', 'kernel', 'busybox', 'module', 'ublk', 'artifacts'):
+    for name in ('cli', 'kernel', 'busybox', 'module'):
         p.add_argument(name, type=lambda s: Path(s).resolve())
+    p.add_argument('ublk', type=lambda s: None if s == 'builtin' else Path(s).resolve(),
+                   help="matching ublk module file, or 'builtin' for a kernel with BLK_DEV_UBLK=y")
+    p.add_argument('artifacts', type=lambda s: Path(s).resolve())
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
     p.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut'))
     opts = p.parse_args()
@@ -100,6 +106,7 @@ def boot(opts, dst, disk, profile):
         markers = ['M3B:ublk-recovered-native-write-after-cut', 'M3B:exit=0']
     if profile == 'indexed':
         markers.append('M3B:reachable-indexed-data-corruption-refused')
+    markers.append('M3B:ublk-driver=' + ('module' if opts.ublk is not None else 'builtin'))
     if (any(lines.count(m) != 1 for m in markers) or
             any(any(bad in line for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall'))
                 for line in lines)):
@@ -109,7 +116,10 @@ def boot(opts, dst, disk, profile):
         if line.startswith('M3B:'):
             print(line)
     with (dst / f'{profile}.sha256.txt').open('x') as out:
-        for image in (opts.cli, opts.kernel, opts.module, opts.ublk, console):
+        inputs = [opts.cli, opts.kernel, opts.module, console]
+        if opts.ublk is not None:
+            inputs.append(opts.ublk)
+        for image in inputs:
             with image.open('rb') as src:
                 print(hashlib.file_digest(src, 'sha256').hexdigest(), image, file=out)
 

@@ -569,6 +569,13 @@ This covers gate wiring, not ordinary filesystem performance or lifecycle.
 The current build plan needs 6,212 MiB of uncached dependencies unpacked,
 plus kernel build space and test disks; VM 102 had 516 MiB free at planning.
 
+Pass `builtin` instead of a `.ko` file to `validation/ublk-to-native/run.py`
+for the pinned kernel. The fixture requires the actual ublk control device
+before the test can run. The module-backed test still passes after a whole
+VM cut; a boot without either built-in ublk or the module correctly fails
+before exercising the volume. A positive run on the pinned kernel remains
+outstanding.
+
 ### M3: FUSE-to-native VFS on the same canonical member
 
 **Taken — release integration agent:** deliver the bounded canonical

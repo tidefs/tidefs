@@ -11,7 +11,16 @@ $bb mount -t proc proc /proc
 $bb mount -t sysfs sys /sys
 [ "$($bb cat /sys/block/vda/serial)" = tidefs-m3b-test ]
 $bb mount -t ext4 /dev/vda /work
-$bb insmod /ublk.ko
+driver=builtin
+if [ -f /ublk.ko ]; then
+    $bb insmod /ublk.ko
+    driver=module
+fi
+if [ ! -c /dev/ublk-control ]; then
+    echo "M3B:missing-ublk-control ($driver)"
+    exit 4
+fi
+echo "M3B:ublk-driver=$driver"
 mode=flat
 for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_m3b=*) mode=${arg#*=};; esac; done
 case "$mode" in
