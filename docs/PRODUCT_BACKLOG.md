@@ -608,11 +608,17 @@ and ordinary mirrored writes. Final read-only reopen verified both 8 KiB
 files byte for byte. This does not qualify replacement of missing media,
 actual power loss, or writable degraded operation.
 
-**Taken — session five:** verify and repair missing-member rebuild through the
-installed CLI and the ordinary local Linux FUSE carrier on an exact two-copy
-mirror. Start with one surviving member, rebuild onto a distinct blank member,
-then reopen writable and verify live and retained snapshot bytes. This does
-not cover present-member replacement, erasure coding, or clustered rebuild.
+On `0c6863c`, the installed CLI rebuilt a file-backed two-member mirror
+from one surviving member through the recovery-only Linux FUSE mount.
+A request naming the survivor instead of the missing member was refused;
+the survivor and blank replacement were unchanged by that request. The
+namespace stayed read-only even after the correct rebuild verified 37
+receipts and committed the successor topology. A normal writable mount
+using the survivor and replacement recovered the current file, extracted
+the retained snapshot byte for byte, and passed scrub. A final export and
+read-only reopen verified the current file and a new mirrored write. This
+run used clean owner transitions; it did not interrupt the rebuild or test
+physical power loss, erasure coding, or clustered rebuild.
 
 `tidefsctl dataset defrag` routes a filesystem name to its exact writable
 mounted owner, including a child mounted alongside the root. It merges
