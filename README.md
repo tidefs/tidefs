@@ -257,6 +257,13 @@ read-only measurements. Replace `all` with a property name (for example,
 `null` for unavailable measurements. An unmounted filesystem does not
 borrow usage from the mounted pool root.
 
+`tidefsctl device get tank <member-guid> all` reads the existing observations
+for that member through the live owner. Use `device status` to find the GUID
+or exact runtime path. `compression.bytes_in` and `compression.bytes_out`
+count bytes written through existing compression wrappers since the owner
+opened. They do not measure current space usage and are unavailable without
+an instrumented wrapper.
+
 Run `tidefsctl dataset defrag <dataset>` on a mounted writable filesystem
 using the name printed by `dataset list` (`tank` for its root filesystem or
 `tank/home` for a named filesystem). This merges compatible extent-map entries;

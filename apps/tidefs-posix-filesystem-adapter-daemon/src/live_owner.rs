@@ -1135,6 +1135,11 @@ fn dispatch_request(
         | LivePoolAdminCommand::PerformanceAdmissionSnapshot => {
             delegate_admin_request(&request, admin)
         }
+        LivePoolAdminCommand::DeviceGet => match admin {
+            LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner.handle_live_pool_owner_admin_request(&request),
+            #[cfg(feature = "block-volume")]
+            LiveOwnerAdmin::StandaloneBlock { .. } => delegate_admin_request(&request, admin),
+        },
         LivePoolAdminCommand::PoolGet
         | LivePoolAdminCommand::PoolSet
         | LivePoolAdminCommand::PoolListProps
@@ -1908,6 +1913,17 @@ fn standalone_block_admin_request(
         }
     }
     match request.command {
+        LivePoolAdminCommand::DeviceGet => {
+            let (member, property) = match (
+                required_request_arg_str(&request.args, "member"),
+                required_request_arg_str(&request.args, "property"),
+            ) {
+                (Ok(member), Ok(property)) => (member, property),
+                (Err(error), _) | (_, Err(error)) => return live_admin_typed_error(error),
+            };
+            tidefs_local_filesystem::operator_properties::device_report(&runtime, request, member, property)
+        }
+
         LivePoolAdminCommand::DatasetResize => {
             let name = match required_request_arg_str(&request.args, "name") {
                 Ok(name) => name,

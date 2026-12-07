@@ -283,6 +283,7 @@ The claims gate checks the exact registry/admission table below against
 | `device rebuild` | `public-operator` | `live-owner` | `local-only` | `visible` | rebuild one exact absent two-copy Pool member through a recovery-only read-only mounted owner |
 | `device offline` | `public-operator` | `live-owner` | `local-only` | `visible` | durably exclude one exact present member from allocation through the live owner |
 | `device online` | `public-operator` | `live-owner` | `local-only` | `visible` | verify and readmit one exact administratively offline member through the live owner |
+| `device get` | `public-operator` | `live-owner` | `unguarded` | `visible` | query read-only properties for an exact member through the live owner |
 | `device status` | `public-operator` | `live-owner` | `unguarded` | `visible` | query live device status through the live owner; fail closed when no live owner is reachable |
 | `defrag` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | request online extent-map defragmentation for a path |
 | `block attach` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | export a named Pool volume through the live owner or explicit offline devices |

@@ -174,6 +174,18 @@ fn get_all_projects_configured_and_read_only_properties() {
     let measured_pool = json(ctl().args(["pool", "get", &pool.name, "all"]));
     let stats = json(ctl().args(["pool", "status", &pool.name]));
     assert_eq!(row(&measured_pool, "objects.count")["value"], stats["physical_capacity"]["object_count"]);
+    let status = json(ctl().args(["device", "status", &pool.name]));
+    let guid = status["members"][0]["device_guid"].as_str().unwrap();
+    let locator = status["members"][0]["runtime_locator"].as_str().unwrap();
+    let device = json(ctl().args(["device", "get", &pool.name, guid, "all"]));
+    assert_eq!(row(&device, "identity.guid")["value"], guid);
+    assert_eq!(row(&device, "identity.path")["value"], locator);
+    assert_eq!(row(&device, "state.present")["value"], true);
+    assert_eq!(row(&device, "space.capacity")["readonly"], true);
+    assert_eq!(row(&device, "compression.bytes_in")["value"], Value::Null);
+    assert_eq!(json(ctl().args(["device", "get", &pool.name, locator, "identity.guid"]))["value"], guid);
+    let unknown = ctl().args(["device", "get", &pool.name, "ffffffffffffffffffffffffffffffff", "all"]).output().unwrap();
+    assert!(!unknown.status.success(), "{unknown:?}");
     pool.export();
 }
 

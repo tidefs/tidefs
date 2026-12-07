@@ -18,3 +18,24 @@ Definition measure (attached : bool) (existing : option Value) :=
 Theorem no_owner_means_unavailable : forall value, measure false value = None.
 Proof. reflexivity. Qed.
 End projection.
+
+Section member.
+Context {Guid Value : Type}.
+Variable equal : Guid -> Guid -> bool.
+Hypothesis equality_is_exact : forall a b, equal a b = true -> a = b.
+
+Definition for_member (guid : Guid) (present : bool) (observations : list (Guid * Value)) :=
+  if present then find (fun row => equal guid (fst row)) observations else None.
+
+Theorem no_fallback_to_another_member : forall guid present rows measured_guid value,
+  for_member guid present rows = Some (measured_guid, value) -> guid = measured_guid.
+Proof.
+  intros guid present rows measured_guid value H.
+  unfold for_member in H; destruct present; try discriminate.
+  apply find_some in H as [_ H]; now apply equality_is_exact in H.
+Qed.
+
+Theorem absent_member_never_has_observations : forall guid rows,
+  for_member guid false rows = None.
+Proof. reflexivity. Qed.
+End member.

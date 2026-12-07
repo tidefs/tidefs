@@ -12,7 +12,7 @@ const FILESYSTEM_CAPACITY: [&str; 2] = ["space.used", "space.available"];
 const VOLUME_GEOMETRY: [&str; 2] = ["space.capacity", "layout.blocksize"];
 
 pub fn known_pool_property(name: &str) -> bool {
-    POOL_CAPACITY.contains(&name)
+    POOL_CAPACITY.contains(&name) || COMPRESSION_IO.contains(&name)
         || tidefs_dataset_properties::build_pool_registry().iter().any(|def| def.name.as_str() == name)
 }
 
@@ -167,6 +167,68 @@ impl PoolDatasetOwner {
             rows.measured(selector, names[2], PropertyType::Size, capacity.map(|v| PropertyValue::Size(v.available_bytes)), source);
             rows.measured(selector, names[3], PropertyType::U64, capacity.map(|v| PropertyValue::U64(v.object_count)), source);
         }
+        if COMPRESSION_IO.iter().any(|name| PropertyRows::wants(selector, name)) {
+            let values = live.then(|| self.pool_runtime().pool().compression_io_bytes()).flatten();
+            add_compression(&mut rows, selector, values);
+        }
         rows
     }
+}
+
+pub fn device_report(
+    runtime: &tidefs_pool_runtime::PoolRuntime,
+    request: &tidefs_vfs_engine::LivePoolAdminRequest,
+    selector: &str,
+    property: &str,
+) -> LivePoolAdminResponse {
+    use PropertyType::{Bool, Size, String as Text, U64};
+    let source = "live-member";
+    let pool = runtime.pool();
+    let topology = pool.topology_status();
+    let guid = |id: &[u8; 16]| id.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let mut matching = topology.members.iter().filter(|member| {
+        guid(&member.device_guid).eq_ignore_ascii_case(selector)
+            || member.runtime_locator.as_deref() == Some(std::path::Path::new(selector))
+    });
+    let Some(member) = matching.next() else {
+        return LivePoolAdminResponse::error(1, format!("device get: no member matches '{selector}' in pool '{}'", request.pool));
+    };
+    if matching.next().is_some() {
+        return LivePoolAdminResponse::error(1, format!("device get: '{selector}' matches multiple members; use a GUID"));
+    }
+    let member_guid = guid(&member.device_guid);
+    let mut rows = PropertyRows::default();
+    rows.measured(property, "identity.guid", Text, Some(PropertyValue::String(member_guid.clone())), source);
+    rows.measured(property, "identity.index", U64, Some(PropertyValue::U64(member.device_index.into())), source);
+    rows.measured(property, "identity.path", Text, member.runtime_locator.as_ref().map(|v| PropertyValue::String(v.display().to_string())), source);
+    rows.measured(property, "state.present", Bool, Some(PropertyValue::Bool(member.present)), source);
+    rows.measured(property, "state.health", Text, member.operational_state.map(|v| PropertyValue::String(format!("{v:?}"))), source);
+    let measured = member.present.then(|| pool.member_observations(&member.device_guid)).flatten();
+    let store = measured.as_ref().map(|v| &v.store);
+    let status = measured.as_ref().map(|v| &v.status);
+    for (name, ty, value) in [
+        ("space.capacity", Size, measured.as_ref().map(|v| PropertyValue::Size(v.capacity_bytes))),
+        ("space.used", Size, store.map(|v| PropertyValue::Size(v.live_bytes))),
+        ("objects.count", U64, store.map(|v| PropertyValue::U64(v.live_objects as u64))),
+        ("objects.segments", U64, store.map(|v| PropertyValue::U64(v.segment_count as u64))),
+        ("io.read_ops", U64, store.map(|v| PropertyValue::U64(v.read_ops))),
+        ("io.write_ops", U64, store.map(|v| PropertyValue::U64(v.write_ops))),
+        ("io.delete_ops", U64, store.map(|v| PropertyValue::U64(v.delete_ops))),
+        ("io.read_errors", U64, status.map(|v| PropertyValue::U64(v.read_errors))),
+        ("io.write_errors", U64, status.map(|v| PropertyValue::U64(v.write_errors))),
+        ("io.checksum_errors", U64, status.map(|v| PropertyValue::U64(v.checksum_errors))),
+        ("io.mirror_read_retries", U64, store.map(|v| PropertyValue::U64(v.mirror_read_retry_count))),
+    ] {
+        rows.measured(property, name, ty, value, source);
+    }
+    add_compression(&mut rows, property, measured.and_then(|v| v.compression_io_bytes));
+    rows.render(&request.pool, &member_guid, "device", property, request.output.wants_json(), request.byte_units)
+}
+
+const COMPRESSION_IO: [&str; 2] = ["compression.bytes_in", "compression.bytes_out"];
+
+fn add_compression(rows: &mut PropertyRows, property: &str, values: Option<(u64, u64)>) {
+    let source = "live-compression-writes";
+    rows.measured(property, COMPRESSION_IO[0], PropertyType::Size, values.map(|(input, _)| PropertyValue::Size(input)), source);
+    rows.measured(property, COMPRESSION_IO[1], PropertyType::Size, values.map(|(_, output)| PropertyValue::Size(output)), source);
 }

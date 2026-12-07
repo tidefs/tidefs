@@ -540,6 +540,12 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         summary: "verify and readmit one exact administratively offline member through the live owner",
     },
     CommandSurface {
+        path: "device get",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwner,
+        summary: "query read-only properties for an exact member through the live owner",
+    },
+    CommandSurface {
         path: "device status",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::LiveOwner,

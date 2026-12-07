@@ -188,6 +188,7 @@ const UNGUARDED_COMMANDS: &[&str] = &[
     "pool scrub",
     "kernel status",
     "cluster status",
+    "device get",
     "device status",
     "diag",
     "cluster pool create",
@@ -503,6 +504,7 @@ mod tests {
             "kernel status",
             #[cfg(feature = "cluster")]
             "cluster status",
+            "device get",
             "device status",
             #[cfg(feature = "diagnostics")]
             "diag",

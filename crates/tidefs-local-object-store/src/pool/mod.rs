@@ -570,6 +570,16 @@ impl DeviceReplacement {
 // Pool statistics
 // ---------------------------------------------------------------------------
 
+/// Existing per-device observations, paired by the exact durable GUID.
+#[derive(Clone, Debug)]
+pub struct PoolMemberObservations {
+    pub capacity_bytes: u64,
+    pub store: DeviceStats,
+    pub status: DeviceStatus,
+    /// Before/after bytes written through an instrumented compression wrapper.
+    pub compression_io_bytes: Option<(u64, u64)>,
+}
+
 /// Aggregate pool-level statistics.
 #[derive(Clone, Debug, Default)]
 pub struct PoolStats {
@@ -12213,16 +12223,33 @@ impl Pool {
         })
     }
 
+    /// Before/after bytes written through current compression wrappers, not
+    /// current live usage. No wrapper means no observation, not zero bytes.
+    pub fn compression_io_bytes(&self) -> Option<(u64, u64)> {
+        self.devices.iter().filter_map(Self::member_compression_io_bytes).reduce(|(a_in, a_out), (b_in, b_out)| {
+            (a_in.saturating_add(b_in), a_out.saturating_add(b_out))
+        })
+    }
+
+    fn member_compression_io_bytes(device: &Device) -> Option<(u64, u64)> {
+        matches!(device, Device::Compressed(_)).then(|| (device.compression_bytes_in(), device.compression_bytes_out()))
+    }
+
+    pub fn member_observations(&self, guid: &[u8; 16]) -> Option<PoolMemberObservations> {
+        let runtime_index = self.device_guids.iter().position(|candidate| candidate == guid)?;
+        let device = self.devices.get(runtime_index)?;
+        Some(PoolMemberObservations {
+            capacity_bytes: device.store().capacity_bytes(),
+            store: device.stats(),
+            status: device.status(),
+            compression_io_bytes: Self::member_compression_io_bytes(device),
+        })
+    }
+
     /// Pool-level statistics.
     pub fn stats(&self) -> PoolStats {
         let per_device: Vec<DeviceStats> = self.devices.iter().map(|v| v.stats()).collect();
-        let (total_comp_in, total_comp_out): (u64, u64) = self
-            .devices
-            .iter()
-            .map(|v| (v.compression_bytes_in(), v.compression_bytes_out()))
-            .fold((0, 0), |(a_in, a_out), (v_in, v_out)| {
-                (a_in.saturating_add(v_in), a_out.saturating_add(v_out))
-            });
+        let (total_comp_in, total_comp_out) = self.compression_io_bytes().unwrap_or_default();
         let compression_ratio = if total_comp_in == 0 {
             1.0
         } else {

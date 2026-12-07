@@ -68,6 +68,19 @@ pub enum DeviceCommand {
         surviving_dirs: Vec<PathBuf>,
     },
 
+    /// Get one or all read-only properties for an exact live pool member.
+    Get {
+        /// Pool served by the live owner.
+        pool_name: String,
+        /// Durable member GUID (32 hexadecimal digits), or its exact reported runtime path.
+        member: String,
+        /// Property name or `all`.
+        property: String,
+        /// Output typed properties as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Administratively exclude one exact present member from allocation.
     Offline {
         /// Pool whose mounted live owner has device-state authority.
@@ -129,6 +142,13 @@ pub enum DeviceCommand {
 /// Handle the `tidefsctl device` subcommand.
 pub fn handle_device(cmd: DeviceCommand) {
     match cmd {
+        DeviceCommand::Get { pool_name, member, property, json } => {
+            use tidefs_vfs_engine::LivePoolAdminArg::String;
+            super::live_owner::route_with_format_and_args(
+                "device", "get", &pool_name, json,
+                super::live_owner::live_admin_args([("member", String(member)), ("property", String(property))]),
+            );
+        }
         DeviceCommand::Replace {
             pool_name,
             old_device_path,
