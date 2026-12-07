@@ -333,6 +333,24 @@ fn ambiguous_work_leaves_both_mr_and_grant_quarantined() {
     }
 }
 
+#[cfg(all(feature = "verbs", target_os = "linux"))]
+#[test]
+#[ignore = "Linux RXE with a zero memlock limit and no CAP_IPC_LOCK; run alone"]
+fn rxe_reports_memory_registration_denial_without_consuming_slots() {
+    // More than the process's sixteen slots: failing idle setup must have
+    // returned every slot after successful provider cleanup.
+    for _ in 0..17 {
+        let error = Lane::local_pair()
+            .err()
+            .expect("memory registration succeeded");
+        assert_eq!(
+            error.raw_os_error(),
+            Some(1),
+            "expected Linux EPERM, got {error}"
+        );
+    }
+}
+
 #[cfg(feature = "verbs")]
 #[test]
 #[ignore = "requires active RC provider, port 1, local QP loopback; a missing device is a test FAILURE"]
