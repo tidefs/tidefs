@@ -516,13 +516,26 @@ indexed more children. Timed reads issued no guest member block I/O. The
 comparison was noisy, does not measure cold media or OpenZFS parity, and
 the experimental format did not land.
 
-**Taken — Pool cache delivery:** on the landed sparse volume map, compare
-bounded immutable payloads within the existing leaf geometry. New writes
-should not make a later sector read authenticate a whole large allocation;
-keep old references readable without changing the root or leaf format.
-Check per-object append reservations, untouched spans, exact snapshot and
-clone recovery, addressed corruption, and the large sequential write cost.
-This does not claim packed/native geometry, cache admission, or migration.
+New writes to ordinary unbound volumes cap each immutable payload at
+64 KiB without changing the sparse map format. Reservations include each
+payload's receipts. Existing allocations stay readable; the replicated
+apply path keeps its original layout and keys.
+
+Three alternating installed runs on `08d8f1241` with and without the
+change used separate loop-backed Pools and the same 8 MiB seed. Warm 4 KiB
+random read medians were 66.7 → 246.6 IOPS (41.2 → 17.7 ms p95) with one
+reader and 85.7 → 230.4 aggregate IOPS (105.4 → 43.8 ms p95 for the slower
+reader) with the volume and clone. Eight traced 4 KiB reads still issued
+240 member preads, requesting 8,470,040 → 614,360 bytes. The first random
+pass after attach issued 14 → 164 member I/Os at the median, reading
+6,930,432 → 7,102,464 bytes; less work above the device is not less media
+traffic. Eight sequential 1 MiB writes, each followed by fsync, wrote
+8,712,192 → 8,810,496 member bytes and used 0.47 → 0.61 s of owner CPU at
+the median. Elapsed write timings varied. Both binaries recovered the
+synced regions and original clone bytes after reopen, refused a corrupt
+addressed record in both attachments, and read exact bytes after restore.
+The comparison does not establish parity, sustained write cost, or cache
+admission. It did not change packed/native geometry.
 
 ### M3: FUSE-to-native VFS on the same canonical member
 
