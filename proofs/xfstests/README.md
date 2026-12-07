@@ -182,7 +182,10 @@ as before to run just `004` and `002`. The runner rejects unknown or duplicate
 rows before creating a pool. It creates a sparse 2 GiB pool device in a
 private directory under `/tmp`, then starts `tidefsctl pool mount`. It checks the mount source and type
 around each row, and requires a separate four-line `check.log` accepted by the
-single-row decoder. It unmounts the fixture and prints the retained directory
+single-row decoder. Each upstream `check` inherits the mount in a private mount
+namespace (`unshare --mount --propagation private`). This lets its section
+cleanup unmount the test device without detaching the runner’s mount. The
+runner unmounts the fixture and prints the retained directory
 for inspection; discard it after reviewing the logs. On the Alpine guest,
 musl-linked Bash emitted an extra diagnostic when writing `oom_score_adj`,
 which correctly failed the output comparison. Using glibc-linked Bash fixed
@@ -663,6 +666,13 @@ here means the control failed, not that TideFS failed. The runner then runs
 upstream `check generic/007` on the TideFS mount; the separate instrumented
 VM tests check the operation history. Neither kind of host control counts
 as a mounted result.
+
+**Mounted evidence (pool-backed FUSE only).** On x86-64 Linux 6.8, the
+unmodified `generic/007` matched the upstream golden output, then `generic/004`
+passed on the same pool. Detaching the mount before `check` in the second
+row’s private namespace in a separate control produced a setup failure, not
+a pass on the underlying directory. The unmodified row does not record an
+operation trace for the extracted checker.
 
 ## Directory-name coverage: generic/006
 
