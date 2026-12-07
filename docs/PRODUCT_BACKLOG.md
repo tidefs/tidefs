@@ -345,6 +345,19 @@ and recovery check. With the redundant deletes suppressed on a test build,
 the same 131 MiB volume flush and all twelve file syncs succeeded. Run both
 sync orders against the integrated cleanup; do not land a second EC sweeper.
 
+The cleanup landed in `d92ab157`. With that change and the block-range volume
+writer (`c6230ce4`), the file-reservation candidate still fails at the
+shared limit. On four 48 MiB members, the volume accepted 128 MiB after the
+twelve sparse files extended. With files first, all twelve file syncs
+succeeded, then the volume flush returned `ENOSPC`. A fresh owner on copies
+read the twelve complete files and holes, the previous all-zero 192 MiB
+volume, and exported. On one 96 MiB member, a 1 MiB volume write returned
+`ENOSPC` but an immediate read found changed bytes within that range. The
+changes did not survive the failed flush: a fresh owner read a zero volume
+and the expected 56 MiB file prefix. All five original member hashes stayed
+unchanged during these inspections. Keep the reservation work open: fix the
+live refusal and make both barrier orders work with the range writer.
+
 With the volume reservation candidate on `7505fcef`, a direct writer put
 56 MiB in an existing sparse mounted file. Mounted available space did not
 fall. A named volume on the same 96 MiB member then accepted another 56 MiB.
