@@ -476,7 +476,10 @@ impl PoolRuntime {
         runtime.root.catalog.validate_published_lineage()?;
         runtime.validate_snapshot_roots()?;
         runtime.validate_volume_clones()?;
-        runtime.last_volume_reclaim = runtime.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT);
+        if !runtime.pool.is_read_only() {
+            runtime.last_volume_reclaim =
+                runtime.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT);
+        }
         Ok(runtime)
     }
 
@@ -488,6 +491,42 @@ impl PoolRuntime {
         pool_name: &str,
         redundancy_policy: PoolRedundancyPolicy,
         options: &StoreOptions,
+    ) -> Result<Self> {
+        Self::open_device_paths(
+            metadata_dir,
+            block_devices,
+            pool_name,
+            redundancy_policy,
+            options,
+            false,
+        )
+    }
+
+    /// Inspect an existing labelled Pool without opening any writable members.
+    pub fn open_block_devices_read_only(
+        metadata_dir: &Path,
+        block_devices: &[PathBuf],
+        pool_name: &str,
+        redundancy_policy: PoolRedundancyPolicy,
+        options: &StoreOptions,
+    ) -> Result<Self> {
+        Self::open_device_paths(
+            metadata_dir,
+            block_devices,
+            pool_name,
+            redundancy_policy,
+            options,
+            true,
+        )
+    }
+
+    fn open_device_paths(
+        metadata_dir: &Path,
+        block_devices: &[PathBuf],
+        pool_name: &str,
+        redundancy_policy: PoolRedundancyPolicy,
+        options: &StoreOptions,
+        read_only: bool,
     ) -> Result<Self> {
         let mut devices = Vec::with_capacity(block_devices.len());
         for path in block_devices {
@@ -514,18 +553,20 @@ impl PoolRuntime {
                 compression: None,
             });
         }
-        let pool = Pool::create(
-            PoolConfig {
-                name: pool_name.to_string(),
-                root_path: metadata_dir.to_path_buf(),
-                devices,
-            },
-            PoolProperties {
-                redundancy_policy,
-                ..PoolProperties::default()
-            },
-            options,
-        )?;
+        let config = PoolConfig {
+            name: pool_name.to_string(),
+            root_path: metadata_dir.to_path_buf(),
+            devices,
+        };
+        let properties = PoolProperties {
+            redundancy_policy,
+            ..PoolProperties::default()
+        };
+        let pool = if read_only {
+            Pool::open_read_only_existing(config, properties, options)?
+        } else {
+            Pool::create(config, properties, options)?
+        };
         Self::open(pool)
     }
 

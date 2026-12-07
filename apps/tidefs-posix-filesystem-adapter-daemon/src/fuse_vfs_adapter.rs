@@ -1011,7 +1011,7 @@ impl DatasetReplacementHandle {
         if self.kernel_writeback_cache_enabled {
             return LivePoolAdminResponse::error(
                 1,
-                "snapshot rollback refused: mounted kernel writeback cache may still own dirty pages",
+                "snapshot rollback refused: mounted kernel writeback cache may still own dirty pages; export the Pool, then retry with --devices",
             );
         }
         let engine = match self.engine.lock() {

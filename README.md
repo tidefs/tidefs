@@ -227,6 +227,15 @@ policy observation, and optional data policy are source-owned Cargo features;
 `full` restores the retained development subsystems without changing the
 default mount authority.
 
+To roll back an ordinary local filesystem snapshot, first export the Pool
+with `tidefsctl pool export POOL`. Then run
+`tidefsctl snapshot rollback POOL/FILESYSTEM@SNAPSHOT --devices MEMBER...`
+with the Pool members and the same root authentication key used to mount it.
+Use `root` for the Pool's root filesystem. Rollback discards filesystem
+changes after the snapshot. The offline procedure also works for filesystems
+mounted with `--writeback-cache`, which refuse live rollback. Reopen the Pool
+with `tidefsctl pool mount` to use the restored filesystem.
+
 The current source also implements one bounded pilot lifecycle operation:
 `tidefsctl device remove` can route to the reachable mounted local owner of a
 Pool with one mounted filesystem, its data-retaining snapshot-table snapshots
