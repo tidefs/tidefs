@@ -152,6 +152,8 @@ struct PoolExportCompletion {
 struct PoolExportCompletionState {
     result: Mutex<Option<Result<(), String>>>,
     ready: Condvar,
+    #[cfg(target_os = "linux")]
+    fuse_unmount: Option<Mutex<FuseExportUnmount>>,
 }
 
 impl PoolExportCompletion {
@@ -160,8 +162,39 @@ impl PoolExportCompletion {
             state: Arc::new(PoolExportCompletionState {
                 result: Mutex::new(None),
                 ready: Condvar::new(),
+                #[cfg(target_os = "linux")]
+                fuse_unmount: None,
             }),
         }
+    }
+
+    fn for_fuse_mount(mountpoint: Option<&Path>) -> Result<Self, String> {
+        let mut completion = Self::new();
+        #[cfg(target_os = "linux")]
+        if let Some(path) = mountpoint {
+            Arc::get_mut(&mut completion.state)
+                .expect("new export completion is private")
+                .fuse_unmount = Some(Mutex::new(FuseExportUnmount::capture(path)?));
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (&mut completion, mountpoint);
+        Ok(completion)
+    }
+
+    fn request_shutdown(&self, shutdown: &AtomicBool) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if let Some(unmount) = &self.state.fuse_unmount {
+            let unmount = unmount.lock().map_err(|_| "Pool export unmount lock poisoned")?;
+            if !shutdown.load(Ordering::Acquire) {
+                // A failed normal unmount must not stop the owner. In particular,
+                // lazy detach can orphan open handles while FUSE receive stays live.
+                unmount.unmount()?;
+                shutdown.store(true, Ordering::Release);
+            }
+            return Ok(());
+        }
+        shutdown.store(true, Ordering::Release);
+        Ok(())
     }
 
     fn complete(&self, result: Result<(), String>) {
@@ -191,6 +224,105 @@ impl PoolExportCompletion {
     }
 }
 
+#[cfg(target_os = "linux")]
+struct FuseExportUnmount {
+    path: PathBuf,
+    mount_id: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl FuseExportUnmount {
+    fn capture(path: &Path) -> Result<Self, String> {
+        let path = path
+            .canonicalize()
+            .map_err(|e| format!("resolve FUSE mount for export: {e}"))?;
+        let mount_id = Self::visible_mount_id(&path)?;
+        Ok(Self { path, mount_id })
+    }
+
+    fn visible_mount_id(path: &Path) -> Result<u64, String> {
+        let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
+        Self::mount_id_from_table(path, &table)
+    }
+
+    fn mount_id_from_table(path: &Path, table: &[u8]) -> Result<u64, String> {
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut escaped = Vec::new();
+        for &byte in path.as_os_str().as_bytes() {
+            match byte {
+                b' ' => escaped.extend_from_slice(b"\\040"),
+                b'\t' => escaped.extend_from_slice(b"\\011"),
+                b'\n' => escaped.extend_from_slice(b"\\012"),
+                b'\\' => escaped.extend_from_slice(b"\\134"),
+                byte => escaped.push(byte),
+            }
+        }
+        let identify = || {
+            let mut found = None;
+            for row in table.split(|byte| *byte == b'\n') {
+                let mut fields = row.split(|byte| *byte == b' ');
+                let Some(id) = fields.next() else { continue };
+                if fields.nth(3) != Some(escaped.as_slice()) {
+                    continue;
+                }
+                let mount_type = fields
+                    .find(|field| *field == b"-")
+                    .and_then(|_| fields.next())?;
+                if found.is_some() || !(mount_type == b"fuse" || mount_type.starts_with(b"fuse.")) {
+                    return None;
+                }
+                found = Some(std::str::from_utf8(id).ok()?.parse::<u64>().ok()?);
+            }
+            found
+        };
+        identify().ok_or_else(|| format!("{} is not a single visible FUSE mount", path.display()))
+    }
+
+    fn unmount(&self) -> Result<(), String> {
+        use std::os::unix::ffi::OsStrExt;
+
+        if Self::visible_mount_id(&self.path)? != self.mount_id {
+            return Err(format!(
+                "FUSE mount at {} was replaced; refusing export",
+                self.path.display()
+            ));
+        }
+        let path = std::ffi::CString::new(self.path.as_os_str().as_bytes())
+            .map_err(|e| format!("invalid FUSE mount path: {e}"))?;
+        // SAFETY: path is a NUL-terminated mount path for the duration of the call.
+        if unsafe { libc::umount2(path.as_ptr(), libc::UMOUNT_NOFOLLOW) } == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::EPERM) {
+            // An unprivileged mount may use the setuid FUSE helper. Do not pass -z.
+            let output = std::process::Command::new("fusermount3")
+                .args(["-u", "--"])
+                .arg(&self.path)
+                .output()
+                .map_err(|e| {
+                    format!(
+                        "normal FUSE unmount at {}: {error}; fusermount3: {e}",
+                        self.path.display()
+                    )
+                })?;
+            if output.status.success() {
+                return Ok(());
+            }
+            return Err(format!(
+                "normal FUSE unmount at {}: {}",
+                self.path.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Err(format!(
+            "normal FUSE unmount at {}: {error}",
+            self.path.display()
+        ))
+    }
+}
+
 pub fn start_fuse_owner(
     config: LiveOwnerConfig,
     engine: LiveOwnerEngine,
@@ -198,6 +330,43 @@ pub fn start_fuse_owner(
     pool_owner: SharedPoolDatasetOwner,
     shutdown: Arc<AtomicBool>,
 ) -> Result<LiveOwnerHandle, String> {
+    start_fuse_owner_with_export(
+        config,
+        engine,
+        dataset_replacement,
+        pool_owner,
+        shutdown,
+        None,
+    )
+}
+
+pub(crate) fn start_mounted_fuse_owner(
+    config: LiveOwnerConfig,
+    engine: LiveOwnerEngine,
+    dataset_replacement: crate::fuse_vfs_adapter::DatasetReplacementHandle,
+    pool_owner: SharedPoolDatasetOwner,
+    shutdown: Arc<AtomicBool>,
+) -> Result<LiveOwnerHandle, String> {
+    let mountpoint = config.mountpoint.clone();
+    start_fuse_owner_with_export(
+        config,
+        engine,
+        dataset_replacement,
+        pool_owner,
+        shutdown,
+        Some(&mountpoint),
+    )
+}
+
+fn start_fuse_owner_with_export(
+    config: LiveOwnerConfig,
+    engine: LiveOwnerEngine,
+    dataset_replacement: crate::fuse_vfs_adapter::DatasetReplacementHandle,
+    pool_owner: SharedPoolDatasetOwner,
+    shutdown: Arc<AtomicBool>,
+    mountpoint: Option<&Path>,
+) -> Result<LiveOwnerHandle, String> {
+    let export_completion = PoolExportCompletion::for_fuse_mount(mountpoint)?;
     start_owner(
         config,
         "fuse",
@@ -208,6 +377,7 @@ pub fn start_fuse_owner(
         },
         None,
         shutdown,
+        export_completion,
     )
 }
 
@@ -228,6 +398,7 @@ pub fn start_block_owner(
         LiveOwnerAdmin::StandaloneBlock { runtime },
         Some(active_volume),
         shutdown,
+        PoolExportCompletion::new(),
     )
 }
 
@@ -238,6 +409,7 @@ fn start_owner(
     #[cfg(feature = "block-volume")] active_volume: Option<String>,
     #[cfg(not(feature = "block-volume"))] _active_volume: Option<String>,
     shutdown: Arc<AtomicBool>,
+    export_completion: PoolExportCompletion,
 ) -> Result<LiveOwnerHandle, String> {
     fs::create_dir_all(&config.runtime_dir).map_err(|err| {
         format!(
@@ -276,7 +448,6 @@ fn start_owner(
 
     let thread_manifest = manifest.clone();
     let thread_shutdown = Arc::clone(&shutdown);
-    let export_completion = PoolExportCompletion::new();
     let thread_export_completion = export_completion.clone();
     #[cfg(feature = "block-volume")]
     let block_export = Arc::new(BlockExportState::new(active_volume.map(|volume| {
@@ -2072,7 +2243,12 @@ fn pool_export(
         return live_admin_typed_error(err);
     }
 
-    shutdown.store(true, Ordering::Release);
+    if let Err(error) = export_completion.request_shutdown(shutdown) {
+        return LivePoolAdminResponse::error(
+            1,
+            format!("pool '{}' export refused: {error}", manifest.pool_name),
+        );
+    }
     #[cfg(feature = "block-volume")]
     stop_active_block_export(block_export);
     if let Err(error) = export_completion.wait() {
@@ -3399,6 +3575,18 @@ mod tests {
         let message = assert_typed_malformed(already_owned(&request, "import", &manifest));
 
         assert!(message.contains("argument 'devices' must be an array of strings"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pool_export_mount_identity_requires_one_fuse_mount() {
+        let path = Path::new("/mnt/with space");
+        let fuse = b"42 20 0:18 / /mnt/with\\040space rw - fuse tidefs rw\n";
+        assert_eq!(FuseExportUnmount::mount_id_from_table(path, fuse).unwrap(), 42);
+        let foreign = b"43 20 0:19 / /mnt/with\\040space rw - tmpfs tmpfs rw\n";
+        assert!(FuseExportUnmount::mount_id_from_table(path, foreign).is_err());
+        assert!(FuseExportUnmount::mount_id_from_table(path, &[fuse.as_slice(), foreign].concat()).is_err());
+        assert!(FuseExportUnmount::mount_id_from_table(path, b"").is_err());
     }
 
     #[test]

@@ -2094,7 +2094,13 @@ fn start_mount(config: &MountConfig) -> Result<StartedMount, String> {
                     read_only: effective_mode.read_only,
                     rebuild_only: config.rebuild_only,
                 };
-                let owner = match live_owner::start_fuse_owner(
+                // Cluster teardown has a separate lease-authority boundary.
+                let start_owner = if config.mount_authority.is_cluster_authorized() {
+                    live_owner::start_fuse_owner
+                } else {
+                    live_owner::start_mounted_fuse_owner
+                };
+                let owner = match start_owner(
                     owner_config,
                     Arc::clone(&live_owner_engine),
                     dataset_replacement.clone(),
