@@ -1783,3 +1783,58 @@ fn block_flush_requires_the_predecessor_backup_even_after_a_clean_flush() {
     drop(server);
     assert!(fs::read(&path).unwrap() == before);
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk with local TMPDIR"]
+fn block_flush_rechecks_data_shared_by_both_roots_on_the_next_request() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let mut pool =
+        LocalPool::create_reclaimable(&path, ID, 2 * LABEL_AREA_BYTES + 96 * 4096).unwrap();
+    pool.create_volume(VOL, 16384).unwrap();
+    let marker = b"one shared volume frame across adjacent roots";
+    pool.write_volume(VOL, 0, marker).unwrap();
+    let stamp = pool.write_volume(VOL, 8192, b"other frame").unwrap();
+    drop(pool);
+    let (mut server, dev, _) = attach(&path, stamp.generation.get());
+    dev.sync_all().unwrap();
+    let mut bytes = vec![0; marker.len()];
+    dev.read_exact_at(&mut bytes, 0).unwrap();
+    assert_eq!(bytes, marker);
+    let image = fs::read(&path).unwrap();
+    let mut occurrences = image
+        .windows(marker.len())
+        .enumerate()
+        .filter(|(_, s)| *s == marker);
+    let (offset, _) = occurrences.next().unwrap();
+    assert!(occurrences.next().is_none());
+    let raw = OpenOptions::new().write(true).open(&path).unwrap();
+    raw.write_all_at(b"!", offset as u64).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(dev.sync_all().unwrap_err().raw_os_error(), Some(libc::EIO));
+    raw.write_all_at(marker, offset as u64).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(dev.sync_all().unwrap_err().raw_os_error(), Some(libc::EIO));
+    drop(dev);
+    // An unclean final flush must also report failure at shutdown.
+    let pid = server.0.id().to_string();
+    assert!(Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap()
+        .success());
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Some(status) = server.0.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(1));
+            break;
+        }
+        assert!(Instant::now() < deadline, "fenced shutdown did not finish");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fs::read(&path).unwrap(), image);
+}

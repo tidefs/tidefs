@@ -17,7 +17,10 @@ impl Dataset {
 }
 impl Walk<'_> {
     // Dataset edges derived from their exact source and role may
-    // share. A matching address alone is not evidence of a shared frame.
+    // share. True means the frame needs its first check in this walk. Every
+    // data caller reads it before following another edge; metadata callers
+    // still load and interpret their leaves. The same address with any other
+    // placement is an error, even when both roots name it.
     pub(super) fn shared_frame(&mut self, p: FramePlacement) -> Result<bool, Error> {
         if self.seen.contains(&p.offset) {
             return if self.retained.places.get(&p.offset) == Some(&p) {
@@ -26,8 +29,7 @@ impl Walk<'_> {
                 Err(Error::InvalidAllocation)
             };
         }
-        self.live(p)?;
-        Ok(true)
+        self.live(p)
     }
 
     pub(super) fn snapshots(
