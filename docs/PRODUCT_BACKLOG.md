@@ -1721,6 +1721,9 @@ ordinary volume work, or an administrative recovery path.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused scrub corruption collector.
+Keep the scrub worker and durable suspect log.
+
 Removed the unused membership seed-discovery helper. Configured peer
 connections and the join flow are unchanged.
 
