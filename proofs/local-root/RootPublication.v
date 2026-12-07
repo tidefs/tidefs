@@ -203,3 +203,27 @@ Proof.
   - apply torn_backup_requires_prior_primary. unfold repair, replace.
     destruct (Nat.odd g); reflexivity.
 Qed.
+
+(* Without the barrier between descriptor writes, crash persistence can
+   choose their outcomes independently. These two cuts are disallowed by
+   the serialized backup-first protocol, not by checksums alone. *)
+Definition unbarriered (d : disk) g primary backup :=
+  let p := Nat.odd g in
+  replace d p (fun c => persist (match c with
+    | Primary => primary | Backup => backup end) (d p c) g).
+
+Theorem unbarriered_double_tear_loses_witness d g :
+  candidate (unbarriered d g Torn Torn (Nat.odd g)) = None.
+Proof. unfold unbarriered, replace. now rewrite Bool.eqb_reflx. Qed.
+
+Theorem unbarriered_primary_ahead_refused d g :
+  d (Nat.odd (S (S g))) Backup = Valid g ->
+  candidate (unbarriered d (S (S g)) Whole Unchanged (Nat.odd (S (S g)))) = None.
+Proof.
+  intros Old. unfold unbarriered, replace. rewrite Bool.eqb_reflx.
+  change (candidate (fun c => match c with Primary => Valid (S (S g)) | Backup => d (Nat.odd (S (S g))) Backup end) = None).
+  rewrite Old. cbn [candidate].
+  assert (Reverse : Nat.eqb (S (S g)) g = false) by (apply Nat.eqb_neq; lia).
+  assert (Far : Nat.eqb (S (S g) + 2) g = false) by (apply Nat.eqb_neq; lia).
+  now rewrite Reverse, Far.
+Qed.

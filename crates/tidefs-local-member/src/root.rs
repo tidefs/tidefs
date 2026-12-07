@@ -597,6 +597,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_barrier_for_both_descriptor_overwrites_permits_unrecoverable_cuts() {
+        use crate::LocalPool;
+        use tidefs_canonical_frame::DatasetId;
+
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [1; 16],
+            member: [2; 16],
+        };
+        let vol = DatasetId([3; 16]);
+        let size = 2 * crate::LABEL_AREA_BYTES + 32 * BLOCK;
+        let mut pool = LocalPool::create_reclaimable(&path, id, size).unwrap();
+        pool.create_volume(vol, 8192).unwrap();
+        let previous = pool.write_volume(vol, 0, b"accepted").unwrap();
+        assert_eq!(previous.generation.get(), 3);
+        let prior_image = std::fs::read(&path).unwrap();
+        let attempted = pool.write_volume(vol, 0, b"proposed").unwrap();
+        drop(pool);
+        let complete = MemberReader::open(&path, id).unwrap();
+        assert_eq!(complete.recover_pool(3).unwrap().stamp(), attempted);
+        drop(complete);
+
+        let primary = slot_offset(attempted.generation.get());
+        let backup = size - crate::LABEL_AREA_BYTES + primary;
+        let raw = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let p = primary as usize;
+        let b = backup as usize;
+        let width = FRAME_BYTES;
+        // Materialize a primary-only crash image with the real old backup.
+        // The new frames are all stable, so a failed scan cannot be blamed
+        // on missing data. The opposite parity still holds the accepted tip.
+        raw.write_all_at(&prior_image[b..b + width], backup)
+            .unwrap();
+        raw.sync_all().unwrap();
+        let reader = MemberReader::open(&path, id).unwrap();
+        assert!(matches!(reader.recover_pool(3), Err(Error::AmbiguousRoots)));
+        drop(reader);
+
+        // Each overwrite can independently tear before a shared barrier.
+        // Start from the old copy, damage only its checksum, and keep the
+        // full layout, valid accepted tip, and all frames the same.
+        for (off, start) in [(primary, p), (backup, b)] {
+            let mut torn = prior_image[start..start + width].to_vec();
+            torn[CHECKSUM] ^= 1;
+            raw.write_all_at(&torn, off).unwrap();
+        }
+        raw.sync_all().unwrap();
+        let reader = MemberReader::open(&path, id).unwrap();
+        assert!(matches!(
+            reader.recover_pool(3),
+            Err(Error::UnwitnessedRootPair {
+                odd: false,
+                observed: RootPair {
+                    primary: RootCopy::Damaged,
+                    backup: RootCopy::Damaged
+                }
+            })
+        ));
+
+        // The same backup tear with the old primary still intact (the
+        // ordered protocol's first cut) recovers the acknowledged bytes.
+        drop(reader);
+        raw.write_all_at(&prior_image[p..p + width], primary)
+            .unwrap();
+        raw.sync_all().unwrap();
+        let reader = MemberReader::open(&path, id).unwrap();
+        let view = reader.recover_pool(3).unwrap();
+        assert_eq!(view.stamp(), previous);
+        assert_eq!(view.read_volume(vol, 0, 8).unwrap(), b"accepted");
+    }
+
+    #[test]
     fn a_lost_copy_confirmation_fences_the_writer_without_concealing_its_errno() {
         let t = tempfile::tempdir().unwrap();
         let id = MemberIdentity {
