@@ -1149,6 +1149,10 @@ ublk I/O and do not install an inline/TCP payload selector for canonical reads.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused voting prototype in
+`tidefs-dataset-lifecycle/src/consensus.rs`. Keep dataset lifecycle transitions,
+mount protections, and the destroy worker.
+
 Removed the unused chunk-shipper dispatch, flow control, and orchestration
 model. Kept ticket and receipt handling, session pairing, and all stream
 loopback tests.
