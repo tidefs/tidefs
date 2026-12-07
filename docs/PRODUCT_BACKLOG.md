@@ -49,6 +49,14 @@ walk and its owner-lock lifetime, plus a mounted read/recovery comparison.
 This does not cover raw reclaim queue publication, named-volume staging, or
 physical space reuse.
 
+**Taken — session eight:** batch the placement work caused by ordinary
+buffered FUSE close. Use the existing Pool immutable-object and transaction
+boundaries so a burst of small closes does not require one device barrier per
+file. Keep dirty data visible and ordered, surface writeback failures, and
+preserve file/directory fsync and exact owner-cut recovery. This is the healthy
+filesystem write path, not shared admission, full-member export, named-volume
+flush, or physical reuse.
+
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
 fresh empty test mount for each backend. Keep the archive and oracle outside
