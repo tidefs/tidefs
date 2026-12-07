@@ -1226,6 +1226,27 @@ A small overwrite still rewrites its 1 MiB allocation; removing redundant
 barriers alone will not close this gap. Keep per-range data preparation at
 the volume map and exact placement and retirement at the Pool.
 
+`c6230ce4` gives all named volumes one current range-leaf format. It
+stages only changed 4 KiB blocks, preserves exact references for clean
+neighbors and retained roots, and does not migrate superseded development
+volumes. On the exact landed Linux `7.0.0-44` CLI (SHA-256
+`1ca1018f3a12659e31b4acf4c803e098baed7c346af7cbca29281cd73773d3d0`),
+49 fault-enabled Pool Runtime tests and both named ublk recovery tests passed.
+On an 8 MiB member, write 495 returned `ENOSPC` during the write; write 494
+and the guard survived owner `SIGKILL`. The second test verified disk identity
+and exact data across owner loss with two same-capacity named Pools.
+
+Two matched 160-op runs reached 81.8 and 82.7 durable op/s (14.52 and
+15.12 ms p95), versus OpenZFS 566.9 and 602.9 (3.33 and 2.14 ms p95).
+Every run reread all 32 pages and the independent guard after clean reopen.
+TideFS now wrote 14,704 backing sectors (7.53 MB) instead of 340,640
+(174.4 MB) in the prior batching test, but still caused 1,760 member
+flush completions per run versus OpenZFS's 162. The performance gate remains
+open. Trace the remaining barriers before attempting to fold a semantic
+volume root into the shared publisher; do not extend canonical reserve to
+user payload or weaken the recovery frontier. These are owner-loss and
+short-run results, not a physical power-cut or steady-reuse qualification.
+
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
 | Origin | Carry-forward work |
