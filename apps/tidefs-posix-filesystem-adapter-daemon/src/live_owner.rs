@@ -1103,7 +1103,20 @@ fn dispatch_request(
             create_dataset_request(&request, manifest, admin, export_completion, shutdown)
         }
         LivePoolAdminCommand::DatasetDefrag => {
-            defrag_dataset_request(&request, admin, export_completion, shutdown)
+            let name = match required_request_arg_str(&request.args, "name") {
+                Ok(name) => name,
+                Err(error) => return live_admin_typed_error(error),
+            };
+            mounted_filesystem_request(&request, name, admin, export_completion, shutdown)
+        }
+        LivePoolAdminCommand::SnapshotScrub => {
+            let source = match required_request_arg_str(&request.args, "target")
+                .and_then(canonical_snapshot_source)
+            {
+                Ok(source) => source,
+                Err(error) => return live_admin_typed_error(error),
+            };
+            mounted_filesystem_request(&request, source, admin, export_completion, shutdown)
         }
         LivePoolAdminCommand::DatasetList
         | LivePoolAdminCommand::DatasetSetStrategy
@@ -1745,8 +1758,15 @@ fn validate_request_pool_identity(
             manifest.pool_name, request.pool
         )));
     }
-    if request.command == LivePoolAdminCommand::DatasetDefrag && request.pool_uuid.is_none() {
-        return Err(live_admin_malformed("dataset defrag requires an exact pool UUID"));
+    if matches!(
+        request.command,
+        LivePoolAdminCommand::DatasetDefrag | LivePoolAdminCommand::SnapshotScrub
+    ) && request.pool_uuid.is_none()
+    {
+        let (command, operation) = request.command.parts();
+        return Err(live_admin_malformed(format!(
+            "{command} {operation} requires an exact pool UUID"
+        )));
     }
     if let Err(message) = validate_requested_pool_uuid(request.pool_uuid.as_deref(), manifest) {
         return Err(live_admin_malformed(message));
@@ -2586,18 +2606,15 @@ fn already_owned(
     }
 }
 
-fn defrag_dataset_request(
+fn mounted_filesystem_request(
     request: &LivePoolAdminRequest,
+    name: &str,
     admin: &LiveOwnerAdmin,
     completion: &PoolExportCompletion,
     shutdown: &AtomicBool,
 ) -> LivePoolAdminResponse {
     #[cfg(target_os = "linux")]
     if let Some(mounts) = &completion.state.secondary {
-        let name = match required_request_arg_str(&request.args, "name") {
-            Ok(name) => name,
-            Err(error) => return live_admin_typed_error(error),
-        };
         let Ok(mounts) = mounts.lock() else {
             return LivePoolAdminResponse::error(1, "secondary filesystem mount lock poisoned");
         };
@@ -2617,7 +2634,7 @@ fn defrag_dataset_request(
         return delegate_admin_request(request, admin);
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = (completion, shutdown);
+    let _ = (name, completion, shutdown);
     delegate_admin_request(request, admin)
 }
 

@@ -191,6 +191,28 @@ impl LocalFileSystem {
         read_result
     }
 
+    /// Verify one retained transaction without switching the mounted state.
+    pub(crate) fn verify_retained_snapshot(&self, name: &str) -> Result<SnapshotSummary> {
+        let key = crate::helpers::snapshot_name_bytes(name)?;
+        let record =
+            self.state
+                .snapshots
+                .get(&key)
+                .ok_or_else(|| FileSystemError::SnapshotNotFound {
+                    name: name.to_string(),
+                })?;
+        self.ensure_snapshot_record_authority(record)?;
+        let summary = record.summary();
+        let root = root_commit_from_summary(&summary.source_root);
+        load_state_from_transaction_pool_for_dataset(
+            self.store.pool(),
+            self.object_keyspace().dataset_id(),
+            &root,
+            self.root_authentication_key,
+        )?;
+        Ok(summary)
+    }
+
     fn load_snapshot_export_state(
         &mut self,
         snapshot_name: &str,

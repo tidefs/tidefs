@@ -160,6 +160,7 @@ const UNGUARDED_COMMANDS: &[&str] = &[
     "pool list-props",
     "snapshot list",
     "snapshot holds",
+    "snapshot scrub",
     "snapshot prune-scheduled policy",
     "snapshot prune-scheduled plan",
     "snapshot prune-scheduled status",
@@ -475,6 +476,7 @@ mod tests {
             "pool list-props",
             "snapshot list",
             "snapshot holds",
+            "snapshot scrub",
             #[cfg(feature = "block-volume")]
             "block list",
             "filesystem list",

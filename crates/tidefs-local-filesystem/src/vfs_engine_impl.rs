@@ -1425,6 +1425,9 @@ impl VfsLocalFileSystem {
                     LivePoolAdminCommand::SnapshotExtract => {
                         self.live_snapshot_extract(&args, wants_json, units)
                     }
+                    LivePoolAdminCommand::SnapshotScrub => {
+                        self.live_snapshot_scrub(pool, &args, wants_json)
+                    }
                     #[cfg(feature = "replication-io")]
                     LivePoolAdminCommand::SnapshotSend => {
                         self.live_snapshot_send(&args, wants_json, units)
@@ -1508,6 +1511,7 @@ impl VfsLocalFileSystem {
             | LivePoolAdminCommand::DatasetListProps
             | LivePoolAdminCommand::SnapshotList
             | LivePoolAdminCommand::SnapshotHolds
+            | LivePoolAdminCommand::SnapshotScrub
             | LivePoolAdminCommand::DeviceStatus
             | LivePoolAdminCommand::DeviceOffline
             | LivePoolAdminCommand::DeviceOnline
@@ -3195,6 +3199,57 @@ impl VfsLocalFileSystem {
                     ),
                 }
             }
+        }
+    }
+
+    fn live_snapshot_scrub(
+        &self,
+        pool: &str,
+        args: &Value,
+        wants_json: bool,
+    ) -> LivePoolAdminResponse {
+        let target = match live_admin_arg(args, "target") {
+            Ok(target) => target,
+            Err(error) => return live_admin_error(2, error),
+        };
+        let fs = self.fs.borrow();
+        let result = match resolve_live_snapshot_source(&fs, target) {
+            Ok(LiveSnapshotSource::MountedFilesystem { snapshot }) => fs
+                .verify_retained_snapshot(snapshot)
+                .map_err(|error| error.to_string()),
+            Ok(LiveSnapshotSource::Volume) => {
+                Err("volume snapshots are not supported by filesystem scrub".to_string())
+            }
+            Err(error) => Err(error),
+        };
+        let selector = if let Some(snapshot) = target.strip_prefix("root@") {
+            format!("{pool}@{snapshot}")
+        } else {
+            format!("{pool}/{target}")
+        };
+        match result {
+            Ok(summary) if wants_json => live_admin_ok_json(json!({
+                "pool": pool,
+                "snapshot": selector,
+                "pass": true,
+                "state_source": "live-owner",
+                "repair_attempted": false,
+                "source_transaction_id": summary.source_transaction_id,
+                "source_generation": summary.source_generation,
+            })),
+            Ok(summary) => live_admin_ok_text(format!(
+                "snapshot scrub: {selector} verified (transaction {}, generation {}); no repair attempted",
+                summary.source_transaction_id, summary.source_generation
+            )),
+            Err(error) if wants_json => live_admin_report_json(1, json!({
+                "pool": pool,
+                "snapshot": selector,
+                "pass": false,
+                "state_source": "live-owner",
+                "repair_attempted": false,
+                "scan_error": error,
+            })),
+            Err(error) => live_admin_report_text(1, format!("snapshot scrub: {selector} failed: {error}")),
         }
     }
 

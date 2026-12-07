@@ -154,6 +154,8 @@ pub enum SnapshotCommand {
     Export(SnapshotExportArgs),
     /// Extract one file from a snapshot through the live owner
     Extract(SnapshotExtractArgs),
+    /// Verify the authenticated root and data of a retained filesystem snapshot
+    Scrub(SnapshotScrubArgs),
 }
 
 #[derive(Args, Debug, Default)]
@@ -763,6 +765,16 @@ pub struct SnapshotExtractArgs {
     pub output: Option<PathBuf>,
 }
 
+#[derive(Args, Debug)]
+pub struct SnapshotScrubArgs {
+    /// <pool>@<snapshot> or <pool>/<filesystem>@<snapshot>; source must be mounted
+    target: NamedSnapshotTarget,
+
+    /// Output the verification result as JSON
+    #[arg(long)]
+    json: bool,
+}
+
 /// Dispatch the snapshot subcommand.
 pub fn handle_snapshot(cmd: SnapshotCommand) {
     match cmd {
@@ -783,6 +795,18 @@ pub fn handle_snapshot(cmd: SnapshotCommand) {
         SnapshotCommand::Rollback(args) => handle_rollback(args),
         SnapshotCommand::Export(args) => handle_export(args),
         SnapshotCommand::Extract(args) => handle_extract(args),
+        SnapshotCommand::Scrub(args) => {
+            super::live_owner::route_unique_reachable_owner_with_format_and_args(
+                "snapshot",
+                "scrub",
+                &args.target.pool,
+                args.json,
+                super::live_owner::live_admin_args([(
+                    "target",
+                    LivePoolAdminArg::String(args.target.target),
+                )]),
+            )
+        }
     }
 }
 
@@ -2979,7 +3003,8 @@ mod tests {
             | SnapshotCommand::PruneScheduled(_)
             | SnapshotCommand::Rollback(_)
             | SnapshotCommand::Export(_)
-            | SnapshotCommand::Extract(_) => {
+            | SnapshotCommand::Extract(_)
+            | SnapshotCommand::Scrub(_) => {
                 panic!("expected destroy command")
             }
             #[cfg(feature = "replication-io")]

@@ -484,6 +484,12 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         summary: "extract one regular file from a snapshot through the live owner",
     },
     CommandSurface {
+        path: "snapshot scrub",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwner,
+        summary: "verify one authenticated retained filesystem snapshot without repair",
+    },
+    CommandSurface {
         path: "snapshot rollback",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::LiveOwnerOrOfflineInput,

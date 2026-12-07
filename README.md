@@ -375,6 +375,15 @@ support erasure-coded or clustered rebuild, activate hot spares, establish
 simultaneous multi-mounted atomicity, or make a support or production-readiness
 claim.
 
+Use `tidefsctl snapshot scrub <dataset>@<snapshot> --json` to verify one
+retained local filesystem snapshot through the live owner of its mounted
+source. Use `<pool>@<snapshot>` for the root filesystem. The command checks
+the authenticated retained transaction and its receipted content; it neither
+repairs nor falls back to the current filesystem root. Missing snapshots,
+wrong sources, and integrity failures return nonzero. `pool scrub` still
+scans current mounted content. Snapshot scrub does not verify volume snapshots
+or scan the whole Pool.
+
 The offline local carrier implements one bounded Pool-destroy row for an exact
 exported Pool supplied with all member paths. `tidefsctl pool destroy` writes
 and rereads a complete `Destroyed` trailing-label family before promoting and
