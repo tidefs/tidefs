@@ -53,11 +53,7 @@
 //! committed segments replay all records; truncated segments replay up to
 //! the last valid record checksum.
 //!
-//! # Segment Lifecycle
-//!
-//! Segments are identified by their LSN range (see [`SegmentHeader`]).
-//! After a TXG commits, segments whose entire LSN range falls below the
-//! committed LSN can be trimmed (see [`trimming`]).
+//! [`SegmentHeader`] records the LSN range of each segment.
 
 extern crate alloc;
 #[cfg(test)]
@@ -79,8 +75,6 @@ mod record;
 pub mod replay;
 #[cfg(feature = "std")]
 pub mod segment;
-#[cfg(feature = "std")]
-pub mod trimming;
 #[cfg(feature = "std")]
 pub mod writer;
 
@@ -114,8 +108,6 @@ pub use segment::{
     RecordIndexEntry, SegmentFooter, SegmentHeader, SEGMENT_HEADER_SIZE, SEGMENT_MAGIC,
     SEGMENT_VERSION,
 };
-#[cfg(feature = "std")]
-pub use trimming::{earliest_retained_lsn, is_sealed, segments_to_trim};
 #[cfg(feature = "std")]
 pub use writer::IntentLogWriter;
 

@@ -649,8 +649,8 @@ runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused segment trimming planner from
-`tidefs-intent-log`. Keep the mounted commit and intent retirement paths.
+Removed the unused `tidefs-intent-log` segment trimming planner. The mounted
+commit and intent retirement paths are unchanged.
 
 Removed the unused `tidefs-intent-log` replication bridge and its optional
 transport dependency. Active replication and intent replay are unchanged.
