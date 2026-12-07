@@ -569,6 +569,12 @@ and ordinary mirrored writes. Final read-only reopen verified both 8 KiB
 files byte for byte. This does not qualify replacement of missing media,
 actual power loss, or writable degraded operation.
 
+**Taken — session five:** verify and repair missing-member rebuild through the
+installed CLI and the ordinary local Linux FUSE carrier on an exact two-copy
+mirror. Start with one surviving member, rebuild onto a distinct blank member,
+then reopen writable and verify live and retained snapshot bytes. This does
+not cover present-member replacement, erasure coding, or clustered rebuild.
+
 `tidefsctl dataset defrag` routes a filesystem name to its exact writable
 mounted owner, including a child mounted alongside the root. It merges
 compatible extent-map entries, not physical blocks. The existing path-based
