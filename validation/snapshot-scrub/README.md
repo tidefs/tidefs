@@ -12,5 +12,8 @@ Pool. It checks read-only root and named-filesystem snapshots, including two
 mounted filesystems with the same snapshot name. After clean export it flips
 one byte in an old-only payload and remounts read-only. The live file, live
 scrub and the other filesystem's snapshot must still pass; the damaged
-snapshot must fail in JSON and text, without writing the member. The runner
+snapshot must fail in JSON and text, without writing the member. Named and
+inventory `pool status` must still report the live identity and physical
+capacity, while marking the failed filesystem capacity measurement unavailable.
+The runner
 leaves the sparse member and logs in the scratch directory.

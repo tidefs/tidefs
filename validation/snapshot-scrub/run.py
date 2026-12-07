@@ -90,6 +90,30 @@ def scrub(selector, expected=0):
     return result
 
 
+def check_status(*, statfs_unavailable):
+    report = json.loads(ctl("pool", "status", pool, "--json"))
+    assert report["pool_name"] == pool
+    assert report["owner_kind"] == "fuse" and report["pid"] == owner.pid
+    assert report["mountpoint"] == str(mountpoint) and report["state"] == "Active"
+    assert report["members_expected"] == report["members_present"] == 1
+    assert report["members_missing"] == 0 and report["members"][0]["presence"] == "Present"
+    assert report["physical_capacity"]["total_bytes"] > 0
+    assert report.get("physical_capacity_error") is None
+    if statfs_unavailable:
+        assert report["carrier_statfs"] is None and "Errno(5)" in report["carrier_statfs_error"]
+        text = ctl("pool", "status", pool)
+        assert "carrier statfs: unavailable" in text and "physical bytes: total=" in text
+        pool_uuid = report["pool_uuid"]
+        inventory = json.loads(ctl("pool", "status", "--json"))
+        assert any(row["pool_uuid"] == pool_uuid and
+                   row["status"]["carrier_statfs_error"] == report["carrier_statfs_error"]
+                   for row in inventory["pools"]), inventory
+    else:
+        assert report["carrier_statfs"]["total_blocks"] > 0
+        assert report.get("carrier_statfs_error") is None
+    return report
+
+
 def media_hash():
     with member.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
@@ -115,6 +139,7 @@ try:
     export()
 
     mount("readonly", pool, "--read-only")
+    clean_status = check_status(statfs_unavailable=False)
     verified_root = scrub(f"{pool}@saved")
     assert verified_root["source_transaction_id"] > 0
     assert file.read_bytes() == new
@@ -146,6 +171,9 @@ try:
     before_verify = media_hash()
     report = scrub(f"{pool}@saved", expected=1)
     assert report["scan_error"] and "source_transaction_id" not in report
+    damaged_status = check_status(statfs_unavailable=True)
+    assert damaged_status["pool_uuid"] == clean_status["pool_uuid"]
+    assert damaged_status["members"] == clean_status["members"]
     ctl("snapshot", "scrub", f"{pool}@saved", expected=1)
     assert media_hash() == before_verify
     assert file.read_bytes() == new

@@ -3232,8 +3232,32 @@ mod tests {
         assert_eq!(value["carrier_statfs"]["total_blocks"], 1024);
         assert!(value.get("statfs").is_none());
 
+        let unavailable = pool_status_json(
+            &manifest(),
+            Some(Ok(&statfs)),
+            Err("capacity geometry invalid"),
+            &topology,
+        );
+        assert_eq!(unavailable["physical_capacity"], serde_json::Value::Null);
+        assert_eq!(
+            unavailable["physical_capacity_error"],
+            "capacity geometry invalid"
+        );
+        assert_eq!(unavailable["carrier_statfs"]["total_blocks"], 1024);
+        assert_eq!(unavailable["members_missing"], 1);
+        let text = pool_status_text(
+            &manifest(),
+            ByteUnits::Raw,
+            Some(Ok(&statfs)),
+            Err("capacity geometry invalid"),
+            &topology,
+        );
+        assert!(text.contains("physical bytes: unavailable (capacity geometry invalid)"));
+        assert!(text.contains("carrier statfs blocks: total=1024 free=768 avail=768"));
+
         let block_value = pool_status_json(&manifest(), None, Ok(&physical_capacity), &topology);
         assert_eq!(block_value["carrier_statfs"], serde_json::Value::Null);
+        assert_eq!(block_value["carrier_statfs_error"], serde_json::Value::Null);
         let block_text = pool_status_text(
             &manifest(),
             ByteUnits::Raw,
