@@ -849,6 +849,16 @@ carrier conformance separate. Start with the existing
 [observation models](../proofs/xfstests/). This does not claim the timed
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
+The pinned inventory has 1,890 registered rows, including 727 generic. The
+13 current model mappings cover selected observations; the remaining rows
+are unmapped, not passed or declared unsupported. See the
+[whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
+Next extend the sparse write/truncate family (`generic/014`) and check
+observable byte preservation, zero fill, EOF and refusal on real carriers.
+Repair the proof gate's extraction comparison: on Rocq 9.3 it stops at an
+`atime_oracle.ml` formatting difference after the kernel audit, before
+checking the downstream oracles. Do not equate that audit with a green gate.
+
 ## Work carried forward
 
 Each row names a concrete concern to check against current `master` before doing it again. Some source branches already contain a candidate or part of the fix; no row asserts a current failure solely from historical reports.

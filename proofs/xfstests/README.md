@@ -6,6 +6,47 @@ below, not all behavior of the filesystem calls in the row. `RowRun.v` checks
 which single upstream attempt a guest can credit. A custom row outside this
 list has no row-specific model here.
 
+## Whole-suite inventory
+
+Run `python3 proofs/xfstests/inventory.py /path/to/clean/xfstests` to emit a
+row-by-row TSV. Use the clean `v2023.05.14` upstream Git checkout at
+`33144e0693b5d70c81e5cf142d02e5e6dd7bd5ce`. This is the source version of the
+`xfstests` package in TideFS's locked `nixpkgs`; `flake.nix` applies the
+TideFS observation patches. Regenerating the upstream group lists after
+applying those patches and the extra `generic/245` patch produced the
+same row identities and group tags. The standalone
+`validation/xfstests_git_rev.txt` is not read by these Nix guest lanes.
+
+The inventory uses upstream `tools/mkgroupfile`, not the number of files
+under `tests`. At this pin it finds **1,890 registered rows**, including
+**727 generic** and **3 shared**. For FUSE (`FSTYP=fuse`) and K7 native
+(`FSTYP=tidefs`), the static gate results are the same:
+
+| Rows | Meaning |
+| ---: | --- |
+| 541 | Generic/shared group with a literal filesystem gate admitting this type, subject to runtime requirements |
+| 186 | Generic/shared group whose filesystem gate was not resolved statically |
+| 3 | Shared rows whose literal gate excludes both TideFS types |
+| 1,153 | Separate filesystem group, outside normal generic/shared selection |
+| 6 | Upstream runner self-tests |
+| 1 | Separate performance profile |
+
+A separate group is not an unsupported verdict. Direct `_require_*` calls
+are leads for checking prerequisites, not an exhaustive list: common helpers,
+branches, tools, mount options and scratch devices affect admission. The two
+currently selected rows `generic/008` and `009` have no literal filesystem
+gate and are reported as unresolved; this does not change their guest
+selection. `kmod-xfstests-smoke` tests two internal authority/mount labels,
+not upstream rows.
+
+The TSV maps **13 rows to observation models** and leaves **1,877 unmapped**.
+An observation mapping is not full syscall coverage. `RowRun.v` covers the
+separate result-accounting contract and does not model filesystem behavior
+for the other rows. Prove operation families once where the contract really
+is shared, then connect each row's observed success, refusal and recovery
+conditions to the relevant properties. Keep mounted evidence separate for
+each carrier and do not infer it from static admission.
+
 For `001`, `002`, and `004`, the patched upstream row runs an additional
 observer in a fresh directory under its own `TEST_DIR`, before teardown. Its
 result is separate from the upstream output. Both guests require a matching

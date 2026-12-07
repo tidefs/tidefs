@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Inventory the TideFS xfstests pin; static admission is not a runtime verdict."""
+
+import argparse
+import csv
+from pathlib import Path
+import re
+import subprocess as sp
+import sys
+
+
+PIN = "33144e0693b5d70c81e5cf142d02e5e6dd7bd5ce"
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+MODELS = {
+    "generic/001": "CopyChain.v",
+    "generic/002": "Links.v",
+    "generic/003": "Atime.v",
+    "generic/004": "Tmpfile.v",
+    "generic/005": "Symlinks.v",
+    "generic/006": "Permname.v",
+    "generic/007": "Nametest.v,NametestSchedule.v",
+    "generic/008": "ZeroRange.v",
+    "generic/009": "ExtentMap.v",
+    "generic/010": "DbRecords.v",
+    "generic/011": "DirStress.v",
+    "generic/012": "Collapse.v",
+    "generic/013": "FsStress.v",
+}
+
+
+def guest_defaults(path):
+    text = (ROOT / path).read_text()
+    matches = re.findall(r'^\s*DEFAULT_TESTS="([^"\n]+)"$', text, re.M)
+    if len(matches) != 1:
+        raise ValueError(f"cannot identify the guest default rows in {path}")
+    return set(matches[0].split())
+
+
+def gate(text, fstype):
+    """Interpret only a single literal, unindented _supported_fs declaration."""
+    calls = re.findall(r"^[ \t]*_supported_fs[ \t]+([^\n]*)", text, re.M)
+    plain = re.findall(r"^_supported_fs[ \t]+([a-z0-9^ \t]+)$", text, re.M)
+    if len(calls) != 1 or len(plain) != 1:
+        return "unresolved"
+    # Match the order of common/rc::_check_supported_fs, including an
+    # explicit matching type that returns before a later exclusion.
+    any_fs = False
+    for token in plain[0].split():
+        if token == f"^{fstype}":
+            return "excluded"
+        if token == fstype:
+            return "conditional"
+        if token == "generic" or token.startswith("^"):
+            any_fs = True
+    return "conditional" if any_fs else "excluded"
+
+
+def applies(suite, text, fstype):
+    if suite == "selftest":
+        return "runner-selftest"
+    if suite == "perf":
+        return "separate-performance-profile"
+    if suite not in {"generic", "shared", fstype}:
+        # Group selection and filesystem support are different checks.
+        return "separate-filesystem-group"
+    return gate(text, fstype)
+
+
+def inventory(upstream):
+    git = ["git", "-C", upstream]
+    actual = sp.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    if actual != PIN:
+        raise ValueError(f"expected upstream pin {PIN}, got {actual}")
+    if sp.check_output([*git, "status", "--porcelain", "--untracked-files=all", "--ignored"],
+                       text=True).strip():
+        raise ValueError("requires a clean, unbuilt checkout of the pin")
+    fuse = guest_defaults("nix/vm/fuse-xfstests-validation.nix")
+    native = guest_defaults("nix/vm/k7-vfs-xfstests-validation.nix")
+    seen = set()
+    for directory in sorted((upstream / "tests").iterdir()):
+        if not (directory / "Makefile").is_file():
+            continue
+        groups = sp.check_output(["../../tools/mkgroupfile", "-"], cwd=directory,
+                                 text=True, timeout=30)
+        for line in groups.splitlines():
+            if not line or line.startswith("#"):
+                continue
+            name, *tags = line.split()
+            row = f"{directory.name}/{name}"
+            if not re.fullmatch(r"[0-9]{3}[a-zA-Z0-9-]*", name) or row in seen:
+                raise ValueError(f"invalid or repeated registration: {row}")
+            script = directory / name
+            if not script.is_file() or not list(directory.glob(f"{name}.out*")):
+                raise ValueError(f"registered row without script or expected output: {row}")
+            seen.add(row)
+            text = script.read_text(encoding="utf-8", errors="surrogateescape")
+            reqs = sorted(set(re.findall(r"^[ \t]*(_require_[a-zA-Z0-9_]+)\b", text, re.M)))
+            model = MODELS.get(row, "")
+            yield (row, ",".join(tags), applies(directory.name, text, "fuse"),
+                   applies(directory.name, text, "tidefs"),
+                   "yes" if row in fuse else "no", "yes" if row in native else "no",
+                   ",".join(reqs), "observation" if model else "unmapped", model or "-")
+    if not seen or not (fuse | native | MODELS.keys()) <= seen:
+        raise ValueError("guest defaults or model mappings refer to unregistered rows")
+    for models in MODELS.values():
+        for model in models.split(","):
+            if not (HERE / model).is_file():
+                raise ValueError(f"missing mapped model: {model}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("upstream", type=Path, help="clean xfstests git checkout at the pinned revision")
+    args = parser.parse_args()
+    try:
+        rows = list(inventory(args.upstream.resolve(strict=True)))
+    except (OSError, ValueError, sp.SubprocessError) as error:
+        parser.exit(1, f"xfstests inventory: {error}\n")
+    out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
+    out.writerow(("row", "groups", "fuse_gate", "native_gate", "fuse_default", "native_default",
+                  "direct_require_calls", "model_scope", "models"))
+    out.writerows(rows)
+
+
+if __name__ == "__main__":
+    main()
