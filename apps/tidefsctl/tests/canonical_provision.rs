@@ -219,6 +219,93 @@ fn status_names_the_broken_retained_root_link() {
 
 #[test]
 #[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn status_names_a_noncanonical_allocator_suffix() {
+    use std::num::NonZeroU64;
+    use tidefs_canonical_frame::FRAME_BYTES;
+    use tidefs_local_member::{FreshMember, MemberIdentity, PoolTree, RootSet, LABEL_AREA_BYTES};
+
+    let dir = tempfile::tempdir().unwrap();
+    let id = MemberIdentity {
+        pool: [0xaa; 16],
+        member: [0xbb; 16],
+    };
+    let block = FRAME_BYTES as u64;
+    let end = LABEL_AREA_BYTES + 8 * block;
+    let aligned = LABEL_AREA_BYTES + 3 * block;
+    // Build valid leaf envelopes and publish through the ordinary descriptor
+    // writer, so checksum or descriptor validation cannot reject the fixture.
+    let leaf = |kind: u16, count: u16, stride: u16| {
+        let mut bytes = vec![0; 24];
+        bytes[..8].copy_from_slice(b"TIDELEAF");
+        bytes[8..10].copy_from_slice(&1u16.to_le_bytes());
+        bytes[10..12].copy_from_slice(&kind.to_le_bytes());
+        bytes[16..18].copy_from_slice(&count.to_le_bytes());
+        bytes[18..20].copy_from_slice(&stride.to_le_bytes());
+        bytes
+    };
+    for (name, start, bytes, valid) in [
+        ("aligned", aligned, end - aligned, true),
+        ("misaligned", aligned + 1, end - aligned - 1, false),
+        ("short", aligned, end - aligned - block, false),
+        ("overflow", aligned, u64::MAX, false),
+    ] {
+        let path = dir.path().join(name);
+        let mut writer = FreshMember::create_new(&path, id, end + LABEL_AREA_BYTES).unwrap();
+        let mut stage = |role: PoolTree, payload: &[u8]| {
+            writer
+                .persist_frame(role.key(id.pool, NonZeroU64::MIN), payload)
+                .unwrap()
+        };
+        let mut free = leaf(2, 1, 16);
+        free.extend_from_slice(&start.to_le_bytes());
+        free.extend_from_slice(&bytes.to_le_bytes());
+        let roots = RootSet {
+            catalog: stage(PoolTree::Catalog, &leaf(1, 0, 96)),
+            lifecycle: stage(PoolTree::Lifecycle, &leaf(3, 0, 16)),
+            allocator: stage(PoolTree::Allocator, &free),
+        };
+        let stamp = writer.publish_root(roots).unwrap();
+        drop(writer);
+        let before = fs::read(&path).unwrap();
+        let status = cli(
+            dir.path(),
+            &[
+                "pool",
+                "status",
+                POOL,
+                "--devices",
+                name,
+                "--canonical-member",
+                MEMBER,
+                "--json",
+            ],
+        );
+        if valid {
+            let status = report(status);
+            assert_eq!(status["committed_append_bytes"], bytes);
+            assert_eq!(
+                status["root_digest"],
+                blake3::Hash::from_bytes(stamp.digest).to_hex().as_str()
+            );
+        } else {
+            assert!(
+                !status.status.success() && status.stdout.is_empty(),
+                "{status:?}"
+            );
+            let error = String::from_utf8_lossy(&status.stderr);
+            assert!(
+                error.contains(&format!(
+                    "generation 1 has invalid allocator suffix at byte {start} with length {bytes}"
+                )),
+                "{error}"
+            );
+        }
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+}
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
 fn offline_dataset_creation_checks_admission_before_takeover() {
     use tidefs_local_member::{
         DatasetId, MemberIdentity, MemberReader, ReadOnlyNamespace, LABEL_AREA_BYTES,

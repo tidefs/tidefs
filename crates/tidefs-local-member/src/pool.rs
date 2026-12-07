@@ -1768,6 +1768,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn allocator_encoding_only_emits_a_layout_suffix() {
+        let layout = crate::Layout::new(2 * LABEL_AREA_BYTES + 8 * BLOCK).unwrap();
+        let end = layout.backup();
+        assert!(matches!(
+            encode_allocator(end - 1, layout),
+            Err(Error::InvalidAllocation)
+        ));
+        assert!(matches!(
+            encode_allocator(LABEL_AREA_BYTES - BLOCK, layout),
+            Err(Error::InvalidAllocation)
+        ));
+        assert!(matches!(
+            encode_allocator(end + BLOCK, layout),
+            Err(Error::NoSpace)
+        ));
+        let full = encode_allocator(end, layout).unwrap();
+        assert_eq!(Tree::Free.rows(&full).unwrap().len(), 0);
+        let remainder = encode_allocator(end - BLOCK, layout).unwrap();
+        let mut rows = Tree::Free.rows(&remainder).unwrap();
+        let row = rows.next().unwrap();
+        assert_eq!((u64_at(row, 0), u64_at(row, 8)), (end - BLOCK, BLOCK));
+        assert_eq!(rows.len(), 0);
+    }
+
+    #[test]
     fn retained_live_ids_accept_growth_but_not_omission_or_kind_change() {
         let t = tempfile::tempdir().unwrap();
         let path = t.path().join("member");
