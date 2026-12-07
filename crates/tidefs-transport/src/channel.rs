@@ -6,14 +6,9 @@
 //! single transport connection. Each channel has an independent lifecycle
 //! tracked through a four-state machine: Opening → Active → Closing → Closed.
 //!
-//! ## Relationship to stream multiplexing
-//!
-//! [`crate::stream_mux`] handles wire-level framing (magic, sequence numbers,
-//! per-stream backpressure). This module provides a lighter channel-ID layer
-//! at the transport message level: tagging [`crate::dispatch::DecodedMessage`]
-//! with a channel ID so that bulk-data channels and control channels on the
-//! same connection deliver messages independently without head-of-line
-//! blocking at the message dispatch layer.
+//! The channel layer tags [`crate::dispatch::DecodedMessage`] with a channel
+//! ID so the dispatcher can distinguish bulk-data and control messages on
+//! the same connection.
 //!
 //! ## Channel lifecycle
 //!

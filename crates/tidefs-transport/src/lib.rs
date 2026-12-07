@@ -332,7 +332,6 @@ pub mod session_establishment;
 pub mod session_handshake;
 pub mod session_reconnector;
 pub mod session_rekey;
-pub mod stream_mux;
 pub mod tcp;
 #[cfg(feature = "tdma")]
 pub mod tdma_gate;

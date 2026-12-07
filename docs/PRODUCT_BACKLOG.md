@@ -777,8 +777,8 @@ runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused stream multiplexer from
-`tidefs-transport`. Keep the channel layer and active wire framing.
+Removed the unused stream multiplexer from `tidefs-transport`. The channel
+layer and active wire framing are unchanged.
 
 Removed the mock-only shard dispatcher from `tidefs-placement-runtime`.
 The separate placement dispatch path is unchanged.
