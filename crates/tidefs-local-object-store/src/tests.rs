@@ -4247,7 +4247,7 @@ mod spacemap_integration {
     }
 
     #[test]
-    fn allocation_pressure_preserves_legacy_queue_before_nospace() {
+    fn allocation_pressure_does_not_free_unreceipted_segments() {
         let root = temp_dir();
         let segment_count = 10;
         let opts = StoreOptions {
@@ -4281,13 +4281,7 @@ mod spacemap_integration {
             store.stats().free_segments == 0,
             "legacy reclaim entries must remain allocated until receipt-bound reclaim"
         );
-        let drain = store
-            .drain_dead_segments(&tidefs_reclaim::ReclaimConsumerConfig::default())
-            .expect("legacy drain inspection");
-        assert!(
-            drain.reclaim_queue_depth >= 4,
-            "legacy queue entries should remain visible for inspection"
-        );
+        assert!(store.reclaim_receipts().is_empty());
         cleanup(&root);
     }
     // ------------------------------------------------------------------

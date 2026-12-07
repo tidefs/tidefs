@@ -10,9 +10,8 @@
 //! storage-node, or kernel-cutover runtime).
 //!
 //! Live mounted-pool physical reclaim requires the receipt-bound dead-object
-//! drain in `tidefs-local-object-store`. `LocalObjectStore::drain_dead_segments`
-//! only inspects the older reclaim queue and fails closed without committed
-//! clearance evidence.
+//! drain in `tidefs-local-object-store`. Older reclaim deltas alone cannot
+//! authorize physical release.
 //!
 //! `LocalObjectStore` implements `SegmentStore` for this crate's trait,
 //! so `SegmentCleanerService` can be constructed with a real store in

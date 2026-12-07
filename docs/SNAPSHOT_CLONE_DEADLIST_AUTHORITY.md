@@ -200,8 +200,7 @@ reclaim work for objects that became snapshot-only garbage.
 The object store already has lower-level reclaim machinery that the deadlist
 model must use instead of bypassing:
 
-- The legacy `drain_dead_segments` entry point now fails closed and does not
-  physically free segments.
+- Legacy reclaim deltas alone cannot authorize physical segment release.
 - `tidefs-dead-object-reclaim-queue` persists receipt-bound dead-object work.
 - `tidefs-reclaim-receipts` persists committed physical-free evidence.
 - `tidefs-snapshot-extent-pins` persists the `SnapshotExtentPinSet`; corrupt

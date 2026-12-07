@@ -71,9 +71,8 @@
 //! ## Reclaim authority
 //!
 //! The mounted-pool segment-freeing authority is the receipt-bound
-//! dead-object drain in `LocalObjectStore`. `drain_dead_segments()` only
-//! inspects the older B+tree reclaim queue and fails closed without committed
-//! dead-object clearance evidence.
+//! dead-object drain in `LocalObjectStore`. Older B+tree reclaim deltas alone
+//! cannot authorize a physical free.
 //!
 //! The production reclaim chain:
 //! 1. `record_reclaim_delta()` records entries in the local B+tree queue
@@ -18959,7 +18958,7 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
-    fn legacy_reclaim_chain_unlink_to_drain_dead_segments_reopen_readback() {
+    fn unlink_reclaim_preserves_retained_data_after_reopen() {
         let keep = [0xbb; 4096];
         let removed = [0xaa; 4096];
         for snapshot in [false, true] {
@@ -19040,15 +19039,13 @@ mod orphan_index_integration_tests {
                 fs.tick_background_services().unwrap();
             }
             assert_eq!(fs.reclaim_queue_depth(), 0);
-            // Logical handoff is not a clearance receipt. The lower queue can be empty.
-            let stats = fs
+            // Logical handoff is not a physical reclaim receipt.
+            assert!(fs
                 .store
-                .pool_mut()
-                .raw_primary_store_mut()
-                .drain_dead_segments(&tidefs_reclaim::ReclaimConsumerConfig::default())
-                .unwrap();
-            assert_eq!(stats.entries_processed, 0);
-            assert_eq!(stats.segments_reclaimed, 0);
+                .pool()
+                .raw_primary_store()
+                .reclaim_receipts()
+                .is_empty());
             drop(fs);
             let fs = open();
             assert_eq!(fs.read_file("/keep").unwrap(), keep);

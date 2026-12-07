@@ -3903,32 +3903,6 @@ impl LocalObjectStore {
         }
     }
 
-    /// Inspect legacy reclaim-queue entries without freeing segments.
-    ///
-    /// Physical segment freeing requires committed dead-object receipt
-    /// evidence and must use
-    /// [`drain_receipt_bound_dead_objects_at_stable_generation`](Self::drain_receipt_bound_dead_objects_at_stable_generation).
-    /// The older B+tree reclaim queue is retained as liveness/debt input, but
-    /// this entry point now fails closed so ordinary delete/overwrite deltas
-    /// cannot return a segment to the pool without committed clearance.
-    ///
-    /// # Errors
-    ///
-    /// This compatibility inspection path does not free segments and therefore
-    /// cannot produce resolver or freer errors.
-    pub fn drain_dead_segments(
-        &mut self,
-        _config: &ReclaimConsumerConfig,
-    ) -> std::result::Result<
-        tidefs_reclaim::ReclaimConsumerStats,
-        tidefs_reclaim::DrainError<Infallible, tidefs_pool_allocator::PoolAllocatorError>,
-    > {
-        Ok(tidefs_reclaim::ReclaimConsumerStats {
-            reclaim_queue_depth: self.reclaim_queue.len(),
-            ..tidefs_reclaim::ReclaimConsumerStats::ZERO
-        })
-    }
-
     /// Committed reclaim receipts loaded during open and appended after
     /// receipt-bound physical frees.
     #[must_use]

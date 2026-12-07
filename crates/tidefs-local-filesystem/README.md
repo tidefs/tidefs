@@ -105,8 +105,7 @@ receipt-allocation frontier are different domains and cannot authorize one
 another. Physical entries therefore remain queued fail-closed until that
 root-bound identity exists.
 
-`LocalObjectStore::drain_dead_segments` also leaves the older object-store
-reclaim queue allocated without committed clearance.
+Older object-store reclaim deltas alone cannot authorize physical release.
 
 Current implementation reclaim path (non-claim):
 

@@ -1290,13 +1290,11 @@ mod tests {
         cleanup(&root);
     }
 
-    // ── Reclaim-queue consumer drain integration ─────────────────────
+    // ── Physical allocation without reclaim receipts ─────────────────
 
-    /// Integration test: put objects, delete them all from one segment, and
-    /// verify the legacy reclaim queue fails closed without receipt-bound
-    /// clearance evidence.
+    /// Deleting all objects and rotating must not free a segment without a receipt.
     #[test]
-    fn drain_dead_segments_keeps_legacy_queue_queued_without_receipts() {
+    fn dead_segment_remains_allocated_without_receipts() {
         let root = temp_root("drain-reclaim");
         let key_a = ObjectKey::from_name("a");
         let key_b = ObjectKey::from_name("b");
@@ -1323,38 +1321,15 @@ mod tests {
         store.delete(key_c).unwrap();
         store.sync_all().unwrap();
 
-        // Rotate to a new segment so the segment containing the deleted
-        // objects is no longer the active write target. The current segment
-        // always holds system objects (committed root) that the drain must
-        // not reclaim.
+        // Make the deleted objects' segment inactive before checking allocation.
         store.rotate_segment().expect("rotate after deletes");
-        let free_before_drain = store.free_map.free_count();
-
-        // The legacy queue records dead-object liveness, but current reclaim
-        // authority requires receipt-bound evidence before physical free.
-        let stats = store
-            .drain_dead_segments(&tidefs_reclaim::ReclaimConsumerConfig::default())
-            .expect("drain should succeed");
-
-        assert_eq!(stats.entries_processed, 0);
-        assert_eq!(stats.segments_reclaimed, 0);
-        assert_eq!(stats.blocks_freed, 0);
-        assert_eq!(stats.reclaim_queue_depth, 3);
-
-        // The segment remains allocated because no committed receipt-bound
-        // dead-object gate authorized physical reclaim.
+        assert!(store.reclaim_receipts().is_empty());
         assert!(!store.free_map.is_free(segment_id));
-        let seg_after = store.free_map.free_count();
-        assert_eq!(
-            seg_after, free_before_drain,
-            "free count is unchanged when the old queue fails closed"
-        );
-
         drop(store);
 
-        // Reopen and verify the segment was not freed by the legacy drain.
         {
             let store2 = open(&root);
+            assert!(store2.reclaim_receipts().is_empty());
             assert!(
                 !store2.free_map.is_free(segment_id),
                 "segment remains allocated after reopen"
@@ -1364,9 +1339,9 @@ mod tests {
         cleanup(&root);
     }
 
-    /// Legacy drain keeps queued entries without freeing partially-live segments.
+    /// A surviving object must remain readable after deletion and rotation.
     #[test]
-    fn drain_partially_live_segment_not_freed() {
+    fn partially_live_segment_remains_allocated_without_receipts() {
         let root = temp_root("drain-partial");
         let key_a = ObjectKey::from_name("keep");
         let key_b = ObjectKey::from_name("drop");
@@ -1381,39 +1356,17 @@ mod tests {
         // Delete only one object; segment still has one live.
         store.delete(key_b).unwrap();
         store.sync_all().unwrap();
-
-        let stats = store
-            .drain_dead_segments(&tidefs_reclaim::ReclaimConsumerConfig::default())
-            .expect("drain should succeed");
-
-        assert_eq!(stats.entries_processed, 0);
-        assert_eq!(
-            stats.segments_reclaimed, 0,
-            "legacy queue drain must not physically free segments"
-        );
-        assert_eq!(stats.reclaim_queue_depth, 1);
+        store.rotate_segment().expect("rotate after partial delete");
+        assert!(store.reclaim_receipts().is_empty());
         assert!(
             !store.free_map.is_free(segment_id),
             "segment with live objects must remain allocated"
         );
+        drop(store);
 
-        cleanup(&root);
-    }
-
-    /// Drain with an empty reclaim queue is a no-op.
-    #[test]
-    fn drain_empty_queue_noop() {
-        let root = temp_root("drain-empty");
-        let mut store = open(&root);
-        store.put(ObjectKey::from_name("x"), b"x").unwrap();
-        store.sync_all().unwrap();
-        // No deletes, queue is empty.
-        let stats = store
-            .drain_dead_segments(&tidefs_reclaim::ReclaimConsumerConfig::default())
-            .expect("drain should succeed");
-        assert!(stats.is_idle());
-        assert_eq!(stats.entries_processed, 0);
-        assert_eq!(stats.segments_reclaimed, 0);
+        let store = open(&root);
+        assert_eq!(store.get(key_a).unwrap(), Some(b"keep-me".to_vec()));
+        drop(store);
         cleanup(&root);
     }
 }
