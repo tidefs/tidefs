@@ -1730,6 +1730,9 @@ of the journal or Pool write-path changes.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused scrub token-bucket limiter.
+Keep the worker's scheduler budgets and cursor behavior.
+
 Removed the unused scrub corruption collector. The scrub worker and durable
 suspect log are unchanged.
 
