@@ -1090,10 +1090,15 @@ snapshot bytes, passed scrub, and preserved a new mirrored write. The
 physical power loss, every possible rebuild cut, erasure coding, or clustered
 recovery.
 
-**Taken — local operator delivery:** add `rm` aliases to existing removal
-commands and consistent single/all property inspection for local pools,
-datasets, and devices. Surface only existing authoritative measurements as
-read-only properties; no counters, storage changes, or extra I/O scans.
+The `bf2a417ca2` build, installed on `snajpadev`, exposes `rm` on existing
+removal commands and single/all property inspection for local pools,
+filesystems, volumes, devices, and committed snapshots. `list-props` uses
+the same effective values as `get all`. Linux FUSE verified exact member
+and snapshot lookup, per-filesystem attribution, unavailable values,
+read-only property refusal, and the removal alias. The installed CLI repeated
+property reads and volume removal on the fresh disposable `tank`.
+Compression values are existing write observations, not current occupancy
+or durable lifetime totals. No counters or persistent fields were added.
 
 `tidefsctl dataset defrag` routes a filesystem name to its exact writable
 mounted owner, including a child mounted alongside the root. It merges
