@@ -10,179 +10,25 @@
 //! All tests use the MountedVfs harness with remount support through
 //! FuseVfsAdapter.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+mod fuse_mount_harness;
+use fuse_mount_harness::{open_read_write, patterned_bytes, read_all, MountedVfs};
+use std::fs;
+use std::io::{Seek, SeekFrom, Write};
+use std::path::Path;
 
-use tidefs_local_filesystem::{
-    human::local_filesystem::StoreOptions, vfs_engine_impl::VfsLocalFileSystem, LocalFileSystem,
-    RootAuthenticationKey,
-};
-use tidefs_posix_filesystem_adapter_daemon::fuse_vfs_adapter::FuseVfsAdapter;
-use tidefs_types_vfs_core::RequestCtx;
-use tidefs_vfs_engine::VfsEngine;
-
-// ---------------------------------------------------------------------------
-// Harness
-// ---------------------------------------------------------------------------
-
-fn unique_test_root() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!(
-        "tidefs-data-integrity-lifecycle-{}-{nanos}",
-        std::process::id()
-    ))
-}
-
-fn mount_options() -> Vec<fuser::MountOption> {
-    vec![
-        fuser::MountOption::FSName("tidefs-data-integrity-lifecycle".to_string()),
-        fuser::MountOption::RW,
-        fuser::MountOption::NoDev,
-        fuser::MountOption::NoSuid,
-        fuser::MountOption::Subtype("tidefs".to_string()),
-    ]
-}
-
-struct MountedVfs {
-    root: PathBuf,
-    store: PathBuf,
-    mount: PathBuf,
-    session: Option<fuser::BackgroundSession>,
-}
-
-impl MountedVfs {
-    fn new(filenames: &[&str], dirnames: &[&str]) -> Self {
-        let root = unique_test_root();
-        let store = root.join("store");
-        let mount = root.join("mnt");
-        fs::create_dir_all(&store).expect("create store dir");
-        fs::create_dir_all(&mount).expect("create mount dir");
-
-        let mut mounted = Self {
-            root,
-            store,
-            mount,
-            session: None,
-        };
-        mounted.seed_entries(filenames, dirnames);
-        mounted.mount();
-        mounted
-    }
-
-    fn path(&self, relative: &str) -> PathBuf {
-        self.mount.join(relative.trim_start_matches('/'))
-    }
-
-    fn mount(&mut self) {
-        let engine = self.open_engine();
-        let adapter = FuseVfsAdapter::new(Box::new(engine)).expect("create FUSE VFS adapter");
-        let session =
-            fuser::spawn_mount2(adapter, &self.mount, &mount_options()).expect("mount FUSE");
-        self.session = Some(session);
-    }
-
-    fn unmount(&mut self) {
-        if let Some(session) = self.session.take() {
-            drop(session);
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-
-    fn remount(&mut self) {
-        self.unmount();
-        self.mount();
-    }
-
-    fn open_engine(&self) -> VfsLocalFileSystem {
-        let filesystem = LocalFileSystem::open_with_root_authentication_key(
-            &self.store,
-            StoreOptions::default(),
-            RootAuthenticationKey::demo_key(),
-        )
-        .expect("open local filesystem");
-        VfsLocalFileSystem::new(filesystem)
-    }
-
-    fn seed_entries(&self, filenames: &[&str], dirnames: &[&str]) {
-        let engine = self.open_engine();
-        let ctx = request_ctx();
-        let root = engine.get_root_inode(&ctx).expect("root inode");
-
-        for dirname in dirnames {
-            engine
-                .mkdir(root, dirname.as_bytes(), 0o755, &ctx)
-                .unwrap_or_else(|err| panic!("seed mounted VFS directory {dirname}: {err:?}"));
-        }
-        for filename in filenames {
-            engine
-                .create(root, filename.as_bytes(), 0o644, 0, &ctx)
-                .unwrap_or_else(|err| panic!("seed mounted VFS file {filename}: {err:?}"));
-        }
-    }
-}
-
-impl Drop for MountedVfs {
-    fn drop(&mut self) {
-        self.unmount();
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Shared helpers
-// ---------------------------------------------------------------------------
-
-fn request_ctx() -> RequestCtx {
-    // SAFETY: `geteuid`/`getegid` read the current process credentials and do
-    // not require pointer, fd, or buffer invariants.
-    let gid = unsafe { libc::getegid() } as u32;
-    RequestCtx {
-        uid: unsafe { libc::geteuid() } as u32,
-        gid,
-        pid: std::process::id(),
-        umask: 0o022,
-        groups: vec![gid],
-    }
-}
-
-fn create_read_write(path: &Path) -> File {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-        .expect("open mounted VFS file read-write")
-}
-
-fn read_all(path: &Path) -> Vec<u8> {
-    let mut file = File::open(path).expect("open mounted VFS file for readback");
-    let mut readback = Vec::new();
-    file.read_to_end(&mut readback)
-        .expect("read mounted VFS file");
-    readback
-}
+const FS_NAME: &str = "tidefs-data-integrity-lifecycle";
 
 /// Write payload through a write handle, close it, then fsync on a separate
-/// handle.  Avoids the pre-existing EIO on same-handle sync_all().
+/// handle. Both descriptors refer to the same inode.
 fn write_close_fsync(path: &Path, payload: &[u8]) {
     {
-        let mut file = create_read_write(path);
+        let mut file = open_read_write(path);
         file.write_all(payload)
             .expect("write payload through mount");
         // close write handle
     }
-    let file = create_read_write(path);
+    let file = open_read_write(path);
     file.sync_all().expect("fsync on separate handle");
-}
-
-fn patterned_bytes(len: usize) -> Vec<u8> {
-    (0..len)
-        .map(|idx| ((idx.wrapping_mul(31).wrapping_add(7)) % 251) as u8)
-        .collect()
 }
 
 fn assert_all_zero(bytes: &[u8]) {
@@ -203,7 +49,7 @@ fn assert_all_zero(bytes: &[u8]) {
 /// dispatch_getattr, dispatch_release.
 #[test]
 fn write_flush_remount_read_verify_single_block() {
-    let mut mnt = MountedVfs::new(&["single-block.bin"], &[]);
+    let mut mnt = MountedVfs::new(FS_NAME, &["single-block.bin"], &[]);
     let path = mnt.path("/single-block.bin");
     let payload = patterned_bytes(4096);
 
@@ -233,18 +79,18 @@ fn write_flush_remount_read_verify_single_block() {
 /// dispatch_lseek, dispatch_getattr.
 #[test]
 fn write_flush_remount_read_verify_sparse_with_hole() {
-    let mut mnt = MountedVfs::new(&["sparse.bin"], &[]);
+    let mut mnt = MountedVfs::new(FS_NAME, &["sparse.bin"], &[]);
     let path = mnt.path("/sparse.bin");
     let tail = b"tail bytes after a sparse hole in the file";
 
     {
-        let mut file = create_read_write(&path);
+        let mut file = open_read_write(&path);
         file.seek(SeekFrom::Start(64 * 1024))
             .expect("seek to sparse offset");
         file.write_all(tail).expect("write sparse tail");
         // close write handle
     }
-    let file = create_read_write(&path);
+    let file = open_read_write(&path);
     file.sync_all()
         .expect("fsync sparse write on separate handle");
     drop(file);
@@ -276,12 +122,12 @@ fn write_flush_remount_read_verify_sparse_with_hole() {
 /// dispatch_open, dispatch_read, dispatch_release.
 #[test]
 fn write_close_remount_stat_size() {
-    let mut mnt = MountedVfs::new(&["close-flush.bin"], &[]);
+    let mut mnt = MountedVfs::new(FS_NAME, &["close-flush.bin"], &[]);
     let path = mnt.path("/close-flush.bin");
     let payload = patterned_bytes(8193);
 
     {
-        let mut file = create_read_write(&path);
+        let mut file = open_read_write(&path);
         file.write_all(&payload).expect("write 8193-byte payload");
         // close without explicit fsync — flush-on-close should persist data
     }
@@ -313,7 +159,7 @@ fn write_close_remount_stat_size() {
 /// dispatch_lseek.
 #[test]
 fn multi_block_overwrite_remount_integrity() {
-    let mut mnt = MountedVfs::new(&["overwrite.bin"], &[]);
+    let mut mnt = MountedVfs::new(FS_NAME, &["overwrite.bin"], &[]);
     let path = mnt.path("/overwrite.bin");
     let original = patterned_bytes(12 * 1024); // three 4K blocks
     let replacement = b"REPLACEMENT-DATA-REPLACEMENT-DATA-REPLACE"; // 43 bytes
@@ -323,12 +169,12 @@ fn multi_block_overwrite_remount_integrity() {
 
     // Overwrite middle block on a new handle
     {
-        let mut file = create_read_write(&path);
+        let mut file = open_read_write(&path);
         file.seek(SeekFrom::Start(5 * 1024))
             .expect("seek to overwrite offset");
         file.write_all(replacement).expect("overwrite middle bytes");
     }
-    let file = create_read_write(&path);
+    let file = open_read_write(&path);
     file.sync_all().expect("fsync overwrite on separate handle");
     drop(file);
 
@@ -368,7 +214,7 @@ fn multi_block_overwrite_remount_integrity() {
 /// dispatch_getattr, dispatch_read.
 #[test]
 fn truncate_extend_write_remount_integrity() {
-    let mut mnt = MountedVfs::new(&["truncate-extend.bin"], &[]);
+    let mut mnt = MountedVfs::new(FS_NAME, &["truncate-extend.bin"], &[]);
     let path = mnt.path("/truncate-extend.bin");
     let initial = patterned_bytes(4096);
     let extension = b"data-written-after-truncate-extend";
@@ -378,7 +224,7 @@ fn truncate_extend_write_remount_integrity() {
 
     // Truncate-extend and write extension
     {
-        let mut file = create_read_write(&path);
+        let mut file = open_read_write(&path);
         // extend to 8K by seeking past end and writing last byte
         file.seek(SeekFrom::Start(8 * 1024 - 1))
             .expect("seek near end of extended size");
@@ -389,7 +235,7 @@ fn truncate_extend_write_remount_integrity() {
         file.write_all(extension)
             .expect("write extension after truncate");
     }
-    let file = create_read_write(&path);
+    let file = open_read_write(&path);
     file.sync_all()
         .expect("fsync truncate-extend on separate handle");
     drop(file);

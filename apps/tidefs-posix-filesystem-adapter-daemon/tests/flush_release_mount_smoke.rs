@@ -4,15 +4,11 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
-use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+mod fuse_mount_harness;
+use fuse_mount_harness::MountedVfs;
 
-use tidefs_local_filesystem::{
-    human::local_filesystem::StoreOptions, vfs_engine_impl::VfsLocalFileSystem, LocalFileSystem,
-    RootAuthenticationKey,
-};
-use tidefs_posix_filesystem_adapter_daemon::fuse_vfs_adapter::FuseVfsAdapter;
+const FS_NAME: &str = "tidefs-flush-release-smoke";
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -20,91 +16,6 @@ fn serial_test_guard() -> MutexGuard<'static, ()> {
     TEST_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn unique_test_root() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!(
-        "tidefs-flush-release-smoke-{}-{nanos}",
-        std::process::id()
-    ))
-}
-
-fn mount_options() -> Vec<fuser::MountOption> {
-    vec![
-        fuser::MountOption::FSName("tidefs-flush-release-smoke".to_string()),
-        fuser::MountOption::RW,
-        fuser::MountOption::NoDev,
-        fuser::MountOption::NoSuid,
-        fuser::MountOption::Subtype("tidefs".to_string()),
-    ]
-}
-
-struct MountedVfs {
-    root: PathBuf,
-    store: PathBuf,
-    mount: PathBuf,
-    session: Option<fuser::BackgroundSession>,
-}
-
-impl MountedVfs {
-    fn new() -> Self {
-        let root = unique_test_root();
-        let store = root.join("store");
-        let mount = root.join("mnt");
-        fs::create_dir_all(&store).expect("create store dir");
-        fs::create_dir_all(&mount).expect("create mount dir");
-
-        let mut mounted = Self {
-            root,
-            store,
-            mount,
-            session: None,
-        };
-        mounted.mount();
-        mounted
-    }
-
-    fn mount(&mut self) {
-        let filesystem = LocalFileSystem::open_with_root_authentication_key(
-            &self.store,
-            StoreOptions::default(),
-            RootAuthenticationKey::demo_key(),
-        )
-        .expect("open local filesystem");
-        let engine = VfsLocalFileSystem::new(filesystem);
-        let adapter = FuseVfsAdapter::new(Box::new(engine)).expect("create FUSE VFS adapter");
-        let session =
-            fuser::spawn_mount2(adapter, &self.mount, &mount_options()).expect("mount FUSE");
-        self.session = Some(session);
-    }
-
-    fn unmount(&mut self) {
-        if let Some(session) = self.session.take() {
-            drop(session);
-            // Give FUSE a moment to tear down
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    }
-
-    fn remount(&mut self) {
-        self.unmount();
-        self.mount();
-    }
-
-    fn path(&self, relative: &str) -> PathBuf {
-        self.mount.join(relative.trim_start_matches('/'))
-    }
-}
-
-impl Drop for MountedVfs {
-    fn drop(&mut self) {
-        drop(self.session.take());
-        let _ = fs::remove_dir_all(&self.root);
-    }
 }
 
 fn close_fd(fd: RawFd) -> io::Result<()> {
@@ -138,7 +49,7 @@ fn read_file(path: &std::path::Path) -> Vec<u8> {
 #[test]
 fn flush_release_close_reopen_preserves_written_bytes() {
     let _guard = serial_test_guard();
-    let mnt = MountedVfs::new();
+    let mnt = MountedVfs::new(FS_NAME, &[], &[]);
     let path = mnt.path("/close-reopen.txt");
     let payload = b"bytes written before release";
 
@@ -159,7 +70,7 @@ fn flush_release_close_reopen_preserves_written_bytes() {
 #[test]
 fn flush_release_duplicate_fd_stays_live_until_last_close() {
     let _guard = serial_test_guard();
-    let mnt = MountedVfs::new();
+    let mnt = MountedVfs::new(FS_NAME, &[], &[]);
     let path = mnt.path("/duplicated-fd.txt");
     let payload = b"duplicate descriptor keeps the open file live";
 
@@ -188,7 +99,7 @@ fn flush_release_duplicate_fd_stays_live_until_last_close() {
 #[test]
 fn flush_release_unlinked_open_file_survives_until_close() {
     let _guard = serial_test_guard();
-    let mnt = MountedVfs::new();
+    let mnt = MountedVfs::new(FS_NAME, &[], &[]);
     let path = mnt.path("/unlink-open.txt");
     let payload = b"open file remains readable after unlink";
 
@@ -225,7 +136,7 @@ fn flush_release_unlinked_open_file_survives_until_close() {
 #[test]
 fn flush_release_closedir_after_empty_iteration_allows_rmdir() {
     let _guard = serial_test_guard();
-    let mnt = MountedVfs::new();
+    let mnt = MountedVfs::new(FS_NAME, &[], &[]);
     let dir = mnt.path("/iterated-dir");
 
     fs::create_dir(&dir).expect("create mounted VFS directory");
@@ -246,7 +157,7 @@ fn flush_release_closedir_after_empty_iteration_allows_rmdir() {
 #[test]
 fn flush_release_remount_persistence_write_close_reopen_preserves_data() {
     let _guard = serial_test_guard();
-    let mut mnt = MountedVfs::new();
+    let mut mnt = MountedVfs::new(FS_NAME, &[], &[]);
     let path = mnt.path("/remount-persist.txt");
     let payload = b"write close unmount remount read";
 
@@ -279,7 +190,7 @@ fn flush_release_open_close_clean_file_returns_no_error() {
     // short-circuit in dispatch_flush must return success without
     // initiating engine writeback.
     let _guard = serial_test_guard();
-    let mnt = MountedVfs::new();
+    let mnt = MountedVfs::new(FS_NAME, &[], &[]);
     let path = mnt.path("/clean-open-close.txt");
 
     {
