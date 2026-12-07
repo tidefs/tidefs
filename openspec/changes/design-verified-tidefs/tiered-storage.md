@@ -159,6 +159,19 @@ root, append frontier, open-file serial, and that no slot has been spent at the
 same root. A changed cut discards provisional slots. `SlotResume.v` checks the
 resume conditions; `SlotReuse.v` checks which addresses may be selected.
 The worker cannot persist a frame, replay a request, or publish a root.
-Snapshots, native-kernel reuse, cluster handoff and administrative job control
-remain separate integration steps. Recovery at torn descriptor boundaries is
+To inspect or control this job on Linux, attach the writer with `--job-socket`
+and a fresh socket name in a private directory you own. Run `tidefsctl block
+reclaim status --socket PATH`. Changes (`pause`, `resume`, `cancel`) require
+`--instance ID` from that attachment’s status. Disconnecting and reconnecting
+the same member at the same socket path invalidates the old instance ID. The
+endpoint accepts only a peer with the server’s effective UID. Use `--json`
+for machine-readable output; the ordinary report is text.
+
+Pause stops new scan dispatches. Cancel discards a provisional scan and leaves
+the job paused; it does not revoke slots the writer has already verified. A
+failed foreground request stays failed. After resume, retry it explicitly.
+A busy writer refuses a control request rather than delaying I/O. Status on
+a format-1 writer reports `disabled`; its append-only behavior is unchanged.
+These controls do not manage auxiliary pack copies or cluster jobs. Snapshots,
+native-kernel reuse and cluster handoff remain separate integration steps. Recovery at torn descriptor boundaries is
 tested separately from live churn.

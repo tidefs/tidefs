@@ -78,6 +78,12 @@ impl CanonicalVolumeBackend {
             Volume::Reader(_) => Err(BackendError::ReadOnly),
         }
     }
+    pub fn job_control(&self) -> Result<tidefs_local_member::NodeJobControl, BackendError> {
+        match &self.volume {
+            Volume::Writer(w) => Ok(AttachedVolume::job_control(w)),
+            Volume::Reader(_) => Err(BackendError::ReadOnly),
+        }
+    }
     pub fn start_pack_service(
         &self,
         dir: Arc<tidefs_local_member::PackDirectory>,

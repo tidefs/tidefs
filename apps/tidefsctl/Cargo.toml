@@ -15,6 +15,7 @@ description = "TideFS CLI for operator commands and development harnesses"
 [features]
 default = []
 block-volume = [
+    "rustix/net", "rustix/event",
     "dep:tidefs-guest-block",
     "dep:tidefs-block-volume-adapter-core",
     "dep:tidefs-block-volume-adapter-daemon",

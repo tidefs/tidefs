@@ -3,24 +3,25 @@
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
-cp "$here"/RawAdmission.v "$here"/PackLayout.v "$here"/PackRetire.v "$here"/MirrorCheck.v "$here"/MirrorRetry.v "$here"/RemoteRead.v "$here"/SlotReuse.v "$here"/SlotResume.v "$out/"
+cp "$here"/RawAdmission.v "$here"/PackLayout.v "$here"/PackRetire.v "$here"/MirrorCheck.v "$here"/MirrorRetry.v "$here"/RemoteRead.v "$here"/SlotReuse.v "$here"/SlotResume.v "$here"/JobInstance.v "$out/"
 cd "$out"
-for unit in RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry RemoteRead SlotReuse SlotResume; do rocq compile -q -output-directory . "$unit.v"; done
-rocq check -silent RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry RemoteRead SlotReuse SlotResume
+for unit in RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry RemoteRead SlotReuse SlotResume JobInstance; do rocq compile -q -output-directory . "$unit.v"; done
+rocq check -silent RawAdmission PackLayout PackRetire MirrorCheck MirrorRetry RemoteRead SlotReuse SlotResume JobInstance
 check() {
   { printf '%s\n' '// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note';
     sed -n 's/^ *=[[:space:]]*"\([^"\\]*\)"$/\1/p' "$1.out"; } > guard.in
   test "$(wc -l < guard.in)" -eq 2
-  cmp guard.in "$here/../../crates/$2"
+  cmp guard.in "$here/../../$2"
 }
-check raw_veto_guard tidefs-block-kmod/src/raw_veto.in
-check pack_cut_guard tidefs-local-member/src/pack_cut.in
-check pack_unlink_guard tidefs-local-member/src/pack_unlink.in
-check mirror_get_guard tidefs-local-member/src/mirror_get.in
-check retry_dispatch tidefs-local-member/src/mirror_retry.in
-check retry_settle tidefs-local-member/src/mirror_settle.in
-check read_cut_guard tidefs-local-member/src/remote_read_cut.in
-check read_get_guard tidefs-local-member/src/remote_read_get.in
-check slot_guard tidefs-local-member/src/eligible.in
-check slot_resume tidefs-local-member/src/slot_resume.in
-check slot_install tidefs-local-member/src/slot_install.in
+check raw_veto_guard crates/tidefs-block-kmod/src/raw_veto.in
+check pack_cut_guard crates/tidefs-local-member/src/pack_cut.in
+check pack_unlink_guard crates/tidefs-local-member/src/pack_unlink.in
+check mirror_get_guard crates/tidefs-local-member/src/mirror_get.in
+check retry_dispatch crates/tidefs-local-member/src/mirror_retry.in
+check retry_settle crates/tidefs-local-member/src/mirror_settle.in
+check read_cut_guard crates/tidefs-local-member/src/remote_read_cut.in
+check read_get_guard crates/tidefs-local-member/src/remote_read_get.in
+check slot_guard crates/tidefs-local-member/src/eligible.in
+check slot_resume crates/tidefs-local-member/src/slot_resume.in
+check slot_install crates/tidefs-local-member/src/slot_install.in
+check instance_guard apps/tidefsctl/src/commands/job_instance.in
