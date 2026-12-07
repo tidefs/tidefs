@@ -132,16 +132,23 @@ traces request dispatch, the shared Pool lock, CPU work, member I/O and
 publication. It proposes bounded concurrent preparation and I/O without
 weakening durability. No concurrency implementation is claimed.
 
-**Taken — local live owner title (snajpagent):** identify the ordinary
-Linux live Pool owner in process listings as `tidefsd <poolname>`. This is a
-process label, never Pool identity, admission, or a new command.
+The Linux live owner displays `tidefsd <poolname>` in `ps -o comm` for
+Pool names of up to seven ASCII characters. Linux truncates longer `comm`
+labels; automatic mount children carry the full label in `argv[0]`. Mounted
+QA checked both paths. The executable, PID, UUID, socket, and admission
+rules are unchanged.
 
-**Taken — local FUSE independent execution (snajpagent):** isolate exact
-read work from the ordinary mount's serial request/owner path and add bounded
-parallel preparation of immutable file bytes where work is independent. The
-first gates are progress of an unrelated read with a blocked writer and exact
-mounted file bytes after ordered publication. This does not claim mmap
-semantics, cross-close grouping, Pool receipt admission, or raw allocator work.
+The local owner now runs independent encoding and checksums for complete
+new buffered files of at least 512 KiB (and at least four chunks) on a
+lazy write pool of up to four workers. Dedicated workers do not reserve
+receipts or publish. Linux release-build FUSE tests verified exact sparse
+bytes after owner loss, truncation/regrow and synchronous writes. In three
+paired 12 MiB Zstd runs with the same binary and one vs. four CPUs available
+to the owner, the four named workers ran only in the four-CPU case. Median
+write plus file and directory sync was 2.19 vs. 1.91 s; median file fsync was
+1.28 vs. 1.35 s. This is noisy activation evidence, not a speedup or OpenZFS
+parity claim. Independent reads, async member I/O, adaptive per-Pool/per-node
+limits, and separate primitive and maintenance pools remain open.
 
 The pinned xfstests `generic/002` hard-link row passed on ext4 and an
 installed FUSE candidate, with the independent link observer. The FUSE
