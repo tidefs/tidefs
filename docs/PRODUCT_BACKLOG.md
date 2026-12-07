@@ -145,6 +145,12 @@ preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
 flush, or physical reuse.
 
+For sequential closes, reuse the exact dataset/inode/version/size predecessor
+layout within one exclusive patch rewrite: planning, replacement accounting,
+and placement all consume one strict Pool read. Keep chunk receipt checks,
+capacity admission, close errors, and root publication unchanged. Do not retain
+this layout between requests or reuse it during intent replay.
+
 A bounded writeback drain now seals independent complete new-file images
 through one Pool batch. It caps each slice at 64 files and 4 MiB of input;
 those caps also bound the number of encoded chunks and manifests. The first
