@@ -5801,7 +5801,7 @@ impl Pool {
     fn device_health_capacity_for_index(&self, idx: usize) -> DeviceHealthCapacity {
         let store = self.devices[idx].store();
         let total_bytes = store.capacity_bytes();
-        let used_bytes = self.devices[idx].stats().live_bytes;
+        let used_bytes = self.devices[idx].live_bytes();
         let mut device = DeviceHealthCapacity::new(
             self.device_id_for_index(idx),
             self.device_id_for_index(idx),

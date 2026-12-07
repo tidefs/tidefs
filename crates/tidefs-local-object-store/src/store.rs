@@ -3470,6 +3470,10 @@ impl LocalObjectStore {
         self.stats_live_bytes = stats_live_bytes;
     }
 
+    pub(crate) fn live_bytes(&self) -> u64 {
+        self.stats_live_bytes
+    }
+
     #[must_use]
     pub fn stats(&self) -> StoreStats {
         debug_assert_eq!(

@@ -4800,6 +4800,25 @@ impl Device {
         }
     }
 
+    /// The live payload bytes reported by `stats`, without a diagnostic snapshot.
+    pub(crate) fn live_bytes(&self) -> u64 {
+        match self {
+            Self::Single(device) => device.store.live_bytes(),
+            Self::LogDevice(device) => device.store.live_bytes(),
+            Self::Compressed(device) => device.inner.live_bytes(),
+            Self::Encrypted(device) => device.inner.live_bytes(),
+            Self::Mirror(device) => device.members.iter().fold(0_u64, |total, member| {
+                total.saturating_add(member.store.live_bytes())
+            }),
+            #[cfg(any(feature = "distributed-repair", test))]
+            Self::ParityRaid1(device) | Self::ParityRaid2(device) | Self::ParityRaid3(device) => {
+                device.children.iter().fold(0_u64, |total, member| {
+                    total.saturating_add(member.store.live_bytes())
+                })
+            }
+        }
+    }
+
     /// Mirror read retry count.
     /// Returns the count of successful sibling-leg read retries for mirror
     /// devices; 0 for non-mirrors.
