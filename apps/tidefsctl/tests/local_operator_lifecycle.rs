@@ -1157,6 +1157,150 @@ fn two_member_reclaim_preserves_live_and_snapshot_data() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mapped_sync_survives_owner_loss_and_refuses_without_mirror_width() {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::FileExt;
+    use std::os::unix::process::ExitStatusExt;
+
+    struct Mapping(*mut libc::c_void, usize);
+    impl Mapping {
+        fn new(file: &File, len: usize, flags: i32) -> Self {
+            // The seeded file has this length and is not resized while mapped.
+            let ptr = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    flags,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            assert_ne!(ptr, libc::MAP_FAILED, "{}", std::io::Error::last_os_error());
+            Self(ptr, len)
+        }
+
+        fn write(&mut self, offset: usize, bytes: &[u8]) {
+            assert!(offset <= self.1 && bytes.len() <= self.1 - offset);
+            // The mapping is writable and the independent source is in process memory.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    self.0.cast::<u8>().add(offset),
+                    bytes.len(),
+                )
+            };
+        }
+    }
+    impl Drop for Mapping {
+        fn drop(&mut self) {
+            // This instance owns the entire mapping.
+            unsafe { libc::munmap(self.0, self.1) };
+        }
+    }
+
+    // Linux msync requires the start address to be page aligned.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    assert!(page > 0);
+    let page = page as usize;
+    let old: Vec<_> = (0..7).flat_map(|i| vec![0x41 + i; page]).collect();
+    let new: Vec<_> = (0..4 * page).map(|i| (i ^ (i >> 7)) as u8).collect();
+    for (mode, flags) in [
+        ("default", &[][..]),
+        ("writeback", &["--writeback-cache"][..]),
+    ] {
+        for underwidth in [false, true] {
+            let work = tempfile::tempdir().unwrap();
+            let mut pool = Pool::new(work.path(), "mapped");
+            let other = work.path().join("mirror.img");
+            File::create(&other).unwrap().set_len(256 << 20).unwrap();
+            let members = [other.as_path()];
+            assert_eq!(
+                json(pool.create().arg(&other).args([
+                    "--redundancy",
+                    "replicated=2",
+                    "--no-mount"
+                ]))["state"],
+                "EXPORTED"
+            );
+            pool.mount_again_on(flags, &members);
+            let path = pool.mount.join("file");
+            let mut seed = File::create(&path).unwrap();
+            seed.write_all(&old).unwrap();
+            seed.sync_all().unwrap();
+            File::open(&pool.mount).unwrap().sync_all().unwrap();
+            drop(seed);
+            if underwidth {
+                let devices = json(ctl().args(["device", "status", &pool.name]));
+                let guid = devices["members"][0]["device_guid"].as_str().unwrap();
+                success(
+                    ctl()
+                        .args(["device", "offline", &pool.name, guid])
+                        .output()
+                        .unwrap(),
+                );
+            }
+            let writer = File::options().read(true).write(true).open(&path).unwrap();
+            let reader = File::open(&path).unwrap();
+            let mut shared = Mapping::new(&writer, old.len(), libc::MAP_SHARED);
+            let mut private = Mapping::new(&reader, old.len(), libc::MAP_PRIVATE);
+            private.write(5 * page, &vec![0xff; page]);
+            let mut observed = vec![0; page];
+            reader
+                .read_exact_at(&mut observed, (5 * page) as u64)
+                .unwrap();
+            assert_eq!(
+                observed,
+                old[5 * page..6 * page],
+                "{mode}: private write leaked"
+            );
+            shared.write(page, &new);
+            // This is the only post-mutation barrier. Hold both mappings and
+            // descriptions across owner death; close cannot publish the new bytes.
+            let outcome = unsafe {
+                libc::msync(
+                    shared.0.cast::<u8>().add(page).cast(),
+                    4 * page,
+                    libc::MS_SYNC,
+                )
+            };
+            if underwidth {
+                assert_eq!(outcome, -1, "{mode}: underwidth msync acknowledged");
+                assert_eq!(
+                    std::io::Error::last_os_error().raw_os_error(),
+                    Some(libc::EIO),
+                    "{mode}: unexpected refusal"
+                );
+            } else {
+                assert_eq!(outcome, 0, "{mode}: {}", std::io::Error::last_os_error());
+            }
+            let owner = pool.child.as_mut().unwrap();
+            owner.kill().unwrap();
+            assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
+            pool.child.take();
+            drop((shared, private, writer, reader));
+            success(Command::new("umount").arg(&pool.mount).output().unwrap());
+            pool.mount_again_on(&["--read-only"], &members);
+            let mut expected = old.clone();
+            if !underwidth {
+                expected[page..5 * page].copy_from_slice(&new);
+            }
+            let actual = fs::read(&path).unwrap();
+            assert_eq!(actual.len(), expected.len());
+            assert_eq!(
+                actual.iter().zip(&expected).position(|(a, b)| a != b),
+                None,
+                "{mode}, underwidth={underwidth}: first wrong recovered byte"
+            );
+            pool.export();
+            assert!(pool.child.take().unwrap().wait().unwrap().success());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn direct_sync_writes_survive_owner_crash() {
     use std::os::unix::fs::{FileExt, OpenOptionsExt};
     use std::os::unix::process::ExitStatusExt;
