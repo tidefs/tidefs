@@ -172,6 +172,8 @@ impl DatasetFlags {
     pub const SYNC_WRITES: Self = Self(1 << 4);
     pub const NO_AUTO_SNAPSHOT: Self = Self(1 << 5);
     pub const CLONE: Self = Self(1 << 6);
+    /// A regular Pool mount should also attach this filesystem.
+    pub const AUTO_MOUNT: Self = Self(1 << 7);
 
     #[must_use]
     pub const fn bits(self) -> u16 {

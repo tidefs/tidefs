@@ -197,6 +197,10 @@ pub struct FilesystemCreateArgs {
     #[arg(short = 'd', long = "devices", num_args = 1..)]
     pub devices: Option<Vec<PathBuf>>,
 
+    /// Create the filesystem without mounting it in the live owner
+    #[arg(long = "no-mount")]
+    pub no_mount: bool,
+
     /// Initial filesystem property in key=value form
     #[arg(
         long = "property",
@@ -259,6 +263,7 @@ struct DatasetCreateArgs {
     canonical: CanonicalDatasetMember,
     target: String,
     devices: Option<Vec<PathBuf>>,
+    mount: bool,
     size: Option<u64>,
     properties: Vec<String>,
     json: bool,
@@ -271,6 +276,7 @@ impl From<FilesystemCreateArgs> for DatasetCreateArgs {
             canonical: args.canonical,
             target: args.target,
             devices: args.devices,
+            mount: !args.no_mount,
             size: None,
             authoritative_pack_dir: None,
             properties: args.properties,
@@ -286,6 +292,7 @@ impl From<VolumeCreateArgs> for DatasetCreateArgs {
             canonical: args.canonical,
             target: args.target,
             devices: args.devices,
+            mount: false,
             size: Some(args.size),
             authoritative_pack_dir: args.authoritative_pack_dir,
             properties: args.properties,
@@ -1270,6 +1277,7 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg) {
         return;
     }
     let live_args = super::live_owner::live_admin_args([
+        ("mount", LivePoolAdminArg::Bool(args.mount)),
         ("target", LivePoolAdminArg::String(args.target.clone())),
         ("name", LivePoolAdminArg::String(leaf.to_string())),
         ("parent", LivePoolAdminArg::String(parent.clone())),

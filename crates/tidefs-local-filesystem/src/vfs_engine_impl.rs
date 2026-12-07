@@ -202,10 +202,15 @@ impl VfsLocalFileSystem {
 
     /// Wrap an open `PoolDatasetOwner` into a VfsEngine adapter.
     pub fn new(fs: PoolDatasetOwner) -> Self {
+        Self::from_shared_filesystem(SharedPoolDatasetOwner::new(fs))
+    }
+
+    /// Project the selected, independently rooted filesystem on a shared Pool.
+    pub fn from_shared_filesystem(fs: SharedPoolDatasetOwner) -> Self {
         let mut path_cache = BTreeMap::new();
         path_cache.insert(ROOT_INODE_ID, "/".to_string());
         Self {
-            fs: SharedPoolDatasetOwner::new(fs),
+            fs,
             read_only: false,
             path_cache: RefCell::new(path_cache),
             file_handle_table: RefCell::new(FileHandleTable::new()),
@@ -1743,12 +1748,18 @@ impl VfsLocalFileSystem {
             );
         }
 
+        let mut flags = DatasetFlags::default_create();
+        if dataset_type == DatasetType::Filesystem
+            && args.get("mount").and_then(Value::as_bool) == Some(true)
+        {
+            flags = flags.union(DatasetFlags::AUTO_MOUNT);
+        }
         let geometry = match dataset_type {
             DatasetType::Filesystem => match fs.create_filesystem_dataset(
                 &full_path,
                 dataset_id,
                 properties.to_key_value_blob(),
-                DatasetFlags::default_create(),
+                flags,
                 sync_guarantee,
             ) {
                 Ok(_) => None,
@@ -1841,7 +1852,11 @@ impl VfsLocalFileSystem {
                 .iter()
                 .map(|(path, id, dataset_type, _, _, _)| {
                     let is_mounted = *id.as_bytes() == mounted_dataset_id;
-                    let mountpoint = is_mounted.then_some(live_mountpoint).flatten();
+                    let mountpoint = if is_mounted {
+                        live_mountpoint
+                    } else {
+                        fs.secondary_mountpoints.get(id.as_bytes()).map(String::as_str)
+                    };
                     let (row_used_bytes, row_available_bytes) = if is_mounted {
                         (used_bytes, available_bytes)
                     } else {
@@ -1887,7 +1902,9 @@ impl VfsLocalFileSystem {
             let mountpoint = if is_mounted {
                 live_mountpoint.unwrap_or("-")
             } else {
-                "-"
+                fs.secondary_mountpoints
+                    .get(id.as_bytes())
+                    .map_or("-", String::as_str)
             };
             let (row_used_bytes, row_available_bytes) = if is_mounted {
                 (used_bytes, available_bytes)

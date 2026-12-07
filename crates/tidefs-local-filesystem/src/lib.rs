@@ -120,8 +120,8 @@
 //! # Architecture
 //!
 //! [`PoolDatasetOwner`] physically owns one already-open [`PoolRuntime`] beside
-//! one [`FilesystemDatasetEngine`]. [`SharedPoolDatasetOwner`] places both
-//! components under the one lock shared by the VFS/FUSE projection, live Pool
+//! a [`FilesystemDatasetEngine`] per mounted filesystem. [`SharedPoolDatasetOwner`]
+//! selects one engine under the same lock shared by the VFS/FUSE projection, live Pool
 //! administration, and any mounted block-volume carrier. Filesystem operations
 //! use the dataset engine and its owning runtime; Pool lifecycle and block I/O
 //! use the runtime directly instead of a filesystem-shaped forwarding surface.
@@ -129,7 +129,7 @@
 //! ## Type graph
 //!
 //! - [`PoolDatasetOwner`] — top-level mounted owner of one [`PoolRuntime`] and
-//!   one [`FilesystemDatasetEngine`].
+//!   the live [`FilesystemDatasetEngine`] instances.
 //! - [`FilesystemDatasetEngine`] — owns `FileSystemState` plus filesystem
 //!   writeback, commit-group, cache, lifecycle, and recovery state.
 //! - [`SharedPoolDatasetOwner`] — the sole in-process mounted-owner lock.
@@ -2044,7 +2044,9 @@ pub struct FsyncStatsSnapshot {
 #[derive(Debug)]
 pub struct PoolDatasetOwner {
     store: PoolRuntime,
-    filesystem: FilesystemDatasetEngine,
+    filesystem: Box<FilesystemDatasetEngine>,
+    parked_filesystems: BTreeMap<[u8; 16], Box<FilesystemDatasetEngine>>,
+    secondary_mountpoints: BTreeMap<[u8; 16], String>,
     idle_reclaim: bool,
     mounted_reclaim_cursor: Option<ReclaimObjectKey>,
     idle_reclaim_error: Option<FileSystemError>,
@@ -2256,23 +2258,35 @@ pub type LocalFileSystem = PoolDatasetOwner;
 /// filesystem dataset engine; there is no separately locked filesystem or
 /// second Pool runtime behind this handle.
 #[derive(Clone)]
-pub struct SharedPoolDatasetOwner(Arc<Mutex<PoolDatasetOwner>>);
+pub struct SharedPoolDatasetOwner {
+    owner: Arc<Mutex<PoolDatasetOwner>>,
+    dataset: [u8; 16],
+}
 
 impl SharedPoolDatasetOwner {
     #[must_use]
     pub fn new(owner: PoolDatasetOwner) -> Self {
-        Self(Arc::new(Mutex::new(owner)))
+        let dataset = owner.mounted_dataset_id();
+        Self {
+            owner: Arc::new(Mutex::new(owner)),
+            dataset,
+        }
     }
 
     pub fn borrow(&self) -> MutexGuard<'_, PoolDatasetOwner> {
-        self.0
+        let mut owner = self
+            .owner
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        owner.select_attached_filesystem(self.dataset);
+        owner
     }
 
     /// Idle services must yield rather than queue behind foreground I/O.
     pub fn try_borrow_mut(&self) -> Option<MutexGuard<'_, PoolDatasetOwner>> {
-        self.0.try_lock().ok()
+        let mut owner = self.owner.try_lock().ok()?;
+        owner.select_attached_filesystem(self.dataset);
+        Some(owner)
     }
 
     pub fn borrow_mut(&self) -> MutexGuard<'_, PoolDatasetOwner> {
@@ -2280,12 +2294,52 @@ impl SharedPoolDatasetOwner {
     }
 
     pub fn into_inner(self) -> PoolDatasetOwner {
-        match Arc::try_unwrap(self.0) {
-            Ok(owner) => owner
-                .into_inner()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        match Arc::try_unwrap(self.owner) {
+            Ok(owner) => {
+                let mut owner = owner
+                    .into_inner()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                owner.select_attached_filesystem(self.dataset);
+                owner
+            }
             Err(_) => panic!("Pool dataset owner still shared"),
         }
+    }
+
+    /// Close and remove an attached secondary filesystem. The carrier must
+    /// already have joined; its scoped handle is consumed before removal.
+    pub fn detach_filesystem(&self, secondary: Self) -> Result<()> {
+        assert!(Arc::ptr_eq(&self.owner, &secondary.owner));
+        assert_ne!(self.dataset, secondary.dataset);
+        let mut owner = self.borrow_mut();
+        let previous = owner.mounted_dataset_id();
+        owner.select_attached_filesystem(secondary.dataset);
+        let result = owner.close_selected_filesystem(false);
+        owner.select_attached_filesystem(previous);
+        owner.parked_filesystems.remove(&secondary.dataset);
+        owner.secondary_mountpoints.remove(&secondary.dataset);
+        result
+    }
+
+    /// Publish or withdraw the path of a secondary FUSE carrier.
+    pub fn set_secondary_mountpoint(&self, path: Option<String>) {
+        let mut owner = self.borrow_mut();
+        if let Some(path) = path {
+            owner.secondary_mountpoints.insert(self.dataset, path);
+        } else {
+            owner.secondary_mountpoints.remove(&self.dataset);
+        }
+    }
+
+    /// Open an independent filesystem against this same live Pool runtime.
+    pub fn attach_filesystem(&self, path: &str, read_only: bool) -> Result<Self> {
+        let dataset = self
+            .borrow_mut()
+            .attach_filesystem_engine(path, read_only)?;
+        Ok(Self {
+            owner: Arc::clone(&self.owner),
+            dataset,
+        })
     }
 }
 
@@ -3052,6 +3106,105 @@ impl PoolDatasetOwner {
         Ok(())
     }
 
+    // Every scoped handle addresses one stable dataset under the same Pool
+    // lock. Never move a Pool runtime or leave an engine shared independently
+    // of that lock. The cached selection costs nothing for a single mount.
+    fn select_attached_filesystem(&mut self, dataset: [u8; 16]) {
+        if self.mounted_dataset_id() == dataset {
+            return;
+        }
+        let next = self
+            .parked_filesystems
+            .remove(&dataset)
+            .expect("attached filesystem handle");
+        let previous = std::mem::replace(&mut self.filesystem, next);
+        self.parked_filesystems
+            .insert(previous.mounted_dataset_id, previous);
+    }
+
+    /// Whether this stable dataset has an attached filesystem engine.
+    pub fn filesystem_is_attached(&self, dataset: DatasetId) -> bool {
+        self.filesystem.mounted_dataset_id == *dataset.as_bytes()
+            || self.parked_filesystems.contains_key(dataset.as_bytes())
+    }
+
+    fn attach_filesystem_engine(&mut self, path: &str, read_only: bool) -> Result<[u8; 16]> {
+        self.ensure_mutation_allowed("attach local Pool filesystem")?;
+        if self.store.pool().pending_device_removal_path()?.is_some()
+            || self
+                .store
+                .pool()
+                .has_device_replacement_predecessor_resume()
+        {
+            return Err(FileSystemError::Unsupported {
+                operation: "attach local Pool filesystem",
+                reason: "complete pending device recovery before adding a filesystem mount",
+            });
+        }
+        let catalog = self.store.dataset_catalog();
+        let dataset = catalog
+            .mount_lookup(path)
+            .map_err(tidefs_pool_runtime::PoolRuntimeError::from)?;
+        if self.filesystem_is_attached(dataset) {
+            return Err(FileSystemError::Unsupported {
+                operation: "attach local Pool filesystem",
+                reason: "the filesystem is already attached to this Pool owner",
+            });
+        }
+        if catalog.dataset_type(path).ok() != Some(DatasetType::Filesystem)
+            || catalog
+                .lifecycle_state(path)
+                .map(|state| state.to_u8())
+                .ok()
+                != Some(0)
+        {
+            return Err(FileSystemError::Unsupported {
+                operation: "attach local Pool filesystem",
+                reason: "the dataset is not an active filesystem",
+            });
+        }
+        let recovery_policy = if read_only
+            || !self.filesystem.recovery_policy.allows_any_mutation()
+            || mounted_access_readonly_from_catalog(catalog, path)?
+        {
+            RecoveryPolicy::ReadOnly
+        } else {
+            self.filesystem.recovery_policy
+        };
+        let key = self.filesystem.root_authentication_key;
+        let allocator_policy = self.filesystem.allocator_policy;
+        let pool_path = self.store.pool().root_path().to_path_buf();
+        let (state, _) = recovery::recover_canonical_committed_state_for_dataset(
+            &mut self.store,
+            dataset,
+            key,
+            recovery_policy,
+        )?;
+        let (engine, _, _) = Self::assemble_filesystem_engine(
+            &mut self.store,
+            &pool_path,
+            path,
+            dataset,
+            state,
+            allocator_policy,
+            key,
+            None,
+            None,
+            recovery_policy,
+            false,
+        )?;
+        let id = *dataset.as_bytes();
+        self.parked_filesystems.insert(id, Box::new(engine));
+        let previous = self.mounted_dataset_id();
+        self.select_attached_filesystem(id);
+        let result = self.finish_mounted_filesystem_open();
+        self.select_attached_filesystem(previous);
+        if result.is_err() {
+            self.parked_filesystems.remove(&id);
+        }
+        result.map(|()| id)
+    }
+
     /// Return the mounted dataset ID (defaults to root dataset).
     #[must_use]
     pub fn mounted_dataset_id(&self) -> [u8; 16] {
@@ -3485,7 +3638,7 @@ impl PoolDatasetOwner {
             .dataset_catalog()
             .lookup(path)
             .map_err(tidefs_pool_runtime::PoolRuntimeError::from)?;
-        if *target_id.as_bytes() == self.filesystem.mounted_dataset_id {
+        if self.filesystem_is_attached(target_id) {
             return Err(FileSystemError::Unsupported {
                 operation: "destroy mounted Pool filesystem",
                 reason: "unmount the target filesystem before destroying it",
@@ -3518,6 +3671,21 @@ impl PoolDatasetOwner {
     /// Atomically rename one canonical Pool dataset and its direct snapshots.
     pub fn rename_pool_dataset(&mut self, old_path: &str, new_path: &str) -> Result<DatasetId> {
         self.ensure_mutation_allowed("rename Pool dataset")?;
+        if std::iter::once(self.filesystem.as_ref())
+            .chain(self.parked_filesystems.values().map(Box::as_ref))
+            .any(|engine| {
+                let path = engine.mounted_dataset_path.as_str();
+                path == old_path
+                    || path
+                        .strip_prefix(old_path)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+            })
+        {
+            return Err(FileSystemError::Unsupported {
+                operation: "rename Pool dataset",
+                reason: "unmount the target filesystem and its children before renaming",
+            });
+        }
         let result = self.store.rename_dataset(old_path, new_path);
         if matches!(
             &result,
@@ -4133,6 +4301,10 @@ impl PoolDatasetOwner {
     /// On failure the same fence forces recovery through a fresh reopen instead
     /// of giving the destructor an unreportable second publication attempt.
     pub fn close_mounted(&mut self) -> Result<()> {
+        self.close_selected_filesystem(self.idle_reclaim)
+    }
+
+    fn close_selected_filesystem(&mut self, drain_idle_reclaim: bool) -> Result<()> {
         let _released_locks = self.release_all_locks_for_mount();
         self.stop_background_scheduler();
 
@@ -4151,7 +4323,7 @@ impl PoolDatasetOwner {
             Ok(())
         };
         let result = result.and_then(|()| {
-            if self.idle_reclaim && self.filesystem.recovery_policy.allows_any_mutation() {
+            if drain_idle_reclaim && self.filesystem.recovery_policy.allows_any_mutation() {
                 self.drain_local_reclaim_queue_into_store()?;
             }
             Ok(())
@@ -4974,7 +5146,9 @@ impl PoolDatasetOwner {
             )?;
         let mut fs = Self {
             store,
-            filesystem,
+            filesystem: Box::new(filesystem),
+            parked_filesystems: BTreeMap::new(),
+            secondary_mountpoints: BTreeMap::new(),
             idle_reclaim: false,
             mounted_reclaim_cursor: None,
             idle_reclaim_error: None,
@@ -5133,19 +5307,25 @@ impl PoolDatasetOwner {
                 "recovery: mount-time repair skipped; repair runs through background services only"
             );
         }
+        fs.finish_mounted_filesystem_open()?;
+        Ok(fs)
+    }
+
+    fn finish_mounted_filesystem_open(&mut self) -> Result<()> {
+        let recovery_policy = self.filesystem.recovery_policy;
         // Load persisted feature flags from the object store (Phase 3).
         // A missing record means no features. A present non-current or
         // unresolved record is corrupt and must not silently disable gates.
-        if let Some(bytes) = fs
+        if let Some(bytes) = self
             .store
             .pool()
             .primary_store()
-            .get(fs.object_keyspace().feature_flags_roots())?
+            .get(self.object_keyspace().feature_flags_roots())?
         {
             let roots = decode_feature_flags_root_record(&bytes)?;
             if !roots.is_empty() {
-                fs.filesystem.feature_flags =
-                    tidefs_dataset_feature_flags::FeatureFlags::load(fs.store.pool(), &roots)
+                self.filesystem.feature_flags =
+                    tidefs_dataset_feature_flags::FeatureFlags::load(self.store.pool(), &roots)
                         .map_err(map_feature_flags_load_error)?;
             }
         }
@@ -5154,7 +5334,7 @@ impl PoolDatasetOwner {
         // tidefs version. Unknown incompat features are a hard gate; unknown
         // ro_compat features force read-only but allow mount.
         let supported = SupportedFeaturesV1::current();
-        match fs
+        match self
             .filesystem
             .feature_flags
             .check_upgrade_gate(supported.as_slice())
@@ -5172,13 +5352,13 @@ impl PoolDatasetOwner {
 
         #[cfg(not(feature = "data-policy"))]
         {
-            if feature_flags_select_data_policy(&fs.filesystem.feature_flags) {
+            if feature_flags_select_data_policy(&self.filesystem.feature_flags) {
                 return Err(FileSystemError::Unsupported {
                     operation: "mount filesystem with persisted data-policy feature flags",
                     reason: "compression and dedup feature flags require the data-policy feature",
                 });
             }
-            if properties_select_compression(fs.pool_properties()) {
+            if properties_select_compression(self.pool_properties()) {
                 return Err(FileSystemError::Unsupported {
                     operation: "mount filesystem with persisted compression policy",
                     reason: "compression properties require the data-policy feature",
@@ -5190,24 +5370,25 @@ impl PoolDatasetOwner {
         {
             // Priority: lz4 > zstd > off. Only one algorithm is active at a
             // time and governs mounted-filesystem content writes.
-            let (policy, source) = fs.resolve_effective_compression_policy()?;
-            fs.content_compression_policy = policy;
-            fs.compression_policy_source = source;
-            fs.filesystem.state.content_compression_policy = fs.content_compression_policy.clone();
+            let (policy, source) = self.resolve_effective_compression_policy()?;
+            self.content_compression_policy = policy;
+            self.compression_policy_source = source;
+            self.filesystem.state.content_compression_policy =
+                self.content_compression_policy.clone();
 
             // Resolve per-dataset dedup policy from persisted feature flags.
             let dedup_name =
                 tidefs_types_dataset_feature_flags_core::FeatureName::from_str("org.tidefs:dedup")
                     .expect("org.tidefs:dedup is a valid FeatureName");
-            if fs.filesystem.feature_flags.is_enabled(&dedup_name) {
-                fs.dedup_enabled = true;
+            if self.filesystem.feature_flags.is_enabled(&dedup_name) {
+                self.dedup_enabled = true;
             }
         }
 
         // Gate mount: refuse if lifecycle forbids (DESTROYING, TOMBSTONE, or poisoned).
         // This is the canonical mount-time lifecycle check that makes Phases 1-6
         // of the dataset lifecycle state machine have runtime effect.
-        if let Err(_e) = fs.lifecycle.check_mount("") {
+        if let Err(_e) = self.lifecycle.check_mount("") {
             return Err(FileSystemError::CorruptState {
                 reason: "dataset lifecycle refused mount",
             });
@@ -5218,15 +5399,15 @@ impl PoolDatasetOwner {
         // durable before the cleanup root; no raw content scan participates.
         // BackgroundOrphanReclamation handles incremental runtime orphans.
         if recovery_policy.allows_any_mutation() {
-            fs.reconcile_zero_link_orphans();
-            let cleanup = fs.cleanup_orphans()?;
+            self.reconcile_zero_link_orphans();
+            let cleanup = self.cleanup_orphans()?;
             if !cleanup.is_idle() {
-                fs.do_commit()?;
-                fs.store.pool_mut().sync_all()?;
+                self.do_commit()?;
+                self.store.pool_mut().sync_all()?;
             }
         }
 
-        Ok(fs)
+        Ok(())
     }
 
     // Build one filesystem projection from authenticated state using the
@@ -16086,6 +16267,7 @@ impl PoolDatasetOwner {
     /// no-op handling so a fenced instance consistently requires reopen.
     pub fn ensure_mutation_allowed(&self, operation: &'static str) -> Result<()> {
         if self.filesystem.mutation_requires_reopen
+            || self.store.publication_requires_reopen()
             || self.store.pool().requires_receipt_authority_recovery()
         {
             return Err(FileSystemError::MutationRequiresReopen { operation });

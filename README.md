@@ -200,7 +200,14 @@ members with zeroes before initialization. Both modes refuse conflicting
 TideFS metadata; `--zero` also refuses any existing TideFS pool labels. Zeroing
 is not a secure-erase guarantee.
 
-`tidefsctl pool export <pool>` unmounts and stops the FUSE owner.
+On a live local FUSE pool, `tidefsctl filesystem create <pool>/<path>`
+mounts the new filesystem and reports its mountpoint. The mountpoint is also
+shown by `tidefsctl dataset list`. Use `--no-mount` to leave the filesystem
+unmounted, or `pool mount <pool> <empty-dir> --filesystem <path>` to attach it
+later. An ordinary pool root mount restores filesystems created with automatic
+mounting enabled. Creation against exported devices only edits the catalog.
+
+`tidefsctl pool export <pool>` unmounts its filesystems and stops the FUSE owner.
 To reopen an exported pool, run `tidefsctl pool mount <pool> <mountpoint> --devices <device>...`
 with the same authentication key. `tidefsctl pool import` contacts a live owner;
 it does not start a FUSE mount.
