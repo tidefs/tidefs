@@ -727,8 +727,8 @@ runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused root-dataset wrappers in local
-filesystem scrub. Keep the active scrub paths that take a dataset keyspace.
+Removed the unused root-dataset scrub wrappers. Active scrub still takes the
+dataset keyspace explicitly.
 
 Removed the unused engine type parameter from `ConnectionManager`.
 Connection lifecycle and membership teardown are unchanged.

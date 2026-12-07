@@ -514,23 +514,6 @@ struct ScrubbedBlock {
     evidence: ScrubBlockEvidence,
 }
 
-/// Scrub a single content block through the mounted scrub/read authority.
-#[allow(dead_code)] // INTENT: focused scrub helper retained for crate tests and repair consumers.
-pub(crate) fn scrub_content_chunk(
-    store: &LocalObjectStore,
-    inode_id: InodeId,
-    record: &InodeRecord,
-    chunk_ref: &ContentChunkRef,
-) -> ScrubBlockOutcome {
-    scrub_content_chunk_in_keyspace(
-        store,
-        inode_id,
-        record,
-        chunk_ref,
-        FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
-    )
-}
-
 pub(crate) fn scrub_content_chunk_in_keyspace(
     store: &LocalObjectStore,
     inode_id: InodeId,
@@ -539,23 +522,6 @@ pub(crate) fn scrub_content_chunk_in_keyspace(
     keyspace: FilesystemObjectKeyspace,
 ) -> ScrubBlockOutcome {
     scrub_content_chunk_with_pool(store, inode_id, record, chunk_ref, None, keyspace).outcome
-}
-
-/// Scrub inline content through the mounted scrub/read authority.
-#[allow(dead_code)] // INTENT: focused scrub helper retained for crate tests and repair consumers.
-pub(crate) fn scrub_inline_content(
-    store: &LocalObjectStore,
-    inode_id: InodeId,
-    record: &InodeRecord,
-) -> ScrubBlockOutcome {
-    scrub_inline_content_with_pool(
-        store,
-        inode_id,
-        record,
-        None,
-        FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
-    )
-    .outcome
 }
 
 fn scrub_inline_content_with_pool(
@@ -958,20 +924,6 @@ fn record_scrubbed_block(report: &mut ScrubReport, scrubbed: ScrubbedBlock) {
             report.blocks_no_checksum += 1;
         }
     }
-}
-
-#[allow(dead_code)] // INTENT: #651 pool-aware evidence path consumed by follow-up repair gating.
-pub(crate) fn scrub_inodes_content_with_pool(
-    store: &LocalObjectStore,
-    inodes: &BTreeMap<InodeId, InodeRecord>,
-    pool: Option<&Pool>,
-) -> Result<ScrubReport> {
-    scrub_inodes_content_with_pool_in_keyspace(
-        store,
-        inodes,
-        pool,
-        FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
-    )
 }
 
 pub(crate) fn scrub_inodes_content_with_pool_in_keyspace(
