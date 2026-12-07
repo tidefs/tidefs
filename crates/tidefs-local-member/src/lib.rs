@@ -473,6 +473,31 @@ fn read_labels(
     Ok((id, layout))
 }
 
+// A bounded dictionary of exact, previously authenticated sector images.
+// This reduces repeated hashing, not the set of checked media: even a hit
+// requires a fresh read of all bytes at the exact expected placement.
+#[derive(Default)]
+struct FrameImages {
+    slots: std::collections::BTreeMap<u64, (FramePlacement, Box<[u8]>)>,
+}
+impl FrameImages {
+    const LIMIT: usize = 2048;
+
+    fn verify(&mut self, p: &FramePlacement, bytes: &[u8]) -> Result<(), Error> {
+        let same_binding = self.slots.get(&p.offset).filter(|(prior, _)| prior == p);
+        if let Some((_, image)) = same_binding {
+            // Use the canonical error path on any difference. Different bytes
+            // never hit even if the cached binding is otherwise unchanged.
+            return check_verified_image(&p.frame, image, bytes);
+        }
+        verify(&p.frame, bytes)?;
+        if self.slots.len() < Self::LIMIT || self.slots.contains_key(&p.offset) {
+            self.slots.insert(p.offset, (*p, bytes.into()));
+        }
+        Ok(())
+    }
+}
+
 /// Read-only frame access. Reads never trust an on-media payload length, promote
 /// a staging write to committed state, or repair a damaged label implicitly.
 pub struct MemberReader {
@@ -483,6 +508,7 @@ pub struct MemberReader {
     // Cold verification may reconstruct a damaged frame. An established
     // writer verifies arena frames directly and fences on damage.
     replay_frames: bool,
+    frame_images: std::sync::Mutex<FrameImages>,
 }
 
 impl MemberReader {
@@ -540,6 +566,7 @@ impl MemberReader {
             layout,
             authority,
             replay_frames: layout.format == MemberFormat::Replayable,
+            frame_images: Default::default(),
         })
     }
     /// Discover a candidate identity from matching canonical labels. This
@@ -646,7 +673,11 @@ fn check_sealed_readback(
     image: &[u8; FRAME_BYTES],
     seen: &[u8; FRAME_BYTES],
 ) -> Result<(), Error> {
-    if seen != image {
+    check_verified_image(reference, image, seen)
+}
+
+fn check_verified_image(reference: &FrameRef, image: &[u8], seen: &[u8]) -> Result<(), Error> {
+    if include!("different_frame_image.inc") {
         verify(reference, seen)?;
         return Err(Error::ReadbackMismatch);
     }
@@ -722,6 +753,7 @@ impl FreshMember {
                 identity: id,
                 layout,
                 replay_frames: false,
+                frame_images: Default::default(),
             },
             next: LABEL_AREA_BYTES,
             recycled: Vec::new(),

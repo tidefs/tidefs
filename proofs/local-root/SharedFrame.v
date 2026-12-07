@@ -84,6 +84,17 @@ Theorem reuse_requires_fresh_authentication {P : Type} (named : list P)
   match_source same_roots same_frontier = true -> forallb fresh named = true ->
   same_roots = true /\ same_frontier = true /\ forall p, In p named -> fresh p = true.
 Proof. unfold match_source; rewrite andb_true_iff, forallb_forall; tauto. Qed.
+(* The template is verified for this same binding; a successful fast
+   confirmation is equivalent to exact bytes, not just digest equality. *)
+Section Image.
+Context {Bytes : Type} (eq_bytes : forall a b : Bytes, {a=b}+{a<>b}).
+Variable verify : Bytes -> bool.
+Definition different seen template := if eq_bytes seen template then false else true.
+Theorem exact_image_authenticates seen template :
+  verify template = true -> different seen template = false ->
+  seen = template /\ verify seen = true.
+Proof. unfold different; destruct (eq_bytes seen template) as [->|N]; auto; discriminate. Qed.
+End Image.
 Local Open Scope string_scope.
 Set Printing Width 10000.
 Definition binding_code := repeat_with
@@ -96,3 +107,5 @@ Definition verify_shared_code := first_with
 Redirect "verify-shared-data" Eval vm_compute in verify_shared_code.
 
 Redirect "match-intent-source" Eval vm_compute in "same_roots && same_frontier".
+
+Redirect "different-frame-image" Eval vm_compute in "seen != image".

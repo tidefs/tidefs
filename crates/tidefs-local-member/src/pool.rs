@@ -425,6 +425,18 @@ impl Retained {
     // use or authenticate intervening bytes, and on an I/O failure retry only
     // the named sectors: a free/corrupt sector cannot veto an unrelated edit.
     fn verify_frames(&self, reader: &MemberReader, data_only: bool) -> Result<(), Error> {
+        debug_assert!(
+            reader.layout.format == crate::MemberFormat::Replayable && !reader.replay_frames
+        );
+        let mut images = reader
+            .frame_images
+            .lock()
+            .map_err(|_| Error::WriterFenced)?;
+        // Drop templates for unreferenced placements before allowing new
+        // ones. This never contributes to the allocator's live mark.
+        images
+            .slots
+            .retain(|at, (prior, _)| self.places.get(at) == Some(prior));
         const SPAN: usize = 64;
         let wanted = |p: &FramePlacement| !data_only || p.frame.key.kind == Kind::Data;
         let mut frames = self.places.values().filter(|p| wanted(p)).peekable();
@@ -438,10 +450,6 @@ impl Retained {
                 last = p.offset;
                 frames.next();
             }
-            if last == first.offset {
-                reader.verify_frame(first)?;
-                continue;
-            }
             bytes.resize((last - first.offset) as usize + FRAME_BYTES, 0);
             let read = reader.file.read_exact_at(&mut bytes, first.offset);
             for (_, p) in self.places.range(first.offset..=last) {
@@ -453,7 +461,7 @@ impl Retained {
                     reader.verify_frame(p)?;
                 } else {
                     let at = (p.offset - first.offset) as usize;
-                    tidefs_canonical_frame::verify(&p.frame, &bytes[at..at + FRAME_BYTES])?;
+                    images.verify(p, &bytes[at..at + FRAME_BYTES])?;
                 }
             }
         }
