@@ -86,14 +86,19 @@ pub(in super::super) fn client(a: Args) -> io::Result<()> {
     }
     let g = u64::from_le_bytes(b[48..56].try_into().unwrap());
     let digest = hex(&b[56..]);
-    match b[8] {
+    let captured = match b[8] {
         0 | 7 => {
-            if a.expected_generation.get().checked_add(1) != Some(g) {
-                return Err(bad("invalid snapshot publication generation"));
-            }
+            // The held owner can first checkpoint acknowledged writes. The
+            // snapshot itself always captures its immediate predecessor.
+            let expected = a.expected_generation.get();
+            let captured = g
+                .checked_sub(1)
+                .filter(|&c| c == expected || expected.checked_add(1) == Some(c))
+                .ok_or_else(|| bad("invalid snapshot publication generation"))?;
             if b[8] == 7 {
                 return Err(io::Error::other(format!("published generation {g} ({digest}), but readback failed; inspect the member before retrying")));
             }
+            captured
         }
         2 => return Err(bad("live writer busy; retry this command")),
         3 => return Err(bad("stale generation; inspect live status")),
@@ -109,18 +114,15 @@ pub(in super::super) fn client(a: Args) -> io::Result<()> {
                 "snapshot refused or publication uncertain; inspect the member before retrying",
             ))
         }
-    }
+    };
     let snapshot = hex(&a.snapshot);
     if a.json {
         println!(
             "{}",
-            serde_json::json!({"instance":hex(&a.instance),"snapshot_id":snapshot,"captured_generation":a.expected_generation.get(),"published_generation":g,"root_digest":digest})
+            serde_json::json!({"instance":hex(&a.instance),"snapshot_id":snapshot,"captured_generation":captured,"published_generation":g,"root_digest":digest})
         )
     } else {
-        println!(
-            "Snapshot {snapshot} captured generation {}. Published generation {g} ({digest}).",
-            a.expected_generation
-        )
+        println!("Snapshot {snapshot} captured generation {captured}. Published generation {g} ({digest}).")
     }
     Ok(())
 }

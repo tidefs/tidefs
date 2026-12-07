@@ -31,10 +31,12 @@ exact pre-cut root, keep the same surviving inode, and recover the expected
 live and snapshot data. Virtual power loss discards the guest and its caches;
 it does not simulate failure of the physical host's drive or flush hardware.
 
-Pass `--replayable` for three cuts on the real local ublk device: before
-its first redo store, after only the first descriptor sector is made durable,
-and after a successful `O_DIRECT` write and sync. The two before-ACK cuts
-never return success to the writer. Each cold boot checks the exact expected
-root and live/snapshot bytes, then performs another ublk write. A separate
-`tidefs-local-member` test covers additional partial-persistence combinations
-and post-acknowledgment media corruption.
+Pass `--replayable` for four cuts on the real local ublk device: before
+its first redo store, after only the first sector of an intent is durable,
+after an acknowledged `O_DIRECT` write without another checkpoint, and
+during the next checkpoint after a full acknowledged intent window. In the
+last case only the first sector of the checkpoint descriptor is durable and
+the boundary write has not returned success. The cold boot must retain the
+acknowledged prefix without serving the boundary write. Each cold boot checks
+the exact pre-cut root and live and snapshot bytes, then performs another ublk
+write. Separate member tests cover partial persistence and a lost intent copy.

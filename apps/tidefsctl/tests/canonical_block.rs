@@ -2239,3 +2239,87 @@ fn canonical_integrity_refuses_a_live_block_writer_without_changing_custody() {
     assert_eq!(result["generation"], tip.generation.get() + 2);
     assert_eq!(fs::read(&member).unwrap(), after);
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk with O_DIRECT and local TMPDIR"]
+fn live_snapshot_receipt_pins_the_checkpoint_of_pending_ublk_writes() {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    use tidefs_local_member::MemberReader;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let socket = t.path().join("job.sock");
+    let mut pool = LocalPool::create_replayable(&path, ID, 4 << 20).unwrap();
+    let tip = pool.create_volume(VOL, 8192).unwrap();
+    drop(pool);
+    let mut cmd = export_command(&path, VOL, tip.generation.get(), None);
+    cmd.arg("--job-socket").arg(&socket);
+    let (server, dev, _) = ublk::wait_for_export(Server(cmd.spawn().unwrap()));
+    let status = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["block", "reclaim", "status", "--json", "--socket"])
+            .arg(&socket)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let original = status();
+    let base = original["generation"].as_u64().unwrap();
+    let token = original["instance"].as_str().unwrap();
+    let direct = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
+        .unwrap();
+    direct.write_all_at(&Page([0x61; 4096]).0, 0).unwrap();
+    assert_eq!(status()["generation"], base);
+    let out = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args([
+            "block",
+            "snapshot",
+            &"ab".repeat(16),
+            "--instance",
+            token,
+            "--expected-generation",
+            &base.to_string(),
+            "--json",
+            "--socket",
+        ])
+        .arg(&socket)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let receipt: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(receipt["captured_generation"], base + 1);
+    assert_eq!(receipt["published_generation"], base + 2);
+    direct.write_all_at(&Page([0x92; 4096]).0, 0).unwrap();
+    let mut seen = Page([0; 4096]);
+    direct.read_exact_at(&mut seen.0, 0).unwrap();
+    assert_eq!(seen.0, [0x92; 4096]);
+    drop(direct);
+    drop(dev);
+    stop_export(server);
+    drop(tidefs_local_member::AttachedVolume::open(&path, ID, VOL, base + 2).unwrap());
+    let r = MemberReader::open(&path, ID).unwrap();
+    let v = r.recover_pool(base + 2).unwrap();
+    assert_eq!(
+        v.read_volume_snapshot(VOL, [0xab; 16], 0, 4096).unwrap(),
+        [0x61; 4096]
+    );
+    assert_eq!(v.read_volume(VOL, 0, 4096).unwrap(), [0x92; 4096]);
+}
