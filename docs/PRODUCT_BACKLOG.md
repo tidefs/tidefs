@@ -247,8 +247,10 @@ Each row names a concrete concern to check against current `master` before doing
 named mounted filesystem, using the exact live owner and existing extent-map
 operation. Preserve `defrag <path>` and the existing CLI families. Also expose
 `dataset create filesystem` and `dataset create volume` as CLI entrypoints to
-the same typed creation code, without changing its behavior or defaults. This
-claim does not cover dataset naming, mount lifetime, or physical relocation.
+the same typed creation code, without changing its behavior or defaults. Add
+parser-only `fs`, `vol`, `ds`, `snap`, `ls`, and `mk` shortcuts without adding
+alternate dispatch or authorization. This claim does not cover dataset naming,
+mount lifetime, or physical relocation.
 
 **Taken — session five:** make ordinary local filesystem snapshot rollback
 safe against a live FUSE mount and verify the restored state on fresh reopen.
