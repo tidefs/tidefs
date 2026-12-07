@@ -73,12 +73,11 @@ pub(crate) fn is_driver_mount_option(option: &MountOption) -> bool {
     !matches!(option, MountOption::WritebackCache)
 }
 
-fn is_atime_mount_option(option: &MountOption) -> bool {
+fn defer_atime_option(option: &MountOption) -> bool {
     match option {
-        MountOption::Atime
-        | MountOption::Relatime
-        | MountOption::StrictAtime
-        | MountOption::NoAtime => true,
+        MountOption::Atime | MountOption::Relatime | MountOption::StrictAtime => true,
+        // Linux accepts noatime on the first mount, including via fusermount.
+        MountOption::NoAtime => !cfg!(target_os = "linux"),
         #[cfg(target_os = "linux")]
         MountOption::NoDirAtime => true,
         _ => false,
@@ -86,7 +85,7 @@ fn is_atime_mount_option(option: &MountOption) -> bool {
 }
 
 pub(crate) fn is_fusermount_mount_option(option: &MountOption) -> bool {
-    is_driver_mount_option(option) && !is_atime_mount_option(option)
+    is_driver_mount_option(option) && !defer_atime_option(option)
 }
 
 #[derive(PartialEq)]
@@ -172,7 +171,7 @@ pub(crate) fn option_to_flag(option: &MountOption) -> libc::c_int {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn atime_remount_flags(options: &[MountOption]) -> Option<libc::c_ulong> {
-    if !options.iter().any(is_atime_mount_option) {
+    if !options.iter().any(defer_atime_option) {
         return None;
     }
 
@@ -335,13 +334,16 @@ mod test {
     }
 
     #[test]
-    fn atime_policy_options_are_not_fusermount_cli_options() {
+    fn helper_options_exclude_deferred_atime_policies() {
         assert!(is_fusermount_mount_option(&MountOption::AllowOther));
         assert!(is_fusermount_mount_option(&MountOption::Dev));
         assert!(!is_fusermount_mount_option(&MountOption::Atime));
         assert!(!is_fusermount_mount_option(&MountOption::Relatime));
         assert!(!is_fusermount_mount_option(&MountOption::StrictAtime));
-        assert!(!is_fusermount_mount_option(&MountOption::NoAtime));
+        assert_eq!(
+            is_fusermount_mount_option(&MountOption::NoAtime),
+            cfg!(target_os = "linux")
+        );
         assert!(!is_fusermount_mount_option(&MountOption::WritebackCache));
     }
 }

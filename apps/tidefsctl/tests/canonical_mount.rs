@@ -134,6 +134,7 @@ fn unmount(mut guard: MountGuard) -> tempfile::TempDir {
 #[test]
 #[ignore = "requires Linux /dev/fuse, fusermount and TMPDIR on an admitted local filesystem"]
 fn mounted_replace_preserves_open_inodes_and_reopens_through_read_only_mount() {
+    use rustix::fs::{statvfs, StatVfsMountFlags as Flags};
     use std::os::unix::fs::FileExt;
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member");
@@ -144,7 +145,16 @@ fn mounted_replace_preserves_open_inodes_and_reopens_through_read_only_mount() {
     p.create_file(FS, b"old", b"before").unwrap();
     let initial = p.create_file(FS, b"tmp", b"B0").unwrap();
     drop(p);
+    let assert_mount_flags = |read_only| {
+        let flags = statvfs(&point).unwrap().f_flag;
+        assert!(
+            flags.contains(Flags::NOATIME | Flags::NODEV | Flags::NOSUID | Flags::NOEXEC),
+            "{flags:?}"
+        );
+        assert_eq!(flags.contains(Flags::RDONLY), read_only);
+    };
     let guard = mount(dir, true, initial.generation.get());
+    assert_mount_flags(false);
     let a = fs::File::open(point.join("old")).unwrap();
     let b = fs::OpenOptions::new()
         .read(true)
@@ -178,6 +188,7 @@ fn mounted_replace_preserves_open_inodes_and_reopens_through_read_only_mount() {
         .unwrap()
         .stamp;
     let guard = mount(dir, false, stamp.generation.get());
+    assert_mount_flags(true);
     assert_eq!(fs::read(point.join("old")).unwrap(), b"B1");
     let names = fs::read_dir(&point)
         .unwrap()

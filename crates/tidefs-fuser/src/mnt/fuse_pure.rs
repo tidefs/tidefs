@@ -604,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn fusermount_options_skip_kernel_atime_policy_flags() {
+    fn fusermount_options_forward_noatime_without_deferred_policies() {
         let options = [
             MountOption::FSName("tidefs".to_string()),
             MountOption::Atime,
@@ -621,7 +621,7 @@ mod tests {
             .map(option_to_string)
             .collect();
 
-        assert_eq!(driver_options, ["fsname=tidefs", "ro"]);
+        assert_eq!(driver_options, ["fsname=tidefs", "noatime", "ro"]);
     }
 
     #[test]
@@ -641,18 +641,20 @@ mod tests {
     }
 
     #[test]
-    fn fuse_noatime_remount_respects_dev_and_suid() {
+    fn noatime_needs_no_remount_unless_another_policy_requires_one() {
+        use MountOption::{NoAtime, NoDirAtime, NoExec, RO};
+        assert_eq!(atime_remount_flags(&[RO, NoAtime, NoExec]), None);
         assert_eq!(
-            atime_remount_flags(&[MountOption::NoAtime, MountOption::Dev, MountOption::Suid]),
-            Some(libc::MS_REMOUNT | libc::MS_NOATIME)
-        );
-    }
-
-    #[test]
-    fn fuse_noatime_remount_preserves_read_only() {
-        assert_eq!(
-            atime_remount_flags(&[MountOption::RO, MountOption::NoAtime, MountOption::Dev]),
-            Some(libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NOATIME)
+            atime_remount_flags(&[RO, NoAtime, NoExec, NoDirAtime]),
+            Some(
+                libc::MS_REMOUNT
+                    | libc::MS_RDONLY
+                    | libc::MS_NODEV
+                    | libc::MS_NOSUID
+                    | libc::MS_NOEXEC
+                    | libc::MS_NOATIME
+                    | libc::MS_NODIRATIME
+            )
         );
     }
 

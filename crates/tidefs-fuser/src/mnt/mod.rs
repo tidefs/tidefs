@@ -197,7 +197,7 @@ mod test {
     }
 
     #[test]
-    fn fuse_args_skip_atime_policy_options() {
+    fn fuse_args_skip_only_deferred_atime_policies() {
         with_fuse_args(
             &[
                 MountOption::Atime,
@@ -217,7 +217,11 @@ mod test {
                             .unwrap()
                     })
                     .collect();
-                assert_eq!(*v, ["rust-fuse", "-o", "dev"]);
+                if cfg!(target_os = "linux") {
+                    assert_eq!(*v, ["rust-fuse", "-o", "noatime", "-o", "dev"]);
+                } else {
+                    assert_eq!(*v, ["rust-fuse", "-o", "dev"]);
+                }
             },
         );
     }
