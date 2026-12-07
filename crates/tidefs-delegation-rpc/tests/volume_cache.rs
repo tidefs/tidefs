@@ -268,3 +268,117 @@ fn inline_map_omission_is_not_a_hole_and_corrupt_frames_never_warm_cache() {
         Ok(InlineLookup::Hit(_))
     ));
 }
+
+#[test]
+fn witnessed_block_is_atomic_across_mismatch_and_recall() {
+    use tidefs_canonical_frame::{encode_into, FrameKey, Kind, ObjectId};
+    let dir = tempfile::tempdir().unwrap();
+    let key = KeyPair::generate().unwrap();
+    let cert = CertificateParams::new(vec!["localhost".into()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+    let scope = Scope {
+        pool: POOL,
+        dataset: DATASET.0,
+        holder: [21; 16],
+        incarnation: nz(1),
+    };
+    let h = Holder::start(
+        dir.path(),
+        scope,
+        RootCertStore::empty(),
+        vec![cert.der().clone()],
+        PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+    )
+    .unwrap();
+    let o = GrantOffer {
+        scope,
+        serial: nz(4),
+        mode: Access::Read,
+        view: BoundView {
+            applied_index: nz(12),
+            root_digest: [31; 32],
+        },
+    };
+    h.offer(o).unwrap();
+    let mut block = [0x93; 4096];
+    block[MAX_PAYLOAD..].fill(0x24);
+    let refs = std::array::from_fn(|part| {
+        let chunk = block.chunks(MAX_PAYLOAD).nth(part).unwrap();
+        encode_into(
+            FrameKey {
+                kind: Kind::Data,
+                object: ObjectId([9; 16]),
+                dataset: DATASET,
+                version: 1,
+                ordinal: 8190 + part as u64,
+            },
+            chunk,
+            &mut [0; FRAME_BYTES],
+        )
+        .unwrap()
+    });
+    let fill = |r: tidefs_canonical_frame::FrameRef, dst: &mut [u8]| {
+        dst.copy_from_slice(
+            block
+                .chunks(MAX_PAYLOAD)
+                .nth((r.key.ordinal % 2) as usize)
+                .unwrap(),
+        );
+        Ok::<(), CacheReadError>(())
+    };
+    let cache = VolumeCache::default();
+    let mut dst = [0x11; 4096];
+    let wrong = cache.prepare_witnessed_block(&h, o, refs, |r, dst| {
+        fill(r, dst)?;
+        if r == refs[1] {
+            dst[0] ^= 1;
+        }
+        Ok::<(), CacheReadError>(())
+    });
+    assert!(matches!(wrong, Err(CacheReadError::InvalidFrame)));
+    let mut cold = Vec::new();
+    cache
+        .prepare_witnessed_block(&h, o, refs, |r, dst| {
+            cold.push(r.key.ordinal);
+            fill(r, dst)
+        })
+        .unwrap()
+        .publish(&mut dst)
+        .unwrap();
+    assert_eq!(
+        cold,
+        [8190, 8191],
+        "failed capture did not retain the first fragment"
+    );
+    assert_eq!(dst, block);
+
+    let cache = VolumeCache::default();
+    let recall = Recall {
+        scope,
+        grant: o.serial,
+        correlation: nz(13),
+        config: nz(1),
+        term: nz(1),
+    };
+    let prepared = cache
+        .prepare_witnessed_block(&h, o, refs, |r, dst| {
+            fill(r, dst)?;
+            if r == refs[0] {
+                assert!(h.recall(&recall).unwrap().is_none());
+            }
+            Ok::<(), CacheReadError>(())
+        })
+        .unwrap();
+    dst.fill(0x11);
+    assert!(matches!(
+        prepared.publish(&mut dst),
+        Err(CacheReadError::Gate(GateError::Retired))
+    ));
+    assert_eq!(dst, [0x11; 4096]);
+    assert!(
+        h.recall(&recall).unwrap().is_some(),
+        "no work remains after attempted publication"
+    );
+}

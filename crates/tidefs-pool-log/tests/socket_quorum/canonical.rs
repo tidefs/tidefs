@@ -43,6 +43,21 @@ fn copy_member(src: &Path, dst: &Path) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
+    canonical_journey(false).await;
+}
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "delegated-frame-source",
+    feature = "delegated-frame-sink"
+))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+#[ignore = "requires an active native RC provider on port 1; run inside the private RXE guest"]
+async fn canonical_block_crosses_native_rdma() {
+    canonical_journey(true).await;
+}
+
+async fn canonical_journey(native: bool) {
     let _exclusive = ELECTION_EXPERIMENT.lock().await;
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -219,7 +234,8 @@ async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
     else {
         panic!("writer not granted")
     };
-    let bytes = [0xcb; 4096];
+    let mut bytes = [0xcb; 4096];
+    bytes[MAX_PAYLOAD..].fill(0x71);
     let at = (8 << 20) + 4096;
     let mut op = d
         .prepare_write(
@@ -248,6 +264,11 @@ async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
     .await
     .unwrap();
     stop(nodes, tasks).await;
+
+    let source_member = dir.join("source-member");
+    if native {
+        copy_member(&members[0], &source_member);
+    }
 
     // Slot 1 already applied. Slot 2 has the same committed journal but the
     // Pool at the pre-apply cut. Slot 3 has a plausible index and identical
@@ -401,6 +422,122 @@ async fn canonical_voter_reopens_exact_writes_and_refuses_a_foreign_receipt() {
     bad.view.root_digest = d.root;
     assert!(raw(bad, 4).await.is_empty(), "old Pool root");
     assert!(raw(ra, 5).await.is_empty(), "other enrolled leaf");
+    #[cfg(all(
+        target_os = "linux",
+        feature = "delegated-frame-source",
+        feature = "delegated-frame-sink"
+    ))]
+    if native {
+        // Both readers have independent keys and grants. The source has a
+        // private regular-file copy at the committed Pool root, not voter TCP
+        // payload access. Each side configures its own software RNIC route.
+        use std::{net::Ipv6Addr, time::Instant};
+        use tidefs_delegation_rpc::VolumeCache;
+        use tidefs_pool_log::write_rpc::{CanonicalFrameSource, PeerSource};
+        use tidefs_rdma_stage::peer::{Identity, IncomingDemand};
+        let gid: Ipv6Addr = std::env::var("TIDEFS_TEST_LOCAL_RC_GID")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let gids = [gid.octets(); 2];
+        let identity = |i: usize| {
+            Identity::new(
+                roots.clone(),
+                vec![creds[i].cert.clone()],
+                creds[i].key.clone_key(),
+            )
+            .unwrap()
+        };
+        let src_id = identity(4);
+        let dst_id = identity(5);
+        let listen = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listen.local_addr().unwrap();
+        let rt = tokio::runtime::Handle::current();
+        tokio::task::block_in_place(|| {
+            let bg = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let cache = VolumeCache::default();
+            let mut sink = b
+                .canonical_frame_sink(
+                    new,
+                    &readers[1],
+                    rb,
+                    &cache,
+                    PeerSource {
+                        scope: ra.scope,
+                        addr,
+                        name: "localhost",
+                        gids,
+                        local_identity: &dst_id,
+                    },
+                )
+                .unwrap();
+            for interrupt_tail in [true, false] {
+                std::thread::scope(|t| {
+                    let worker = t.spawn(|| {
+                    let pool = PoolRuntime::open_block_devices_read_only(
+                        dir, std::slice::from_ref(&source_member), "tank", PoolRedundancyPolicy::default(), &StoreOptions::default(),
+                    ).unwrap();
+                    let src = CanonicalFrameSource {
+                        client: &a, holder: &readers[0], offer: ra, sink: rb.scope,
+                        pool: &pool, path: "vol", identity: &src_id, gids,
+                    };
+                    listen.set_nonblocking(true).unwrap();
+                    for (n, want) in refs.iter().enumerate() {
+                        let end = Instant::now() + Duration::from_secs(8);
+                        let socket = loop {
+                            match listen.accept() {
+                                Ok((s, _)) => break s,
+                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < end =>
+                                    std::thread::sleep(Duration::from_millis(1)),
+                                Err(e) => panic!("fragment {n} not requested: {e}"),
+                            }
+                        };
+                        let demand = IncomingDemand::accept(&src_id, socket, &creds[5].cert).unwrap();
+                        if n == 1 && interrupt_tail {
+                            assert_eq!(demand.ordinal(), want.key.ordinal);
+                            drop(demand);
+                            return;
+                        }
+                        let mut sent = src.start_send(&rt, new, demand).unwrap();
+                        assert_eq!(sent.ordinal, want.key.ordinal);
+                        assert!(!sent.loaded_from_voter);
+                        sent.flight.wait_send_until(Instant::now() + Duration::from_secs(3)).unwrap();
+                        println!("canonical block {block} fragment {n}: SEND completion at ordinal {}", sent.ordinal);
+                    }
+                });
+                    let mut out = [0xaa; 4096];
+                    let result = sink.prepare_block(&bg, block).and_then(|p| {
+                        p.publish(&mut out)
+                            .map_err(|e| std::io::Error::other(format!("publish: {e:?}")))
+                    });
+                    if interrupt_tail {
+                        assert!(result.is_err());
+                        assert_eq!(out, [0xaa; 4096]);
+                        println!(
+                            "canonical block {block}: a closed second demand published no bytes"
+                        );
+                    } else {
+                        result.unwrap();
+                        assert_eq!(out, bytes);
+                    }
+                    worker.join().unwrap();
+                });
+                sink.drain().unwrap();
+            }
+            drop(listen);
+            let mut out = [0; 4096];
+            sink.prepare_block(&bg, block)
+                .unwrap()
+                .publish(&mut out)
+                .unwrap();
+            assert_eq!(out, bytes, "warm read needs no source connection");
+            sink.drain().unwrap();
+            println!("canonical block {block}: cold and warm exact 4096 bytes");
+        });
+    }
     let permit = a
         .prepare_return(new, &readers[0], ra.serial)
         .await
