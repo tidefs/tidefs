@@ -747,8 +747,8 @@ runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused bandwidth throttle in
-`tidefs-placement-runtime`. Keep placement budgets and recovery throttles.
+Removed the unused bandwidth throttle from `tidefs-placement-runtime`.
+Placement budgets and recovery throttles are unchanged.
 
 Removed the test-only reservation counter wrappers from `tidefs-space-accounting`.
 The tests now use the underlying accounting operations. Mounted reservations
