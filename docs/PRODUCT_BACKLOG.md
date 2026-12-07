@@ -315,9 +315,10 @@ bytes, filename and hard-link identity on a fresh read-only mount. A missing
 snapshot and missing root authentication key refused without changing file
 state. This is a local clean-reopen check, not a power-loss qualification.
 
-**Taken — local operator delivery:** put automatic filesystem mounts at their
-namespace paths and report real capacity for attached filesystems in dataset
-inventory. Scope: local FUSE secondary mount paths and attached dataset stats.
+`2b073f37` mounts local FUSE children under their mounted parent and reports
+capacity for every attached filesystem. The FUSE test verified nested paths,
+zero used bytes on a fresh dataset, availability matching `statvfs`, refusal
+at an occupied mountpoint, and nested readback after export and reopen.
 
 The ordinary local FUSE dataset slice landed in `3a233c68` and `82ad5ef3`.
 On `c7319957`, the CLI listed the root under the bare pool name and kept
