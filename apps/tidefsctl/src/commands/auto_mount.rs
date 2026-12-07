@@ -138,16 +138,23 @@ impl AutoMount {
                     ));
                 }
             }
-            if super::live_owner::created_mount_ready(pool, self.uuid, pid, &self.mountpoint) {
-                self.keep_mountpoint = true;
-                return Ok(pid);
-            }
-            if Instant::now() >= deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 let cleanup = stop_child(&mut child);
                 return Err(format!(
                     "FUSE owner did not become ready; {cleanup}; log: {}",
                     log_path.display()
                 ));
+            }
+            if super::live_owner::created_mount_ready(
+                pool,
+                self.uuid,
+                pid,
+                &self.mountpoint,
+                remaining,
+            ) {
+                self.keep_mountpoint = true;
+                return Ok(pid);
             }
             thread::sleep(Duration::from_millis(50));
         }

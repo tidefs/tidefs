@@ -777,7 +777,9 @@ pub(crate) fn report_inventory(
             manifest_socket_endpoint(&manifest, &route).and_then(|path| match UnixStream::connect(
                 &path,
             ) {
-                Ok(stream) => bounded_inventory_request(stream, &route).map(Some),
+                Ok(stream) => {
+                    exchange_live_owner_request(stream, &live_owner_request(&route)?).map(Some)
+                }
                 Err(err)
                     if matches!(
                         err.kind(),
@@ -885,7 +887,13 @@ fn append_inventory_json(
 }
 
 /// Readiness requires the new FUSE child itself to answer for the exact pool.
-pub(crate) fn created_mount_ready(pool: &str, uuid: [u8; 16], pid: u32, mountpoint: &Path) -> bool {
+pub(crate) fn created_mount_ready(
+    pool: &str,
+    uuid: [u8; 16],
+    pid: u32,
+    mountpoint: &Path,
+    startup_remaining: Duration,
+) -> bool {
     let root = pool_runtime_root();
     let route = LivePoolRoute {
         command: "pool",
@@ -900,7 +908,16 @@ pub(crate) fn created_mount_ready(pool: &str, uuid: [u8; 16], pid: u32, mountpoi
         let path = manifest_socket_endpoint(&manifest, &route)?;
         let stream = UnixStream::connect(path)
             .map_err(|err| LiveOwnerRequestError::Unavailable(err.to_string()))?;
-        bounded_inventory_request(stream, &route)
+        // Only startup has a deadline: an unready child must be cleaned up.
+        stream
+            .set_read_timeout(Some(startup_remaining))
+            .and_then(|()| stream.set_write_timeout(Some(startup_remaining)))
+            .map_err(|err| {
+                LiveOwnerRequestError::Unavailable(format!(
+                    "configure mount readiness timeout: {err}"
+                ))
+            })?;
+        exchange_live_owner_request(stream, &live_owner_request(&route)?)
     };
     match request() {
         Ok(LivePoolAdminResponse {
@@ -921,20 +938,6 @@ pub(crate) fn created_mount_ready(pool: &str, uuid: [u8; 16], pid: u32, mountpoi
         }
         _ => false,
     }
-}
-
-fn bounded_inventory_request(
-    stream: UnixStream,
-    route: &LivePoolRoute<'_>,
-) -> Result<LivePoolAdminResponse, LiveOwnerRequestError> {
-    let timeout = Some(Duration::from_secs(3));
-    stream
-        .set_read_timeout(timeout)
-        .and_then(|()| stream.set_write_timeout(timeout))
-        .map_err(|err| {
-            LiveOwnerRequestError::Unavailable(format!("configure owner request timeout: {err}"))
-        })?;
-    exchange_live_owner_request(stream, &live_owner_request(route)?)
 }
 
 fn request_error_message(error: LiveOwnerRequestError) -> String {
