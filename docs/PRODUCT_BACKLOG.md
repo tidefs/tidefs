@@ -681,11 +681,13 @@ passed after export and reopen, including automatic reattachment on a root
 mount. This check did not qualify power-loss recovery or pool-wide repair
 with multiple filesystems mounted.
 
-**Taken — dataset selector CLI fix (snajpagent):** address each filesystem or
-volume with one CLI operand, `<pool>` for the root filesystem or `<pool>/<name>`
-for a named dataset. Audit dataset selectors, including snapshot and clone
-operands, and exercise the changed entry points. This does not cover property
-values, byte units, pool-wide commands, or catalog formats.
+Dataset commands now take one operand per dataset: `<pool>` for the root
+filesystem, `<pool>/<name>` for a named filesystem or volume, and
+`<dataset>@<snapshot>` where the command selects a snapshot by source dataset.
+The Linux CLI tests read distinct root and nested filesystem properties live
+and after export, refuse cross-pool rename, and check fully qualified mounts
+and volume clone operations. Offline `volume list-props` still needs an
+initialized filesystem root; the selector change does not remove that dependency.
 
 | Origin | Carry-forward work |
 | --- | --- |
