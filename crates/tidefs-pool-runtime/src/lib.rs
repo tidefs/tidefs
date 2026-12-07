@@ -3600,6 +3600,64 @@ mod tests {
     }
 
     #[test]
+    fn sibling_claims_survive_refusal_and_release_only_their_own_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "alpha", 31);
+        create_volume(&mut pool, "beta", 32);
+        // The configured watermark applies to allocator free bytes. Raw append
+        // credit independently withholds space for metadata and close.
+        let free = pool.pool().pool_stats().available_bytes;
+        let chunk = VOLUME_CHUNK_SIZE as u64;
+
+        let mut a = pool.open_volume_export("alpha").unwrap();
+        let mut b = pool.open_volume_export("beta").unwrap();
+        let one = a.commit_bound(&pool, 1, 1).unwrap();
+        assert!(one > chunk);
+        pool.pool_mut().set_low_watermark_bytes(free - 2 * one);
+        a.write_blocks(&pool, 0, &[1; 4096]).unwrap();
+        a.write_blocks(&pool, 0, &[2; 4096]).unwrap();
+        let blocks = chunk / 4096;
+        b.write_blocks(&pool, 0, &[3; 4096]).unwrap();
+        assert_eq!(pool.pending_payload.total(), 2 * one);
+        // A request crossing two chunks must not change its already-dirty prefix on failure.
+        assert!(matches!(
+            b.write_blocks(&pool, blocks - 1, &[4; 8192]),
+            Err(PoolRuntimeError::PhysicalNoSpace { .. })
+        ));
+        assert_eq!(b.read_blocks(&pool, blocks - 1, 2).unwrap(), vec![0; 8192]);
+        assert!(matches!(
+            pool.ensure_physical_capacity(4096),
+            Err(PoolRuntimeError::PhysicalNoSpace { .. })
+        ));
+        a.zero_blocks(&pool, 0, blocks).unwrap();
+        assert_eq!(pool.pending_payload.total(), one);
+        b.write_blocks(&pool, blocks - 1, &[4; 8192]).unwrap();
+        drop(a);
+        assert_eq!(
+            pool.pending_payload.total(),
+            b.commit_bound(&pool, 2, 2).unwrap()
+        );
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = runtime(other_dir.path());
+        assert!(matches!(
+            b.write_blocks(&other, 0, &[8; 4096]),
+            Err(PoolRuntimeError::StaleVolumeHandle(_))
+        ));
+        assert_eq!(other.pending_payload.total(), 0);
+        pool.pool_mut().set_low_watermark_bytes(0);
+        b.flush(&mut pool).unwrap();
+        assert_eq!(pool.pending_payload.total(), 0);
+        b.write_blocks(&pool, 0, &[9; 4096]).unwrap();
+        drop(b);
+        assert_eq!(pool.pending_payload.total(), 0);
+        let pool = reopen(pool);
+        let b = pool.open_volume("beta").unwrap();
+        assert_eq!(b.read_blocks(&pool, 0, 1).unwrap(), vec![3; 4096]);
+        assert_eq!(b.read_blocks(&pool, blocks - 1, 2).unwrap(), vec![4; 8192]);
+    }
+
+    #[test]
     fn pool_capacity_refusal_is_typed_and_preserves_root_and_usage() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
