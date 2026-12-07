@@ -206,6 +206,16 @@ ublk recovery checks, and the paired OpenZFS run. Keep the existing durability
 contract and verify exact recovery. This does not claim FUSE-only work, cluster
 quorum recovery, the native kernel path, or S3 integration.
 
+A local final-map batching candidate passed the two ordinary named ublk
+recovery regressions but did not close the durable-write gap. On Linux
+7.0.0-44, three alternating pairs of direct 4 KiB overwrite plus `fdatasync`
+on matched loop-backed devices gave median 5.5 vs. 112.4 IOPS and median-run
+p95 of 547 vs. 13.6 ms (TideFS vs. OpenZFS). Both read back exact bytes;
+TideFS also read back the final bytes after a clean detach and fresh attach.
+The TideFS owner issued about 1 MiB of backing writes per 4 KiB overwrite.
+Reduce the data write unit and then measure what remains in the durability
+barriers. This is not a parity, power-cut, or reuse result.
+
 **Taken — session six:** make a capacity-refused reclaim update leave the
 prior Pool member queue syncable. This covers raw member reclaim admission
 in `tidefs-local-object-store` and the ordinary FUSE full-pool close/export
