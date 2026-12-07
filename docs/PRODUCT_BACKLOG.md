@@ -332,6 +332,12 @@ Each row names a concrete concern to check against current `master` before doing
 
 ### Local pool lifecycle, retention and jobs
 
+**Taken — session five:** verify and repair administrative member offline,
+clean export and reimport, and member online with truthful live `pool status`.
+Use two local mirror members and exact mounted FUSE data checks. This covers
+operator-requested member state transitions, not physical allocation and
+reuse, full-pool export admission, or replacement of a failed device.
+
 `tidefsctl dataset defrag` routes a filesystem name to its exact writable
 mounted owner, including a child mounted alongside the root. It merges
 compatible extent-map entries, not physical blocks. The existing path-based
