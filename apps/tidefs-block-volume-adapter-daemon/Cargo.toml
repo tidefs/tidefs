@@ -21,6 +21,7 @@ tidefs-local-member = { path = "../../crates/tidefs-local-member" }
 tidefs-canonical-frame = { path = "../../crates/tidefs-canonical-frame" }
 libc = "0.2"
 tempfile = { workspace = true }
+serde_json = { workspace = true }
 io-uring = "0.7.12"
 tidefs-block-volume-adapter-core = { workspace = true }
 tidefs-block-volume-adapter-ublk-control-runtime = { workspace = true }

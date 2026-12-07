@@ -69,6 +69,8 @@ mod add_dev;
 mod commit_and_fetch;
 mod data_queue_io_loop;
 mod ext4_smoke;
+mod fio_suite;
+pub(crate) use fio_suite::run_fio_suite;
 pub(crate) use ext4_smoke::run_ext4_smoke;
 mod data_queue_open;
 pub mod data_queue_worker;

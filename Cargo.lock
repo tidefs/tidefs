@@ -2364,6 +2364,7 @@ dependencies = [
  "rcgen",
  "rustix",
  "rustls",
+ "serde_json",
  "tempfile",
  "tidefs-block-volume-adapter-core",
  "tidefs-block-volume-adapter-ublk-control-runtime",
