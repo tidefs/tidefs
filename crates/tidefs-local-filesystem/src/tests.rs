@@ -7434,7 +7434,7 @@ fn intent_cleanup_failure_fences_until_reopen_and_allows_safe_id_reuse() {
 
     let root = temp_root("intent-cleanup-failure-id-reuse");
     spawn_intent_replay_crash_stage(NAME, STAGE, &root);
-    let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("replay reused ID");
+    let fs = LocalFileSystem::open_with_options(&root, options()).expect("replay reused ID");
     assert_eq!(fs.read_file("/f").expect("read new data"), REUSED);
     assert!(fs.lookup("/must-not-exist").is_err());
     assert!(fs.filesystem.intent_log.is_empty());
