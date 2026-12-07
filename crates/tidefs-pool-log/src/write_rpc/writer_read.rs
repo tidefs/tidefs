@@ -69,14 +69,6 @@ pub(super) async fn serve(
     )
     .await
 }
-struct ReadPin<'a>(Option<Use<'a>>);
-impl Drop for ReadPin<'_> {
-    fn drop(&mut self) {
-        if let Some(p) = self.0.take() {
-            let _ = p.complete();
-        }
-    }
-}
 // A bounded, locally admitted call. The queue already owns a writer pin;
 // a standalone read must pass local admission before taking a fresh one.
 pub(super) struct WriterReadRound<'a> {

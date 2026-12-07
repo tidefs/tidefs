@@ -18,6 +18,21 @@ struct Applied {
     table: Reservations,
     volume: Option<volume::Volume>,
 }
+impl Applied {
+    fn read_grant(
+        &self,
+        offer: tidefs_delegation_rpc::GrantOffer,
+        leaf: &[u8],
+    ) -> std::io::Result<&volume::Volume> {
+        let vol = self.volume.as_ref().ok_or(std::io::ErrorKind::Unsupported)?;
+        if self.table.read_leaf(offer).is_none_or(|c| c.as_ref() != leaf)
+            || vol.root(&self.domain) != offer.view.root_digest
+        {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(vol)
+    }
+}
 #[derive(Clone)]
 pub struct Machine(Arc<Mutex<Applied>>);
 impl Machine {
@@ -42,20 +57,33 @@ impl Machine {
     ) -> std::io::Result<(Vec<tidefs_canonical_frame::FrameRef>, Vec<u8>)> {
         use tidefs_delegation_rpc::{Access, GrantOffer};
         let s = self.0.lock().unwrap();
-        let vol = s.volume.as_ref().ok_or(std::io::ErrorKind::Unsupported)?;
         let offer = GrantOffer {
             scope: q.scope,
             serial: q.grant,
             mode: Access::Read,
             view: q.view,
         };
-        if !q.valid()
-            || s.table.read_leaf(offer).is_none_or(|c| c.as_ref() != leaf)
-            || vol.root(&s.domain) != q.view.root_digest
-        {
+        if !q.valid() {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
+        let vol = s.read_grant(offer, leaf)?;
         vol.witness(q)
+    }
+    pub(super) fn canonical_block_for(
+        &self,
+        offer: tidefs_delegation_rpc::GrantOffer,
+        at: u64,
+        leaf: &[u8],
+    ) -> std::io::Result<[u8; tidefs_delegation_rpc::INLINE_BLOCK_BYTES]> {
+        use std::io::ErrorKind;
+        let s = self.0.lock().unwrap();
+        let vol = s.read_grant(offer, leaf)?;
+        if !s.domain.canonical_volume() {
+            return Err(ErrorKind::Unsupported.into());
+        }
+        vol.read(at, tidefs_delegation_rpc::INLINE_BLOCK_BYTES)?
+            .try_into()
+            .map_err(|_| ErrorKind::InvalidData.into())
     }
     pub(super) fn write_receipt(
         &self,

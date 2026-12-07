@@ -21,6 +21,8 @@ pub use recall_worker::{RecallWorker, ReleaseReceipt};
 mod release;
 pub const CLOSE_ALPN: &[u8] = b"tidefs-self-close/1";
 use tidefs_delegation_rpc::authority::{pairing, ReadPair};
+mod block_witness;
+
 mod read;
 mod write_receipt;
 mod writer_read;
@@ -85,6 +87,14 @@ fn interrupted(e: &io::Error) -> bool {
             | HostUnreachable
             | NetworkUnreachable
     )
+}
+struct ReadPin<'a>(Option<tidefs_delegation_rpc::Use<'a>>);
+impl Drop for ReadPin<'_> {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = p.complete();
+        }
+    }
 }
 /// The trusted roster (slot 1, 2, 3) is for this domain and this RPC role,
 /// not voter transport credentials. The caller chooses which slot to try.
@@ -401,6 +411,9 @@ impl Server {
             return writer_read::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;
         }
         if protocol == READ_ALPN {
+            if self.domain.canonical_volume() {
+                return block_witness::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;
+            }
             return read::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;
         }
         if protocol != ALPN {

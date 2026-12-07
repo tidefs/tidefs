@@ -307,9 +307,10 @@ impl Use<'_> {
     pub fn read_view(&self) -> Option<BoundView> {
         self.read_view
     }
-    // Serialize bounded publication or a nonblocking queue submission with closure.
-    // No network exchange, completion wait or holder reentry under this lock.
-    pub(crate) fn publish_read<T>(&self, publish: impl FnOnce() -> T) -> Result<T, GateError> {
+    /// Serialize bounded read publication or a nonblocking queue submission
+    /// with recall. No network exchange, completion wait, or holder reentry
+    /// under this lock.
+    pub fn publish_read<T>(&self, publish: impl FnOnce() -> T) -> Result<T, GateError> {
         let g = self.holder.lock()?;
         if self.serial.get() <= g.stopped
             || !g.active.is_some_and(|o| {

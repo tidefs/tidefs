@@ -310,6 +310,15 @@ impl Voter {
         self.data_barrier().await?;
         self.applied.witness(q, leaf)
     }
+    pub(crate) async fn canonical_block_for(
+        &self,
+        offer: tidefs_delegation_rpc::GrantOffer,
+        at: u64,
+        leaf: &[u8],
+    ) -> io::Result<[u8; tidefs_delegation_rpc::INLINE_BLOCK_BYTES]> {
+        self.data_barrier().await?;
+        self.applied.canonical_block_for(offer, at, leaf)
+    }
     /// A mediated read: no unmanaged caller may observe a writer's current
     /// state or ignore its pending operation. Take the pin before the barrier so
     /// a writer cannot slip in between consensus validation and observation.
