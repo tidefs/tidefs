@@ -70,6 +70,17 @@ impl<'a> Pool<'a> {
     }
 
     fn mount_again_on(&mut self, options: &[&str], extra_members: &[&Path]) {
+        self.mount_dataset_again(None, options, extra_members);
+    }
+
+    fn mount_dataset_again(
+        &mut self,
+        dataset: Option<&str>,
+        options: &[&str],
+        extra_members: &[&Path],
+    ) {
+        let target =
+            dataset.map_or_else(|| self.name.clone(), |name| format!("{}/{name}", self.name));
         if let Some(mut child) = self.child.take() {
             assert!(child.wait().unwrap().success());
         }
@@ -78,7 +89,7 @@ impl<'a> Pool<'a> {
         let log = File::create(&log_path).unwrap();
         self.child = Some(
             ctl()
-                .args(["pool", "mount", &self.name])
+                .args(["pool", "mount", &target])
                 .arg(&self.mount)
                 .args(options)
                 .arg("--devices")
@@ -912,9 +923,9 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
     fs::create_dir(&manual).unwrap();
     let mounted = success(
         ctl()
-            .args(["pool", "mount", &pool.name])
+            .args(["pool", "mount", &format!("{}/abc", pool.name)])
             .arg(&manual)
-            .args(["--filesystem", "abc", "--devices"])
+            .arg("--devices")
             .arg(&pool.member)
             .output()
             .unwrap(),
@@ -934,7 +945,7 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
     assert_eq!(fs::read(&nested_marker).unwrap(), b"nested");
     assert!(!manual_marker.exists());
     pool.export();
-    pool.mount_again(&["--filesystem", "root/abc"]);
+    pool.mount_dataset_again(Some("root/abc"), &[], &[]);
     assert_eq!(
         fs::read(pool.mount.join("child.txt")).unwrap(),
         b"independent child"
@@ -953,6 +964,108 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
         "{listed}"
     );
     pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn list_props_selects_root_and_nested_filesystem_live_and_offline() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "props");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let parent = format!("{}/parent", pool.name);
+    let child = format!("{parent}/child");
+    let renamed = format!("{parent}/renamed");
+    for (name, args) in [
+        (&parent, &[][..]),
+        (&child, &["--property", "access.readonly=on"][..]),
+    ] {
+        success(
+            ctl()
+                .args(["ds", "mk", "fs", name, "--no-mount"])
+                .args(args)
+                .output()
+                .unwrap(),
+        );
+    }
+
+    let refusal = ctl()
+        .args(["fs", "rename", &child, "other-pool/renamed"])
+        .output()
+        .unwrap();
+    assert!(!refusal.status.success());
+    assert!(String::from_utf8_lossy(&refusal.stderr).contains("same pool"));
+    success(
+        ctl()
+            .args(["fs", "rename", &child, &renamed])
+            .output()
+            .unwrap(),
+    );
+    success(
+        ctl()
+            .args(["fs", "set-strategy", &pool.name, "--list"])
+            .output()
+            .unwrap(),
+    );
+
+    let check = |target: &str, offline: bool, expect_local: bool| {
+        let mut command = ctl();
+        command.args(["fs", "list-props", target, "--family", "access"]);
+        if offline {
+            command.arg("--devices").arg(&pool.member);
+        }
+        let listed = String::from_utf8(success(command.output().unwrap())).unwrap();
+        let row = listed
+            .lines()
+            .find(|line| line.starts_with("access.readonly"))
+            .unwrap_or_else(|| panic!("access.readonly missing: {listed}"));
+        assert_eq!(
+            row.split_whitespace().last(),
+            Some(if expect_local { "local" } else { "default" }),
+            "{row}"
+        );
+        assert_eq!(
+            row.split_whitespace().nth(1),
+            Some(if expect_local { "on" } else { "off" }),
+            "{row}"
+        );
+    };
+    check(&pool.name, false, false);
+    check(&renamed, false, true);
+    pool.export();
+    check(&pool.name, true, false);
+    check(&renamed, true, true);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn volume_clone_and_property_commands_use_full_dataset_names() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "clone-selector");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    pool.export();
+    let source = format!("{}/source", pool.name);
+    let snapshot = format!("{source}@base");
+    let clone = format!("{}/copy", pool.name);
+    let offline = |args: &[&str]| {
+        ctl()
+            .args(args)
+            .arg("--devices")
+            .arg(&pool.member)
+            .output()
+            .unwrap()
+    };
+    success(offline(&["vol", "mk", &source, "--size", "1MiB"]));
+    success(offline(&["snap", "create", &snapshot]));
+    success(offline(&["snap", "clone", "create", &clone, &snapshot]));
+    success(offline(&["snap", "clone", "delete", &clone]));
+    success(offline(&["snap", "clone", "create", &clone, &snapshot]));
+    success(offline(&["snap", "clone", "promote", &clone]));
+    success(offline(&["vol", "list-props", &clone]));
+    let refused = offline(&["vol", "list-props", &pool.name]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("<pool>/<name>"));
 }
 
 #[test]
@@ -1007,9 +1120,8 @@ fn dataset_defrag_targets_the_exact_writable_mounted_filesystem() {
     fs::create_dir(&child_mount).unwrap();
     success(
         ctl()
-            .args(["pool", "mount", &pool.name])
+            .args(["pool", "mount", &named])
             .arg(&child_mount)
-            .args(["--filesystem", "play"])
             .output()
             .unwrap(),
     );
@@ -1028,7 +1140,7 @@ fn dataset_defrag_targets_the_exact_writable_mounted_filesystem() {
     assert_eq!(fs::read(&path).unwrap(), expected);
 
     pool.export();
-    pool.mount_again(&["--filesystem", "play", "--read-only"]);
+    pool.mount_dataset_again(Some("play"), &["--read-only"], &[]);
     check_refusal(&named, "cannot defragment");
     check_refusal(&pool.name, "is not mounted");
     assert_eq!(fs::read(pool.mount.join("nested/data")).unwrap(), expected);
@@ -1051,7 +1163,7 @@ fn default_mount_adds_a_missing_root_and_preserves_a_named_filesystem() {
                 .output()
                 .unwrap(),
         );
-        pool.mount_again(&["--filesystem", "play"]);
+        pool.mount_dataset_again(Some("play"), &[], &[]);
         fs::write(pool.mount.join("named-data"), b"kept").unwrap();
         File::open(pool.mount.join("named-data"))
             .unwrap()
@@ -1125,12 +1237,7 @@ fn default_mount_adds_a_missing_root_and_preserves_a_named_filesystem() {
             provisioned,
             "read-only mount changed the member"
         );
-        pool.mount_again(&[
-            "--filesystem",
-            "play",
-            "--content-capacity-bytes",
-            "33554432",
-        ]);
+        pool.mount_dataset_again(Some("play"), &["--content-capacity-bytes", "33554432"], &[]);
         assert_eq!(fs::read(pool.mount.join("named-data")).unwrap(), b"kept");
         let stats = rustix::fs::statvfs(&pool.mount).unwrap();
         assert_eq!(stats.f_blocks * stats.f_frsize, 32 << 20);
@@ -1156,7 +1263,11 @@ fn scheduled_scrub_uses_committed_root() {
         );
         let mut scan_counts = Vec::new();
         for (dataset, files, byte) in [("root", 1, 0x31), ("play", 2, 0x42)] {
-            pool.mount_again(&["--filesystem", dataset, "--background-scrub-interval", "1"]);
+            pool.mount_dataset_again(
+                (dataset != "root").then_some(dataset),
+                &["--background-scrub-interval", "1"],
+                &[],
+            );
             let data = [byte; 8192];
             for i in 0..files {
                 let file = pool.mount.join(format!("{dataset}-{i}"));
@@ -1189,7 +1300,11 @@ fn scheduled_scrub_uses_committed_root() {
             };
             scan_counts.push(count);
             pool.export();
-            pool.mount_again(&["--filesystem", dataset, "--read-only"]);
+            pool.mount_dataset_again(
+                (dataset != "root").then_some(dataset),
+                &["--read-only"],
+                &[],
+            );
             for i in 0..files {
                 assert_eq!(
                     fs::read(pool.mount.join(format!("{dataset}-{i}"))).unwrap(),
@@ -1251,11 +1366,7 @@ fn two_member_reclaim_preserves_live_and_snapshot_data() {
         write_and_sync(&keep, &old);
         success(
             ctl()
-                .args([
-                    "snapshot",
-                    "create",
-                    &format!("{}/root@retained", pool.name),
-                ])
+                .args(["snapshot", "create", &format!("{}@retained", pool.name)])
                 .output()
                 .unwrap(),
         );
@@ -1731,7 +1842,7 @@ fn filesystem_snapshot_rollback_refuses_live_writeback_and_reopens_exact_state()
         let mut pool = Pool::new(&work, "rollback");
         assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
         pool.mount_again(&["--writeback-cache"]);
-        let target = format!("{}/root@before", pool.name);
+        let target = format!("{}@before", pool.name);
         let payload = pool.mount.join("payload");
         let before = pool.mount.join("before-name");
         let after = pool.mount.join("after-name");
@@ -1797,7 +1908,7 @@ fn filesystem_snapshot_rollback_refuses_live_writeback_and_reopens_exact_state()
         }
         drop(warm);
         pool.export();
-        let missing = format!("{}/root@absent", pool.name);
+        let missing = format!("{}@absent", pool.name);
         refuse(
             rollback(&missing, Some(&pool.member)),
             "no filesystem snapshot",
@@ -1843,8 +1954,7 @@ fn mounted_snapshot_holds_survive_owner_loss_until_explicit_release() {
     assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
     pool.mount_again(&[]);
     let name = pool.name.clone();
-    let target = format!("{name}/root@retained");
-    let short = format!("{name}@retained");
+    let target = format!("{name}@retained");
     let payload = pool.mount.join("payload");
     let extracted = work.join("extract");
     let old = [0x39; 8192];
@@ -1909,7 +2019,7 @@ fn mounted_snapshot_holds_survive_owner_loss_until_explicit_release() {
     refused(destroy(), "2 active hold(s)");
     success(
         ctl()
-            .args(["snapshot", "extract", &short, "payload", "-o"])
+            .args(["snapshot", "extract", &target, "payload", "-o"])
             .arg(&extracted)
             .output()
             .unwrap(),
@@ -1972,11 +2082,7 @@ fn mounted_retirement_omits_unlinked_payload_but_preserves_snapshot() {
     sync_root();
     success(
         ctl()
-            .args([
-                "snapshot",
-                "create",
-                &format!("{}/root@retained", pool.name),
-            ])
+            .args(["snapshot", "create", &format!("{}@retained", pool.name)])
             .output()
             .unwrap(),
     );

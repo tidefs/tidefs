@@ -215,7 +215,8 @@ pub enum PoolCommand {
 
     /// Run the development FUSE mount harness for an imported pool
     Mount {
-        /// Pool name
+        /// Filesystem in <pool> or <pool>/<name> form (raw pool ID with --canonical-member)
+        #[arg(value_name = "DATASET")]
         pool_name: String,
 
         /// Mount one canonical member. Pool and --filesystem are raw 32-hex IDs.
@@ -253,9 +254,9 @@ pub enum PoolCommand {
         #[arg(long = "relatime")]
         relatime: bool,
 
-        /// Filesystem path to mount (default "root")
-        #[arg(long = "filesystem", default_value = "root")]
-        filesystem: String,
+        /// Raw 32-hex filesystem ID for --canonical-member
+        #[arg(long = "filesystem", requires = "canonical_member")]
+        filesystem: Option<String>,
 
         /// Path to a sealed pool key envelope file
         #[arg(long = "encryption-envelope", value_name = "PATH")]
@@ -696,7 +697,9 @@ pub fn handle_pool(cmd: PoolCommand) {
                         mountpoint.clone(),
                         &pool_name,
                         &member_id,
-                        &filesystem,
+                        filesystem
+                            .as_deref()
+                            .ok_or("canonical mount requires --filesystem")?,
                         tidefs_local_member::RootExpectation {
                             minimum_generation: minimum_generation.unwrap_or(0),
                             expected_digest: expected_root_digest.map(|d| *d.as_bytes()),
@@ -713,14 +716,19 @@ pub fn handle_pool(cmd: PoolCommand) {
                 }
                 return;
             }
+            let target =
+                crate::parser::parse_filesystem_target(&pool_name).unwrap_or_else(|error| {
+                    eprintln!("tidefsctl pool mount: {error}");
+                    process::exit(1);
+                });
             crate::commands::mount::handle_mount(crate::commands::mount::PoolMountArgs {
-                pool_name,
+                pool_name: target.pool,
                 mount_point: mountpoint,
                 read_only,
                 rebuild_only,
                 devices,
                 relatime,
-                filesystem,
+                filesystem: target.dataset,
                 encryption_envelope,
                 encryption_passphrase,
                 encryption_salt,
@@ -877,7 +885,7 @@ fn handle_pool_create(
     if !feature_flags.is_empty() && !encrypt_pool {
         eprintln!(
             "tidefsctl pool create: --feature-flags is not a pool-level setting.\n\
-            Use 'tidefsctl filesystem set-strategy <pool> <filesystem> --enable <features>' to enable\n\
+            Use 'tidefsctl filesystem set-strategy <dataset> --enable <features>' to enable\n\
             per-filesystem feature flags after pool creation."
         );
         process::exit(1);

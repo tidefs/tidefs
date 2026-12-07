@@ -362,14 +362,13 @@ pub struct DatasetResizeArgs {
 /// Shared arguments for filesystem and volume rename.
 #[derive(Args, Debug)]
 pub struct DatasetRenameArgs {
-    /// Pool name (imported-pool identity; routed through the live owner)
-    pub pool: String,
+    /// Current dataset in <pool>/<name> form
+    #[arg(value_name = "SOURCE")]
+    pub source: String,
 
-    /// Current object name to rename
-    pub old_name: String,
-
-    /// New object name
-    pub new_name: String,
+    /// New dataset name in <pool>/<name> form, in the same pool
+    #[arg(value_name = "DESTINATION")]
+    pub destination: String,
 
     /// Block devices for offline/not-yet-imported catalog access
     #[arg(short = 'd', long = "devices", num_args = 1..)]
@@ -393,14 +392,12 @@ pub struct DatasetDestroyArgs {
     #[arg(long = "json")]
     pub json: bool,
 }
-/// `filesystem set-strategy <pool> <name> [--devices <dev>...]`.
+/// `filesystem set-strategy <dataset> [--devices <dev>...]`.
 #[derive(Args, Debug)]
 pub struct DatasetSetStrategyArgs {
-    /// Pool name (imported-pool identity; routed through the live owner)
-    pub pool: String,
-
-    /// Filesystem name to configure
-    pub name: String,
+    /// Filesystem in <pool> or <pool>/<name> form
+    #[arg(value_name = "DATASET")]
+    pub target: String,
 
     /// Block devices for offline/not-yet-imported catalog access
     #[arg(short = 'd', long = "devices", num_args = 1..)]
@@ -426,11 +423,9 @@ pub struct DatasetSetStrategyArgs {
 /// Shared arguments for filesystem and volume key sealing.
 #[derive(Args, Debug)]
 pub struct DatasetSealKeyArgs {
-    /// Pool name (imported-pool identity; routed through the live owner)
-    pub pool: String,
-
-    /// Object name whose encryption key to seal
-    pub name: String,
+    /// Dataset in <pool>/<name> form (or just <pool> for a root filesystem)
+    #[arg(value_name = "DATASET")]
+    pub target: String,
 
     /// Block devices for offline/not-yet-imported key access
     #[arg(short = 'd', long = "devices", num_args = 1..)]
@@ -463,7 +458,7 @@ pub struct PoolRotateKeyArgs {
     pub new_passphrase: String,
 }
 
-/// `filesystem upgrade <pool> <name> [--devices <dev>...]`
+/// `filesystem upgrade <dataset> [--devices <dev>...]`
 ///
 /// Enables all canonical V1 features that are not yet enabled on the filesystem.
 /// Uses the upgrade table ([`tidefs_dataset_feature_flags::SupportedFeaturesV1`])
@@ -471,11 +466,9 @@ pub struct PoolRotateKeyArgs {
 /// enables each supported-but-not-yet-enabled feature with prerequisite checking.
 #[derive(Args, Debug)]
 pub struct DatasetUpgradeArgs {
-    /// Pool name (imported-pool identity; routed through the live owner)
-    pub pool: String,
-
-    /// Filesystem name to upgrade
-    pub name: String,
+    /// Filesystem in <pool> or <pool>/<name> form
+    #[arg(value_name = "DATASET")]
+    pub target: String,
 
     /// Block devices for offline/not-yet-imported catalog access
     #[arg(short = 'd', long = "devices", num_args = 1..)]
@@ -485,7 +478,8 @@ pub struct DatasetUpgradeArgs {
 /// Shared arguments for filesystem and volume property reads.
 #[derive(Args, Debug)]
 pub struct DatasetGetArgs {
-    /// Object target in <pool>/<name> form
+    /// Dataset in <pool>/<name> form (or just <pool> for a root filesystem)
+    #[arg(value_name = "DATASET")]
     pub target: String,
 
     /// Property name (e.g. "access.readonly", "layout.recordsize")
@@ -503,7 +497,8 @@ pub struct DatasetGetArgs {
 /// Shared arguments for filesystem and volume property writes.
 #[derive(Args, Debug)]
 pub struct DatasetSetArgs {
-    /// Object target in <pool>/<name> form
+    /// Dataset in <pool>/<name> form (or just <pool> for a root filesystem)
+    #[arg(value_name = "DATASET")]
     pub target: String,
 
     /// Property assignment in key=value form (e.g. "access.readonly=on")
@@ -520,11 +515,9 @@ pub struct DatasetSetArgs {
 /// Shared arguments for filesystem and volume property listing.
 #[derive(Args, Debug)]
 pub struct DatasetListPropsArgs {
-    /// Pool name (imported-pool identity; routed through the live owner)
-    pub pool: String,
-
-    /// Object name to list properties for
-    pub name: String,
+    /// Dataset in <pool>/<name> form (or just <pool> for a root filesystem)
+    #[arg(value_name = "DATASET")]
+    pub target: String,
 
     /// Block devices for offline/not-yet-imported property access
     #[arg(short = 'd', long = "devices", num_args = 1..)]
@@ -792,13 +785,11 @@ fn parse_target_or_exit(
     json: bool,
     kind: DatasetTypeArg,
 ) -> DatasetTarget {
-    if kind == DatasetTypeArg::Filesystem && !raw.contains('/') {
-        return DatasetTarget {
-            pool: parse_pool_or_exit(raw, operation, json),
-            dataset: "root".to_string(),
-        };
-    }
-    parser::parse_dataset_target(raw).unwrap_or_else(|err| exit_dataset_error(operation, err, json))
+    let target = match kind {
+        DatasetTypeArg::Filesystem => parser::parse_filesystem_target(raw),
+        DatasetTypeArg::Volume => parser::parse_dataset_target(raw),
+    };
+    target.unwrap_or_else(|err| exit_dataset_error(operation, err, json))
 }
 
 fn parse_pool_or_exit(raw: &str, operation: &str, json: bool) -> String {
@@ -1593,8 +1584,17 @@ fn handle_rename(args: DatasetRenameArgs, object_type: DatasetTypeArg) {
     let command = object_type.command("rename");
     let _guard = super::authz::require_local_only(command);
 
-    let old_name = &args.old_name;
-    let new_name = &args.new_name;
+    let source = parse_target_or_exit(&args.source, command, false, object_type);
+    let destination = parse_target_or_exit(&args.destination, command, false, object_type);
+    if source.pool != destination.pool {
+        exit_dataset_error(
+            command,
+            "source and destination must be in the same pool",
+            false,
+        );
+    }
+    let old_name = &source.dataset;
+    let new_name = &destination.dataset;
 
     if old_name == "root" {
         eprintln!("tidefsctl {command}: 'root' filesystem cannot be renamed");
@@ -1606,13 +1606,13 @@ fn handle_rename(args: DatasetRenameArgs, object_type: DatasetTypeArg) {
     }
 
     let live_args = super::live_owner::live_admin_args([
-        ("name", LivePoolAdminArg::String(args.old_name.clone())),
+        ("name", LivePoolAdminArg::String(old_name.clone())),
         (
             "type",
             LivePoolAdminArg::String(object_type.label().to_string()),
         ),
-        ("old_name", LivePoolAdminArg::String(args.old_name.clone())),
-        ("new_name", LivePoolAdminArg::String(args.new_name.clone())),
+        ("old_name", LivePoolAdminArg::String(old_name.clone())),
+        ("new_name", LivePoolAdminArg::String(new_name.clone())),
     ]);
     if let Some(devices) = args
         .devices
@@ -1620,7 +1620,7 @@ fn handle_rename(args: DatasetRenameArgs, object_type: DatasetTypeArg) {
         .filter(|devices| !devices.is_empty())
     {
         with_offline_pool_runtime(
-            &args.pool,
+            &source.pool,
             devices,
             "rename",
             command,
@@ -1634,30 +1634,31 @@ fn handle_rename(args: DatasetRenameArgs, object_type: DatasetTypeArg) {
             },
         );
     } else {
-        super::live_owner::route_with_args("dataset", "rename", &args.pool, live_args);
+        super::live_owner::route_with_args("dataset", "rename", &source.pool, live_args);
     }
 
     println!(
         "{} '{old_name}' renamed to '{new_name}' in pool '{}'",
         object_type.label(),
-        args.pool
+        source.pool
     );
 }
 fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg) {
     let mutates = !args.enable.is_empty() || !args.disable.is_empty();
     let command = object_type.command("set-strategy");
+    let target = parse_target_or_exit(&args.target, command, false, object_type);
     let _guard = super::authz::require_local_only_when_mutating(command, mutates);
 
     let devices_ref = args.devices.as_deref();
     let mut fs = open_filesystem_with_live_args(
-        &args.pool,
+        &target.pool,
         devices_ref,
         "set-strategy",
         command,
         RecoveryPolicy::default(),
         false,
         super::live_owner::live_admin_args([
-            ("name", LivePoolAdminArg::String(args.name.clone())),
+            ("name", LivePoolAdminArg::String(target.dataset.clone())),
             (
                 "type",
                 LivePoolAdminArg::String(object_type.label().to_string()),
@@ -1690,7 +1691,7 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
         ]),
     );
 
-    require_catalog_object_type(fs.dataset_catalog(), &args.name, object_type).unwrap_or_else(
+    require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type).unwrap_or_else(
         |error| {
             eprintln!("tidefsctl {command}: {error}");
             process::exit(1);
@@ -1699,7 +1700,7 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
 
     let target_id = fs
         .dataset_catalog()
-        .lookup(&args.name)
+        .lookup(&target.dataset)
         .expect("existing dataset retains identity");
     if *target_id.as_bytes() != fs.mounted_dataset_id() {
         eprintln!(
@@ -1712,9 +1713,12 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
     if args.list {
         let ff = fs.feature_flags();
         if ff.is_empty() {
-            println!("filesystem '{}' has no feature flags enabled", args.name);
+            println!(
+                "filesystem '{}' has no feature flags enabled",
+                target.dataset
+            );
         } else {
-            println!("filesystem '{}' feature flags:", args.name);
+            println!("filesystem '{}' feature flags:", target.dataset);
             for (class, name, value) in ff.all_features() {
                 println!("  {class}  {name}  ({})", value.to_u8());
             }
@@ -1854,7 +1858,10 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
     if changed {
         match fs.persist_feature_flags() {
             Ok(()) => {
-                eprintln!("feature flags persisted for filesystem '{}'", args.name);
+                eprintln!(
+                    "feature flags persisted for filesystem '{}'",
+                    target.dataset
+                );
                 // Refresh runtime policies so new writes use the updated
                 // compression/dedup settings immediately, without remount.
                 #[cfg(feature = "data-policy")]
@@ -1879,6 +1886,7 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
 /// automatically satisfied in dependency order).
 fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
     let command = object_type.command("upgrade");
+    let target = parse_target_or_exit(&args.target, command, false, object_type);
     let _guard = super::authz::require_local_only(command);
 
     use tidefs_dataset_feature_flags::SupportedFeaturesV1;
@@ -1886,14 +1894,14 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
 
     let devices_ref = args.devices.as_deref();
     let mut fs = open_filesystem_with_live_args(
-        &args.pool,
+        &target.pool,
         devices_ref,
         "upgrade",
         command,
         RecoveryPolicy::default(),
         false,
         super::live_owner::live_admin_args([
-            ("name", LivePoolAdminArg::String(args.name.clone())),
+            ("name", LivePoolAdminArg::String(target.dataset.clone())),
             (
                 "type",
                 LivePoolAdminArg::String(object_type.label().to_string()),
@@ -1901,7 +1909,7 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
         ]),
     );
 
-    require_catalog_object_type(fs.dataset_catalog(), &args.name, object_type).unwrap_or_else(
+    require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type).unwrap_or_else(
         |error| {
             eprintln!("tidefsctl {command}: {error}");
             process::exit(1);
@@ -1910,7 +1918,7 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
 
     let target_id = fs
         .dataset_catalog()
-        .lookup(&args.name)
+        .lookup(&target.dataset)
         .expect("existing dataset retains identity");
     if *target_id.as_bytes() != fs.mounted_dataset_id() {
         eprintln!(
@@ -1941,7 +1949,7 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
     if to_enable.is_empty() {
         println!(
             "filesystem '{}': all {} supported features are already enabled",
-            args.name,
+            target.dataset,
             available.len()
         );
         return;
@@ -1949,7 +1957,7 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
 
     println!(
         "filesystem '{}': upgrading from {} enabled to {} supported features...",
-        args.name,
+        target.dataset,
         ff.len(),
         available.len()
     );
@@ -2030,7 +2038,10 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
     if enabled_count > 0 {
         match fs.persist_feature_flags() {
             Ok(()) => {
-                eprintln!("feature flags persisted for filesystem '{}'", args.name);
+                eprintln!(
+                    "feature flags persisted for filesystem '{}'",
+                    target.dataset
+                );
                 #[cfg(feature = "data-policy")]
                 if let Err(e) = fs.refresh_policies_from_features() {
                     eprintln!("tidefsctl {command}: failed to refresh mounted policies: {e}");
@@ -2046,7 +2057,7 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
 
     println!(
         "filesystem '{}' upgrade complete: {} enabled, {} skipped, {} failed",
-        args.name,
+        target.dataset,
         enabled_count,
         skipped_count,
         failed.len()
@@ -2248,15 +2259,16 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
 
 fn handle_list_props(args: DatasetListPropsArgs, object_type: DatasetTypeArg) {
     let command = object_type.command("list-props");
+    let target = parse_target_or_exit(&args.target, command, false, object_type);
     let fs = open_filesystem_with_live_args(
-        &args.pool,
+        &target.pool,
         args.devices.as_deref(),
         "list-props",
         command,
         RecoveryPolicy::ReadOnly,
         false,
         super::live_owner::live_admin_args([
-            ("name", LivePoolAdminArg::String(args.name.clone())),
+            ("name", LivePoolAdminArg::String(target.dataset.clone())),
             (
                 "type",
                 LivePoolAdminArg::String(object_type.label().to_string()),
@@ -2268,20 +2280,20 @@ fn handle_list_props(args: DatasetListPropsArgs, object_type: DatasetTypeArg) {
         ]),
     );
 
-    require_catalog_object_type(fs.dataset_catalog(), &args.name, object_type).unwrap_or_else(
+    require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type).unwrap_or_else(
         |error| {
             eprintln!("tidefsctl {} list-props: {error}", object_type.label());
             process::exit(1);
         },
     );
 
-    let path = args.name.as_str();
+    let path = target.dataset.as_str();
     let props = match fs.dataset_catalog().get_properties(path) {
         Ok(props) => props,
         Err(e) => {
             eprintln!(
                 "tidefsctl {command}: cannot read properties for '{}': {e}",
-                &args.name
+                &target.dataset
             );
             process::exit(1);
         }
@@ -2547,6 +2559,7 @@ fn format_dataset_id(id: &DatasetId) -> String {
 
 fn handle_seal_key(args: DatasetSealKeyArgs, object_type: DatasetTypeArg) {
     let command = object_type.command("seal-key");
+    let target = parse_target_or_exit(&args.target, command, false, object_type);
     let _guard = super::authz::require_local_only(command);
 
     use tidefs_encryption::key_hierarchy::{DatasetDEK, PoolWrappingKey};
@@ -2556,7 +2569,7 @@ fn handle_seal_key(args: DatasetSealKeyArgs, object_type: DatasetTypeArg) {
     let live_args = super::live_owner::live_admin_args([
         (
             "name",
-            tidefs_vfs_engine::LivePoolAdminArg::String(args.name.clone()),
+            tidefs_vfs_engine::LivePoolAdminArg::String(target.dataset.clone()),
         ),
         (
             "type",
@@ -2569,12 +2582,12 @@ fn handle_seal_key(args: DatasetSealKeyArgs, object_type: DatasetTypeArg) {
     ]);
     let devices_ref = args.devices.as_deref();
     let pool_path = resolve_pool_path_with_live_args(
-        &args.pool,
+        &target.pool,
         devices_ref,
         "seal-key",
         command,
         live_args,
-        Some((&args.name, object_type)),
+        Some((&target.dataset, object_type)),
     );
 
     // Generate a random salt for the wrapping key derivation.
@@ -2593,7 +2606,7 @@ fn handle_seal_key(args: DatasetSealKeyArgs, object_type: DatasetTypeArg) {
     let dek = DatasetDEK::generate();
 
     // Seal the DEK under the wrapping key.
-    let sealed = match KeyManager::seal_dek(&dek, &wk, &args.name, 1) {
+    let sealed = match KeyManager::seal_dek(&dek, &wk, &target.dataset, 1) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("tidefsctl {command}: failed to seal DEK: {e}");
@@ -2622,7 +2635,7 @@ fn handle_seal_key(args: DatasetSealKeyArgs, object_type: DatasetTypeArg) {
     println!(
         "{} '{}' encryption key sealed (kek_generation=1)",
         object_type.label(),
-        args.name,
+        target.dataset,
     );
     println!("  salt: {salt_hex}");
     println!("  save this salt; it is required for key rotation");

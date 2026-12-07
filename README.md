@@ -187,9 +187,12 @@ do not select or block that work.
 
 On Linux, ordinary local `tidefsctl pool create <pool> --devices <dev>...`
 starts the FUSE owner and mounts the root filesystem before reporting
-success. The bare pool name identifies that filesystem. Dataset paths after
-`<pool>/` preserve every supplied component: `<pool>/projects/app` and
-`<pool>/app` are distinct names. With no explicit limit, a device-backed mount uses the pool's live
+success. Use `<pool>` for its root filesystem and `<pool>/<path>` for a named
+dataset, for example `tidefsctl fs list-props tank` or
+`tidefsctl fs list-props tank/projects/app`. A snapshot of the root is
+`<pool>@<snapshot>`. Dataset paths preserve every supplied component:
+`<pool>/projects/app` and `<pool>/app` are distinct names. With no explicit
+limit, a device-backed mount uses the pool's live
 usable capacity rather than a fixed filesystem size. It prints the mountpoint. Set `TIDEFS_ROOT_AUTHENTICATION_KEY_HEX` first and keep
 that same key for later mounts. To choose the mountpoint, pass `--mountpoint`
 with a new directory path whose parent already exists. Use `--no-mount` to
@@ -206,7 +209,7 @@ For example, `<pool>/projects/app` mounts at `<pool-mount>/projects/app`
 when `projects` is mounted at its default location. A mount refuses to hide
 existing files. `tidefsctl dataset list` shows the mountpoint and capacity of
 each mounted filesystem. Use `--no-mount` to leave the filesystem
-unmounted, or `pool mount <pool> <empty-dir> --filesystem <path>` to attach it
+unmounted, or `pool mount <pool>/<path> <empty-dir>` to attach it
 later. An ordinary pool root mount restores filesystems created with automatic
 mounting enabled. Creation against exported devices only edits the catalog.
 

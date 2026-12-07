@@ -1050,27 +1050,17 @@ mod tests {
                 "snapshot",
                 "clone",
                 "create",
-                "mypool",
-                "clone-a",
-                "volume-a@snap-a",
+                "mypool/clone-a",
+                "mypool/volume-a@snap-a",
             ]
             .as_slice(),
-            [
-                "tidefsctl",
-                "snapshot",
-                "clone",
-                "delete",
-                "mypool",
-                "clone-a",
-            ]
-            .as_slice(),
+            ["tidefsctl", "snapshot", "clone", "delete", "mypool/clone-a"].as_slice(),
             [
                 "tidefsctl",
                 "snapshot",
                 "clone",
                 "promote",
-                "mypool",
-                "clone-a",
+                "mypool/clone-a",
             ]
             .as_slice(),
         ] {
@@ -1799,20 +1789,30 @@ mod tests {
     }
 
     #[test]
-    fn cli_parse_filesystem_set_strategy_positional_pool() {
+    fn cli_parse_list_props_one_dataset() {
+        use clap::Parser;
+        for (command, dataset) in [("fs", "tank"), ("fs", "tank/a/b"), ("vol", "tank/a/b")] {
+            assert!(Cli::try_parse_from(["tidefsctl", command, "list-props", dataset]).is_ok());
+            assert!(
+                Cli::try_parse_from(["tidefsctl", command, "list-props", "tank", "a/b"]).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn cli_parse_filesystem_set_strategy_dataset_target() {
         use clap::Parser;
         let args = Cli::try_parse_from([
             "tidefsctl",
             "filesystem",
             "set-strategy",
-            "mypool",
-            "data",
+            "mypool/data",
             "--enable",
             "org.tidefs:compression_zstd",
         ]);
         assert!(
             args.is_ok(),
-            "filesystem set-strategy with positional pool should parse"
+            "filesystem set-strategy with one dataset target should parse"
         );
         assert!(Cli::try_parse_from([
             "tidefsctl",
@@ -2315,12 +2315,10 @@ mod tests {
             "tidefsctl",
             "pool",
             "mount",
-            "testpool",
+            "testpool/nested/child",
             "/mnt/tidefs",
             "--read-only",
             "--relatime",
-            "--filesystem",
-            "root",
         ]);
         assert!(args.is_ok(), "pool mount with all flags should parse");
         assert!(Cli::try_parse_from([
@@ -2329,7 +2327,7 @@ mod tests {
             "mount",
             "testpool",
             "/mnt/tidefs",
-            "--dataset",
+            "--filesystem",
             "root",
         ])
         .is_err());

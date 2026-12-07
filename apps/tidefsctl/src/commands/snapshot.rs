@@ -178,11 +178,11 @@ impl CanonicalSnapshotMember {
     }
 }
 
-/// `snapshot create <pool>/<filesystem-or-volume>@<snapshot> [--devices <dev>...]`
+/// `snapshot create <dataset>@<snapshot> [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotCreateArgs {
-    /// Canonical filesystem or volume snapshot target
-    #[arg(value_name = "POOL/SOURCE@SNAPSHOT")]
+    /// Snapshot of the root (<pool>@<snapshot>) or a named dataset (<pool>/<name>@<snapshot>)
+    #[arg(value_name = "DATASET@SNAPSHOT")]
     target: NamedSnapshotTarget,
 
     /// Block devices for offline/not-yet-imported snapshot access
@@ -249,27 +249,26 @@ pub enum SnapshotCloneCommand {
     Promote(SnapshotClonePromoteArgs),
 }
 
-/// `snapshot clone create <pool> <clone> <volume@snapshot> [--devices <dev>...]`
+/// `snapshot clone create <pool>/<clone> <pool>/<volume>@<snapshot> [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotCloneCreateArgs {
-    /// Pool that owns the snapshot and clone
-    pub pool: String,
-
-    /// Writable clone dataset path
+    /// Writable volume clone in <pool>/<name> form
+    #[arg(value_name = "CLONE")]
     pub clone: String,
 
-    /// Canonical source volume@snapshot path
-    #[arg(value_name = "VOLUME@SNAPSHOT")]
+    /// Source snapshot in <pool>/<volume>@<snapshot> form
+    #[arg(value_name = "DATASET@SNAPSHOT")]
     pub source: String,
 
     /// Retired directory object-store backing mode.
     #[arg(
+        id = "backing_dir",
         long = "backing-dir",
         short = 'b',
         hide = true,
         value_parser = crate::commands::reject_directory_pool_media_value
     )]
-    pub backing_dir: Option<PathBuf>,
+    _backing_dir: Option<PathBuf>,
 
     /// Block devices for offline/not-yet-imported volume-clone access
     #[arg(
@@ -281,23 +280,22 @@ pub struct SnapshotCloneCreateArgs {
     pub devices: Option<Vec<PathBuf>>,
 }
 
-/// `snapshot clone delete <pool> <clone> [--devices <dev>...]`
+/// `snapshot clone delete <pool>/<clone> [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotCloneDeleteArgs {
-    /// Pool that owns the clone
-    pub pool: String,
-
-    /// Writable volume-clone dataset path
+    /// Writable volume clone in <pool>/<name> form
+    #[arg(value_name = "CLONE")]
     pub clone: String,
 
     /// Retired directory object-store backing mode.
     #[arg(
+        id = "backing_dir",
         long = "backing-dir",
         short = 'b',
         hide = true,
         value_parser = crate::commands::reject_directory_pool_media_value
     )]
-    pub backing_dir: Option<PathBuf>,
+    _backing_dir: Option<PathBuf>,
 
     /// Block devices for offline/not-yet-imported volume-clone access
     #[arg(
@@ -309,23 +307,22 @@ pub struct SnapshotCloneDeleteArgs {
     pub devices: Option<Vec<PathBuf>>,
 }
 
-/// `snapshot clone promote <pool> <clone> [--devices <dev>...]`
+/// `snapshot clone promote <pool>/<clone> [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotClonePromoteArgs {
-    /// Pool that owns the clone
-    pub pool: String,
-
-    /// Writable volume-clone dataset path
+    /// Writable volume clone in <pool>/<name> form
+    #[arg(value_name = "CLONE")]
     pub clone: String,
 
     /// Retired directory object-store backing mode.
     #[arg(
+        id = "backing_dir",
         long = "backing-dir",
         short = 'b',
         hide = true,
         value_parser = crate::commands::reject_directory_pool_media_value
     )]
-    pub backing_dir: Option<PathBuf>,
+    _backing_dir: Option<PathBuf>,
 
     /// Block devices for offline/not-yet-imported volume-clone access
     #[arg(
@@ -562,11 +559,11 @@ pub struct SnapshotPruneScheduledPoolArgs {
     pub pool: String,
 }
 
-/// `snapshot destroy <pool>/<filesystem-or-volume>@<snapshot> [--devices <dev>...]`
+/// `snapshot destroy <dataset>@<snapshot> [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotDestroyArgs {
-    /// Canonical filesystem or volume snapshot target
-    #[arg(value_name = "POOL/SOURCE@SNAPSHOT")]
+    /// Snapshot of the root (<pool>@<snapshot>) or a named dataset (<pool>/<name>@<snapshot>)
+    #[arg(value_name = "DATASET@SNAPSHOT")]
     target: NamedSnapshotTarget,
 
     /// Block devices for offline/not-yet-imported snapshot access
@@ -696,11 +693,11 @@ pub struct SnapshotReceiveArgs {
     pub merge_policy: Option<String>,
 }
 
-/// `snapshot rollback <pool>/<filesystem-or-volume>@<snapshot> [--devices <dev>...]`
+/// `snapshot rollback <dataset>@<snapshot> [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotRollbackArgs {
-    /// Canonical filesystem or volume snapshot target
-    #[arg(value_name = "POOL/SOURCE@SNAPSHOT")]
+    /// Snapshot of the root (<pool>@<snapshot>) or a named dataset (<pool>/<name>@<snapshot>)
+    #[arg(value_name = "DATASET@SNAPSHOT")]
     target: NamedSnapshotTarget,
 
     /// Pool members for rollback after clean export
@@ -939,68 +936,37 @@ fn scan_device_pool_config(
 }
 
 fn parse_canonical_snapshot_target(raw: &str) -> Result<(String, String, String), String> {
-    let (pool, path) = raw.split_once('/').ok_or_else(|| {
-        "expected snapshot target in <pool>/<filesystem-or-volume>@<snapshot> form".to_string()
-    })?;
-    let pool = crate::parser::parse_pool_name(pool)?;
-    let (source, snapshot) = path.rsplit_once('@').ok_or_else(|| {
-        "expected snapshot target in <pool>/<filesystem-or-volume>@<snapshot> form".to_string()
-    })?;
+    let (source, snapshot) = raw
+        .rsplit_once('@')
+        .ok_or_else(|| "expected <pool>@<snapshot> or <pool>/<name>@<snapshot>".to_string())?;
     if source.contains('@') || snapshot.contains('/') {
         return Err("snapshot target must name one source and one snapshot".to_string());
     }
-    let source = crate::parser::parse_dataset_path(source)?;
+    let source = crate::parser::parse_filesystem_target(source)?;
     let snapshot = crate::parser::parse_dataset_path(snapshot)?;
-    Ok((pool, format!("{source}@{snapshot}"), source))
+    Ok((
+        source.pool,
+        format!("{}@{snapshot}", source.dataset),
+        source.dataset,
+    ))
 }
 
 fn parse_volume_clone_create_operands(
-    backing_dir: Option<&PathBuf>,
-    operands: &[String],
+    clone: &str,
+    source: &str,
 ) -> Result<(String, String, String), String> {
-    if backing_dir.is_some() {
-        return Err("directory-backed object-store clone mode is retired".to_string());
-    }
-    let [pool, clone, source] = operands else {
+    let clone = crate::parser::parse_dataset_target(clone)?;
+    let (source_pool, source, source_name) = parse_canonical_snapshot_target(source)?;
+    if source_name == "root" {
         return Err(
-            "expected '<pool> <clone> <volume@snapshot>' for writable volume clone creation"
+            "writable volume clones require a volume snapshot, not a root filesystem snapshot"
                 .to_string(),
         );
-    };
-    let pool = crate::parser::parse_pool_name(pool)?;
-    let clone = crate::parser::parse_dataset_path(clone)?;
-    if clone.contains('@') {
-        return Err("volume clone target must be an ordinary dataset path".to_string());
     }
-    if !source.contains('@') {
-        return Err(format!(
-            "source '{source}' is a filesystem snapshot alias, not an independently writable dataset; filesystem clone creation is unsupported until filesystem roots have dataset-scoped object namespaces"
-        ));
+    if source_pool != clone.pool {
+        return Err("source and clone must be in the same pool".to_string());
     }
-    let (source_pool, source, _) = parse_canonical_snapshot_target(&format!("{pool}/{source}"))?;
-    debug_assert_eq!(source_pool, pool);
-    Ok((pool, clone, source))
-}
-
-fn parse_volume_clone_target_operands(
-    operation: &str,
-    backing_dir: Option<&PathBuf>,
-    operands: &[String],
-) -> Result<(String, String), String> {
-    if backing_dir.is_some() {
-        return Err("directory-backed object-store clone mode is retired".to_string());
-    }
-    let [pool, clone] = operands else {
-        return Err(format!(
-            "expected '<pool> <clone>' for writable volume clone {operation}"
-        ));
-    };
-    let pool = crate::parser::parse_pool_name(pool)?;
-    let clone = crate::parser::parse_dataset_path(clone)?;
-    if clone.contains('@') {
-        return Err("volume clone target must be an ordinary dataset path".to_string());
-    }
-    Ok((pool, clone))
+    Ok((clone.pool, clone.dataset, source))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2085,17 +2051,10 @@ fn handle_clone(cmd: SnapshotCloneCommand) {
 fn handle_clone_create(args: SnapshotCloneCreateArgs) {
     let _guard = super::authz::require_local_only("snapshot clone create");
 
-    let SnapshotCloneCreateArgs {
-        pool: pool_operand,
-        clone: clone_operand,
-        source: source_operand,
-        backing_dir,
-        devices,
-    } = args;
-    let operands = [pool_operand, clone_operand, source_operand];
     let (pool, clone_name, source_name) =
-        parse_volume_clone_create_operands(backing_dir.as_ref(), &operands)
+        parse_volume_clone_create_operands(&args.clone, &args.source)
             .unwrap_or_else(|error| volume_snapshot_exit("clone create", error, false));
+    let devices = args.devices;
     let live_args = super::live_owner::live_admin_args([
         ("clone", LivePoolAdminArg::String(clone_name.clone())),
         ("source", LivePoolAdminArg::String(source_name.clone())),
@@ -2128,16 +2087,12 @@ fn handle_clone_create(args: SnapshotCloneCreateArgs) {
 fn handle_clone_delete(args: SnapshotCloneDeleteArgs) {
     let _guard = super::authz::require_local_only("snapshot clone delete");
 
-    let SnapshotCloneDeleteArgs {
-        pool: pool_operand,
-        clone: clone_operand,
-        backing_dir,
-        devices,
-    } = args;
-    let operands = [pool_operand, clone_operand];
-    let (pool, clone_name) =
-        parse_volume_clone_target_operands("delete", backing_dir.as_ref(), &operands)
-            .unwrap_or_else(|error| volume_snapshot_exit("clone delete", error, false));
+    let crate::parser::DatasetTarget {
+        pool,
+        dataset: clone_name,
+    } = crate::parser::parse_dataset_target(&args.clone)
+        .unwrap_or_else(|error| volume_snapshot_exit("clone delete", error, false));
+    let devices = args.devices;
     let live_args = super::live_owner::live_admin_args([(
         "clone",
         LivePoolAdminArg::String(clone_name.clone()),
@@ -2170,16 +2125,12 @@ fn handle_clone_delete(args: SnapshotCloneDeleteArgs) {
 fn handle_clone_promote(args: SnapshotClonePromoteArgs) {
     let _guard = super::authz::require_local_only("snapshot clone promote");
 
-    let SnapshotClonePromoteArgs {
-        pool: pool_operand,
-        clone: clone_operand,
-        backing_dir,
-        devices,
-    } = args;
-    let operands = [pool_operand, clone_operand];
-    let (pool, clone_name) =
-        parse_volume_clone_target_operands("promotion", backing_dir.as_ref(), &operands)
-            .unwrap_or_else(|error| volume_snapshot_exit("clone promote", error, false));
+    let crate::parser::DatasetTarget {
+        pool,
+        dataset: clone_name,
+    } = crate::parser::parse_dataset_target(&args.clone)
+        .unwrap_or_else(|error| volume_snapshot_exit("clone promote", error, false));
+    let devices = args.devices;
     let live_args = super::live_owner::live_admin_args([(
         "clone",
         LivePoolAdminArg::String(clone_name.clone()),
@@ -2971,7 +2922,7 @@ mod tests {
         let target = parse_canonical_snapshot_target("tank/vol@before").unwrap();
         assert_eq!(target, ("tank".into(), "vol@before".into(), "vol".into()));
 
-        let target = parse_named_snapshot_target("tank/root@before").unwrap();
+        let target = parse_named_snapshot_target("tank@before").unwrap();
         assert_eq!(target.pool, "tank");
         assert_eq!(target.target, "root@before");
         assert_eq!(target.source, "root");
@@ -2985,35 +2936,26 @@ mod tests {
     }
 
     #[test]
-    fn volume_clone_operands_select_canonical_volume_snapshot_shape() {
+    fn volume_clone_operands_require_a_volume_snapshot_in_the_destination_pool() {
         assert_eq!(
-            parse_volume_clone_create_operands(
-                None,
-                &["tank".into(), "clone".into(), "vol@before".into()],
-            )
-            .unwrap(),
-            ("tank".into(), "clone".into(), "vol@before".into())
+            parse_volume_clone_create_operands("tank/group/clone", "tank/group/vol@before")
+                .unwrap(),
+            (
+                "tank".into(),
+                "group/clone".into(),
+                "group/vol@before".into()
+            ),
         );
-        assert_eq!(
-            parse_volume_clone_target_operands(
-                "promotion",
-                None,
-                &["tank".into(), "clone".into()],
-            )
-            .unwrap(),
-            ("tank".into(), "clone".into())
+        assert!(
+            parse_volume_clone_create_operands("tank/clone", "elsewhere/vol@before")
+                .unwrap_err()
+                .contains("same pool")
         );
-    }
-
-    #[test]
-    fn volume_clone_operands_truthfully_refuse_filesystem_snapshot_aliases() {
-        let error = parse_volume_clone_create_operands(
-            None,
-            &["tank".into(), "clone".into(), "filesystem-before".into()],
-        )
-        .unwrap_err();
-        assert!(error.contains("filesystem snapshot alias"));
-        assert!(error.contains("not an independently writable dataset"));
+        assert!(
+            parse_volume_clone_create_operands("tank/clone", "tank@before")
+                .unwrap_err()
+                .contains("root filesystem snapshot")
+        );
     }
 
     #[test]

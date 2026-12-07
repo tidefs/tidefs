@@ -33,6 +33,16 @@ pub(crate) fn parse_dataset_target(raw: &str) -> Result<DatasetTarget, String> {
     Ok(DatasetTarget { pool, dataset })
 }
 
+pub(crate) fn parse_filesystem_target(raw: &str) -> Result<DatasetTarget, String> {
+    if raw.contains('/') {
+        return parse_dataset_target(raw);
+    }
+    Ok(DatasetTarget {
+        pool: parse_pool_name(raw)?,
+        dataset: "root".to_string(),
+    })
+}
+
 pub(crate) fn parse_pool_name(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
         return Err("pool name must not be empty".to_string());

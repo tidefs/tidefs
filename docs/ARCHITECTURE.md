@@ -215,8 +215,8 @@ typed root contains at least:
 - resize and snapshot generation state.
 
 A writable local volume clone is another complete `DatasetType::Volume`, not
-a catalog alias. `tidefsctl snapshot clone create <pool> <clone>
-<volume@snapshot>` publishes a new stable `DatasetId`, `DatasetFlags::CLONE`,
+a catalog alias. `tidefsctl snapshot clone create <pool>/<clone>
+<pool>/<volume>@<snapshot>` publishes a new stable `DatasetId`, `DatasetFlags::CLONE`,
 an exact lineage edge to the canonical typed snapshot, and a target-namespaced
 volume root initialized from the snapshot's immutable map. Reads may share
 that captured immutable graph; every later map node and chunk created by clone

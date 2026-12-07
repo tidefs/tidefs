@@ -1656,7 +1656,7 @@ impl VfsLocalFileSystem {
             return live_admin_error(
                 1,
                 match dataset_type {
-                    DatasetType::Filesystem => "filesystem create: --mountpoint is not available; mount the filesystem explicitly with 'pool mount --filesystem'",
+                    DatasetType::Filesystem => "filesystem create: --mountpoint is not available; mount the filesystem explicitly with 'pool mount <pool>/<name> <mountpoint>'",
                     DatasetType::Volume => "volume create: --mountpoint is not valid for a block volume",
                     DatasetType::Snapshot => unreachable!(),
                 },
