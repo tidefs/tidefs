@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use std::collections::BTreeMap;
 use std::convert::TryFrom;
+use std::sync::{LazyLock, Mutex};
 use std::vec;
+
+use rayon::prelude::*;
 
 use tidefs_dataset_lifecycle::DatasetId;
 #[cfg(feature = "data-policy")]
@@ -2001,6 +2004,74 @@ fn write_inline_sparse_patch_batch<S: ContentWriteStore>(
     )
 }
 
+// A busy write pool never queues another file: that caller can use the
+// existing inline path. Read, scrub and maintenance work do not submit here.
+struct WriteChunkWorkers {
+    admission: Mutex<()>,
+    pool: rayon::ThreadPool,
+}
+
+static WRITE_CHUNK_WORKERS: LazyLock<Option<WriteChunkWorkers>> = LazyLock::new(|| {
+    let threads = std::thread::available_parallelism().ok()?.get().min(4);
+    if threads < 2 {
+        return None;
+    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|id| format!("tidefs-write-{id}"))
+        .build()
+        .ok()?;
+    Some(WriteChunkWorkers { admission: Mutex::new(()), pool })
+});
+
+type ChunkPayload = (ObjectKey, Vec<u8>);
+type ChunkDescriptor = (u64, u32, IntegrityDigest64);
+
+// The input is a complete new-file image already owned by writeback. No
+// worker reads or mutates the Pool, handles a receipt, or copies the input.
+fn prepare_complete_sparse_batch(
+    record: &InodeRecord,
+    bytes: &[u8],
+    compression_policy: &ContentCompressionPolicy,
+) -> Result<(Vec<ChunkPayload>, Vec<ChunkDescriptor>)> {
+    const WORK_ITEMS: usize = 8;
+    let chunk_size = content_chunk_size() as usize;
+    let mut batch = Vec::new();
+    let mut descriptors = Vec::new();
+    for (group_index, group) in bytes.chunks(WORK_ITEMS * chunk_size).enumerate() {
+        let prepared: Vec<_> = group
+            .par_chunks(chunk_size)
+            .enumerate()
+            .map(|(slot, chunk)| {
+                if chunk.iter().all(|&byte| byte == 0) {
+                    return Ok(None);
+                }
+                let index = (group_index * WORK_ITEMS + slot) as u64;
+                let encoded = encode_content_chunk(record, index, chunk, compression_policy)?;
+                let checksum = checksum64(&encoded);
+                let key = content_chunk_object_key_for_version(
+                    record.inode_id,
+                    record.data_version,
+                    index,
+                );
+                Ok::<_, FileSystemError>(Some((
+                    (key, encoded),
+                    (index, chunk.len() as u32, checksum),
+                )))
+            })
+            .collect();
+        // Indexed collect retains input order even when a later job finishes
+        // first. Return the first error before handing anything to placement.
+        for chunk in prepared {
+            if let Some((payload, descriptor)) = chunk? {
+                batch.push(payload);
+                descriptors.push(descriptor);
+            }
+        }
+    }
+    Ok((batch, descriptors))
+}
+
 // Both sparse rewrite paths produce the same immutable graph. Encode its
 // parent only after placement has assigned exact identities to its leaves.
 fn publish_sparse_patch_batch<S: ContentWriteStore>(
@@ -2518,6 +2589,43 @@ pub(crate) fn write_chunked_content_with_patch_batch<S: ContentWriteStore>(
     } = request;
     let old_layout = read_content_layout_from_write_store(store, inode_id, old_record)?;
     if allow_holes {
+        // The general patch path needs old bytes, dedup and/or quorum state.
+        // Only a complete, large new file bypasses that shared work.
+        let independent = !dedup_enabled;
+        #[cfg(feature = "quorum-write")]
+        let independent = independent && quorum_store.is_none();
+        let chunk_size = content_chunk_size() as usize;
+        if let [patch] = patches {
+            if independent
+                && old_record.size == 0
+                && patch.offset == 0
+                && patch.bytes.len() as u64 == new_record.size
+                && patch.bytes.len() >= (4 * chunk_size).max(512 * 1024)
+            {
+                if let Some(workers) = WRITE_CHUNK_WORKERS.as_ref() {
+                    let prepared = workers.admission.try_lock().ok().map(|_admitted| {
+                        workers.pool.install(|| {
+                            prepare_complete_sparse_batch(new_record, patch.bytes, compression_policy)
+                        })
+                    });
+                    if let Some(prepared) = prepared {
+                        let (batch, descriptors) = prepared?;
+                        for _ in &batch {
+                            dedup_index.record_chunk_written();
+                        }
+                        return publish_sparse_patch_batch(
+                            store,
+                            new_record,
+                            BTreeMap::new(),
+                            batch,
+                            descriptors,
+                            #[cfg(feature = "quorum-write")]
+                            None,
+                        );
+                    }
+                }
+            }
+        }
         return match old_layout {
             ContentLayout::Chunked(ref old_manifest) => write_sparse_patch_batch(
                 dedup_enabled,
