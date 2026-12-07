@@ -186,6 +186,17 @@ read waited both on the same FUSE session and on a child session on the
 same Pool. Both readers returned exact bytes after the writer's barrier was
 released. Independent read progress is not implemented yet.
 
+An experimental direct-read lane copied validated encoded bytes under the
+Pool lock and decoded them after releasing it. Matched Zstd and LZ4 reads
+returned exact bytes, but 512 KiB Zstd reads regressed at the median (2.8 to
+7.6 ms) and LZ4 p95 regressed (22 to 51 ms). That prototype did not remove
+the blocked member-read dependency and is not shipped.
+
+**Taken — write worker bounds (snajpagent):** let Pool policy and a node's
+mount configuration cap complete-file write preparation; size the active
+lane from the amount of eligible chunk work already held by the writer.
+This is not a shared cluster-wide scheduler or an I/O queue.
+
 The pinned xfstests `generic/002` hard-link row passed on ext4 and an
 installed FUSE candidate, with the independent link observer. The FUSE
 `generic/001` copy chain on `b21d30ab` was interrupted by a 360 s timeout;
