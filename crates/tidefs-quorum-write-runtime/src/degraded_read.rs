@@ -15,7 +15,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tidefs_local_object_store::{LocalObjectStore, ObjectKey, StoreOptions};
 use tidefs_membership_epoch::MemberId;
-use tidefs_quorum_write::ReadClass;
 
 // ── Candidate health classification for ordering ─────────────────────
 
@@ -265,64 +264,6 @@ impl DegradedReadProtocol {
     }
 }
 
-// Keep the original DegradedReadResolver for backward compatibility
-pub struct DegradedReadResolver {
-    replica_paths: Vec<PathBuf>,
-    replicas: BTreeMap<usize, LocalObjectStore>,
-}
-
-impl DegradedReadResolver {
-    #[must_use]
-    pub fn new(replica_paths: Vec<PathBuf>) -> Self {
-        Self {
-            replica_paths,
-            replicas: BTreeMap::new(),
-        }
-    }
-
-    pub fn open_replicas(&mut self) -> Result<(), String> {
-        for (i, path) in self.replica_paths.iter().enumerate() {
-            let store =
-                LocalObjectStore::open_read_only_with_options(path, StoreOptions::default())
-                    .map_err(|e| format!("replica {i} at {path:?}: {e}"))?
-                    .ok_or_else(|| format!("replica {path:?} does not exist"))?;
-            self.replicas.insert(i, store);
-        }
-        Ok(())
-    }
-
-    pub fn resolve(&self, key: &ObjectKey) -> Result<(Vec<u8>, ReadClass), String> {
-        for (i, replica) in &self.replicas {
-            match replica.get(*key) {
-                Ok(Some(data)) => {
-                    let class = if i == &0 {
-                        ReadClass::Exact
-                    } else {
-                        ReadClass::DegradedButValid
-                    };
-                    return Ok((data, class));
-                }
-                Ok(None) => continue,
-                Err(_) => continue,
-            }
-        }
-        Err(format!(
-            "degraded read: object {} not in any replica",
-            key.short_hex()
-        ))
-    }
-
-    #[must_use]
-    pub fn can_degrade(&self) -> bool {
-        !self.replicas.is_empty()
-    }
-
-    #[must_use]
-    pub fn replica_count(&self) -> usize {
-        self.replicas.len()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,13 +332,6 @@ mod tests {
         assert!(DegradedReadVisibility::DegradedButValid.is_degraded());
         assert!(DegradedReadVisibility::RepairRequired.is_degraded());
         assert!(!DegradedReadVisibility::Unavailable.is_degraded());
-    }
-
-    #[test]
-    fn backward_compat_resolver() {
-        let r = DegradedReadResolver::new(Vec::new());
-        assert!(!r.can_degrade());
-        assert_eq!(r.replica_count(), 0);
     }
 
     // ── Receipt-aware degraded read tests ───────────────────────────

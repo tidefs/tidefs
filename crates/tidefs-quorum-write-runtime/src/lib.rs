@@ -29,8 +29,8 @@ pub use coordinator::MockReplicaBehavior;
 pub use coordinator::QuorumWriteRuntime;
 pub use coordinator::{simulate_leader_write, QuorumWriteLeader};
 pub use degraded_read::{
-    CandidateHealthClass, DegradedReadCandidate, DegradedReadProtocol, DegradedReadResolver,
-    DegradedReadVisibility, DemandReadTicket,
+    CandidateHealthClass, DegradedReadCandidate, DegradedReadProtocol, DegradedReadVisibility,
+    DemandReadTicket,
 };
 pub use handle::{QuorumAckOutcome, QuorumWriteHandle, QuorumWriteResolution};
 pub use policy::{ReplicationChunkClass, ReplicationPolicy, ReplicationPolicySelector};
