@@ -1244,8 +1244,8 @@ ublk I/O and do not install an inline/TCP payload selector for canonical reads.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the broken standalone Kbuild setup script.
-Keep the documented shell workflow and the `k7-kbuild-toolchain` Nix app.
+Removed the broken standalone Kbuild setup script. The documented direct
+Kbuild workflow and the `k7-kbuild-toolchain` Nix app remain available.
 
 Removed the stale witness convergence patch file. The current witness tests
 and patch provenance coverage are unchanged.
