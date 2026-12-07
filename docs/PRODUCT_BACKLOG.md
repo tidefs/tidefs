@@ -570,6 +570,29 @@ were unchanged, and no mountpoint was created. With `--no-mount`, the same
 CLI formatted all four members and reported an exported pool with no owner.
 This verifies safe creation refusal, not erasure reads, writes or rebuilds.
 
+Healthy local single-parity FUSE misses the OpenZFS target. On Linux
+`6.8.0-155-generic`, release-profile `tidefsctl` at `2f61a239` with
+`tidefs-local-object-store/distributed-repair` and OpenZFS `2.2.2-0ubuntu9.5`
+used the same guest and fresh sets of three 512 MiB ext4-backed files.
+TideFS used `erasure=2+1`; OpenZFS used RAIDZ1 with `ashift=12`, BLAKE3,
+and compression, dedup and atime disabled. Three alternating runs each
+wrote 16 × 1 MiB to one file, synced after each write and synced the parent
+directory. Both filesystems exported, reopened read-only and verified every
+byte twice. The first read after reopen did not flush host storage caches.
+
+| Workload | TideFS runs (MiB/s) | OpenZFS runs (MiB/s) | Median run p95 (TideFS / OpenZFS) |
+| --- | --- | --- | --- |
+| Write + fsync | 0.692 / 0.622 / 0.603 | 13.884 / 9.050 / 8.064 | 2,340 / 294 ms |
+| First read after reopen | 25.758 / 19.987 / 14.812 | 186.021 / 92.892 / 145.435 | 169 / 74 ms |
+| Warm read | 24.785 / 16.539 / 8.011 | 1,435.122 / 163.392 / 406.212 | 121 / 8 ms |
+
+The p95 is the slowest of 16 operations per run; these small samples do not
+characterize production tails. This compares the same POSIX calls in healthy
+mode, not equal degraded availability, power-loss survival, or timed xfstests.
+Neither the read nor the write result qualifies extending this carrier. Split
+sync and receipt costs before changing the healthy path. Do not remove strict
+receipt validation to make a degraded open or benchmark succeed.
+
 A local two-member mirror can export and reimport with one member
 administratively offline. On `b4f7fb1`, the installed CLI and Linux FUSE
 kept the excluded member `Present` and `Offline` in live status, refused
