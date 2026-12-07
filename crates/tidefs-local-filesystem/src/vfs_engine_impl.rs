@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tidefs_local_object_store::{DeviceIoClass, IntegrityDigest64, ObjectKey, StoreError};
+use tidefs_pool_runtime::PoolRuntimeError;
 use tidefs_types_extent_map_core::ExtentMapOps;
 use tidefs_types_reclaim_queue_core::{
     ObjectKey as ReclaimObjectKey, QueueFamily as ReclaimQueueFamily, ReclaimQueueEntry,
@@ -149,7 +150,12 @@ fn map_errno(err: &FileSystemError) -> Errno {
         FileSystemError::SizeOverflow { .. } => Errno::EFBIG,
         #[cfg(feature = "policy-observation")]
         FileSystemError::ReadServingRefused { .. } => Errno::EIO,
-        FileSystemError::Store(StoreError::NoSpace) => Errno::ENOSPC,
+        // Preserve a known capacity refusal through the Pool runtime wrapper,
+        // without relabeling an uncertain publication that happens to carry
+        // the same underlying storage error.
+        FileSystemError::Store(StoreError::NoSpace)
+        | FileSystemError::PoolRuntime(PoolRuntimeError::Store(StoreError::NoSpace))
+        | FileSystemError::PoolRuntime(PoolRuntimeError::PhysicalNoSpace { .. }) => Errno::ENOSPC,
         _ => Errno::EIO,
     }
 }
