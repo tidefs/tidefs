@@ -2158,3 +2158,52 @@ fn reclaim_range(request: libc::Ioctl) {
     assert_eq!(view.stamp().generation.get(), floor + 2);
     assert_eq!(view.read_volume(VOL, 0, expected.len()).unwrap(), expected);
 }
+
+#[test]
+#[ignore = "requires a disposable isolated Linux guest with ublk and admitted local TMPDIR"]
+fn canonical_integrity_refuses_a_live_block_writer_without_changing_custody() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let t = tempfile::tempdir().unwrap();
+    let member = t.path().join("member");
+    let mut pool = LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 48 * 4096).unwrap();
+    let tip = pool.create_volume(VOL, 16384).unwrap();
+    drop(pool);
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args([
+                "pool",
+                "integrity-check",
+                &"07".repeat(16),
+                "--canonical-member",
+                &"08".repeat(16),
+                "--json",
+                "--devices",
+            ])
+            .arg(&member)
+            .output()
+            .unwrap()
+    };
+    let (writer, device, _) = attach(&member, tip.generation.get());
+    let before = fs::read(&member).unwrap();
+    let out = check();
+    assert!(!out.status.success(), "{out:?}");
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["pass"], false);
+    assert!(result["error"].as_str().unwrap().contains("MemberBusy"));
+    assert!(result.get("root_digest").is_none());
+    assert_eq!(fs::read(&member).unwrap(), before);
+    device.write_all_at(&[0x5a; 4096], 0).unwrap();
+    device.sync_all().unwrap();
+    drop(device);
+    stop_export(writer);
+    let after = fs::read(&member).unwrap();
+    let out = check();
+    assert!(out.status.success(), "{out:?}");
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["pass"], true);
+    assert_eq!(result["generation"], tip.generation.get() + 2);
+    assert_eq!(fs::read(&member).unwrap(), after);
+}

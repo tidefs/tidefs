@@ -2433,3 +2433,92 @@ fn reclaimable_is_a_creation_choice_not_an_offline_space_grant() {
     }
     assert_eq!(fs::read(torn).unwrap(), image);
 }
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn canonical_integrity_checks_the_predecessor_and_reports_degraded_mirrors() {
+    use tidefs_canonical_frame::{DatasetId, FRAME_BYTES};
+    use tidefs_local_member::{LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let id = MemberIdentity {
+        pool: [0xaa; 16],
+        member: [0xbb; 16],
+    };
+    let volume = DatasetId([4; 16]);
+    let size = 2 * LABEL_AREA_BYTES + 48 * FRAME_BYTES as u64;
+    let mut pool = LocalPool::create_new(&path, id, size).unwrap();
+    pool.create_volume(volume, 8192).unwrap();
+    let marker = b"payload retained only by the predecessor";
+    let mut data = [0x41; 4096];
+    data[..marker.len()].copy_from_slice(marker);
+    let prior = pool.write_volume(volume, 0, &data).unwrap();
+    let tip = pool.write_volume(volume, 0, &[0x42; 4096]).unwrap();
+    drop(pool);
+    let args = [
+        "pool",
+        "integrity-check",
+        POOL,
+        "--canonical-member",
+        MEMBER,
+        "--devices",
+        "member",
+        "--json",
+    ];
+    let run = |extra: &[&str]| cli(t.path(), &[&args[..], extra].concat());
+    let clean = fs::read(&path).unwrap();
+    let digest = blake3::Hash::from_bytes(tip.digest).to_hex();
+    let g = tip.generation.get().to_string();
+    let result = report(run(&[
+        "--minimum-generation",
+        &g,
+        "--expected-root-digest",
+        digest.as_str(),
+    ]));
+    assert_eq!(result["generation"], tip.generation.get());
+    assert_eq!(result["root_digest"], digest.as_str());
+    assert_eq!(result["pass"], true);
+    assert_eq!(result["missing_root_copies"], 0);
+    let refusal = |out: Output| {
+        assert!(!out.status.success(), "{out:?}");
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result["pass"], false);
+        result
+    };
+    let wrong = blake3::Hash::from_bytes(prior.digest).to_hex();
+    let invalid = refusal(run(&["--expected-root-digest", wrong.as_str()]));
+    assert!(invalid["error"]
+        .as_str()
+        .unwrap()
+        .contains("RootDigestMismatch"));
+    assert!(invalid.get("root_digest").is_none());
+    assert!(!run(&["--max-bytes", "4096"]).status.success());
+    assert_eq!(fs::read(&path).unwrap(), clean);
+
+    let mut damaged = clean.clone();
+    let at =
+        (size - LABEL_AREA_BYTES) as usize + (1 + tip.generation.get() as usize % 2) * FRAME_BYTES;
+    damaged[at..at + FRAME_BYTES].fill(0);
+    fs::write(&path, &damaged).unwrap();
+    let result = refusal(run(&[]));
+    assert_eq!(result["root_digest"], digest.as_str());
+    assert_eq!(result["missing_root_copies"], 1);
+    assert_eq!(fs::read(&path).unwrap(), damaged);
+
+    let mut damaged = clean.clone();
+    let mut matches = clean
+        .windows(marker.len())
+        .enumerate()
+        .filter(|(_, s)| *s == marker);
+    let at = matches.next().unwrap().0;
+    assert!(matches.next().is_none());
+    damaged[at] ^= 1;
+    fs::write(&path, &damaged).unwrap();
+    let result = refusal(run(&[]));
+    assert!(result["error"].as_str().unwrap().contains("DigestMismatch"));
+    assert!(result.get("generation").is_none());
+    assert_eq!(fs::read(&path).unwrap(), damaged);
+    fs::write(&path, &clean).unwrap();
+    assert_eq!(report(run(&[]))["root_digest"], digest.as_str());
+    assert_eq!(fs::read(&path).unwrap(), clean);
+}
