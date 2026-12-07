@@ -75,3 +75,30 @@ Proof. split; reflexivity. Qed.
 Definition retire_name c:=match c with Session=>"session"|SameMember=>"same_member"
   |ExactInode=>"exact"|Unmarked=>"unmarked" end.
 Redirect "authority_unlink" Eval vm_compute in (concat " && " (map retire_name retire_checks)).
+(* Before the link, ext4 may lose the anonymous inode altogether. For the
+   namespace all that matters is whether the initialized bytes were stable at
+   the first possible link. A failed operation may have taken effect: stopping
+   on either side of any step covers lost completions as well as clean cuts. *)
+Module Preparation.
+Inductive op := Body | Header | Sync | Link.
+Definition schedule := [Body; Header; Sync; Link].
+Record state := st { body:bool; header:bool; stable:bool; named:option bool }.
+Definition step s op := match op with
+ | Body => st true (header s) false (named s)
+ | Header => st (body s) true false (named s)
+ | Sync => st (body s) (header s) (body s && header s) (named s)
+ | Link => st (body s) (header s) (stable s)
+               (match named s with None => Some (stable s) | occupied => occupied end)
+ end.
+Definition cut initial n := fold_left step (firstn n schedule) (st false false false initial).
+Theorem no_partial_name n : named (cut None n)=None \/ named (cut None n)=Some true.
+Proof. destruct n as [|[|[|[|[|n]]]]];cbn;auto. Qed.
+Theorem no_replacement valid n : named (cut (Some valid) n)=Some valid.
+Proof. destruct n as [|[|[|[|[|n]]]]];reflexivity. Qed.
+Theorem all_steps_expose_stable : named (cut None 4)=Some true.
+Proof. reflexivity. Qed.
+Definition spelling op := match op with Body=>"Part::Body"|Header=>"Part::Header"
+ | Sync=>"Part::Sync"|Link=>"Part::Link" end.
+Redirect "pack_prepare_order" Eval vm_compute in
+ (String.append "[" (String.append (concat ", " (map spelling schedule)) "]")).
+End Preparation.

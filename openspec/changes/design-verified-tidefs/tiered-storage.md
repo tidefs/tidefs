@@ -309,10 +309,18 @@ No request transfers to a new writer. The job holds the writer lock through
 one placement transaction; fs-verity and host sync latency can delay I/O.
 
 This profile selects one volume frame at the highest live member address. It
-creates a permanent 8 KiB pack with `O_EXCL`, seals it, syncs its inode and
-directory, and reads back the complete frame before publishing the replacement
-mapping through the member writer. A failed or partial creation is not a
-placement; the writer does not truncate, delete, or replace it. A published
+writes the 8 KiB pack into an anonymous inode (`O_TMPFILE`), syncs both
+pages, and links it at `.tidefs-authority-stage` without overwriting an
+existing file. The writer verifies the contents, enables fs-verity, and syncs
+the inode and directory before renaming that same inode to the final name
+without replacement. Only after syncing the final name and reading the sealed
+frame back does the member writer publish the new mapping. There is no
+fallback to named partial writes on a filesystem without these operations.
+
+A stage by itself is not a placement. A later request for the same frame can
+finish a complete matching stage, but cannot truncate or replace a partial,
+foreign, or mismatched stage. Resuming a stage does not grant permission to
+recycle its inode. A published
 mapping does not free the source. Later bounded scans must exclude both retained
 roots, snapshot edges, and open pins before granting that member slot. Losing a
 required pack is an error even if the old member frame still exists.

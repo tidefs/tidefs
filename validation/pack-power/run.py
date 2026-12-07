@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Kill an isolated QEMU VM; reboot only its two new ext4 disks and the same initrd."""
+import argparse
+import re
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+
+def run(kernel, initrd, scratch, accel):
+    out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
+    print(f"Private disk images and console logs: {out}", flush=True)
+    for point in ("prepared", "renamed", "published"):
+        disks = [out / f"{point}.{role}" for role in ("member", "tier")]
+        for disk in disks:
+            with disk.open("xb") as f:
+                f.truncate(64 * 1024 * 1024)
+            subprocess.run(["mkfs.ext4", "-q", "-b", "4096", "-O", "verity", disk], check=True)
+        digest = None
+        for phase in ("cut", "cold"):
+            log = out / f"{point}.{phase}.log"
+            cmd = ["qemu-system-x86_64", "-nodefaults", "-no-reboot", "-display", "none",
+                   "-serial", "stdio", "-monitor", "none", "-nic", "none", "-m", "768", "-smp", "2",
+                   "-accel", accel, "-kernel", kernel, "-initrd", initrd, "-append",
+                   f"console=ttyS0 panic=-1 quiet rdinit=/init point={point}" + (f" digest={digest}" if digest else "")]
+            for disk in disks:
+                cmd += ["-drive", f"file={disk},format=raw,if=virtio,cache=none"]
+            with log.open("xb") as f:
+                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
+            try:
+                if phase == "cut":
+                    end = time.monotonic() + 120
+                    while time.monotonic() < end and proc.poll() is None:
+                        text = log.read_text(errors="replace")
+                        match = re.search(rf"(?m)^POWER-CUT {point} ([a-f0-9]{{64}})$", text)
+                        if match:
+                            digest = match[1]; proc.kill()
+                            if proc.wait(10) != -9:
+                                raise RuntimeError("VM was not killed")
+                            break
+                        time.sleep(.025)
+                    else:
+                        raise RuntimeError(log.read_text(errors="replace")[-2200:])
+                else:
+                    rc = proc.wait(120); lines = log.read_text(errors="replace").splitlines()
+                    marker = next((s for s in lines if s.startswith(f"COLD-CHECKED {point} ")), None)
+                    if rc or not marker or "TEST-OK" not in lines:
+                        raise RuntimeError("\n".join(lines[-30:]))
+                    print(f"{marker} root={digest}", flush=True)
+            finally:
+                if proc.poll() is None:
+                    proc.kill(); proc.wait()
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    for name in ("kernel", "initrd", "scratch"):
+        p.add_argument(name, type=Path)
+    p.add_argument("--accel", choices=["kvm", "tcg"], default="kvm")
+    run(**vars(p.parse_args()))

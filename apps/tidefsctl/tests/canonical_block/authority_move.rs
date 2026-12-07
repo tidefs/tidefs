@@ -51,10 +51,23 @@ impl Fixture {
         fs::create_dir(&tier).unwrap();
         fs::set_permissions(&tier, fs::Permissions::from_mode(0o700)).unwrap();
         let sock = t.join("job.sock");
+        let this = Self {
+            _dir: tmp,
+            member,
+            tier,
+            sock,
+            size: 2 * LABEL_AREA_BYTES + arena * 4096,
+        };
+        let volume = this.provision();
+        (this, volume)
+    }
+    fn provision(&self) -> serde_json::Value {
+        let member = &self.member;
+        let tier = &self.tier;
+        let size = self.size;
         let pool = "07".repeat(16);
         let mem = "08".repeat(16);
         let target = format!("{}/{}", pool, "04".repeat(16));
-        let size = 2 * LABEL_AREA_BYTES + arena * 4096;
         let created = cli(&[
             "pool",
             "create",
@@ -85,17 +98,7 @@ impl Fixture {
             created["root_digest"].as_str().unwrap(),
             "--json",
         ];
-        let volume = cli(&args);
-        (
-            Self {
-                _dir: tmp,
-                member,
-                tier,
-                sock,
-                size,
-            },
-            volume,
-        )
+        cli(&args)
     }
     fn attach(&self, generation: u64, digest: &str) -> (Server, File, File) {
         let mut serve = export_command(&self.member, VOL, generation, None);
@@ -412,3 +415,72 @@ fn neither_a_permanent_pack_nor_an_inherited_recyclable_pack_can_be_unlinked() {
         stop_export(srv);
     }
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk, prlimit and private ext4 TMPDIR with fs-verity"]
+fn partial_anonymous_write_leaves_no_name_or_member_edit() {
+    let (f, vol) = Fixture::new(64);
+    let (mut srv, dev, direct) = f.attach(
+        vol["generation"].as_u64().unwrap(),
+        vol["root_digest"].as_str().unwrap(),
+    );
+    direct.write_all_at(&Page([0x35; 4096]).0, 0).unwrap();
+    let st = f.job("status", None);
+    let token = st["instance"].as_str().unwrap();
+    let g = st["generation"].as_u64().unwrap();
+    let prior = fs::read(&f.member).unwrap();
+    // The first pack pwrite at 4096 can only write 904 of 4096 bytes.
+    // A real SIGXFSZ on the next pwrite kills the writer; no failpoint.
+    assert!(Command::new("prlimit")
+        .args(["--pid", &srv.0.id().to_string(), "--fsize=5000:5000"])
+        .status()
+        .unwrap()
+        .success());
+    let _ = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args([
+            "block",
+            "reclaim",
+            "compact-one",
+            "--instance",
+            token,
+            "--socket",
+        ])
+        .arg(&f.sock)
+        .output()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Some(s) = srv.0.try_wait().unwrap() {
+            assert_eq!(s.signal(), Some(libc::SIGXFSZ));
+            break;
+        }
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(direct);
+    drop(dev);
+    assert_eq!(fs::read_dir(&f.tier).unwrap().count(), 0);
+    assert!(fs::read(&f.member).unwrap() == prior);
+    // A foreign/incomplete stage is not an excuse to truncate it or publish.
+    let stage = f.tier.join(".tidefs-authority-stage");
+    fs::write(&stage, b"foreign stage").unwrap();
+    let at = ((g % 2 + 1) * 4096 + 4064) as usize;
+    let digest = blake3::Hash::from_bytes(prior[at..at + 32].try_into().unwrap());
+    let mut f = f;
+    f.sock = f._dir.path().join("cold.sock");
+    let (srv, dev, direct) = f.attach(g, digest.to_hex().as_str());
+    let now = f.job("status", None);
+    f.job("compact-one", now["instance"].as_str());
+    assert_eq!(f.wait("failed")["generation"], g + 1);
+    assert_eq!(fs::read(stage).unwrap(), b"foreign stage");
+    assert!(!f.tier.join("tidefs-authority-1.tpack").exists());
+    let mut page = Page([0; 4096]);
+    direct.read_exact_at(&mut page.0, 0).unwrap();
+    assert_eq!(page.0, [0x35; 4096]);
+    drop(direct);
+    drop(dev);
+    stop_export(srv);
+}
+
+#[path = "authority_power.rs"]
+mod power;
