@@ -56,10 +56,21 @@ async fn all_disks() {
         panic!("reader bypassed")
     };
     assert!(matches!(
-        rc.poll_recall(old, &r, o.serial).await.unwrap(),
+        observe_slot(async || rc.poll_recall(old, &r, o.serial).await).await,
         RecallPoll::Draining
     ));
-    assert_eq!(wc.write(old, op.request()).await.unwrap().outcome(), before);
+    assert_eq!(
+        observe_slot(async || wc.write_receipt(old, op.request()).await)
+            .await
+            .unwrap()
+            .outcome(),
+        before
+    );
+    let blocker = recalled_reader(o);
+    let issued = observe_slot(async || wc.writer_wait(old, &w, ticket).await)
+        .await
+        .unwrap();
+    assert_eq!(issued.blockers, [blocker]);
     power("OFF", old);
     for id in all {
         assert!(
@@ -87,7 +98,18 @@ async fn all_disks() {
         next.queue_writer(old, &w, inc(2)).await.is_err(),
         "one reopened voter satisfied a fresh barrier"
     );
+    assert!(
+        next.writer_wait(old, &w, ticket).await.is_err(),
+        "one voter reported current ticket state without a quorum"
+    );
     power("REST", old);
+    // Inspect before retrying the queue or refreshing the reader's recall round.
+    let (_, Some(recovered)) = live(&all, async |id| next.writer_wait(id, &w, ticket).await).await
+    else {
+        panic!("replay lost the live ticket")
+    };
+    assert!(recovered.applied_index >= issued.applied_index);
+    assert_eq!(recovered.blockers, [blocker]);
     let (_, again) = live(&all, async |id| next.queue_writer(id, &w, inc(2)).await).await;
     assert_eq!(again, QueueResult::Waiting(ticket));
     assert!(matches!(
@@ -113,12 +135,30 @@ async fn all_disks() {
             .1,
         QueueResult::Waiting(ticket)
     );
+    let (_, Some(drained)) = live(&all, async |id| next.writer_wait(id, &w, ticket).await).await
+    else {
+        panic!("local drain removed ticket")
+    };
+    assert_eq!(drained.blockers, [blocker]);
     let (_, idx) = live(&all, async |id| reader.finish_return(id, &p).await).await;
+    let (_, Some(empty)) = live(&all, async |id| next.writer_wait(id, &w, ticket).await).await
+    else {
+        panic!("return activated ticket without a queue operation")
+    };
+    assert!(empty.applied_index >= idx && idx > drained.applied_index);
+    assert!(empty.blockers.is_empty());
     let (_, QueueResult::Granted(g)) =
         live(&all, async |id| next.queue_writer(id, &w, inc(2)).await).await
     else {
         panic!("missing grant after committed return")
     };
+    assert!(
+        live(&all, async |id| next.writer_wait(id, &w, ticket).await)
+            .await
+            .1
+            .is_none()
+    );
+    println!("four guests: lone voter {old} refused wait report; reopened quorum named reader {} incarnation {} for ticket {ticket} until committed return {idx}; empty ticket became absent only after activation", blocker.serial, blocker.incarnation);
     assert_eq!(g.view.root_digest, before.root);
     live(&all, async |id| {
         let result = next
