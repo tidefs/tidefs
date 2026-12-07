@@ -228,6 +228,20 @@ detach/export succeeded. Neither test demonstrates reuse or power-cut safety.
 Require out-of-place placement, checkpoint publication, and reuse of a
 retired range on the same live ordinary owner.
 
+`286b64ba` caps mounted data availability and ingress by actual raw append
+headroom after the reserve, rather than treating superseded records as free.
+The mounted `statfs` regression charges eight fsynced overwrites of a 1 MiB
+file and checks the surviving bytes and free-space bound after reopen. This
+is not an outstanding-write reservation. `18856109` binds each new ordinary
+Pool root to the per-member append ends preceding publication. Cold open
+refuses a present member that recovered less than the recorded prefix;
+existing record and placement checks still provide payload verification. On
+`cb4bbc6c`, the cold refusal regression, mounted snapshot recovery after
+owner loss, and both ordinary named ublk recovery tests passed. This check
+still uses the single contiguous scanner, does not select independent
+extents or authorize reuse, and is not a power-cut test. The changed Pool-root
+encoding replaces the previous development layout in place.
+
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
 | Origin | Carry-forward work |
