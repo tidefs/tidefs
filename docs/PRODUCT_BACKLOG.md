@@ -1425,18 +1425,28 @@ replacement; a raw index entry disappearing is not retirement authority.
 Shared Pool-root recovery landed in `30c9ec2c`. The exact published
 revision with coalesced receipt reads passed three ordinary named ublk
 guest cuts, including 16-byte damage to the unreceipted payload, plus
-forced checkpoint rollback and all 48 Pool Runtime tests. FUSE-specific
-recovery coverage and the cost of the existing barriers remain open.
+forced checkpoint rollback and all 48 Pool Runtime tests. The cost of the
+existing barriers remains open.
 
-**Taken — session six:** finish writable recovery through the ordinary FUSE
-mount after an unreceipted Pool-root replacement. With `3b4ddaba`, a disposable
-Linux guest was killed after the replacement payload's real `fdatasync` and
-before the receipt or consumer acknowledgement. A cold writable mount read
-both previously fsynced files exactly, but the first new file's `fsync`
-returned `EIO`. This is not a successful recovery. Keep the existing shared
-receipt selection; identify what refuses the next ordinary filesystem
-transaction and verify a new durable write, export and read-only reimport
-with the same cut. Do not take over general writeback or allocator reuse.
+Ordinary FUSE writable recovery landed in `d9d850c5` with the whole-VM
+regression in `b23c1dfa`. On `3b4ddaba`, killing the Linux guest after the
+replacement Pool-root payload's `fdatasync` but before its receipt recovered
+both acknowledged files, yet the next file's `fsync` returned `EIO`: its
+transaction ID collided with immutable keys left by the interrupted commit.
+Mounted publication and intent replay now select a vacant transaction ID in
+the correct root-ring slot rather than reusing those keys.
+
+The release `tidefsctl` built at `b23c1dfa` (SHA-256
+`b950d7c7a1c18a1920039d7887817d8765650a25e56bb2b5646aaae46478acd3`)
+passed that same ordinary named-Pool cut on Linux 7.0.0-44: both acknowledged
+files reopened exactly, a new file and its directory synced, scrub passed,
+and all three files reopened exactly after export and read-only remount.
+The explicit-member rename/ublk crash suite also passed, including torn
+publication and corrupt reads. All 50 fault-enabled Pool Runtime tests passed.
+Three named ublk tests passed on Linux: idle close in 251 ms, two same-size
+Pools reopened without crossing disks, and an 8 MiB Pool returned `ENOSPC`
+on write 495 and preserved the previous flushed data and guard after owner
+loss. The VM cuts do not establish physical power-loss behavior.
 
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
