@@ -1137,6 +1137,10 @@ ublk I/O and do not install an inline/TCP payload selector for canonical reads.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused chunk-shipper transfer model
+in `dispatch`, `flow_control`, `orchestrator`, and `session_pairing`. Keep
+the ticket and receipt path and the stream loopback tests.
+
 Removed the unused in-memory epoch log and its private snapshot helpers.
 Roster persistence and the transition journal are unchanged.
 
