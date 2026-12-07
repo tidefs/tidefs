@@ -1105,3 +1105,7 @@ fn mounted_snapshot_holds_survive_owner_loss_until_explicit_release() {
     drop(pool);
     fs::remove_dir_all(work).unwrap();
 }
+
+#[cfg(feature = "block-volume")]
+#[path = "local_operator_lifecycle/shared_space.rs"]
+mod shared_space;

@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::{ctl, json, success, Pool};
+use std::{
+    fs::{self, File, OpenOptions},
+    os::{
+        fd::AsFd,
+        unix::{
+            fs::{FileExt, FileTypeExt, OpenOptionsExt},
+            process::ExitStatusExt,
+        },
+    },
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+use tidefs_block_volume_adapter_ublk_control_runtime::issue_get_dev_info2;
+
+const MIB: usize = 1 << 20;
+const WANTED: usize = 56;
+
+struct AttachClient(Child);
+impl Drop for AttachClient {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
+
+// Attach serially. Only use the name observed at this attachment's position
+// in our own mount log. Check the kernel's owner again after opening the fd;
+// other guests' or tests' disks are never selected by size or by index alone.
+fn attach(pool: &Pool<'_>, name: &str, ordinal: usize) -> (AttachClient, File) {
+    let pid = pool.child.as_ref().unwrap().id();
+    let mut client = AttachClient(
+        ctl()
+            .args(["block", "attach", &format!("{}/{}", pool.name, name)])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let control = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/ublk-control")
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(
+            client.0.try_wait().unwrap().is_none(),
+            "{name} attach exited"
+        );
+        let log = fs::read_to_string(pool.temp.join("remount.log")).unwrap();
+        if let Some(raw) = log
+            .lines()
+            .filter_map(|line| line.strip_prefix("tidefs ublk carrier: serving /dev/ublkb"))
+            .nth(ordinal)
+        {
+            let id: u32 = raw.parse().unwrap();
+            if let Ok(fd) = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW)
+                .open(format!("/dev/ublkb{id}"))
+            {
+                let info = issue_get_dev_info2(control.as_fd(), id).unwrap();
+                assert_eq!((info.dev_id, info.ublksrv_pid), (id, pid as i32));
+                let stat = fd.metadata().unwrap();
+                assert!(stat.file_type().is_block_device());
+                use std::os::unix::fs::MetadataExt;
+                let pair = fs::read_to_string(format!("/sys/class/block/ublkb{id}/dev")).unwrap();
+                assert_eq!(
+                    pair.trim(),
+                    format!("{}:{}", libc::major(stat.rdev()), libc::minor(stat.rdev()))
+                );
+                return (client, fd);
+            }
+        }
+        assert!(Instant::now() < deadline, "{name}: {log}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn content(tag: usize, block: usize, buf: &mut [u8]) {
+    let mut hash = blake3::Hasher::new();
+    hash.update(&[tag as u8, block as u8]);
+    hash.finalize_xof().fill(buf);
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with writable FUSE, ublk, and Pool runtime directories"]
+fn two_volumes_share_last_space_across_owner_loss() {
+    let work = tempfile::tempdir().unwrap().keep();
+    for (suffix, order) in [("forward", [0, 1]), ("reverse", [1, 0])] {
+        let mut pool = Pool::new(&work, suffix);
+        OpenOptions::new()
+            .write(true)
+            .open(&pool.member)
+            .unwrap()
+            .set_len(96 * MIB as u64)
+            .unwrap();
+        json(pool.create().arg("--no-mount"));
+        for name in ["a", "b"] {
+            json(
+                ctl()
+                    .args([
+                        "volume",
+                        "create",
+                        &format!("{}/{}", pool.name, name),
+                        "--size",
+                        "100663296",
+                        "--devices",
+                    ])
+                    .arg(&pool.member),
+            );
+        }
+        pool.mount_again(&[]);
+        let marker = pool.mount.join("control");
+        fs::write(&marker, b"independently committed file").unwrap();
+        File::open(&marker).unwrap().sync_all().unwrap();
+        File::open(&pool.mount).unwrap().sync_all().unwrap();
+        let disks = [attach(&pool, "a", 0), attach(&pool, "b", 1)];
+        let mut alloc = vec![0u8; MIB + 4095];
+        let aligned = alloc.as_ptr().align_offset(4096);
+        let buf = &mut alloc[aligned..aligned + MIB];
+        let mut count = [0; 2];
+        for (tag, (_, fd)) in disks.iter().enumerate() {
+            for i in 0..WANTED {
+                content(tag, i, buf);
+                match fd.write_at(buf, (i * MIB) as u64) {
+                    Ok(n) => {
+                        assert_eq!(n, MIB);
+                        count[tag] += 1;
+                    }
+                    Err(e) => {
+                        assert_eq!(e.raw_os_error(), Some(libc::ENOSPC));
+                        fd.read_exact_at(buf, (i * MIB) as u64).unwrap();
+                        assert!(buf.iter().all(|&b| b == 0), "partial refused range");
+                        break;
+                    }
+                }
+            }
+        }
+        assert_eq!(count[0], WANTED);
+        assert!((1..WANTED).contains(&count[1]));
+        for tag in order {
+            disks[tag].1.sync_all().unwrap();
+        }
+        let mut owner = pool.child.take().unwrap();
+        owner.kill().unwrap();
+        assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
+        drop(disks);
+        success(Command::new("umount").arg(&pool.mount).output().unwrap());
+        pool.mount_again(&[]);
+        assert_eq!(fs::read(&marker).unwrap(), b"independently committed file");
+        let disks = [attach(&pool, "a", 0), attach(&pool, "b", 1)];
+        let mut expected = vec![0u8; MIB];
+        for (tag, (_, fd)) in disks.iter().enumerate() {
+            for i in 0..count[tag] {
+                fd.read_exact_at(buf, (i * MIB) as u64).unwrap();
+                content(tag, i, &mut expected);
+                assert!(buf == expected.as_slice(), "{suffix} volume {tag} MiB {i}");
+            }
+            for i in [count[tag], WANTED + 1] {
+                fd.read_exact_at(buf, (i * MIB) as u64).unwrap();
+                assert!(
+                    buf.iter().all(|&b| b == 0),
+                    "{suffix} volume {tag} guard {i}"
+                );
+            }
+        }
+        // Close data descriptors first; clients remain live while the owner drains.
+        let [(ca, a), (cb, b)] = disks;
+        drop((a, b));
+        pool.export();
+        drop((ca, cb));
+    }
+    fs::remove_dir_all(work).unwrap();
+}
