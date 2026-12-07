@@ -14,6 +14,10 @@ use std::{
 };
 use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 
+#[path = "volume_pack.rs"]
+mod volume_pack;
+pub use volume_pack::{PackBatch, PackReceipt, PackedVolume, VolumePackPlan};
+
 #[path = "mount_selection.rs"]
 mod mount_selection;
 #[path = "retired_inventory.rs"]
@@ -348,10 +352,30 @@ fn read_bound_range(
     offset: u64,
     len: usize,
 ) -> Result<Vec<u8>, Error> {
-    let end = range(v.capacity, offset, len)?;
+    range(v.capacity, offset, len)?;
+    verify_read_binding(reader, root, catalog_bytes, v)?;
+    read_data(v.capacity, offset, len, |q| {
+        v.chunks.get(&q).map(|p| reader.read_frame(p)).transpose()
+    })
+}
+fn verify_read_binding(
+    reader: &MemberReader,
+    root: RecoveredRoot,
+    catalog_bytes: &[u8],
+    v: &Volume,
+) -> Result<(), Error> {
     if !include!("volume_read_binding.inc") {
         return Err(Error::InvalidVolume);
     }
+    Ok(())
+}
+fn read_data(
+    capacity: u64,
+    offset: u64,
+    len: usize,
+    mut fetch: impl FnMut(u64) -> Result<Option<Vec<u8>>, Error>,
+) -> Result<Vec<u8>, Error> {
+    let end = range(capacity, offset, len)?;
     include!("volume_range.inc")
 }
 
@@ -1215,6 +1239,8 @@ impl ReadOnlyVolume {
 /// Exclusive fixed-size export. No reopen/replay of old kernel requests.
 pub struct AttachedVolume {
     owner: LocalPool,
+    packed: Option<PackedVolume>,
+    pack_reads: (u64, u64),
     id: DatasetId,
     capacity: u64,
 }
@@ -1355,6 +1381,8 @@ impl AttachedVolume {
                 owner,
                 id,
                 capacity,
+                packed: None,
+                pack_reads: (0, 0),
             },
             geometry,
         ))
@@ -1375,7 +1403,27 @@ impl AttachedVolume {
                 *scan.roots.last().ok_or(Error::NoPublishedRoot)?,
                 scan.pairs,
             )?;
-            read_published_range(reader, held, &self.owner.catalog, self.id, offset, len)
+            let v = mount_selection::volume(&self.owner.catalog, self.id)?;
+            verify_read_binding(reader, held, &encode_catalog(&self.owner.catalog)?, v)?;
+            read_data(v.capacity, offset, len, |q| {
+                let Some(p) = v.chunks.get(&q) else {
+                    return Ok(None);
+                };
+                if let Some(result) = self
+                    .packed
+                    .as_ref()
+                    .and_then(|copy| copy.read_matching(q, &p.frame))
+                {
+                    match result {
+                        Ok(bytes) => {
+                            self.pack_reads.0 = self.pack_reads.0.saturating_add(1);
+                            return Ok(Some(bytes));
+                        }
+                        Err(_) => self.pack_reads.1 = self.pack_reads.1.saturating_add(1),
+                    }
+                }
+                reader.read_frame(p).map(Some)
+            })
         })();
         result.inspect_err(|_| self.owner.member.fence())
     }

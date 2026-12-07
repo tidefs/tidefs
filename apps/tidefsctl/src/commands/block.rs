@@ -51,6 +51,15 @@ pub struct CanonicalAttachOptions {
     /// Expose a read-only canonical device without repairing roots or taking writer ownership.
     #[arg(long, requires = "canonical_member")]
     read_only: bool,
+    /// Store auxiliary verified volume frames in this existing, privately owned local directory.
+    #[arg(long, requires_all = ["canonical_member", "pack_bytes"], conflicts_with = "read_only")]
+    pack_copy_dir: Option<PathBuf>,
+    /// Maximum bytes per new pack including its 4 KiB header (8 KiB..16 MiB).
+    #[arg(long, requires = "pack_copy_dir")]
+    pack_bytes: Option<u64>,
+    /// Refresh the copy after writes and retire superseded packs while this device is attached.
+    #[arg(long, requires = "pack_copy_dir")]
+    pack_follow: bool,
     /// Reject a recovered root older than this generation.
     #[arg(long, requires = "canonical_member")]
     minimum_generation: Option<u64>,
@@ -337,6 +346,20 @@ fn attach_canonical(
     use super::pool::canonical_id as id;
     use daemon::storage_backend::CanonicalVolumeBackend;
     use tidefs_block_volume_adapter_daemon as daemon;
+    // Refuse an invalid destination or target before taking over the member.
+    let pack = canonical
+        .pack_copy_dir
+        .as_ref()
+        .zip(canonical.pack_bytes)
+        .map(|(path, n)| {
+            let target = tidefs_local_member::PackTarget::from_bytes(n)?;
+            Ok::<_, tidefs_local_member::Error>((
+                Arc::new(tidefs_local_member::PackDirectory::open(path)?),
+                target,
+            ))
+        })
+        .transpose()
+        .map_err(|e| e.to_string())?;
     let open = if canonical.read_only {
         CanonicalVolumeBackend::open_read_only
     } else {
@@ -358,6 +381,18 @@ fn attach_canonical(
         "canonical block attach",
         Arc::clone(&shutdown),
     )?;
+    // The copy thread must inherit the sigwait mask. Otherwise process-wide
+    // SIGTERM may kill the server instead of draining the live export.
+    let worker = match pack
+        .map(|(dir, target)| backend.start_pack_service(dir, target, canonical.pack_follow))
+        .transpose()
+    {
+        Ok(worker) => worker,
+        Err(e) => {
+            signals.finish();
+            return Err(e.to_string());
+        }
+    };
     let res = daemon::ublk_control_open::run_ublk_live_device(
         None,
         &mut backend,
@@ -368,6 +403,16 @@ fn attach_canonical(
         drain_deadline_secs,
     );
     signals.finish();
+    if let Some(worker) = worker {
+        let stats = worker.finish().map_err(|e| e.to_string()).and_then(|report| {
+            backend.pack_read_counts().map(|(reads, fallbacks)| {
+                eprintln!("auxiliary pack reads={reads} fallbacks={fallbacks} retired={} error={:?}", report.retired_packs, report.error);
+            }).map_err(|e|e.to_string())
+        });
+        if let Err(e) = stats {
+            eprintln!("auxiliary pack statistics unavailable: {e}");
+        }
+    }
     res.map(|_| ()).map_err(|e| e.to_string())
 }
 

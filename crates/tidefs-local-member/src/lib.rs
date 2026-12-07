@@ -11,6 +11,11 @@ mod completion;
 pub use command::JoinCommand;
 pub use completion::{CompletionRecord, JoinCompletion, JoinStatus};
 mod import;
+mod pack;
+mod pack_service;
+pub use pack::{PackDirectory, PackId, PackTarget, PackedFrame, Retirement as PackRetirement};
+pub use pack_service::{PackProgress, PackWorker};
+pub use pool::{PackBatch, PackReceipt, PackedVolume, VolumePackPlan};
 mod leaf;
 mod mount_space;
 pub use mount_space::MountSpace;
@@ -77,6 +82,9 @@ pub enum Error {
     Io(io::Error),
     Frame(FrameError),
     NotRegularFile,
+    InvalidPackTarget,
+    InvalidPack,
+    StalePackCopy,
     InvalidCapacity,
     LabelMismatch {
         offset: u64,
@@ -363,10 +371,18 @@ impl MemberReader {
         Ok(())
     }
     pub fn read_frame(&self, reference: &FramePlacement) -> Result<Vec<u8>, Error> {
+        let bytes = self.read_raw_frame(reference)?;
+        Ok(
+            bytes[tidefs_canonical_frame::HEADER_BYTES..][..reference.frame.payload_len as usize]
+                .to_vec(),
+        )
+    }
+    fn read_raw_frame(&self, reference: &FramePlacement) -> Result<[u8; FRAME_BYTES], Error> {
         self.check_placement(reference)?;
         let mut bytes = [0; FRAME_BYTES];
         self.file.read_exact_at(&mut bytes, reference.offset)?;
-        Ok(verify(&reference.frame, &bytes)?.to_vec())
+        verify(&reference.frame, &bytes)?;
+        Ok(bytes)
     }
 }
 

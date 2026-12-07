@@ -12,8 +12,9 @@ authors.workspace = true
 description = "File-backed local member I/O for TideFS immutable frames"
 
 [dependencies]
+tidefs-background-scheduler.workspace = true
 libc = "0.2"
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 blake3 = { version = "=1.5.5", default-features = false, features = ["pure"] }
 tidefs-canonical-frame = { path = "../tidefs-canonical-frame" }
 

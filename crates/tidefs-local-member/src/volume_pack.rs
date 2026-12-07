@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! A data-only auxiliary copy, not a second catalog or a root recovery path.
+use super::*;
+use crate::{FrameRef, PackDirectory, PackTarget, PackedFrame, FRAME_BYTES};
+use std::sync::Arc;
+
+struct Cut {
+    owner: NonZeroU64,
+    root: RootStamp,
+    id: DatasetId,
+    pool: [u8; 16],
+    capacity: u64,
+}
+impl Cut {
+    fn check(&self, v: &AttachedVolume) -> Result<(), Error> {
+        let same = self.owner == v.owner.member.incarnation();
+        let exact = self.root == v.pack_current_root()?;
+        if !include!("pack_cut.in") {
+            return Err(Error::StalePackCopy);
+        }
+        Ok(())
+    }
+}
+pub struct VolumePackPlan {
+    cut: Arc<Cut>,
+    rows: Vec<(u64, FramePlacement)>,
+    done: Vec<PackedFrame>,
+    destination: Arc<PackDirectory>,
+}
+/// A batch owns verified bytes, not a pool descriptor. It can be sealed away
+/// from the foreground owner; its receipt still cannot install itself.
+pub struct PackBatch {
+    cut: Arc<Cut>,
+    start: usize,
+    frames: Vec<(FrameRef, [u8; FRAME_BYTES])>,
+    destination: Arc<PackDirectory>,
+    target: PackTarget,
+}
+pub struct PackReceipt {
+    cut: Arc<Cut>,
+    start: usize,
+    places: Vec<PackedFrame>,
+}
+impl PackBatch {
+    pub(crate) fn len(&self) -> usize {
+        self.frames.len()
+    }
+    pub fn seal(self) -> Result<PackReceipt, Error> {
+        let places = self
+            .destination
+            .seal(self.cut.pool, &self.frames, self.target)?;
+        Ok(PackReceipt {
+            cut: self.cut,
+            start: self.start,
+            places,
+        })
+    }
+}
+/// The trusted in-memory map stays bound to its capture. Retaining this view
+/// pins no member slot: old bytes are read only from immutable pack objects.
+#[derive(Clone)]
+pub struct PackedVolume {
+    cut: Arc<Cut>,
+    rows: BTreeMap<u64, PackedFrame>,
+    store: Arc<PackDirectory>,
+}
+impl PackedVolume {
+    pub(super) fn read_matching(
+        &self,
+        ord: u64,
+        expected: &FrameRef,
+    ) -> Option<Result<Vec<u8>, Error>> {
+        self.rows
+            .get(&ord)
+            .filter(|p| &p.frame == expected)
+            .map(|p| self.store.read(p))
+    }
+    pub fn stamp(&self) -> RootStamp {
+        self.cut.root
+    }
+    pub fn capacity(&self) -> u64 {
+        self.cut.capacity
+    }
+    pub fn placements(&self) -> impl ExactSizeIterator<Item = (u64, PackedFrame)> + '_ {
+        self.rows.iter().map(|(q, p)| (*q, p.clone()))
+    }
+    pub fn read(&self, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
+        read_data(self.capacity(), offset, len, |q| {
+            self.rows.get(&q).map(|p| self.store.read(p)).transpose()
+        })
+    }
+}
+impl AttachedVolume {
+    pub(crate) fn pack_current_root(&self) -> Result<RootStamp, Error> {
+        self.owner.member.require_writer()?;
+        self.owner
+            .member
+            .head
+            .map(|(stamp, _)| stamp)
+            .ok_or(Error::NoPublishedRoot)
+    }
+    /// Publish an auxiliary placement only inside this owner. The root and
+    /// sole durable recovery path remain local. Every read rechecks its row.
+    pub fn install_pack_copy(&mut self, copy: PackedVolume) -> Result<(), Error> {
+        copy.cut.check(self)?;
+        self.packed = Some(copy);
+        Ok(())
+    }
+    pub fn packed_root(&self) -> Option<RootStamp> {
+        self.packed.as_ref().map(PackedVolume::stamp)
+    }
+    pub fn mapped_pack_frames(&self) -> usize {
+        self.packed.as_ref().map_or(0, |p| p.rows.len())
+    }
+    pub fn pack_read_counts(&self) -> (u64, u64) {
+        self.pack_reads
+    }
+    /// Capture the reachable effective data rows, never the entire sparse
+    /// address space. The volume and private-map leaf profiles bound row count.
+    pub fn plan_pack_copy(&self, destination: Arc<PackDirectory>) -> Result<VolumePackPlan, Error> {
+        // Only the confirmed head of this still-unfenced writer can supply
+        // a cut. A copy does not sync, walk or publish the member on a tick.
+        let root = self.pack_current_root()?;
+        let v = mount_selection::volume(&self.owner.catalog, self.id)?;
+        let rows = v.chunks.iter().map(|(q, p)| (*q, *p)).collect();
+        let cut = Arc::new(Cut {
+            owner: self.owner.member.incarnation(),
+            root,
+            id: self.id,
+            pool: self.owner.member.reader().identity.pool,
+            capacity: self.capacity,
+        });
+        Ok(VolumePackPlan {
+            cut,
+            rows,
+            done: vec![],
+            destination,
+        })
+    }
+}
+impl VolumePackPlan {
+    /// At most one target pack, or fewer frames when the caller's budget is
+    /// smaller. A zero budget makes no progress. The previous map is an input
+    /// for repacking only: a row must still match the live manifest exactly.
+    pub fn stage(
+        &self,
+        v: &mut AttachedVolume,
+        target: PackTarget,
+        limit: usize,
+        previous: Option<&PackedVolume>,
+    ) -> Result<Option<PackBatch>, Error> {
+        self.cut.check(v)?;
+        let start = self.done.len();
+        let count = (self.rows.len() - start).min(target.frames()).min(limit);
+        if count == 0 {
+            return Ok(None);
+        }
+        let mut frames = Vec::with_capacity(count);
+        for (q, p) in &self.rows[start..start + count] {
+            let old = previous
+                .filter(|c| c.cut.pool == self.cut.pool && c.cut.id == self.cut.id)
+                .and_then(|c| {
+                    c.rows
+                        .get(q)
+                        .filter(|old| old.frame == p.frame)
+                        .map(|old| (c, old))
+                });
+            let raw = if let Some((c, old)) = old {
+                c.store.read_raw(old)?
+            } else {
+                v.owner
+                    .member
+                    .reader()
+                    .read_raw_frame(p)
+                    .inspect_err(|_| v.owner.member.fence())?
+            };
+            frames.push((p.frame, raw));
+        }
+        Ok(Some(PackBatch {
+            cut: self.cut.clone(),
+            start,
+            frames,
+            destination: self.destination.clone(),
+            target,
+        }))
+    }
+    pub fn accept(&mut self, v: &AttachedVolume, receipt: PackReceipt) -> Result<(), Error> {
+        self.cut.check(v)?;
+        if !Arc::ptr_eq(&self.cut, &receipt.cut) || receipt.start != self.done.len() {
+            return Err(Error::StalePackCopy);
+        }
+        self.done.extend(receipt.places);
+        Ok(())
+    }
+    pub fn finish(self, v: &AttachedVolume) -> Result<PackedVolume, Error> {
+        self.cut.check(v)?;
+        if self.done.len() != self.rows.len() {
+            return Err(Error::InvalidPack);
+        }
+        Ok(PackedVolume {
+            cut: self.cut,
+            rows: self
+                .rows
+                .into_iter()
+                .map(|(q, _)| q)
+                .zip(self.done)
+                .collect(),
+            store: self.destination,
+        })
+    }
+}

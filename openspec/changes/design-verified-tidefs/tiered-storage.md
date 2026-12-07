@@ -58,3 +58,30 @@ Host FUSE and ublk, and guest virtiofs and vhost-user-blk, can share a userspace
 Start with **one non-evicting copy and verified readback**, not a cloud disk. Write and sync through a real local carrier, copy packed frames to a named endpoint, read them back by committed identity, then unplug the endpoint and reopen the pool locally. Repeat with a lost finalization reply, a truncated or corrupt range response, and an overwrite during the move. None may produce a verified placement for the wrong bytes. Report resident bytes, verified remote bytes, pending/failed moves and last error separately in `tidefsctl`; do not add a bucket's nominal capacity to guaranteed free space. Compare request counts, transfer and retrieval costs, and cold-read latency for isolated 4 KiB reads and sequential reads at different pack sizes. Repeat the same tests on a second S3-like implementation before claiming portability; a missing capability must select a safe fallback or refuse the role.
 
 Before permitting eviction, decide whether any profile may require remote reads at import, how long reads may wait for restore, and what copy must survive endpoint or credential loss. Specify the versioned placement encoding and how an old reader refuses it. Then test a real cold miss, reopen with empty caches, crash on both sides of placement publication, snapshot pinning during garbage collection and, for cluster admission, stale-owner takeover. Until those pass, remote bytes are an additional copy, not a basis for a stronger client acknowledgment.
+
+### Local auxiliary copy on a canonical ublk writer
+
+`block attach --canonical-member … --pack-copy-dir DIR --pack-bytes N` starts
+one copy job on the attached writer. `--pack-follow` refreshes the map after
+changes and retires superseded objects during the attachment. `N` includes the
+4 KiB header and is a multiple of 4 KiB from 8 KiB through 16 MiB. Use an
+existing private directory on admitted local storage. Without these options the
+writer needs no pack directory or worker. A clean detach reports verified reads,
+local fallbacks, retirements and the job error, if any.
+
+The job takes data rows from the writer's confirmed catalog. It seals one pack
+outside the writer lock and presents a receipt; only the same writer incarnation,
+volume and root can install it. `PackLayout.v` emits that guard. The regular read
+path still checks both tip copies, the catalog and manifest. Each pack row must
+match the selected frame reference and pass frame verification, or the reader
+uses the member. A missing mapped frame is not a hole. Neither sealing nor
+unlinking changes the member root, grants a free member slot or satisfies a flush.
+
+Only the last in-process pin on an object created by this directory session can
+queue its inode for retirement. `PackRetire.v` emits the inode, link count, size
+and header checks. Space is reported retired only after unlink and directory
+sync. This assumes exclusive directory custody, cooperating flock users, stable
+open-file identity and ordinary local filesystem sync semantics. After process
+loss, leftover files are not adopted or deleted. These auxiliary objects are
+write-once by TideFS, not kernel-enforced seals. This path does not implement
+cold eviction, durable pack roots, member-space reuse, or cluster authority.

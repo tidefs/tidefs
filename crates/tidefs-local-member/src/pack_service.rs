@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! One opt-in auxiliary copy. Stage source frames on the foreground owner,
+//! then release it for all destination writes, syncs and full readback.
+use crate::{AttachedVolume, Error, BLOCK};
+use std::{
+    sync::{Arc, Mutex},
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+use tidefs_background_scheduler::{
+    BackgroundScheduler, BackgroundService, ServiceBudget, ServiceError, ServicePriority,
+    TickReport,
+};
+const INTERVAL: Duration = Duration::from_millis(25);
+use crate::{PackDirectory, PackTarget, VolumePackPlan};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Weak,
+};
+#[derive(Default, Debug, Clone)]
+pub struct PackProgress {
+    pub verified_frames: u64,
+    pub sealed_packs: u64,
+    pub retired_packs: u64,
+    pub retired_bytes: u64,
+    pub refused_retirements: u64,
+    pub stale_passes: u64,
+    pub installed: bool,
+    pub error: Option<String>,
+}
+pub struct PackWorker {
+    stop: Arc<AtomicBool>,
+    progress: Arc<Mutex<PackProgress>>,
+    thread: Option<JoinHandle<()>>,
+    pid: u32,
+}
+impl PackWorker {
+    pub fn finish(mut self) -> Result<PackProgress, Error> {
+        if self.pid != std::process::id() {
+            return Err(Error::WriterFenced);
+        }
+        self.stop.store(true, Ordering::Release);
+        if let Some(h) = self.thread.take() {
+            h.join().map_err(|_| Error::WriterFenced)?;
+        }
+        self.progress()
+    }
+    pub fn progress(&self) -> Result<PackProgress, Error> {
+        if self.pid != std::process::id() {
+            return Err(Error::WriterFenced);
+        }
+        Ok(self
+            .progress
+            .lock()
+            .map_err(|_| Error::WriterFenced)?
+            .clone())
+    }
+}
+impl Drop for PackWorker {
+    fn drop(&mut self) {
+        if self.pid == std::process::id() {
+            self.stop.store(true, Ordering::Release);
+            if let Some(h) = self.thread.take() {
+                let _ = h.join();
+            }
+        }
+    }
+}
+struct CopyService {
+    owner: Weak<Mutex<AttachedVolume>>,
+    store: Arc<PackDirectory>,
+    follow: bool,
+    plan: Option<VolumePackPlan>,
+    target: PackTarget,
+    stop: Arc<AtomicBool>,
+    progress: Arc<Mutex<PackProgress>>,
+}
+impl CopyService {
+    fn step(&mut self, limit: usize) -> Result<TickReport, Error> {
+        let shared = self.owner.upgrade().ok_or(Error::WriterFenced)?;
+        let mut r = TickReport::default();
+        if limit == 0 {
+            r.has_more = true;
+            return Ok(r);
+        }
+        if self.follow {
+            // Inspect at most one retirement or stage one pack per tick. Do not
+            // produce another candidate while the retire queue is making progress.
+            let retired = self.store.retire_one()?;
+            if retired != crate::PackRetirement::Idle {
+                let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
+                match retired {
+                    crate::PackRetirement::Unlinked { bytes } => {
+                        p.retired_packs += 1;
+                        p.retired_bytes += bytes;
+                    }
+                    crate::PackRetirement::Refused => p.refused_retirements += 1,
+                    _ => (),
+                };
+                r.items_consumed = 1;
+                r.bytes_consumed = BLOCK;
+                r.has_more = true;
+                return Ok(r);
+            }
+            if self.plan.is_none() {
+                let o = shared.lock().map_err(|_| Error::WriterFenced)?;
+                if self.stop.load(Ordering::Acquire) {
+                    return Err(Error::WriterFenced);
+                }
+                let current = o.pack_current_root()?;
+                if o.packed_root() == Some(current) {
+                    return Ok(r);
+                }
+                self.plan = Some(o.plan_pack_copy(self.store.clone())?);
+            }
+        }
+        let plan = self.plan.as_mut().ok_or(Error::StalePackCopy)?;
+        let batch = {
+            let mut o = shared.lock().map_err(|_| Error::WriterFenced)?;
+            if self.stop.load(Ordering::Acquire) {
+                return Err(Error::WriterFenced);
+            }
+            plan.stage(&mut o, self.target, limit, None)?
+        };
+        if let Some(b) = batch {
+            let count = b.len() as u64;
+            let receipt = b.seal()?;
+            let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
+            p.sealed_packs += 1;
+            p.verified_frames += count;
+            drop(p);
+            let o = shared.lock().map_err(|_| Error::WriterFenced)?;
+            if self.stop.load(Ordering::Acquire) {
+                return Err(Error::WriterFenced);
+            }
+            plan.accept(&o, receipt)?;
+            r.processed = count;
+            r.items_consumed = count;
+            r.bytes_consumed = (3 * count + 2) * BLOCK;
+            r.has_more = true;
+        } else {
+            let mut o = shared.lock().map_err(|_| Error::WriterFenced)?;
+            if self.stop.load(Ordering::Acquire) {
+                return Err(Error::WriterFenced);
+            }
+            let copy = self.plan.take().ok_or(Error::StalePackCopy)?.finish(&o)?;
+            o.install_pack_copy(copy)?;
+            self.progress
+                .lock()
+                .map_err(|_| Error::WriterFenced)?
+                .installed = true;
+            if !self.follow {
+                self.stop.store(true, Ordering::Release);
+            }
+        }
+        Ok(r)
+    }
+}
+impl BackgroundService for CopyService {
+    fn name(&self) -> &'static str {
+        "canonical-volume-pack-copy"
+    }
+    fn priority(&self) -> ServicePriority {
+        ServicePriority::BestEffort
+    }
+    fn has_work(&self) -> bool {
+        !self.stop.load(Ordering::Acquire)
+    }
+    fn tick(&mut self, b: &ServiceBudget) -> Result<TickReport, ServiceError> {
+        let mut n = self.target.frames() as u64;
+        if b.max_bytes != 0 {
+            n = n.min((b.max_bytes / BLOCK).saturating_sub(2) / 3)
+        }
+        if b.max_items != 0 {
+            n = n.min(b.max_items)
+        }
+        let tick = self.step(n as usize);
+        if self.follow && matches!(tick, Err(Error::StalePackCopy)) {
+            self.plan = None;
+            if let Ok(mut p) = self.progress.lock() {
+                p.stale_passes += 1;
+            }
+            return Ok(TickReport {
+                has_more: true,
+                ..Default::default()
+            });
+        }
+        // An owner-requested shutdown is not a storage failure.
+        if self.stop.load(Ordering::Acquire) && matches!(tick, Err(Error::WriterFenced)) {
+            return Ok(TickReport::default());
+        }
+        tick.map_err(|e| {
+            if let Ok(mut p) = self.progress.lock() {
+                p.error = Some(e.to_string())
+            }
+            self.stop.store(true, Ordering::Release);
+            ServiceError::Internal {
+                service: self.name(),
+                message: "auxiliary pack copy not installed",
+            }
+        })
+    }
+}
+impl PackWorker {
+    /// One worker on the serialized volume already serving the export. It
+    /// owns no member descriptor, root publisher or member allocation budget.
+    pub fn start(
+        owner: &Arc<Mutex<AttachedVolume>>,
+        store: Arc<PackDirectory>,
+        target: PackTarget,
+        follow: bool,
+    ) -> Result<Self, Error> {
+        let plan = owner
+            .lock()
+            .map_err(|_| Error::WriterFenced)?
+            .plan_pack_copy(store.clone())?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(Mutex::new(PackProgress::default()));
+        let svc = CopyService {
+            owner: Arc::downgrade(owner),
+            plan: Some(plan),
+            store,
+            follow,
+            target,
+            stop: stop.clone(),
+            progress: progress.clone(),
+        };
+        let end = stop.clone();
+        let frames = target.frames() as u64;
+        let h = thread::Builder::new()
+            .name("tidefs-pack-copy".into())
+            .spawn(move || {
+                let mut scheduler = BackgroundScheduler::new(ServiceBudget {
+                    max_items: frames,
+                    max_bytes: (3 * frames + 2) * BLOCK,
+                    max_ms: 0,
+                });
+                scheduler.register(Box::new(svc));
+                while !end.load(Ordering::Acquire) {
+                    scheduler.run_cycle();
+                    if !end.load(Ordering::Acquire) {
+                        thread::sleep(INTERVAL)
+                    }
+                }
+            })?;
+        Ok(PackWorker {
+            stop,
+            progress,
+            thread: Some(h),
+            pid: std::process::id(),
+        })
+    }
+}
