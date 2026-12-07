@@ -13,6 +13,9 @@ const FILESYSTEM_NAMESPACE: [&str; 7] = [
     "objects.inodes", "objects.directories", "objects.files", "objects.symlinks",
     "objects.snapshots", "state.next_inode", "state.generation",
 ];
+const FILESYSTEM_LEDGER: [&str; 5] = [
+    "space.logical_used", "space.accounted_physical", "space.reserved", "space.orphans", "space.snapshot_pinned",
+];
 const POOL_TOPOLOGY: [&str; 5] = [
     "state.health", "state.readonly", "members.expected", "members.present", "members.missing",
 ];
@@ -27,7 +30,7 @@ pub fn known_pool_property(name: &str) -> bool {
 
 pub fn known_dataset_property(name: &str) -> bool {
     matches!(name, "identity.guid" | "sync.guarantee")
-        || FILESYSTEM_CAPACITY.contains(&name) || FILESYSTEM_NAMESPACE.contains(&name)
+        || FILESYSTEM_CAPACITY.contains(&name) || FILESYSTEM_NAMESPACE.contains(&name) || FILESYSTEM_LEDGER.contains(&name)
         || VOLUME_GEOMETRY.contains(&name)
         || tidefs_dataset_properties::build_registry().iter().any(|def| def.name.as_str() == name)
 }
@@ -159,14 +162,8 @@ fn render_property_table(mut rows: Vec<PropertyRow>, units: ByteUnits) -> String
 impl PoolDatasetOwner {
     pub fn operator_dataset_properties(&mut self, path: &str, selector: &str, live: bool) -> Result<PropertyRows, String> {
         use PropertyType::Size;
-        let catalog = self.dataset_catalog();
-        let id = catalog.lookup(path).map_err(|error| error.to_string())?;
-        let kind = catalog.dataset_type(path).map_err(|error| error.to_string())?;
-        let effective = catalog.get_properties_with_inheritance(path).map_err(|error| error.to_string())?;
-        let mut rows = PropertyRows::configured(selector, &tidefs_dataset_properties::build_registry(), &effective);
         let source = if live { "live-owner" } else { "offline-root" };
-        rows.measured(selector, "identity.guid", PropertyType::String, Some(PropertyValue::String(id.to_string())), source);
-        rows.measured(selector, "sync.guarantee", PropertyType::String, catalog.sync_guarantee(path).ok().map(|s| PropertyValue::String(s.to_string())), source);
+        let (mut rows, id, kind) = dataset_metadata(self.pool_runtime(), path, selector, source)?;
         if kind == DatasetType::Filesystem {
             let names = FILESYSTEM_CAPACITY;
             if names.iter().any(|name| PropertyRows::wants(selector, name)) {
@@ -193,63 +190,103 @@ impl PoolDatasetOwner {
                     rows.measured(selector, name, PropertyType::U64, value.map(PropertyValue::U64), source);
                 }
             }
-        } else if kind == DatasetType::Volume {
-            let names = VOLUME_GEOMETRY;
-            if names.iter().any(|name| PropertyRows::wants(selector, name)) {
-                let volume = self.open_pool_volume(path).ok();
-                let geometry = volume.as_ref().map(|volume| volume.geometry());
-                rows.measured(selector, names[0], Size, geometry.map(|v| PropertyValue::Size(v.capacity_bytes)), source);
-                rows.measured(selector, names[1], Size, geometry.map(|v| PropertyValue::Size(v.block_size_bytes.into())), source);
+            if FILESYSTEM_LEDGER.iter().any(|name| PropertyRows::wants(selector, name)) {
+                let counters = (live && self.filesystem_is_attached(id)).then(|| {
+                    let previous = self.mounted_dataset_id();
+                    self.select_attached_filesystem(*id.as_bytes());
+                    let counters = self.space_counters();
+                    self.select_attached_filesystem(previous);
+                    counters
+                });
+                let values = [
+                    counters.map(|v| v.logical_used_bytes), counters.map(|v| v.physical_used_bytes),
+                    counters.map(|v| v.reserved_bytes), counters.map(|v| v.orphan_bytes),
+                    counters.map(|v| v.pinned_snapshot_bytes),
+                ];
+                for (name, value) in FILESYSTEM_LEDGER.into_iter().zip(values) {
+                    rows.measured(selector, name, Size, value.map(PropertyValue::Size), "dataset-accounting");
+                }
             }
         }
         Ok(rows)
     }
 
     pub fn operator_pool_properties(&self, selector: &str, live: bool) -> PropertyRows {
-        let mut rows = PropertyRows::configured(selector, &tidefs_dataset_properties::build_pool_registry(), self.pool_properties());
-        let source = if live { "live-owner" } else { "offline-root" };
-        let names = POOL_CAPACITY;
-        if names.iter().any(|name| PropertyRows::wants(selector, name)) {
-            let capacity = self.pool_runtime().physical_capacity().ok();
-            rows.measured(selector, names[0], PropertyType::Size, capacity.map(|v| PropertyValue::Size(v.total_bytes)), source);
-            rows.measured(selector, names[1], PropertyType::Size, capacity.map(|v| PropertyValue::Size(v.used_bytes)), source);
-            rows.measured(selector, names[2], PropertyType::Size, capacity.map(|v| PropertyValue::Size(v.available_bytes)), source);
-            rows.measured(selector, names[3], PropertyType::U64, capacity.map(|v| PropertyValue::U64(v.object_count)), source);
-        }
-        let runtime = self.pool_runtime();
-        let pool = runtime.pool();
-        rows.measured(selector, "state.generation", PropertyType::U64, Some(PropertyValue::U64(runtime.generation())), source);
-        if POOL_TOPOLOGY.iter().any(|name| PropertyRows::wants(selector, name)) {
-            let topology = pool.topology_status();
-            for (name, ty, value) in [
-                (POOL_TOPOLOGY[0], PropertyType::String, PropertyValue::String(format!("{:?}", topology.health))),
-                (POOL_TOPOLOGY[1], PropertyType::Bool, PropertyValue::Bool(topology.read_only)),
-                (POOL_TOPOLOGY[2], PropertyType::U64, PropertyValue::U64(topology.expected_members.into())),
-                (POOL_TOPOLOGY[3], PropertyType::U64, PropertyValue::U64(topology.present_members.into())),
-                (POOL_TOPOLOGY[4], PropertyType::U64, PropertyValue::U64(topology.missing_members.into())),
-            ] {
-                rows.measured(selector, name, ty, Some(value), source);
-            }
-        }
-        if POOL_IO.iter().any(|name| PropertyRows::wants(selector, name)) {
-            let stats = live.then(|| pool.stats());
-            let stats = stats.as_ref();
-            let values = [
-                stats.map(|v| v.total_read_ops),
-                stats.map(|v| v.total_write_ops),
-                stats.map(|v| v.total_delete_ops),
-                stats.map(|v| v.per_device.iter().map(|device| device.segment_count as u64).sum()),
-            ];
-            for (name, value) in POOL_IO.into_iter().zip(values) {
-                rows.measured(selector, name, PropertyType::U64, value.map(PropertyValue::U64), "live-member");
-            }
-        }
-        if COMPRESSION_IO.iter().any(|name| PropertyRows::wants(selector, name)) {
-            let values = live.then(|| self.pool_runtime().pool().compression_io_bytes()).flatten();
-            add_compression(&mut rows, selector, values);
-        }
-        rows
+        pool_properties(self.pool_runtime(), selector, live)
     }
+}
+
+fn dataset_metadata(
+    runtime: &tidefs_pool_runtime::PoolRuntime,
+    path: &str,
+    selector: &str,
+    source: &str,
+) -> Result<(PropertyRows, crate::DatasetId, DatasetType), String> {
+    let catalog = runtime.dataset_catalog();
+    let id = catalog.lookup(path).map_err(|error| error.to_string())?;
+    let kind = catalog.dataset_type(path).map_err(|error| error.to_string())?;
+    let effective = catalog.get_properties_with_inheritance(path).map_err(|error| error.to_string())?;
+    let mut rows = PropertyRows::configured(selector, &tidefs_dataset_properties::build_registry(), &effective);
+    rows.measured(selector, "identity.guid", PropertyType::String, Some(PropertyValue::String(id.to_string())), source);
+    rows.measured(selector, "sync.guarantee", PropertyType::String, catalog.sync_guarantee(path).ok().map(|s| PropertyValue::String(s.to_string())), source);
+    if kind == DatasetType::Volume && VOLUME_GEOMETRY.iter().any(|name| PropertyRows::wants(selector, name)) {
+        let geometry = runtime.open_volume(path).ok().map(|volume| volume.geometry());
+        rows.measured(selector, VOLUME_GEOMETRY[0], PropertyType::Size, geometry.map(|v| PropertyValue::Size(v.capacity_bytes)), source);
+        rows.measured(selector, VOLUME_GEOMETRY[1], PropertyType::Size, geometry.map(|v| PropertyValue::Size(v.block_size_bytes.into())), source);
+    }
+    Ok((rows, id, kind))
+}
+
+pub fn volume_properties(runtime: &tidefs_pool_runtime::PoolRuntime, path: &str, selector: &str) -> Result<PropertyRows, String> {
+    if runtime.dataset_catalog().dataset_type(path).map_err(|error| error.to_string())? != DatasetType::Volume {
+        return Err(format!("'{path}' is not a volume"));
+    }
+    dataset_metadata(runtime, path, selector, "live-owner").map(|(rows, _, _)| rows)
+}
+
+pub fn pool_properties(runtime: &tidefs_pool_runtime::PoolRuntime, selector: &str, live: bool) -> PropertyRows {
+    let mut rows = PropertyRows::configured(selector, &tidefs_dataset_properties::build_pool_registry(), runtime.pool_properties());
+    let source = if live { "live-owner" } else { "offline-root" };
+    let names = POOL_CAPACITY;
+    if names.iter().any(|name| PropertyRows::wants(selector, name)) {
+        let capacity = runtime.physical_capacity().ok();
+        rows.measured(selector, names[0], PropertyType::Size, capacity.map(|v| PropertyValue::Size(v.total_bytes)), source);
+        rows.measured(selector, names[1], PropertyType::Size, capacity.map(|v| PropertyValue::Size(v.used_bytes)), source);
+        rows.measured(selector, names[2], PropertyType::Size, capacity.map(|v| PropertyValue::Size(v.available_bytes)), source);
+        rows.measured(selector, names[3], PropertyType::U64, capacity.map(|v| PropertyValue::U64(v.object_count)), source);
+    }
+    let pool = runtime.pool();
+    rows.measured(selector, "state.generation", PropertyType::U64, Some(PropertyValue::U64(runtime.generation())), source);
+    if POOL_TOPOLOGY.iter().any(|name| PropertyRows::wants(selector, name)) {
+        let topology = pool.topology_status();
+        for (name, ty, value) in [
+            (POOL_TOPOLOGY[0], PropertyType::String, PropertyValue::String(format!("{:?}", topology.health))),
+            (POOL_TOPOLOGY[1], PropertyType::Bool, PropertyValue::Bool(topology.read_only)),
+            (POOL_TOPOLOGY[2], PropertyType::U64, PropertyValue::U64(topology.expected_members.into())),
+            (POOL_TOPOLOGY[3], PropertyType::U64, PropertyValue::U64(topology.present_members.into())),
+            (POOL_TOPOLOGY[4], PropertyType::U64, PropertyValue::U64(topology.missing_members.into())),
+        ] {
+            rows.measured(selector, name, ty, Some(value), source);
+        }
+    }
+    if POOL_IO.iter().any(|name| PropertyRows::wants(selector, name)) {
+        let stats = live.then(|| pool.stats());
+        let stats = stats.as_ref();
+        let values = [
+            stats.map(|v| v.total_read_ops),
+            stats.map(|v| v.total_write_ops),
+            stats.map(|v| v.total_delete_ops),
+            stats.map(|v| v.per_device.iter().map(|device| device.segment_count as u64).sum()),
+        ];
+        for (name, value) in POOL_IO.into_iter().zip(values) {
+            rows.measured(selector, name, PropertyType::U64, value.map(PropertyValue::U64), "live-member");
+        }
+    }
+    if COMPRESSION_IO.iter().any(|name| PropertyRows::wants(selector, name)) {
+        let values = live.then(|| pool.compression_io_bytes()).flatten();
+        add_compression(&mut rows, selector, values);
+    }
+    rows
 }
 
 pub fn device_report(

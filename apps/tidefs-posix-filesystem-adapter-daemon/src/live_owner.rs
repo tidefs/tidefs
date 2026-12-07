@@ -1135,14 +1135,13 @@ fn dispatch_request(
         | LivePoolAdminCommand::PerformanceAdmissionSnapshot => {
             delegate_admin_request(&request, admin)
         }
-        LivePoolAdminCommand::DeviceGet | LivePoolAdminCommand::SnapshotGet => match admin {
+        LivePoolAdminCommand::PoolGet | LivePoolAdminCommand::PoolListProps
+        | LivePoolAdminCommand::DeviceGet | LivePoolAdminCommand::SnapshotGet => match admin {
             LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner.handle_live_pool_owner_admin_request(&request),
             #[cfg(feature = "block-volume")]
             LiveOwnerAdmin::StandaloneBlock { .. } => delegate_admin_request(&request, admin),
         },
-        LivePoolAdminCommand::PoolGet
-        | LivePoolAdminCommand::PoolSet
-        | LivePoolAdminCommand::PoolListProps
+        LivePoolAdminCommand::PoolSet
         | LivePoolAdminCommand::PoolIntegrityCheck
         | LivePoolAdminCommand::PoolScrub
         | LivePoolAdminCommand::DeviceStatus
@@ -1913,6 +1912,54 @@ fn standalone_block_admin_request(
         }
     }
     match request.command {
+        LivePoolAdminCommand::PoolGet | LivePoolAdminCommand::PoolListProps => {
+            use tidefs_local_filesystem::operator_properties::pool_properties;
+            if request.command == LivePoolAdminCommand::PoolListProps {
+                let family = match request_arg_str(&request.args, "family") {
+                    Ok(family) => family,
+                    Err(error) => return live_admin_typed_error(error),
+                };
+                return pool_properties(&runtime, "all", true).list("pool list-props", family, units);
+            }
+            let property = match required_request_arg_str(&request.args, "property") {
+                Ok(property) => property,
+                Err(error) => return live_admin_typed_error(error),
+            };
+            pool_properties(&runtime, property, true).render(&request.pool, &request.pool, "pool", property, wants_json, units)
+        }
+        LivePoolAdminCommand::DatasetGet | LivePoolAdminCommand::DatasetListProps => {
+            let (path, kind) = match (
+                required_request_arg_str(&request.args, "name"),
+                required_request_arg_str(&request.args, "type"),
+            ) {
+                (Ok(path), Ok(kind)) => (path, kind),
+                (Err(error), _) | (_, Err(error)) => return live_admin_typed_error(error),
+            };
+            if kind != "volume" {
+                return LivePoolAdminResponse::error(1, format!("standalone block owner serves volumes, not {kind} objects"));
+            }
+            let listing = request.command == LivePoolAdminCommand::DatasetListProps;
+            let selector = if listing { "all" } else {
+                match required_request_arg_str(&request.args, "property") {
+                    Ok(property) => property,
+                    Err(error) => return live_admin_typed_error(error),
+                }
+            };
+            let rows = match tidefs_local_filesystem::operator_properties::volume_properties(&runtime, path, selector) {
+                Ok(rows) => rows,
+                Err(error) => return LivePoolAdminResponse::error(1, error),
+            };
+            if listing {
+                let family = match request_arg_str(&request.args, "family") {
+                    Ok(family) => family,
+                    Err(error) => return live_admin_typed_error(error),
+                };
+                rows.list("volume list-props", family, units)
+            } else {
+                rows.render(&request.pool, path, kind, selector, wants_json, units)
+            }
+        }
+
         LivePoolAdminCommand::SnapshotGet => {
             let (target, property) = match (
                 required_request_arg_str(&request.args, "target"),
@@ -3421,6 +3468,27 @@ mod tests {
             )
             .unwrap();
         let runtime = Arc::new(Mutex::new(runtime));
+
+        let mut property = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetGet, "tank");
+        property.output = LivePoolAdminOutput::MachineJson;
+        property.args = LivePoolAdminArgs([
+            ("name".into(), LivePoolAdminArg::String("vol".into())),
+            ("type".into(), LivePoolAdminArg::String("volume".into())),
+            ("property".into(), LivePoolAdminArg::String("space.capacity".into())),
+        ].into_iter().collect());
+        let response = standalone_block_admin_request(&property, &runtime);
+        let LivePoolAdminResponseBody::MachineJson(value) = response.body else {
+            panic!("expected a volume property response: {response:?}");
+        };
+        let value: serde_json::Value = serde_json::from_str(&value).unwrap();
+        assert_eq!(value["value"], 4 * 1024 * 1024);
+        assert_eq!(value["readonly"], true);
+        property.args.0.insert("name".into(), LivePoolAdminArg::String("fs".into()));
+        assert_eq!(standalone_block_admin_request(&property, &runtime).exit_code, 1);
+        property.command = LivePoolAdminCommand::PoolGet;
+        property.args.0.remove("name");
+        property.args.0.remove("type");
+        assert_eq!(standalone_block_admin_request(&property, &runtime).exit_code, 0);
 
         let mut filesystem_resize =
             LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetResize, "tank");

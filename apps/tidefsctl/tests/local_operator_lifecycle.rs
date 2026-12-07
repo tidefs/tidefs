@@ -173,6 +173,10 @@ fn get_all_projects_configured_and_read_only_properties() {
     assert_eq!(row(&child, "objects.files")["value"], 1);
     assert_eq!(row(&child, "objects.directories")["value"], 2);
     assert_eq!(row(&child, "objects.symlinks")["value"], 1);
+    assert_eq!(row(&root, "space.logical_used")["value"], 0);
+    assert_eq!(row(&root, "space.accounted_physical")["source"], "dataset-accounting");
+    let refused = ctl().args(["fs", "set", &pool.name, "space.used=1G"]).output().unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
     let one = json(ctl().args(["fs", "get", &pool.name, "space.used"]));
     for key in ["property", "value", "source", "readonly", "value_type"] {
         assert_eq!(one[key], row(&root, "space.used")[key]);

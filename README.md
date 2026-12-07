@@ -256,6 +256,9 @@ read-only measurements. Replace `all` with a property name (for example,
 `space.used`) to inspect just that value. JSON keeps exact counts and uses
 `null` for unavailable measurements. An unmounted filesystem does not
 borrow usage from the mounted pool root.
+`space.logical_used` and `space.accounted_physical` report the filesystem's
+existing accounting ledger. The latter is not a measurement of current
+compressed bytes on media.
 
 Use `tidefsctl snap get tank/home@backup all` for a committed snapshot's
 source identity and generations. A volume snapshot also reports its captured
