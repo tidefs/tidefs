@@ -569,6 +569,9 @@ bytes, filename and hard-link identity on a fresh read-only mount. A missing
 snapshot and missing root authentication key refused without changing file
 state. This is a local clean-reopen check, not a power-loss qualification.
 
+**Taken — local operator delivery:** align human dataset inventory columns
+across live and offline views, including long names and raw byte counts.
+
 `d2e700ae` defaults human byte sizes to binary units and accepts global
 `--units raw|binary|decimal`. A live FUSE check exercised prefix, middle and
 trailing options, last-option precedence and unchanged JSON byte counts.
