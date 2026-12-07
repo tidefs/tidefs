@@ -12683,6 +12683,108 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_checkpoint_reuses_ranges_for_several_device_capacities() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let id = block_test_identity();
+        let mut options = block_options(raw_span::TARGET);
+        options.sync_on_write = false;
+        let open =
+            || LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id);
+        let mut owner = open().unwrap();
+        let guard = ObjectKey::from_name(b"permanent live guard");
+        owner.put(guard, b"exact live bytes").unwrap();
+        let mut entry =
+            DeadObjectEntry::new(ReclaimObjectKey([0x61; 32]), id.pool_guid, 1, true, 1);
+        let key = dead_object_reclaim_entry_state_key(entry.object_id);
+        owner
+            .put_dead_object_reclaim_entry_state_local(entry)
+            .unwrap();
+        let held = owner.location_of(key).unwrap();
+        let held_bytes = owner.get_at_location(held).unwrap();
+        let mut total = 0;
+        let mut starts = Vec::new();
+        let target = owner.capacity_bytes() * 5;
+        while total < target {
+            let start = owner.current_offset;
+            starts.push(start);
+            let epoch = owner.raw_span.unwrap().epoch();
+            // Working set: one live guard and one current reclaim row, plus
+            // an exact historical witness pinned for the whole run.
+            loop {
+                entry.death_commit_group += 1;
+                owner
+                    .put_dead_object_reclaim_entry_state_local(entry)
+                    .unwrap();
+                if owner.current_offset - start >= 224 * 1024 {
+                    break;
+                }
+            }
+            let appended = owner.current_offset - start;
+            total += appended;
+            owner.sync_data().unwrap();
+            let report = owner.compact_retaining(&[guard], &[held]).unwrap();
+            assert!(report.raw_omitted_reclaim_rows > 500, "{report:?}");
+            assert!(owner.raw_span.unwrap().epoch() > epoch);
+            assert_eq!(owner.get_at_location(held).unwrap(), held_bytes);
+            assert_eq!(owner.version_locations_of(key).len(), 2);
+        }
+        assert!(
+            starts.windows(2).filter(|pair| pair[1] < pair[0]).count() > 5,
+            "{starts:?}"
+        );
+        let required = owner.next_sequence;
+        let offset = owner.current_offset;
+        let stale_key = ObjectKey::from_name(b"old window bytes with the same birth");
+        let payload = b"must not be replayed";
+        let record = RecordHeader {
+            raw_window_epoch: owner.raw_span.unwrap().epoch() - 1,
+            format_version: RECORD_FORMAT_VERSION,
+            kind: RecordKind::Put,
+            sequence: required,
+            key: stale_key,
+            payload_len: payload.len() as u64,
+            payload_checksum: checksum64(payload),
+            compression_algorithm: 0,
+        };
+        let mut header = [0; RECORD_HEADER_LEN];
+        encode_header(&mut header, record);
+        let footer = encode_footer(record);
+        let trailer = encode_integrity_trailer_v2(&build_integrity_trailer_v2(
+            record, &header, payload, &footer,
+        ));
+        drop(owner);
+        let disk = OpenOptions::new().write(true).open(&image).unwrap();
+        disk.write_all_at(
+            &[header.as_slice(), payload, &footer, &trailer].concat(),
+            offset,
+        )
+        .unwrap();
+        disk.sync_all().unwrap();
+        let mut owner = open().unwrap();
+        assert_eq!(owner.next_sequence, required);
+        assert!(owner.location_of(stale_key).is_none());
+        assert_eq!(owner.get_at_location(held).unwrap(), held_bytes);
+        assert_eq!(
+            owner.dead_object_reclaim_queue.entry(&entry.object_id),
+            Some(entry)
+        );
+        assert_eq!(
+            owner.get(guard).unwrap().as_deref(),
+            Some(&b"exact live bytes"[..])
+        );
+        owner
+            .put(ObjectKey::from_name(b"after physical reuse"), b"new touch")
+            .unwrap();
+        owner.sync_data().unwrap();
+        eprintln!(
+            "{total} framed bytes on a {}-byte raw member with {} windows",
+            owner.capacity_bytes(),
+            starts.len()
+        );
+    }
+
+    #[test]
     fn raw_member_frontier_stops_at_stale_record_or_torn_put() {
         let dir = tempdir().unwrap();
         let image = create_block_image(&dir);
