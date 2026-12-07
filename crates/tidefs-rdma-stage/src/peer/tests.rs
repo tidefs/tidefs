@@ -251,7 +251,7 @@ fn frame_admission_precedes_provider_open() {
     let (rows, [(source, _, a), (sink, _, b), (foreign, _, _)]) = readers(dir.path(), &map);
     let pair = rows.read_pair(a, b).unwrap();
     let gids = [route(2).gid, route(1).gid];
-    let never = || -> io::Result<Script> { panic!("provider opened for refused setup") };
+    let never = || -> io::Result<Option<Script>> { panic!("provider opened for refused setup") };
     for (h, configured, ordinal) in [
         (&foreign, gids, 0),
         (&sink, gids, 1),
@@ -282,7 +282,7 @@ fn frame_admission_precedes_provider_open() {
     );
     // Recall races setup after the frame is admitted. No provider work has
     // been posted, so a failed allocation must release this use without a CQE.
-    let fail_open = || -> io::Result<Script> {
+    let fail_open = || -> io::Result<Option<Script>> {
         assert!(
             sink.recall(&recall(b)).unwrap().is_none(),
             "opening without the frame pinned"
@@ -314,7 +314,7 @@ fn full_endpoint_budget_does_not_mask_frame_refusals() {
     let (rows, [(source, _, a), (sink, _, b), (foreign, _, _)]) = readers(dir.path(), &map);
     let pair = rows.read_pair(a, b).unwrap();
     let mut ports: Vec<_> = (0..16)
-        .map(|_| crate::native::Native::for_peer().unwrap())
+        .map(|_| crate::native::Native::try_for_peer().unwrap().unwrap())
         .collect();
     let gids = [ports[0].route().gid; 2];
     let open = |h, ord| Endpoint::open(h, &pair, Role::Source, gids, &map, ord);
@@ -374,7 +374,7 @@ fn exercise(native: bool, close_prepared: bool) {
             bus: bus.clone(),
         };
         let s = Setup::new(
-            || Ok(idle(Role::Source)),
+            || Ok(Some(idle(Role::Source))),
             &a,
             &pair,
             Role::Source,
@@ -384,7 +384,7 @@ fn exercise(native: bool, close_prepared: bool) {
         )
         .unwrap();
         let r = Setup::new(
-            || Ok(idle(Role::Sink)),
+            || Ok(Some(idle(Role::Sink))),
             &b,
             &pair,
             Role::Sink,
@@ -433,7 +433,8 @@ fn exercise(native: bool, close_prepared: bool) {
         {
             // Single-host device qualification only. Discover the local GID
             // independently, never adopt it from the peer's socket bytes.
-            let gid = crate::native::Native::for_peer()
+            let gid = crate::native::Native::try_for_peer()
+                .unwrap()
                 .expect("active native Ethernet provider required (no fallback)")
                 .route()
                 .gid;
@@ -509,7 +510,7 @@ fn exercise(native: bool, close_prepared: bool) {
             bus: bus.clone(),
         };
         let a = Setup::new(
-            || Ok(idle(Role::Source)),
+            || Ok(Some(idle(Role::Source))),
             &a,
             &pair,
             Role::Source,
@@ -526,7 +527,7 @@ fn exercise(native: bool, close_prepared: bool) {
         )
         .unwrap();
         let sink = Setup::new(
-            || Ok(idle(Role::Sink)),
+            || Ok(Some(idle(Role::Sink))),
             &b,
             &pair,
             Role::Sink,

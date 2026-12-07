@@ -184,22 +184,16 @@ impl<'a> DemandPeer<'a, '_> {
     ) -> Result<Option<(PeerFlight<'a>, usize)>, ReceiveError<'a>> {
         self.check(Role::Sink)?;
         let req = selector(ordinal)?;
-        let mut ep = match Endpoint::open_inline(
+        let Some(Endpoint(mut ep)) = Endpoint::try_open_inline(
             self.holder,
             self.pair,
             Role::Sink,
             self.gids,
             self.cache,
             ordinal,
-        ) {
-            Ok(ep) => ep.0,
-            Err(e)
-                if e.get_ref()
-                    .is_some_and(|c| c.is::<crate::native::EndpointBudgetFull>()) =>
-            {
-                return Ok(None)
-            }
-            Err(e) => return Err(e.into()),
+        )?
+        else {
+            return Ok(None);
         };
         let len = ep.pin.0.as_ref().unwrap().expected().payload_len as usize;
         ep.ctx = binding(ep.ctx, req);

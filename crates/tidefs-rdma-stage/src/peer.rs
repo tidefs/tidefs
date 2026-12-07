@@ -269,7 +269,7 @@ struct Setup<'a, P> {
 }
 impl<'a, P: Idle> Setup<'a, P> {
     fn new(
-        open: impl FnOnce() -> io::Result<P>,
+        open: impl FnOnce() -> io::Result<Option<P>>,
         h: &'a Holder,
         pair: &ReadPair,
         role: Role,
@@ -279,16 +279,17 @@ impl<'a, P: Idle> Setup<'a, P> {
     ) -> io::Result<Self> {
         Self::with_frame(open, h, pair, role, gids, |serial| {
             FrameUse::begin(h, serial, map, ordinal)
-        })
+        })?
+        .ok_or_else(|| io::ErrorKind::WouldBlock.into())
     }
     fn with_frame(
-        open: impl FnOnce() -> io::Result<P>,
+        open: impl FnOnce() -> io::Result<Option<P>>,
         h: &'a Holder,
         pair: &ReadPair,
         role: Role,
         gids: [[u8; 16]; 2],
         begin: impl FnOnce(NonZeroU64) -> Result<FrameUse<'a>, CacheReadError>,
-    ) -> io::Result<Self> {
+    ) -> io::Result<Option<Self>> {
         let ((o, local), (_, remote)) = match role {
             Role::Source => (pair.source(), pair.sink()),
             Role::Sink => (pair.sink(), pair.source()),
@@ -305,10 +306,12 @@ impl<'a, P: Idle> Setup<'a, P> {
         }
         // No WR has been posted. Keep the idle pin across provider setup, but
         // do not hold the holder lock while allocating the QP and registering memory.
-        let port = open()?;
+        let Some(port) = open()? else {
+            return Ok(None);
+        };
         let route = port.route();
         Route::decode(route.encode(), gids[0])?;
-        Ok(Self {
+        Ok(Some(Self {
             idle: port,
             pin,
             ctx,
@@ -316,7 +319,7 @@ impl<'a, P: Idle> Setup<'a, P> {
             local: local.clone(),
             remote: remote.clone(),
             gid: gids[1],
-        })
+        }))
     }
     fn sink(
         self,
@@ -421,7 +424,7 @@ impl<'a> Endpoint<'a> {
         ordinal: u64,
     ) -> io::Result<Self> {
         Ok(Self(Setup::new(
-            crate::native::Native::for_peer,
+            crate::native::Native::try_for_peer,
             h,
             pair,
             role,
@@ -440,14 +443,26 @@ impl<'a> Endpoint<'a> {
         cache: &'a tidefs_delegation_rpc::VolumeCache,
         ordinal: u64,
     ) -> io::Result<Self> {
-        Ok(Self(Setup::with_frame(
-            crate::native::Native::for_peer,
+        Self::try_open_inline(h, pair, role, gids, cache, ordinal)?
+            .ok_or_else(|| io::ErrorKind::WouldBlock.into())
+    }
+    fn try_open_inline(
+        h: &'a Holder,
+        pair: &ReadPair,
+        role: Role,
+        gids: [[u8; 16]; 2],
+        cache: &'a tidefs_delegation_rpc::VolumeCache,
+        ordinal: u64,
+    ) -> io::Result<Option<Self>> {
+        Ok(Setup::with_frame(
+            crate::native::Native::try_for_peer,
             h,
             pair,
             role,
             gids,
             |serial| FrameUse::begin_inline(h, serial, cache, ordinal),
-        )?))
+        )?
+        .map(Self))
     }
     pub fn send_cached(self, id: &Identity, socket: TcpStream) -> io::Result<PeerFlight<'a>> {
         let mut frame = [0; FRAME_BYTES];

@@ -22,28 +22,22 @@ unsafe extern "C" {
 // Quarantine consumes budget until process exit. Device failure is not a way
 // to allocate more registered memory or unpin a grant by reconnecting.
 static ENDPOINTS: AtomicUsize = AtomicUsize::new(0);
-// Only refusal by our counter proves that no provider allocation was attempted.
-// A provider or socket can independently report WouldBlock.
-#[derive(Debug)]
-pub(super) struct EndpointBudgetFull;
-impl std::fmt::Display for EndpointBudgetFull {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("local verbs endpoint budget exhausted")
-    }
-}
-impl std::error::Error for EndpointBudgetFull {}
 pub(super) struct Native {
     raw: NonNull<c_void>,
     retained: bool,
     address: Option<peer::Route>,
 }
 impl Native {
-    fn open() -> io::Result<Self> {
-        ENDPOINTS
+    // None is reserved for refusal by our own counter, before entering verbs.
+    fn try_open() -> io::Result<Option<Self>> {
+        if ENDPOINTS
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n < 16).then_some(n + 1)
             })
-            .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, EndpointBudgetFull))?;
+            .is_err()
+        {
+            return Ok(None);
+        }
         let mut p = ptr::null_mut();
         let mut retained = 0;
         // SAFETY: two initialized, writable outputs; C owns the allocation on success.
@@ -54,18 +48,18 @@ impl Native {
             }
             return Err(io::Error::from_raw_os_error(e));
         }
-        Ok(Self {
+        Ok(Some(Self {
             raw: NonNull::new(p).expect("provider returned null stage"),
             retained: false,
             address: None,
-        })
+        }))
     }
 }
 impl Lane<'_> {
     /// Two local endpoints on the first adapter, port 1, GID index 0. No TCP fallback.
     pub fn local_pair() -> io::Result<(Self, Self)> {
-        let a = Native::open()?;
-        let b = Native::open()?;
+        let a = Native::try_open()?.ok_or(io::ErrorKind::WouldBlock)?;
+        let b = Native::try_open()?.ok_or(io::ErrorKind::WouldBlock)?;
         for (s, t) in [(&a, &b), (&b, &a)] {
             // SAFETY: both allocated, distinct and idle; no WR can exist during setup.
             let e = unsafe { tds_pair(s.raw.as_ptr(), t.raw.as_ptr()) };
@@ -141,9 +135,11 @@ impl Drop for Native {
 }
 
 impl Native {
-    pub(super) fn for_peer() -> io::Result<Self> {
+    pub(super) fn try_for_peer() -> io::Result<Option<Self>> {
         use ring::rand::{SecureRandom, SystemRandom};
-        let mut raw = Self::open()?;
+        let Some(mut raw) = Self::try_open()? else {
+            return Ok(None);
+        };
         let mut gid = [0u8; 16];
         // SAFETY: live idle endpoint and exactly sixteen writable bytes.
         let e = unsafe { tds_gid(raw.raw.as_ptr(), gid.as_mut_ptr()) };
@@ -159,7 +155,7 @@ impl Native {
             qpn: raw.qp(),
             psn: u32::from_le_bytes(random) & 0xffffff,
         });
-        Ok(raw)
+        Ok(Some(raw))
     }
 }
 impl peer::Idle for Native {
