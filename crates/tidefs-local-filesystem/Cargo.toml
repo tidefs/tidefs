@@ -113,6 +113,7 @@ full = [
 path = "src/lib.rs"
 
 [dev-dependencies]
+tidefs-pool-runtime = { workspace = true, features = ["root-sync-fault"] }
 tempfile = { workspace = true }
 tidefs-local-object-store = { workspace = true }
 criterion = { workspace = true }
