@@ -99,7 +99,6 @@ pub mod peer_address_registry;
 pub mod peer_eviction;
 pub mod peer_health;
 pub mod peer_join;
-pub mod peer_liveness;
 pub mod peer_unreachable;
 pub mod reconnect_handshake;
 pub mod roster;
