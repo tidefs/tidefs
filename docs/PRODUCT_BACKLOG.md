@@ -1079,8 +1079,14 @@ The canonical voter supplies metadata-only block witnesses (`68661ec94`).
 The Linux TLS test (`0553e6261`) checks the two exact frame digests after
 reopen and refuses wrong grant indices, old roots, foreign leaves, recall,
 and minority reads. Flipping one byte before encoding makes the digest
-check fail. The RDMA source and sink do not consume these witnesses yet.
-The inline fixture is not a fallback for the canonical volume.
+check fail. The canonical source and sink now use those witnesses through the
+existing RDMA lane (`f6464176b`). In one Linux KVM guest with an active RXE port,
+closing the second demand after the first SEND left the destination unchanged.
+A fresh read completed both SENDs and returned the exact 4 KiB block. A warm
+read returned the same bytes with the listener closed (`e70a8591e`). The test
+source read a separate Pool copy at the committed root. This is not an
+installed reader, a cross-kernel peer cut, or physical RNIC coverage. The
+inline fixture is not a fallback for the canonical volume.
 
 **Taken — session nine (within #2719):** bind one aligned canonical block's
 RDMA frame references to the exact live read grant and applied Pool root.
