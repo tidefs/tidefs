@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-// Private nested-VM test only. Stop the real daemon immediately before its
-// first store of the requested root descriptor. Never fake an I/O completion.
+// Private nested-VM test only. Stop the real daemon at the first redo write,
+// optionally making only the descriptor sector durable. Never complete the I/O.
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdio.h>
@@ -12,7 +12,7 @@
 static ssize_t write_at(int fd, const void *buf, size_t count, off64_t offset)
 {
     const char *target = getenv("TIDEFS_TEST_CUT_SEAL");
-    if (target && count == 8192 && offset == strtoll(target, NULL, 10)) {
+    if (target && count > 4096 && offset == strtoll(target, NULL, 10)) {
         char proc[64], path[128];
         snprintf(proc, sizeof(proc), "/proc/self/fd/%d", fd);
         ssize_t len = readlink(proc, path, sizeof(path) - 1);
@@ -25,7 +25,17 @@ static ssize_t write_at(int fd, const void *buf, size_t count, off64_t offset)
                     _exit(88);
                 close(prior);
                 digest[64] = '\0';
-                dprintf(STDERR_FILENO, "POWER-CUT replayable-before %s\n", digest);
+                const char *point = getenv("TIDEFS_TEST_CUT_POINT");
+                if (!point)
+                    _exit(88);
+                if (strcmp(point, "replayable-partial") == 0) {
+                    if (syscall(SYS_pwrite64, fd, buf, 4096, offset) != 4096 ||
+                        fdatasync(fd) != 0)
+                        _exit(88);
+                } else if (strcmp(point, "replayable-before") != 0) {
+                    _exit(88);
+                }
+                dprintf(STDERR_FILENO, "POWER-CUT %s %s\n", point, digest);
                 for (;;)
                     pause();
             }

@@ -19,8 +19,11 @@ use tidefs_local_member::{MemberReader, ReadOnlyVolume, RootExpectation};
 #[ignore = "isolated nested VM created by validation/pack-power/run.py --replayable"]
 fn acknowledged_block_write() {
     let point = std::env::var("TIDEFS_TEST_PACK_POWER").unwrap();
-    assert!(matches!(point.as_str(), "replayable" | "replayable-before"));
-    let preack = point == "replayable-before";
+    assert!(matches!(
+        point.as_str(),
+        "replayable" | "replayable-before" | "replayable-partial"
+    ));
+    let preack = point != "replayable";
     let member = Path::new("/member/replayable");
     let snapshot = [11; 16];
     let old = [0x5a; 4096];
@@ -102,7 +105,7 @@ fn acknowledged_block_write() {
             .unwrap();
     const MEMBER_BYTES: u64 = 8388608;
     let generation = before.generation.get() + 2; // takeover then one write
-    let rel = |g| (3 + 2 * (g % 4)) * 4096;
+    let rel = |g| (3 + 17 * (g % 4)) * 4096;
     let raw = File::open(member).unwrap();
     let exact = |generation| {
         let mut sector = [0; 4096];
@@ -122,6 +125,7 @@ fn acknowledged_block_write() {
         let (server, dev, _) = ublk::wait_for_export(Server(
             export
                 .env("LD_PRELOAD", "/cut-before-seal.so")
+                .env("TIDEFS_TEST_CUT_POINT", &point)
                 .env(
                     "TIDEFS_TEST_CUT_SEAL",
                     (MEMBER_BYTES - LABEL_AREA_BYTES + rel(generation)).to_string(),
