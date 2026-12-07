@@ -38,7 +38,6 @@ pub const BLOCK_VOLUME_RESIZE_FENCE_GATE_OW_301F: &str =
 pub const BLOCK_VOLUME_FILE_IMAGE_BACKING_GATE_OW_301N: &str =
     "OW-301N block-volume file-backed image surface binds block-volume image requests to durable userspace backing files without live ublk";
 
-pub mod boundary;
 mod drain_guard;
 mod epoch_remainder;
 mod file_resize_commit;
