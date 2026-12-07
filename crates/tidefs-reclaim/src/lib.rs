@@ -35,34 +35,19 @@ use std::{
 use tidefs_reclaim_queue_core::DeadObjectReclaimQueue;
 use tidefs_types_reclaim_queue_core::{ObjectKey, ReclaimQueueEntry};
 
-/// Configuration for the reclaim handoff compatibility surface.
+/// Configuration for reclaim handoff batch planning.
 ///
-/// Reclaim no longer owns partial-segment compaction policy. The historical
-/// fields remain so existing callers can be moved gradually, but only
-/// `batch_size` is used to bound deterministic handoff reports. Thresholds,
-/// cooldowns, trigger admission, and merge ordering belong to the compaction
-/// authority decided by `docs/COMPACTION_AUTHORITY.md`.
+/// Compaction owns merge admission and ordering.
 #[derive(Debug, Clone)]
 pub struct ReclaimConfig {
-    /// Historical waste-ratio threshold retained for source compatibility.
-    /// Reclaim does not apply this as compaction admission policy.
-    pub waste_threshold: f64,
     /// Maximum number of partial-live segment handoff records in one batch.
     /// Default: 8.
     pub batch_size: usize,
-    /// Historical cooldown retained for source compatibility. Reclaim does
-    /// not use it to schedule compaction.
-    /// Default: 4.
-    pub cooldown_segments: usize,
 }
 
 impl Default for ReclaimConfig {
     fn default() -> Self {
-        Self {
-            waste_threshold: 0.3,
-            batch_size: 8,
-            cooldown_segments: 4,
-        }
+        Self { batch_size: 8 }
     }
 }
 
@@ -281,7 +266,7 @@ pub fn plan_reclaim_batch(
 ) -> ReclaimPlan {
     let mut candidates: Vec<_> = segments
         .into_iter()
-        .filter(|segment| is_reclaim_candidate(config, segment))
+        .filter(is_reclaim_candidate)
         .map(ReclaimCandidate::from)
         .collect();
 
@@ -299,8 +284,7 @@ pub fn plan_reclaim_batch(
     }
 }
 
-fn is_reclaim_candidate(config: &ReclaimConfig, segment: &ReclaimSegment) -> bool {
-    let _ = config;
+fn is_reclaim_candidate(segment: &ReclaimSegment) -> bool {
     segment.total_bytes() > 0 && segment.live_bytes > 0 && segment.reclaimable_bytes > 0
 }
 
@@ -1759,18 +1743,12 @@ mod tests {
     #[test]
     fn default_config_values() {
         let c = ReclaimConfig::default();
-        assert!((c.waste_threshold - 0.3).abs() < f64::EPSILON);
         assert_eq!(c.batch_size, 8);
-        assert_eq!(c.cooldown_segments, 4);
     }
 
     #[test]
-    fn candidate_plan_ignores_reclaim_threshold_policy() {
-        let config = ReclaimConfig {
-            waste_threshold: 0.5,
-            batch_size: 8,
-            cooldown_segments: 4,
-        };
+    fn candidate_plan_includes_partial_segments_at_different_waste_ratios() {
+        let config = ReclaimConfig { batch_size: 8 };
 
         let plan = plan_reclaim_batch(
             &config,
@@ -1787,11 +1765,7 @@ mod tests {
 
     #[test]
     fn candidate_plan_limits_batch_by_priority() {
-        let config = ReclaimConfig {
-            waste_threshold: 0.0,
-            batch_size: 2,
-            cooldown_segments: 4,
-        };
+        let config = ReclaimConfig { batch_size: 2 };
 
         let plan = plan_reclaim_batch(
             &config,
@@ -1809,11 +1783,7 @@ mod tests {
 
     #[test]
     fn candidate_plan_orders_ties_deterministically() {
-        let config = ReclaimConfig {
-            waste_threshold: 0.25,
-            batch_size: 8,
-            cooldown_segments: 4,
-        };
+        let config = ReclaimConfig { batch_size: 8 };
 
         let plan = plan_reclaim_batch(
             &config,
@@ -1830,11 +1800,7 @@ mod tests {
 
     #[test]
     fn candidate_plan_selects_same_batch_from_permuted_inputs() {
-        let config = ReclaimConfig {
-            waste_threshold: 0.0,
-            batch_size: 4,
-            cooldown_segments: 4,
-        };
+        let config = ReclaimConfig { batch_size: 4 };
 
         let forward = plan_reclaim_batch(
             &config,
@@ -1867,11 +1833,7 @@ mod tests {
 
     #[test]
     fn candidate_plan_reports_only_partial_live_segments() {
-        let config = ReclaimConfig {
-            waste_threshold: 0.0,
-            batch_size: 8,
-            cooldown_segments: 4,
-        };
+        let config = ReclaimConfig { batch_size: 8 };
 
         let plan = plan_reclaim_batch(
             &config,
@@ -1887,25 +1849,8 @@ mod tests {
     }
 
     #[test]
-    fn candidate_plan_includes_threshold_boundary() {
-        let config = ReclaimConfig {
-            waste_threshold: 0.3,
-            batch_size: 8,
-            cooldown_segments: 4,
-        };
-
-        let plan = plan_reclaim_batch(&config, [ReclaimSegment::new(7, 70, 30)]);
-
-        assert_eq!(candidate_ids(&plan), vec![7]);
-    }
-
-    #[test]
     fn candidate_plan_is_empty_when_batch_size_is_zero() {
-        let config = ReclaimConfig {
-            waste_threshold: 0.0,
-            batch_size: 0,
-            cooldown_segments: 4,
-        };
+        let config = ReclaimConfig { batch_size: 0 };
 
         let plan = plan_reclaim_batch(&config, [ReclaimSegment::new(1, 1, 9)]);
 
@@ -1915,16 +1860,8 @@ mod tests {
 
     #[test]
     fn candidate_plan_zero_budget_keeps_candidates_available_for_later_plan() {
-        let zero_budget_config = ReclaimConfig {
-            waste_threshold: 0.0,
-            batch_size: 0,
-            cooldown_segments: 4,
-        };
-        let non_zero_budget_config = ReclaimConfig {
-            waste_threshold: 0.0,
-            batch_size: 3,
-            cooldown_segments: 4,
-        };
+        let zero_budget_config = ReclaimConfig { batch_size: 0 };
+        let non_zero_budget_config = ReclaimConfig { batch_size: 3 };
         let segments = [
             ReclaimSegment::new(40, 90, 10),
             ReclaimSegment::new(10, 10, 90),

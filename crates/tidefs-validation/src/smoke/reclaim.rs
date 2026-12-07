@@ -363,11 +363,7 @@ pub fn run_reclaim_smoke() -> SmokeHarness {
         );
     }
 
-    let config = ReclaimConfig {
-        waste_threshold: 0.25,
-        batch_size: 2,
-        cooldown_segments: 1,
-    };
+    let config = ReclaimConfig { batch_size: 2 };
     let segments = [
         ReclaimSegment::new(1, 80, 20),
         ReclaimSegment::new(2, 25, 75),

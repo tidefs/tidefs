@@ -552,8 +552,8 @@ runs did not qualify physical RNICs or the 1,024-block power-cut workload.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused threshold and cooldown settings
-from reclaim batch planning. Keep the batch-size limit and compaction policy.
+Removed the unused reclaim threshold and cooldown settings. The batch-size
+limit and compaction policy are unchanged.
 
 Removed the retired reclaim scheduler and the unreachable compaction branch
 from directory-backed segment rotation. Space-pressure reporting, reclaim
