@@ -307,8 +307,9 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the two obsolete FUSE fio package
-definitions in `flake.nix`. Keep the direct QEMU runner and sandbox refusals.
+Removed the obsolete FUSE fio package definitions. The supported development
+entry point is `nix run .#fuse-fio-benchmark`, which runs QEMU outside the
+build sandbox.
 
 Removed four unregistered VM runners for readdir pagination, kernel crash
 recovery, pool-device fixture setup, and ublk crash recovery, plus the guest
