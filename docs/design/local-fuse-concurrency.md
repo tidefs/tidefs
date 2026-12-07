@@ -102,6 +102,15 @@ Source entry points:
    publication stay with their authority. The first write preparation slice
    may join pure chunk jobs before publication; that alone does not make the
    write callback asynchronous or qualify the separate primitive lanes.
+   The live owner tracks admitted queue work and bytes, oldest job age and
+   runnable/busy workers per pipeline. Grow primitive workers only when
+   upstream demand and primitive backlog warrant it; shrink after sustained
+   idleness rather than oscillating on each request. Effective limits come
+   from Pool policy and, in a cluster, each node's local budget; node settings
+   may limit that node without changing on-disk placement or peer durability.
+   Report requested and effective limits, active workers and why a lane is
+   throttled. Neither configuration nor live retuning may strand accepted
+   work, admit more pinned bytes than can drain, or bypass a sealed frontier.
 4. **Overlap member I/O with dispatch and CPU preparation.** Start with bounded
    positioned operations and completion notifications (blocking I/O workers
    are a valid first implementation); use native Linux async I/O only if it
