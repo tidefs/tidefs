@@ -13,6 +13,10 @@ authors.workspace = true
 description = "TideFS block-volume adapter daemon for live ublk serving and host/device boundary checks"
 
 [dependencies]
+tidefs-rdma-stage = { path = "../../crates/tidefs-rdma-stage", features = ["verbs"], optional = true }
+tidefs-pool-log = { path = "../../crates/tidefs-pool-log", optional = true }
+tidefs-delegation-rpc = { path = "../../crates/tidefs-delegation-rpc", optional = true }
+tokio = { workspace = true, features = ["rt", "net", "time"], optional = true }
 tidefs-local-member = { path = "../../crates/tidefs-local-member" }
 tidefs-canonical-frame = { path = "../../crates/tidefs-canonical-frame" }
 libc = "0.2"
@@ -28,6 +32,9 @@ tidefs-local-object-store = { workspace = true }
 tidefs-types-package-profile-catalog = { workspace = true }
 
 [features]
+delegated-volume = ["dep:tidefs-pool-log", "dep:tidefs-delegation-rpc", "dep:tokio"]
+delegated-peer-reader = ["delegated-volume", "tidefs-pool-log/delegated-frame-sink"]
+native-reader-tests = ["delegated-peer-reader", "dep:tidefs-rdma-stage"]
 ublk-host = []
 
 [[bin]]
@@ -35,6 +42,11 @@ name = "tidefs-block-volume-adapter-daemon"
 path = "src/main.rs"
 
 [dev-dependencies]
+rustix = { version = "1", features = ["fs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 blake3 = { version = "1", default-features = false }
 tidefs-block-volume-adapter-core = { workspace = true }
 tidefs-dataset-lifecycle = { workspace = true }

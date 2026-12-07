@@ -25,6 +25,10 @@ enum CatalogUse {
     Ordinary,
     VerifyRetirements,
 }
+#[path = "volume_projection.rs"]
+mod volume_projection;
+pub use volume_projection::{VolumeChunk, VolumeProjection};
+
 #[path = "namespace.rs"]
 mod namespace;
 #[path = "volume_resize.rs"]

@@ -557,11 +557,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                 let discard = &mut parameter_report.params.discard;
                                 discard.max_discard_sectors =
                                     discard.max_discard_sectors.min(bytes / 512);
-                                discard.max_write_zeroes_sectors = if backend.is_read_only() {
-                                    0
-                                } else {
-                                    bytes / 512
-                                };
+                                // The fixed transfer limit can cap, but not enable, zeroing.
+                                discard.max_write_zeroes_sectors =
+                                    discard.max_write_zeroes_sectors.min(bytes / 512);
                                 parameter_report.params.seg.max_segment_size = bytes;
                             }
                             set_params_block_size_bytes =
@@ -1009,7 +1007,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                     );
                                                                 io_loop_commit_and_fetch_submitted += 1;
                                                             }
-                                                            Err(_) => {
+                                                            Err(error) => {
+                                                                io_loop_failure_class = UblkDataQueueIoLoopFailureClass::CompletionSubmitFailed;
+                                                                io_loop_errno = error.errno();
                                                                 completion_trace
                                                                     .record_completion_submit_failed(
                                                                         q_id, tag, result,
@@ -1101,7 +1101,11 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             Ok(_) => {
                                                                 drain_iterations += 1;
                                                             }
-                                                            Err(_) => {
+                                                            Err(error) => {
+                                                                io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopErrno;
+                                                                io_loop_errno =
+                                                                    error.raw_os_error();
+                                                                eprintln!("ublk shutdown drain wait failed: {error}");
                                                                 break 'drain;
                                                             }
                                                         }
@@ -1307,7 +1311,10 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                             q_id, tag, result,
                                                                         );
                                                                 }
-                                                                Err(_) => {
+                                                                Err(error) => {
+                                                                    io_loop_failure_class = UblkDataQueueIoLoopFailureClass::CompletionSubmitFailed;
+                                                                    io_loop_errno = error.errno();
+                                                                    eprintln!("ublk shutdown completion submission failed: {error:?}");
                                                                     completion_trace
                                                                         .record_completion_submit_failed(
                                                                             q_id, tag, result,
@@ -1349,7 +1356,9 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         eprintln!(
                                                             "tidefs ublk-serve: WARNING shutdown drain timed out, {drain_hung_io_count} hung I/O request(s) uncleared"
                                                         );
-                                                    } else {
+                                                    } else if io_loop_failure_class
+                                                        == UblkDataQueueIoLoopFailureClass::None
+                                                    {
                                                         eprintln!("tidefs ublk-serve: shutdown phase: drain complete ({drain_iterations} iterations, {drain_cqes_processed} CQEs processed, in-flight counter verified zero)");
                                                     }
 
@@ -1371,7 +1380,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         eprintln!("tidefs ublk-serve: shutdown phase: read-only backend has no dirty data to flush");
                                                     } else {
                                                         eprintln!("tidefs ublk-serve: shutdown phase: issuing final backend flush");
-                                                        match backend.flush() {
+                                                        match backend.final_flush() {
                                                             Ok(()) => {
                                                                 final_flush_completed = true;
                                                                 eprintln!("tidefs ublk-serve: shutdown phase: backend flush complete");
@@ -1867,11 +1876,18 @@ mod tests {
         assert!(error.contains("ublk service loop did not start under daemon ownership"));
 
         report.start_dev_uring_cmd_completed = true;
-        report.io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopErrno;
-        let error = report
-            .clean_close_result(false)
-            .expect_err("I/O loop failure must refuse clean close");
-        assert!(error.contains("I/O loop failed with class io_loop_errno"));
+        // A later sweep may retire every tag, and STOP/DEL and the final
+        // flush may all succeed. None resolve a failed wait or submission.
+        for failure in [
+            UblkDataQueueIoLoopFailureClass::IoLoopErrno,
+            UblkDataQueueIoLoopFailureClass::CompletionSubmitFailed,
+        ] {
+            report.io_loop_failure_class = failure;
+            for read_only in [true, false] {
+                let error = report.clean_close_result(read_only).unwrap_err();
+                assert!(error.contains(failure.as_str()));
+            }
+        }
 
         report.io_loop_failure_class = UblkDataQueueIoLoopFailureClass::None;
         report.shutdown_graceful = false;

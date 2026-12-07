@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair};
+use rustls::{pki_types::CertificateDer, RootCertStore};
+use std::{
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    num::NonZeroU64 as Nz,
+    path::Path,
+    time::{Duration, Instant},
+};
+use tidefs_delegation_rpc::{
+    authority::*, Access, Holder, PendingRecall, QualifiedReturn, ReturnPermit, ReturnReceiver,
+    Scope,
+};
+#[path = "support/certs.rs"]
+mod certs;
+use certs::leaf;
+const POOL: [u8; 16] = [1; 16];
+const DATASET: [u8; 16] = [2; 16];
+const ROOT: [u8; 32] = [3; 32];
+fn nz(i: u64) -> Nz {
+    Nz::new(i).unwrap()
+}
+fn returned<'a>(
+    rx: &ReturnReceiver,
+    server: &CertificateDer<'_>,
+    p: &'a PendingRecall,
+    permit: ReturnPermit,
+) -> QualifiedReturn<'a> {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tx = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let (s, _) = l.accept().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    std::thread::scope(|t| {
+        let w = t.spawn(|| permit.send(tx, "localhost".try_into().unwrap(), server, deadline));
+        let q = rx.receive(s, p, deadline).unwrap();
+        w.join().unwrap().unwrap();
+        q
+    })
+}
+// Test driver supplies already-decided slots. It does NOT run an election or
+// decide commitment. Keep only the encoded records on disk for recovery.
+struct Prefix<'a> {
+    path: &'a Path,
+    index: u64,
+    term: u64,
+    expected: Vec<Decision>,
+}
+impl Prefix<'_> {
+    fn append(&mut self, t: &mut Reservations, c: ReservationCommand) -> Decision {
+        let record = c.log_payload();
+        self.index += 1;
+        let pos = LogPosition {
+            index: nz(self.index),
+            term: nz(self.term),
+            config: nz(1),
+        };
+        let mut f = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(self.path)
+            .unwrap();
+        f.write_all(&self.term.to_le_bytes()).unwrap();
+        f.write_all(&(record.len() as u32).to_le_bytes()).unwrap();
+        f.write_all(&record).unwrap();
+        f.sync_all().unwrap();
+        let d = t.apply_committed(pos, ROOT, Some(&c)).unwrap();
+        self.expected.push(d);
+        d
+    }
+    fn replay(&self) -> Reservations {
+        let mut r = Reservations::from_genesis(POOL, DATASET);
+        let mut file = File::open(self.path).unwrap();
+        for (i, want) in self.expected.iter().enumerate() {
+            let mut term = [0; 8];
+            file.read_exact(&mut term).unwrap();
+            let mut len = [0; 4];
+            file.read_exact(&mut len).unwrap();
+            let mut rec = vec![0; u32::from_le_bytes(len) as usize];
+            file.read_exact(&mut rec).unwrap();
+            let pos = LogPosition {
+                index: nz(i as u64 + 1),
+                term: nz(u64::from_le_bytes(term)),
+                config: nz(1),
+            };
+            assert_eq!(r.apply_committed_payload(pos, ROOT, &rec), Ok(*want));
+        }
+        assert_eq!(file.read(&mut [0]).unwrap(), 0);
+        r
+    }
+}
+#[test]
+fn two_reader_returns_must_apply_before_writer_and_replay_survives_round_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("committed-input");
+    let mut log = Prefix {
+        path: &path,
+        index: 0,
+        term: 1,
+        expected: Vec::new(),
+    };
+    let k = KeyPair::generate().unwrap();
+    let mut cp = CertificateParams::default();
+    cp.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = cp.self_signed(&k).unwrap();
+    let server = leaf(&ca, &k, ExtendedKeyUsagePurpose::ServerAuth);
+    let mut roots = RootCertStore::empty();
+    roots.add(ca.der().clone()).unwrap();
+    let rx = ReturnReceiver::new(roots.clone(), vec![server.cert.clone()], server.key).unwrap();
+    let client = |n| {
+        let leaf = leaf(&ca, &k, ExtendedKeyUsagePurpose::ClientAuth);
+        let c = EnrolledHolder {
+            scope: Scope {
+                pool: POOL,
+                dataset: DATASET,
+                holder: [n; 16],
+                incarnation: nz(1),
+            },
+            leaf: leaf.cert.clone(),
+        };
+        let h = Holder::start(
+            dir.path(),
+            c.scope,
+            roots.clone(),
+            vec![leaf.cert],
+            leaf.key,
+        )
+        .unwrap();
+        (c, h)
+    };
+    let (a, ha) = client(4);
+    let (b, hb) = client(5);
+    let (w, hw) = client(6);
+    let (late, _) = client(7);
+    let mut t = Reservations::from_genesis(POOL, DATASET);
+    macro_rules! apply {
+        ($cmd:expr) => {{
+            let c = $cmd;
+            log.append(&mut t, c)
+        }};
+    }
+    let original = t.acquire(a.clone(), Access::Read).unwrap();
+    let Decision::Offered(ga) = apply!(original.clone()) else {
+        panic!()
+    };
+    let Decision::Offered(gb) = apply!(t.acquire(b.clone(), Access::Read).unwrap()) else {
+        panic!()
+    };
+    ha.offer(ga).unwrap();
+    hb.offer(gb).unwrap();
+    let busy = hb.begin(gb.serial, Access::Read).unwrap();
+    let Decision::Waiting(ticket) = apply!(t.acquire(w, Access::Write).unwrap()) else {
+        panic!()
+    };
+    assert_eq!(
+        apply!(t.acquire(late, Access::Read).unwrap()),
+        Decision::Busy
+    );
+    for g in [ga, gb] {
+        assert_eq!(apply!(t.recall(g).unwrap()), Decision::Recalling);
+    }
+    let pa = t.pending(a.scope, ga.serial).unwrap();
+    let pb = t.pending(b.scope, gb.serial).unwrap();
+    let ea = returned(
+        &rx,
+        &server.cert,
+        &pa,
+        ha.recall(&pa.recall).unwrap().unwrap(),
+    );
+    assert!(hb.recall(&pb.recall).unwrap().is_none());
+    busy.complete().unwrap();
+    let eb = returned(
+        &rx,
+        &server.cert,
+        &pb,
+        hb.recall(&pb.recall).unwrap().unwrap(),
+    );
+    let ra = t.propose_return(&ea).unwrap();
+    let stale_b = t.propose_return(&eb).unwrap();
+    assert_eq!(t.blockers().count(), 2);
+    assert_eq!(apply!(t.activate_writer(ticket)), Decision::Busy);
+    assert_eq!(apply!(ra.clone()), Decision::Released);
+    assert_eq!(apply!(ra), Decision::Stale);
+    assert_eq!(apply!(t.activate_writer(ticket)), Decision::Busy);
+    drop(t);
+    t = log.replay();
+    assert_eq!(t.blockers().collect::<Vec<_>>(), [gb]);
+    assert_eq!(t.waiting_ticket(), Some(ticket));
+    // Old request reached the stream before the leader changed; its uncommitted
+    // proposal is NOT authority to release under the new term.
+    log.term = 2;
+    assert_eq!(apply!(stale_b), Decision::Stale);
+    assert!(t.propose_return(&eb).is_none());
+    assert_eq!(apply!(t.recall(gb).unwrap()), Decision::Recalling);
+    let new_b = t.pending(b.scope, gb.serial).unwrap();
+    assert_ne!(pb.recall.correlation, new_b.recall.correlation);
+    let retry = returned(
+        &rx,
+        &server.cert,
+        &new_b,
+        hb.recall(&new_b.recall).unwrap().unwrap(),
+    );
+    assert_eq!(
+        apply!(t.propose_return(&retry).unwrap()),
+        Decision::Released
+    );
+    let Decision::Offered(gw) = apply!(t.activate_writer(ticket)) else {
+        panic!()
+    };
+    assert_eq!(gw.mode, Access::Write);
+    hw.offer(gw).unwrap();
+    hw.begin(gw.serial, Access::Write)
+        .unwrap()
+        .complete()
+        .unwrap();
+    assert_eq!(apply!(original), Decision::Stale);
+    assert_eq!(log.replay().blockers().collect::<Vec<_>>(), [gw]);
+    let next = LogPosition {
+        index: nz(log.index + 1),
+        term: nz(2),
+        config: nz(1),
+    };
+    let mut bad = t.cancel_writer(ticket).log_payload();
+    bad.push(0);
+    assert_eq!(
+        t.apply_committed_payload(next, ROOT, &bad),
+        Err(ApplyError::InvalidRecord)
+    );
+    assert_eq!(
+        t.apply_committed(
+            LogPosition {
+                index: nz(log.index + 2),
+                ..next
+            },
+            ROOT,
+            None
+        ),
+        Err(ApplyError::OutOfOrder)
+    );
+    assert_eq!(t.apply_committed(next, ROOT, None), Ok(Decision::NoChange));
+}

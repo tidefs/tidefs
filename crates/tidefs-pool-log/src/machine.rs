@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::*;
+use openraft::{
+    storage::RaftStateMachine, BasicNode, EntryPayload, ErrorVerb, OptionalSend,
+    RaftSnapshotBuilder, Snapshot, SnapshotMeta, StoredMembership,
+};
+use std::{
+    collections::BTreeSet,
+    num::NonZeroU64 as Nz,
+    sync::{Arc, Mutex},
+};
+use tidefs_delegation_rpc::authority::{LogPosition, Reservations};
+type Members = StoredMembership<u64, BasicNode>;
+struct Applied {
+    domain: Domain,
+    last: Option<Id>,
+    members: Members,
+    table: Reservations,
+    volume: Option<volume::Volume>,
+}
+#[derive(Clone)]
+pub struct Machine(Arc<Mutex<Applied>>);
+impl Machine {
+    pub fn from_genesis(domain: Domain) -> Self {
+        let table = Reservations::from_genesis(domain.pool, domain.dataset);
+        Self(Arc::new(Mutex::new(Applied {
+            volume: domain.has_volume().then(volume::Volume::default),
+            domain,
+            last: None,
+            members: Members::default(),
+            table,
+        })))
+    }
+    pub(super) fn witness(
+        &self,
+        q: tidefs_delegation_rpc::InlineRange,
+        leaf: &[u8],
+    ) -> std::io::Result<(Vec<tidefs_canonical_frame::FrameRef>, Vec<u8>)> {
+        use tidefs_delegation_rpc::{Access, GrantOffer};
+        let s = self.0.lock().unwrap();
+        let vol = s.volume.as_ref().ok_or(std::io::ErrorKind::Unsupported)?;
+        let offer = GrantOffer {
+            scope: q.scope,
+            serial: q.grant,
+            mode: Access::Read,
+            view: q.view,
+        };
+        if !q.valid()
+            || s.table.read_leaf(offer).is_none_or(|c| c.as_ref() != leaf)
+            || vol.root(&s.domain) != q.view.root_digest
+        {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(vol.witness(q))
+    }
+    pub(super) fn write_receipt(
+        &self,
+        scope: tidefs_delegation_rpc::Scope,
+        grant: Nz,
+        op: Nz,
+        leaf: &[u8],
+        digest: [u8; 32],
+    ) -> std::io::Result<Option<WriteReply>> {
+        let s = self.0.lock().unwrap();
+        if (scope.pool, scope.dataset) != (s.domain.pool, s.domain.dataset) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        Ok(s.volume
+            .as_ref()
+            .ok_or(std::io::ErrorKind::Unsupported)?
+            .receipt(scope, grant, op, leaf, digest))
+    }
+    pub(super) fn ingress(
+        &self,
+        req: &WriteRequest,
+        leaf: &[u8],
+    ) -> std::io::Result<Option<WriteReply>> {
+        let s = self.0.lock().unwrap();
+        s.volume
+            .as_ref()
+            .ok_or(std::io::ErrorKind::Unsupported)?
+            .ingress(&s.domain, &s.table, req, leaf)
+    }
+    pub(super) fn read_writer(
+        &self,
+        scope: tidefs_delegation_rpc::Scope,
+        grant: Nz,
+        leaf: &[u8],
+        root: [u8; 32],
+        at: u64,
+        n: usize,
+    ) -> std::io::Result<Vec<u8>> {
+        let s = self.0.lock().unwrap();
+        if s.table
+            .open_leaf(scope, grant, tidefs_delegation_rpc::Access::Write)
+            .is_none_or(|l| l.as_ref() != leaf)
+        {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let vol = s.volume.as_ref().ok_or(std::io::ErrorKind::Unsupported)?;
+        if vol.root(&s.domain) != root {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        vol.read(at, n)
+    }
+    pub(super) fn read(
+        &self,
+        pin: &tidefs_delegation_rpc::Use<'_>,
+        grant: Nz,
+        at: u64,
+        n: usize,
+    ) -> std::io::Result<([u8; 32], Vec<u8>)> {
+        let s = self.0.lock().unwrap();
+        let (scope, leaf) = pin.principal();
+        if s.table
+            .open_leaf(scope, grant, tidefs_delegation_rpc::Access::Read)
+            != Some(leaf)
+        {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let volume = s.volume.as_ref().ok_or(std::io::ErrorKind::Unsupported)?;
+        Ok((volume.root(&s.domain), volume.read(at, n)?))
+    }
+    /// Local applied projection for planning proposals / diagnostics only. A
+    /// former leader's view is not read authority, nor a successful acquire.
+    pub fn inspect<T>(&self, f: impl FnOnce(&Reservations) -> T) -> T {
+        f(&self.0.lock().unwrap().table)
+    }
+}
+fn unsupported() -> ErrStore {
+    failure(ErrorVerb::Read, "snapshots disabled; retain complete log")
+}
+impl RaftSnapshotBuilder<Types> for Machine {
+    async fn build_snapshot(&mut self) -> Result<Snapshot<Types>, ErrStore> {
+        Err(unsupported())
+    }
+}
+impl RaftStateMachine<Types> for Machine {
+    type SnapshotBuilder = Self;
+    async fn applied_state(&mut self) -> Result<(Option<Id>, Members), ErrStore> {
+        let s = self.0.lock().unwrap();
+        Ok((s.last, s.members.clone()))
+    }
+    async fn apply<I>(&mut self, entries: I) -> Result<Vec<Decision>, ErrStore>
+    where
+        I: IntoIterator<Item = E> + OptionalSend,
+        I::IntoIter: OptionalSend,
+    {
+        let mut s = self.0.lock().unwrap();
+        let mut out = Vec::new();
+        for e in entries {
+            let id = e.log_id;
+            if s.last.map_or(0, |p| p.index + 1) != id.index {
+                return Err(failure(ErrorVerb::Write, "nonconsecutive apply"));
+            }
+            let rec = match e.payload {
+                EntryPayload::Membership(m) => {
+                    if id.index != 0
+                        || m.get_joint_config() != &[BTreeSet::from([1, 2, 3])]
+                        || m.nodes().count() != 3
+                    {
+                        return Err(failure(ErrorVerb::Write, "not fixed genesis"));
+                    }
+                    s.members = Members::new(Some(id), m);
+                    None
+                }
+                EntryPayload::Blank => None,
+                EntryPayload::Normal(r) => {
+                    if r.domain != s.domain {
+                        return Err(failure(ErrorVerb::Write, "foreign domain"));
+                    }
+                    Some(r)
+                }
+            };
+            let d = if id.index == 0 {
+                if s.members.log_id() != &Some(id) {
+                    return Err(failure(ErrorVerb::Write, "missing genesis"));
+                }
+                Decision::NoChange
+            } else {
+                let pos = LogPosition {
+                    index: Nz::new(id.index).unwrap(),
+                    term: Nz::new(id.leader_id.term)
+                        .ok_or_else(|| failure(ErrorVerb::Write, "zero term"))?,
+                    config: Nz::MIN,
+                };
+                let Applied {
+                    domain,
+                    table,
+                    volume,
+                    ..
+                } = &mut *s;
+                let root = volume.as_ref().map_or(domain.root, |v| v.root(domain));
+                if let Some(record) = rec.as_ref().filter(|r| r.payload.starts_with(b"TWRT")) {
+                    table.apply_committed(pos, root, None).map_err(|e| {
+                        failure(
+                            ErrorVerb::Write,
+                            format_args!("invalid write position: {e:?}"),
+                        )
+                    })?;
+                    volume
+                        .as_mut()
+                        .ok_or_else(|| failure(ErrorVerb::Write, "no volume genesis"))?
+                        .apply(domain, table, pos.index, &record.payload)
+                        .map_err(|e| failure(ErrorVerb::Write, e))?
+                } else {
+                    match rec {
+                        Some(r) => table.apply_committed_payload(pos, root, &r.payload),
+                        None => table.apply_committed(pos, root, None),
+                    }
+                    .map_err(|e| {
+                        failure(
+                            ErrorVerb::Write,
+                            format_args!("invalid reservation apply: {e:?}"),
+                        )
+                    })?
+                }
+            };
+            s.last = Some(id);
+            out.push(d);
+        }
+        Ok(out)
+    }
+    async fn get_snapshot_builder(&mut self) -> Self {
+        self.clone()
+    }
+    async fn begin_receiving_snapshot(&mut self) -> Result<Box<Cursor<Vec<u8>>>, ErrStore> {
+        Err(unsupported())
+    }
+    async fn install_snapshot(
+        &mut self,
+        _: &SnapshotMeta<u64, BasicNode>,
+        _: Box<Cursor<Vec<u8>>>,
+    ) -> Result<(), ErrStore> {
+        Err(unsupported())
+    }
+    async fn get_current_snapshot(&mut self) -> Result<Option<Snapshot<Types>>, ErrStore> {
+        Ok(None)
+    }
+}

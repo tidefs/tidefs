@@ -27,6 +27,12 @@ A client can observe a cache hit without asking a leader. A valid Raft election 
 | Exclusive writable kernel attachment | One admitted FUSE/native/virtiofs cache domain per dataset. Other processes within that kernel share its VFS. Distinct kernels may read separately named immutable snapshots but cannot concurrently mutate the live dataset. Every persistent mutation still needs quorum. | Commit a revoking state. Old attachment stops new admission, drains and invalidates caches/mappings/queues, resolves pending mutations, and confirms quiescence. Alternatively obtain an external fence proving the host/VM is stopped **and** cannot reattach or reach media under old credentials. Then commit a higher attachment epoch before the successor starts. Without fence evidence, remain unavailable rather than create two live viewpoints. |
 | Multiple live clients | Native verified client supports strict shared access using a common operation gate before any user-visible cache hit or mutation. Baseline takes a per-dataset grant for one logical syscall-sized operation, serializes conflicting operations, validates each read against a current root/commit index, and serves no indefinite cached reading permissions. Multi-step operations hold the grant or pin the read root through their final response. | No autonomous stale-use capability, no writable shared mappings, no long-lived dirty uncommitted pages. Revoke or externally fence any client that might still expose its grant before reassigning it. Use a committed monotonic epoch; no time-based takeover. Guest/stock FUSE may join this profile **only** if all bypasses and syscall splitting are controlled at the originating kernel. Otherwise admit it only to the exclusive profile. |
 
+The [read/write delegation profile](delegation.md) amortizes that per-operation
+authority round trip for a mediated cache domain. It records multiple readers
+or one writer, recalls incompatible holders, and waits for exact returns or
+an external fence before transferring rights. This is a design extension, not
+an enabled optimization in the stock mount or a change to write durability.
+
 An operation gate for the strict multi-client profile must include pathwalk/dentry checks, attributes, IO, and kernel-served returns; a callback-only module cannot mediate an already-authorized generic kernel cache hit. Use zero/validated cache lifetimes, dentry revalidation with RCU-to-sleepable fallback, direct I/O, explicit native read-view pinning, and no shared mappings; identify any unmappable VFS behavior as a refusal or a required kernel adapter extension. The strict profile is a separate **port/design obligation**, not a blanket claim for stock Linux. Loss of an actor during a read can delay takeover when that actor retains serving authority. Term, membership generation, storage allocation generation, client capability epoch and guest/FPGA reset generation are distinct types. `epoch++` alone cannot stop old side effects.
 
 ## Messages and bounded progress
@@ -48,3 +54,977 @@ Bound targets to 3 voters plus one learner in reference experiments. Cap in-flig
 ### Deterministic admission versus node-local failure
 
 Pool-wide quota, snapshot pins and replicated *logical* reservation limits participate in deterministic state-machine decisions. A follower's private ENOSPC, allocator layout or device failure must not make it apply a different short count or errno. It either durably stages the complete entry and acknowledges, or withholds acknowledgment and reports its degraded state. Reserve enough local headroom for the log plus later apply/checkpoint, or stop that voter and repair; a committed logical command is never rolled back just because one follower cannot realize it. The selected reply count is bound to the committed command/result. Thin-provisioned growth outside that envelope is a refusal, not replicated success based on one node's free-space reading.
+
+### Implemented fixed-voter control log
+
+The [pool-log voter](../../../crates/tidefs-pool-log/src/voter.rs) embeds
+OpenRaft 0.9.24 with single-term leaders. It runs one fixed group of voters
+1, 2 and 3. Node 1 can initialize a fresh group; reopening never initializes
+one. The transport must already have authenticated the pool and sending voter.
+Vote and append ingress compare that voter to the message's leader/candidate.
+This check is not transport authentication. An operator must never create two
+fresh groups with the same pool identity, copy voter images, or restore an old
+image over a live one.
+
+The first command family is delegation control for one dataset and a fixed
+logical root. Genesis membership is Raft index zero, not a grant. Later blank
+entries advance the applied cursor; ordinary entries carry the complete `TDLG`
+payload. A grant is the result of a committed, applied record, not a plan made
+from local metrics. A timeout is an unknown outcome. Reopening rebuilds the
+table from the committed prefix, not every entry present in the file. The root
+is provisioned input: for arbitrary roots the log does not replicate the referenced
+data. The inline volume below has a known empty starting state instead.
+
+The reference [store](../../../crates/tidefs-pool-log/src/disk.rs) serializes
+votes and log writes, replaces a checksummed whole image, syncs file and parent,
+and only then acknowledges persistence. A failed write fences the live store.
+Only an uncommitted suffix may be truncated. The limits are 1,024 entries and
+8 MiB of serialized image; a full voter stops rather than discarding history.
+Whole-image rewriting is for this bounded control profile, not bulk performance.
+There is no checkpoint install, membership change, automatic replacement, or
+power-loss qualification. The file assumes private operator custody and a local
+filesystem that honors the sync and atomic rename contract.
+
+`cargo test --locked -p tidefs-pool-log` exercises a minority leader with a
+real uncommitted suffix, election by the other majority, catch-up of the old
+leader, and restart of all three voters without bootstrap. After recovery the
+committed reader still prevents the waiting writer from activating. The test
+links the voters through controllable in-process messages and uses separate
+directories on one host. It does not qualify network security, independent
+storage/power domains, or an RDMA carrier. Different local heartbeat tick
+cadences reduce repeated split votes after partition without choosing an election
+winner; no fixed failover time is claimed.
+
+The [four-guest quorum check](four-guest-quorum.md) exercises a different
+failure boundary: one voter per Linux guest. A stopped leader's replacement
+preserves the waiting writer ticket through read-grant drain and return. A
+second stopped voter leaves a reachable service without a majority. The
+[live partition variant](four-guest-quorum.md#live-partition-and-catch-up)
+keeps that service reachable throughout a change of majority. An isolated
+voter can replay an applied receipt without becoming a source of fresh reads.
+The [full voter restart](four-guest-quorum.md#cold-restart-of-all-three-voters)
+recovers an exact receipt from a lone disk-backed voter before the restored
+majority can resume the waiting ticket. Restart does not return the read grant.
+
+### Implemented voter TCP transport
+
+[`VoterNet`](../../../crates/tidefs-pool-log/src/transport.rs) carries vote
+and append calls between the three fixed voters. Each side requires TLS 1.3
+and ALPN `tidefs-voter/1`. Configure one distinct leaf and incarnation per
+voter, plus its socket address and expected TLS server name. A CA-valid
+certificate or a matching DNS name alone is insufficient. Addresses route
+the connection; the enrolled leaf identifies the voter. The read/write
+holder credentials and the `tidefs-return/1` listener have no voter privileges.
+The deployment must provision the same roster on all three voters and keep
+private keys exclusive. This version does not implement key rotation.
+
+Each connection carries one request and one reply. The `TDRP` 1.0 envelope
+above uses types `0x0201/2` for vote/request-reply and `0x0203/4` for append.
+The sender ID is its u64 voter number followed by eight zero bytes. The rest
+of the envelope binds sender incarnation, call correlation, request term and
+fixed configuration 1. Every body starts with the 16-byte dataset and 32-byte
+provisioned root. A reply must name the expected sender and match the request's
+family, term and correlation on that same authenticated stream. Both sides
+finish their record with `close_notify`. A bare TCP FIN, missing reply or
+trailing byte cannot acknowledge replication. If the receiver already
+submitted an append, losing the reply need not undo that append.
+
+[The codec](../../../crates/tidefs-pool-log/src/transport/wire.rs) uses
+little-endian integers and explicit tags, not an OpenRaft object dump. A log
+ID is `(term,index)`; optional IDs have a one-byte presence flag. Append carries
+at most 16 consecutive entries with exact IDs: fixed genesis membership,
+blank barrier, or a length-prefixed `TDLG` or `TWRT` payload. A partial acknowledgement
+may match the supplied predecessor or one of these exact IDs, not an arbitrary
+index. Body length is checked before allocation (384 KiB cap). The listener
+bounds active calls and gives each a two-second deadline. One handshake per
+RPC is a correctness-first control path, not a bulk or performance profile.
+
+`cargo test --locked -p tidefs-pool-log --test socket_quorum` uses three real
+loopback listeners, separate voter files and distinct certificates. It stops
+the leader after granting a reader, waits for the remaining majority to elect,
+and pins an outstanding read across recall. The successor cannot activate the
+writer until the holder drains, returns over TLS, and the release commits over
+the voter sockets. The authority delivers offers and recalls over a separate pinned TLS connection. Replaying a captured offer after retirement cannot reopen the reader, and the writer enters its gate only after receiving its own offer. A second
+check with the correct follower leaf rejects an otherwise successful reply
+with the wrong correlation, an extra byte or missing TLS close. These tests
+share one process and host; they do not establish independent failure domains,
+hardware durability or RDMA fencing.
+
+### Implemented inline volume writes
+
+`Domain::empty_volume(pool, dataset)` starts a 32 KiB sparse volume. Only its
+canonical empty-map root admits `TWRT` entries. The fixed genesis root in the
+transport envelope identifies the log; it is **not** the current volume root.
+No external data is needed to reconstruct this volume from its committed log.
+An arbitrary nonempty root still admits delegation control only.
+
+A [write entry](../../../crates/tidefs-pool-log/src/volume.rs) carries a `TWRT`
+v1 header, pool and dataset, holder and incarnation, grant serial, operation ID,
+BLAKE3 fingerprint of the enrolled leaf, expected current root, offset and
+1–4,032 bytes of data. `TWRT` v2 uses the same fields but admits only one
+[aligned 4 KiB block](#aligned-logical-blocks). Operation IDs are scoped to that holder, leaf and grant.
+The leader submits the complete operand to the same Raft log as recalls. Apply
+first looks up the operation. An exact retry returns the saved decision, even
+after release. Reusing the ID with different bytes returns `Conflict` and does
+not replace the saved result. For a first attempt, apply checks for an open
+writer with the matching credential, then checks the expected root. A refusal
+changes no data and records the result. A successful write replaces at most
+two canonical frames and records its count, root and original log index. The
+full log bounds both storage and the result table; there is no eviction or
+checkpoint protocol. The logical map digest is shared with the file-backed
+volume reader and excludes physical placement.
+
+`PendingWrite` keeps the holder pin until the caller supplies the committed
+reply for the exact request. Keep the token and retry after an unknown outcome;
+dropping it does not free the grant. A writer serializes local reads and writes.
+`read_volume` takes a grant pin, obtains a leader barrier, checks the applied
+row and verifies the requested frames before copying under the holder gate.
+The trusted local adapter and the socket write service construct the same log
+entry. They never accept an asserted credential fingerprint as evidence.
+
+### Authenticated holder write RPC
+
+[`Client` and `Server`](../../../crates/tidefs-pool-log/src/write_rpc.rs)
+use one mutually authenticated TLS 1.3 connection per call, ALPN
+`tidefs-write/1`. Configure one distinct write-service leaf and incarnation per
+voter, separate from the voter transport and holder credentials. A client pins
+the target name and leaf. The server takes the holder leaf from the verified
+session. TLS admission alone does not permit a write. The caller chooses a
+voter explicitly; this service does not discover a leader or follow redirects.
+
+The `0x0301` request and `0x0302` decision use the 84-byte envelope. Term is
+zero: this RPC claims no leadership term. Configuration is fixed at 1. The
+request names the holder and incarnation in the envelope, then the dataset,
+target voter and service incarnation, grant, operation ID, expected root,
+offset and either 1–4,032 bytes or one aligned 4 KiB block. There is no `TWRT`
+field or peer-supplied log record.
+The server reconstructs the log record from those operands and the TLS leaf.
+A complete request must end with an authenticated half-close before lookup or
+submission. The reply binds voter, service incarnation, round, dataset and a
+digest of that exact log request. It returns the decision index, root, byte
+count and status. A successful count must equal the requested count; a refusal
+must report zero. Trailing bytes, a bare FIN or a transport timeout do not
+resolve a pending operation. Both directions have a three-second call deadline;
+the default shared listener has 24 incoming call slots. Each client has 12 ordinary outgoing
+slots and two additional slots shared by recall polls, voluntary close, returns
+and read-only write receipt lookups.
+
+A replica can answer an **exact saved decision** from its applied prefix, even
+after the writer returns. This neither appends an entry nor claims that the
+replica knows the current root. If no exact decision is available, the local
+table must still have the matching writer row and leaf before the server may
+submit. A recalling row can submit for a committed refusal, not for authority
+to change data. The committed apply check remains decisive. A missing row on
+a lagging replica is not a definitive rejection. Keep the token and retry at
+the leader. A different certificate cannot retrieve the original result, even
+if it knows every logical operand.
+
+`inline_write_retry_recall_and_full_replay_keep_exact_bytes_and_result`
+uses an independent client encoder to write across a frame boundary and close
+without reading the reply. The holder stays pinned through leader loss. A retry
+on the surviving majority returns the original index. A write prepared before
+recall but applied after it changes no bytes. After restarting every voter,
+exact retries with the original certificate recover both decisions without any
+new log entries. A new reader then sees the committed bytes. The endpoints and
+separate files are on one host. Client journal recovery, mounted block
+frontends, arbitrary-volume import, flush/FUA, external
+bulk frames and independent power-failure testing are not covered.
+
+### Check a write receipt without submitting the write
+
+After a writer loses a reply, `Client::write_receipt` asks one voter whether
+its applied history contains the exact decision. A hit returns the original
+index, root, status and byte count. A miss means **unknown**, even if every
+reachable voter reports a miss. The lookup cannot propose a write, release a
+grant, or establish which root is current.
+
+The `tidefs-write-receipt/1` request (`0x030f`) has an 80-byte body: dataset,
+target slot and service incarnation, grant, operation ID and request digest.
+It carries no write data. The voter checks the caller's enrolled writer scope
+and TLS leaf. It returns a `0x0302` decision only if the stored digest for that
+operation matches. The `0x0310` miss echoes the dataset and digest. The client
+checks the issuing voter, service incarnation, round and exact framing for
+both replies. On a split service this protocol uses only the recall listener.
+
+`BlockQueue::reconcile` performs this lookup for its pending write. If
+`BlockQueue::retry` observes that the holder gate has closed, it uses the
+lookup instead of resending the mutation. A miss keeps the write pending and
+blocks flush and detach. A matching success settles just that write. The
+attachment still needs clean teardown, confirmation that external consumers
+are gone, and a committed grant return before another writer can proceed. A
+retry already in flight when recall arrives remains subject to committed apply
+ordering. The queue retains the pending operand in memory, not across a writer
+crash.
+
+The [lost-reply tests](../../../crates/tidefs-pool-log/tests/socket_quorum/process_trio/write_receipt.rs)
+drop a write before delivery or discard its committed reply, then make the
+data routes unavailable. Only the latter case recovers the original decision
+and permits a handoff. The [four-guest partition test](four-guest-quorum.md)
+checks the difference between a replica miss and a quorum decision.
+
+### Authenticated reads and sparse cache fills
+
+`Client::prepare_read` accepts a read-only holder grant for the 32 KiB inline
+volume. A cold read uses the holder data service with ALPN `tidefs-read/1`
+(distinct from writes and voter RPCs). Request `0x0303` names the exact holder,
+incarnation, grant, applied index, logical map root, target slot/incarnation,
+offset and length. Before sending any map or data, the server obtains a leader
+barrier and checks the actual TLS leaf against the still-open read-only row and
+its view. The service never treats a writer's initial root as a current read
+view. The client also checks that its credential belongs to the local holder
+before using the cache.
+
+Reply `0x0304` binds the round, service identity and digest of the complete
+request. Either admitted read shape spans at most two frames. The body
+contains the complete map (at most nine sorted references) followed by exactly
+the allocated frames touching the range, in ordinal order. The receiver checks
+lengths before allocating (8,693-byte maximum body), requires a clean TLS
+half-close, recomputes the grant's root, then verifies each full frame against
+its reference. Only a **validated complete map** can establish a hole. Omitting
+a frame or a map entry is not a request to zero-fill the range.
+
+The holder cache retains one verified inline map and at most 32 immutable frame
+payloads, shared with the file-backed cache path. A read pins the grant before
+lookup. To reuse the map, the pool, dataset and root must match, and the
+grant's applied index must cover the highest frame version in the **whole**
+map. The cache computes that maximum when it verifies the map (zero for an
+empty map). The same check applies to a hole, a map-only read and selection of
+a peer frame. Grants need not have identical indices. An offline data hit also
+needs every allocated frame covering the range. On a miss, network work uses
+private bytes only. The final gate check, map and frame installation, and destination copy are
+atomic with respect to recall. Discarding a private TCP read cannot leave a
+kernel or NIC writing into the caller's memory.
+
+The cache keys each retained payload by pool and full canonical frame
+reference. Two pools can have identical frame references: installing one
+pool's map does not make the other pool's payload a hit. Local reads, block
+assembly and peer sends all use the same lookup.
+
+Two local readers can use the same verified frames without sharing a grant.
+The client checks its credential and domain before inspecting a holder's
+map, including when a peer requests a frame by reference. A staged cache hit
+still pins the reader that selected it. Recalling that reader prevents the
+copy; it does not evict the bytes or close the other reader's grant.
+
+`VolumeCache::set_frame_limit` sets a FIFO budget of 1–32 retained payloads
+(default 32). Shrinking drops the oldest entries immediately. It does not
+remove the verified map, cancel a read, flush a device, or bound memory used
+by private reads or posted RDMA buffers.
+
+A block queue does not need both frames resident at once. On a partial hit,
+`ReaderQueue::read` keeps its original read pin and copies every available
+slice into a private block. After each fetch it looks up the exact missing
+reference and copies its slice before requesting another frame. Evicting a
+frame after that copy is harmless. If eviction wins the race **before** the
+copy, the read fails without changing the caller's buffer. A successful fetch
+callback cannot certify bytes. Before each new fetch the queue checks its
+read grant. If the holder has already observed recall, it does not call the
+fetcher for the next missing frame. A recall racing an already selected fetch
+still needs the transport's own submission and completion checks. The final
+gate check rejects even a complete block after recall. The [five-guest RXE test](five-guest-rxe.md) exercises
+this with a one-frame source and sink across a voter leader stop. The read-only
+ublk backend takes ownership of that private block under the same publication
+check as a slice copy. It does not allocate another block for the result or
+lend cache memory. The queue worker still copies the requested sector range
+into the device buffer; consumer and device teardown still precede return.
+
+The socket test reads across an allocation boundary after cold voter restart.
+With the holder data listener stopped, warm bytes and a verified hole remain
+readable but a fresh cache misses. The test holds another received reply until
+after recall; publication leaves the caller's sentinel bytes unchanged and a
+second reader still misses in that cache. The test delays **publication**, not
+packets on a WAN. Neither this test nor the sparse-map model qualifies a
+mounted frontend, independent failure domains, DMA or device fencing.
+
+The optional [peer queue setup](delegation.md#authenticated-single-frame-peer-queues)
+is separate from the inline-volume read RPC. The authority can select two open
+readers of the same view. A dedicated TLS exchange then binds one encrypted
+canonical frame to their private two-sided queues. It does not negotiate a
+remote memory key or confer a write or flush delegation.
+
+### Reader pair discovery
+
+`Client::read_pair` lets two reader processes discover each other's exact
+offers and certificate leaves without sharing keys or access to voter storage.
+Each supplies its own read offer, its role (source or sink), and the other
+holder's identity and incarnation in the same dataset. It does not need to
+know the other's grant serial. The voter matches the caller's TLS leaf to its
+enrollment, takes a leader read barrier, and checks both rows in one applied
+snapshot. The rows must still be open, with different holder IDs, different
+leaves and the same logical root. The read does not append a decision.
+
+`tidefs-reader-pair/2` uses the ordinary data listener and one TLS stream per
+lookup. The `0x030d` request has the common 84-byte header and a 105-byte
+body: dataset, target slot and incarnation, own serial and applied index,
+logical root, peer holder ID and incarnation, and role (1 = source, 2 = sink).
+The `0x030e` response echoes the entire request, then gives the peer's serial
+and applied index, the caller leaf length (u16), the caller leaf and the peer
+leaf. Both leaves are nonempty and at most 16 KiB. The pinned voter, round,
+request bytes, caller leaf, declared length and authenticated end of stream
+must all match before the client constructs the ordered pair.
+
+If the snapshot contains no compatible pair, the voter sends `0x0311`: the
+complete request followed by the authenticated caller's leaf, with no peer
+fields. This answers only the exact request. It does not disclose which row
+failed, prove a return, or imply that a later lookup will have the same
+result. A follower or isolated leader that fails its read barrier sends
+neither a positive nor a negative reply. The client treats a timeout, a
+partial reply, or a connection without authenticated closure as no decision.
+The pair lookup requires `/2` on both ends; there is no fallback to `/1`.
+
+In `process_trio::pair`, a child source and a parent sink independently
+obtained the same pair on loopback through three voter processes. After the
+leader was killed, the surviving majority returned that pair. Once the source
+started its return, the sink could no longer discover it, although the sink's
+own grant remained open. After the source returned, the leader answered the
+same request with a checked negative while it had a majority, but not after
+the second voter stopped. `worker_io::pinned_pair_reply_must_match_call_and_end_cleanly`
+rejects an old round, wrong voter, swapped role, wrong requester leaf,
+overlong or short reply, trailing bytes, and a body without authenticated
+closure for both reply kinds.
+
+A pair describes an observation, not a reservation for future work. The peers
+may query different snapshots; if either offer has changed, their setup
+transcripts no longer match. Each must still pin its exact grant and map.
+This RPC distributes neither peer addresses nor volume data. The pairing test
+covers discovery and revocation. A separate [RXE cache fill test](delegation.md#filling-the-inline-cache-from-another-reader)
+uses the discovered pair to transfer frame bytes between two reader processes.
+
+### Holder try-acquire
+
+`Client::try_acquire` asks for a read or write grant on the 32 KiB reference
+volume. It does not queue, recall other holders or cancel a waiting writer.
+The service defaults to an empty enrollment list. Each voter must have the
+same trusted mapping from exact certificate to holder scope and maximum access.
+Changing the list does not revoke a grant. A certificate signed by the right
+CA is insufficient on its own. There is no remote enrollment or leader discovery.
+
+The `tidefs-acquire/1` request (`0x0305`) uses the data service envelope and
+a 41-byte body: dataset, target slot, target incarnation, nonzero attempt
+number and mode. The reply (`0x0306`) binds the request digest and transport
+round to its result: granted (serial, applied index, root), busy or stale.
+Both records must end at an authenticated TLS half-close. The client calls
+the holder's offer gate only after checking the whole reply. A lost response
+may leave a reservation, but cannot open the caller's gate. An old response
+cannot override recall, even if it was sent before the recall committed.
+
+The attempt number starts at one, independent of the transport round. After
+a leader barrier the service can answer an exact retry without appending.
+Otherwise a new `TDLG` read/write try record (kind 7/8) goes to consensus. At
+apply, only the immediate successor can be decided. A queued writer blocks
+new grants; compatible readers may coexist, but a writer needs an empty
+table. The latest number, intent and decision survive replay. A duplicate
+`Busy` stays busy after contention clears. An exact successful retry returns
+the original grant only while its row is open; it becomes `Stale` after
+recall or release. A gap, an older number, or different operands at the same
+number cannot grant anything. Use the same attempt after an unknown outcome
+and a new one after a decided refusal. The ledger retains one record per
+scope for at most 128 historical scopes per dataset, with no wrap or
+eviction. Once full, it admits no new scope. Concurrent copies may occupy
+two log slots but cannot create two reservations.
+
+The socket test abandons the first acquire response without reading it,
+recovers the exact grant, and retries again after leader loss. After a cold
+restart of all voters, a **separate holder process** acquires a read grant,
+reads the previously written cross-frame bytes, and exits without returning
+the grant. Its reservation still blocks a writer. This is one host, three
+voters in one process, and a separate reader process. Process exit is neither
+storage failure-domain testing nor proof that external DMA has stopped.
+
+### Uncached reads by the current writer
+
+A remote writer can read its own committed bytes with `Client::read_writer`.
+It supplies the root from its offer or its last write receipt. The client
+holds an exclusive writer pin during the read; it cannot start the call if a
+previous write has an unknown outcome. Unlike a read-only holder, the writer
+cannot treat its initial view as immutable or serve this read offline.
+
+The `tidefs-writer-read/1` request (`0x0307`) uses the data service envelope
+and an 84-byte body: dataset, target slot and incarnation, grant serial,
+expected root, offset and length. Under one applied-state lock after a leader
+barrier, the server checks the open writer row, the TLS leaf and the current
+root. It verifies the canonical frames it reads, returning zeros for holes.
+The reply (`0x0308`) contains the request digest and exactly the requested
+bytes (at most 4,032, or exactly 4,096 at an aligned offset). The holder trusts
+the authenticated, non-Byzantine data
+service for this uncached response; it does not install a sparse map or accept
+these bytes as an independently verified frame. Only after a complete response
+and authenticated half-close can it copy under the holder gate. If recall wins,
+the destination is unchanged. Cancelling the call releases the local read pin;
+there is no pending mutation or remote DMA to drain on this path.
+
+### Independent voter processes on one host
+
+The Unix `process_trio` test starts three voters, each with its own process,
+TCP listeners, credentials and log directory. A fourth process runs the holder
+and test supervisor. It chooses the leader by retrying one immutable acquire
+request, not by inspecting voter memory. A `SIGKILL` to the process which
+acknowledged a cross-frame write leaves two voters able to return the same
+receipt and serve the exact bytes at its committed root. The obsolete root
+fails without changing the destination.
+
+Killing another voter leaves one former majority member. It can return its
+saved receipt but cannot acknowledge a new write. The holder keeps the new
+write pinned as **unknown**, not rolled back. After killing the final voter,
+the supervisor starts three new processes with new endpoint incarnations,
+reopens the same stores and does not bootstrap again. Retrying the identical
+unknown write returns one decision; repeating it returns the same committed
+index. The writer reads back the updated bytes at the new root.
+
+This test exercises abrupt process death, not host power loss: all processes
+share a kernel, physical host and storage failure domain. Bootstrap and
+routing are test-supervised. No deployment daemon, physical-media durability,
+multi-host timing or hardware fence follows from this result.
+
+### Voluntary return with a committed receipt
+
+A holder need not listen for callbacks to relinquish its grant. It uses two
+separate operations on the data-service listener:
+
+1. `Client::prepare_return` asks the leader to close the holder's exact grant.
+   The `tidefs-self-close/1` request (`0x0309`) names the dataset, target slot,
+   target incarnation and grant; the envelope names the holder. A leader read
+   barrier and the reservation's enrolled TLS leaf qualify the lookup. The
+   service commits a recall if needed. The reply (`0x030a`) binds the request
+   digest to the committed term, configuration and recall index. An unchanged
+   round can be reused. A later term needs a fresh committed recall. On a valid
+   reply the holder closes its gate. `None` means it still has outstanding
+   uses: finish or resolve them and retry. The reservation still blocks others.
+2. `Client::finish_return` takes the resulting `ReturnPermit`. It sends the
+   canonical 108-byte record over `tidefs-return/1` with the original holder's
+   certificate. The voter checks the entire record, authenticated end of stream
+   and exact enrolled leaf against the pending recall. The committed apply step
+   checks the round again before removing the row. The acknowledgement (`0x0104`)
+   carries the BLAKE3 digest of that record and the index of the release entry.
+   The holder checks the pinned service, envelope, digest, index and clean end
+   of stream. The index must follow the recall, not just echo its correlation.
+
+Keep the permit if the acknowledgement is lost. Replaying a committed release
+reconstructs the exact receipt. A voter can report that historical fact without
+being leader or granting authority. The projection retains the most recent
+128 releases per dataset; after eviction, a retry can fail to recover its
+receipt. A missing row is **never** a successful acknowledgement. For a stale,
+still-undecided round, ask the leader for the current recall instead. Neither
+operation can force a dead or unreachable holder to drain.
+
+`process_trio::voluntary_return_drains_across_takeover_and_replays_committed_receipt`
+uses three independent voter processes on one host. It checks writer → reader →
+writer handoff across leader death, an abandoned acknowledgement and full voter
+restart. A staged cache hit cannot publish after its reader gate closes; a
+receipt for the original writer cannot release its later grant. Wrong-certificate,
+truncated, oversized and bare-FIN returns received no acknowledgement and left
+the competing reader blocked. These are software results, not DMA fencing.
+
+### Queued writer and holder recall poll
+
+Use `queue_writer` when the caller needs exclusive access even if other holders
+have grants. `try_acquire` still returns a decision without recalling anyone.
+Both use the same enrolled scope, write ceiling and per-incarnation attempt
+sequence. On `tidefs-acquire/1`, operation byte 3 requests a queued write; 4
+cancels the ticket named in the sequence field. A `Waiting(ticket)` reply
+(status 4) puts the queue entry's log index in the first u64 after the status.
+It is not a grant. Status 5 confirms cancellation. An older endpoint that
+does not recognize an operation refuses it; all voters must understand the new
+`TDLG` v1 kind 9 before admitting queued requests. No mixed-version upgrade is
+qualified here.
+
+With no reservations, the queued request grants a writer directly. With
+conflicting reservations, its committed entry installs one waiting ticket and
+marks **all** current rows for recall without removing any. A current recall
+keeps its round; repeated queues cannot keep invalidating a holder's prepared
+return. The waiting ticket blocks new grants. A caller that already holds a
+row cannot upgrade in place. Retry the same queue attempt after a lost reply
+or to request activation. A changed intent or a new sequence while that
+caller's ticket is waiting is stale. Once there are no rows, activation commits
+a new write grant with the then-current root. Only the matching principal and
+ticket may cancel via RPC, and cancellation never reopens a recalled grant.
+A lost cancel reply can be recovered until a later admitted attempt replaces
+the principal's record.
+
+If the writer no longer wants a grant and never received its ticket, call
+`withdraw_writer` with the **original queue attempt number**. Do not retry
+`queue_writer` to discover the ticket: that call can activate the writer once
+the last reader returns. Withdrawal uses operation 5 on `tidefs-acquire/1`;
+all voters must understand `TDLG` v1 kind 10 before accepting it. It requires
+the same enrolled principal and write permission as the queue request.
+
+- `Cancelled` (status 5): the quorum retired the attempt before it queued, or
+  removed its waiting ticket. A delayed copy cannot acquire. No reader recall
+  or reservation is undone.
+- `Issued(serial)` (status 6): the quorum already granted this attempt. The
+  response contains only the historical serial, not an offer; the client
+  does not install it. If the grant is outstanding, use `prepare_return` and
+  `finish_return` for that serial. A competing writer still needs its committed
+  release. Withdrawal alone does not close an installed or in-flight grant.
+- `Stale` or `Busy`: neither confirms withdrawal. A later admitted attempt
+  replaces the previous record; the ledger is not an unlimited history. On a
+  transport error, retry the same withdrawal against the trusted roster.
+
+`poll_recall` on `tidefs-self-close/1` uses types `0x030b` / `0x030c` with the
+same fixed body sizes as voluntary close. An authenticated poll of the holder's
+own open row returns three zero round fields (`NoRecall`); it does not request
+a recall, install an offer or extend authority. For a closing row, the leader
+returns its committed round, committing a fresh one first if the applied term
+or configuration changed. The holder closes its gate and reports `Draining`
+or a permit. The existing authenticated return/receipt path and committed
+release, not the poll, unblock the writer. Holders must poll or receive a
+callback; if an unresponsive holder never returns, no timeout can bypass it.
+The waiting writer must retry activation. Holders may drive the
+[recall worker](#holder-recall-worker) instead of issuing individual polls.
+Neither approach guarantees a handoff deadline.
+
+The `process_trio` test queues behind two readers, cancels and requeues while
+a read is pinned, and kills the serving leader. After the new majority commits
+in its term it rejects the old recall round. All three stores are then reopened
+with one reader still outstanding. Only its committed return allows the writer
+to activate. A second writer queues behind the first: an unresolved late write
+gets a committed refusal without changing the root, and the successor reads
+back the earlier bytes. All three voters are separate processes on one host;
+process restart is not itself a term change or proof of a physical fence.
+
+
+### Holder recall worker
+
+After installing a grant, the holder can run `Client::recall_worker(...).run()`
+concurrently with its application. Only one worker can observe the installed
+grant. Registration requires its exact offer, including view and mode. Its
+registration does not count as an I/O pin: if the application has drained, the
+worker can return the grant it is watching. An open-row poll cannot renew it.
+
+The worker starts with a caller-provided voter slot. A failed poll rotates to
+another of the three pinned service identities; a successful open-row poll
+keeps the responding slot. Polls use a 100 ms delay, backing off on failure to
+at most two seconds between attempts. These are pacing intervals, not a lease
+or a time-to-recover guarantee. Release still requires a drained permit. The
+worker keeps that permit across ambiguous sends and missing-row replies, and
+replaces it only with a later recall index for the same grant and nondecreasing
+term and configuration. When it verifies the matching release receipt, the
+worker drops its watch token before `run()` returns. If the release commits
+but the ACK is lost, the holder can install a later committed offer while
+the old worker still holds its permit. The later grant can register its own
+observer immediately. Resuming or dropping the old worker cannot clear that
+registration: the holder clears it only for the matching serial. A local
+send is not evidence that a successor may be installed. If no voter retains
+the exact receipt, the old worker may never report an index.
+
+Cancelling `run()` pauses the worker. Before its first send of each drained
+round, the worker checkpoints the permit on a blocking filesystem thread. It
+keeps the same checkpoint job if the future is cancelled and later resumed.
+A save error leaves the writer waiting; the worker does not send an unsaved
+return. The checkpoint contains no release receipt. Keep the worker to resume
+normal polling or retrieve its receipt. There is no persistently supervised
+daemon or restart of the holder's admission gate. An unreachable holder with
+an outstanding pin can still block a writer indefinitely.
+
+The Linux checkpoint-failure test puts a directory where the worker needs
+to rename its checkpoint file. After the worker discards two temporary
+files, the reader gate is closed but the writer still has its original
+waiting ticket. Once the directory is removed, the same worker saves and
+returns the permit. Replaying that checkpoint yields the same release index;
+only after the release can the queued writer acquire. This exercises a failed
+rename, not a disk-full condition or a directory-sync failure after rename.
+
+The loopback crash test runs the reader in a separate process with its own
+credential, alongside three voter processes and a writer in the test parent.
+The parent queues the writer, kills the serving voter and lets a staged read
+finish. The reader's worker finds another voter without a routing update; the
+staged bytes never reach the application. After the worker obtains its release
+receipt, the writer activates, commits and reads back its bytes. A separate
+scripted TLS test fills ordinary client admission, pauses a return before its
+ACK, sends a mismatched ACK, and accepts only the matching one on retry.
+The lost-return test holds a real read pin through the first poll, so the
+worker must poll again before it can return. The fixture distinguishes polls
+from returns by the negotiated TLS protocol, not the connection count. It
+checks the returned grant and holder certificate, then withholds the reply
+while the quorum commits that return. The successor registers its observer
+before the old worker recovers its receipt. A writer then queues on the data
+listener. The successor's worker observes the recall and returns the grant;
+only then does the same writer request acquire it.
+These tests do not establish progress under server overload, multi-host timing,
+general holder recovery or hardware fencing.
+
+
+### Replay a checkpointed return after holder death
+
+A replacement process may finish **one exact return**, not resume the old
+holder. `ReturnPermit::recover` takes the original private directory, expected
+scope and grant, and the same enrolled certificate and private key. Use the
+recovered permit with `Client::finish_return`. An OK is the quorum's original
+release index, not an acknowledgment of the checkpoint. Manual senders that
+need this recovery path must call `ReturnPermit::checkpoint` before sending.
+
+If only the trusted scope and identity survived, `ReturnPermit::recover_checkpoint`
+reads that scope's single authenticated slot without a grant number. Its
+`binding()` identifies the saved grant, **not necessarily the current grant**.
+An acknowledgment for an older return says nothing about a newer reservation.
+Prefer `recover` when the caller already knows which grant must return.
+
+The local slot contains the canonical 108-byte return and a 32-byte HMAC.
+Its key is derived from the holder's original private-key encoding with HKDF,
+a distinct local context and the exact enrolled leaf. The writer syncs a
+temporary file, renames it over the slot, then syncs the directory. Recovery
+checks the burned-incarnation marker, file size, tag, canonical encoding,
+and scope. `recover` also checks the expected grant. Neither call can change
+the recall round or start a new holder.
+
+A failed checkpoint can leave the new return readable by name. After rename,
+the live holder rejects attempts to save older grants or recall rounds, even
+if it could not sync the directory. Retrying the identical permit writes it
+again and requires the directory sync to succeed. Reading the file is neither
+proof it will survive a power cut nor a release receipt.
+
+The `return_tls` test `visible_checkpoint_rejects_an_older_retry_before_directory_sync`
+runs explicitly with `--ignored --exact` as an unprivileged user. It allows
+rename but denies the directory open needed for sync. It does not inject a
+media error into `fsync` or test crash persistence.
+
+The private directory must not be copied, rolled back or shared with another
+active copy of the identity. Authentication does not protect against a holder
+that controls the key and lies about its own drain.
+
+The [process crash tests](../../../crates/tidefs-pool-log/tests/socket_quorum/process_trio/return_replay.rs)
+exercise three cases with three voter processes and loopback TLS:
+
+| State at holder death | Observed outcome |
+| --- | --- |
+| The reader still has a pinned use. | There is no saved return. The writer still waits after leader replacement. |
+| The reader saved a drained permit; the leader changed before delivery and the recall round is stale. | The replacement cannot use the saved round to release the grant. The ticket still waits. |
+| The reader saved a drained permit and the round is still current. | A replacement sends the return without reading the ACK. The writer acquires and commits a write. After the sender and leader die, two fresh delivery processes both obtain the same original release index. |
+
+A superseded uncommitted round and an evicted historical receipt cannot be
+reconstructed from local evidence. These tests kill processes, not the kernel
+or the holder's storage device. They do not qualify power-loss persistence,
+RDMA drain, or fencing of a dead holder. The [holder VM restart test](four-guest-quorum.md#cold-restart-of-a-reader)
+also cuts after the read drains but before the holder saves its permit. The
+fresh kernel can replay only the previous grant's checkpoint, and its receipt
+does not unblock the current writer.
+
+### Separate server admission for recalls
+
+`Server::serve` keeps the shared listener. To keep ordinary calls from taking
+all recall workers, use `Server::serve_split` with two bound listeners on each
+voter and configure clients with `with_recall_addresses`. Supply the three
+recall addresses in the same slot order as the data addresses. An address
+selects a route, not a principal: the expected TLS name, pinned leaf, voter
+slot and incarnation do not change. There is no fallback to the data address.
+
+| Listener | Accepted operations | Concurrent workers per voter |
+| --- | --- | --- |
+| Data | Read, reader pair discovery, writer read, write, try-acquire, queue, cancel by ticket and withdraw by attempt | 1–24; default 24 |
+| Recall | Poll recall, voluntary close, authenticated return and read-only write receipt | 1–4; default 4 |
+
+Each accept loop has its own limit before TLS negotiation. The listeners do
+not lend slots to each other. A full listener drops a new connection without
+creating another worker. Each worker uses the same three-second deadline and
+the same authorization and commit checks as the shared listener. Raft voter
+traffic uses its own existing endpoint.
+
+`process_trio::split_ingress::committed_return_can_pass_one_occupied_data_slot`
+uses three voter processes on one host. With one worker in each pool, a writer
+retry occupies the data slot and a second ordinary call is refused. The reader
+polls while pinned, drains, and obtains a committed release receipt on the
+recall listener. The original data connection then receives the correlated
+write grant with an applied index after release. The writer commits and reads
+back its bytes. Neither a wrong listener nor a route to another voter's leaf
+can substitute for the configured peer.
+
+This reserves application worker slots, not bandwidth, CPU, file descriptors,
+Raft log space or progress at the storage device. Recall traffic can exhaust
+its own slots, and a holder whose work never drains can still block a writer.
+No cross-host latency or overload bound has been measured.
+
+
+### Aligned logical blocks
+
+The canonical block adapter serves 4 KiB blocks. Each canonical storage frame
+holds only 4,032 payload bytes after its header. Do not split a guest block
+write into two independent replicated mutations: a recall or leader loss
+between them could leave the block partially written.
+
+The 32 KiB inline volume admits one 4,096-byte write at any of its eight
+block-aligned offsets. The one operation ID, expected root, receipt and retry
+cover the whole block. Apply stages both changed frames before replacing
+either; unchanged bytes in each frame come from the old version. Adjacent
+blocks can share a frame. Arbitrary byte writes of 1–4,032 bytes still use
+`TWRT` v1. A v1 block-sized write, a short v2 operand or a misaligned v2
+operand is invalid even on replay. The wire message types are unchanged;
+the service derives the log format from the validated operand. All voters
+must understand v2 before block writes are enabled. Mixed-version operation
+and rollback to a v1-only voter are not qualified.
+
+Writer reads and checked read-only cache fills accept the same block size and
+alignment. For block `k` (0 through 7), the first byte lies in frame `k` and
+the last in frame `k+1`. The final frame holds only 512 bytes. The two-frame
+witness limit and canonical frame format are unchanged.
+
+`process_trio::aligned_block::lost_block_reply_survives_takeover_and_cold_read_handoff`
+abandons the first write reply, observes the saved decision on another voter,
+and kills the serving voter while the local write pin is still held. Retrying
+recovers the original decision. After an adjacent block write and cold replay,
+a new reader checks both blocks. A later recall prevents a staged 4 KiB hit
+from copying into the destination. This exercises the cluster RPCs with three
+processes on one host. It does not attach a Linux block device or certify guest
+flush, reset, multi-block atomicity or a storage power-loss boundary.
+
+### Delegated reader at the Linux block queue
+
+The Linux adapter owns the ublk queue, device lifetime and consumer shutdown.
+`run_delegated_read_device` pins an installed read grant for that lifetime and
+accepts a callback for missing frames. `run_peer_read_device` connects the
+same device to the cluster reader. Neither entry point owns a second copy of
+the grant table, cache map or block-assembly rules.
+
+| Layer | Responsibility on a peer-backed read |
+| --- | --- |
+| Pool log (`Client`, `FrameSink`, `FrameSource`) | Check the reader offer, look up the current pair at a voter, and use that pair for one transfer. The source checks the pair after authenticating the demand; the sink checks before dialing. `ReaderQueue` passes the fill callback only the missing reference. After a nonfatal attempt it asks the cache to capture the frame. |
+| Delegation and cache (`Holder`, `VolumeCache`) | Pin the local grant, verify the map and immutable frame identities, assemble the block privately, and check the gate before publication. |
+| RDMA stage (`DemandPeer`, `ReceiveDrain`) | Check the peer and fabric route, submit the operation, attribute completions, and retain an observer for an unresolved posted receive. A local completion does not prove remote publication or grant return. |
+| Linux block adapter | Translate the read result to bytes or a device error. On teardown, require receive drain and consumer quiescence. It does not choose voters, interpret TLS replies, or retry a verbs post. |
+
+Before device creation, the sink requests the complete map under its grant
+using a zero-length read. A cold lookup can try each configured voter once
+after transport interruption. Each network attempt has its own pin, round and
+deadline; it cannot merge partial replies or fetch payload. A matching local
+map needs no voter round. The returned slot is only a hint for the recall
+observer and next lookup. Before selecting a frame to fetch, the pinned read
+copies the slices of any pending frames now in the verified cache. If both
+frames of a block were missing but a concurrent read has filled its tail,
+fetching the head can no longer evict the only copy needed by this read. Only
+a frame still missing at selection needs a fresh pair. A fill after selection
+may still race a fetch. Cache hits and known holes need no pair, but still
+need an open local read grant at publication.
+
+A peer fill for the block reader installs the verified payload without copying
+it to a throwaway output buffer. This is not zero-copy: the receiver still
+copies the matched frame out of registered staging, opens and verifies it,
+and stores the immutable payload. Installation checks the pinned grant even
+when there is no caller buffer. A later block read checks its own grant
+before publishing bytes. A receive with an explicit destination still has
+to match its full payload length, including when that destination is empty.
+
+A successful fetch does not reserve a cache slot. If a sibling evicts that
+frame before the original read captures its slice, an open reader returns
+`EIO` for this request without copying any bytes, retrying in the queue, or
+stopping the device. A later request on the same descriptor starts at the
+grant gate. If recall has already closed that gate, the missing frame is
+not reported as an ordinary cache miss. A peer transfer error still propagates even if another reader
+has filled the cache. An interrupted voter lookup before dialing the peer
+is a different case, described below.
+`cluster::shared_reader::eviction_after_fetch_refuses_one_read_not_the_device`
+checks the eviction between two Linux devices on a one-frame cache. It uses
+verified voter fills to schedule the race, not a simultaneous RDMA receive.
+
+If a voter confirms that no pair exists, no source connection or receive is
+started for that frame. The queue checks the verified cache for the same
+map-selected frame: a concurrent fill may have installed it during lookup.
+If it is still missing, the adapter returns `EIO` without copying a prefix or
+stopping the device. If it is present, the queue captures it and continues
+under the original read grant. Absence does not say which holder
+closed: the sink’s own recall observer and publication gate still apply. An
+interrupted lookup gives no pair decision, but it can fail the current block
+without stopping the device if no peer connection has started. An invalid
+reply or peer transfer error still requests shutdown. If a receive was
+posted, the sink must drain it before the owner confirms consumer shutdown.
+Neither a failed drain nor a failed confirmation permits a clean return. There is no voter payload
+fallback, automatic source replacement, or CLI attachment in this profile.
+
+After a positive pair lookup, the sink reserves its local verbs endpoint
+before dialing the source. If the sink's own slot counter is full, it neither
+dials nor posts a receive. The queue checks the verified cache again. A frame
+still missing fails this read with `EIO`, not the whole device. A later read
+must start from the grant gate and obtain a fresh pair for any remaining miss.
+Only the counter's refusal has this meaning: a socket or provider reporting
+`WouldBlock` is not evidence that no transfer was attempted.
+
+Two read-only devices on **one holder and grant** have separate lifetime
+pins. Confirming a clean close on either retires the shared serial, so its
+sibling stops even without a remote recall. Closing one device does not
+release the other's pin. Deleting both devices does not establish that their
+consumers are gone, and local quiescence is not a committed return.
+`cluster::shared_reader::closing_one_device_cannot_return_the_other` checks
+this with two fresh Linux devices, a retained application copy and a queued
+writer, all in one guest. This differs from two holders with independent
+grants sharing immutable cache bytes.
+
+`cluster::shared_reader::sibling_close_refuses_fully_fetched_read` pauses a
+4 KiB direct read after the first frame slice has been captured and the last
+frame has been fetched and verified. Its sibling closes the shared grant before
+the read resumes. Linux returns `EIO` and leaves the caller's buffer unchanged.
+No writer is queued; the authority still reports no recall. The test fetches
+frames from a voter over TLS in one guest, not over RDMA.
+
+See the [two-guest ublk check](two-guest-rxe.md#read-through-a-linux-block-device).
+
+### Delegated writer at the Linux block queue
+
+The optional `delegated-volume` library entry point `run_delegated_device`
+uses the daemon's existing `run_ublk_live_device` loop. Its private storage
+backend exposes the 32 KiB inline volume as eight 4 KiB blocks, with one fresh
+queue, depth one, no reconnect, no discard and no raw-fd bypass. Provisioning
+and acquiring a fresh write grant are the caller's responsibility. The CLI
+does not attach this backend.
+
+An attachment takes the holder's single write pin **before** device setup. A
+previously used writer cannot start a new attachment at operation ID one or
+reset the current root by replaying the offer. An immutable-cache probe or
+reader attachment needs an installed **read** grant. The holder checks that
+mode before counting a use, so refusing a probe leaves a fresh writer eligible
+to attach. The standalone writer-read RPC checks the local credential and
+domain, range, voter slot and available call credit before taking a writer
+pin. In-process volume reads and write preparation also check the pool,
+dataset, inline-volume profile and byte range before taking a pin. These
+checks do not authorize a read: the voter still checks the applied grant
+after the majority barrier, and the holder gates publication. Once the read is
+admitted to the grant, it counts as a use even if the caller cancels without
+receiving bytes. Cancellation drains the read pin, not the use history.
+
+The Linux backend submits one block to `BlockQueue`; it does not choose between
+receipt lookup and write replay. The queue saves the complete operand once. Reads use the last
+committed root. While a write is unresolved, a read, flush or second write
+cannot succeed.
+
+If a data call is interrupted, the queue asks the same voter for its applied
+receipt, then the other configured voters. An exact receipt settles the write
+without another data call. A miss says only that this replica has no matching
+receipt. If the pass finds none, the queue can send **the same saved operand**
+to the next data route, but only if the local writer gate is still open. It
+tries at most three data routes, with at most three receipt lookups after
+each interrupted call. A malformed reply or failed identity check ends the
+pass. Canceling the call leaves the operand in the same live queue. Explicit
+`BlockQueue::retry(id)` checks the receipt roster first, starting at `id`. A hit
+requires no data connection. If no receipt is found, it rechecks the local
+writer gate before attempting the saved operand at `id`. This does not recover
+a queue lost with its process. The adapter stops the device if the write cannot
+be settled. A receipt
+does not release the attachment or authorize a new write. The single queue
+has no write-back cache: flush reports the preceding committed write index,
+not a txg root pointer or a new storage barrier.
+
+A separate thread checks the holder's retirement floor between bounded voter
+polls, even when the device is idle. If another client has already applied a
+recall to the same holder, the device requests shutdown without a second
+successful RPC. An unreachable voter is not evidence of recall. Neither a
+local retirement observation nor a voter reply releases the pin. Clean teardown
+requires the existing carrier's successful drain, final check for unresolved
+or failed writes, STOP and DEL. The caller must **also** confirm quiescence
+of external consumers (including mounts, mappings and VM caches) before the
+attachment retires the serial and drops its pin. Dropping the queue, failing
+that confirmation, losing the process or an uncertain device teardown leaves
+the grant unavailable to a successor. After successful local teardown the
+holder still needs a committed return; the function does not manufacture one.
+
+The `process_trio::block_queue` test runs the queue over authenticated sockets
+on one host. It checks lost-reply recovery, refusal to flush with an unknown
+write, and that recall cannot release even a fully committed queue until the
+lifetime pin drains. A failed consumer confirmation still blocks return. The
+socket test does not run a kernel block device.
+
+`canceled_routed_write_recovers_after_committing_voter_stops` withholds the
+committed reply, drops the pending write future, and stops the voter that
+committed it. The still-open queue asks the dead voter first, recovers the
+same index from a survivor, and opens no second data connection. The waiting
+writer gets the block only after the attachment drains and its return commits.
+The voters in this test are separate processes in one Linux guest.
+
+The `delegated_ublk` integration test crosses that boundary. Run it as root
+**only inside a disposable Linux guest with no existing ublk exports**, with
+io_uring, `/dev/ublk-control`, sysfs and devtmpfs available:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 cargo test --locked -p tidefs-block-volume-adapter-daemon \
+  --features delegated-volume --test delegated_ublk -- \
+  --ignored --exact flush_and_recall_through_two_fresh_devices --nocapture
+```
+
+On ARM64 Linux, a child wrote the last 4 KiB block of the 32 KiB device and
+called `sync_all`; the kernel's completed flush count advanced from zero to
+one. The kernel reported a write-back cache and no native FUA. With an
+aligned `O_DIRECT` buffer, the child tried a 4 KiB transfer starting one
+sector into the adjacent hole and a seven-sector transfer starting at the
+last block. Reads and writes returned `EINVAL` in both cases. Direct
+readback still showed the hole and the original block. This checks the
+advertised interface, not persistence through hardware power loss.
+
+The child then filled the adjacent block with nonzero bytes, verified them,
+zeroed it with `fallocate(ZERO_RANGE | KEEP_SIZE)` and flushed. Direct
+readback showed zeros only in the target block; the last block kept its
+pattern even though the two share a canonical frame. The writer advertises
+4 KiB for write zeroes and no discard. The read-only queue advertises
+neither. Zeroing commits an ordinary all-zero block under the writer grant;
+it does not promise deallocation or physical erasure.
+
+The adapter distinguishes a zero in-flight count from a successful drain.
+If waiting for completions fails, or a request's completion cannot be submitted,
+cleanup still attempts to remove the device. Even if cleanup empties the ring
+and deletion succeeds, the device owner sees an error and does not invoke
+consumer confirmation or release the attachment pin.
+
+Closing the descriptor, joining the child and deleting the device did
+not admit the waiting writer. Only consumer confirmation followed by a
+committed return let it acquire a fresh grant. A second child read back the
+pattern and the zeroed block through the successor's new device. That child
+closed its descriptor but stayed alive and supplied its cached bytes after
+device deletion. Refusing confirmation kept the next writer waiting, even
+after the second child exited.
+
+Run `cluster::idle_device_observes_local_recall` in the same disposable guest
+to isolate the local stop path. All three of the device's recall routes reject
+connections, but a child can still write, flush and close the descriptor. A
+separate control client then observes a committed recall on the same holder.
+With no further consumer I/O the device disappears; the waiting writer still
+needs consumer confirmation and a committed return. This does not test recall
+delivery when **no** client can reach the authority.
+
+Set `TIDEFS_UBLK_COMPLETION_ARTIFACT` to a fresh writable path for that
+single-device test to distinguish native zeroing from a fallback data write:
+the trace should show `write_zeroes` with `completion_cqe` and result `0`.
+
+A direct write returning `EIO` does not establish that the write was never
+committed. To check this, run `cluster::submitted_eio_does_not_roll_back_the_write`
+with `TIDEFS_UBLK_COMPLETION_ARTIFACT_INJECT_ERROR_OP=write` for that test
+process only (leave the injected result at its default, `-EIO`). The backend
+commits one 4 KiB write; the adapter then submits the error completion. No one
+retries the write. The original device reads back the bytes, and the next writer
+reads the same bytes after clean close and committed return.
+
+This differs from failing to *submit* the completion. In a separate local guest
+experiment, a private build refused submission after the same backend write.
+The caller still saw `EIO`, and a follower still had the exact committed receipt,
+but device deletion did not discharge the attachment: the holder stayed in
+`Draining` and the next writer kept its ticket. The refusal was injected before
+submission, not observed as a spontaneous kernel or hardware failure.
+
+To test a lost write reply on the same disposable guest, repeat the command
+above with `cluster::lost_ack::committed`, then `cluster::lost_ack::unseen`.
+The consumer submits one aligned 4 KiB direct write. A test relay either
+forwards the write and withholds its genuine reply, or discards the write
+before delivery. In both cases the observer sees recall before the relay
+closes the stream. Only the original voter's receipt route is reachable
+from the device client; the voters themselves still have quorum.
+
+The queue checks the original voter's exact receipt first. When the receipt exists, Linux returns 4,096 bytes without
+resubmitting the write. The waiting writer can read those bytes only after
+device teardown, consumer confirmation and committed return. When the
+receipt is missing and the other voters are unreachable, the direct write
+returns `EIO`, the final flush fails, and deleting the device does not
+release the grant. `EIO` is not proof that an ambiguous write never committed.
+
+For the open-grant case, run `cluster::lost_ack::follower_receipt`. The relay
+withholds a committed reply until the followers have applied that index. The
+original receipt route is unavailable, and all subsequent write routes refuse
+connections. A follower supplies the exact receipt. The direct write returns
+4,096 bytes with **zero** subsequent write connections. Only then does the
+fixture request recall. The successor verifies the root and block after
+consumer confirmation and committed return.
+
+The two consumers are real processes; the three voters share a process and
+use TLS over guest loopback. This tests a raw block consumer, not a mounted
+filesystem, VM cache invalidation, independent voter machines, FUA, physical
+media persistence or power-loss recovery. `DeviceDrain.v` models the kernel
+and consumer observations separately; it assumes the observations are true.
+
+The [four-guest writable device check](four-guest-quorum.md#stop-a-voter-between-linux-block-writes)
+uses separate voter kernels and cuts the granting voter between adjacent direct
+writes on one open descriptor. One variant writes first on a survivor; the
+other reads at the previous receipt root before the next write, after the
+survivors have elected a leader. Both use the same queue and holder services.

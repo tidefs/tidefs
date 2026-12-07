@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::*;
+use openraft::{
+    network::RaftNetworkFactory,
+    raft::{AppendEntriesRequest, AppendEntriesResponse, VoteRequest, VoteResponse},
+    BasicNode, Config, Raft, RaftMetrics, SnapshotPolicy,
+};
+use std::num::NonZeroU64 as Nz;
+use std::{collections::BTreeSet, io, path::Path, sync::Arc};
+use tidefs_delegation_rpc::authority::Reservations;
+
+// Cancellation can only happen during the consensus barrier. No buffers or
+// publication are handed to an asynchronous worker by this read path.
+struct LocalRead<'a>(Option<tidefs_delegation_rpc::Use<'a>>);
+impl Drop for LocalRead<'_> {
+    fn drop(&mut self) {
+        if let Some(pin) = self.0.take() {
+            let _ = pin.complete();
+        }
+    }
+}
+/// The deployment supplies an authenticated transport binding the three peer
+/// IDs to this pool. No raw membership/snapshot/initialize API for clients.
+#[derive(Clone)]
+pub struct Voter {
+    node: u64,
+    fresh: bool,
+    domain: Domain,
+    core: Raft<Types>,
+    applied: Machine,
+}
+impl Voter {
+    pub async fn create(
+        dir: &Path,
+        domain: Domain,
+        node: u64,
+        network: impl RaftNetworkFactory<Types>,
+    ) -> io::Result<Self> {
+        let store = LogStore::create_node(dir, domain.clone(), node)?;
+        Self::start(domain, node, network, store, true).await
+    }
+    pub async fn reopen(
+        dir: &Path,
+        domain: Domain,
+        node: u64,
+        network: impl RaftNetworkFactory<Types>,
+    ) -> io::Result<Self> {
+        let store = LogStore::reopen_node(dir, &domain, node)?;
+        Self::start(domain, node, network, store, false).await
+    }
+    async fn start(
+        domain: Domain,
+        node: u64,
+        network: impl RaftNetworkFactory<Types>,
+        store: LogStore,
+        fresh: bool,
+    ) -> io::Result<Self> {
+        let applied = Machine::from_genesis(domain.clone());
+        let config = Config {
+            // Independent tick cadences in the fixed trio avoid synchronized
+            // re-elections after a split vote. Election/lease bounds stay equal.
+            heartbeat_interval: [22, 34, 46][node as usize - 1],
+            max_payload_entries: crate::MAX_BATCH as u64,
+            snapshot_policy: SnapshotPolicy::Never,
+            ..Config::default()
+        }
+        .validate()
+        .map_err(io::Error::other)?;
+        let core = Raft::new(node, Arc::new(config), network, store, applied.clone())
+            .await
+            .map_err(io::Error::other)?;
+        Ok(Self {
+            node,
+            fresh,
+            domain,
+            core,
+            applied,
+        })
+    }
+    /// Genesis once, from node 1 under operator custody. This is not a recovery path.
+    pub async fn bootstrap(&self) -> io::Result<()> {
+        if !self.fresh || self.node != 1 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.core
+            .initialize(BTreeSet::from([1, 2, 3]))
+            .await
+            .map_err(io::Error::other)
+    }
+    pub fn inspect<T>(&self, f: impl FnOnce(&Reservations) -> T) -> T {
+        self.applied.inspect(f)
+    }
+    pub fn metrics(&self) -> RaftMetrics<u64, BasicNode> {
+        self.core.metrics().borrow().clone()
+    }
+    pub async fn barrier(&self) -> io::Result<()> {
+        use openraft::error::{CheckIsLeaderError, RaftError};
+        self.core
+            .ensure_linearizable()
+            .await
+            .map(|_| ())
+            .map_err(|e| match &e {
+                RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(_)) => {
+                    io::Error::new(io::ErrorKind::WouldBlock, e)
+                }
+                _ => io::Error::other(e),
+            })
+    }
+    /// Take a linearizable lookup before dispatch; a delayed result is still
+    /// only the exact old grant/recall, never a new right or proof of return.
+    pub async fn callback(
+        &self,
+        scope: tidefs_delegation_rpc::Scope,
+        serial: std::num::NonZeroU64,
+    ) -> io::Result<tidefs_delegation_rpc::control::Delivery> {
+        self.barrier().await?;
+        self.inspect(|t| t.callback(scope, serial))
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+    /// Only a committed and applied entry yields a decision. A transport/IO
+    /// error or timeout is an unknown outcome, never an authorization.
+    pub async fn propose(&self, cmd: &ReservationCommand) -> io::Result<(u64, Decision)> {
+        if !cmd.belongs_to(self.domain.pool, self.domain.dataset) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let r = self
+            .core
+            .client_write(self.domain.record(cmd))
+            .await
+            .map_err(io::Error::other)?;
+        Ok((r.log_id.index, r.data))
+    }
+    /// Submit the same immutable request on retry. Only a committed response
+    /// is evidence for resolving the holder pin. A lost response is unknown.
+    pub async fn write(&self, request: &WriteRequest) -> io::Result<WriteReply> {
+        if !self.domain.has_volume()
+            || volume::Entry::decode(&self.domain, &request.payload).is_none()
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let r = self
+            .core
+            .client_write(Record {
+                domain: self.domain.clone(),
+                payload: request.payload.clone(),
+            })
+            .await
+            .map_err(io::Error::other)?;
+        let Decision::Write(outcome) = r.data else {
+            return Err(io::Error::other("missing write decision"));
+        };
+        Ok(WriteReply {
+            digest: *blake3::hash(&request.payload).as_bytes(),
+            outcome,
+        })
+    }
+    pub(crate) fn write_receipt(
+        &self,
+        s: tidefs_delegation_rpc::Scope,
+        grant: Nz,
+        op: Nz,
+        leaf: &[u8],
+        digest: [u8; 32],
+    ) -> io::Result<Option<WriteReply>> {
+        self.applied.write_receipt(s, grant, op, leaf, digest)
+    }
+    pub(crate) async fn peer_write(
+        &self,
+        req: &WriteRequest,
+        leaf: &[u8],
+    ) -> io::Result<WriteReply> {
+        if let Some(reply) = self.applied.ingress(req, leaf)? {
+            return Ok(reply);
+        }
+        self.write(req).await
+    }
+    /// Snapshot two compatible open readers after the authority barrier. The
+    /// RDMA peers independently recheck and pin their actual holder gates.
+    pub async fn read_pair(
+        &self,
+        source: tidefs_delegation_rpc::GrantOffer,
+        sink: tidefs_delegation_rpc::GrantOffer,
+    ) -> io::Result<tidefs_delegation_rpc::authority::ReadPair> {
+        self.barrier().await?;
+        self.inspect(|t| t.read_pair(source, sink))
+            .ok_or_else(|| io::ErrorKind::PermissionDenied.into())
+    }
+    pub(crate) async fn read_writer(
+        &self,
+        scope: tidefs_delegation_rpc::Scope,
+        grant: std::num::NonZeroU64,
+        leaf: &[u8],
+        root: [u8; 32],
+        at: u64,
+        len: usize,
+    ) -> io::Result<Vec<u8>> {
+        self.barrier().await?;
+        self.applied.read_writer(scope, grant, leaf, root, at, len)
+    }
+    pub(crate) async fn peer_frames(
+        &self,
+        q: tidefs_delegation_rpc::InlineRange,
+        leaf: &[u8],
+    ) -> io::Result<(Vec<tidefs_canonical_frame::FrameRef>, Vec<u8>)> {
+        self.barrier().await?;
+        self.applied.witness(q, leaf)
+    }
+    /// A mediated read: no unmanaged caller may observe a writer's current
+    /// state or ignore its pending operation. Take the pin before the barrier so
+    /// a writer cannot slip in between consensus validation and observation.
+    pub async fn read_volume(
+        &self,
+        h: &tidefs_delegation_rpc::Holder,
+        grant: std::num::NonZeroU64,
+        at: u64,
+        dst: &mut [u8],
+    ) -> io::Result<[u8; 32]> {
+        // Unlike a failed barrier, a locally invalid operand is not a use of
+        // the grant. In particular it must leave an unused writer attachable.
+        if !self.domain.contains_scope(h.principal().0) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if !tidefs_delegation_rpc::inline_io_range(at, dst.len()) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if !self.domain.has_volume() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let pin = h
+            .begin(grant, tidefs_delegation_rpc::Access::Read)
+            .map_err(|e| io::Error::other(format!("holder read: {e:?}")))?;
+        let mut held = LocalRead(Some(pin));
+        self.barrier().await?;
+        let pin = held.0.as_ref().unwrap();
+        let out = self
+            .applied
+            .read(pin, grant, at, dst.len())
+            .and_then(|(root, b)| {
+                pin.publish_committed(root, &b, dst)
+                    .map_err(|e| io::Error::other(format!("read publication: {e:?}")))?;
+                Ok(root)
+            });
+        held.0
+            .take()
+            .unwrap()
+            .complete()
+            .map_err(|_| io::Error::other("holder gate"))?;
+        out
+    }
+    pub(crate) fn matches(&self, id: u64, domain: &Domain) -> bool {
+        self.node == id && &self.domain == domain
+    }
+    fn peer(&self, id: u64, vote: openraft::Vote<u64>) -> io::Result<()> {
+        if !(1..=3).contains(&id) || id == self.node || vote.leader_id.voted_for() != Some(id) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }
+    /// `from` is authenticated by the transport, never copied from the body.
+    pub async fn vote(&self, from: u64, msg: VoteRequest<u64>) -> io::Result<VoteResponse<u64>> {
+        self.peer(from, msg.vote)?;
+        self.core.vote(msg).await.map_err(io::Error::other)
+    }
+    pub async fn append(
+        &self,
+        from: u64,
+        msg: AppendEntriesRequest<Types>,
+    ) -> io::Result<AppendEntriesResponse<u64>> {
+        self.peer(from, msg.vote)?;
+        for entry in &msg.entries {
+            if !self.domain.valid_entry(entry) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        self.core
+            .append_entries(msg)
+            .await
+            .map_err(io::Error::other)
+    }
+    pub async fn stop(&self) -> io::Result<()> {
+        self.core.shutdown().await.map_err(io::Error::other)
+    }
+}
