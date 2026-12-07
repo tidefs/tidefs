@@ -355,6 +355,52 @@ impl Disk {
 
 #[test]
 #[ignore = "requires an isolated root Linux QA guest with ublk and real disposable loop members"]
+fn idle_named_ublk_stops_before_the_drain_deadline_and_preserves_data() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    assert!(
+        disks().is_empty(),
+        "run on a clean isolated guest, not a live system"
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let member = Member::new(scratch.path(), 1);
+    let mut owner = Owner::attach(&member, scratch.path().join("idle-first.log"));
+    let disk = owner.serving();
+    disk.write_flush(0x71);
+    // Leave an acknowledged write dirty. The owner must flush it on close.
+    let dirty = Page([0xc3; 4096]);
+    assert_eq!(disk.open().write_at(&dirty.0, 4096).unwrap(), dirty.0.len());
+
+    let before_close = std::time::Instant::now();
+    owner.close();
+    let elapsed = before_close.elapsed();
+    eprintln!("idle named ublk close: {elapsed:?}");
+    let close_limit = std::time::Duration::from_secs(3);
+    assert!(
+        elapsed < close_limit,
+        "idle close took {elapsed:?}; drain deadline is 5s"
+    );
+    assert!(disks().is_empty());
+    assert!(!member.record().exists());
+    member.assert_exported();
+
+    let mut reopened = Owner::attach(&member, scratch.path().join("idle-reopened.log"));
+    let disk = reopened.serving();
+    disk.assert_data(0x71);
+    let mut actual = Page([0; 4096]);
+    assert_eq!(
+        disk.open().read_at(&mut actual.0, 4096).unwrap(),
+        dirty.0.len()
+    );
+    assert_eq!(actual.0, dirty.0);
+    reopened.close();
+    member.assert_exported();
+}
+
+#[test]
+#[ignore = "requires an isolated root Linux QA guest with ublk and real disposable loop members"]
 fn recover_two_same_capacity_named_pools_without_crossing_disks() {
     assert_eq!(
         std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
