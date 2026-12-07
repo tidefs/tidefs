@@ -709,13 +709,13 @@ pub struct LocalPool {
     handles: OpenFiles,
     pressure: Option<slot_pressure::Pressure>,
     intent: Option<volume_intent::Batch>,
-    intent_source: Option<IntentSource>,
+    edit_source: Option<VolumeEditSource>,
 }
 
 // A memo of parsing and checking the canonical DAG, not evidence that any
-// sector is still readable. Each intent must reauthenticate this complete
+// sector is still readable. Each volume edit must reauthenticate this complete
 // set under a fresh scan of the exact descriptor chain before it can mutate.
-struct IntentSource {
+struct VolumeEditSource {
     roots: Vec<RecoveredRoot>,
     first_free: u64,
     catalog: Catalog,
@@ -858,7 +858,7 @@ impl PendingTakeover {
                 handles: OpenFiles::default(),
                 pressure: None,
                 intent: Some(batch),
-                intent_source: None,
+                edit_source: None,
             };
             owner.fold_intents(false)?;
             let (stamp, roots) = owner.member.head.ok_or(Error::NoPublishedRoot)?;
@@ -911,7 +911,7 @@ impl PendingTakeover {
                 handles: OpenFiles::default(),
                 pressure: None,
                 intent: None,
-                intent_source: None,
+                edit_source: None,
             },
             prepared,
         ))
@@ -1075,7 +1075,7 @@ impl LocalPool {
             handles: OpenFiles::default(),
             pressure: None,
             intent: None,
-            intent_source: None,
+            edit_source: None,
         };
         p.commit(PoolEdit {
             retained: None,
@@ -1513,12 +1513,21 @@ impl LocalPool {
             }
             self.intent = Some(prior);
         }
-        // A Join can prove a newly written frame stable, not that the source
-        // root is still authoritative. Check before reserving or appending,
-        // then use the recovered map (including other datasets), not a clone
-        // of the writer cache, as the basis for the successor.
-        // Reuse the already mandatory verified graph, not a second mark walk.
-        let mut edit = self.begin_edit()?;
+        // A Join proves staging, not source authority. The plain replayable
+        // profile can reuse the parsed graph, but only after reading all of
+        // its exact named sectors again. Other profiles still walk the graph.
+        let mut edit = if self.format() == crate::MemberFormat::Replayable {
+            self.checkpoint_intents()?;
+            let generation = self.revision()?;
+            let (catalog, retained) = self.edit_source().inspect_err(|_| self.member.fence())?;
+            PoolEdit {
+                catalog,
+                retained: Some(retained),
+                generation,
+            }
+        } else {
+            self.begin_edit()?
+        };
         let retained = edit.retained.take();
         let g = edit.generation;
         let v = match edit.catalog.get_mut(&id.0) {
@@ -1545,7 +1554,7 @@ impl LocalPool {
         self.publish_volume_edit(edit, id, updates, map, frames, g)
     }
 
-    fn intent_source(&mut self) -> Result<(Catalog, Arc<Retained>), Error> {
+    fn edit_source(&mut self) -> Result<(Catalog, Arc<Retained>), Error> {
         let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
         let reader = self.member.reader();
         let scan = reader.retained_roots(stamp.generation.get())?;
@@ -1554,7 +1563,7 @@ impl LocalPool {
             return Err(Error::AmbiguousRoots);
         }
         if !reader.replay_frames {
-            if let Some(source) = &self.intent_source {
+            if let Some(source) = &self.edit_source {
                 let same_roots = source.roots == scan.roots;
                 let same_frontier = source.first_free == self.member.next;
                 if include!("match_intent_source.inc") {
@@ -1570,7 +1579,7 @@ impl LocalPool {
         }
         let mark = Arc::new(mark);
         if !reader.replay_frames {
-            self.intent_source = Some(IntentSource {
+            self.edit_source = Some(VolumeEditSource {
                 roots: scan.roots,
                 first_free: view.first_free,
                 catalog: view.catalog.clone(),
@@ -1587,7 +1596,7 @@ impl LocalPool {
     ) -> Result<(PoolEdit, BTreeMap<u64, Vec<u8>>, MapEdit, usize), Error> {
         let generation = self.revision()?;
         let result = (|| {
-            let (mut catalog, mark) = self.intent_source()?;
+            let (mut catalog, mark) = self.edit_source()?;
             let Some(Dataset::Volume(v)) = catalog.get_mut(&id.0) else {
                 return Err(Error::VolumeNotFound);
             };
