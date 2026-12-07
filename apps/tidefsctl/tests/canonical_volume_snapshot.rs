@@ -127,3 +127,40 @@ fn capture_overwrite_reopen_and_rollback_preserve_the_snapshot() {
         b"snapshot-A"
     );
 }
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn full_member_points_to_the_read_only_append_space_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member with spaces");
+    // Bootstrap and an empty volume use six frames. Capture uses the last two.
+    let mut pool = LocalPool::create_reclaimable(&path, ID, 2 * LABEL_AREA_BYTES + 8 * B).unwrap();
+    pool.create_volume(VOL, 4 * B).unwrap();
+    drop(pool);
+    let snap = "dd".repeat(16);
+    success(command(&path, "create", &snap));
+    let before = fs::read(&path).unwrap();
+    for (op, id) in [("create", "ee".repeat(16)), ("rollback", snap.clone())] {
+        let out = command(&path, op, &id);
+        assert!(!out.status.success());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains("NoSpace"), "{err}");
+        // Execute the suggested command, replacing only the member path placeholder.
+        let (_, cmd) = err.trim_end().split_once("tidefsctl pool status ").unwrap();
+        let args = cmd.strip_suffix(" --devices <path>").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "status"])
+            .args(args.split_ascii_whitespace())
+            .arg("--devices")
+            .arg(&path)
+            .arg("--json")
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&success(out)).unwrap();
+        assert_eq!(report["append_recovery"]["post_takeover_append_bytes"], 0);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    let duplicate = command(&path, "create", &snap);
+    assert!(!String::from_utf8_lossy(&duplicate.stderr).contains("--check-append-space"));
+    refused(duplicate, "SnapshotExists");
+}

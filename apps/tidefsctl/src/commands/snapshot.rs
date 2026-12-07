@@ -1619,7 +1619,15 @@ fn canonical_snapshot(
         DatasetId(canonical_id(src)?),
         canonical_id(snap)?,
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| match e {
+        tidefs_local_member::Error::NoSpace => format!(
+            "{e}: offline snapshot creation and rollback need two append frames after takeover. \
+             Check the member with: tidefsctl pool status {} --canonical-member {member} \
+             --check-append-space --devices <path>",
+            target.pool
+        ),
+        other => other.to_string(),
+    })
 }
 
 fn handle_create(args: SnapshotCreateArgs) {
