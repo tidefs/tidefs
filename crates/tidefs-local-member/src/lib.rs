@@ -786,6 +786,42 @@ mod tests {
     use tidefs_canonical_frame::{DatasetId, Kind, ObjectId, HEADER_BYTES};
 
     #[test]
+    fn single_frame_writeback_refuses_corruption_after_backing_sync() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [1; 16],
+            member: [2; 16],
+        };
+        let writer = FreshMember::create_new(&path, id, 2 * LABEL_AREA_BYTES + 2 * BLOCK).unwrap();
+        let key = FrameKey {
+            kind: Kind::Data,
+            object: ObjectId([3; 16]),
+            version: 1,
+            ordinal: 0,
+            dataset: DatasetId([4; 16]),
+        };
+        let mut session = writer.receipt_session(NonZeroU64::MIN).unwrap();
+        let prepared = session.prepare(key, b"sealed").unwrap();
+        let offset = prepared.binding().placement.offset + HEADER_BYTES as u64;
+        let result = prepared.submit().persist_with(|file| {
+            file.sync_all()?;
+            file.write_all_at(b"!", offset)?;
+            file.sync_all()
+        });
+        assert!(matches!(
+            result,
+            Err(Error::Frame(FrameError::DigestMismatch))
+        ));
+        assert!(session.receipt_head().unwrap().is_none());
+        assert!(session.poll_completion().unwrap().is_none());
+        assert!(matches!(
+            session.prepare(key, b"retry"),
+            Err(Error::WriterFenced)
+        ));
+    }
+
+    #[test]
     fn lost_flush_result_fences_writer_even_if_bytes_reached_the_backing_file() {
         let t = tempfile::tempdir().unwrap();
         let path = t.path().join("member");
