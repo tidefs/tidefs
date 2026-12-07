@@ -32,7 +32,6 @@ pub mod storage_backend;
 pub mod ublk_completion;
 pub mod ublk_control_open;
 pub mod ublk_io;
-pub mod ublk_io_handler;
 pub mod ublk_io_uring;
 mod ublk_parameter_spec;
 

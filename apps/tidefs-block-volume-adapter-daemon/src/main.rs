@@ -21,7 +21,6 @@ use temp_backing_file::TempBackingFile;
 mod ublk_completion;
 mod ublk_control_open;
 mod ublk_io;
-mod ublk_io_handler;
 mod ublk_io_uring;
 mod ublk_parameter_spec;
 
