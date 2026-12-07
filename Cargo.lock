@@ -3522,6 +3522,7 @@ dependencies = [
 name = "tidefs-posix-semantics"
 version = "0.421.0"
 dependencies = [
+ "libc",
  "tidefs-types-vfs-core",
 ]
 
