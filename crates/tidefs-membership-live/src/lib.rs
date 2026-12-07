@@ -81,7 +81,6 @@ pub mod epoch_fence;
 pub mod epoch_push;
 pub mod epoch_state_machine;
 pub mod epoch_transition;
-pub mod escalation;
 pub mod event_bridge;
 pub mod failure_detector;
 pub mod fencing_watchdog;
@@ -160,9 +159,6 @@ pub use epoch_state_machine::{
 pub use epoch_transition::{
     AcceptanceStatus, AppliedTransition, EpochTransitionEngine, EpochTransitionProposalRequest,
     TransitionError,
-};
-pub use escalation::{
-    EscalationEngine, EscalationMemberState, EscalationProposalRequest, EscalationThreshold,
 };
 pub use event_bridge::{
     MembershipEvent, MembershipEventPublisher, MembershipEventSubscriber, SubscriberId,
