@@ -741,13 +741,29 @@ impl IntentLogRawStateAuthority {
             .transpose()
     }
 
-    fn write_entry(
+    fn seal_entries(
         store: &mut LocalObjectStore,
-        entry: &IntentLogEntry,
+        entries: &[IntentLogEntry],
         keyspace: FilesystemObjectKeyspace,
     ) -> Result<()> {
-        let bytes = try_encode_intent_log_entry(entry)?;
-        store.put(keyspace.intent_log_entry(entry.entry_id), &bytes)?;
+        // Bound both the encoded entries and the coalesced member append.
+        const MAX_BATCH_KEYS: usize = 1024;
+        const MAX_BATCH_BYTES: usize = 1024 * 1024;
+        let mut batch = Vec::with_capacity(entries.len().min(MAX_BATCH_KEYS));
+        let mut bytes = 0usize;
+        for entry in entries {
+            let encoded = try_encode_intent_log_entry(entry)?;
+            if batch.len() == MAX_BATCH_KEYS
+                || (!batch.is_empty() && bytes.saturating_add(encoded.len()) > MAX_BATCH_BYTES)
+            {
+                store.append_raw_objects(&batch)?;
+                batch.clear();
+                bytes = 0;
+            }
+            bytes += encoded.len();
+            batch.push((keyspace.intent_log_entry(entry.entry_id), encoded));
+        }
+        store.append_raw_objects(&batch)?;
         Ok(())
     }
 
@@ -756,8 +772,7 @@ impl IntentLogRawStateAuthority {
         next_entry_id: u64,
         keyspace: FilesystemObjectKeyspace,
     ) -> Result<()> {
-        let bytes = next_entry_id.to_le_bytes();
-        store.put(keyspace.intent_log_head(), &bytes)?;
+        store.append_raw_objects(&[(keyspace.intent_log_head(), next_entry_id.to_le_bytes())])?;
         Ok(())
     }
 
@@ -778,6 +793,7 @@ impl IntentLogRawStateAuthority {
         Ok(store.get(keyspace.intent_log_data(entry_id))?)
     }
 
+    #[cfg(test)]
     fn write_data_payload(
         store: &mut LocalObjectStore,
         entry_id: u64,
@@ -1027,7 +1043,7 @@ pub struct IntentLog {
     next_entry_id: u64,
     // Once retirement starts, an error can leave partially written authority
     // or a staged tombstone. No mounted caller may reuse these raw IDs.
-    retirement_requires_reopen: bool,
+    requires_reopen: bool,
     /// All entries that have been appended (both flushed and unflushed).
     entries: Vec<IntentLogEntry>,
     /// Number of entries that have been written to durable storage.
@@ -1064,7 +1080,7 @@ impl IntentLog {
         Self {
             keyspace: FilesystemObjectKeyspace::new(dataset_id),
             next_entry_id: 0,
-            retirement_requires_reopen: false,
+            requires_reopen: false,
             entries: Vec::new(),
             flushed_entry_count: 0,
             config,
@@ -1189,7 +1205,7 @@ impl IntentLog {
         Ok(Self {
             keyspace,
             next_entry_id: entry_count as u64,
-            retirement_requires_reopen: false,
+            requires_reopen: false,
             entries,
             flushed_entry_count: entry_count,
             config,
@@ -1222,6 +1238,7 @@ impl IntentLog {
         root_anchor: IntentLogRootAnchor,
         timestamp_ns: u64,
     ) -> Result<bool> {
+        self.ensure_usable()?;
         // Pressure admission: if log depth exceeds threshold, emit fallback
         if self.entries.len() >= self.config.pressure_depth_threshold {
             let fallback = IntentLogEntry {
@@ -1332,23 +1349,28 @@ impl IntentLog {
         keys
     }
 
-    pub(crate) fn write_next_data_payload(&self, pool: &mut Pool, payload: &[u8]) -> Result<()> {
-        IntentLogRawStateAuthority::write_data_payload(
-            pool.raw_primary_store_mut(),
-            self.next_entry_id(),
-            payload,
-            self.keyspace,
-        )
+    pub(crate) fn write_next_data_payload(
+        &mut self,
+        pool: &mut Pool,
+        payload: &[u8],
+    ) -> Result<()> {
+        self.ensure_usable()?;
+        self.requires_reopen = true;
+        let key = self.keyspace.intent_log_data(self.next_entry_id());
+        pool.raw_primary_store_mut()
+            .append_raw_objects(&[(key, payload)])?;
+        self.requires_reopen = false;
+        Ok(())
     }
 
     /// Write all batched (unflushed) entries to durable storage.
     ///
-    /// This writes each queued entry to the store (and LOG_DEVICE if configured),
-    /// updates the head pointer once for the entire batch, and syncs.
-    /// After this returns, all entries are on stable storage.
+    /// Seal each entry prefix on all copies before publishing the replay head.
+    /// The optional log device was written earlier by `append`.
     ///
     /// If no entries are pending, this is a no-op.
     pub fn flush(&mut self, store: &mut LocalObjectStore) -> Result<()> {
+        self.ensure_usable()?;
         let flush_from = self.flushed_entry_count;
         let flush_to = self.entries.len();
 
@@ -1356,19 +1378,16 @@ impl IntentLog {
             return Ok(());
         }
 
-        // Write all queued entries to the main object store.
-        // log device writes already happened in append(); here we only batch-land
-        // into the object store for the group commit.
-        for idx in flush_from..flush_to {
-            let entry = &self.entries[idx];
-            IntentLogRawStateAuthority::write_entry(store, entry, self.keyspace)?;
-        }
-
-        // Single head-pointer update for the entire batch
+        // A failed append can leave a staged prefix or a new durable head.
+        // The owner must not retry, clear, or reuse the keys before reopen.
+        self.requires_reopen = true;
+        IntentLogRawStateAuthority::seal_entries(
+            store,
+            &self.entries[flush_from..flush_to],
+            self.keyspace,
+        )?;
         IntentLogRawStateAuthority::write_head_entry_id(store, self.next_entry_id, self.keyspace)?;
-
-        // Durable sync — one fsync for the entire batch
-        IntentLogRawStateAuthority::sync_all(store)?;
+        self.requires_reopen = false;
 
         // Record the batch fill interval for adaptive tuning.
         let now = Instant::now();
@@ -1554,6 +1573,7 @@ impl IntentLog {
     /// Clear the intent log (after a successful full commit has persisted all
     /// intended mutations through the normal transaction-root path).
     pub fn clear(&mut self, store: &mut LocalObjectStore) -> Result<()> {
+        self.ensure_usable()?;
         #[cfg(test)]
         maybe_inject_intent_log_clear_failure_before_retire(store)?;
 
@@ -1561,7 +1581,7 @@ impl IntentLog {
         // every copy before any append can remove a referenced entry/payload.
         // Until the last tombstone is sealed, a failure requires reopen;
         // otherwise the next generation could reuse a still-staged raw key.
-        self.retirement_requires_reopen = true;
+        self.requires_reopen = true;
         if let Some(ref mut log_device) = self.log_device {
             log_device.truncate()?;
         }
@@ -1585,7 +1605,7 @@ impl IntentLog {
                 .then(|| keyspace.intent_log_data(id));
             std::iter::once(keyspace.intent_log_entry(id)).chain(payload)
         }))?;
-        self.retirement_requires_reopen = false;
+        self.requires_reopen = false;
         self.entries.clear();
         self.flushed_entry_count = 0;
         self.next_entry_id = 0;
@@ -1597,8 +1617,17 @@ impl IntentLog {
         Ok(())
     }
 
-    pub(crate) fn retirement_requires_reopen(&self) -> bool {
-        self.retirement_requires_reopen
+    pub(crate) fn requires_reopen(&self) -> bool {
+        self.requires_reopen
+    }
+
+    fn ensure_usable(&self) -> Result<()> {
+        if self.requires_reopen() {
+            return Err(FileSystemError::MutationRequiresReopen {
+                operation: "modify intent log",
+            });
+        }
+        Ok(())
     }
 
     #[allow(dead_code)] // INTENT: intent-log types for planned log device fast path and crash recovery

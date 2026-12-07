@@ -16147,7 +16147,7 @@ impl PoolDatasetOwner {
                 .filesystem
                 .intent_log
                 .clear(self.store.pool_mut().raw_primary_store_mut());
-            if self.filesystem.intent_log.retirement_requires_reopen() {
+            if self.filesystem.intent_log.requires_reopen() {
                 self.arm_mutation_reopen_fence();
             }
             result?;
@@ -16526,6 +16526,7 @@ impl PoolDatasetOwner {
     /// no-op handling so a fenced instance consistently requires reopen.
     pub fn ensure_mutation_allowed(&self, operation: &'static str) -> Result<()> {
         if self.filesystem.mutation_requires_reopen
+            || self.filesystem.intent_log.requires_reopen()
             || self.store.publication_requires_reopen()
             || self.store.pool().requires_receipt_authority_recovery()
         {
@@ -16751,7 +16752,7 @@ impl PoolDatasetOwner {
                     .filesystem
                     .intent_log
                     .clear(self.store.pool_mut().raw_primary_store_mut());
-                if self.filesystem.intent_log.retirement_requires_reopen() {
+                if self.filesystem.intent_log.requires_reopen() {
                     self.arm_mutation_reopen_fence();
                 }
             }

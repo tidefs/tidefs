@@ -603,6 +603,12 @@ struct PendingPrepublicationReadbackRecord {
     trailer_bytes: Option<([u8; INTEGRITY_TRAILER_V2_LEN], u64)>,
 }
 
+enum PutReplication<'a> {
+    None,
+    Ordinary,
+    RawAuthority(&'a [u8]),
+}
+
 #[derive(Debug)]
 pub struct LocalObjectStore {
     root: PathBuf,
@@ -4703,7 +4709,14 @@ impl LocalObjectStore {
         }
         let payload = Self::encode_dead_object_reclaim_entry_state(entry);
         let effective_payload = self.prepare_payload_with_fault_injection(&payload)?;
-        let _ = self.put_inner(key, &effective_payload, 0, false, false, None)?;
+        let _ = self.put_inner(
+            key,
+            &effective_payload,
+            0,
+            false,
+            PutReplication::None,
+            None,
+        )?;
         let domain_key = DomainTag::ReadVerify.derive_key();
         self.checksums
             .insert(key, ObjectDigest::compute(&payload, &domain_key));
@@ -6077,7 +6090,7 @@ impl LocalObjectStore {
         payload: &[u8],
         compression_algorithm: u8,
         track_liveness: bool,
-        replicate: bool,
+        replication: PutReplication<'_>,
         precomputed_checksum: Option<IntegrityDigest64>,
     ) -> Result<StoredObject> {
         // I/O class admission: when the scheduler refuses, apply soft
@@ -6208,7 +6221,7 @@ impl LocalObjectStore {
         self.set_index_location(key, location);
         self.next_sequence = next_sequence;
 
-        if replicate {
+        if !matches!(replication, PutReplication::None) {
             // Fan out ordinary logical objects and replica-consensus Pool
             // authority to every configured store replica.
             let total_replicas = self.replicas.len();
@@ -6219,9 +6232,22 @@ impl LocalObjectStore {
                 // affects the primary write path, matching the original behavior).
                 let replica_result = if internal_metadata {
                     replica.put_preencoded_internal(key, payload, compression_algorithm)
+                } else if let PutReplication::RawAuthority(logical_bytes) = replication {
+                    replica.put_authorized_with_transaction_tracking(
+                        key,
+                        logical_bytes,
+                        false,
+                        None,
+                        true,
+                    )
                 } else {
                     replica.put(key, payload)
                 };
+                if matches!(replication, PutReplication::RawAuthority(_)) && replica_result.is_err()
+                {
+                    self.replica_healthy[i] = false;
+                    return replica_result;
+                }
                 if replica_result.is_ok() {
                     replica_acks = replica_acks.saturating_add(1);
                     if i < self.replica_healthy.len() && !self.replica_healthy[i] {
@@ -6304,6 +6330,7 @@ impl LocalObjectStore {
         payload: &[u8],
         track_transaction: bool,
         precomputed_checksum: Option<IntegrityDigest64>,
+        strict_raw_authority: bool,
     ) -> Result<StoredObject> {
         // Pool-owned generation and deletion publication deliberately uses
         // this path, so configured write faults exercise those durability
@@ -6335,7 +6362,11 @@ impl LocalObjectStore {
             &stored_payload,
             compression_algorithm,
             !pool_metadata_family,
-            true,
+            if strict_raw_authority {
+                PutReplication::RawAuthority(payload)
+            } else {
+                PutReplication::Ordinary
+            },
             (compression_algorithm == 0)
                 .then_some(precomputed_checksum)
                 .flatten(),
@@ -6406,7 +6437,7 @@ impl LocalObjectStore {
     }
 
     fn put_authorized(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
-        self.put_authorized_with_transaction_tracking(key, payload, true, None)
+        self.put_authorized_with_transaction_tracking(key, payload, true, None, false)
     }
 
     pub fn put(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
@@ -6428,7 +6459,7 @@ impl LocalObjectStore {
         payload: &[u8],
     ) -> Result<StoredObject> {
         self.ensure_pool_raw_mutation_allowed()?;
-        self.put_authorized_with_transaction_tracking(key, payload, false, None)
+        self.put_authorized_with_transaction_tracking(key, payload, false, None, false)
     }
 
     /// Store one immutable prepublication payload using the checksum already
@@ -6441,7 +6472,7 @@ impl LocalObjectStore {
         checksum: IntegrityDigest64,
     ) -> Result<StoredObject> {
         self.ensure_pool_raw_mutation_allowed()?;
-        self.put_authorized_with_transaction_tracking(key, payload, false, Some(checksum))
+        self.put_authorized_with_transaction_tracking(key, payload, false, Some(checksum), false)
     }
 
     /// Start one Pool-owned prepublication append batch.
@@ -6933,7 +6964,14 @@ impl LocalObjectStore {
         payload: &[u8],
         compression_algorithm: u8,
     ) -> Result<StoredObject> {
-        self.put_inner(key, payload, compression_algorithm, false, true, None)
+        self.put_inner(
+            key,
+            payload,
+            compression_algorithm,
+            false,
+            PutReplication::Ordinary,
+            None,
+        )
     }
 
     /// Write a named object directly to the segment without commit_group tracking.
@@ -6941,7 +6979,7 @@ impl LocalObjectStore {
     /// Used internally by the commit_group commit path to persist journal records
     /// and committed roots without recursing into the commit_group accumulator.
     pub(crate) fn put_direct(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
-        self.put_inner(key, payload, 0, false, true, None)
+        self.put_inner(key, payload, 0, false, PutReplication::Ordinary, None)
     }
 
     /// Return the per-object BLAKE3 domain-separated checksum for `key`,
@@ -7497,25 +7535,45 @@ impl LocalObjectStore {
         self.delete_authorized(key, true)
     }
 
-    fn ensure_retirement_append_allowed(&self) -> Result<()> {
+    fn ensure_raw_append_allowed(&self) -> Result<()> {
         self.ensure_pool_raw_mutation_allowed()?;
-        self.ensure_writable("retire raw objects")?;
+        self.ensure_writable("batch raw objects")?;
         if self.prepublication_tail_verification_deferred
             || !self.prepublication_append_bytes.is_empty()
         {
             return Err(StoreError::InvalidOptions {
-                reason: "raw retirement cannot replace an open append batch",
+                reason: "raw authority cannot replace an open append batch",
             });
         }
         if self.options.replica_count() != self.replicas.len() {
             return Err(StoreError::InvalidOptions {
-                reason: "raw retirement is missing a configured replica",
+                reason: "raw authority is missing a configured replica",
             });
         }
         for replica in &self.replicas {
-            replica.ensure_retirement_append_allowed()?;
+            replica.ensure_raw_append_allowed()?;
         }
         Ok(())
+    }
+
+    /// Durably append one bounded slice of caller-owned raw authority on all
+    /// configured copies, without duplicating it into the generic store WAL.
+    /// Call separately for keys that publish the reachability of previous
+    /// slices. If append or sync fails the caller must require reopen.
+    pub fn append_raw_objects<T: AsRef<[u8]>>(&mut self, objects: &[(ObjectKey, T)]) -> Result<()> {
+        self.ensure_raw_append_allowed()?;
+        if objects.is_empty() {
+            return Ok(());
+        }
+        for (key, _) in objects {
+            Self::ensure_public_pool_key_mutation_allowed(*key)?;
+        }
+        self.begin_prepublication_append_batch();
+        for (key, value) in objects {
+            self.put_authorized_with_transaction_tracking(*key, value.as_ref(), false, None, true)?;
+        }
+        self.finish_prepublication_append_batch()?;
+        self.sync_all_replicated()
     }
 
     /// Durably retire caller-owned raw keys using sequenced tombstones only.
@@ -7523,7 +7581,7 @@ impl LocalObjectStore {
     /// call before retiring those objects. The caller must require reopen on
     /// failure: an incomplete append may remain staged.
     pub fn retire_raw_objects(&mut self, keys: impl IntoIterator<Item = ObjectKey>) -> Result<()> {
-        self.ensure_retirement_append_allowed()?;
+        self.ensure_raw_append_allowed()?;
         // Bound the coalesced append on each member, independent of how many
         // objects the retired authority referenced. Finishing each slice closes
         // its on-media tail; one strict barrier then seals the whole deletion.
@@ -14802,7 +14860,7 @@ mod retirement_tests {
         assert!(matches!(
             store.retire_raw_objects([key]),
             Err(StoreError::InvalidOptions {
-                reason: "raw retirement cannot replace an open append batch",
+                reason: "raw authority cannot replace an open append batch",
             })
         ));
         assert!(store.prepublication_tail_verification_deferred);
