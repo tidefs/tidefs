@@ -7682,31 +7682,6 @@ impl PoolDatasetOwner {
 
     fn tick_background_services_with_reclaim(&mut self, reclaim_limit: usize) -> Result<()> {
         self.ensure_mutation_allowed("run background mutation services")?;
-        // --- Duty 1: record reclaim deltas for orphaned inodes ---
-        let pending: Vec<u64> = {
-            let mut lock = self.filesystem.pending_orphan_deletions.lock().unwrap();
-            std::mem::take(&mut *lock)
-        };
-
-        if !pending.is_empty() {
-            let mut idx = self.filesystem.orphan_index.lock().unwrap();
-            for &inode_id_raw in &pending {
-                let inode_id = InodeId::new(inode_id_raw);
-                // A committed nlink==0 inode may still have live VFS handles.
-                // Keep its marker until last close removes the inode. A linked
-                // or absent inode makes the derivative marker stale and safe
-                // to retire.
-                let retain = self
-                    .state
-                    .inodes
-                    .get(&inode_id)
-                    .is_some_and(|record| record.nlink == 0);
-                if !retain {
-                    idx.remove(inode_id_raw);
-                }
-            }
-        }
-
         // Process deferred rewrite extent trims: promote old extent keys to
         // the reclaim queue once their replacement receipt is durable.
         // INTENT: rewrite-path extent trimming with receipt durability gating (issue #377)
@@ -9533,11 +9508,8 @@ impl PoolDatasetOwner {
             return Err(err);
         }
         self.update_parent_metadata_timestamps(parent_id, tick);
-        let linked = self.commit_mutation(updated)?;
-        // Retire the derivative orphan marker only after the live inode and
-        // namespace mutation are ready for committed-root publication.
         let _ = self.queue_orphan_marker_retirement(inode_id)?;
-        Ok(linked)
+        self.commit_mutation(updated)
     }
 
     /// Create a reflink clone of a regular file.
@@ -13313,20 +13285,6 @@ impl PoolDatasetOwner {
                 .invalidate(moved_inode_id);
         } else {
             check_crash_hook(CrashInjectionPoint::OpUnlinkAfterNlinkZero);
-            // Insert into orphan index for crash-safe extent reclamation.
-            // This inode's extents will be freed during the next mount
-            // recovery or background orphan sweep.
-            let orphan_md_permit =
-                orphan_md_permit
-                    .take()
-                    .ok_or(FileSystemError::CorruptState {
-                        reason: "missing orphan-index metadata admission permit",
-                    })?;
-            {
-                let mut orphan_index = self.filesystem.orphan_index.lock().unwrap();
-                orphan_index.insert(entry.inode_id.get());
-            }
-            self.release_metadata_admission_permit(orphan_md_permit)?;
             // Record nlink=0 in state so record_reclaim_delta can iterate
             // chunk keys for dedup refcount decrement (#6167).
             if let Some(stored) =
@@ -13342,6 +13300,17 @@ impl PoolDatasetOwner {
                 .inode_cache
                 .borrow_mut()
                 .invalidate(entry.inode_id);
+            if retain_last_link_inode {
+                // The selected root may still carry this zero-link inode.
+                // Closed-file deletion removes the inode and durably queues
+                // its reclaim work; it does not leave an orphan to recover.
+                self.filesystem
+                    .orphan_index
+                    .lock()
+                    .unwrap()
+                    .insert(entry.inode_id.get());
+            }
+            self.release_optional_metadata_admission_permit(orphan_md_permit.take())?;
             if retain_last_link_inode {
                 return self.commit_mutation(());
             }
@@ -13434,8 +13403,11 @@ impl PoolDatasetOwner {
         self.page_cache_evict_inode_unchecked(inode_id);
         Arc::make_mut(&mut self.filesystem.state.inodes).remove(&inode_id);
         self.forget_removed_inode_state(inode_id);
-        self.commit_mutation(())?;
+        // Clearing the inode's previous dirty entries must not hide this
+        // deletion from do_commit. Last close has no parent-name mutation.
+        self.filesystem.state.dirty_inodes.insert(inode_id);
         let _ = self.queue_orphan_marker_retirement(inode_id)?;
+        self.commit_mutation(())?;
         Ok(true)
     }
 
@@ -16332,6 +16304,31 @@ impl PoolDatasetOwner {
         // Apply and persist accumulated space delta
         self.commit_space_delta()?;
 
+        // Drain derivative markers only after the canonical state is durable.
+        let pending: Vec<u64> = {
+            let mut lock = self.filesystem.pending_orphan_deletions.lock().unwrap();
+            std::mem::take(&mut *lock)
+        };
+
+        if !pending.is_empty() {
+            let mut idx = self.filesystem.orphan_index.lock().unwrap();
+            for &inode_id_raw in &pending {
+                let inode_id = InodeId::new(inode_id_raw);
+                // A committed nlink==0 inode may still have live VFS handles.
+                // Keep its marker until last close removes the inode. A linked
+                // or absent inode makes the derivative marker stale and safe
+                // to retire.
+                let retain = self
+                    .state
+                    .inodes
+                    .get(&inode_id)
+                    .is_some_and(|record| record.nlink == 0);
+                if !retain {
+                    idx.remove(inode_id_raw);
+                }
+            }
+        }
+
         // Persist orphan index alongside committed state so that
         // crash recovery can find orphaned inodes on next mount.
         // Commit pending crash-safe inserts/removes before encoding.
@@ -16346,12 +16343,11 @@ impl PoolDatasetOwner {
                 .pool_mut()
                 .put(DeviceIoClass::Data, keyspace.orphan_index(), &encoded)?;
         } else {
-            // Remove the key when the index is empty to avoid stale reads.
-            let _ = self
-                .store
-                .pool_mut()
-                .raw_primary_store_mut()
-                .delete(keyspace.orphan_index());
+            // The empty derivative index usually has no object to remove.
+            let raw = self.store.pool_mut().raw_primary_store_mut();
+            if raw.contains_key(keyspace.orphan_index()) {
+                let _ = raw.delete(keyspace.orphan_index());
+            }
             // Persist feature flags alongside committed state (Phase 3).
             // Every commit snapshots the current feature flag set so that
             // feature enable/disable mutations survive crashes.
