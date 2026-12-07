@@ -631,6 +631,57 @@ fn check_truncate_regrow(extend_with_set_len: bool) {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_statfs_charges_overwritten_raw_bytes_across_reopen() {
+    use std::os::unix::fs::FileExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "space");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let path = pool.mount.join("rewritten");
+    let file = File::options()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut data = vec![0_u8; 1 << 20];
+    let mut word = 0xb55a_a51e_b451_0eff_u64;
+    let mut first_available = 0;
+    let available = || {
+        let st = rustix::fs::statvfs(&pool.mount).unwrap();
+        st.f_bavail * st.f_frsize
+    };
+    for i in 0..8 {
+        for chunk in data.chunks_exact_mut(8) {
+            word ^= word << 13;
+            word ^= word >> 7;
+            word ^= word << 17;
+            chunk.copy_from_slice(&word.to_le_bytes());
+        }
+        file.write_all_at(&data, 0).unwrap();
+        file.sync_all().unwrap();
+        if i == 0 {
+            File::open(&pool.mount).unwrap().sync_all().unwrap();
+            first_available = available();
+        }
+    }
+    let last_available = available();
+    assert!(
+        first_available.saturating_sub(last_available) >= 7 << 20,
+        "expected at least 7 MiB of append consumption: {first_available} -> {last_available}"
+    );
+    assert_eq!(file.metadata().unwrap().len(), 1 << 20);
+    drop(file);
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(path).unwrap(), data);
+    let after = rustix::fs::statvfs(&pool.mount).unwrap();
+    assert!(after.f_bavail * after.f_frsize <= last_available);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn two_member_pressure_preserves_acknowledged_files() {
     use std::io::Write;
     use std::os::unix::fs::FileExt;
