@@ -80,6 +80,23 @@ read-only `e2fsck` and both files matched exactly. This named-volume test used
 an orderly reopen, not a crash; neither test measured release performance or
 physical power loss.
 
+<a id="installed-raw-recovery"></a>
+In a fresh profile on Linux `7.0.0-44-generic`, the default Nix package from
+`5b35d902` matched the store binaries. Installed `tidefsctl` SHA-256:
+`5a14903a9051427a6698f23b4c9a7a8701f55c7f891e197ab279f8ef0422c322`.
+The ordinary FUSE guest cut recovered both previously acknowledged files and
+passed a new file fsync, directory sync, scrub, export, and exact read-only
+reopen. The explicit-member guest cuts recovered the acknowledged FUSE rename
+and ublk flush and refused a corrupted frame. A separate named ublk ext4
+run cleanly detached and exported, then passed read-only `e2fsck` and exact
+readback on a fresh attachment.
+
+The mounted raw checkpoint test also refused corruption and recovered the
+12 MiB and acknowledged tail without the old descriptor. A paced run wrote
+192 MiB on one 64 MiB member, observed the selected checkpoint move backward,
+and matched live and held snapshot bytes after an owner `SIGKILL`. These are
+process and VM cuts, not physical power loss or sustained reuse at load.
+
 The [README Product Contract](../README.md#product-contract) defines the product.
 Start with the complete local FUSE journey, then local block and the clustered
 modes. Run each journey with a release build on the exact shipped revision.
@@ -374,6 +391,27 @@ Archive SHA-256: `a27d3e81042d451d4f4a0544ce661bec0aa36a73f0869b11f88d02b1ea7c8f
 This was one diagnostic pair with builds running, not a matched acceptance
 run, release-package result, or power cut. Repeat on the integrated package
 with an idle guest before retrying the full archive.
+
+The same slice on the installed default package from `5b35d902` and an
+OpenZFS mirror matched all 5,198 paths and 25,128,021 file bytes twice after
+clean reopen. Both used two thick 1 GiB loop members and the same explicit
+file and directory fsyncs, with atime off and no build running. OpenZFS used
+`sync=standard` and compression off; TideFS used its default data policy.
+
+| Phase | TideFS | OpenZFS |
+| --- | ---: | ---: |
+| Extract and sync | 38.25 s | 1.26 s |
+| First clean export | 3.71 s | 0.13 s |
+| Import and mount | 8.20 s | 0.19 s |
+| First name, metadata, and byte check | 6.09 s | 2.96 s |
+| Repeat check | 6.10 s | 1.70 s |
+| Final clean export | 3.51 s | 0.14 s |
+
+Extraction alone took 32.44 s versus 0.94 s. This single diagnostic pair
+is not an acceptance series or a controlled before-and-after comparison
+against the earlier run with builds. Keep the full archive on hold. Repeat
+the fixed slice with the newer writeback code, which has measured a faster
+drain of already-accepted writes but not parity for sequential closes.
 
 Compare extraction plus explicit syncs, then report first and warm readback
 and reopen separately. Bracket a candidate with reference runs when feasible.
@@ -1063,7 +1101,7 @@ power-loss or full mmap coherency qualification.
 | #2721 | Restore writable FUSE recovery and fsync after losing an unsynced symlink. Crash/reopen and new durable symlink verified on f90087c6; retain those checks in the combined run. |
 | #2722 | Avoid whole-tree logical capacity projection on every write to an uncapped local pool |
 | #2732 | Avoid whole-namespace quota lineage walks when no directory quotas exist |
-| #2733 | Bounded mounted raw intent retirement and publication landed through `5b35d902`. On the preceding installed `131bc1fc` candidate, FUSE refused a damaged selected checkpoint and recovered 12 acknowledged MiB plus the fsynced tail without the superseded descriptor. A whole-guest cut before a replacement Pool-root receipt recovered both prior files, accepted a new file fsync, passed scrub and reopened all three read-only; the previous `8d82c3ad` build returned `EIO` at the first new file fsync under the same cut. That previous build separately reused an online 64 MiB member across 192 MiB of writes and recovered exact live and pinned-snapshot bytes after owner `SIGKILL`. Checked models cover retirement order and replay publication under their stated barrier assumptions. The exact landed package, matched timings, shared admission and sustained reuse gates remain separate. |
+| #2733 | Bounded mounted raw intent retirement and publication landed through `5b35d902`. On the preceding installed `131bc1fc` candidate, FUSE refused a damaged selected checkpoint and recovered 12 acknowledged MiB plus the fsynced tail without the superseded descriptor. A whole-guest cut before a replacement Pool-root receipt recovered both prior files, accepted a new file fsync, passed scrub and reopened all three read-only; the previous `8d82c3ad` build returned `EIO` at the first new file fsync under the same cut. That previous build separately reused an online 64 MiB member across 192 MiB of writes and recovered exact live and pinned-snapshot bytes after owner `SIGKILL`. Checked models cover retirement order and replay publication under their stated barrier assumptions. The default Nix package from `5b35d902` independently passed both VM crash suites, clean named ublk ext4 reopen, and the mounted checkpoint and 192 MiB reuse cases. See the [package evidence](#installed-raw-recovery). Mixed-carrier pressure, sustained reuse and release performance are not established by these checks. |
 | #2736 | Mounted name lookup no longer copies the selected directory's resident children into the inode cache. On Linux FUSE, three alternating runs on the same fixture compared `9741ad70b14e` with its patched child `edb2397a41ad`. For the first `stat` after each fresh mount, the median of run medians was 363 → 84 µs across eight directories with about 1,024 children each, and 84 → 84 µs for one-child directories. The independent `eab1bb97e645` rebuild verified name and hard-link identity, rename, removal and exact readback after export. See [the lookup validation](../validation/single-name-lookup/). The comparison does not measure source-tree extraction, listing throughput, or OpenZFS parity. |
 | #2738 | Stop rebuilding mounted dirty-page indexes for each inode at export |
 | #2739 | `2bc1992` indexed committed extent-map ownership once per inode during recovery. On the independently built `d0b812efe00f`, the focused ownership and checksum rejection test passed. The installed Linux FUSE CLI recovered 24 sparse files after owner `SIGKILL`: every current byte and retained byte, including holes, matched after writable reopen, and another clean export and read-only reopen preserved current inode IDs, bytes and snapshot scrub. See [the sparse recovery validation](../validation/sparse-extent-reopen/). This does not measure mount speed or simulate hardware power loss. |
