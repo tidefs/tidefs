@@ -1457,3 +1457,70 @@ fn wait_for_pack_read(path: &Path, mut read: impl FnMut()) {
 
 #[path = "canonical_block/s3_mirror.rs"]
 mod s3_mirror;
+
+#[test]
+#[ignore = "requires isolated Linux ublk with O_DIRECT and local TMPDIR"]
+fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    use tidefs_local_member::MemberReader;
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("member");
+    let size = 2 * LABEL_AREA_BYTES + 48 * 4096;
+    let mut pool = LocalPool::create_reclaimable(&path, ID, size).unwrap();
+    pool.create_volume(VOL, 8192).unwrap();
+    let tip = pool.write_volume(VOL, 4096, &[0x5a; 4096]).unwrap();
+    drop(pool);
+    let (server, dev, sys) = attach(&path, tip.generation.get());
+    let direct = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(format!("/proc/self/fd/{}", dev.as_raw_fd()))
+        .unwrap();
+    let mut seen = Page([0; 4096]);
+    let mut recovered = 0;
+    for value in 1..=64u8 {
+        let page = Page([value; 4096]);
+        let mut refused = false;
+        let until = Instant::now() + Duration::from_secs(8);
+        loop {
+            match direct.write_at(&page.0, 0) {
+                Ok(4096) => break,
+                Err(e) if e.raw_os_error() == Some(libc::ENOSPC) => {
+                    refused = true;
+                    direct.read_exact_at(&mut seen.0, 0).unwrap();
+                    assert_eq!(seen.0, [value - 1; 4096]);
+                    assert!(Instant::now() < until, "no reclaim progress");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                other => panic!("unexpected write {other:?}"),
+            }
+        }
+        direct.sync_all().unwrap();
+        direct.read_exact_at(&mut seen.0, 0).unwrap();
+        assert_eq!(seen.0, page.0);
+        direct.read_exact_at(&mut seen.0, 4096).unwrap();
+        assert_eq!(seen.0, [0x5a; 4096]);
+        recovered += usize::from(refused);
+    }
+    assert!(recovered > 1 && sys.exists());
+    assert_eq!(fs::metadata(&path).unwrap().len(), size);
+    drop(direct);
+    drop(dev);
+    stop_export(server);
+    let r = MemberReader::open(&path, ID).unwrap();
+    let v = r.recover_pool(tip.generation.get()).unwrap();
+    assert_eq!(
+        v.stamp().generation.get(),
+        tip.generation.get() + 1 + 64,
+        "one takeover, no extra publication for reclaim or failed requests"
+    );
+    assert_eq!(v.read_volume(VOL, 0, 4096).unwrap(), [64; 4096]);
+    eprintln!("same O_DIRECT fd: 64 acknowledged writes, {recovered} ENOSPC episodes followed by client retry; untouched page intact");
+}

@@ -31,8 +31,8 @@ mod root;
 pub use pool::{
     AppendRecovery, AttachedNamespace, AttachedVolume, DatasetInventory, DatasetSpec,
     DirectoryEntries, FileHandle, FileRegion, LocalPool, NamedFile, PoolInventory, PoolView,
-    ReadOnlyNamespace, ReadOnlyVolume, RenameMode, RetiredKind, Retirement, VolumeChunk,
-    VolumeProjection,
+    ReadOnlyNamespace, ReadOnlyVolume, ReclaimWorker, RenameMode, RetiredKind, Retirement,
+    VolumeChunk, VolumeProjection,
 };
 // Keep the provisioning API spelling; observations and creation share one type.
 pub use pool::DatasetSpec as NewDataset;

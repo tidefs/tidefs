@@ -13,6 +13,7 @@ enum Volume {
 }
 /// One serialized queue, with either shared read custody or exclusive writer ownership.
 pub struct CanonicalVolumeBackend {
+    _reclaim: Option<tidefs_local_member::ReclaimWorker>,
     volume: Volume,
     geometry: BlockDeviceGeometry,
     last: Option<u64>,
@@ -25,16 +26,17 @@ impl CanonicalVolumeBackend {
         id: [u8; 16],
         expectation: RootExpectation,
     ) -> Result<Self, BackendError> {
-        let (v, count) = AttachedVolume::open_reserved(
+        let (v, count, worker) = AttachedVolume::open_scheduled(
             path,
             MemberIdentity { pool, member },
             DatasetId(id),
             expectation,
             block_count,
-            Ok,
         )
         .map_err(map)?;
-        Ok(Self::new(Volume::Writer(Arc::new(Mutex::new(v))), count))
+        let mut backend = Self::new(Volume::Writer(v), count);
+        backend._reclaim = worker;
+        Ok(backend)
     }
     pub fn open_read_only(
         path: &Path,
@@ -66,6 +68,7 @@ impl CanonicalVolumeBackend {
                 alignment_offset: 0,
             },
             volume,
+            _reclaim: None,
             last: None,
         }
     }

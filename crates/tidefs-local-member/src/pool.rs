@@ -14,6 +14,10 @@ use std::{
 };
 use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, MAX_PAYLOAD};
 
+#[path = "slot_pressure.rs"]
+mod slot_pressure;
+pub use slot_pressure::ReclaimWorker;
+
 #[path = "volume_pack.rs"]
 mod volume_pack;
 pub use volume_pack::{PackBatch, PackReceipt, PackedVolume, VolumePackPlan};
@@ -636,6 +640,7 @@ pub struct LocalPool {
     member: JoinedMember,
     catalog: Catalog,
     handles: OpenFiles,
+    pressure: Option<slot_pressure::Pressure>,
 }
 // Keep the verified selection and the same exclusive member lock between
 // inspection and mutation. An unchanged offline request may drop this value
@@ -734,6 +739,7 @@ impl PendingTakeover {
                 member: writer,
                 catalog,
                 handles: OpenFiles::default(),
+                pressure: None,
             },
             prepared,
         ))
@@ -851,6 +857,7 @@ impl LocalPool {
             member: join(FreshMember::create_with_layout(path, id, layout)?)?,
             catalog: Catalog::new(),
             handles: OpenFiles::default(),
+            pressure: None,
         };
         p.commit(PoolEdit {
             catalog: Catalog::new(),
@@ -1015,8 +1022,13 @@ impl LocalPool {
     /// Reconstruct the graph that this writer is authorized to extend. Ordinary
     /// read-only recovery can use a surviving root copy; the writer cannot.
     fn recover_held(&self) -> Result<PoolView<'_>, Error> {
+        self.recover_held_marked(&mut Retained::default())
+    }
+    fn recover_held_marked(&self, retained: &mut Retained) -> Result<PoolView<'_>, Error> {
         let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
-        let view = self.member.reader().recover_pool(stamp.generation.get())?;
+        let reader = self.member.reader();
+        let scanned = reader.retained_roots(stamp.generation.get())?;
+        let (view, _) = reader.walk_marked(&scanned, CatalogUse::Ordinary, retained)?;
         verify_held_tip(RecoveredRoot { stamp, roots }, view.root, view.pairs)?;
         if view.first_free != self.member.next {
             return Err(Error::InvalidAllocation);
@@ -1024,8 +1036,11 @@ impl LocalPool {
         Ok(view)
     }
     fn begin_edit(&mut self) -> Result<PoolEdit, Error> {
+        self.begin_marked_edit(&mut Retained::default())
+    }
+    fn begin_marked_edit(&mut self, retained: &mut Retained) -> Result<PoolEdit, Error> {
         let generation = self.revision()?;
-        let result = self.recover_held().and_then(|view| {
+        let result = self.recover_held_marked(retained).and_then(|view| {
             // Publication overwrites the predecessor's backup first. If that
             // write tears, a matching primary must remain at its parity. A
             // damaged backup is fine here; a missing primary is not.
@@ -1061,30 +1076,24 @@ impl LocalPool {
         if !reader.layout.format.supports_reuse() {
             return Err(Error::UnsupportedAllocationGeneration);
         }
-        let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+        let (stamp, _) = self.member.head.ok_or(Error::NoPublishedRoot)?;
         if self.member.recycled.len() >= usize::from(limit) || self.member.spent_at == Some(stamp) {
             return Ok(self.member.recycled.len());
         }
-        let marked = (|| {
-            let scanned = reader.retained_roots(stamp.generation.get())?;
-            let mut retained = Retained::default();
-            let (view, _) = reader.walk_marked(&scanned, CatalogUse::Ordinary, &mut retained)?;
-            verify_held_tip(RecoveredRoot { stamp, roots }, view.root, view.pairs)?;
-            if view.first_free != self.member.next
-                || !crate::root::may_rotate(stamp.generation, &view.pairs)
-            {
-                return Err(Error::InvalidAllocation);
+        let mut retained = Retained::default();
+        let check = self.recover_held_marked(&mut retained).and_then(|view| {
+            if crate::root::may_rotate(stamp.generation, &view.pairs) {
+                Ok(())
+            } else {
+                Err(Error::InvalidAllocation)
             }
-            let pinned = self.handles.pinned_offsets().collect::<BTreeSet<_>>();
-            Ok((LABEL_AREA_BYTES..view.first_free)
-                .step_by(BLOCK as usize)
-                .filter(|s| include!("eligible.in"))
-                .take(usize::from(limit))
-                .collect::<Vec<_>>())
-        })();
-        let mut slots = marked.inspect_err(|_| self.member.fence())?;
-        slots.reverse();
-        self.member.install_free_slots(slots)?;
+        });
+        check.inspect_err(|_| self.member.fence())?;
+        let mut scan = slot_pressure::SlotScan::capture(self, retained, limit)?;
+        while !scan.complete() {
+            scan.advance();
+        }
+        scan.install(self)?;
         Ok(self.member.recycled.len())
     }
     fn reserve(&self, frames: u64) -> Result<(), Error> {
@@ -1204,7 +1213,10 @@ impl LocalPool {
         // root is still authoritative. Check before reserving or appending,
         // then use the recovered map (including other datasets), not a clone
         // of the writer cache, as the basis for the successor.
-        let mut edit = self.begin_edit()?;
+        // Reuse the already mandatory verified graph, not a second mark walk.
+        let mut retained = Retained::default();
+        let mut edit = self.begin_marked_edit(&mut retained)?;
+        let retained = self.pressure.is_some().then_some(retained);
         let g = edit.generation;
         let v = match edit.catalog.get_mut(&id.0) {
             Some(Dataset::Volume(v)) if v.capacity == capacity => v,
@@ -1279,7 +1291,13 @@ impl LocalPool {
         if updates.len() > Tree::Volume.limit() - v.chunks.len() {
             return Err(Error::ProfileLimit);
         }
-        self.reserve(updates.len() as u64 + 3)?;
+        if let Err(e) = self.reserve(updates.len() as u64 + 3) {
+            if let (Error::NoSpace, Some(retained)) = (&e, retained) {
+                self.request_reclaim(retained)?;
+            }
+            return Err(e); // no I/O issued; never replay a request on the worker
+        }
+        drop(retained);
         for (ord, bytes) in updates {
             v.chunks.insert(
                 ord,
@@ -1384,7 +1402,7 @@ impl AttachedVolume {
             id,
             minimum,
             |_| Ok(()),
-            |_| Ok(()),
+            |_, _| Ok(()),
             Ok,
             |w| JoinedMember::with_port(w, port),
         )
@@ -1428,7 +1446,7 @@ impl AttachedVolume {
             id,
             expectation,
             |_| Ok(()),
-            admit,
+            |n, _| admit(n),
             reserve,
             JoinedMember::new,
         )
@@ -1462,7 +1480,7 @@ impl AttachedVolume {
             id,
             root.generation.get(),
             |stamp| root.confirm_exact(stamp),
-            admit,
+            |n, _| admit(n),
             reserve,
             |writer| JoinedMember::with_port(writer, port),
         )
@@ -1473,7 +1491,7 @@ impl AttachedVolume {
         id: DatasetId,
         expectation: impl Into<RootExpectation>,
         check_root: impl FnOnce(RootStamp) -> Result<(), Error>,
-        admit: impl FnOnce(u64) -> Result<S, Error>,
+        admit: impl FnOnce(u64, crate::MemberFormat) -> Result<S, Error>,
         reserve: impl FnOnce(S) -> Result<T, Error>,
         join: impl FnOnce(FreshMember) -> Result<JoinedMember, Error>,
     ) -> Result<(Self, T), Error> {
@@ -1485,7 +1503,7 @@ impl AttachedVolume {
             |view| {
                 check_root(view.stamp())?;
                 let capacity = mount_selection::volume(&view.catalog, id)?.capacity;
-                Ok((capacity, admit(capacity)?))
+                Ok((capacity, admit(capacity, view.reader.format())?))
             },
             |(capacity, selected)| Ok((capacity, reserve(selected)?)),
             join,

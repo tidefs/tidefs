@@ -144,7 +144,21 @@ does not rewind the append frontier. Unknown I/O or Join completion fences the
 writer. This step reuses fixed-size member slots; it does not shrink the member
 file or extend its address space.
 
-The current mark is synchronous and the caller must retry an allocation that
-failed. Block-export pressure scheduling, snapshots, native-kernel reuse and
-cluster handoff are separate integration steps; an opt-in label does not enable
-them. Recovery at torn descriptor boundaries is tested separately from live churn.
+On a format-2 canonical block export, a preflight space refusal now wakes a
+node-local background job. **The write still fails with ENOSPC.** Only a new
+client request can commit. The job takes the retained-address set from the
+failed transaction’s ordinary verified walk and scans at most 16 candidate
+addresses per dispatch, aiming for up to 64 free slots. The scan does no disk
+I/O. That budget does not bound the foreground verification walk or host I/O
+latency. There is one pending scan and one wake per writer; repeated requests
+at the same cut do not queue more work. Format 1 and read-only exports do not
+start this job.
+
+Before installing a complete scan, the writer checks the exact incarnation,
+root, append frontier, open-file serial, and that no slot has been spent at the
+same root. A changed cut discards provisional slots. `SlotResume.v` checks the
+resume conditions; `SlotReuse.v` checks which addresses may be selected.
+The worker cannot persist a frame, replay a request, or publish a root.
+Snapshots, native-kernel reuse, cluster handoff and administrative job control
+remain separate integration steps. Recovery at torn descriptor boundaries is
+tested separately from live churn.
