@@ -206,6 +206,10 @@ async fn sibling_close_refuses_fully_fetched_read() {
 
 // Read a committed final block, not a synthetic cache entry.
 async fn grant_reader(group: &Group) -> (u64, GrantOffer) {
+    let (id, o, _) = grant_reader_at(group).await;
+    (id, o)
+}
+async fn grant_reader_at(group: &Group) -> (u64, GrantOffer, Nz) {
     let [(rc, r), (wc, w)] = &group.owners;
     let (id, TryGrant::Granted(seed)) =
         exact(async |id| wc.try_acquire(id, w, Access::Write, Nz::MIN).await).await
@@ -225,7 +229,8 @@ async fn grant_reader(group: &Group) -> (u64, GrantOffer) {
         )
         .unwrap();
     let ack = wc.write(id, op.request()).await.unwrap();
-    assert_eq!(op.resolve(&ack).unwrap().status, WriteStatus::Written);
+    let written = op.resolve(&ack).unwrap();
+    assert_eq!(written.status, WriteStatus::Written);
     let permit = wc
         .prepare_return(id, w, seed.serial)
         .await
@@ -236,7 +241,7 @@ async fn grant_reader(group: &Group) -> (u64, GrantOffer) {
     else {
         panic!("no reader")
     };
-    (id, offer)
+    (id, offer, written.index)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -342,3 +347,6 @@ async fn eviction_after_fetch_refuses_one_read_not_the_device() {
     assert!(possible().is_empty());
     println!("ublkb{first} lost its fetched head to ublkb{second}'s tail; one EIO left 4096 bytes unchanged, same descriptor retry read the committed block");
 }
+
+#[path = "member_reader.rs"]
+mod member_reader;
