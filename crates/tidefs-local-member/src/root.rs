@@ -282,7 +282,7 @@ fn follows(old: RootSet, new: RootSet, generation: NonZeroU64) -> bool {
     old.refs()
         .into_iter()
         .zip(new.refs())
-        .all(|(a, b)| b.frame.key.version == generation.get() || a.frame == b.frame)
+        .all(|(a, b)| include!("root_tree_follows.inc"))
 }
 
 fn encode_body(
@@ -577,11 +577,11 @@ impl MemberReader {
         }
         for pair in records.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            if a.root.stamp.generation.checked_add(1) != Some(b.root.stamp.generation)
-                || a.root.stamp.digest != b.parent
-                || !follows(a.root.roots, b.root.roots, b.root.stamp.generation)
-            {
-                return Err(Error::AmbiguousRoots);
+            if !include!("root_link.inc") {
+                return Err(Error::BrokenRootLink {
+                    previous: a.root.stamp.generation,
+                    current: b.root.stamp.generation,
+                });
             }
         }
         Ok(RetainedRoots {
