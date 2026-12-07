@@ -413,76 +413,6 @@ pub fn detect_failure(tracker: &mut HeartbeatTracker) -> HeartbeatState {
 }
 
 // ---------------------------------------------------------------------------
-// Reconnection orchestration (retained for API compatibility)
-// ---------------------------------------------------------------------------
-
-use crate::reconnect::{ReconnectPolicy, ReconnectState};
-
-/// Orchestrates reconnection with keepalive-aware backoff and jitter.
-pub struct ReconnectOrchestrator {
-    /// Underlying exponential-backoff reconnect state machine.
-    pub state: ReconnectState,
-    /// Whether jitter is applied to backoff durations.
-    pub jitter_enabled: bool,
-    /// Maximum jitter fraction (0.0 – 1.0).
-    pub jitter_fraction: f64,
-}
-
-impl ReconnectOrchestrator {
-    #[must_use]
-    pub fn new(policy: ReconnectPolicy, jitter_enabled: bool, jitter_fraction: f64) -> Self {
-        Self {
-            state: ReconnectState::with_policy(policy),
-            jitter_enabled,
-            jitter_fraction,
-        }
-    }
-
-    #[must_use]
-    pub fn default_with_jitter() -> Self {
-        Self {
-            state: ReconnectState::with_policy(ReconnectPolicy::ExponentialBackoff {
-                initial: Duration::from_millis(1_000),
-                max: Duration::from_millis(30_000),
-                multiplier_millis: 2000,
-            }),
-            jitter_enabled: true,
-            jitter_fraction: 0.2,
-        }
-    }
-
-    #[must_use]
-    pub fn with_max_retries(policy: ReconnectPolicy, max_retries: u32) -> Self {
-        let mut state = ReconnectState::with_policy(policy);
-        state.max_attempts = max_retries;
-        Self {
-            state,
-            jitter_enabled: true,
-            jitter_fraction: 0.2,
-        }
-    }
-
-    #[must_use]
-    pub fn next_backoff(&mut self) -> Duration {
-        self.state.next_backoff()
-    }
-
-    #[must_use]
-    pub fn is_exhausted(&self) -> bool {
-        self.state.is_exhausted()
-    }
-
-    pub fn reset(&mut self) {
-        self.state.reset();
-    }
-
-    #[must_use]
-    pub fn attempt(&self) -> u32 {
-        self.state.attempt
-    }
-}
-
-// ---------------------------------------------------------------------------
 // KeepaliveConfig -- idle-timeout-based keepalive configuration
 // ---------------------------------------------------------------------------
 
@@ -1818,62 +1748,6 @@ mod tests {
         assert_eq!(t.state, HeartbeatState::Suspect(2));
         t.record_miss(); // 3rd miss => Dead
         assert_eq!(t.state, HeartbeatState::Dead);
-    }
-
-    // -----------------------------------------------------------------------
-    // ReconnectOrchestrator tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn reconnect_orchestrator_defaults() {
-        let orch = ReconnectOrchestrator::default_with_jitter();
-        assert_eq!(orch.attempt(), 0);
-        assert!(!orch.is_exhausted());
-        assert!(orch.jitter_enabled);
-    }
-
-    #[test]
-    fn reconnect_orchestrator_next_backoff_increases() {
-        let policy = ReconnectPolicy::ExponentialBackoff {
-            initial: Duration::from_secs(1),
-            max: Duration::from_secs(30),
-            multiplier_millis: 2000,
-        };
-        let mut orch = ReconnectOrchestrator::new(policy, false, 0.0);
-        let b1 = orch.next_backoff();
-        let b2 = orch.next_backoff();
-        let b3 = orch.next_backoff();
-        // Without jitter, backoff doubles each time
-        assert!(b1 >= Duration::from_secs(1));
-        assert!(b2 >= Duration::from_secs(2));
-        assert!(b3 >= Duration::from_secs(4));
-    }
-
-    #[test]
-    fn reconnect_orchestrator_exhausted() {
-        let policy = ReconnectPolicy::FixedInterval(Duration::from_millis(100));
-        let mut orch = ReconnectOrchestrator::with_max_retries(policy, 3);
-        assert_eq!(orch.attempt(), 0);
-        let _ = orch.next_backoff(); // attempt 1
-        let _ = orch.next_backoff(); // attempt 2
-        let _ = orch.next_backoff(); // attempt 3
-        assert!(orch.is_exhausted());
-    }
-
-    #[test]
-    fn reconnect_orchestrator_reset() {
-        let policy = ReconnectPolicy::ExponentialBackoff {
-            initial: Duration::from_secs(1),
-            max: Duration::from_secs(30),
-            multiplier_millis: 2000,
-        };
-        let mut orch = ReconnectOrchestrator::new(policy, false, 0.0);
-        let _ = orch.next_backoff();
-        let _ = orch.next_backoff();
-        assert_eq!(orch.attempt(), 2);
-        orch.reset();
-        assert_eq!(orch.attempt(), 0);
-        assert!(!orch.is_exhausted());
     }
 
     #[test]
