@@ -1716,6 +1716,56 @@ fn overwrites_do_not_grow_committed_logical_space() {
 }
 
 #[test]
+fn content_capacity_projection_preserves_finite_limits_and_target_authentication() {
+    let root = temp_root("uncapped-content-capacity-projection");
+    let grain = u64::from(content_chunk_size());
+    let initial = LocalStorageAllocatorPolicy::new(grain, 128);
+    let mut fs = LocalFileSystem::open_with_allocator_policy(&root, options(), initial).unwrap();
+    let inode = fs.create_file("/existing", 0o600).unwrap().inode_id;
+    fs.write_file("/existing", 0, b"verified allocated content")
+        .unwrap();
+    fs.fsync_all().unwrap();
+    let independent_key = ObjectKey::from_name("planned separate inode data");
+    assert!(matches!(
+        fs.ensure_content_capacity_with_planned_inode(
+            None,
+            BTreeMap::from([(independent_key, grain)])
+        ),
+        Err(FileSystemError::NoSpace {
+            resource: LocalStorageResource::ContentBytes,
+            ..
+        })
+    ));
+    fs.update_allocator_policy(LocalStorageAllocatorPolicy::pool_backed())
+        .unwrap();
+    fs.filesystem
+        .authenticated_content_allocation_cache
+        .invalidate();
+    let record = fs.committed_inode_record(inode).unwrap();
+    fs.ensure_content_capacity_with_planned_inode(None, BTreeMap::from([(independent_key, grain)]))
+        .unwrap();
+    // Unrelated admission did not authenticate and cache this inode.
+    assert!(fs
+        .filesystem
+        .authenticated_content_allocation_cache
+        .live_entries(&record)
+        .is_none());
+    let manifest = fs
+        .object_keyspace()
+        .scope(content_object_key_for_version(inode, record.data_version));
+    assert!(fs
+        .store
+        .pool_mut()
+        .delete(DeviceIoClass::Data, manifest)
+        .unwrap());
+    assert!(fs
+        .ensure_content_capacity_with_planned_inode(Some(inode), BTreeMap::new())
+        .is_err());
+    drop(fs);
+    cleanup(&root);
+}
+
+#[test]
 fn committed_overwrites_do_not_grow_capacity_authority_usage() {
     let root = temp_root("overwrite-capacity-authority");
     let data_len = content_chunk_size() as usize;

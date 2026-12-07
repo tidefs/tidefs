@@ -16399,6 +16399,32 @@ impl PoolDatasetOwner {
         planned_entries: BTreeMap<ObjectKey, u64>,
     ) -> Result<()> {
         let keyspace = self.object_keyspace();
+        // A pool-backed mount has no independent logical content limit.
+        // Its physical admission, quotas and placement still run at their
+        // existing boundaries. Authenticate the replaced inode on a cache
+        // miss, but do not reconstruct an unrelated whole-tree allocation
+        // union merely to compare it to an absent policy limit.
+        if self.filesystem.allocator_policy.content_capacity_bytes == u64::MAX {
+            if let Some(inode_id) = replaced_inode {
+                let record = self.committed_inode_record(inode_id)?;
+                if self
+                    .filesystem
+                    .authenticated_content_allocation_cache
+                    .live_entries(&record)
+                    .is_none()
+                {
+                    let entries = content_allocation_entries_for_inode_pool_in_keyspace(
+                        self.store.pool(),
+                        &record,
+                        keyspace,
+                    )?;
+                    self.filesystem
+                        .authenticated_content_allocation_cache
+                        .record_live_entries(&record, entries);
+                }
+            }
+            return Ok(());
+        }
         let mut current_entries = BTreeMap::new();
         let pool_readable_records: Vec<InodeRecord> = self
             .filesystem
