@@ -24,6 +24,9 @@ fn start_export(member: &Path, floor: u64, limit: Option<u64>) -> Server {
 fn attach(member: &Path, floor: u64) -> (Server, File, PathBuf) {
     ublk::wait_for_export(start_export(member, floor, None))
 }
+#[path = "canonical_block/replayable_power.rs"]
+mod replayable_power;
+
 fn flushes(sys: &Path) -> u64 {
     fs::read_to_string(sys.join("stat"))
         .unwrap()
@@ -1561,6 +1564,18 @@ mod s3_mirror;
 #[test]
 #[ignore = "requires isolated Linux ublk with O_DIRECT and local TMPDIR"]
 fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
+    full_ublk_reclaim(LocalPool::create_reclaimable);
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk with O_DIRECT and local TMPDIR"]
+fn replayable_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
+    full_ublk_reclaim(LocalPool::create_replayable);
+}
+
+fn full_ublk_reclaim(
+    create: fn(&Path, MemberIdentity, u64) -> Result<LocalPool, tidefs_local_member::Error>,
+) {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     use tidefs_local_member::MemberReader;
     assert_eq!(
@@ -1572,7 +1587,7 @@ fn full_ublk_reclaims_in_background_while_the_same_direct_fd_stays_open() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("member");
     let size = 2 * LABEL_AREA_BYTES + 48 * 4096;
-    let mut pool = LocalPool::create_reclaimable(&path, ID, size).unwrap();
+    let mut pool = create(&path, ID, size).unwrap();
     pool.create_volume(VOL, 8192).unwrap();
     pool.write_volume(VOL, 0, &[0xc7; 4096]).unwrap();
     let source = pool.write_volume(VOL, 4096, &[0x5a; 4096]).unwrap();
