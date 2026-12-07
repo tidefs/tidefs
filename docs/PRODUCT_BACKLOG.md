@@ -14,6 +14,14 @@ Work in connected operator flows. Land scoped, tested commits on `master` by nor
 
 ## Operator acceptance
 
+At `d1bc40f6d`, the installed default Nix `tidefsctl` (SHA-256
+`c42b5b77e01339e3e1d688708441d81465aa29e706e256c32b7ce6a1803a5f2a`)
+passed the local explicit-member FUSE/ublk VM workload after the rebase.
+Both retained media digests verified. The M2 rotation, producer and frame
+correspondence checks also passed on that source revision with pinned
+Verus, Rocq and Kôika. This is VM and model evidence, not physical drive,
+FPGA or cumulative release acceptance.
+
 The default Nix package at `0f937126e` could not compile the standalone
 FUSE daemon: its second copy of `live_owner` could not resolve the library's
 mount-init timeout. Using the shared module fixed the build. The candidate
@@ -222,6 +230,16 @@ after corruption of a reachable chunk without rewriting the voter image.
 This is local seed verification, not replication. Next, bind acknowledged
 write operands and ordered apply to that same durable volume map, then route
 the installed holder through the resulting quorum.
+
+The default Nix install at `d1bc40f6d` created an ordinary 64 MiB volume on a
+disposable loop member. `block attach --cluster` still required the separate
+Pool-lease authority address, node credential and trusted identity; it had no
+route to the installed voters. This is the first missing product step, before
+the 1,024-block clustered workload can run. When implementing apply, publish
+the canonical volume root and the exact applied-log binding together. On
+reopen, reject a binding that does not match the retained committed prefix;
+never advance the root a second time for an already-applied write. Test cuts
+before and after publication and an exact retry before qualifying readback.
 
 **Taken — session nine:** reduce durable clustered 4 KiB write cost in the
 canonical voter journal. Preserve the committed prefix and exact acknowledged
