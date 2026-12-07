@@ -1249,3 +1249,138 @@ fn fixed_command_tail_is_checked_for_every_name_and_alias() {
     assert!(!default.stdout.is_empty());
     assert_eq!(default.stdout, explicit.stdout);
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk with no competing allocations"]
+fn diagnostic_arguments_are_consumed_or_refused_before_start() {
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let receipt = tmp.path().join("receipt");
+    let daemon = env!("CARGO_BIN_EXE_tidefs-block-volume-adapter-daemon");
+    for (command, args, reason) in [
+        (
+            "ublk-data-queue-io-loop",
+            &["--io-urnig", "--max-polls", "3"][..],
+            "unknown queue diagnostic argument `--io-urnig`",
+        ),
+        (
+            "ublk-io-loop-boundary",
+            &["--max-polls", "3", "extra"],
+            "unknown queue diagnostic argument `extra`",
+        ),
+        (
+            "ublk-data-io-loop",
+            &["--max-polls", "3", "--max-poll", "1"],
+            "unknown queue diagnostic argument `--max-poll`",
+        ),
+        (
+            "ublk-data-io-loop",
+            &["--max-polls", "--io-uring"],
+            "--max-polls requires an unsigned 32-bit count",
+        ),
+        (
+            "ublk-data-io-loop",
+            &["--max-polls", "3", "--max-polls", "1"],
+            "duplicate --max-polls",
+        ),
+        (
+            "ublk-data-io-loop",
+            &["--nr-hw-queues", "1", "--nr-hw-queues", "2"],
+            "duplicate --nr-hw-queues",
+        ),
+        (
+            "ublk-data-io-loop",
+            &["--nr-hw-queues"],
+            "--nr-hw-queues requires a value",
+        ),
+    ] {
+        let output = Command::new(daemon)
+            .arg(command)
+            .args(args)
+            .env("TMPDIR", tmp.path().join("does-not-exist"))
+            .env("TIDEFS_UBLK_STARTED_EXPORT_ARTIFACT", &receipt)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "accepted {args:?}; published receipt: {}",
+            receipt.exists()
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{output:?}"
+        );
+        assert!(!receipt.exists());
+    }
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let bad = Command::new(daemon)
+        .args([OsStr::new("ublk-data-io-loop"), OsStr::from_bytes(b"\xff")])
+        .env("TMPDIR", tmp.path().join("does-not-exist"))
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("must be UTF-8"));
+    let zero_args = [
+        "ublk-data-io-loop",
+        "--nr-hw-queues",
+        "1",
+        "--max-polls",
+        "0",
+    ];
+    let zero = Command::new(daemon)
+        .args(zero_args)
+        .env_remove("TIDEFS_UBLK_STARTED_EXPORT_ARTIFACT")
+        .output()
+        .unwrap();
+    assert!(zero.status.success(), "{zero:?}");
+    let report = String::from_utf8(zero.stdout).unwrap();
+    for fact in [
+        "io_loop.completed_iterations=0",
+        "io_loop.cqes_processed=0",
+        "start_dev.uring_cmd_completed=true",
+        "ublk_device_pair_deleted=true",
+    ] {
+        assert!(
+            report.lines().any(|line| line == fact),
+            "missing {fact}: {report}"
+        );
+    }
+    let zero_receipt = Command::new(daemon)
+        .args(zero_args)
+        .env("TIDEFS_UBLK_STARTED_EXPORT_ARTIFACT", &receipt)
+        .output()
+        .unwrap();
+    assert_eq!(zero_receipt.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&zero_receipt.stderr)
+        .contains("requires one serviced request or a bounded no-request observation"));
+    assert!(!receipt.exists());
+    assert!(disks().is_empty());
+    let (count, queues) = ("3", "2");
+    let output = Command::new(daemon)
+        .args([
+            "ublk-data-io-loop",
+            "--nr-hw-queues",
+            queues,
+            "--max-polls",
+            count,
+        ])
+        .env("TIDEFS_UBLK_STARTED_EXPORT_ARTIFACT", &receipt)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report = fs::read_to_string(&receipt).unwrap();
+    for fact in [
+        "\"start_dev\": {\n    \"attempted\": true,\n    \"succeeded\": true".to_string(),
+        "\"cleanup_succeeded\": true".to_string(),
+        format!("\"completed_iterations\": {count},"),
+        format!("\"nr_hw_queues\": {queues},"),
+    ] {
+        assert!(report.contains(&fact), "missing {fact}: {report}");
+    }
+    fs::remove_file(&receipt).unwrap();
+    assert!(disks().is_empty());
+}

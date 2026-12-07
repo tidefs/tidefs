@@ -61,6 +61,7 @@ pub(crate) struct UblkStartedExportAdmissionArtifact {
     pub service_loop_owned: bool,
     pub service_loop_attempted: bool,
     pub service_loop_completed_iterations: u64,
+    pub idle_poll_limit: Option<u32>,
     pub service_loop_cqes_processed: u64,
     pub first_request_observation: String,
     pub first_request_serviced: bool,
@@ -324,6 +325,19 @@ impl UblkStartedExportAdmissionArtifact {
             failures.push(
                 "bounded_no_request_observed requires zero COMMIT_AND_FETCH submissions"
                     .to_string(),
+            );
+        }
+        if self.bounded_no_request_observed
+            && !super::poll_budget::idle(
+                self.start_dev_succeeded && self.service_loop_attempted,
+                self.idle_poll_limit,
+                self.service_loop_completed_iterations,
+                self.service_loop_cqes_processed,
+                true,
+            )
+        {
+            failures.push(
+                "idle observation requires a positive completed poll budget and zero CQEs".into(),
             );
         }
         if self.first_request_serviced && self.bounded_no_request_observed {
@@ -642,6 +656,9 @@ impl UblkStartedExportAdmissionArtifact {
             4,
             true,
         );
+        if self.idle_poll_limit.is_some() {
+            write_option_u32_field(&mut out, "idle_poll_limit", self.idle_poll_limit, 4, true);
+        }
         write_u64_field(
             &mut out,
             "cqes_processed",
@@ -846,6 +863,13 @@ impl UblkStartedExportAdmissionArtifact {
                 && self.first_request_observation == "serviced_request")
                 || (self.bounded_no_request_observed
                     && !self.first_request_serviced
+                    && super::poll_budget::idle(
+                        true,
+                        self.idle_poll_limit,
+                        self.service_loop_completed_iterations,
+                        self.service_loop_cqes_processed,
+                        true,
+                    )
                     && self.commit_and_fetch_submitted == 0
                     && self.first_request_observation == "bounded_no_request"))
     }
@@ -902,6 +926,7 @@ impl Default for UblkStartedExportAdmissionArtifact {
             service_loop_owned: false,
             service_loop_attempted: false,
             service_loop_completed_iterations: 0,
+            idle_poll_limit: None,
             service_loop_cqes_processed: 0,
             first_request_observation: "not_started".to_string(),
             first_request_serviced: false,

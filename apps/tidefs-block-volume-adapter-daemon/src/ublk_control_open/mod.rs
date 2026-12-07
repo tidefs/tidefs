@@ -68,6 +68,7 @@ mod add_del_dev;
 mod add_dev;
 mod commit_and_fetch;
 mod data_queue_io_loop;
+mod poll_budget;
 mod data_queue_open;
 pub mod data_queue_worker;
 mod fetch_req;

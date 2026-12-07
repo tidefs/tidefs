@@ -17,10 +17,5 @@ pub(super) fn idle(
     cqes: u64,
     healthy: bool,
 ) -> bool {
-    (started)
-        && (limit.map(u64::from) == Some(polls))
-        && (polls > 0)
-        && (cqes == 0)
-        && (healthy)
-        && true
+    started && limit.map(u64::from) == Some(polls) && polls > 0 && cqes == 0 && healthy
 }

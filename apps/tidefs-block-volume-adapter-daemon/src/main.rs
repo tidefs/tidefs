@@ -9,6 +9,7 @@ mod kernel_check;
 
 mod block_device_validation;
 mod command_tail;
+mod diagnostic_args;
 mod backing_access;
 mod backing_write_check;
 mod block_projection;
@@ -243,23 +244,6 @@ fn parse_queue_count(value: &str) -> Result<u16, AppError> {
     Ok(n)
 }
 
-fn diagnostic_queue_count(args: impl IntoIterator<Item = String>) -> Result<u16, AppError> {
-    let mut args = args.into_iter();
-    let mut queues = None;
-    while let Some(arg) = args.next() {
-        if arg == "--nr-hw-queues" {
-            let value = args
-                .next()
-                .ok_or_else(|| AppError::new("missing --nr-hw-queues value"))?;
-            if queues.is_some() {
-                return Err(AppError::new("duplicate --nr-hw-queues"));
-            }
-            queues = Some(parse_queue_count(&value)?);
-        }
-    }
-    Ok(queues.unwrap_or_else(host_queue_default))
-}
-
 fn unexpected_operand(command: &str, extra: &std::ffi::OsStr) -> Box<dyn Error> {
     Box::new(AppError::new(format!(
         "`{command}` takes no arguments; unexpected {extra:?}"
@@ -276,8 +260,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     // handlers wait until dispatch has checked that no operand follows.
     let invoke: fn() -> Result<(), Box<dyn Error>> = match command {
         "ublk-data-queue-io-loop" | "ublk-io-loop-boundary" | "ublk-data-io-loop" => {
-            let io_uring_enabled = env::args().any(|arg| arg == "--io-uring");
-            let nr_hw_queues = diagnostic_queue_count(env::args().skip(2))?;
+            let options = diagnostic_args::parse(args)?;
             let geometry =
                 BlockVolumeGeometryRecord::new(BlockVolumeId::new(301_092), 4096, 1024, 1);
             let backing = TempBackingFile::new()?;
@@ -285,10 +268,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                 .map_err(|err| file_image_error("create zeroed backing file for io loop", err))?;
             let report = run_ublk_data_queue_io_loop_boundary(
                 None,
-                99999,
+                options.polls,
                 &mut image,
-                io_uring_enabled,
-                nr_hw_queues,
+                options.direct,
+                options.queues,
                 64,
                 30,
             )?;
@@ -505,7 +488,7 @@ fn print_help() {
     println!("  ublk-commit-fetch-boundary  alias for ublk-data-queue-commit-and-fetch");
     println!("  ublk-data-commit-fetch  alias for ublk-data-queue-commit-and-fetch");
     println!(
-        "  ublk-data-queue-io-loop  run the live data-queue I/O loop boundary after START_DEV"
+        "  ublk-data-queue-io-loop [--io-uring] [--nr-hw-queues N] [--max-polls N]  poll at most N times after START_DEV (default: 99999)"
     );
     println!("  ublk-io-loop-boundary  alias for ublk-data-queue-io-loop");
     println!("  ublk-data-io-loop  alias for ublk-data-queue-io-loop");

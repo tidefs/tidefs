@@ -92,34 +92,27 @@ fn pop_data_cqe(
     Some(cqe)
 }
 
-fn submit_data_queue_and_wait(
-    data_queue_runtime: &mut tidefs_block_volume_adapter_ublk_control_runtime::UblkDataQueueRuntime,
-    timeout: Option<Duration>,
+// A timeout is a completed empty poll, not proof by itself that the whole
+// observation window was idle. Live loops use the same wait to check signals.
+fn poll_data_queue(
+    runtime: &mut tidefs_block_volume_adapter_ublk_control_runtime::UblkDataQueueRuntime,
 ) -> io::Result<usize> {
-    if let Some(timeout) = timeout {
-        let timeout = io_uring::types::Timespec::from(timeout);
-        let args = io_uring::types::SubmitArgs::new().timespec(&timeout);
-        match data_queue_runtime
-            .ring_mut()
-            .submitter()
-            .submit_with_args(1, &args)
-        {
-            Ok(completions) => Ok(completions),
-            Err(error) if error.raw_os_error() == Some(libc::ETIME) => Ok(0),
-            Err(error) => Err(error),
-        }
-    } else {
-        data_queue_runtime.ring_mut().submit_and_wait(1)
+    let ts = io_uring::types::Timespec::from(UBLK_DATA_QUEUE_SHUTDOWN_POLL);
+    let args = io_uring::types::SubmitArgs::new().timespec(&ts);
+    match runtime.ring_mut().submitter().submit_with_args(1, &args) {
+        Err(e) if e.raw_os_error() == Some(libc::ETIME) => Ok(0),
+        result => result,
     }
 }
 
-// Opening a block device can wait on partition I/O. Stop the private probe
-// on a control task while its queue owner retires any remaining requests
+// Opening a block device can wait on partition I/O. Stop the diagnostic or
+// private probe on a control task while its queue owner retires remaining requests
 // without touching the image. Keep the control fd alive until STOP returns.
-fn stop_probe_and_retire_tags(
+fn stop_and_retire_tags(
     control: std::os::fd::BorrowedFd<'_>,
     id: u32,
     runtime: &mut tidefs_block_volume_adapter_ublk_control_runtime::UblkDataQueueRuntime,
+    queues: u16,
     depth: u16,
 ) -> io::Result<()> {
     std::thread::scope(|scope| {
@@ -127,7 +120,7 @@ fn stop_probe_and_retire_tags(
             issue_stop_dev(control, UblkControlStopDevInput::from_kernel_dev_id(id))
         });
         while !stop.is_finished() {
-            submit_data_queue_and_wait(runtime, Some(UBLK_DATA_QUEUE_SHUTDOWN_POLL))?;
+            poll_data_queue(runtime)?;
             while let Some(cqe) = pop_data_cqe(runtime) {
                 if cqe.result() < 0 {
                     continue;
@@ -143,7 +136,7 @@ fn stop_probe_and_retire_tags(
                 let command = UblkDataQueueCommitAndFetchInput {
                     q_id,
                     tag,
-                    nr_hw_queues: 1,
+                    nr_hw_queues: queues,
                     queue_depth: depth,
                     result: -libc::ENODEV,
                     addr_or_zone_append_lba: 0,
@@ -154,7 +147,7 @@ fn stop_probe_and_retire_tags(
                     completion_result_ready: true,
                 };
                 submit_runtime_commit_and_fetch_without_wait(runtime, command, ready)
-                    .map_err(|e| io::Error::other(format!("retire fixed disk tag: {e:?}")))?;
+                    .map_err(|e| io::Error::other(format!("retire stopped disk tag: {e:?}")))?;
             }
         }
         stop.join()
@@ -714,7 +707,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         }
                                                     }
                                                 }
-                                                let mut iteration = 0u32;
+                                                let mut remaining = max_iterations;
                                                 'io_loop: loop {
                                                     if let Err(error) =
                                                         backend.maintain_writer_authority()
@@ -737,21 +730,15 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             break 'io_loop;
                                                         }
                                                     }
-                                                    if let Some(max) = max_iterations {
-                                                        if iteration >= max {
-                                                            break 'io_loop;
-                                                        }
+                                                    if !poll_budget::take(&mut remaining) {
+                                                        break 'io_loop;
                                                     }
-                                                    iteration += 1;
-                                                    io_loop_completed_iterations =
-                                                        u64::from(iteration);
-                                                    match submit_data_queue_and_wait(
-                                                        &mut data_queue_runtime,
-                                                        shutdown
-                                                            .as_ref()
-                                                            .map(|_| UBLK_DATA_QUEUE_SHUTDOWN_POLL),
-                                                    ) {
-                                                        Ok(_) => {}
+                                                    match poll_data_queue(&mut data_queue_runtime) {
+                                                        Ok(_) => {
+                                                            io_loop_completed_iterations =
+                                                                io_loop_completed_iterations
+                                                                    .saturating_add(1);
+                                                        }
                                                         Err(e) => {
                                                             io_loop_failure_class =
                                                                 UblkDataQueueIoLoopFailureClass::IoLoopErrno;
@@ -1010,15 +997,33 @@ fn run_ublk_data_queue_io_loop_impl(
                                                                     .record_completion_submit_failed(
                                                                         q_id, tag, result,
                                                                     );
+                                                                io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopPrematureExit;
                                                                 break 'io_loop;
                                                             }
                                                         }
                                                     }
                                                     if !data_queue_path.exists() {
+                                                        io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopPrematureExit;
                                                         break 'io_loop;
                                                     }
                                                 }
 
+                                                // Stop before dropping the queue. Retire outstanding tags
+                                                // without starting another backend request after the last poll.
+                                                if max_iterations.is_some() {
+                                                    stop_dev_attempted = true;
+                                                    match stop_and_retire_tags(
+                                                        control_device.as_fd(), add_outcome.dev_info.dev_id,
+                                                        &mut data_queue_runtime, add_dev_input.nr_hw_queues,
+                                                        add_dev_input.queue_depth,
+                                                    ) {
+                                                        Ok(()) => stop_dev_uring_cmd_completed = true,
+                                                        Err(e) => {
+                                                            io_loop_failure_class = UblkDataQueueIoLoopFailureClass::IoLoopPrematureExit;
+                                                            eprintln!("diagnostic STOP_DEV failed: {e}");
+                                                        }
+                                                    }
+                                                }
                                                 // ── Shutdown drain and final flush ──────────
                                                 if (shutdown_graceful
                                                     || writer_authority_loss.is_some())
@@ -1030,7 +1035,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                     // This server dispatches synchronously on one queue.
                                                     if probing {
                                                         stop_dev_attempted = true;
-                                                        match stop_probe_and_retire_tags(control_device.as_fd(), add_outcome.dev_info.dev_id, &mut data_queue_runtime, add_dev_input.queue_depth) {
+                                                        match stop_and_retire_tags(control_device.as_fd(), add_outcome.dev_info.dev_id, &mut data_queue_runtime, add_dev_input.nr_hw_queues, add_dev_input.queue_depth) {
                                                             Ok(()) => stop_dev_uring_cmd_completed = true,
                                                             Err(e) => eprintln!("probe device stop failed: {e}"),
                                                         }
@@ -1075,10 +1080,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             );
                                                             break 'drain;
                                                         }
-                                                        match submit_data_queue_and_wait(
-                                                            &mut data_queue_runtime,
-                                                            Some(UBLK_DATA_QUEUE_SHUTDOWN_POLL),
-                                                        ) {
+                                                        match poll_data_queue(&mut data_queue_runtime) {
                                                             Ok(_) => {
                                                                 drain_iterations += 1;
                                                             }
@@ -1475,11 +1477,13 @@ fn run_ublk_data_queue_io_loop_impl(
         && fetch_req_last_tag == Some(add_dev_input.queue_depth.saturating_sub(1))
         && data_queue_runtime_live_at_start;
     let first_request_serviced = io_loop_commit_and_fetch_submitted > 0;
-    let bounded_no_request_observed = start_dev_uring_cmd_completed
-        && io_loop_attempted
-        && max_iterations.is_some()
-        && io_loop_commit_and_fetch_submitted == 0
-        && io_loop_errno.is_none();
+    let bounded_no_request_observed = poll_budget::idle(
+        start_dev_uring_cmd_completed && io_loop_attempted,
+        max_iterations,
+        io_loop_completed_iterations,
+        io_loop_cqes_processed,
+        io_loop_failure_class == UblkDataQueueIoLoopFailureClass::None,
+    );
     let first_request_observation = if first_request_serviced {
         "serviced_request"
     } else if bounded_no_request_observed {
@@ -1548,6 +1552,7 @@ fn run_ublk_data_queue_io_loop_impl(
             && fetch_req_all_queue_tag_slots_covered,
         service_loop_attempted: io_loop_attempted,
         service_loop_completed_iterations: io_loop_completed_iterations,
+        idle_poll_limit: max_iterations.filter(|_| bounded_no_request_observed),
         service_loop_cqes_processed: io_loop_cqes_processed,
         first_request_observation,
         first_request_serviced,
