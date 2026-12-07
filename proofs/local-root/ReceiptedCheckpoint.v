@@ -8,8 +8,9 @@ Context {Payload : Type}.
    A match represents both exact length and digest. Locations passed to the
    search are integrity-checked and in decreasing physical sequence order.
    The append-only member must retain the selected predecessor until another
-   receipt is durable. Receipt convergence and media verification are outside
-   this model. *)
+   receipt is durable. Import and a later checkpoint's rollback capture both
+   use this selection when the indexed record fails its payload checksum.
+   Receipt convergence and media verification are outside this model. *)
 Variable matches : Payload -> Payload -> bool.
 Hypothesis exact : forall named stored, matches named stored = true <-> stored = named.
 

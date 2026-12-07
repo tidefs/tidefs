@@ -6459,6 +6459,7 @@ impl Pool {
                 &mut receipt,
                 durability,
                 None,
+                old_receipt.filter(|_| key == Self::canonical_root_key()),
             ),
             PoolRedundancyPolicy::Erasure { .. } => self.put_erasure_with_receipt(
                 key,
@@ -6550,6 +6551,7 @@ impl Pool {
                 &mut receipt,
                 ReceiptPublicationDurability::PreflightedAbsentBatch,
                 Some(payload_checksum),
+                None,
             ),
             PoolRedundancyPolicy::Erasure { .. } => self.put_erasure_with_receipt(
                 key,
@@ -6578,9 +6580,44 @@ impl Pool {
             receipt,
             ReceiptPublicationDurability::Immediate,
             None,
+            None,
         )
     }
 
+    // A cold import can have selected a retained root whose indexed successor
+    // failed its payload checksum. Capture the same receipt-bound bytes here
+    // so the next checkpoint can safely retry its normal publication.
+    fn replicated_rollback_payload(
+        &self,
+        idx: usize,
+        key: ObjectKey,
+        checkpoint: Option<&PlacementReceipt>,
+    ) -> Result<Option<Vec<u8>>> {
+        let error = match self.devices[idx].get(key) {
+            Err(error @ StoreError::ChecksumMismatch { .. }) => error,
+            result => return result,
+        };
+        let Some(receipt) = checkpoint.filter(|receipt| {
+            matches!(receipt.policy, PoolRedundancyPolicy::Replicated { .. })
+                && receipt.targets.iter().any(|target| {
+                    target.stored_digest == receipt.payload_digest
+                        && self.resolve_receipt_target(target) == Some(idx)
+                })
+        }) else {
+            return Err(error);
+        };
+        self.ensure_receipt_replay_authority(receipt)?;
+        self.verify_strict_receipt_target_copies(receipt)?;
+        let len = usize::try_from(receipt.payload_len).map_err(|_| StoreError::InvalidOptions {
+            reason: "placement receipt payload length exceeds platform usize",
+        })?;
+        self.devices[idx]
+            .read_receipted_append_predecessor(key, len, &receipt.payload_digest)?
+            .map(Some)
+            .ok_or(error)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn put_replicated_with_receipt_durability(
         &mut self,
         key: ObjectKey,
@@ -6589,6 +6626,7 @@ impl Pool {
         receipt: &mut PlacementReceipt,
         durability: ReceiptPublicationDurability,
         precomputed_checksum: Option<IntegrityDigest64>,
+        checkpoint: Option<&PlacementReceipt>,
     ) -> Result<StoredObject> {
         let target_indices: Vec<(usize, usize)> = receipt
             .targets
@@ -6606,7 +6644,8 @@ impl Pool {
             ReceiptPublicationDurability::Immediate => {
                 let mut previous = Vec::with_capacity(target_indices.len());
                 for (_, idx) in &target_indices {
-                    previous.push((*idx, key, self.devices[*idx].get(key)?));
+                    let bytes = self.replicated_rollback_payload(*idx, key, checkpoint)?;
+                    previous.push((*idx, key, bytes));
                 }
                 previous
             }
@@ -24853,14 +24892,31 @@ mod tests {
         member.sync_data().unwrap();
         drop(pool);
 
-        let pool = Pool::open(config, properties, &options).unwrap();
+        let mut pool = Pool::open(config, properties, &options).unwrap();
         assert!(matches!(
             pool.devices[0].get(key),
             Err(StoreError::ChecksumMismatch { .. })
         ));
         assert_eq!(
             pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((successor.to_vec(), receipt.clone()))
+        );
+
+        pool.fail_placement_receipt_verification_once = true;
+        let retry = b"checkpoint D";
+        assert!(pool.put_with_receipt(IoClass::Data, key, retry).is_err());
+        assert_eq!(
+            pool.devices[0].get(key).unwrap().as_deref(),
+            Some(&successor[..])
+        );
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
             Some((successor.to_vec(), receipt))
+        );
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, retry).unwrap();
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((retry.to_vec(), receipt))
         );
     }
 
