@@ -1,4 +1,28 @@
-# Mounted recovery at two virtual-machine cuts
+# M2 durable operation and correspondence checks
+
+From a clean checkout in an authorized Linux test environment, run:
+
+```sh
+VERUS="$VERUS" validation/power-cut/check-m2.sh "$KOIKA_COQ_DIR" \
+  "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS"
+```
+
+Use the kernel and module described below. Place the new artifact directory
+outside the checkout. Install the pinned tools in the [frame checker](../../gateware/frame/README.md#recheck)
+and [rotation proof](../../openspec/changes/design-verified-tidefs/pool-recovery.md),
+including both Rust toolchains and cached Cargo dependencies for the offline
+build. Use a fresh checkout for the run and do not edit it while checks run.
+The runner builds `tidefsctl`, runs the four VM boots, checks the production
+rotation guard and receipt emitter, and runs the frame circuit correspondence
+suite. Read `result` for the process exit code and `run.log` for details. The
+run records the Git revision, tool versions, and input and media digests.
+
+This is the VM and first correspondence run, not physical power-cut or FPGA
+acceptance. The receipt proof assumes the stated fence and operation binding.
+It does not qualify a physical drive or verify the full filesystem, cluster or
+board integration.
+
+## Run just the mounted recovery test
 
 Run in an authorized Linux test environment with QEMU TCG, Python 3.11+,
 `cpio`, `gzip`, `mkfs.ext4`, a C toolchain, and a trusted x86-64 kernel with
@@ -38,5 +62,5 @@ on `8b0560b` in the Proxmox Linux development guest retained them under
 `~/build/native7/m2-power.D4ztmT/run`. QEMU used `cache=none` at the virtual
 block boundary. This covers abrupt loss of the nested machine and a
 persisted torn descriptor, not power removal from the Proxmox host or a
-physical drive. It does not discharge the M2 proof/circuit correspondence
-requirement or run from a release package.
+physical drive. The recovery test alone does not check proof/circuit correspondence. Neither
+command installs or qualifies a release package.

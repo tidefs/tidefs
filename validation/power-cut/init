@@ -24,18 +24,27 @@ run_fuse() {
         --filesystem "$dataset" "$1" --devices "$2"
 }
 run_block() {
+    if [ "${M2_KIND:-}" = volume ]; then
+        exec tidefsctl block attach "$pool/$dataset" --canonical-member "$member" \
+            --queue-depth 8 --devices "$v"
+    fi
     exec tidefsctl block attach "$pool/$dataset" --canonical-member "$member" \
-        --queue-depth 8 --devices "$v"
+        --queue-depth 8 --devices "$v" > /block-carrier.log 2>&1
 }
 wait_for() {
     i=0
     until "$@"; do
-        i=$((i+1)); [ "$i" -lt 600 ] || { echo "M2:timed-out $*"; exit 1; }
+        i=$((i+1)); [ "$i" -lt 600 ] || { echo "M2:timed-out $*"; if [ -f /block-carrier.log ]; then $bb cat /block-carrier.log; fi; exit 1; }
         $bb sleep 0.05
     done
 }
 fuse_exists() { $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; }
-block_exists() { [ -b /dev/ublkb0 ] && [ "$($bb cat /sys/class/block/ublkb0/size)" = 256 ]; }
+# The node and capacity appear before Linux accepts opens during START_DEV.
+# Gate on the adapter's definitive ready signal, then make one real consumer open.
+block_exists() {
+    $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /block-carrier.log &&
+        [ -b /dev/ublkb0 ] && [ "$($bb cat /sys/class/block/ublkb0/size)" = 256 ]
+}
 case "$mode" in
 write)
     umask 077

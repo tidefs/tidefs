@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Strings.String.
+Require Import String.
 
 (* The caller has already checked the full command against the registered slot.
    The producer alone can construct a LocalReceipt, after sync and exact

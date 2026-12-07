@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Lists.List Bool Strings.String Strings.Ascii.
+Require Import List Bool String Ascii.
 Import ListNotations.
 
 (* A successful write-all phase covers exactly the reserved, disjoint
