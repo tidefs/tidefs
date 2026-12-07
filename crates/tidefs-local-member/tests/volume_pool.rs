@@ -588,3 +588,55 @@ fn a_cut_during_promotion_keeps_the_old_leaf_or_the_complete_index() {
         );
     }
 }
+
+#[test]
+fn intent_barrier_refuses_a_lost_copy_but_cold_takeover_replays_the_other() {
+    use tidefs_local_member::AttachedVolume;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("member");
+    let mut pool = LocalPool::create_replayable(&path, ID, size(64)).unwrap();
+    let base = pool.create_volume(VOL, 32768).unwrap();
+    drop(pool);
+    let mut volume = AttachedVolume::open(&path, ID, VOL, base.generation.get()).unwrap();
+    let stable = [0x73; FRAME_BYTES];
+    volume.complete_block_write(0, &stable).unwrap();
+    assert_eq!(volume.read(0, stable.len()).unwrap(), stable);
+
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut label = vec![0; LABEL_AREA_BYTES as usize];
+    file.read_exact_at(&mut label, 0).unwrap();
+    let offset = label
+        .chunks_exact(FRAME_BYTES)
+        .position(|slot| slot.starts_with(b"TIDEVINT"))
+        .expect("acknowledged block write used the intent lane") as u64
+        * BLOCK;
+    file.write_all_at(&[0; FRAME_BYTES], offset).unwrap();
+    file.sync_all().unwrap();
+    assert!(matches!(volume.flush(), Err(Error::ReadbackMismatch)));
+    assert!(matches!(
+        volume.complete_block_write(0, &stable),
+        Err(Error::WriterFenced)
+    ));
+    drop(volume);
+    let mut recovered = AttachedVolume::open(&path, ID, VOL, base.generation.get()).unwrap();
+    assert_eq!(recovered.read(0, stable.len()).unwrap(), stable);
+    recovered
+        .complete_block_write(BLOCK, &[0x51; FRAME_BYTES])
+        .unwrap();
+    let committed = recovered.flush().unwrap();
+    drop(recovered);
+    let reader = MemberReader::open(&path, ID).unwrap();
+    assert_eq!(
+        reader
+            .recover_pool(committed.generation.get())
+            .unwrap()
+            .read_volume(VOL, 0, stable.len())
+            .unwrap(),
+        stable
+    );
+}

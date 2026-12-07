@@ -785,7 +785,7 @@ impl PendingTakeover {
                 pressure: None,
                 intent: Some(batch),
             };
-            owner.checkpoint_intents()?;
+            owner.fold_intents(false)?;
             let (stamp, roots) = owner.member.head.ok_or(Error::NoPublishedRoot)?;
             let after = owner.member.reader().retained_roots(generation.get())?;
             after.check_takeover(&scanned, RecoveredRoot { stamp, roots })?;
@@ -1477,10 +1477,20 @@ impl LocalPool {
     }
 
     fn checkpoint_intents(&mut self) -> Result<(), Error> {
+        self.fold_intents(true)
+    }
+
+    fn fold_intents(&mut self, held: bool) -> Result<(), Error> {
+        self.member.require_writer()?;
         let Some(batch) = self.intent.take() else {
             return Ok(());
         };
         let result = (|| {
+            // Live commits must not silently heal a damaged acknowledged
+            // log from memory. Cold replay already scanned a stable prefix.
+            if held {
+                batch.confirm_held(self.member.reader())?;
+            }
             let (mut edit, staged, map, frames) = self.intent_edit(
                 batch.dataset,
                 batch.writes.iter().map(|w| (w.offset, w.bytes.as_slice())),
@@ -1568,10 +1578,12 @@ impl LocalPool {
             // Fold this request directly into the checkpoint at rotation. The
             // old root can still replay its entire acknowledged prefix if the
             // checkpoint tears; the successor includes this unlogged request.
-            if prior
+            if let Some(full) = prior
                 .as_ref()
-                .is_some_and(|b| b.writes.len() == volume_intent::LIMIT)
+                .filter(|b| b.writes.len() == volume_intent::LIMIT)
             {
+                full.confirm_held(self.member.reader())
+                    .inspect_err(|_| self.member.fence())?;
                 let g = edit.generation;
                 return self
                     .publish_volume_edit(edit, id, staged, map, frames, g)

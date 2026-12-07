@@ -441,6 +441,12 @@ impl Service {
         if link.progress.paused {
             return Ok(r);
         }
+        if p.intent.is_some() {
+            // The acknowledged batch owns its prepared checkpoint credits.
+            // A background scan may not replace its append deficit grant.
+            r.has_more = link.pending.is_some();
+            return Ok(r);
+        }
         let Some(mut j) = link.pending.take() else {
             return Ok(r);
         };

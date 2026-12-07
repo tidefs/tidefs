@@ -43,11 +43,7 @@ impl Batch {
         }
     }
 
-    pub fn append(&mut self, r: &MemberReader, w: Write) -> Result<(), Error> {
-        let n = self.writes.len();
-        if n >= LIMIT || w.offset % WRITE_BYTES as u64 != 0 {
-            return Err(Error::InvalidVolumeIntent);
-        }
+    fn encode(&self, r: &MemberReader, n: usize, w: &Write) -> Image {
         let mut bytes = [0; SLOT];
         bytes[..8].copy_from_slice(MAGIC);
         bytes[8..24].copy_from_slice(&r.identity.pool);
@@ -60,6 +56,34 @@ impl Batch {
         bytes[PAYLOAD..CHECKSUM].copy_from_slice(&w.bytes);
         let digest = blake3::hash(&bytes[..CHECKSUM]);
         bytes[CHECKSUM..CHECKSUM + 32].copy_from_slice(digest.as_bytes());
+        bytes
+    }
+
+    fn confirm_pair(&self, r: &MemberReader, n: usize, bytes: &Image) -> Result<(), Error> {
+        let at = position(self.base.generation.get(), n);
+        for offset in [r.layout.backup() + at, at] {
+            let mut observed = [0; SLOT];
+            r.file.read_exact_at(&mut observed, offset)?;
+            if &observed != bytes {
+                return Err(Error::ReadbackMismatch);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn confirm_held(&self, r: &MemberReader) -> Result<(), Error> {
+        for (n, write) in self.writes.iter().enumerate() {
+            self.confirm_pair(r, n, &self.encode(r, n, write))?;
+        }
+        Ok(())
+    }
+
+    pub fn append(&mut self, r: &MemberReader, w: Write) -> Result<(), Error> {
+        let n = self.writes.len();
+        if n >= LIMIT || w.offset % WRITE_BYTES as u64 != 0 {
+            return Err(Error::InvalidVolumeIntent);
+        }
+        let bytes = self.encode(r, n, &w);
         let at = position(self.base.generation.get(), n);
         let offsets = [r.layout.backup() + at, at];
         for offset in offsets {
@@ -70,13 +94,7 @@ impl Batch {
         r.file.sync_data()?;
         #[cfg(not(target_os = "linux"))]
         r.file.sync_all()?;
-        for offset in offsets {
-            let mut observed = [0; SLOT];
-            r.file.read_exact_at(&mut observed, offset)?;
-            if observed != bytes {
-                return Err(Error::ReadbackMismatch);
-            }
-        }
+        self.confirm_pair(r, n, &bytes)?;
         self.writes.push(w);
         Ok(())
     }
