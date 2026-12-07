@@ -633,6 +633,7 @@ impl MemberReader {
 // A successor is built from the recovered catalog, not the attachment's
 // lookup cache. The only other constructor is the initial empty pool.
 struct PoolEdit {
+    retained: Option<Retained>,
     generation: NonZeroU64,
     catalog: Catalog,
 }
@@ -862,6 +863,7 @@ impl LocalPool {
             pressure: None,
         };
         p.commit(PoolEdit {
+            retained: None,
             catalog: Catalog::new(),
             generation: NonZeroU64::MIN,
         })?;
@@ -1038,11 +1040,10 @@ impl LocalPool {
         Ok(view)
     }
     fn begin_edit(&mut self) -> Result<PoolEdit, Error> {
-        self.begin_marked_edit(&mut Retained::default())
-    }
-    fn begin_marked_edit(&mut self, retained: &mut Retained) -> Result<PoolEdit, Error> {
+        let mut retained = Retained::default();
+        let scheduled = self.pressure.is_some();
         let generation = self.revision()?;
-        let result = self.recover_held_marked(retained).and_then(|view| {
+        let result = self.recover_held_marked(&mut retained).and_then(|view| {
             // Publication overwrites the predecessor's backup first. If that
             // write tears, a matching primary must remain at its parity. A
             // damaged backup is fine here; a missing primary is not.
@@ -1050,6 +1051,7 @@ impl LocalPool {
                 return Err(Error::AmbiguousRoots);
             }
             Ok(PoolEdit {
+                retained: scheduled.then_some(retained),
                 generation,
                 catalog: view.catalog,
             })
@@ -1098,6 +1100,15 @@ impl LocalPool {
         scan.install(self)?;
         Ok(self.member.recycled.len())
     }
+    // A verified edit can offer its mark only at the whole-operation preflight,
+    // before staging any frames. Logical/profile limits do not request cleaning.
+    fn reserve_marked(&mut self, frames: u64, retained: Option<Retained>) -> Result<(), Error> {
+        let result = self.reserve(frames);
+        if let (Err(Error::NoSpace), Some(mark)) = (&result, retained) {
+            self.request_reclaim(mark)?;
+        }
+        result
+    }
     fn reserve(&self, frames: u64) -> Result<(), Error> {
         self.member.require_writer()?;
         let available = self
@@ -1119,6 +1130,7 @@ impl LocalPool {
         let PoolEdit {
             catalog,
             generation: g,
+            ..
         } = edit;
         let pool = self.member.member.identity.pool;
         let cat = encode_catalog(&catalog)?;
@@ -1216,9 +1228,8 @@ impl LocalPool {
         // then use the recovered map (including other datasets), not a clone
         // of the writer cache, as the basis for the successor.
         // Reuse the already mandatory verified graph, not a second mark walk.
-        let mut retained = Retained::default();
-        let mut edit = self.begin_marked_edit(&mut retained)?;
-        let retained = self.pressure.is_some().then_some(retained);
+        let mut edit = self.begin_edit()?;
+        let retained = edit.retained.take();
         let g = edit.generation;
         let v = match edit.catalog.get_mut(&id.0) {
             Some(Dataset::Volume(v)) if v.capacity == capacity => v,
@@ -1293,13 +1304,7 @@ impl LocalPool {
         if updates.len() > Tree::Volume.limit() - v.chunks.len() {
             return Err(Error::ProfileLimit);
         }
-        if let Err(e) = self.reserve(updates.len() as u64 + 3) {
-            if let (Error::NoSpace, Some(retained)) = (&e, retained) {
-                self.request_reclaim(retained)?;
-            }
-            return Err(e); // no I/O issued; never replay a request on the worker
-        }
-        drop(retained);
+        self.reserve_marked(updates.len() as u64 + 3, retained)?;
         for (ord, bytes) in updates {
             v.chunks.insert(
                 ord,

@@ -532,6 +532,7 @@ impl LocalPool {
         valid_name(name)?;
         let mut edit = self.begin_edit()?;
         let g = edit.generation;
+        let retained = edit.retained.take();
         let s = edit.filesystem(id)?;
         if s.names.contains_key(name) {
             return Err(Error::NameExists);
@@ -542,7 +543,7 @@ impl LocalPool {
         {
             return Err(Error::ProfileLimit);
         }
-        self.reserve(6)?;
+        self.reserve_marked(6, retained)?;
         let p = self.member.persist_frame(data_key(id, g, g), bytes)?;
         s.names.insert(name.to_vec(), g);
         s.inodes.insert(g, p);
@@ -579,12 +580,13 @@ impl LocalPool {
         bytes: &[u8],
     ) -> Result<RootStamp, Error> {
         let g = edit.generation;
+        let retained = edit.retained.take();
         let s = edit.filesystem(id)?;
         let old = *s.inodes.get(&n).ok_or(Error::DetachedWrite)?;
         if bytes.len() > MAX_PAYLOAD {
             return Err(Error::ProfileLimit);
         }
-        self.reserve(5)?;
+        self.reserve_marked(5, retained)?;
         let p = self.member.persist_frame(data_key(id, n, g), bytes)?;
         s.inodes.insert(n, p);
         s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;
@@ -642,9 +644,10 @@ impl LocalPool {
         displaced: Option<NonZeroU64>,
     ) -> Result<RootStamp, Error> {
         let g = edit.generation;
+        let retained = edit.retained.take();
         let s = edit.filesystem(id)?;
         let table_changed = prune_last_link(&s.names, &mut s.inodes, displaced);
-        self.reserve(if table_changed { 5 } else { 4 })?;
+        self.reserve_marked(if table_changed { 5 } else { 4 }, retained)?;
         s.dir = self.stage_fs(id, g, Tree::Names, &encode_names(&s.names)?)?;
         if table_changed {
             s.table = self.stage_fs(id, g, Tree::Inodes, &encode_inodes(&s.inodes)?)?;

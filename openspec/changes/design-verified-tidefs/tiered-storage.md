@@ -184,3 +184,14 @@ dies with `SIGXFSZ`. A fresh reader must recover the exact previously flushed
 root and data from the resulting image, without repairing it. The next writer
 must get `ENOSPC` before cleaning again. This tests abrupt process death and a
 torn descriptor, not loss of VM power or storage-controller caches.
+
+A writable canonical FUSE mount on a reclaimable member uses the same slot
+scanner as a block export. A failed physical reservation returns `ENOSPC` and
+schedules bounded work; the mount does not replay the failed edit. The scanner
+uses the transaction's verified roots and the mount's open-file pins, including
+an inode whose last name was removed. It neither owns a second writer nor reads
+the FUSE handle table. Read-only and append-only mounts start no cleaner.
+`statfs` counts the append suffix and already granted, unspent slots, not the
+slots a pending scan might find. `MountSpace.v` checks this accounting and emits
+the report; `SlotReuse.v` and `SlotResume.v` supply the exclusion and install
+checks for both carriers. The block job-control socket does not control mounts.

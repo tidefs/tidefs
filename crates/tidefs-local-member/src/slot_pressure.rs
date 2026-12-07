@@ -222,13 +222,35 @@ impl LocalPool {
         Ok(())
     }
 }
+#[derive(Clone)]
+enum Serving {
+    Volume(Weak<Mutex<AttachedVolume>>),
+    Namespace(Weak<Mutex<AttachedNamespace>>),
+}
+// Hold only the serving attachment, and never wait behind a foreground call.
+fn try_owner<A, T>(
+    w: &Weak<Mutex<A>>,
+    op: impl FnOnce(&mut A) -> Result<T, Error>,
+) -> Result<Option<T>, Error> {
+    let Some(owner) = w.upgrade() else {
+        return Ok(None);
+    };
+    let mut v = owner.try_lock().map_err(|e| match e {
+        TryLockError::WouldBlock => Error::MemberBusy,
+        TryLockError::Poisoned(_) => Error::WriterFenced,
+    })?;
+    op(&mut v).map(Some)
+}
 struct Service {
-    owner: Weak<Mutex<AttachedVolume>>,
+    owner: Serving,
     active: bool,
 }
 impl BackgroundService for Service {
     fn name(&self) -> &'static str {
-        "canonical-volume-frame-reclaim"
+        match &self.owner {
+            Serving::Volume(_) => "canonical-volume-frame-reclaim",
+            Serving::Namespace(_) => "canonical-namespace-frame-reclaim",
+        }
     }
     fn priority(&self) -> ServicePriority {
         ServicePriority::LatencySensitive
@@ -237,25 +259,32 @@ impl BackgroundService for Service {
         self.active
     }
     fn tick(&mut self, b: &ServiceBudget) -> Result<TickReport, ServiceError> {
-        let mut r = TickReport::default();
-        self.active = false;
-        let Some(owner) = self.owner.upgrade() else {
-            return Ok(r);
+        let step = |p: &mut LocalPool| Self::scan(p, b);
+        let result = match &self.owner {
+            Serving::Volume(w) => try_owner(w, |v| step(&mut v.owner)),
+            Serving::Namespace(w) => try_owner(w, |n| step(n.writer_pool()?)),
         };
-        let mut v = match owner.try_lock() {
-            Ok(v) => v,
-            Err(TryLockError::WouldBlock) => {
-                self.active = true;
-                r.has_more = true;
-                return Ok(r);
-            }
-            Err(TryLockError::Poisoned(_)) => {
+        let r = match result {
+            Ok(Some(r)) => r,
+            Ok(None) => TickReport::default(),
+            Err(Error::MemberBusy) => TickReport {
+                has_more: true,
+                ..TickReport::default()
+            },
+            Err(_) => {
+                self.active = false;
                 return Err(ServiceError::Stopped {
                     service: self.name(),
-                })
+                });
             }
         };
-        let p = &mut v.owner;
+        self.active = r.has_more;
+        Ok(r)
+    }
+}
+impl Service {
+    fn scan(p: &mut LocalPool, b: &ServiceBudget) -> Result<TickReport, Error> {
+        let mut r = TickReport::default();
         let Some(link) = &mut p.pressure else {
             return Ok(r);
         };
@@ -274,9 +303,7 @@ impl BackgroundService for Service {
             }
             Err(_) => {
                 p.pressure.as_mut().unwrap().progress.state = NodeReclaimState::Failed;
-                return Err(ServiceError::Stopped {
-                    service: self.name(),
-                });
+                return Err(Error::WriterFenced);
             }
         }
         let start = Instant::now();
@@ -299,9 +326,7 @@ impl BackgroundService for Service {
         if j.complete() {
             if j.install(p).is_err() {
                 p.pressure.as_mut().unwrap().progress.state = NodeReclaimState::Failed;
-                return Err(ServiceError::Stopped {
-                    service: self.name(),
-                });
+                return Err(Error::WriterFenced);
             }
             p.pressure.as_mut().unwrap().progress.state = if p.member.recycled.is_empty() {
                 NodeReclaimState::Blocked
@@ -310,7 +335,7 @@ impl BackgroundService for Service {
             };
         } else {
             p.pressure.as_mut().unwrap().pending = Some(j);
-            self.active = true;
+
             r.has_more = true;
         }
         Ok(r)
@@ -320,15 +345,26 @@ impl BackgroundService for Service {
 /// for the foreground mutex while being joined. No thread for format 1.
 pub struct ReclaimWorker {
     wake: Option<Arc<SyncSender<()>>>,
-    owner: Arc<OnceLock<Weak<Mutex<AttachedVolume>>>>,
+    owner: Arc<OnceLock<Serving>>,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
     pid: u32,
 }
 impl ReclaimWorker {
+    fn arm(&self, p: &mut LocalPool) {
+        p.pressure = Some(Pressure {
+            wake: Arc::downgrade(self.wake.as_ref().unwrap()),
+            progress: Progress::default(),
+            last: None,
+            pending: None,
+        });
+    }
+    fn bind(&self, owner: Serving) {
+        assert!(self.owner.set(owner).is_ok());
+    }
     fn reserve() -> Result<Self, Error> {
         let (tx, rx) = mpsc::sync_channel(1);
-        let owner: Arc<OnceLock<Weak<Mutex<AttachedVolume>>>> = Arc::default();
+        let owner: Arc<OnceLock<Serving>> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let binding = owner.clone();
         let end = stop.clone();
@@ -399,21 +435,49 @@ impl AttachedVolume {
             JoinedMember::new,
         )?;
         if let Some(w) = &worker {
-            v.owner.pressure = Some(Pressure {
-                progress: Progress::default(),
-                wake: Arc::downgrade(w.wake.as_ref().unwrap()),
-                pending: None,
-                last: None,
-            });
+            w.arm(&mut v.owner);
         }
         let owner = Arc::new(Mutex::new(v));
         if let Some(w) = &worker {
-            assert!(w.owner.set(Arc::downgrade(&owner)).is_ok());
+            w.bind(Serving::Volume(Arc::downgrade(&owner)));
         }
         Ok((owner, geometry, worker))
     }
 }
 
+impl AttachedNamespace {
+    /// A mounted format-2 writer shares its namespace and open-file pins with
+    /// the slot scanner. Only this exclusive attachment can install a grant.
+    pub fn open_scheduled(
+        path: &Path,
+        id: MemberIdentity,
+        ds: DatasetId,
+        expectation: RootExpectation,
+        writable: bool,
+    ) -> Result<(Arc<Mutex<Self>>, Option<ReclaimWorker>), Error> {
+        let (mut ns, worker) = if writable {
+            Self::open_writer(
+                path,
+                id,
+                ds,
+                expectation,
+                |_| Ok(()),
+                JoinedMember::new,
+                |f| f.supports_reuse().then(ReclaimWorker::reserve).transpose(),
+            )?
+        } else {
+            (Self::read_only(path, id, ds, expectation)?, None)
+        };
+        if let Some(w) = &worker {
+            w.arm(ns.writer_pool()?);
+        }
+        let owner = Arc::new(Mutex::new(ns));
+        if let Some(w) = &worker {
+            w.bind(Serving::Namespace(Arc::downgrade(&owner)));
+        }
+        Ok((owner, worker))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,7 +515,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
         drop(v);
         let mut service = Service {
-            owner: Arc::downgrade(&owner),
+            owner: Serving::Volume(Arc::downgrade(&owner)),
             active: true,
         };
         let budget = ServiceBudget {
