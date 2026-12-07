@@ -435,22 +435,21 @@ impl PageCacheInner {
     /// writeback lifecycle) before they become evictable.  This
     /// prevents silent data loss from automatic eviction.
     fn evict_one_inner(&mut self) -> Option<Page> {
-        self.reconcile_lifecycle_indexes();
-        // Find the first eligible page from the LRU end.
-        let idx = self
-            .lru_order
-            .iter()
-            .position(|key| self.pages.get(key).is_some_and(Page::is_clean))?;
+        // Check both sources of dirty state for each candidate. A clean
+        // eviction cannot change either lifecycle index, even if another
+        // page's flags and index disagree.
+        let idx = self.lru_order.iter().position(|key| {
+            self.pages.get(key).is_some_and(Page::is_clean)
+                && !self
+                    .dirty_pages_by_inode
+                    .get(&key.inode)
+                    .is_some_and(|offsets| offsets.contains(&key.offset))
+        })?;
 
-        let key = self.lru_order.remove(idx).unwrap();
-        let removed = self.pages.remove(&key);
-        if let Some(ref page) = removed {
-            if page.is_writeback() {
-                self.writeback_count = self.writeback_count.saturating_sub(1);
-            }
-            self.release_page_budget(page);
-        }
-        removed
+        let key = self.lru_order.remove(idx)?;
+        let page = self.pages.remove(&key)?;
+        self.release_page_budget(&page);
+        Some(page)
     }
 
     /// Mark a page dirty by key.  Returns false if the page does not exist.
