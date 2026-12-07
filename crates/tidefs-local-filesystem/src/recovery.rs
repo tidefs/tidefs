@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use tidefs_dataset_lifecycle::{DatasetId, DatasetType};
@@ -4947,20 +4947,37 @@ fn manifest_extent_maps(
 )> {
     let mut extent_maps = BTreeMap::new();
     let mut last_extent_map_write_tx = BTreeMap::new();
+    let mut entries = entries
+        .iter()
+        .filter(|entry| entry.role == TransactionManifestObjectRole::TransactionExtentMap)
+        .peekable();
+    if entries.peek().is_none() {
+        return Ok((extent_maps, last_extent_map_write_tx));
+    }
+
+    let mut owners = HashMap::with_capacity(inodes.len());
+    for (&inode_id, inode) in inodes {
+        let key = keyspace.transaction_extent_map(transaction_id, inode_id);
+        owners
+            .entry(key)
+            .and_modify(|owner| *owner = None)
+            .or_insert(Some((inode_id, inode.is_file_like())));
+    }
     for entry in entries {
-        if entry.role != TransactionManifestObjectRole::TransactionExtentMap {
-            continue;
-        }
-        let inode_id = inodes
-            .keys()
-            .copied()
-            .find(|inode_id| {
-                keyspace.transaction_extent_map(transaction_id, *inode_id) == entry.object_key
-            })
-            .ok_or(FileSystemError::CorruptState {
-                reason: "transaction extent-map key does not match a committed inode",
-            })?;
-        if !inodes[&inode_id].is_file_like() {
+        let (inode_id, is_file_like) = match owners.get(&entry.object_key) {
+            Some(Some(owner)) => *owner,
+            Some(None) => {
+                return Err(FileSystemError::CorruptState {
+                    reason: "transaction extent-map key matches multiple committed inodes",
+                });
+            }
+            None => {
+                return Err(FileSystemError::CorruptState {
+                    reason: "transaction extent-map key does not match a committed inode",
+                });
+            }
+        };
+        if !is_file_like {
             return Err(FileSystemError::CorruptState {
                 reason: "transaction extent map belongs to a non-file inode",
             });
@@ -6922,6 +6939,69 @@ mod receipt_validation_tests {
             dir_rev: 0,
             subtree_rev: 0,
         }
+    }
+
+    #[test]
+    fn transaction_extent_map_owners_are_checked_before_state_is_exposed() {
+        let root = temp_dir("extent-map-owners");
+        let store = make_store(&root);
+        let keyspace = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
+        let tx = 52;
+        let mut inodes = (*initial_state().inodes).clone();
+        let file = InodeId(7);
+        inodes.insert(file, make_file_inode(file.get(), 1, 0));
+        let mut bytes = Vec::new();
+        tidefs_extent_map::ExtentMap::new()
+            .serialize(&mut bytes)
+            .unwrap();
+        let entry = |id, bytes: &[u8]| TransactionManifestEntry {
+            role: TransactionManifestObjectRole::TransactionExtentMap,
+            object_key: keyspace.transaction_extent_map(tx, id),
+            checksum: checksum64(bytes),
+        };
+        let valid = entry(file, &bytes);
+        let mut objects = BTreeMap::from([(valid.object_key, bytes.clone())]);
+        let decode = |entries: &[TransactionManifestEntry],
+                      objects: &BTreeMap<ObjectKey, Vec<u8>>| {
+            manifest_extent_maps(&store, entries, Some(objects), tx, &inodes, keyspace)
+        };
+        let (maps, provenance) = decode(std::slice::from_ref(&valid), &objects).unwrap();
+        assert_eq!(maps.keys().copied().collect::<Vec<_>>(), vec![file]);
+        assert_eq!(provenance, BTreeMap::from([(file, tx)]));
+        for (invalid, expected) in [
+            (
+                vec![entry(InodeId(88), &bytes)],
+                "transaction extent-map key does not match a committed inode",
+            ),
+            (
+                vec![entry(ROOT_INODE_ID, &bytes)],
+                "transaction extent map belongs to a non-file inode",
+            ),
+            (
+                vec![valid.clone(), valid.clone()],
+                "transaction manifest contains duplicate extent maps for an inode",
+            ),
+        ] {
+            assert!(
+                matches!(decode(&invalid, &objects), Err(FileSystemError::CorruptState { reason }) if reason == expected)
+            );
+        }
+        bytes.push(0);
+        objects.insert(valid.object_key, bytes.clone());
+        assert!(matches!(
+            decode(std::slice::from_ref(&valid), &objects),
+            Err(FileSystemError::CorruptState {
+                reason: "transaction extent-map checksum mismatch"
+            })
+        ));
+        assert!(matches!(
+            decode(&[entry(file, &bytes)], &objects),
+            Err(FileSystemError::CorruptState {
+                reason: "transaction extent map has trailing bytes"
+            })
+        ));
+        drop(store);
+        cleanup(&root);
     }
 
     fn make_chunk_ref(
