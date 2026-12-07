@@ -303,6 +303,42 @@ fn mounted_reopen_reads_from_the_selected_raw_checkpoint() {
             .unwrap();
         let old_descriptor = u64::from_le_bytes(old[16..24].try_into().unwrap());
         assert!(old_descriptor > 8 << 20, "workload must have sealed a span");
+        let inspect_dir = work.join("before-damage");
+        fs::create_dir(&inspect_dir).unwrap();
+        let owner = PoolRuntime::open_block_devices_read_only(
+            &inspect_dir,
+            std::slice::from_ref(&pool.member),
+            &pool.name,
+            PoolRedundancyPolicy::default(),
+            &StoreOptions::default(),
+        )
+        .unwrap();
+        let versions = owner.pool().raw_primary_store().version_locations_of(
+            tidefs_local_object_store::ObjectKey::from_name(b"tidefs:canonical-pool-root:v1"),
+        );
+        let first = versions.first().unwrap();
+        let footer_offset = first.payload_offset + first.payload_len;
+        assert!(footer_offset + 16 < old_descriptor);
+        drop(owner);
+        let mut footer = [0; 16];
+        raw.read_exact_at(&mut footer, footer_offset).unwrap();
+        raw.write_all_at(&[0; 16], footer_offset).unwrap();
+        raw.sync_all().unwrap();
+        let rejected = ctl()
+            .args(["pool", "mount", &pool.name])
+            .arg(&pool.mount)
+            .args(["--read-only", "--devices"])
+            .arg(&pool.member)
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success(), "damaged sealed record admitted");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("record footer"),
+            "{rejected:?}"
+        );
+        raw.write_all_at(&footer, footer_offset).unwrap();
+        raw.sync_all().unwrap();
+
         let mut owner = PoolRuntime::open_block_devices(
             &work.join("maintenance"),
             std::slice::from_ref(&pool.member),

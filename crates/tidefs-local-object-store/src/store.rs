@@ -12608,6 +12608,60 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_member_frontier_stops_at_stale_record_or_torn_put() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let id = block_test_identity();
+        let options = block_options(raw_span::TARGET);
+        let open =
+            || LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id);
+        let mut owner = open().unwrap();
+        let key = ObjectKey::from_name(b"physical lifetime before torn put");
+        owner.put(key, b"protected bytes").unwrap();
+        let first = owner.location_of(key).unwrap();
+        let second_start = owner.current_offset;
+        let predecessor_next = owner.next_sequence;
+        owner.put(key, b"candidate bytes").unwrap();
+        let second = owner.location_of(key).unwrap();
+        let tail = owner.current_offset;
+        let candidate_next = owner.next_sequence;
+        owner.sync_data().unwrap();
+        drop(owner);
+        let disk = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&image)
+            .unwrap();
+        let mut stale = vec![0; (second_start - first.record_offset) as usize];
+        disk.read_exact_at(&mut stale, first.record_offset).unwrap();
+        disk.write_all_at(&stale, tail).unwrap();
+        disk.sync_all().unwrap();
+        let recovered = open().unwrap();
+        assert_eq!(recovered.current_offset, tail);
+        assert_eq!(recovered.next_sequence, candidate_next);
+        assert_eq!(recovered.version_locations_of(key), vec![first, second]);
+        drop(recovered);
+
+        disk.write_all_at(
+            &[0; RECORD_FOOTER_LEN],
+            second.payload_offset + second.payload_len,
+        )
+        .unwrap();
+        disk.sync_all().unwrap();
+        let recovered = open().unwrap();
+        assert_eq!(recovered.current_offset, second_start);
+        assert_eq!(recovered.next_sequence, predecessor_next);
+        assert_eq!(recovered.version_locations_of(key), vec![first]);
+        assert_eq!(
+            recovered.get(key).unwrap().as_deref(),
+            Some(&b"protected bytes"[..])
+        );
+        assert!(recovered
+            .verify_raw_member_next_record(candidate_next)
+            .is_err());
+    }
+
+    #[test]
     fn raw_member_never_clears_a_key_on_a_torn_delete_header() {
         let dir = tempdir().unwrap();
         let image = create_blank_block_image(&dir);
