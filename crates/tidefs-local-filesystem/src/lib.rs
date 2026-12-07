@@ -2360,11 +2360,7 @@ impl SharedPoolDatasetOwner {
                 .thread_name(|id| format!("tidefs-read-{id}"))
                 .build().ok()
         });
-        let result = if let Some(workers) = workers {
-            workers.install(|| prepared.read(true))
-        } else {
-            prepared.read(false)
-        };
+        let result = prepared.read(workers.as_ref());
         if let Some(bytes) = result? {
             return Ok(bytes);
         }

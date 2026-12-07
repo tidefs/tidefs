@@ -631,12 +631,25 @@ impl LeasedRawRecord {
 
 impl RawReadLease {
     pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Vec<u8>> {
-        let (payload, compression) = LocalObjectStore::read_raw_record(
-            &self.current_file,
-            &self.path,
-            self.data_end,
-            record.location,
-        )?;
+        let location = record.location;
+        let combined = if crate::is_pool_placement_receipt_key(location.key) {
+            LocalObjectStore::try_read_small_raw_receipt(
+                &self.current_file,
+                &self.path,
+                location,
+                self.data_end,
+            )
+        } else {
+            None
+        };
+        let (payload, compression) = combined.unwrap_or_else(|| {
+            LocalObjectStore::read_raw_record(
+                &self.current_file,
+                &self.path,
+                self.data_end,
+                location,
+            )
+        })?;
         let payload = LocalObjectStore::decode_location_payload(record.location, payload, compression)?;
         if let Some(expected) = &record.checksum {
             let domain = DomainTag::ReadVerify.derive_key();
@@ -10075,7 +10088,12 @@ impl LocalObjectStore {
                 return Ok((payload, record.compression_algorithm));
             }
             if self.pool_bound_block_member && crate::is_pool_placement_receipt_key(location.key) {
-                if let Some(result) = self.try_read_small_raw_receipt(location, data_end) {
+                if let Some(result) = Self::try_read_small_raw_receipt(
+                    &self.current_file,
+                    path,
+                    location,
+                    data_end,
+                ) {
                     return result;
                 }
             }
@@ -10104,7 +10122,8 @@ impl LocalObjectStore {
     }
 
     fn try_read_small_raw_receipt(
-        &self,
+        file: &File,
+        path: &Path,
         location: ObjectLocation,
         data_end: u64,
     ) -> Option<Result<(Vec<u8>, u8)>> {
@@ -10118,7 +10137,7 @@ impl LocalObjectStore {
         // Older records may end before the end of the window. Only their
         // decoded record participates in verification; on a failed window
         // read, retry via the existing exact-range reader.
-        self.current_file.read_exact_at(bytes, location.record_offset).ok()?;
+        file.read_exact_at(bytes, location.record_offset).ok()?;
         let mut header = [0_u8; RECORD_HEADER_LEN];
         header.copy_from_slice(&bytes[..RECORD_HEADER_LEN]);
         Some((|| {
@@ -10134,7 +10153,7 @@ impl LocalObjectStore {
             }
             let decoded = decode_stored_record_after_header(
                 &mut &bytes[RECORD_HEADER_LEN..],
-                &self.root,
+                path,
                 location.segment_id,
                 location.record_offset,
                 data_end,
@@ -12720,7 +12739,15 @@ mod block_device_open_tests {
         store.sync_strict_pool_authority().unwrap();
         let location = store.location_of(key).unwrap();
         let end = block_bootstrap_data_end();
-        let read = || store.try_read_small_raw_receipt(location, end).unwrap();
+        let read_window = |end| {
+            LocalObjectStore::try_read_small_raw_receipt(
+                &store.current_file,
+                &store.root,
+                location,
+                end,
+            )
+        };
+        let read = || read_window(end).unwrap();
         assert_eq!(read().unwrap(), (payload.clone(), 0));
         assert_eq!(store.get(key).unwrap(), Some(payload.clone()));
 
@@ -12734,7 +12761,7 @@ mod block_device_open_tests {
             assert!(store.get(key).is_err(), "strict read accepted damage at {offset}");
             store.current_file.write_all_at(&original, offset).unwrap();
         }
-        assert!(store.try_read_small_raw_receipt(location, trailer).is_none());
+        assert!(read_window(trailer).is_none());
         assert_eq!(store.get(key).unwrap(), Some(payload));
     }
 

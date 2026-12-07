@@ -870,9 +870,9 @@ impl MemberReadPlan {
         Ok(Some(Self { manifest, read, offset, len }))
     }
 
-    pub(crate) fn read(self, parallel: bool) -> Result<Option<Vec<u8>>> {
+    pub(crate) fn read(self, workers: Option<&rayon::ThreadPool>) -> Result<Option<Vec<u8>>> {
         let Self { manifest, read, offset, len } = self;
-        let output = read.read(parallel);
+        let output = read.read(workers);
         // Redirects require a new selection using the current exact authority.
         if output.iter().any(|result| result.as_ref().is_ok_and(|bytes| is_dedup_redirect(bytes))) {
             return Ok(None);

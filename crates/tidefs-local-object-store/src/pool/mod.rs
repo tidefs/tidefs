@@ -1855,7 +1855,7 @@ pub struct PreparedMemberReads {
 impl PreparedMemberReads {
     /// Execute exact positioned reads and check the same receipt copy again.
     /// Each result stays in request order, including when a record fails.
-    pub fn read(self, parallel: bool) -> Vec<Result<Vec<u8>>> {
+    pub fn read(self, workers: Option<&rayon::ThreadPool>) -> Vec<Result<Vec<u8>>> {
         use rayon::prelude::*;
 
         let read = |plan: &PreparedMemberRead| {
@@ -1875,8 +1875,8 @@ impl PreparedMemberReads {
             }
             Ok(payload)
         };
-        if parallel {
-            self.plans.par_iter().map(read).collect()
+        if let Some(workers) = workers {
+            workers.install(|| self.plans.par_iter().map(read).collect())
         } else {
             self.plans.iter().map(read).collect()
         }
@@ -8768,6 +8768,7 @@ impl Pool {
             || self.allocation_fenced_device_guid.is_some()
             || self.requires_receipt_authority_recovery()
             || self.class_map.get(IoClass::Data) != [0]
+            || !device.has_single_raw_receipt_slot()
             || !(1..=8).contains(&keys.len())
         {
             return Ok(None);
@@ -8779,7 +8780,11 @@ impl Pool {
         let mut budget = 2_u64 * 1024 * 1024;
         let mut plans = Vec::with_capacity(keys.len());
         for &(key, generation, plain_len) in keys {
-            let Some(receipt) = self.load_current_placement_receipt_strict(&[0], key)? else {
+            // This member has only one copy slot. The first strict
+            // observation also reads that target's exact receipt copy.
+            let (Some(receipt), exact_targets) =
+                self.observe_current_placement_receipt_strict(&[0], key, true)?
+            else {
                 return Ok(None);
             };
             if receipt.generation != generation
@@ -8796,11 +8801,13 @@ impl Pool {
             {
                 return Ok(None);
             }
-            self.ensure_receipt_replay_authority(&receipt)?;
-            self.verify_strict_receipt_target_copies(&receipt)?;
+            self.verify_observed_receipt_target_copies(&receipt, exact_targets)?;
             let Some(payload) = member.leased_raw_record(key) else {
                 return Ok(None);
             };
+            if payload.stored_len() != plain_len {
+                return Ok(None);
+            }
             let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else {
                 return Ok(None);
             };
