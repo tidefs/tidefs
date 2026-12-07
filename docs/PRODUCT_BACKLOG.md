@@ -230,8 +230,10 @@ Each row names a concrete concern to check against current `master` before doing
 
 **Taken — dataset defrag delivery:** add `dataset defrag <dataset>` for a
 named mounted filesystem, using the exact live owner and existing extent-map
-operation. Preserve `defrag <path>` and the existing CLI families. This does
-not cover dataset naming or mount defaults, or physical relocation.
+operation. Preserve `defrag <path>` and the existing CLI families. Also expose
+`dataset create filesystem` and `dataset create volume` as CLI entrypoints to
+the same typed creation code, without changing its behavior or defaults. This
+claim does not cover dataset naming, mount lifetime, or physical relocation.
 
 **Taken — session five:** make ordinary local filesystem snapshot rollback
 safe against a live FUSE mount and verify the restored state on fresh reopen.
