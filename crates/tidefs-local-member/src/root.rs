@@ -285,8 +285,13 @@ fn follows(old: RootSet, new: RootSet, generation: NonZeroU64) -> bool {
         .all(|(a, b)| b.frame.key.version == generation.get() || a.frame == b.frame)
 }
 
-fn encode(id: MemberIdentity, generation: NonZeroU64, parent: [u8; 32], roots: RootSet) -> Sector {
-    let mut s = [0; FRAME_BYTES];
+fn encode_body(
+    id: MemberIdentity,
+    generation: NonZeroU64,
+    parent: [u8; 32],
+    roots: RootSet,
+) -> [u8; CHECKSUM] {
+    let mut s = [0; CHECKSUM];
     s[..8].copy_from_slice(b"TIDEROOT");
     s[8..10].copy_from_slice(&1u16.to_le_bytes());
     s[16..32].copy_from_slice(&id.pool);
@@ -305,7 +310,14 @@ fn encode(id: MemberIdentity, generation: NonZeroU64, parent: [u8; 32], roots: R
         s[o + 28..o + 30].copy_from_slice(&2u16.to_le_bytes());
         s[o + 32..o + 64].copy_from_slice(&p.frame.digest);
     }
-    let digest = blake3::hash(&s[..CHECKSUM]);
+    s
+}
+
+fn encode(id: MemberIdentity, generation: NonZeroU64, parent: [u8; 32], roots: RootSet) -> Sector {
+    let body = encode_body(id, generation, parent, roots);
+    let digest = blake3::hash(&body);
+    let mut s = [0; FRAME_BYTES];
+    s[..CHECKSUM].copy_from_slice(&body);
     s[CHECKSUM..].copy_from_slice(digest.as_bytes());
     s
 }
@@ -343,9 +355,9 @@ fn decode(s: &Sector, id: MemberIdentity, layout: Layout, parity: u64) -> Result
         lifecycle: reference(ROLES[2], 2)?,
     };
     check_refs(id, layout, generation, roots)?;
-    // Canonical round-trip also checks identity, version/flags, epoch, parent
-    // generation, config digest, reference kinds and all reserved bytes.
-    if encode(id, generation, parent, roots) != *s {
+    // The checksum was checked above. Compare every body byte, including
+    // identity, version, epoch, configuration and reserved fields.
+    if !include!("root_body_matches.inc") {
         return Err(Error::InvalidRoot);
     }
     Ok(Slot::Valid(Record {

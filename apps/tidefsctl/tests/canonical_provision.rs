@@ -69,8 +69,8 @@ fn create_publishes_a_reopenable_genesis_and_never_reformats_a_member() {
     assert_eq!(fs::metadata(&path).unwrap().len(), 4194304);
     let contents = fs::read(&path).unwrap();
     assert!(!run(&create).status.success());
-    assert_eq!(fs::read(path).unwrap(), contents);
-    let status = report(run(&[
+    assert_eq!(fs::read(&path).unwrap(), contents);
+    let status_args = [
         "pool",
         "status",
         POOL,
@@ -81,7 +81,8 @@ fn create_publishes_a_reopenable_genesis_and_never_reformats_a_member() {
         "--minimum-generation",
         "1",
         "--json",
-    ]));
+    ];
+    let status = report(run(&status_args));
     assert_eq!(status["root_copies_match"], true);
     // The unused parity is blank on a fresh pool; it needs no repair.
     assert_eq!(
@@ -104,6 +105,30 @@ fn create_publishes_a_reopenable_genesis_and_never_reformats_a_member() {
     }
     assert_eq!(status["root_digest"].as_str().unwrap().len(), 64);
     assert_eq!(status["root_digest"], created["root_digest"]);
+
+    // A noncanonical reserved byte cannot be ignored even when every body
+    // byte has a valid checksum. Without the new checksum this is only a
+    // damaged copy, and inspection can still report the intact backup.
+    const BLOCK: usize = tidefs_canonical_frame::FRAME_BYTES;
+    let mut image = contents;
+    let primary = 2 * BLOCK;
+    let end = primary + BLOCK - 32;
+    image[end - 1] = 1;
+    fs::write(&path, &image).unwrap();
+    let damaged = report(run(&status_args));
+    assert_eq!(damaged["root_digest"], created["root_digest"]);
+    assert_eq!(damaged["root_copies_match"], false);
+    let checksum = blake3::hash(&image[primary..end]);
+    image[end..end + 32].copy_from_slice(checksum.as_bytes());
+    fs::write(&path, &image).unwrap();
+    let invalid = run(&status_args);
+    assert!(!invalid.status.success(), "{invalid:?}");
+    assert!(invalid.stdout.is_empty(), "{invalid:?}");
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("InvalidRoot"),
+        "{invalid:?}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), image);
 }
 
 #[test]
@@ -1740,7 +1765,10 @@ fn reclaimable_is_a_creation_choice_not_an_offline_space_grant() {
         "4194304",
         "--json",
     ];
-    assert_eq!(report(run(&plain))["format"], "canonical-member-append-only");
+    assert_eq!(
+        report(run(&plain))["format"],
+        "canonical-member-append-only"
+    );
     let bad = run(&[
         "pool",
         "create",
@@ -1780,7 +1808,10 @@ fn reclaimable_is_a_creation_choice_not_an_offline_space_grant() {
         "reusable",
     ]));
     assert_eq!(mixed["format"], Value::Null);
-    assert_eq!(mixed["devices"][0]["format"], "canonical-member-append-only");
+    assert_eq!(
+        mixed["devices"][0]["format"],
+        "canonical-member-append-only"
+    );
     assert_eq!(mixed["devices"][1]["format"], fmt);
     let target = format!("{POOL}/{}", "cc".repeat(16));
     let made = with(&["volume", "create", &target, "--size", "8192"]);
