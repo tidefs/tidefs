@@ -386,7 +386,7 @@ grants space for other member frames nor confers remote placement authority.
 A complete dense volume copy can be served as `/dev/tidefs` on Linux without
 opening a member. At module load, supply the independently trusted pack ID as
 `pack_id0` through `pack_id3` (four big-endian 64-bit words, in digest order)
-and the exact `pack_sectors` in 512-byte units. The pack must be a regular file
+and the exact `pack_sectors` in 512-byte units. By default, the pack must be a regular file
 at `/dev/tidefs_volume_pack`, not a symlink. With no pack parameters the module
 keeps its existing raw-device admission rules; a malformed pack request never
 falls back to raw storage.
@@ -398,3 +398,29 @@ before registering the read-only disk. The ID must come from the trusted volume
 copy, not from scanning a directory. Open devices do not follow later changes
 to the source file. This is not a pool-root import, a writable block device, or
 a native reclaim job; it cannot assemble sparse or multi-pack volumes.
+
+To serve from pinned pages instead of a memory copy, pass `pack_fd=N` at
+module load with the same trusted ID and capacity. The loader must have a
+read-only descriptor N for a regular fs-verity file on ext4. This mode requires
+4 KiB kernel pages. It supports switching the read-only disk to an exact
+replica without closing the disk:
+
+```
+tidefsctl block pack-move status /dev/tidefs
+tidefsctl block pack-move submit /dev/tidefs /path/to/sealed-replica --instance TOKEN --epoch N
+```
+
+Use the instance and epoch from status. Submit queues one job. Poll until the
+same instance reports the next epoch idle; check `last_errno=0`, the publish
+count, and active inode/device. A failed verification leaves the previous inode
+active. The worker pins and verifies the replacement before switching readers,
+waits for old reads to finish, then drops its old inode and page references.
+An open block descriptor follows the new replica without a detach.
+
+This switch does not update a pool root, create a durable recovery name, or
+unlink either replica. An idle job is **not** permission to delete the last
+recoverable copy. Physical reuse also requires the old inode's other names and
+references to be gone. The guest regression measures this separately: the same
+allocation descriptor first gets `ENOSPC`, then writes and syncs data into the
+retired pack's physical extents while the original block descriptor still reads
+the expected volume.

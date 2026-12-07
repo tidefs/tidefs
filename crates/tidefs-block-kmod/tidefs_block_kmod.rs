@@ -114,6 +114,7 @@ module! {
     description: "TideFS block-volume kernel driver (blk-mq)",
     license: "GPL",
     params: {
+        pack_fd: i32 { default: -1, description: "Load a sealed ext4 pack from this caller FD and enable live replica moves", },
         pack_sectors: u64 { default: 0, description: "Exact logical volume capacity for a read-only dense pack", },
         pack_id0: u64 { default: 0, description: "Pack digest bits 255..192, big endian", },
         pack_id1: u64 { default: 0, description: "Pack digest bits 191..128, big endian", },
@@ -124,6 +125,22 @@ module! {
 
 #[path = "src/pack_image.rs"]
 mod pack_image;
+#[path = "src/pack_pages.rs"]
+mod pack_pages;
+#[path = "src/pack_move.rs"]
+mod pack_move;
+enum Image {
+    Memory(pack_image::PackImage),
+    Live(pack_move::Live),
+}
+impl Image {
+    fn read(&self, sector: u64, out: &mut [u8]) -> Result {
+        match self {
+            Self::Memory(image) => image.read(sector, out),
+            Self::Live(image) => image.read(sector, out),
+        }
+    }
+}
 
 const DEVICE_NAME: &CStr = c"tidefs";
 const SECTOR_SHIFT: u32 = 9;
@@ -155,7 +172,7 @@ const KBUILD_BACKEND_MODE: crate::backend_mode::BackendMode =
 
 #[pin_data]
 struct BlockQueueData {
-    image: Option<pack_image::PackImage>,
+    image: Option<Image>,
     #[pin]
     device: Mutex<Option<device::TidefsBlockDevice>>,
 }
@@ -233,7 +250,8 @@ unsafe extern "C" fn tidefs_block_ioctl(
     arg: usize,
 ) -> core::ffi::c_int {
     // TideFS private ioctls: access the device through bdev->bd_disk->queue->queuedata
-    if cmd == TIDEFS_BLK_DISCARD_SUBMIT || cmd == TIDEFS_BLK_DISCARD_STATS {
+    if matches!(cmd, TIDEFS_BLK_DISCARD_SUBMIT | TIDEFS_BLK_DISCARD_STATS |
+        pack_move::STATUS | pack_move::SUBMIT) {
         // SAFETY: bdev is a valid pointer passed by the kernel block layer.
         let disk = unsafe { (*bdev).bd_disk };
         if disk.is_null() {
@@ -252,6 +270,12 @@ unsafe extern "C" fn tidefs_block_ioctl(
 
         // SAFETY: qdata_ptr is the KBox<BlockQueueData> from register().
         let qdata = unsafe { &*(qdata_ptr as *const BlockQueueData) };
+        if matches!(cmd, pack_move::STATUS | pack_move::SUBMIT) {
+            return match &qdata.image {
+                Some(Image::Live(live)) => live.control(cmd, arg).map_or_else(|e| e.to_errno(), |()| 0),
+                _ => ENOTTY,
+            };
+        }
         let mut held = qdata.device.lock();
         let Some(device) = Option::as_mut(&mut *held) else { return ENOTTY; };
 
@@ -360,12 +384,17 @@ impl kernel::Module for TidefsBlockModule {
             *module_parameters::pack_id2.value(), *module_parameters::pack_id3.value(),
         ];
         let sectors = *module_parameters::pack_sectors.value();
-        if sectors != 0 || words != [0; 4] {
+        let fd = *module_parameters::pack_fd.value();
+        if fd != -1 || sectors != 0 || words != [0; 4] {
             let mut id = [0; 32];
             for (dst, w) in id.chunks_exact_mut(8).zip(words) {
                 dst.copy_from_slice(&w.to_be_bytes());
             }
-            let image = pack_image::PackImage::load(sectors, id)?;
+            let image = match fd {
+                -1 => Image::Memory(pack_image::PackImage::load(sectors, id)?),
+                0.. => Image::Live(pack_move::Live::new(fd as u32, sectors,id)?),
+                _ => return Err(code::EINVAL),
+            };
             let mut limits = BlockQueueLimits::fixed_capacity(sectors);
             limits.writable = false;
             limits.flush_supported = false;

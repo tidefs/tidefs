@@ -17,6 +17,7 @@ default = []
 block-volume = [
     "rustix/net", "rustix/event",
     "dep:tidefs-guest-block",
+    "dep:tidefs-linux-fsverity",
     "dep:tidefs-block-volume-adapter-core",
     "dep:tidefs-block-volume-adapter-daemon",
     "dep:tidefs-block-volume-adapter-ublk-control-runtime",
@@ -103,6 +104,9 @@ path = "src/main.rs"
 
 [target.'cfg(all(target_os="linux", target_endian="little"))'.dependencies]
 tidefs-guest-block = { path = "../../crates/tidefs-guest-block", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tidefs-linux-fsverity = { path = "../../crates/tidefs-linux-fsverity", optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tidefs-linux-fsverity = { path = "../../crates/tidefs-linux-fsverity" }
