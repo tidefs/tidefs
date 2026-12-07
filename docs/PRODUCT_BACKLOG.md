@@ -1663,6 +1663,9 @@ an interrupted write, installed package, matched OpenZFS or physical RNICs.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused multi-hop transport routing
+table. Keep direct peer-session routing and dispatch.
+
 Removed the unused object-to-chunk send-stream writer. The wire format,
 object framer, and transfer paths are unchanged.
 
