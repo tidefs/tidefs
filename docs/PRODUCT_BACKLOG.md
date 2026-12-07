@@ -672,10 +672,21 @@ read-only reopen verified the current file and a new mirrored write. This
 run used clean owner transitions; it did not interrupt the rebuild or test
 physical power loss, erasure coding, or clustered rebuild.
 
-**Taken — session five:** verify and repair resume after owner loss during a
-local missing-member mirror rebuild. Use the recovery-only FUSE mount and
-same replacement, and verify exact live and retained snapshot bytes after
-writable reopen. This is not a physical-power, erasure, or clustered cut.
+The installed build at `7d34f2b5045c` also passed two owner-loss cuts on Linux
+FUSE: after the survivor recorded the replacement identity but before the
+first candidate write, and during placement receipt rebuild. Before retry,
+the fresh recovery-only mount served the exact committed file; the previous
+build returned `EIO` at the second cut. The read still requires the exact
+survivor receipt and payload, and accepts an advanced generation only when
+the authenticated manifest's generation has a predecessor receipt for the
+same payload and the new receipt names the recorded replacement. The fresh
+owner refused a different blank candidate without changing either member or
+that candidate, then retried with the persisted GUID and verified all 37
+receipts. Ordinary writable reopen recovered the exact live and retained
+snapshot bytes, passed scrub, and preserved a new mirrored write. The
+[reusable owner-cut test](../validation/missing-mirror-rebuild/) does not test
+physical power loss, every possible rebuild cut, erasure coding, or clustered
+recovery.
 
 `tidefsctl dataset defrag` routes a filesystem name to its exact writable
 mounted owner, including a child mounted alongside the root. It merges
