@@ -4252,15 +4252,7 @@ fn read_pool_transaction_object(
     key: ObjectKey,
     missing_reason: &'static str,
 ) -> Result<Vec<u8>> {
-    if pool
-        .placement_receipt_for_key(DeviceIoClass::Metadata, key)?
-        .is_none()
-    {
-        return Err(FileSystemError::CorruptState {
-            reason: missing_reason,
-        });
-    }
-    pool.get(DeviceIoClass::Metadata, key)?
+    pool.get_requiring_placement_receipt(DeviceIoClass::Metadata, key)?
         .ok_or(FileSystemError::CorruptState {
             reason: missing_reason,
         })

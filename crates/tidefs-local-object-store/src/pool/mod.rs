@@ -8169,6 +8169,26 @@ impl Pool {
         Ok(None)
     }
 
+    /// Read through a visible placement receipt using the ordinary Pool read
+    /// policy, without accepting a receiptless raw object. This is not a
+    /// strict read of every target; callers such as filesystem root recovery
+    /// must still authenticate the returned bytes against their own authority.
+    pub fn get_requiring_placement_receipt(
+        &self,
+        class: IoClass,
+        key: ObjectKey,
+    ) -> Result<Option<Vec<u8>>> {
+        let Some(receipt) = self.placement_receipt_for_key(class, key)? else {
+            return Ok(None);
+        };
+        if self.locked {
+            return Err(StoreError::InvalidOptions {
+                reason: "pool is locked: encryption key required for I/O",
+            });
+        }
+        self.get_with_receipt(&receipt)
+    }
+
     fn verify_strict_receipt_target_copies(&self, receipt: &PlacementReceipt) -> Result<()> {
         let receipt_key = placement_receipt_object_key(receipt.object_key);
         let mut missing_indices = BTreeSet::new();
