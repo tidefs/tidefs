@@ -940,9 +940,12 @@ voter stop with the cut hit EIO on the cold read but failed before capturing
 the source drain, so it does not qualify the combined schedule. Retained
 `source-expireone-serial.tgz` SHA-256:
 `d9c6056cabd2499e05ed73755154edfa146c9479f4dc532233726d044712bbf2`.
-The installed voter at `9e8f0c4f` serves enrolled canonical writers. It does
-not serve the canonical frame witness needed by the RDMA source and sink;
-the inline fixture is not a fallback for that volume.
+The canonical voter supplies metadata-only block witnesses (`68661ec94`).
+The Linux TLS test (`0553e6261`) checks the two exact frame digests after
+reopen and refuses wrong grant indices, old roots, foreign leaves, recall,
+and minority reads. Flipping one byte before encoding makes the digest
+check fail. The RDMA source and sink do not consume these witnesses yet.
+The inline fixture is not a fallback for the canonical volume.
 
 **Taken — session nine (within #2719):** bind one aligned canonical block's
 RDMA frame references to the exact live read grant and applied Pool root.
