@@ -6675,7 +6675,7 @@ fn update_allocator_policy_statfs_reflects_new_capacity() {
 
 const INTENT_REPLAY_CRASH_STAGE_ENV: &str = "TIDEFS_TEST_INTENT_REPLAY_CRASH_STAGE";
 const INTENT_REPLAY_CRASH_ROOT_ENV: &str = "TIDEFS_TEST_INTENT_REPLAY_CRASH_ROOT";
-const INTENT_REPLAY_CRASH_PAYLOAD: &[u8] = b"durable replay payload";
+pub(super) const INTENT_REPLAY_CRASH_PAYLOAD: &[u8] = b"durable replay payload";
 
 fn requested_intent_replay_crash_root(expected_stage: &str) -> Option<PathBuf> {
     let stage = std::env::var(INTENT_REPLAY_CRASH_STAGE_ENV).ok()?;
@@ -6885,17 +6885,24 @@ fn sync_write_intent_appends_and_commit_clears() {
     cleanup(&root);
 }
 
+const PRE_PUBLISH_CRASH_STAGE: &str = "before-root-publication";
+
+pub(super) fn seed_durable_write_before_replay(root: &Path) {
+    spawn_intent_replay_crash_stage(
+        "tests::sync_write_intent_replays_after_crash_and_failed_pre_publish_recovery",
+        PRE_PUBLISH_CRASH_STAGE,
+        root,
+    );
+}
+
 #[test]
 fn sync_write_intent_replays_after_crash_and_failed_pre_publish_recovery() {
-    const TEST_NAME: &str =
-        "tests::sync_write_intent_replays_after_crash_and_failed_pre_publish_recovery";
-    const STAGE: &str = "before-root-publication";
-    if let Some(root) = requested_intent_replay_crash_root(STAGE) {
+    if let Some(root) = requested_intent_replay_crash_root(PRE_PUBLISH_CRASH_STAGE) {
         stage_durable_intent_without_drop(&root, false);
     }
 
     let root = temp_root("intent-log-crash-before-root");
-    spawn_intent_replay_crash_stage(TEST_NAME, STAGE, &root);
+    seed_durable_write_before_replay(&root);
     assert_durable_crash_intent(&root);
 
     // Model a process stop after replay payload persistence but before its
