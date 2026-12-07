@@ -12637,12 +12637,73 @@ impl Pool {
         if !self.has_raw_online_checkpoint_work() {
             return Ok(0);
         }
+        let singleton = matches!(self.devices.as_slice(), [Device::Single(device)]
+            if device.store().supports_raw_retirement())
+            && self.properties.redundancy_policy
+                == (PoolRedundancyPolicy::Replicated { copies: 1 })
+            && self.class_map.get(IoClass::Data) == [0]
+            && self.expected_device_count == 1
+            && !self.locked
+            && self.receipt_generation_authority_state
+                == ReceiptGenerationAuthorityState::Converged
+            && self.replacement.is_none()
+            && self.replacement_evidence.is_none()
+            && self.device_removal_marker.is_none();
+        let projection = if singleton {
+            self.plan_raw_pool_checkpoint_projection()?
+        } else {
+            None
+        };
         for device in &mut self.devices {
             if device.raw_online_checkpoint_due() {
-                return device.checkpoint_raw_online();
+                return if let Some(projection) = projection {
+                    device
+                        .store_mut()
+                        .checkpoint_raw_online_with_projection(projection)
+                } else {
+                    device.checkpoint_raw_online()
+                };
             }
         }
         Ok(0)
+    }
+
+    fn plan_raw_pool_checkpoint_projection(
+        &self,
+    ) -> Result<Option<crate::store::RawPoolCheckpointProjection>> {
+        let root = Self::canonical_root_key();
+        if self
+            .pending_deletion_for_subject(IoClass::Data, root)
+            .is_some()
+        {
+            return Ok(None);
+        }
+        let Some(receipt) = self.load_current_placement_receipt_strict(&[0], root)? else {
+            return Ok(None);
+        };
+        if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+            || receipt.epoch != self.placement_epoch
+        {
+            return Ok(None);
+        }
+        self.ensure_receipt_replay_authority(&receipt)?;
+        self.verify_strict_receipt_target_copies(&receipt)?;
+        // Unlike import, this must not fall back to append history: an
+        // unreceipted replacement is precisely when that history is required.
+        match self.devices[0].get(root) {
+            Ok(Some(bytes))
+                if bytes.len() as u64 == receipt.payload_len
+                    && digest32(&bytes) == receipt.payload_digest => {}
+            Ok(_) | Err(StoreError::ChecksumMismatch { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        Ok(Some(crate::store::RawPoolCheckpointProjection {
+            root,
+            receipt: placement_receipt_object_key(root),
+            pool_guid: self.pool_guid,
+            epoch: receipt.epoch,
+            generation: receipt.generation,
+        }))
     }
 
     /// Compact all devices, retaining only the given keys.

@@ -87,6 +87,30 @@ use tidefs_types_reclaim_queue_core::{
 use tidefs_reserve_ledger::{ReserveLedger, WritePriority};
 use tidefs_types_pool_label_core::POOL_LABEL_SIZE;
 
+/// Verified from the exact current Pool receipt and indexed payload under
+/// the sole writer borrow. This authority never applies to another key.
+pub(crate) struct RawPoolCheckpointProjection {
+    pub(crate) root: ObjectKey,
+    pub(crate) receipt: ObjectKey,
+    pub(crate) pool_guid: [u8; 16],
+    pub(crate) epoch: u64,
+    pub(crate) generation: u64,
+}
+
+impl RawPoolCheckpointProjection {
+    fn covers_retirement(&self, entry: DeadObjectEntry) -> bool {
+        entry.eligible
+            && entry.dataset_uuid == self.pool_guid
+            && entry.death_commit_group <= self.generation
+            && entry.enqueued_at_txg <= self.generation
+            && entry.replacement_receipt.is_none_or(|receipt| {
+                receipt.object_key == entry.object_id
+                    && receipt.receipt_epoch == self.epoch
+                    && receipt.receipt_generation <= self.generation
+            })
+    }
+}
+
 type StoreIndex = BTreeMap<ObjectKey, ObjectLocation>;
 type StoreHistory = BTreeMap<ObjectKey, Vec<ObjectLocation>>;
 type BlockIndexScan = (StoreIndex, StoreHistory, BTreeSet<u64>, u64, u64);
@@ -7926,7 +7950,7 @@ impl LocalObjectStore {
                 self.read_location(*location)?;
             }
             let (raw_checkpoint_bytes, raw_omitted_reclaim_rows) =
-                self.checkpoint_raw_inventory(protected_exact_locations, false)?;
+                self.checkpoint_raw_inventory(protected_exact_locations, false, None)?;
             return Ok(StoreRetentionCompactionReport {
                 raw_checkpoint_bytes,
                 raw_omitted_reclaim_rows,
@@ -8526,11 +8550,25 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn checkpoint_raw_online(&mut self) -> Result<u64> {
+        self.checkpoint_raw_online_inner(None)
+    }
+
+    pub(crate) fn checkpoint_raw_online_with_projection(
+        &mut self,
+        projection: RawPoolCheckpointProjection,
+    ) -> Result<u64> {
+        self.checkpoint_raw_online_inner(Some(projection))
+    }
+
+    fn checkpoint_raw_online_inner(
+        &mut self,
+        projection: Option<RawPoolCheckpointProjection>,
+    ) -> Result<u64> {
         if !self.raw_online_checkpoint_due() {
             return Ok(0);
         }
         self.raw_checkpoint_attempt = Some(self.next_sequence);
-        self.checkpoint_raw_inventory(&[], true)
+        self.checkpoint_raw_inventory(&[], true, projection)
             .map(|(bytes, _)| bytes)
     }
 
@@ -8538,6 +8576,7 @@ impl LocalObjectStore {
         &mut self,
         protected_exact_locations: &[ObjectLocation],
         online: bool,
+        authority: Option<RawPoolCheckpointProjection>,
     ) -> Result<(u64, usize)> {
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
             return Ok((0, 0));
@@ -8560,6 +8599,15 @@ impl LocalObjectStore {
         }
         let exact: BTreeSet<_> = protected_exact_locations.iter().copied().collect();
         let mut projected = self.history.clone();
+        let mut projected_index = self.index.clone();
+        let completed = authority.map_or_else(Vec::new, |authority| {
+            self.project_raw_pool_checkpoint(
+                &authority,
+                &exact,
+                &mut projected,
+                &mut projected_index,
+            )
+        });
         let mut omitted = 0;
         let mut retained_retirements = BTreeSet::new();
         projected.retain(|key, versions| {
@@ -8591,7 +8639,6 @@ impl LocalObjectStore {
             });
             !versions.is_empty()
         });
-        let mut projected_index = self.index.clone();
         let Some(payload) = raw_inventory::encode(
             &projected_index,
             &projected,
@@ -8735,13 +8782,68 @@ impl LocalObjectStore {
         self.sync_with_raw_transition(&path, true, "sync raw member inventory", Some(transition))?;
         // The fallible work above leaves the live index alone. Install the
         // projection only after the two verified selector writes complete.
-        if !copies.is_empty() {
+        if !copies.is_empty() || !completed.is_empty() {
             self.replace_index(projected_index);
         }
+        let removed = self.dead_object_reclaim_queue.ack_reclaimed(&completed);
+        debug_assert_eq!(removed, completed.len());
         self.history = projected;
         self.retired_raw_births = retained_retirements;
         self.receipt_bound_physical_lifetimes = lifetimes;
         Ok((checkpoint_bytes, omitted))
+    }
+
+    fn project_raw_pool_checkpoint(
+        &self,
+        authority: &RawPoolCheckpointProjection,
+        exact: &BTreeSet<ObjectLocation>,
+        projected: &mut StoreHistory,
+        projected_index: &mut StoreIndex,
+    ) -> Vec<ReclaimObjectKey> {
+        // Old checkpoint payloads may have exact queue rows. Complete a
+        // row and forget its source in the *same* selected inventory.
+        // The old selector still sees both, even if selector I/O fails.
+        let mut queue_keys = Vec::new();
+        let mut completed = Vec::new();
+        for key in [authority.root, authority.receipt] {
+            let logical = ReclaimObjectKey(*key.as_bytes());
+            if self.snapshot_extent_pin_set.is_pinned(&logical)
+                || self.dead_object_reclaim_queue.entry(&logical).is_some()
+            {
+                continue;
+            }
+            let current = self.index.get(&key);
+            if let Some(versions) = projected.get_mut(&key) {
+                versions.retain(|version| {
+                    if Some(version) == current || exact.contains(version) {
+                        return true;
+                    }
+                    let id = receipt_bound_physical_lifetime_id(key, *version);
+                    if let Some(entry) = self.dead_object_reclaim_queue.entry(&id) {
+                        if !authority.covers_retirement(entry) {
+                            return true;
+                        }
+                        let row = dead_object_reclaim_entry_state_key(id);
+                        if self.history.get(&row).is_some_and(|versions| {
+                            versions.iter().any(|location| exact.contains(location))
+                        }) || self
+                            .snapshot_extent_pin_set
+                            .is_pinned(&ReclaimObjectKey(*row.as_bytes()))
+                        {
+                            return true;
+                        }
+                        completed.push(id);
+                        queue_keys.push(row);
+                    }
+                    false
+                });
+            }
+        }
+        for key in queue_keys {
+            projected_index.remove(&key);
+            projected.remove(&key);
+        }
+        completed
     }
 
     fn raw_checkpoint_locations(
