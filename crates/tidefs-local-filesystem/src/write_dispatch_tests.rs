@@ -1281,9 +1281,11 @@ fn writeback_batch_keeps_dirty_pieces_minimal() {
         (chunk + 256, third.clone()),
     ];
 
-    let patches = fs
-        .coalesced_write_buffer_patches(&segments)
-        .expect("coalesce writeback patches");
+    let patches = PoolDatasetOwner::coalesced_write_buffer_patches(
+        segments
+            .iter()
+            .map(|(offset, bytes)| (*offset, bytes.as_slice())),
+    );
     assert_eq!(patches.len(), 3);
     assert_eq!(patches[0].offset, 4096);
     assert_eq!(patches[0].bytes, first);
