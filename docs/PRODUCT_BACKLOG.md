@@ -414,8 +414,20 @@ build, two ordinary FUSE runs on two 64 MiB Linux loop members first saw
 `ENOSPC`, not `EIO`. Both runs refused clean export and required owner loss
 before read-only reopen; all 95 and 104 previously synced files matched,
 respectively. This verifies error handling and prior-data recovery, not
-successful commit at the limit. The gate remains an early refusal of work
-that cannot finish, clean export, and exact readback on fresh import.
+successful commit at the limit.
+
+`23ba04c2` uses remaining append bytes to place each immutable payload or
+shard, after charging the entire batch's placement receipts to every authority
+member. The regression fills one member until it can only take receipts: the
+oversized batch refuses without advancing either member or the receipt
+generation, and the feasible batch places on the sibling and reopens exactly.
+Eight prepublication tests passed on the landed commit. On two ordinary FUSE
+runs with two 64 MiB Linux loop members, the landed build recovered all 104 and
+97 file-and-directory-synced MiB after owner loss. Both next file syncs returned
+`ENOSPC`; the pending bytes were still readable and neither export succeeded.
+An unloaded sibling is no substitute for space for metadata and receipts on
+all required members. The gate remains refusal before accepting work that
+cannot finish, clean export, and exact readback on fresh import.
 
 **Taken — session three:** make space reuse repeatable on ordinary raw Pool
 members under the shared Pool commit. The first target is a fixed live set
