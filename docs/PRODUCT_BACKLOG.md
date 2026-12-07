@@ -505,6 +505,12 @@ Each row names a concrete concern to check against current `master` before doing
 
 ### Local filesystem: data, durability and speed
 
+**Taken — session five:** verify and repair ordinary local FUSE `MAP_SHARED`
+`MS_SYNC` durability through owner loss and fresh reopen, including isolation of
+`MAP_PRIVATE`. Exercise the installed CLI with explicit writeback cache and the
+default cache policy. This is the mmap barrier and recovery, not buffered-close
+batching, placement publication speed, shared admission, or block work.
+
 | Origin | Carry-forward work |
 | --- | --- |
 | #2644 | Batch durable content receipts; verify the ordinary mounted sparse writeback path and unchanged generic/074 deadline. |
