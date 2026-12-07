@@ -93,7 +93,7 @@ and cache-conditioning procedure. Never extract into an operator data mount.
 ```sh
 check=scripts/tidefs-source-tree-check.py
 python3 "$check" manifest "$archive" "$oracle"   # once, outside measured phases
-/usr/bin/time -p tar --no-same-owner -xpf "$archive" -C "$mountpoint"
+python3 "$check" extract "$archive" "$mountpoint"  # exits 124 after 10 minutes
 python3 "$check" sync "$oracle" "$mountpoint"     # files, then deepest directories, then root
 # For owner-loss recovery, use a separate harness to cut the verified TideFS
 # owner immediately after fsync, without export, and reopen writable here.
@@ -101,6 +101,12 @@ python3 "$check" verify "$oracle" "$mountpoint"   # two exact passes
 # After orderly export and fresh mount, check once more.
 python3 "$check" verify "$oracle" "$mountpoint" --passes 1
 ```
+
+Stop if extraction times out: record the failed budget and discard the
+partial scratch tree. Do not spend time syncing or verifying it. For the
+next iteration, use a fixed real-archive slice on both filesystems; record
+its hash and entry count and keep its modes and links. Move back to the full
+archive only when the shorter runs justify it.
 
 Compare extraction plus explicit syncs, then report first and warm readback
 and reopen separately. Bracket a candidate with reference runs when feasible.

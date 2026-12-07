@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import stat
+import subprocess
 import tarfile
 import time
 from pathlib import Path, PurePosixPath
@@ -113,12 +114,35 @@ def sync_paths(root, names, flags):
     return len(names)
 
 
+UNPACK_BUDGET_SECONDS = 600
+
+
+def extract_tree(archive, root):
+    if next(root.iterdir(), None) is not None:
+        raise ValueError(f"extraction needs a fresh, empty mount: {root}")
+    started = time.monotonic()
+    try:
+        subprocess.run(["tar", "--no-same-owner", "-xpf", str(archive), "-C", str(root)],
+                       check=True, timeout=UNPACK_BUDGET_SECONDS)
+    except subprocess.TimeoutExpired:
+        print(json.dumps({"phase": "extract", "status": "timeout",
+                          "budget_seconds": UNPACK_BUDGET_SECONDS,
+                          "seconds": round(time.monotonic() - started, 6)}), flush=True)
+        return 124
+    print(json.dumps({"phase": "extract", "seconds": round(time.monotonic() - started, 6),
+                      "result": 0}), flush=True)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     manifest = sub.add_parser("manifest", help="make the oracle from a trusted uncompressed tar")
     manifest.add_argument("archive", type=Path)
     manifest.add_argument("oracle", type=Path)
+    extract = sub.add_parser("extract", help="unpack a trusted uncompressed tar with a ten-minute cutoff")
+    extract.add_argument("archive", type=Path)
+    extract.add_argument("mountpoint", type=Path)
     for action in ("sync", "verify"):
         cmd = sub.add_parser(action)
         cmd.add_argument("oracle", type=Path)
@@ -131,6 +155,8 @@ def main():
         return
     if not args.mountpoint.is_mount():
         parser.error("test tree must be the root of a mount")
+    if args.action == "extract":
+        return extract_tree(args.archive, args.mountpoint)
     objects = json.loads(args.oracle.read_text(encoding="utf-8"))
     if not objects:
         parser.error("empty oracle")
@@ -150,4 +176,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

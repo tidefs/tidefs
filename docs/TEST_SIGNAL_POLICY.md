@@ -67,6 +67,13 @@ a native result does not qualify FUSE, or vice versa. A missing, noisy, or
 unmatched baseline does not qualify the path for richer features. A fix may land below target if it preserves correctness and reports
 the remaining gap; it does not qualify the next feature.
 
+For the Linux source-tree workload, cap each full unpack at **10 minutes**.
+A timeout is a failed performance run, not a recovery result. Stop that run
+and use a fixed, smaller slice of the same archive with the same mount and
+sync rules to diagnose and compare changes. Retry the full tree when the
+short runs show a credible path under the cutoff. The slice and the cutoff
+do not replace full-tree correctness or the OpenZFS target.
+
 ## Fixtures
 
 A test must not imply behavior that its fixture weakens or bypasses.
