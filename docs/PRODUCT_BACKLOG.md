@@ -1190,6 +1190,10 @@ ublk I/O and do not install an inline/TCP payload selector for canonical reads.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the unused range validator in
+`tidefs-block-volume-adapter-core/src/boundary.rs`. Keep the live ublk control
+runtime's range validation and completion handling.
+
 Removed the unused membership failure escalation prototype. The active
 failure detector and eviction path are unchanged.
 
