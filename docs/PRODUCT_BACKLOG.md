@@ -620,6 +620,11 @@ read-only reopen verified the current file and a new mirrored write. This
 run used clean owner transitions; it did not interrupt the rebuild or test
 physical power loss, erasure coding, or clustered rebuild.
 
+**Taken — session five:** verify and repair resume after owner loss during a
+local missing-member mirror rebuild. Use the recovery-only FUSE mount and
+same replacement, and verify exact live and retained snapshot bytes after
+writable reopen. This is not a physical-power, erasure, or clustered cut.
+
 `tidefsctl dataset defrag` routes a filesystem name to its exact writable
 mounted owner, including a child mounted alongside the root. It merges
 compatible extent-map entries, not physical blocks. The existing path-based
