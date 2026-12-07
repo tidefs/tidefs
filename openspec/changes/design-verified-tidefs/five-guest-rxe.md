@@ -6,6 +6,28 @@ source under grants checked against the surviving majority. The sink verifies
 the whole block against a provisioned digest even when its cache retains only
 one frame.
 
+## Which owner starts a peer read?
+
+There is no `tidefsctl` command to start this pair. In `block attach`,
+`--cluster` asks a lease authority for ownership of a pool on the supplied
+media. `--canonical-member --read-only` opens a local canonical volume
+without taking over its writer. These are separate attach paths; neither
+starts a frame source or grants another node read access.
+
+The fixture's three voters serve a 32 KiB inline volume. Each data guest
+has its own enrolled holder identity, private incarnation directory, read
+grant and verified frame map. The harness supplies the voter roster and
+fabric routes. The source owner accepts a sink connection pinned to its
+certificate; `FrameSource::start_send` checks the current reader pair again,
+even for a cache hit. The sink owner drives the device and confirms consumer
+teardown. Only the voters commit returns; a local completion is not a return.
+
+To serve a named operator volume this way, its owner would need to bind the
+actual volume and committed root to the reservation authority, provision the
+two enrolled endpoints, and supervise their recalls and outstanding I/O.
+A pool lease, matching volume IDs or a reachable fabric address cannot stand
+in for that binding. The fixture does not establish a fence for a lost owner.
+
 ## What the five guests check
 
 - Guests 1–3 each run one voter with a private store. Guest 4 owns the writer

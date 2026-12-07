@@ -50,6 +50,7 @@ impl PendingClusterLease {
 
 /// Canonical attachment mode and recovered-root preconditions.
 #[derive(clap::Args, Debug)]
+#[cfg_attr(feature = "cluster", group(conflicts_with = "cluster"))]
 pub struct CanonicalAttachOptions {
     /// Expose a read-only canonical device without repairing roots or taking writer ownership.
     #[arg(long, requires = "canonical_member")]
@@ -119,9 +120,9 @@ pub enum BlockCommand {
         #[arg(long, default_value_t = 30)]
         drain_deadline_secs: u64,
 
-        /// Acquire and maintain authenticated clustered Pool ownership.
+        /// Acquire a renewable Pool-owner lease; this does not request a reader delegation.
         #[cfg(feature = "cluster")]
-        #[arg(long, default_value_t = false, requires = "devices")]
+        #[arg(long, requires = "devices", conflicts_with = "canonical_member")]
         cluster: bool,
 
         /// Transport address of the Pool lease authority.
