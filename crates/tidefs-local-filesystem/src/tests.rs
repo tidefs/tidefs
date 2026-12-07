@@ -6989,7 +6989,7 @@ fn stage_durable_intent_without_drop(root: &Path, publish_replayed_root: bool) -
             &previous_root,
         )
         .expect("select crash fixture replay transaction");
-        crate::persistence::persist_state_with_runtime_at_transaction(
+        crate::persistence::persist_state_with_runtime_at_vacant_successor(
             &mut fs.store,
             &fs.filesystem.state,
             transaction_id,
