@@ -489,8 +489,8 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused `liveness_threshold` setting
-from `tidefs-compaction`. Keep the write-amplification cap and admission rules.
+Removed the unused compaction liveness setting. Compaction admission still
+uses the explicit write-amplification cap.
 
 Removed the unused block relocation prototype from `tidefs-segment-cleaner`.
 The compaction handoff and receipt-bound reclaim paths are unchanged.

@@ -216,13 +216,6 @@ impl CompactionCursor {
 /// rate-limiting for live-object relocation runs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompactionConfig {
-    /// Legacy maximum liveness ratio retained for older callers.
-    ///
-    /// Segment merge admission is now owned by [`CompactionPolicy`] and
-    /// its explicit write-amplification cap. The default value remains
-    /// equivalent to the scheduled 2.0x cap for compatibility.
-    pub liveness_threshold: f64,
-
     /// Minimum live bytes a segment must have to be compacted.
     ///
     /// Segments with fewer live bytes are better handled by the
@@ -249,7 +242,6 @@ pub struct CompactionConfig {
 impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
-            liveness_threshold: 0.5,
             min_live_bytes: 4096,
             batch_size: 64,
             max_relocate_bytes_per_tick: 64 * 1024 * 1024,
@@ -1572,7 +1564,6 @@ mod tests {
     #[test]
     fn compaction_config_defaults() {
         let cfg = CompactionConfig::default();
-        assert!((cfg.liveness_threshold - 0.5).abs() < f64::EPSILON);
         assert_eq!(cfg.min_live_bytes, 4096);
         assert_eq!(cfg.batch_size, 64);
         assert_eq!(cfg.max_relocate_bytes_per_tick, 64 * 1024 * 1024);
@@ -1581,13 +1572,11 @@ mod tests {
     #[test]
     fn compaction_config_custom() {
         let cfg = CompactionConfig {
-            liveness_threshold: 0.3,
             min_live_bytes: 8192,
             batch_size: 16,
             max_relocate_bytes_per_tick: 32 * 1024 * 1024,
             target_segment_size: 1024 * 1024,
         };
-        assert!((cfg.liveness_threshold - 0.3).abs() < f64::EPSILON);
         assert_eq!(cfg.min_live_bytes, 8192);
         assert_eq!(cfg.batch_size, 16);
         assert_eq!(cfg.max_relocate_bytes_per_tick, 32 * 1024 * 1024);

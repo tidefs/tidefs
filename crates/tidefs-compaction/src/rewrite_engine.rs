@@ -1183,7 +1183,6 @@ mod tests {
 
         // 2. Plan with MergePlanner.
         let cfg = CompactionConfig {
-            liveness_threshold: 0.5,
             min_live_bytes: 0, // accept all
             target_segment_size: 1_000_000,
             ..default_config()
@@ -1232,7 +1231,6 @@ mod tests {
     #[test]
     fn integration_planner_to_rewrite_deterministic() {
         let cfg = CompactionConfig {
-            liveness_threshold: 0.5,
             min_live_bytes: 0,
             ..default_config()
         };

@@ -92,8 +92,7 @@ Estimated write amplification uses the segment-cleaner cost vocabulary:
 ```
 
 where `dead_bytes` is the expected physical space reclaimed if the source
-segment is released. This keeps the current default `liveness_threshold < 0.5`
-behavior equivalent to the ordinary `2.0` cap while making the cap explicit.
+segment is released. `CompactionPolicy` applies the explicit amplification cap.
 
 ## Merge Policy
 
