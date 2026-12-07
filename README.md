@@ -167,6 +167,9 @@ that same key for later mounts. To choose the mountpoint, pass `--mountpoint`
 with a new directory path whose parent already exists. Use `--no-mount` to
 create an exported pool for a separate kernel, block-volume, or manual mount
 workflow. `tidefsctl pool export <pool>` unmounts and stops the FUSE owner.
+To reopen an exported pool, run `tidefsctl pool mount <pool> <mountpoint> --devices <device>...`
+with the same authentication key. `tidefsctl pool import` contacts a live owner;
+it does not start a FUSE mount.
 
 Run `tidefsctl pool list`, `tidefsctl pool status`, or `tidefsctl dataset list`
 without a name to inspect live userspace pools on this host. `filesystem list`
