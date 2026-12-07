@@ -1422,6 +1422,7 @@ impl LocalObjectStore {
         device_path: &Path,
         data_start: u64,
         data_end: u64,
+        scan_unused_tail: bool,
     ) -> Result<Option<(ObjectKey, Vec<u8>)>> {
         if data_end.saturating_sub(data_start) < RECORD_HEADER_LEN_U64 {
             return Err(StoreError::InvalidOptions {
@@ -1442,7 +1443,8 @@ impl LocalObjectStore {
                 source,
             })?;
         if header.iter().all(|byte| *byte == 0) {
-            if Self::block_bootstrap_tail_is_blank(file, data_start, data_end)? {
+            if !scan_unused_tail || Self::block_bootstrap_tail_is_blank(file, data_start, data_end)?
+            {
                 return Ok(None);
             }
             return Err(StoreError::InvalidOptions {
@@ -1450,19 +1452,36 @@ impl LocalObjectStore {
             });
         }
 
-        let decoded =
-            decode_stored_record_after_header(file, device_path, 0, data_start, data_end, header)?;
+        // The only permitted bootstrap record is a small internal marker.
+        // Bound its decode even if an old or malformed header claims a large payload.
+        let marker_end = data_end.min(data_start.saturating_add(4096));
+        let decoded = decode_stored_record_after_header(
+            file,
+            device_path,
+            0,
+            data_start,
+            marker_end,
+            header,
+        )?;
         let record = decoded.header;
         if record.format_version != RECORD_FORMAT_VERSION
             || record.kind != RecordKind::Put
-            || record.sequence != 0
+            // The first append to an empty block log uses sequence 1.
+            // Accept the older sequence-0 marker as well.
+            || record.sequence > 1
             || record.compression_algorithm != 0
         {
             return Err(StoreError::InvalidOptions {
                 reason: "block-device store bootstrap record is not one current internal put",
             });
         }
-        if !Self::block_bootstrap_tail_is_blank(file, decoded.range.end_offset, data_end)? {
+        let tail_end = if scan_unused_tail {
+            data_end
+        } else {
+            // Replay ends at the record header immediately after the marker.
+            (decoded.range.end_offset + RECORD_HEADER_LEN_U64).min(data_end)
+        };
+        if !Self::block_bootstrap_tail_is_blank(file, decoded.range.end_offset, tail_end)? {
             return Err(StoreError::InvalidOptions {
                 reason: "block-device store bootstrap contains records or bytes after its marker",
             });
@@ -1474,6 +1493,7 @@ impl LocalObjectStore {
         file: &mut File,
         device_path: &Path,
         data_end: u64,
+        scan_unused_tail: bool,
     ) -> Result<BlockStoreBootstrapInspection> {
         let capacity = file
             .seek(SeekFrom::End(0))
@@ -1497,14 +1517,17 @@ impl LocalObjectStore {
                     device_path,
                     Self::block_device_data_start(),
                     data_end,
+                    scan_unused_tail,
                 )?,
             }),
             BlockFormatHeaderState::Blank => {
-                if !Self::block_bootstrap_tail_is_blank(
-                    file,
-                    Self::block_device_data_start(),
-                    data_end,
-                )? {
+                if scan_unused_tail
+                    && !Self::block_bootstrap_tail_is_blank(
+                        file,
+                        Self::block_device_data_start(),
+                        data_end,
+                    )?
+                {
                     return Err(StoreError::InvalidOptions {
                         reason: "missing block-device store header has unexpected physical objects",
                     });
@@ -1528,7 +1551,7 @@ impl LocalObjectStore {
             path: device_path.to_path_buf(),
             source,
         })?;
-        Self::inspect_block_device_bootstrap_file(&mut file, device_path, data_end)
+        Self::inspect_block_device_bootstrap_file(&mut file, device_path, data_end, true)
     }
 
     pub(crate) fn inspect_open_block_device_bootstrap(
@@ -1540,6 +1563,22 @@ impl LocalObjectStore {
             file,
             device_path,
             capacity_bytes.saturating_sub(POOL_LABEL_SIZE as u64),
+            true,
+        )
+    }
+
+    /// Check only the Store header and the bounded bootstrap marker/fence.
+    /// A blank Store header has no record authority until an empty log is established.
+    pub(crate) fn inspect_pool_creation_bootstrap(
+        file: &mut File,
+        device_path: &Path,
+        capacity_bytes: u64,
+    ) -> Result<BlockStoreBootstrapInspection> {
+        Self::inspect_block_device_bootstrap_file(
+            file,
+            device_path,
+            capacity_bytes.saturating_sub(POOL_LABEL_SIZE as u64),
+            false,
         )
     }
 
@@ -1573,8 +1612,12 @@ impl LocalObjectStore {
                 source,
             })?;
         let data_end = capacity.saturating_sub(POOL_LABEL_SIZE as u64);
-        let inspection =
-            Self::inspect_block_device_bootstrap_file(&mut capacity_file, device_path, data_end)?;
+        let inspection = Self::inspect_block_device_bootstrap_file(
+            &mut capacity_file,
+            device_path,
+            data_end,
+            true,
+        )?;
         Self::initialize_open_block_device_bootstrap_after_inspection(
             &mut capacity_file,
             device_path,
@@ -1623,6 +1666,13 @@ impl LocalObjectStore {
             }
             BlockFormatHeaderState::Blank => {}
         }
+        // Establish an empty log before publishing the identity. Ordinary
+        // record append maintains a new trailing terminator after every put.
+        file.write_all_at(&[0; RECORD_HEADER_LEN], Self::block_device_data_start())
+            .and_then(|()| file.sync_data())
+            .map_err(|source| {
+                io_error("initialize_block_bootstrap_empty_log", device_path, source)
+            })?;
         let encoded = Self::encode_block_format_header(expected);
         file.seek(SeekFrom::Start(BLOCK_DEVICE_DATA_REGION_OFFSET))
             .map_err(|source| StoreError::Io {

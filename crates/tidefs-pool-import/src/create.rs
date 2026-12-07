@@ -395,6 +395,26 @@ impl CreationDevice {
         decode_label(&buf).map_err(CreateError::Label)
     }
 
+    /// Zero the exact retained member after every member passed preflight.
+    fn zero_all_bytes(&mut self) -> Result<(), CreateError> {
+        let zeros = vec![0; 1024 * 1024];
+        let mut write_zeros = || -> std::io::Result<()> {
+            self.file.seek(SeekFrom::Start(0))?;
+            let mut remaining = self.capacity_bytes;
+            while remaining != 0 {
+                let len = remaining.min(zeros.len() as u64) as usize;
+                self.file.write_all(&zeros[..len])?;
+                remaining -= len as u64;
+            }
+            Ok(())
+        };
+        write_zeros().map_err(|e| CreateError::Io {
+            device_path: Some(self.device_path.clone()),
+            msg: format!("zero member: {e}"),
+        })?;
+        self.flush_and_sync("zero member")
+    }
+
     /// Read one complete fixed-offset label slot without interpreting it.
     fn read_label_bytes_at(&mut self, offset: u64) -> Result<Vec<u8>, CreateError> {
         let mut buf = vec![0u8; POOL_LABEL_SIZE];
@@ -687,6 +707,23 @@ impl PoolCreator {
         devices: &[PathBuf],
         config: &PoolCreateConfig,
     ) -> Result<PoolCreateOutcome, CreateError> {
+        Self::create_pool_inner(devices, config, false)
+    }
+
+    /// Write zeroes to all admitted fresh members before initializing the pool.
+    /// Refuses members that already have TideFS labels or Store identity.
+    pub fn create_pool_zeroed(
+        devices: &[PathBuf],
+        config: &PoolCreateConfig,
+    ) -> Result<PoolCreateOutcome, CreateError> {
+        Self::create_pool_inner(devices, config, true)
+    }
+
+    fn create_pool_inner(
+        devices: &[PathBuf],
+        config: &PoolCreateConfig,
+        zero_devices: bool,
+    ) -> Result<PoolCreateOutcome, CreateError> {
         // Operator authorization boundary: pool create requires local execution.
         let _guard = LocalOnlyGuard::new("pool create")?;
         if devices.is_empty() {
@@ -724,6 +761,14 @@ impl PoolCreator {
                     CreationLabelState::Retry { valid, .. } => Some((index, &valid.label)),
                     CreationLabelState::Blank => None,
                 });
+        if zero_devices {
+            if let Some((index, _)) = existing_label {
+                return Err(CreateError::AmbiguousMedia {
+                    device_path: handles[index].device_path.clone(),
+                    reason: "--zero refuses members that already have TideFS labels".into(),
+                });
+            }
+        }
         let pool_guid = if let Some((first_index, first)) = existing_label {
             if let Some(requested) = config.pool_guid {
                 if requested != first.pool_guid {
@@ -831,6 +876,11 @@ impl PoolCreator {
             encryption: store_encryption_config(config),
         };
         let bootstrap_admission = preflight_labelled_pool_bootstrap(bootstrap_config)?;
+        if zero_devices {
+            for handle in &mut handles {
+                handle.zero_all_bytes()?;
+            }
+        }
 
         // Phase 3: establish at least one valid topology label on each member.
         // A retry preserves an already-valid copy and fills only a blank peer;
