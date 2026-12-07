@@ -55,14 +55,30 @@ echo "M3:fuse-published-ino=$fuse_ino"
 root=$(tidefsctl pool status "$p" --canonical-member "$m" --devices "$f" | $bb sed -n 's/^Root digest: //p')
 [ "${#root}" -eq 64 ] && [ "${#old}" -eq 64 ] && [ "$old" != "$root" ]
 $bb insmod /vfs.ko
-mount-file "$f" /native "canonical_ro=$p/$m/$ds/$old" 116
+mount_native() {
+    tidefsctl pool mount-native "$p" /native --member-file "$1" --canonical-member "$m" \
+        --filesystem "${3:-$ds}" --expected-root-digest "$2"
+}
+refuse_native() {
+    want=$1
+    shift
+    if mount_native "$@" >/mount-output 2>&1; then
+        echo "unexpected native mount, expected errno $want"
+        return 1
+    fi
+    $bb cat /mount-output
+    $bb grep -Fq "(os error $want)" /mount-output || return 1
+    ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+}
+refuse_native 116 "$f" "$old"
 echo M3:stale-digest-refused
-opts="canonical_ro=$p/$m/$ds/$root"
+refuse_native 2 "$f" "$root" 06060606060606060606060606060606
+echo M3:absent-dataset-refused
 exec 3<>"$f"
-mount-file "$f" /native "$opts" 26
+refuse_native 26 "$f" "$root"
 exec 3>&-
 echo M3:active-writer-refused
-mount-file "$f" /native "$opts" 0
+mount_native "$f" "$root"
 [ "$($bb cat /native/live)" = 'published through FUSE' ]
 [ "$($bb cat /native/alias)" = 'published through FUSE' ]
 [ ! -e /native/staged ]
@@ -79,11 +95,11 @@ exec 3<>"$f"
 exec 3>&-
 $bb cp "$f" /work/bad-neighbor.member
 /bin/corrupt /work/bad-neighbor.member 'neighbor dataset bytes'
-mount-file /work/bad-neighbor.member /native "$opts" 5
+refuse_native 5 /work/bad-neighbor.member "$root"
 ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
 echo M3:unselected-reachable-corruption-refused
 /bin/corrupt "$f" 'published through FUSE'
-mount-file "$f" /native "$opts" 5
+refuse_native 5 "$f" "$root"
 ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
 echo M3:reachable-corruption-refused
 $bb rmmod tidefs_posix_vfs

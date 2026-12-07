@@ -25,13 +25,20 @@ comparisons.
 
 ## Canonical read-only handoff
 
-The module accepts a privileged Linux `mount(2)` with filesystem type
-`tidefs`, `MS_RDONLY`, a source naming the canonical regular backing file,
-and data `canonical_ro=POOL/MEMBER/DATASET/ROOT`. Use hexadecimal IDs and
-an exact verified tip digest from `tidefsctl pool status` after closing
-FUSE. Do not pass a loop device; the superblock pins the original lower
-inode against writes until unmount. Mount helpers that automatically add a
-loop device are not suitable for this profile.
+After closing FUSE, use the exact root digest printed by `tidefsctl pool
+status`. With the kernel-matched module loaded, run:
+
+```sh
+tidefsctl pool mount-native "$pool" /mnt/tidefs \
+  --member-file "$member_file" --canonical-member "$member_id" \
+  --filesystem "$dataset" --expected-root-digest "$digest"
+```
+
+Run the command as a privileged Linux operator. Use raw hexadecimal IDs and
+pass the original regular backing file, not a symlink or a loop device. The
+superblock pins that file's inode against writes until unmount. The CLI
+makes one read-only `mount(2)` call; it does not substitute another source or
+start FUSE on failure.
 
 The append-only filesystem-only profile verifies the complete retained
 history before exposing a private, read-only flat namespace. Mixed volume

@@ -51,6 +51,7 @@ with tempfile.TemporaryDirectory() as work:
               'NativeFileCustody.writer_excludes_native_pin', 'NativeFileCustody.native_pin_excludes_writer',
               'NativeFileCustody.second_pin_survives_first_release', 'NativeFileCustody.last_pin_release_reopens_writer',
               'NativeGraphAdmission.native_graph_exact', 'NativeGraphAdmission.any_retained_failure_refuses',
+              'NativeGraphAdmission.direct_mount_exact', 'NativeGraphAdmission.direct_mount_refusal_stays_refused',
               'InspectedDataset.socket_attempt_exact', 'InspectedDataset.stale_no_socket',
               'InspectedGrants.activation_exact', 'InspectedGrants.active_permits_exact', 'InspectedGrants.stale_inactive',
               'InspectedDataset.file_activation_exact', 'InspectedDataset.geometry_exact', 'InspectedDataset.reader_binding_exact', 'InspectedDataset.mount_exact',

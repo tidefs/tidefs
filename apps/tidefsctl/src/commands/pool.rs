@@ -213,6 +213,28 @@ pub enum PoolCommand {
         force: bool,
     },
 
+    /// Reopen a closed canonical, file-backed filesystem through native Linux VFS, read-only
+    #[cfg(target_os = "linux")]
+    MountNative {
+        /// Raw 32-hex pool ID
+        #[arg(value_parser = canonical_id)]
+        pool: [u8; 16],
+        /// Existing mountpoint directory
+        mountpoint: PathBuf,
+        /// Path to the original regular member file, not a loop device or symlink
+        #[arg(long)]
+        member_file: PathBuf,
+        /// Raw 32-hex member ID
+        #[arg(long, value_parser = canonical_id)]
+        canonical_member: [u8; 16],
+        /// Raw 32-hex filesystem ID
+        #[arg(long, value_parser = canonical_id)]
+        filesystem: [u8; 16],
+        /// Exact verified tip digest from pool status after closing FUSE
+        #[arg(long)]
+        expected_root_digest: blake3::Hash,
+    },
+
     /// Run the development FUSE mount harness for an imported pool
     Mount {
         /// Filesystem in <pool> or <pool>/<name> form (raw pool ID with --canonical-member)
@@ -517,7 +539,10 @@ pub fn handle_pool(cmd: PoolCommand) {
                     &pool_name,
                     &member,
                     &devices,
-                    crate::output::size_or_exit("--member-bytes", member_bytes.expect("required by clap")),
+                    crate::output::size_or_exit(
+                        "--member-bytes",
+                        member_bytes.expect("required by clap"),
+                    ),
                     reclaimable,
                     replayable,
                     external_volume,
@@ -623,6 +648,27 @@ pub fn handle_pool(cmd: PoolCommand) {
             zero_superblock,
             json,
         } => handle_pool_destroy(pool_name, devices, force, zero_superblock, json),
+        #[cfg(target_os = "linux")]
+        PoolCommand::MountNative {
+            pool,
+            mountpoint,
+            member_file,
+            canonical_member,
+            filesystem,
+            expected_root_digest,
+        } => {
+            if let Err(e) = mount_native(
+                &member_file,
+                &mountpoint,
+                pool,
+                canonical_member,
+                filesystem,
+                expected_root_digest,
+            ) {
+                eprintln!("tidefsctl: native canonical mount: {e}");
+                process::exit(1);
+            }
+        }
         PoolCommand::Mount {
             canonical_member,
             canonical_edit,
@@ -777,8 +823,12 @@ pub fn handle_pool(cmd: PoolCommand) {
                 );
             } else {
                 handle_pool_integrity_check(
-                    pool, backing_dir, json, max_records,
-                    max_bytes.map(|size| crate::output::size_or_exit("--max-bytes", size)), devices,
+                    pool,
+                    backing_dir,
+                    json,
+                    max_records,
+                    max_bytes.map(|size| crate::output::size_or_exit("--max-bytes", size)),
+                    devices,
                 );
             }
         }
@@ -831,6 +881,47 @@ pub fn handle_pool(cmd: PoolCommand) {
             family,
         } => handle_pool_list_props(&pool, devices.as_deref(), family.as_deref()),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn mount_native(
+    file: &std::path::Path,
+    mountpoint: &std::path::Path,
+    pool: [u8; 16],
+    member: [u8; 16],
+    dataset: [u8; 16],
+    root: blake3::Hash,
+) -> std::io::Result<()> {
+    use rustix::mount::{mount, MountFlags};
+    use std::ffi::CString;
+
+    fn hex16(id: [u8; 16]) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::with_capacity(32);
+        for b in id {
+            write!(out, "{b:02x}").expect("writing to String is infallible");
+        }
+        out
+    }
+
+    // Preserve the supplied path bytes. Resolving the path here would bypass
+    // the kernel's final-component symlink refusal. Never attach a loop device.
+    let options = CString::new(format!(
+        "canonical_ro={}/{}/{}/{}",
+        hex16(pool),
+        hex16(member),
+        hex16(dataset),
+        root.to_hex()
+    ))?;
+
+    mount(
+        file,
+        mountpoint,
+        c"tidefs",
+        MountFlags::RDONLY | MountFlags::NODEV | MountFlags::NOSUID | MountFlags::NOEXEC,
+        options.as_c_str(),
+    )
+    .map_err(std::io::Error::from)
 }
 
 fn handle_pool_scrub(pool: String, json: bool) -> ! {
@@ -2480,6 +2571,39 @@ mod tests {
         assert!(err.contains("erasure=D+P"));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_mount_requires_the_exact_member_dataset_and_tip() {
+        let p = "01".repeat(16);
+        let m = "02".repeat(16);
+        let ds = "03".repeat(16);
+        let root = "04".repeat(32);
+        let args = [
+            "pool",
+            "mount-native",
+            &p,
+            "/point",
+            "--member-file",
+            "member",
+            "--canonical-member",
+            &m,
+            "--filesystem",
+            &ds,
+            "--expected-root-digest",
+            &root,
+        ];
+        assert!(matches!(PoolCommand::try_parse_from(args),
+            Ok(PoolCommand::MountNative { pool: [1, ..], canonical_member: [2, ..],
+                filesystem: [3, ..], expected_root_digest, .. }) if *expected_root_digest.as_bytes() == [4; 32]));
+        assert!(PoolCommand::try_parse_from(&args[..10]).is_err());
+        let mut bad = args;
+        bad[9] = "ab/ff";
+        assert!(PoolCommand::try_parse_from(bad).is_err());
+        let mut rw = args.to_vec();
+        rw.push("--rw");
+        assert!(PoolCommand::try_parse_from(rw).is_err());
+    }
+
     #[test]
     fn mount_expected_root_requires_canonical_member_and_valid_digest() {
         use clap::Parser;
@@ -2795,7 +2919,8 @@ fn create_canonical_member(
     } else {
         println!(
             "Created canonical pool {pool} on member {member} ({}), generation {}",
-            crate::output::bytes(size), stamp.generation
+            crate::output::bytes(size),
+            stamp.generation
         );
     }
     Ok(())
@@ -2934,27 +3059,44 @@ fn canonical_status(
         println!("Canonical member {member} of pool {pool} (offline, read-only)\nVerified generation: {}\nRoot digest: {}",stamp.generation,digest);
         println!(
             "Member size: {}\nCommitted append space: {} (before writable recovery)",
-            crate::output::bytes(view.member_bytes), crate::output::bytes(view.remaining_append_bytes)
+            crate::output::bytes(view.member_bytes),
+            crate::output::bytes(view.remaining_append_bytes)
         );
         if let Some(space) = recovery {
-            println!("Abandoned prefix: {}", crate::output::bytes(space.abandoned_prefix_bytes));
+            println!(
+                "Abandoned prefix: {}",
+                crate::output::bytes(space.abandoned_prefix_bytes)
+            );
             match space.post_takeover_append_bytes {
-                Some(n) => println!("Append space after takeover: {} (space check only)", crate::output::bytes(n)),
+                Some(n) => println!(
+                    "Append space after takeover: {} (space check only)",
+                    crate::output::bytes(n)
+                ),
                 None => println!("No room for the takeover allocator"),
             }
         }
         println!("Datasets: {}", datasets.len());
         for (id, spec) in datasets {
             match spec {
-                DatasetInventory::Filesystem {names, files, logical_bytes} => println!(
-                    "  filesystem {id}: names: {names}, regular files: {files}, logical size: {}", crate::output::bytes(*logical_bytes)
+                DatasetInventory::Filesystem {
+                    names,
+                    files,
+                    logical_bytes,
+                } => println!(
+                    "  filesystem {id}: names: {names}, regular files: {files}, logical size: {}",
+                    crate::output::bytes(*logical_bytes)
                 ),
                 DatasetInventory::Volume {
                     capacity,
                     mapped_bytes,
                     hole_bytes,
                 } => {
-                    println!("  volume {id}: {} logical ({} mapped, {} holes)", crate::output::bytes(*capacity), crate::output::bytes(*mapped_bytes), crate::output::bytes(*hole_bytes))
+                    println!(
+                        "  volume {id}: {} logical ({} mapped, {} holes)",
+                        crate::output::bytes(*capacity),
+                        crate::output::bytes(*mapped_bytes),
+                        crate::output::bytes(*hole_bytes)
+                    )
                 }
             }
         }

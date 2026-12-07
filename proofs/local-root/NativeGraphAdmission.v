@@ -38,3 +38,31 @@ Proof.
   apply native_graph_exact in E as (? & _ & S & _). rewrite (S r I) in G. discriminate.
 Qed.
 End Admission.
+
+(* The launcher is a projection into the kernel request, not a second
+   authority to recover a root, choose a source, or fall back to another mount. *)
+Section Launcher.
+Context {Path Identity Digest Dataset : Type}.
+Record Target := {
+  source : Path;
+  identity : Identity;
+  dataset : Dataset;
+  expected_tip : Digest;
+}.
+Variable kernel_mount_ro : Target -> bool.
+Definition direct_mount (parsed : option Target) :=
+  match parsed with None => false | Some target => kernel_mount_ro target end.
+
+Theorem direct_mount_exact parsed :
+  direct_mount parsed = true <->
+    exists target, parsed = Some target /\ kernel_mount_ro target = true.
+Proof.
+  destruct parsed as [target|]; simpl.
+  - split; [intros H; now exists target|now intros (? & [= <-] & H)].
+  - split; [discriminate|intros (? & H & _); discriminate].
+Qed.
+
+Theorem direct_mount_refusal_stays_refused target :
+  kernel_mount_ro target = false -> direct_mount (Some target) = false.
+Proof. exact (fun H => H). Qed.
+End Launcher.

@@ -500,13 +500,21 @@ from the same current source; same-source serial SHA-256:
 `30eaa864bf129b3b108ca5218e68ddf70201d11f9984dc29bf872aa1cb4aa6cb`.
 Same-source FUSE/ublk crash and torn-root regressions also passed.
 
+`tidefsctl pool mount-native` now performs that handoff directly. It needs
+the expected root digest and passes the original file to one read-only
+Linux mount call, with no loop device or FUSE fallback. The VM regression
+now invokes the CLI and also checks `ENOENT` for an absent dataset. The
+same-source Ubuntu `7.0.0-44-generic` CLI and module passed; serial SHA-256:
+`7a9066eb24b470e315c59fe67478571fee30a94c2303f199e552462df029abed`.
+
 This fixes the read-only, append-only, filesystem-only handoff, not full M3.
 The current native profile refuses mixed volume catalogs, snapshots and
 other member profiles rather than skipping those graphs. Packaging both
-artifacts into one install, exposing a CLI mount command that does not
-insert a loop device, wider native semantics, native block mapping, and
-matched performance acceptance remain open. No benchmark or release pass
-is claimed by the handoff run.
+artifacts into one install, wider native semantics, native block mapping,
+and matched performance acceptance remain open. The pinned Nix VFS module
+build plan needs 5,843 MiB of unpacked uncached dependencies before kernel
+compilation; the development guest has 2.2 GiB free. No benchmark or
+exact-package release pass is claimed by this Ubuntu handoff.
 
 ### Clustered block: durable recovery and write cost
 

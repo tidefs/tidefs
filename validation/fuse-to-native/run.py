@@ -25,9 +25,8 @@ def stage(opts, dst):
             shutil.copyfile(candidate, out / name)
             (out / name).chmod(0o755)
         (out / 'bin/sh').symlink_to('busybox')
-        for tool in ('corrupt', 'mount-file'):
-            sp.run(['cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static',
-                    HERE / (tool + '.c'), '-o', out / 'bin' / tool], check=True)
+        sp.run(['cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static',
+                HERE / 'corrupt.c', '-o', out / 'bin' / 'corrupt'], check=True)
         for source in runtime(opts.cli):
             lib = out / source.relative_to('/')
             lib.parent.mkdir(parents=True, exist_ok=True)
@@ -68,7 +67,7 @@ def main():
     with console.open('xb') as log:
         sp.run(argv, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=100, check=True)
     lines = console.read_text(errors='replace').splitlines()
-    markers = ('M3:stale-digest-refused', 'M3:active-writer-refused',
+    markers = ('M3:stale-digest-refused', 'M3:absent-dataset-refused', 'M3:active-writer-refused',
                'M3:native-reopened-with-hard-link-and-immutable-backing',
                'M3:unselected-reachable-corruption-refused', 'M3:reachable-corruption-refused', 'M3:exit=0')
     if (any(lines.count(m) != 1 for m in markers) or
