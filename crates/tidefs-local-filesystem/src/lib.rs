@@ -6399,9 +6399,10 @@ impl PoolDatasetOwner {
         // Make every current obligation durable before any logical deletion.
         // Receipt-authority preflight below is read-only; entries without
         // exact current authority stay in this queue for a later cycle.
-        if !self.filesystem.reclaim_queue.lock().unwrap().is_empty() {
-            self.persist_local_reclaim_queue(true)?;
+        if self.filesystem.reclaim_queue.lock().unwrap().is_empty() {
+            return Ok(ReclaimDrainStats { entries_drained: 0 });
         }
+        self.persist_local_reclaim_queue(true)?;
 
         // Protect every root the mounted recovery/retention authority can
         // select, including recursively retained snapshot and clone roots.
@@ -6561,19 +6562,16 @@ impl PoolDatasetOwner {
                 self.persist_local_reclaim_queue(true)?;
             }
 
-            // Remove only entries whose strict preflight and handoff
-            // completed. Every refusal retains the original delta and family.
-            {
-                let mut q = self.filesystem.reclaim_queue.lock().unwrap();
-                for (object_key, entry) in &batch {
-                    q.delete(object_key);
-                    let local_key = tidefs_local_object_store::ObjectKey::from_bytes(object_key.0);
-                    if !completed_keys.contains(&local_key) {
-                        q.insert(*entry);
+            // dequeue_batch is a read-only peek. Protected and uncertain
+            // entries already retain their exact obligations; don't rewrite
+            // them. Remove only the originals whose handoff completed.
+            if !completed_keys.is_empty() {
+                {
+                    let mut q = self.filesystem.reclaim_queue.lock().unwrap();
+                    for key in completed_keys {
+                        q.delete(&ReclaimObjectKey(*key.as_bytes()));
                     }
                 }
-            }
-            if !completed_keys.is_empty() {
                 self.persist_local_reclaim_queue(true)?;
             }
             self.filesystem.total_reclaim_drains += 1;
@@ -18804,7 +18802,35 @@ mod orphan_index_integration_tests {
             fs.set_auto_commit(false).unwrap();
             fs.unlink("/drop").unwrap();
             assert!(fs.reclaim_queue_depth() >= 2);
-            fs.tick_background_services().unwrap();
+            let content = fs
+                .object_keyspace()
+                .content(record.inode_id, record.data_version);
+            let retained_key = ReclaimObjectKey(*content.as_bytes());
+            let selected_before = fs
+                .filesystem
+                .reclaim_queue
+                .lock()
+                .unwrap()
+                .dequeue_batch(None, 1024)
+                .into_iter()
+                .find(|(key, _)| *key == retained_key)
+                .expect("committed content has a pending reclaim entry");
+            for _ in 0..3 {
+                fs.tick_background_services().unwrap();
+                let selected_after = fs
+                    .filesystem
+                    .reclaim_queue
+                    .lock()
+                    .unwrap()
+                    .dequeue_batch(None, 1024)
+                    .into_iter()
+                    .find(|(key, _)| *key == retained_key);
+                assert_eq!(
+                    selected_after,
+                    Some(selected_before),
+                    "protected obligation changed"
+                );
+            }
 
             // The namespace edit is still private. Read via the committed inode
             // and Pool receipts, not the live namespace or the page cache.
