@@ -514,6 +514,18 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 | #2750 | `df35b30f`/`eb060ae1` stopped rewriting the committed voter prefix; bounded checkpoint, replay and physical reuse still need sustained overwrite coverage. |
 | #2756 | Attach usable canonical cluster volumes with bounded authenticated reads |
 
+The foreground frame-source candidate passed two separate five-kernel Linux
+cases on a 64 MiB canonical volume. One case read exact cold data through RXE,
+read a second exact block after taking a voter offline, then verified the
+successor's block after both readers returned. In the other case, cutting the
+peer link made a fresh cold read fail without delivering a payload. The older
+candidate has its own voter and attachment wiring: port only the frame-source
+changes onto the installed canonical quorum, not its older transport, journal,
+or CLI. Re-run both cases on the integrated binary. The local candidate commits
+`97f7da47` and `1b105b1b` are in `product/canonical-source-service`; the same
+completion-queue drain ordering is covered on `master` by `17f99a3a`. These
+runs did not qualify physical RNICs or the 1,024-block power-cut workload.
+
 ### Unreleased cutover and removal of unused paths
 
 **Taken — cleanup agent:** Remove the inert reclaim scheduler and its
