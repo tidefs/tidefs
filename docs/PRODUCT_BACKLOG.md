@@ -512,11 +512,15 @@ Each row names a concrete concern to check against current `master` before doing
 
 ### Local filesystem: data, durability and speed
 
-**Taken — session five:** verify and repair ordinary local FUSE `MAP_SHARED`
-`MS_SYNC` durability through owner loss and fresh reopen, including isolation of
-`MAP_PRIVATE`. Exercise the installed CLI with explicit writeback cache and the
-default cache policy. This is the mmap barrier and recovery, not buffered-close
-batching, placement publication speed, shared admission, or block work.
+On `7201beb`, the installed Linux FUSE CLI recovered four changed pages
+byte for byte after `MAP_SHARED` plus `MS_SYNC` and `SIGKILL` of the FUSE
+owner, before either mapping or descriptor closed. An independently mapped
+`MAP_PRIVATE` page and the untouched guards retained their original bytes.
+After taking one mirror member offline, the same `MS_SYNC` returned `EIO`
+and fresh read-only reopen recovered the entire prior file. Both cases
+passed with default caching and explicit writeback cache on a two-member
+file-backed mirror. The mounted test now covers this path; this is not a
+power-loss or full mmap coherency qualification.
 
 | Origin | Carry-forward work |
 | --- | --- |
