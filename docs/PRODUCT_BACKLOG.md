@@ -585,8 +585,9 @@ bytes, filename and hard-link identity on a fresh read-only mount. A missing
 snapshot and missing root authentication key refused without changing file
 state. This is a local clean-reopen check, not a power-loss qualification.
 
-**Taken — local operator delivery:** align human dataset inventory columns
-across live and offline views, including long names and raw byte counts.
+`718cb93d8` aligns human dataset inventory using the same column widths
+for the headers and all rows. Live FUSE verified long names in binary,
+decimal, and raw modes without changing the JSON report.
 
 `d2e700ae` defaults human byte sizes to binary units and accepts global
 `--units raw|binary|decimal`. A live FUSE check exercised prefix, middle and
