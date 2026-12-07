@@ -104,3 +104,34 @@ Qed.
 Example manifest_wire_growth_can_undercharge :
   3 * stripes 3 172 > 3 * stripes 3 132 + 40.
 Proof. vm_compute; lia. Qed.
+
+(* The immutable graph prepared by a local volume may need less than its
+   admission-time estimate. Checking the plan does not release the claim.
+   The plan must bound all appends through canonical root publication. *)
+Definition planned_flush (free siblings own plan : nat) : bool :=
+  (plan <=? own) && (siblings + plan <=? free).
+
+Lemma planned_flush_preserves_siblings free siblings own plan spent :
+  planned_flush free siblings own plan = true -> spent <= plan ->
+  spent <= own /\ siblings <= free - spent.
+Proof. unfold planned_flush. rewrite Bool.andb_true_iff, !Nat.leb_le. lia. Qed.
+
+Lemma planned_flush_refuses_short_or_unreserved free siblings own plan :
+  own < plan \/ free < siblings + plan ->
+  planned_flush free siblings own plan = false.
+Proof. unfold planned_flush. rewrite Bool.andb_false_iff, !Nat.leb_gt. tauto. Qed.
+
+Example slack_is_not_an_append :
+  (2 + 9 <=? 10) = false /\ planned_flush 10 2 9 7 = true.
+Proof. split; reflexivity. Qed.
+
+(* prepare_volume_map visits each changed radix node once. At any level the
+   number emitted is at most the dirty paths and at most the addressable
+   nodes. Keep every other append bound, including both publication roots. *)
+Lemma shared_radix_level_bound emitted paths nodes unit :
+  emitted <= paths -> emitted <= nodes ->
+  emitted * unit <= Nat.min paths nodes * unit <= paths * unit.
+Proof. intros Hp Hn. split; apply Nat.mul_le_mono_r.
+  - now apply Nat.min_glb.
+  - apply Nat.le_min_l.
+Qed.
