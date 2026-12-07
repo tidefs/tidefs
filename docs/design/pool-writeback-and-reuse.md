@@ -21,9 +21,10 @@ Joining two dataset engines behind one owner mutex is not a shared transaction
 protocol. Likewise, a local-member fixture proving bounded reuse does not make
 space reusable on `pool mount` or an ordinary named `block attach`. The ordinary
 member opens through `LocalObjectStore::open_block_device_file`. Its append log
-currently has one tail, and its compactor rewrites that tail in place. Replace
-this under the existing Pool boundary, not by adding a backend choice to each
-adapter. Reuse checked local-member mechanisms only where their storage and
+has one writable tail. Its selected inventory can replace replay of an old
+prefix, but it does not yet publish reusable ranges. Pool-bound members refuse
+the in-place rewrite. Implement reuse under the existing Pool boundary, not
+by adding a backend choice to each adapter. Reuse checked local-member mechanisms only where their storage and
 recovery contracts match, not its separate catalog or CLI path.
 
 The useful principles are [OpenZFS transaction-group dirty-data throttling][zfs]

@@ -588,12 +588,16 @@ member capacities without reopening, then recover the acknowledged live and
 snapshot bytes after a power cut. This does not take over upper-layer write
 admission, either carrier's performance work, or clustered quorum recovery.
 
-The current allocator prerequisite is to bind the ordinary Pool root to a
-validated per-member record sequence, rather than a byte offset that could
-move backwards on reuse. Raw recovery must stop at an incomplete or stale
-active record instead of crediting bytes from an earlier use of the range.
-This does not change canonical Pool root selection or the named-volume flush
-barriers owned by the live-packs delivery agent.
+`fac1194b` binds each ordinary Pool commit to the recovered per-member
+record sequence rather than a byte offset that could move backwards on reuse.
+Replay stops at a stale record or a PUT missing its matching footer on the
+active tail, and refuses the same damage inside a selected sealed range.
+`b84b7ddc` exercised both raw-tail cases and verified ordinary read-only FUSE
+import refused a damaged sealed PUT. Restoring it allowed import and exact
+readback of 12 MiB; both named ublk recovery tests also passed. The frontier
+checks framing, not PUT payload integrity, which remains checked on exact
+reads. No power cut or range reuse was exercised. The change leaves the
+canonical Pool root selection and named-volume flush barriers unchanged.
 
 `e2f12871` prevents Pool-bound raw members from rewriting the existing append
 prefix for space. Immutable data batches check physical payload and receipt
