@@ -6,6 +6,7 @@ die() { echo "$*" >&2; exit 1; }
 [ "$#" -ge 1 ] || die "usage: $0 /absolute/path/to/built-xfstests [generic/001|generic/002|generic/004|generic/005|generic/006|generic/007 ...]"
 [ "$(uname -s):$(id -u)" = Linux:0 ] || die 'requires a disposable Linux guest and root'
 [ -c /dev/fuse ] || die '/dev/fuse unavailable'
+unshare --mount --propagation private true || die 'requires a private mount namespace per check'
 [ ! -e /etc/xfsqa.config ] || die 'refusing a system-wide xfstests configuration'
 suite=$(cd "$1" && pwd -P)
 shift
@@ -111,8 +112,10 @@ for row do
     result=$base/result-${row#*/}
     mkdir "$result"
     mounted && kill -0 "$owner" || die "lost TideFS mount before $row"
+    # check unmounts TEST_DEV at section exit. Let it detach its copy, not
+    # the fixture the runner owns and verifies between rows.
     if ! env -i PATH="$PATH" HOME="$base" LC_ALL=C HOST_CONFIG_DIR="$base/configs" \
-        RESULT_BASE="$result" ./check "$row" >"$result/stdout" 2>&1; then
+        RESULT_BASE="$result" unshare --mount --propagation private ./check "$row" >"$result/stdout" 2>&1; then
         cat "$result/stdout" >&2; die "upstream check failed for $row"
     fi
     cat "$result/check.log"
