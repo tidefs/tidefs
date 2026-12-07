@@ -367,12 +367,26 @@ within-build variation. The candidate is not on master. On the unmodified
 build, separate CPU sampling attributed 67% of sampled userspace CPU to
 the BLAKE3 bulk hash routine; that includes several different digest checks.
 
-**Taken — Pool cache delivery:** avoid hashing the same ordinary Pool bytes
-twice when an immutable volume reference and a placement receipt both need
-the unkeyed payload digest. Compare against both authorities, retain the
-raw fallback and erasure checks, and leave the domain-separated record
-digests and their execution path unchanged. This does not claim per-record
-checksum scheduling, write publication, or any new cache tier.
+Ordinary Pool reads now share the unkeyed payload digest between placement
+verification and the independent immutable volume reference check. The raw
+fallback still hashes the bytes, and the erasure and domain-separated
+member checks are unchanged. This does not change write publication or add
+a cache tier.
+
+Against the same `fcaa1c9a` control build and member, three alternating
+warm 4 KiB runs with the volume and clone measured 74.0 vs. 91.9 aggregate
+IOPS, 92.8 vs. 77.1 ms for the slower reader's p95, and 13.2 vs. 10.2 ms
+of owner CPU per read (control vs. candidate medians). Guest CPU steal was
+23–34%, and one of three candidate runs had lower throughput. The candidate
+still measured 56.8 vs. 502.5 IOPS with one reader, and 64.5 vs. 2,696.3
+with the volume and clone, against paired OpenZFS runs. This is not parity.
+Both named ublk attachments refused reads with a corrupt raw payload
+outside the requested sector and returned exact bytes after restoration.
+The focused runtime regression also refused a placement-valid object whose
+digest disagreed with the independent immutable reference. The rebased
+installed build reread the full 32 MiB pattern from both attachments after
+reopen, repeated the corruption check, and exported cleanly. Reads still
+walk the radix map and load and verify the whole chunk.
 
 ### M3: FUSE-to-native VFS on the same canonical member
 
