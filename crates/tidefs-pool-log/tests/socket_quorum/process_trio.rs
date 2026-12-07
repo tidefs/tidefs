@@ -968,3 +968,6 @@ mod write_receipt;
 
 #[path = "process_trio/withdraw.rs"]
 mod withdraw;
+
+#[path = "process_trio/wait_status.rs"]
+mod wait_status;
