@@ -21352,88 +21352,91 @@ mod recovery_integration_tests {
         cleanup(&root);
     }
 
-    /// Verify that open with RecoveryPolicy::ReadOnly does not replay
-    /// uncommitted intent-log entries. A store is built at the low level
-    /// with a committed root plus flushed intent-log entries; then
-    /// ReadOnly open must preserve the pending entries without replay.
     #[test]
     fn recovery_policy_read_only_open_preserves_uncommitted_intents() {
-        use crate::intent_log::{
-            IntentLog, IntentLogConfig, IntentLogEntryKind, IntentLogRootAnchor,
-        };
-        use crate::persistence::persist_state_with_pool;
-        use crate::recovery::initial_state;
-
-        let root = temp_root("readonly-intent-preserve");
-
-        // Phase 1: build a store with a committed root and flushed
-        // intent-log entries using low-level APIs so Drop auto-commit
-        // does not consume the pending entries.
-        {
-            let mut pool =
-                LocalFileSystem::default_development_pool(&root, &test_options(), None, None)
-                    .expect("open development pool");
-
-            // Write a committed root.
-            let mut state = initial_state();
-            state.generation = 2;
-            persist_state_with_pool(
-                &mut pool,
-                &state,
-                default_root_authentication_key().expect("auth key"),
+        use crate::tests::{seed_durable_write_before_replay, INTENT_REPLAY_CRASH_PAYLOAD};
+        let root = TempDir::new().unwrap();
+        seed_durable_write_before_replay(root.path());
+        let image = LocalFileSystem::default_development_device_path(root.path());
+        let devices = std::slice::from_ref(&image);
+        let observe = || {
+            let pool = LocalFileSystem::block_device_pool_with_recovery_policy(
+                root.path(),
+                devices,
+                "tidefs",
+                PoolRedundancyPolicy::default(),
+                None,
+                None,
+                &test_options(),
+                RecoveryPolicy::ReadOnly,
             )
-            .expect("persist state");
-
-            // Create and flush an intent-log entry representing
-            // uncommitted data.
-            let anchor = IntentLogRootAnchor {
-                transaction_id: state.generation,
-                generation: state.generation,
-                manifest_checksum: tidefs_local_object_store::IntegrityDigest64(0),
+            .expect("open independent read-only observer");
+            let raw = pool.raw_primary_store();
+            let keyspace = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
+            let log = IntentLog::load_for_dataset(raw, keyspace.dataset_id()).unwrap();
+            let [entry] = log.pending_entries() else {
+                panic!("expected one persisted write intent")
             };
-            let mut log = IntentLog::with_config(IntentLogConfig {
-                max_batch_entries: 1,
-                ..IntentLogConfig::default()
-            });
-            log.append(
-                pool.raw_primary_store_mut(),
-                IntentLogEntryKind::PressureFallback,
-                anchor,
-                1, // timestamp_ns
+            let IntentLogEntryKind::SyncWriteRange {
+                inode_id,
+                offset,
+                length,
+                payload_digest,
+                ..
+            } = &entry.entry_kind
+            else {
+                panic!("expected a sync write")
+            };
+            assert_eq!(
+                (*offset, *length, *payload_digest),
+                (
+                    0,
+                    INTENT_REPLAY_CRASH_PAYLOAD.len() as u64,
+                    tidefs_local_object_store::checksum64(INTENT_REPLAY_CRASH_PAYLOAD)
+                )
+            );
+            let read = |key| raw.get(key).unwrap().expect("missing intent object");
+            let payload = read(keyspace.intent_log_data(entry.entry_id));
+            assert_eq!(payload, INTENT_REPLAY_CRASH_PAYLOAD);
+            (
+                *inode_id,
+                entry.root_anchor.clone(),
+                read(keyspace.intent_log_head()),
+                read(keyspace.intent_log_entry(entry.entry_id)),
+                payload,
             )
-            .expect("append intent");
-            // append auto-flushes when max_batch_entries is 1.
-            assert!(!log.is_empty(), "intent log should have entries");
-        }
-
-        // Phase 2: open with ReadOnly. Intents must be preserved.
+        };
+        let before = observe();
         {
-            let _fs = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
-                &root,
-                LocalFileSystemOpenConfig {
-                    options: test_options(),
-                    allocator_policy: LocalStorageAllocatorPolicy::default(),
-                    root_authentication_key: default_root_authentication_key().expect("auth key"),
-                    encryption: None,
-                    compression: None,
-                    log_device_device_path: None,
-                    recovery_policy: RecoveryPolicy::ReadOnly,
-                    block_devices: None,
-                },
+            let mut reader = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                root.path(),
+                devices,
+                "tidefs",
+                PoolRedundancyPolicy::default(),
+                test_options(),
+                default_root_authentication_key().unwrap(),
+                RecoveryPolicy::ReadOnly,
             )
-            .expect("ReadOnly open should succeed");
-
-            let pool =
-                LocalFileSystem::default_development_pool(&root, &test_options(), None, None)
-                    .expect("reopen development pool for verification");
-            let intent_log = IntentLog::load(pool.raw_primary_store()).expect("load intent log");
-            assert!(
-                !intent_log.is_empty(),
-                "ReadOnly open must not replay intent-log entries; pending entries should remain"
+            .expect("open the provisioned filesystem without replay");
+            assert_eq!(reader.lookup("/f").unwrap(), before.0);
+            assert_eq!(
+                IntentLogRootAnchor::from_committed_root_summary(
+                    &reader.selected_committed_root_summary().unwrap()
+                ),
+                before.1
+            );
+            assert_eq!(reader.read_file("/f").unwrap(), b"committed baseline");
+            assert_eq!(
+                observe(),
+                before,
+                "opening and reading must preserve the exact intent"
             );
         }
-
-        cleanup(&root);
+        assert_eq!(
+            observe(),
+            before,
+            "closing must not retire or replace the intent"
+        );
     }
     // -- TXG durability fence barrier tests ---------------------------------
 
