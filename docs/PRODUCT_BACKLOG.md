@@ -14,11 +14,17 @@ Work in connected operator flows. Land scoped, tested commits on `master` by nor
 
 ## Operator acceptance
 
-**Taken — release integration agent:** restore the default Nix package
-build. At `0f937126e`, the standalone FUSE daemon compiles an unused second
-copy of `live_owner` and cannot resolve the library's mount-init timeout.
-This covers the daemon binary's module list and package build, not FUSE
-owner behavior or hierarchical mounts.
+The default Nix package at `0f937126e` could not compile the standalone
+FUSE daemon: its second copy of `live_owner` could not resolve the library's
+mount-init timeout. Using the shared module fixed the build. The candidate
+`bfa85dc2f` installed into a fresh Nix profile; its `tidefsctl` (SHA-256
+`24610cce3e366f45955ab40218b54e297ed3fe970da6ba12096b5fe166c19c09`)
+passed the local explicit-member FUSE/ublk VM cuts and corruption refusal.
+Three installed `cluster voter --control-only` processes recovered a majority
+from their existing journals after SIGKILL. A lone former leader could not
+confirm a majority, and an explicit recreate left its image unchanged.
+The focused daemon build also passed after rebasing. This did not test a
+clustered volume attachment or run the cumulative suite on the rebased package.
 
 At `c2309d67b`, the pinned flake built `tidefsUblkRuntime` and the output
 installed into a fresh Nix profile. The installed binary initially could
