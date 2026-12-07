@@ -1291,6 +1291,9 @@ ublk I/O and do not install an inline/TCP payload selector for canonical reads.
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove the now-unused `QuorumOutcome` type from
+`tidefs-witness-set`. The membership epoch result type is out of scope.
+
 Removed the unused witness quorum advisory module. The acknowledgment
 quorum and receipt verification are unchanged.
 
