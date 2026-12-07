@@ -585,6 +585,135 @@ fn status_checks_the_full_binding_of_a_shared_slot() {
 
 #[test]
 #[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn status_distinguishes_relocation_from_rebinding_a_frame_key() {
+    use std::num::NonZeroU64;
+    use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES, MAX_PAYLOAD};
+    use tidefs_local_member::{FreshMember, MemberIdentity, PoolTree, RootSet, LABEL_AREA_BYTES};
+
+    let dir = tempfile::tempdir().unwrap();
+    let id = MemberIdentity {
+        pool: [0xaa; 16],
+        member: [0xbb; 16],
+    };
+    let volume = DatasetId([0xdd; 16]);
+    let block = FRAME_BYTES as u64;
+    let end = LABEL_AREA_BYTES + 12 * block;
+    let one = NonZeroU64::MIN;
+    let two = NonZeroU64::new(2).unwrap();
+    let key = FrameKey {
+        kind: Kind::Metadata,
+        object: ObjectId(*b"TIDE:VOL:MAP:v1\0"),
+        version: 1,
+        ordinal: 0,
+        dataset: volume,
+    };
+    let empty_map = metadata_leaf(4, 0, 72);
+    for (name, conflict) in [("moved", false), ("rebound", true)] {
+        let path = dir.path().join(name);
+        let mut writer = FreshMember::create_new(&path, id, end + LABEL_AREA_BYTES).unwrap();
+        let original = writer.persist_frame(key, &empty_map).unwrap();
+        let mut catalog = metadata_leaf(1, 1, 96);
+        append_volume_row(&mut catalog, volume, block, original);
+        let first = RootSet {
+            catalog: writer
+                .persist_frame(PoolTree::Catalog.key(id.pool, one), &catalog)
+                .unwrap(),
+            lifecycle: writer
+                .persist_frame(
+                    PoolTree::Lifecycle.key(id.pool, one),
+                    &metadata_leaf(3, 0, 16),
+                )
+                .unwrap(),
+            allocator: writer
+                .persist_frame(
+                    PoolTree::Allocator.key(id.pool, one),
+                    &allocator_suffix(LABEL_AREA_BYTES + 4 * block, end),
+                )
+                .unwrap(),
+        };
+        writer.publish_root(first).unwrap();
+
+        let mut map = empty_map.clone();
+        if conflict {
+            // A fully checksummed alternative map of the same version. The
+            // bytes are valid for that volume but are not its retained identity.
+            let data = writer
+                .persist_frame(
+                    FrameKey {
+                        kind: Kind::Data,
+                        object: ObjectId(*b"TIDE:VOL:RAW:v1\0"),
+                        ..key
+                    },
+                    &[0x37; MAX_PAYLOAD],
+                )
+                .unwrap();
+            map = metadata_leaf(4, 1, 72);
+            map.extend_from_slice(&0u64.to_le_bytes());
+            map.extend_from_slice(&data.offset.to_le_bytes());
+            map.extend_from_slice(&data.allocation_generation.get().to_le_bytes());
+            map.extend_from_slice(&data.frame.key.version.to_le_bytes());
+            map.extend_from_slice(&data.frame.payload_len.to_le_bytes());
+            map.extend_from_slice(&1u32.to_le_bytes());
+            map.extend_from_slice(&data.frame.digest);
+        }
+        let moved = writer.persist_frame(key, &map).unwrap();
+        assert_ne!(original.offset, moved.offset);
+        let mut catalog = metadata_leaf(1, 1, 96);
+        append_volume_row(&mut catalog, volume, block, moved);
+        let frontier = LABEL_AREA_BYTES + if conflict { 8 * block } else { 7 * block };
+        let second = RootSet {
+            catalog: writer
+                .persist_frame(PoolTree::Catalog.key(id.pool, two), &catalog)
+                .unwrap(),
+            allocator: writer
+                .persist_frame(
+                    PoolTree::Allocator.key(id.pool, two),
+                    &allocator_suffix(frontier, end),
+                )
+                .unwrap(),
+            ..first
+        };
+        let stamp = writer.publish_root(second).unwrap();
+        drop(writer);
+        let before = fs::read(&path).unwrap();
+        let status = cli(
+            dir.path(),
+            &[
+                "pool",
+                "status",
+                POOL,
+                "--devices",
+                name,
+                "--canonical-member",
+                MEMBER,
+                "--json",
+            ],
+        );
+        if conflict {
+            assert!(
+                !status.status.success() && status.stdout.is_empty(),
+                "{status:?}"
+            );
+            let error = String::from_utf8_lossy(&status.stderr);
+            assert!(
+                error.contains(&format!(
+                    "generation 2 has conflicting contents for frame revision 1 at byte {}",
+                    moved.offset
+                )),
+                "{error}"
+            );
+        } else {
+            assert_eq!(
+                report(status)["root_digest"],
+                blake3::Hash::from_bytes(stamp.digest).to_hex().as_str()
+            );
+        }
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+}
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
 fn offline_dataset_creation_checks_admission_before_takeover() {
     use tidefs_local_member::{
         DatasetId, MemberIdentity, MemberReader, ReadOnlyNamespace, LABEL_AREA_BYTES,
