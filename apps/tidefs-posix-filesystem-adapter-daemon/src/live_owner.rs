@@ -2466,6 +2466,7 @@ fn pool_member_status_json(member: &PoolMemberStatus) -> serde_json::Value {
         "guid": hex_uuid(&member.device_guid),
         "runtime_locator": member.runtime_locator.as_ref().map(|path| path.display().to_string()),
         "presence": if member.present { "Present" } else { "Missing" },
+        "operational_state": member.operational_state.map(|state| format!("{state:?}")),
     })
 }
 
@@ -2510,7 +2511,7 @@ fn pool_status_text(
     }
     for member in &topology.members {
         text.push_str(&format!(
-            "\n  member {}:   {} {} locator={}",
+            "\n  member {}:   {} {} locator={} state={}",
             member.device_index,
             hex_uuid(&member.device_guid),
             if member.present { "Present" } else { "Missing" },
@@ -2518,7 +2519,11 @@ fn pool_status_text(
                 .runtime_locator
                 .as_ref()
                 .map(|path| path.display().to_string())
-                .unwrap_or_else(|| "-".to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            member
+                .operational_state
+                .map(|state| format!("{state:?}"))
+                .unwrap_or_else(|| "-".to_string()),
         ));
     }
     text
@@ -3175,15 +3180,19 @@ mod tests {
             .contains("physical bytes: total=16777216 used=4194304 available=12582912 objects=42"));
         assert!(text.contains("carrier statfs blocks: total=1024 free=768 avail=768"));
         assert!(text.contains("carrier statfs files: total=10 free=9"));
-        assert!(text.contains("member 0:   11111111111111111111111111111111 Missing locator=-"));
+        assert!(text.contains("member 0:   11111111111111111111111111111111 Missing locator=- state=-"));
         assert!(text.contains(
-            "member 1:   22222222222222222222222222222222 Present locator=/dev/tidefs-member-1"
+            "member 1:   22222222222222222222222222222222 Present locator=/dev/tidefs-member-1 state=Online"
         ));
 
         let missing_json = pool_member_status_json(&topology.members[0]);
         assert_eq!(missing_json["runtime_locator"], serde_json::Value::Null);
+        assert_eq!(missing_json["presence"], "Missing");
+        assert_eq!(missing_json["operational_state"], serde_json::Value::Null);
         let present_json = pool_member_status_json(&topology.members[1]);
         assert_eq!(present_json["runtime_locator"], "/dev/tidefs-member-1");
+        assert_eq!(present_json["presence"], "Present");
+        assert_eq!(present_json["operational_state"], "Online");
 
         let value = pool_status_json(&manifest(), Some(&statfs), &physical_capacity, &topology);
         assert_eq!(value["physical_capacity"]["total_bytes"], 16 * 1024 * 1024);
