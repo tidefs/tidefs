@@ -7569,9 +7569,27 @@ impl FuseVfsAdapter {
         for (&ino, snapshot) in &dirty_state_snapshots {
             self.retire_dirty_state_snapshot(ino, snapshot);
         }
-        for ino in dirty_projection_inodes {
-            self.retire_page_cache_mirrors(ino);
-            self.reconcile_writeback_inode_cache(ino);
+        if !dirty_projection_inodes.is_empty() {
+            let mut remaining = HashSet::new();
+            // The reconciliation stripes are still locked. Snapshot remaining
+            // page owners once, without re-reading all resident pages per inode.
+            self.write_page_cache.retire_dirty_inode_mirrors(
+                dirty_projection_inodes.iter().copied(),
+                &mut remaining,
+            );
+            if let Some(cache) = &self.writeback_page_cache {
+                if !Arc::ptr_eq(cache, &self.write_page_cache) {
+                    cache.retire_dirty_inode_mirrors(
+                        dirty_projection_inodes.iter().copied(),
+                        &mut remaining,
+                    );
+                }
+            }
+            for ino in dirty_projection_inodes {
+                if !remaining.contains(&ino) && !self.inode_has_dirty_trackers(ino) {
+                    self.writeback_cache.lock().unwrap().mark_clean(ino);
+                }
+            }
         }
 
         self.writeback_cache_stats.lock().unwrap().record_flush();

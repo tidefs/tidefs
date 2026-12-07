@@ -697,7 +697,6 @@ impl PageCacheInner {
 
     /// Clear dirty flag on all pages for a given inode. Returns count cleared.
     fn clear_dirty_for_inode(&mut self, inode: u64) -> usize {
-        self.reconcile_lifecycle_indexes();
         let dirty_count = self.dirty_page_count_for_inode(inode);
         if dirty_count == 0 {
             return 0;
@@ -1400,7 +1399,25 @@ impl PageCache {
     /// This is useful after a successful fsync to reset writeback
     /// state without evicting the pages.
     pub fn clear_dirty_for_inode(&self, inode: u64) -> usize {
-        self.inner.lock().unwrap().clear_dirty_for_inode(inode)
+        let mut inner = self.inner.lock().unwrap();
+        inner.reconcile_lifecycle_indexes();
+        inner.clear_dirty_for_inode(inode)
+    }
+
+    /// Retire the selected inode mirrors after a shared durability barrier.
+    /// Append the selected inodes still dirty (including active or failed
+    /// writeback) to `remaining` without re-scanning the cache for each inode.
+    pub fn retire_dirty_inode_mirrors(
+        &self,
+        inodes: impl IntoIterator<Item = u64>,
+        remaining: &mut impl Extend<u64>,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.reconcile_lifecycle_indexes();
+        remaining.extend(inodes.into_iter().filter(|&inode| {
+            inner.clear_dirty_for_inode(inode);
+            inner.dirty_page_count_for_inode(inode) != 0
+        }));
     }
 
     /// Invalidate (remove) clean, unpinned, non-writeback pages whose byte
@@ -2900,6 +2917,52 @@ mod tests {
         );
         assert!(cache.lookup(1, 0).is_some());
         assert!(cache.lookup(1, 4096).is_none());
+    }
+
+    #[test]
+    fn retire_dirty_inode_mirrors_preserves_held_and_failed_writeback() {
+        let governor = Governor::new(crate::GovernorConfig {
+            total_budget_bytes: (PAGE_SIZE as u64) * 12,
+            data_cache_fraction: 0.5,
+            meta_cache_fraction: 0.0,
+            dirty_bytes_fraction: 0.5,
+            inode_state_fraction: 0.0,
+            cluster_queues_fraction: 0.0,
+            misc_fraction: 0.0,
+            auto_tune: false,
+        })
+        .unwrap();
+        let cache = PageCache::with_governor(8, PAGE_SIZE, governor.clone());
+        for inode in 1..=4 {
+            cache.insert(inode, 0).unwrap();
+            assert!(cache.mark_dirty(inode, 0));
+        }
+        cache.insert(5, 0).unwrap();
+        assert!(cache.start_writeback(2, 0));
+        assert!(cache.start_writeback(3, 0));
+        assert!(cache.complete_writeback(3, 0, false));
+        // Stale index evidence is still reconciled, including for an inode
+        // that was not selected by the barrier.
+        cache
+            .inner
+            .lock()
+            .unwrap()
+            .record_dirty_page(PageKey {
+                inode: 5,
+                offset: 0,
+            });
+        let mut remaining = BTreeSet::new();
+        cache.retire_dirty_inode_mirrors([1, 2, 3, 6], &mut remaining);
+        assert_eq!(remaining, BTreeSet::from([2, 3]));
+        assert!(!cache.has_dirty_pages_for_inode(1));
+        assert!(cache.lookup(2, 0).unwrap().is_writeback());
+        assert!(cache.lookup(3, 0).unwrap().has_writeback_error());
+        assert!(cache.has_dirty_pages_for_inode(4));
+        assert!(cache.has_dirty_pages_for_inode(5));
+        assert_eq!(
+            governor.category_used(BudgetCategory::DirtyBytes),
+            4 * PAGE_SIZE as u64
+        );
     }
 
     #[test]
