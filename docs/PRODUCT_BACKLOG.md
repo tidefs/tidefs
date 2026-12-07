@@ -1073,6 +1073,24 @@ per measured operation, versus about one for OpenZFS. Both reopened with
 all 32 overwritten pages and a separate guard exact. This is a fixed, short
 workload, not a sustained-reuse test or a power cut.
 
+`3ac4cff7` prepares all changed single-copy raw volume chunks and map nodes
+in one verified Pool batch without weakening the canonical-root barrier.
+For the same workload, the exact landed release binary (SHA-256
+`bf18cd197dbdcd9c473f406b073916b162218d86c42d09e713880345df391cb3`)
+managed 28.4–30.8 durable ops/s (p95 41.1–43.7 ms); paired OpenZFS runs
+managed 570.2–612.5 ops/s (p95 2.26–3.36 ms). TideFS completed 1,800 backing
+flushes per 160 operations, down from 6,440. All four runs reopened with the
+32 overwritten pages and independent guard exact. The two isolated named
+ublk recovery tests passed: the 60th overwrite returned `ENOSPC` at write,
+and the 59th flushed write and guard survived owner `SIGKILL`; two same-size
+pools recovered on the correct disks. The 44 fault-enabled Pool Runtime
+tests passed, including map sharing, snapshot retention, and refusal after
+an unresolved root publication. This does not meet the performance gate:
+TideFS still wrote about 174 MB to the backing member per benchmark run.
+A small overwrite still rewrites its 1 MiB allocation; removing redundant
+barriers alone will not close this gap. Keep per-range data preparation at
+the volume map and exact placement and retirement at the Pool.
+
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
 
 | Origin | Carry-forward work |
