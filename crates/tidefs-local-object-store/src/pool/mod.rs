@@ -1886,6 +1886,16 @@ pub struct PreparedMemberReads {
 }
 
 impl PreparedMemberReads {
+    /// Retain the bounded receipt/offset plan but permit raw space reuse.
+    pub fn park(&mut self) {
+        self.lease.park();
+    }
+
+    /// Reclaim read exclusion only in the same raw generation.
+    pub fn resume(&mut self) -> bool {
+        self.lease.resume()
+    }
+
     /// Execute exact positioned reads and check the same receipt copy again.
     /// Each result stays in request order, including when a record fails.
     pub fn read(self, workers: Option<&rayon::ThreadPool>) -> Option<Vec<Result<Vec<u8>>>> {

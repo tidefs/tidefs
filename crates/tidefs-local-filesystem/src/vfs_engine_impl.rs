@@ -6861,7 +6861,15 @@ impl VfsLocalFileSystem {
         if live.enforce_access_mode && !open_flags_allow_read(live.open_flags) {
             return Err(Errno::EBADF);
         }
-        let result = if live.open_flags & tidefs_posix_semantics::O_DIRECT != 0 {
+        let direct = live.open_flags & tidefs_posix_semantics::O_DIRECT != 0;
+        if direct && self.timestamp_policy == TimestampPolicy::Noatime {
+            if let Some(plan) = self.fs.take_open_read(fh.inode_id, fh.fh_id.0, live.generation, offset, size as usize) {
+                if let Some(bytes) = self.fs.read_admitted_member_plan(plan).map_err(|error| map_errno(&error))? {
+                    return Ok(bytes);
+                }
+            }
+        }
+        let result = if direct {
             self.fs.direct_member_read(fh.inode_id, offset, size as usize)
         } else {
             self.fs.borrow().read_file_range_by_inode(fh.inode_id, offset, size as usize)
@@ -6884,7 +6892,9 @@ impl VfsLocalFileSystem {
                 return Err(errno);
             }
         };
-        if record_access && self.automatic_read_timestamp_admitted() {
+        if record_access && self.timestamp_policy != TimestampPolicy::Noatime
+            && self.automatic_read_timestamp_admitted()
+        {
             let _ = self.fs.borrow_mut().apply_deferred_timestamp_update(
                 fh.inode_id,
                 TimestampUpdate::Read,
@@ -7642,12 +7652,21 @@ impl VfsEngine for VfsLocalFileSystem {
                 .map_err(|e| map_errno(&e))?;
         }
 
-        self.register_file_handle(inode, flags, true)
+        let fh = self.register_file_handle(inode, flags, true)?;
+        if flags & tidefs_posix_semantics::O_DIRECT != 0 && !open_flags_allow_write(flags)
+            && self.timestamp_policy == TimestampPolicy::Noatime
+        {
+            if let Ok(live) = self.validate_file_handle(&fh) {
+                self.fs.park_open_read(inode, fh.fh_id.0, live.generation);
+            }
+        }
+        Ok(fh)
     }
 
     fn release(&self, fh: &EngineFileHandle) -> std::result::Result<(), Errno> {
         // Delegate handle release to the release dispatch module.
         let released = release_dispatch::engine_release(&self.file_handle_table, fh)?;
+        self.fs.discard_open_read(fh.fh_id.0);
 
         if !self.file_handle_table.borrow().contains_inode(released) {
             let should_finalize = self
@@ -7742,8 +7761,7 @@ impl VfsEngine for VfsLocalFileSystem {
             return Ok(data.len() as u32);
         }
 
-        let mut fs = self.fs.borrow_mut();
-        if let Err(err) = fs.write_file_by_inode(fh.inode_id, offset, data) {
+        if let Err(err) = self.fs.write_nonappend_handle(fh.inode_id, offset, data, self.timestamp_policy) {
             let errno = map_errno(&err);
             if errno == Errno::EIO && vfs_op_diagnostics_enabled() {
                 eprintln!(
@@ -7757,13 +7775,6 @@ impl VfsEngine for VfsLocalFileSystem {
                 );
             }
             return Err(errno);
-        }
-        if !data.is_empty() {
-            let _ = fs.apply_deferred_timestamp_update(
-                fh.inode_id,
-                TimestampUpdate::Write,
-                self.timestamp_policy,
-            );
         }
         Ok(data.len() as u32)
     }
@@ -7792,17 +7803,7 @@ impl VfsEngine for VfsLocalFileSystem {
         if self.read_only {
             return Ok(());
         }
-        if datasync {
-            self.fs
-                .borrow_mut()
-                .fdatasync_inode(fh.inode_id, true)
-                .map_err(|e| map_errno(&e))?;
-        } else {
-            self.fs
-                .borrow_mut()
-                .sync_inode(fh.inode_id)
-                .map_err(|e| map_errno(&e))?;
-        }
+        self.fs.sync_open_handle(fh.inode_id, datasync).map_err(|e| map_errno(&e))?;
         self.wait_for_sync_guarantee()?;
         Ok(())
     }

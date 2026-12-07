@@ -825,6 +825,18 @@ pub(crate) struct MemberReadPlan {
 }
 
 impl MemberReadPlan {
+    pub(crate) fn park(&mut self) {
+        self.read.park();
+    }
+
+    pub(crate) fn resume(&mut self) -> bool {
+        self.read.resume()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
     pub(crate) fn prepare(
         reader: &MountedContentReadAuthority<'_>,
         inode_id: InodeId,

@@ -2294,6 +2294,36 @@ impl DerefMut for PoolDatasetOwner {
 /// Pool owner. This spelling names the same object; it is not another owner.
 pub type LocalFileSystem = PoolDatasetOwner;
 
+struct ParkedFileRead {
+    dataset: [u8; 16],
+    inode: InodeId,
+    handle: u64,
+    generation: u64,
+    plan: MemberReadPlan,
+}
+
+/// One guard for the selected dataset. Mutable access withdraws any parked
+/// read before it can change that read's namespace, layout or Pool authority.
+pub struct SharedPoolOwnerGuard<'a> {
+    owner: MutexGuard<'a, PoolDatasetOwner>,
+    parked: &'a Mutex<Option<ParkedFileRead>>,
+}
+
+impl Deref for SharedPoolOwnerGuard<'_> {
+    type Target = PoolDatasetOwner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.owner
+    }
+}
+
+impl DerefMut for SharedPoolOwnerGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.parked.lock().unwrap().take();
+        &mut self.owner
+    }
+}
+
 /// Single in-process owner shared by every carrier attached to one imported
 /// Pool. The mutex contains both the neutral runtime and its mounted
 /// filesystem dataset engine; there is no separately locked filesystem or
@@ -2303,6 +2333,7 @@ pub struct SharedPoolDatasetOwner {
     owner: Arc<Mutex<PoolDatasetOwner>>,
     dataset: [u8; 16],
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
+    parked_file_read: Arc<Mutex<Option<ParkedFileRead>>>,
     attached: bool,
 }
 
@@ -2313,18 +2344,152 @@ impl SharedPoolDatasetOwner {
         Self {
             owner: Arc::new(Mutex::new(owner)),
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
+            parked_file_read: Arc::new(Mutex::new(None)),
             attached: false,
             dataset,
         }
     }
 
-    pub fn borrow(&self) -> MutexGuard<'_, PoolDatasetOwner> {
+    fn lock_selected(&self) -> MutexGuard<'_, PoolDatasetOwner> {
         let mut owner = self
             .owner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         owner.select_attached_filesystem(self.dataset);
         owner
+    }
+
+    pub fn borrow(&self) -> SharedPoolOwnerGuard<'_> {
+        SharedPoolOwnerGuard {
+            owner: self.lock_selected(),
+            parked: &self.parked_file_read,
+        }
+    }
+
+    fn plan_member_read(
+        owner: &PoolDatasetOwner,
+        inode: InodeId,
+        offset: u64,
+        len: usize,
+    ) -> Result<Option<MemberReadPlan>> {
+        let record = owner.inode(inode)?;
+        if record.kind() != NodeKind::File
+            || owner.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
+            || owner.filesystem.dedup_enabled
+            || owner.filesystem.write_buffers.contains_key(&inode)
+            || owner.filesystem.state.corrupted_inodes.contains(&inode)
+        {
+            return Ok(None);
+        }
+        MemberReadPlan::prepare(&owner.mounted_content_reader(), inode, &record, offset, len)
+    }
+
+    // This is a bounded, single-use plan for an already opened direct file.
+    // It parks only locations and authority, not data, and holds no allocation.
+    fn park_open_read(&self, inode: InodeId, handle: u64, generation: u64) {
+        if !self.attached {
+            return;
+        }
+        let owner = self.borrow();
+        let mut slot = self.parked_file_read.lock().unwrap();
+        if slot.is_some() {
+            return;
+        }
+        let Ok(Some(mut plan)) = Self::plan_member_read(&owner, inode, 0, 1024 * 1024) else {
+            return;
+        };
+        plan.park();
+        *slot = Some(ParkedFileRead { dataset: self.dataset, inode, handle, generation, plan });
+    }
+
+    fn discard_open_read(&self, handle: u64) {
+        if self.attached {
+            let mut slot = self.parked_file_read.lock().unwrap();
+            if slot.as_ref().is_some_and(|p| p.dataset == self.dataset && p.handle == handle) {
+                slot.take();
+            }
+        }
+    }
+
+    fn take_open_read(
+        &self,
+        inode: InodeId,
+        handle: u64,
+        generation: u64,
+        offset: u64,
+        len: usize,
+    ) -> Option<MemberReadPlan> {
+        if !self.attached || offset != 0 || !(256 * 1024..=1024 * 1024).contains(&len)
+            || !matches!(self.owner.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+        {
+            return None;
+        }
+        let mut slot = self.parked_file_read.lock().unwrap();
+        let parked = slot.as_ref()?;
+        if parked.dataset != self.dataset || parked.inode != inode || parked.handle != handle
+            || parked.generation != generation || parked.plan.len() != len
+        {
+            return None;
+        }
+        let mut plan = slot.take()?.plan;
+        plan.resume().then_some(plan)
+    }
+
+    // Only the two typed root-file operations below may preserve a parked
+    // child read. The selected engine and content store are dataset scoped.
+    // Alternate roots, admin, reclaim, attach/detach and child writes use
+    // ordinary mutable access and invalidate the slot before they can act.
+    fn root_file_change<T>(&self, f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>) -> Result<T> {
+        let mut owner = self.lock_selected();
+        if self.attached || self.dataset != ROOT_DATASET_ID {
+            self.parked_file_read.lock().unwrap().take();
+        }
+        let result = f(&mut owner);
+        if result.is_err() {
+            self.parked_file_read.lock().unwrap().take();
+        }
+        result
+    }
+
+    fn write_nonappend_handle(
+        &self,
+        inode: InodeId,
+        offset: u64,
+        bytes: &[u8],
+        timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
+    ) -> Result<()> {
+        use tidefs_inode_attributes::timestamp::TimestampUpdate;
+        self.root_file_change(|owner| {
+            owner.write_file_by_inode(inode, offset, bytes)?;
+            if !bytes.is_empty() {
+                let _ = owner.apply_deferred_timestamp_update(inode, TimestampUpdate::Write, timestamp);
+            }
+            Ok(())
+        })
+    }
+
+    fn sync_open_handle(&self, inode: InodeId, datasync: bool) -> Result<()> {
+        self.root_file_change(|owner| {
+            if datasync {
+                owner.fdatasync_inode(inode, true)
+            } else {
+                owner.sync_inode(inode)
+            }
+        })
+    }
+
+    fn read_admitted_member_plan(&self, plan: MemberReadPlan) -> Result<Option<Vec<u8>>> {
+        let workers = self.member_read_workers.get_or_init(|| {
+            let count = std::thread::available_parallelism().ok()?.get().min(2);
+            if count < 2 {
+                return None;
+            }
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(count)
+                .thread_name(|id| format!("tidefs-read-{id}"))
+                .build().ok()
+        });
+        plan.read(workers.as_ref())
     }
 
     pub(crate) fn direct_member_read(
@@ -2338,45 +2503,25 @@ impl SharedPoolDatasetOwner {
         }
         let prepared = {
             let owner = self.borrow();
-            let record = owner.inode(inode_id)?;
-            if record.kind() != NodeKind::File
-                || owner.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
-                || owner.filesystem.dedup_enabled
-                || owner.filesystem.write_buffers.contains_key(&inode_id)
-                || owner.filesystem.state.corrupted_inodes.contains(&inode_id)
-            {
-                return owner.read_file_range_by_inode(inode_id, offset, len);
-            }
-            match MemberReadPlan::prepare(&owner.mounted_content_reader(), inode_id, &record, offset, len)? {
+            match Self::plan_member_read(&owner, inode_id, offset, len)? {
                 Some(plan) => plan,
                 None => return owner.read_file_range_by_inode(inode_id, offset, len),
             }
         };
-        let workers = self.member_read_workers.get_or_init(|| {
-            let count = std::thread::available_parallelism().ok()?.get().min(2);
-            if count < 2 {
-                return None;
-            }
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(count)
-                .thread_name(|id| format!("tidefs-read-{id}"))
-                .build().ok()
-        });
-        let result = prepared.read(workers.as_ref());
-        if let Some(bytes) = result? {
+        if let Some(bytes) = self.read_admitted_member_plan(prepared)? {
             return Ok(bytes);
         }
         self.borrow().read_file_range_by_inode(inode_id, offset, len)
     }
 
     /// Idle services must yield rather than queue behind foreground I/O.
-    pub fn try_borrow_mut(&self) -> Option<MutexGuard<'_, PoolDatasetOwner>> {
+    pub fn try_borrow_mut(&self) -> Option<SharedPoolOwnerGuard<'_>> {
         let mut owner = self.owner.try_lock().ok()?;
         owner.select_attached_filesystem(self.dataset);
-        Some(owner)
+        Some(SharedPoolOwnerGuard { owner, parked: &self.parked_file_read })
     }
 
-    pub fn borrow_mut(&self) -> MutexGuard<'_, PoolDatasetOwner> {
+    pub fn borrow_mut(&self) -> SharedPoolOwnerGuard<'_> {
         self.borrow()
     }
 
@@ -2426,6 +2571,7 @@ impl SharedPoolDatasetOwner {
         Ok(Self {
             owner: Arc::clone(&self.owner),
             member_read_workers: Arc::clone(&self.member_read_workers),
+            parked_file_read: Arc::clone(&self.parked_file_read),
             attached: true,
             dataset,
         })

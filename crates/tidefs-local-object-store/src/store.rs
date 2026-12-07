@@ -639,7 +639,9 @@ pub(crate) struct RawReadLease {
     current_file: File,
     path: PathBuf,
     data_end: u64,
-    in_flight: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
+    expected: u64,
+    held: bool,
 }
 
 pub(crate) struct LeasedRawRecord {
@@ -654,7 +656,28 @@ impl LeasedRawRecord {
 }
 
 impl RawReadLease {
+    const HELD: u64 = 1;
+
+    pub(crate) fn park(&mut self) {
+        if self.held {
+            self.generation.fetch_and(!Self::HELD, Ordering::Release);
+            self.held = false;
+        }
+    }
+
+    pub(crate) fn resume(&mut self) -> bool {
+        debug_assert!(!self.held);
+        self.held = self.generation.compare_exchange(
+            self.expected,
+            self.expected | Self::HELD,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ).is_ok();
+        self.held
+    }
+
     pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
+        assert!(self.held, "raw member read requires a held generation");
         let location = record.location;
         let combined = if crate::is_pool_placement_receipt_key(location.key) {
             LocalObjectStore::try_read_small_raw_receipt(
@@ -695,7 +718,7 @@ impl RawReadLease {
 
 impl Drop for RawReadLease {
     fn drop(&mut self) {
-        self.in_flight.store(false, Ordering::Release);
+        self.park();
     }
 }
 
@@ -850,7 +873,7 @@ pub struct LocalObjectStore {
     raw_span: Option<raw_span::Active>,
     raw_span_transition_uncertain: bool,
     raw_checkpoint_attempt: Option<u64>,
-    raw_read_in_flight: Arc<AtomicBool>,
+    raw_read_generation: Arc<AtomicU64>,
 }
 pub trait ObjectStore {
     type Scan: Iterator<Item = ObjectKey>;
@@ -2654,7 +2677,7 @@ impl LocalObjectStore {
             raw_span: expected_identity.map(|_| active),
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
-            raw_read_in_flight: Arc::new(AtomicBool::new(false)),
+            raw_read_generation: Arc::new(AtomicU64::new(0)),
         };
 
         // Block/regular-file devices persist reclaim authority as named
@@ -3011,7 +3034,7 @@ impl LocalObjectStore {
             raw_span: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
-            raw_read_in_flight: Arc::new(AtomicBool::new(false)),
+            raw_read_generation: Arc::new(AtomicU64::new(0)),
         };
         if let Some(payload) = store.get(physical_lifetime_sequence_high_water_key())? {
             if payload.len() != 8 {
@@ -8512,21 +8535,21 @@ impl LocalObjectStore {
         let Some(capacity) = self.block_device_capacity else {
             return Ok(None);
         };
-        if self.raw_read_in_flight.swap(true, Ordering::AcqRel) {
+        let expected = self.raw_read_generation.load(Ordering::Acquire);
+        if expected & RawReadLease::HELD != 0 {
             return Ok(None);
         }
-        match self.current_file.try_clone() {
-            Ok(current_file) => Ok(Some(RawReadLease {
-                current_file,
-                path: self.root.clone(),
-                data_end: capacity.saturating_sub(POOL_LABEL_SIZE as u64),
-                in_flight: Arc::clone(&self.raw_read_in_flight),
-            })),
-            Err(error) => {
-                self.raw_read_in_flight.store(false, Ordering::Release);
-                Err(io_error("retain raw member read handle", &self.root, error))
-            }
-        }
+        let current_file = self.current_file.try_clone()
+            .map_err(|error| io_error("retain raw member read handle", &self.root, error))?;
+        let mut lease = RawReadLease {
+            current_file,
+            path: self.root.clone(),
+            data_end: capacity.saturating_sub(POOL_LABEL_SIZE as u64),
+            generation: Arc::clone(&self.raw_read_generation),
+            expected,
+            held: false,
+        };
+        Ok(lease.resume().then_some(lease))
     }
 
     pub(crate) fn leased_raw_record(&self, key: ObjectKey) -> Option<LeasedRawRecord> {
@@ -8541,7 +8564,7 @@ impl LocalObjectStore {
     pub(crate) fn raw_online_checkpoint_due(&self) -> bool {
         !self.read_only
             && !self.raw_span_transition_uncertain
-            && !self.raw_read_in_flight.load(Ordering::Acquire)
+            && self.raw_read_generation.load(Ordering::Acquire) & RawReadLease::HELD == 0
             && self.supports_raw_retirement()
             && self.raw_checkpoint_attempt != Some(self.next_sequence)
             && self
@@ -8587,11 +8610,6 @@ impl LocalObjectStore {
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
             return Ok((0, 0));
         };
-        // A detached read has admitted exact offsets from this member. Only
-        // the checkpoint can reassign old PUT spans to a new append window.
-        if self.raw_read_in_flight.load(Ordering::Acquire) {
-            return Ok((0, 0));
-        }
         if self.prepublication_append_start.is_some()
             || self.prepublication_tail_verification_deferred
             || self.dead_object_reclaim_queue_dirty
@@ -8601,6 +8619,17 @@ impl LocalObjectStore {
             return Ok((0, 0));
         }
         if active.has_empty_checkpoint(self.current_offset) {
+            return Ok((0, 0));
+        }
+        // A live lease and a new append window may never overlap. Parked
+        // plans from the predecessor cannot reacquire after the advance.
+        if self.raw_read_generation.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            if state & RawReadLease::HELD != 0 {
+                None
+            } else {
+                state.checked_add(2)
+            }
+        }).is_err() {
             return Ok((0, 0));
         }
         let exact: BTreeSet<_> = protected_exact_locations.iter().copied().collect();
