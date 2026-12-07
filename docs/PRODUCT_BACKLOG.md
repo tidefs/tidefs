@@ -37,12 +37,6 @@ walk and its owner-lock lifetime, plus a mounted read/recovery comparison.
 This does not cover raw reclaim queue publication, named-volume staging, or
 physical space reuse.
 
-**Taken — session five:** reduce live directory lookup and listing cost on
-ordinary local FUSE, preserving lookup identity and directory continuation.
-Scope: local namespace lookup, directory cache/projection and the mounted
-source-tree listing check. This does not cover idle reclaim, writeback, or
-physical space reuse.
-
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
 fresh empty test mount for each backend. Keep the archive and oracle outside
@@ -86,6 +80,12 @@ On the same Linux `7.0.0-44-generic` QA guest, an OpenZFS mirror of two
 Explicit file and directory fsync took another 6.39 s. Three readbacks
 across two orderly imports verified every path and file hash. This is one
 reference run, not a paired comparison or a power-cut check.
+
+A Linux FUSE listing trial used a 17,314-path source subtree plus a separate
+12,000-entry directory with long names. A directory cursor cache preserved
+entries after rename, rewind, and reopen, but its matched median listing time
+was 16.7 ms versus 16.3 ms without it. It was not shipped. The full source-tree
+performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
@@ -186,7 +186,7 @@ Each row names a concrete concern to check against current `master` before doing
 | #2693 | Document actual per-file fsync, directory fsync and explicit pool barriers; do not promise Linux syncfs dispatch on plain FUSE. |
 | #2695 | Preserve warm data pages across read-only opens on the exclusive local noatime mount |
 | #2697 | Remove per-file close serialization without losing mounted write errors or durability |
-| #2703 | Project local inode attributes from one lookup on the ordinary mount |
+| #2703 | Ordinary mounted `getattr` now resolves the inode once before projecting live allocation. The Linux FUSE check preserved sparse block counts, a beyond-EOF reservation, hard-link identity, rename and bytes across clean export and reopen. No throughput gain is claimed. |
 | #2716 | Commit and reopen mounted trees whose authenticated transaction manifest exceeds one object |
 | #2720 | Raise the default mounted inode limit above a Linux source tree |
 | #2721 | Restore writable FUSE recovery and fsync after losing an unsynced symlink. Crash/reopen and new durable symlink verified on f90087c6; retain those checks in the combined run. |
