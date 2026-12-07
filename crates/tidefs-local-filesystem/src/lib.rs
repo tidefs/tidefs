@@ -4880,85 +4880,371 @@ impl PoolDatasetOwner {
         check_crash_hook(CrashInjectionPoint::RecoveryBeforeRootSelect);
         let unpublished = store.is_unpublished();
         let missing_root = dataset_path == "root" && !store.dataset_catalog().contains("root");
-        let (mut state, mounted_dataset_id, pending_replicated_repair_reconciliations) =
-            if unpublished || missing_root {
-                if dataset_path != "root" {
-                    return Err(FileSystemError::CorruptState {
-                        reason: "named filesystem dataset is absent from an unpublished Pool",
-                    });
-                }
-                if !recovery_policy.allows_any_mutation() {
-                    return Err(FileSystemError::CorruptState {
-                        reason: "read-only open requires an existing canonical filesystem root",
-                    });
-                }
-                if !unpublished {
-                    // Do not publish a root with a different key over a catalog
-                    // whose filesystem roots are already authenticated.
-                    for (_, id, kind, _, _, _) in store.dataset_catalog().list_all() {
-                        if kind == DatasetType::Filesystem {
-                            let bytes = store.load_dataset_root(id, DatasetRootKind::Filesystem)?;
-                            validate_root_authentication_record(
-                                &decode_root_commit(&bytes)?,
-                                root_authentication_key,
-                            )?;
-                        }
+        let (state, mounted_dataset_id, pending_replicated_repair_reconciliations) = if unpublished
+            || missing_root
+        {
+            if dataset_path != "root" {
+                return Err(FileSystemError::CorruptState {
+                    reason: "named filesystem dataset is absent from an unpublished Pool",
+                });
+            }
+            if !recovery_policy.allows_any_mutation() {
+                return Err(FileSystemError::CorruptState {
+                    reason: "read-only open requires an existing canonical filesystem root",
+                });
+            }
+            if !unpublished {
+                // Do not publish a root with a different key over a catalog
+                // whose filesystem roots are already authenticated.
+                for (_, id, kind, _, _, _) in store.dataset_catalog().list_all() {
+                    if kind == DatasetType::Filesystem {
+                        let bytes = store.load_dataset_root(id, DatasetRootKind::Filesystem)?;
+                        validate_root_authentication_record(
+                            &decode_root_commit(&bytes)?,
+                            root_authentication_key,
+                        )?;
                     }
                 }
-                let state = initial_state();
-                let signed = prepare_state_with_pool_at_transaction(
-                    store.pool_mut(),
-                    &state,
-                    state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID),
-                    root_authentication_key,
-                )?;
-                let root_bytes = encode_root_commit(&signed);
-                store.create_dataset_with_root(
-                    "root",
-                    tidefs_pool_runtime::ROOT_DATASET_ID,
-                    DatasetType::Filesystem,
-                    Vec::new(),
-                    DatasetFlags::NONE,
-                    SyncGuarantee::default(),
-                    signed.generation,
-                    &root_bytes,
-                )?;
-                (state, tidefs_pool_runtime::ROOT_DATASET_ID, Vec::new())
-            } else {
-                let dataset_id =
-                    store
-                        .dataset_catalog()
-                        .mount_lookup(dataset_path)
-                        .map_err(|_| FileSystemError::CorruptState {
-                            reason:
-                                "selected filesystem dataset is absent from the canonical catalog",
-                        })?;
-                let Some((_path, _parent, dataset_type, _txg, _flags, lifecycle_state)) =
-                    store.dataset_catalog().get_by_id(&dataset_id)
-                else {
-                    return Err(FileSystemError::CorruptState {
-                        reason: "mounted dataset id is absent from the canonical catalog",
-                    });
-                };
-                if dataset_type != DatasetType::Filesystem {
-                    return Err(FileSystemError::CorruptState {
-                        reason: "mounted dataset typed root is not a filesystem",
-                    });
-                }
-                if lifecycle_state.to_u8() != 0 {
-                    return Err(FileSystemError::CorruptState {
-                        reason: "mounted filesystem dataset is not active",
-                    });
-                }
-                let (state, _root, pending_repair) =
+            }
+            let state = initial_state();
+            let signed = prepare_state_with_pool_at_transaction(
+                store.pool_mut(),
+                &state,
+                state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID),
+                root_authentication_key,
+            )?;
+            let root_bytes = encode_root_commit(&signed);
+            store.create_dataset_with_root(
+                "root",
+                tidefs_pool_runtime::ROOT_DATASET_ID,
+                DatasetType::Filesystem,
+                Vec::new(),
+                DatasetFlags::NONE,
+                SyncGuarantee::default(),
+                signed.generation,
+                &root_bytes,
+            )?;
+            (state, tidefs_pool_runtime::ROOT_DATASET_ID, Vec::new())
+        } else {
+            let dataset_id = store
+                .dataset_catalog()
+                .mount_lookup(dataset_path)
+                .map_err(|_| FileSystemError::CorruptState {
+                    reason: "selected filesystem dataset is absent from the canonical catalog",
+                })?;
+            let Some((_path, _parent, dataset_type, _txg, _flags, lifecycle_state)) =
+                store.dataset_catalog().get_by_id(&dataset_id)
+            else {
+                return Err(FileSystemError::CorruptState {
+                    reason: "mounted dataset id is absent from the canonical catalog",
+                });
+            };
+            if dataset_type != DatasetType::Filesystem {
+                return Err(FileSystemError::CorruptState {
+                    reason: "mounted dataset typed root is not a filesystem",
+                });
+            }
+            if lifecycle_state.to_u8() != 0 {
+                return Err(FileSystemError::CorruptState {
+                    reason: "mounted filesystem dataset is not active",
+                });
+            }
+            let (state, _root, pending_repair) =
                 recover_canonical_committed_state_for_dataset_admitting_pending_replicated_repair(
                     &mut store,
                     dataset_id,
                     root_authentication_key,
                     recovery_policy,
                 )?;
-                (state, dataset_id, pending_repair)
-            };
+            (state, dataset_id, pending_repair)
+        };
+        let (filesystem, recovered_generation, pending_device_removal_recovery) =
+            Self::assemble_filesystem_engine(
+                &mut store,
+                &root_path,
+                dataset_path,
+                mounted_dataset_id,
+                state,
+                allocator_policy,
+                root_authentication_key,
+                key_for_struct,
+                log_device_device_path.as_deref(),
+                recovery_policy,
+                !pending_replicated_repair_reconciliations.is_empty(),
+            )?;
+        let mut fs = Self {
+            store,
+            filesystem,
+            idle_reclaim: false,
+            mounted_reclaim_cursor: None,
+            idle_reclaim_error: None,
+        };
+
+        if !pending_replicated_repair_reconciliations.is_empty() {
+            fs.reconcile_pending_replicated_repairs_before_owner(
+                pending_replicated_repair_reconciliations,
+            )?;
+            fs.rebuild_capacity_authority_from_committed_content()?;
+        }
+
+        if fs.store.pool().pending_device_removal_path()?.is_some() {
+            if !recovery_policy.allows_any_mutation() {
+                return Err(FileSystemError::CorruptState {
+                    reason: "read-only mount refuses pending device removal recovery",
+                });
+            }
+            let resumed = fs.resume_pending_mounted_device_removal()?.ok_or(
+                FileSystemError::CorruptState {
+                    reason: "pending device removal marker disappeared during mounted recovery",
+                },
+            )?;
+            if !resumed.complete || resumed.objects_failed > 0 {
+                return Err(FileSystemError::CorruptState {
+                    reason: "pending device removal evacuation remains incomplete",
+                });
+            }
+        }
+
+        if pending_device_removal_recovery {
+            fs.rebuild_capacity_authority_from_committed_content()?;
+        }
+
+        // Replay BLAKE3-verified namespace intent-log segments recorded by
+        // the mutation intent log (tidefs-intent-log). This complements the
+        // data-path intent log replay already performed by
+        // load_latest_committed_state. If no segments exist, replay is a no-op.
+        if recovery_policy.allows_replay() {
+            let intent_log_dir = root_path.join("intent_log");
+            let applied_txg = recovered_generation;
+            let vfs = crate::vfs_engine_impl::VfsLocalFileSystem::new(fs);
+            let mut replay_engine = tidefs_recovery_loop::replay::ReplayEngine::new(applied_txg);
+            match replay_engine.replay_intent_log(&intent_log_dir, &vfs) {
+                Ok(outcome) => {
+                    if let tidefs_recovery_loop::replay::ReplayOutcome::ReplayComplete {
+                        replayed,
+                        skipped,
+                    } = outcome
+                    {
+                        if replayed > 0 {
+                            eprintln!(
+                                "intent replay: replayed {replayed} namespace intent record(s), skipped {skipped}"
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!(
+                        "warning: intent replay failed: {e}; continuing without namespace intent replay"
+                    );
+                }
+            }
+            fs = vfs.into_inner();
+        }
+
+        // Register the root dataset in the domain registry for clone-family
+        // space accounting. Each dataset gets its own domain; clones inherit
+        // their origin's domain via inherit_domain.
+        {
+            let root_domain = SpaceDomainId(1);
+            let counters = fs.filesystem.state.space_accounting.domain_counters();
+            match fs
+                .filesystem
+                .domain_registry
+                .create_domain(root_domain, counters)
+            {
+                Ok(()) => {
+                    fs.filesystem.state.space_accounting.set_domain(root_domain);
+                }
+                Err(e) => {
+                    eprintln!("warning: failed to create root space domain: {e:?}, using NONE");
+                    fs.filesystem
+                        .state
+                        .space_accounting
+                        .set_domain(SpaceDomainId::NONE);
+                }
+            }
+        }
+
+        // Build the background scheduler, register all services, and start
+        // the runtime thread. The runtime drives BackgroundOrphanReclamation
+        // and BackgroundScrubber under per-tick budget without blocking mount.
+        if recovery_policy.allows_any_mutation() {
+            let mut scheduler = BackgroundScheduler::new(ServiceBudget::DEFAULT_TICK);
+
+            let orphan_reclamation = BackgroundOrphanReclamation::new(
+                Arc::clone(&fs.orphan_index),
+                Arc::clone(&fs.pending_orphan_deletions),
+            );
+            scheduler.register(Box::new(orphan_reclamation));
+
+            // Online extent-map defragmentation runs at BestEffort priority
+            // (mapped from JobKind::Defrag). It never starves critical,
+            // latency-sensitive, or throughput-priority lanes.
+            #[cfg(feature = "data-policy")]
+            if let Some(ref em_shared) = fs.extent_maps_shared {
+                let defrag_store = FilesystemExtentMapStore::new(Arc::clone(em_shared));
+                let defrag_svc = OnlineDefragService::new(
+                    JobId(200),
+                    Box::new(defrag_store),
+                    4096, // min_extent_size: 4 KiB
+                )
+                .with_stats_sink(Arc::clone(
+                    fs.online_defrag_stats
+                        .as_ref()
+                        .expect("mounted defrag statistics"),
+                ));
+                let _ = scheduler.register_incremental_job("online-defrag", defrag_svc);
+            }
+
+            let scrub_interval_secs = options.background_scrub_interval_secs;
+            if scrub_interval_secs > 0 {
+                // Shared flag: background scrubber sets it when corruption is
+                // detected, and tick_background_services Duty 3 consumes it to
+                // trigger repair scheduling and dispatch.
+                let corruption_flag = Arc::new(AtomicBool::new(false));
+                fs.scrub_corruption_detected = Some(Arc::clone(&corruption_flag));
+                let scrubber = BackgroundScrubber::new(
+                    background_scrub_pool_config,
+                    background_scrub_pool_properties,
+                    options,
+                    root_authentication_key,
+                    DatasetId::from_bytes(fs.mounted_dataset_id),
+                    Duration::from_secs(scrub_interval_secs),
+                    corruption_flag,
+                );
+                scheduler.register(Box::new(scrubber));
+            }
+
+            fs.background_scheduler = Some(BackgroundSchedulerRuntime::start(
+                scheduler,
+                Duration::from_secs(1),
+            ));
+        }
+
+        // Mount-time repair is intentionally not run during open (#6317).
+        // Create/import/mount/remount recovery is committed-root selection
+        // plus intent-log replay under policy (load_latest_committed_state and
+        // CommitGroupRecovery) -- that is the single authority. Repair (scrub
+        // -> schedule -> dispatch) runs only
+        // through background services or explicit operator invocation, not
+        // as automatic mount-time mutation.
+        if recovery_policy.allows_repair_writeback() {
+            eprintln!(
+                "recovery: mount-time repair skipped; repair runs through background services only"
+            );
+        }
+        // Load persisted feature flags from the object store (Phase 3).
+        // A missing record means no features. A present non-current or
+        // unresolved record is corrupt and must not silently disable gates.
+        if let Some(bytes) = fs
+            .store
+            .pool()
+            .primary_store()
+            .get(fs.object_keyspace().feature_flags_roots())?
+        {
+            let roots = decode_feature_flags_root_record(&bytes)?;
+            if !roots.is_empty() {
+                fs.filesystem.feature_flags =
+                    tidefs_dataset_feature_flags::FeatureFlags::load(fs.store.pool(), &roots)
+                        .map_err(map_feature_flags_load_error)?;
+            }
+        }
+
+        // Gate mount: refuse if dataset features are incompatible with this
+        // tidefs version. Unknown incompat features are a hard gate; unknown
+        // ro_compat features force read-only but allow mount.
+        let supported = SupportedFeaturesV1::current();
+        match fs
+            .filesystem
+            .feature_flags
+            .check_upgrade_gate(supported.as_slice())
+        {
+            tidefs_dataset_feature_flags::MountCheckResult::Refused { .. } => {
+                return Err(FileSystemError::CorruptState {
+                    reason: "dataset feature flags refused mount: unknown incompat features",
+                });
+            }
+            tidefs_dataset_feature_flags::MountCheckResult::ReadOnly { .. } => {
+                eprintln!("warning: dataset mounted read-only due to unknown ro_compat features");
+            }
+            tidefs_dataset_feature_flags::MountCheckResult::ReadWrite => {}
+        }
+
+        #[cfg(not(feature = "data-policy"))]
+        {
+            if feature_flags_select_data_policy(&fs.filesystem.feature_flags) {
+                return Err(FileSystemError::Unsupported {
+                    operation: "mount filesystem with persisted data-policy feature flags",
+                    reason: "compression and dedup feature flags require the data-policy feature",
+                });
+            }
+            if properties_select_compression(fs.pool_properties()) {
+                return Err(FileSystemError::Unsupported {
+                    operation: "mount filesystem with persisted compression policy",
+                    reason: "compression properties require the data-policy feature",
+                });
+            }
+        }
+
+        #[cfg(feature = "data-policy")]
+        {
+            // Priority: lz4 > zstd > off. Only one algorithm is active at a
+            // time and governs mounted-filesystem content writes.
+            let (policy, source) = fs.resolve_effective_compression_policy()?;
+            fs.content_compression_policy = policy;
+            fs.compression_policy_source = source;
+            fs.filesystem.state.content_compression_policy = fs.content_compression_policy.clone();
+
+            // Resolve per-dataset dedup policy from persisted feature flags.
+            let dedup_name =
+                tidefs_types_dataset_feature_flags_core::FeatureName::from_str("org.tidefs:dedup")
+                    .expect("org.tidefs:dedup is a valid FeatureName");
+            if fs.filesystem.feature_flags.is_enabled(&dedup_name) {
+                fs.dedup_enabled = true;
+            }
+        }
+
+        // Gate mount: refuse if lifecycle forbids (DESTROYING, TOMBSTONE, or poisoned).
+        // This is the canonical mount-time lifecycle check that makes Phases 1-6
+        // of the dataset lifecycle state machine have runtime effect.
+        if let Err(_e) = fs.lifecycle.check_mount("") {
+            return Err(FileSystemError::CorruptState {
+                reason: "dataset lifecycle refused mount",
+            });
+        }
+        // Mount-time orphan cleanup: synchronously reconcile every orphan
+        // (nlink==0 after unclean shutdown) before accepting I/O. Exact
+        // content keys are queued through strict Pool authority and made
+        // durable before the cleanup root; no raw content scan participates.
+        // BackgroundOrphanReclamation handles incremental runtime orphans.
+        if recovery_policy.allows_any_mutation() {
+            fs.reconcile_zero_link_orphans();
+            let cleanup = fs.cleanup_orphans()?;
+            if !cleanup.is_idle() {
+                fs.do_commit()?;
+                fs.store.pool_mut().sync_all()?;
+            }
+        }
+
+        Ok(fs)
+    }
+
+    // Build one filesystem projection from authenticated state using the
+    // already-open Pool. This does not open a second Pool or import lock.
+    #[allow(clippy::too_many_arguments)]
+    fn assemble_filesystem_engine(
+        store: &mut PoolRuntime,
+        root_path: &Path,
+        dataset_path: &str,
+        mounted_dataset_id: DatasetId,
+        mut state: FileSystemState,
+        allocator_policy: LocalStorageAllocatorPolicy,
+        root_authentication_key: RootAuthenticationKey,
+        key_for_struct: Option<StoreEncryptionKey>,
+        log_device_device_path: Option<&Path>,
+        recovery_policy: RecoveryPolicy,
+        pending_replicated_repair_recovery: bool,
+    ) -> Result<(FilesystemDatasetEngine, u64, bool)> {
         let mounted_quota_bytes =
             mounted_space_quota_from_catalog(store.dataset_catalog(), dataset_path)?;
         let open_recovery = MountedOpenRecoveryAuthority::raw_only_for_dataset(
@@ -4997,7 +5283,7 @@ impl PoolDatasetOwner {
         // handled by load_latest_committed_state above).
         let mut intent_log = open_recovery.load_operational_intent_log()?;
         // Wire the log device into the intent log for future writes.
-        if let Some(ref log_device_path) = log_device_device_path {
+        if let Some(log_device_path) = log_device_device_path {
             intent_log.open_log_device(log_device_path)?;
         }
 
@@ -5043,8 +5329,6 @@ impl PoolDatasetOwner {
             open_recovery.has_device_replacement_predecessor_resume();
         let pending_device_lifecycle_recovery =
             pending_device_removal_recovery || pending_device_replacement_recovery;
-        let pending_replicated_repair_recovery =
-            !pending_replicated_repair_reconciliations.is_empty();
         let dataset_capacity = {
             let block_size = StatfsResult::DEFAULT_BLOCK_SIZE as u32;
             let root_reserve_bytes = 0; // no root reserve in local-filesystem policy
@@ -5188,7 +5472,7 @@ impl PoolDatasetOwner {
             }
         }
 
-        let pool_uuid = pool_uuid_from_path(&root_path);
+        let pool_uuid = pool_uuid_from_path(root_path);
         let dataset_mount_id = allocate_local_dataset_mount_id(pool_uuid);
 
         // Share extent maps with the background online-defrag service.
@@ -5218,350 +5502,104 @@ impl PoolDatasetOwner {
             allocator
         };
 
-        let mut fs = Self {
-            store,
-            idle_reclaim: false,
-            mounted_reclaim_cursor: None,
-            idle_reclaim_error: None,
-            filesystem: FilesystemDatasetEngine {
-                #[cfg(feature = "quorum-write")]
-                quorum_store: None,
-                state,
-                allocator_policy,
-                extent_allocator,
-                root_authentication_key,
-                encryption_key: key_for_struct,
-                dedup_index: RefCell::new(DedupIndex::new()),
-                dedup_enabled: false,
-                inode_cache: RefCell::new(InodeCache::new(InodeCachePolicy::default())),
-                auto_commit: true,
-                uncommitted_mutation_count: 0,
-                max_uncommitted_mutations: DEFAULT_MAX_UNCOMMITTED_MUTATIONS,
-                in_transaction: false,
-                prepared_inode_reservation_end,
-                prepared_inode_live_floor: prepared_inode_reservation_end,
-                mutation_requires_reopen: false,
-                replicated_repair_retry_only: false,
-                pending_snapshot_root_rewrites: BTreeMap::new(),
-                mutation_delta: None,
-                mutation_recorded_commit_group_write: false,
-                domain_registry: SpaceDomainRegistry::new(),
-                state_before_transaction: None,
-                write_admission: LocalWriteAdmission::new(Default::default())?,
-                pending_permits: BTreeMap::new(),
-                dirty_set: DirtySet::default(),
-                intent_log,
-                ack_receipts: LocalAckReceiptLedger::new(),
-                intent_log_buffer: None,
-                commit_group: CommitGroupStateMachine::with_starting_commit_group(
-                    CommitGroupConfig::default(),
-                    TxnGroupId(generation),
-                ),
-                #[cfg(feature = "policy-observation")]
-                obligation_ledger: Box::new(ObligationLedger::new(
-                    allocator_policy.content_capacity_bytes / content_chunk_size() as u64,
-                )),
-                #[cfg(feature = "policy-observation")]
-                budget_domain: BudgetDomain::new(
-                    BudgetDomainId::from_str("default"),
-                    "default".into(),
-                    allocator_policy.content_capacity_bytes,
-                    ReserveClass::Rebuild,
-                    allocator_policy.content_capacity_bytes / 10,
-                    allocator_policy.content_capacity_bytes / 5,
-                ),
-                auto_compaction_waste_threshold: DEFAULT_AUTO_COMPACTION_WASTE_THRESHOLD,
-                orphan_index: Arc::new(Mutex::new(orphan_index_inner)),
-                lifecycle,
-                #[cfg(feature = "data-policy")]
-                compression_policy_source: CompressionPolicySource::Default,
-                feature_flags: FeatureFlags::new(),
-                content_compression_policy: ContentCompressionPolicy::default(),
-                pending_orphan_deletions: Arc::new(Mutex::new(Vec::new())),
-                #[cfg(feature = "data-policy")]
-                extent_maps_shared: Some(extent_maps_shared), // Arc::clone of state.extent_maps
-                #[cfg(feature = "data-policy")]
-                online_defrag_stats: Some(Arc::clone(&online_defrag_stats)),
-                background_scheduler: None,
-                #[cfg(feature = "distributed-repair")]
-                scrub_repair_schedule: None,
-                scrub_corruption_detected: None,
-                reclaim_queue: Arc::new(Mutex::new(reclaim_queue_inner)),
-                deferred_rewrite_trims: Vec::new(),
-                total_reclaim_drains: 0,
-                total_reclaim_entries_drained: 0,
-                page_cache: RefCell::new(PageCache::with_default_page_size()),
-                dirty_page_tracker: RefCell::new(DirtyPageTracker::new()),
-                page_reclaim_stats: RefCell::new(page_cache::reclaim::ReclaimStats::default()),
-                writeback_range_tracker: Arc::new(Mutex::new(
-                    crate::dirty_page_tracker::DirtyPageTracker::new(),
-                )),
-                lock_tracker: RefCell::new(LockTracker::new()),
-                dataset_mount_id,
-                write_buffers: BTreeMap::new(),
-                buffered_write_base_records: BTreeMap::new(),
-                authenticated_content_allocation_cache:
-                    AuthenticatedContentAllocationCache::default(),
-                write_buffer_config: WriteBufferConfig::default(),
-                pool_uuid,
-                fsync_stats: FsyncStats::default(),
-                sync_gate: SyncGate::with_durable_commit_group(CommitGroupId(recovered_generation)),
-                recovery_policy,
-                dataset_capacity,
-                mounted_dataset_id: *mounted_dataset_id.as_bytes(),
-                mounted_dataset_path: dataset_path.to_string(),
-                quota_hierarchy: None,
-                quota_parent_map: HashMap::new(),
-                #[cfg(feature = "replication-io")]
-                placement_epoch: None,
-                #[cfg(feature = "data-policy")]
-                cleanup_engine: None,
-            },
-        };
-
-        if !pending_replicated_repair_reconciliations.is_empty() {
-            fs.reconcile_pending_replicated_repairs_before_owner(
-                pending_replicated_repair_reconciliations,
-            )?;
-            fs.rebuild_capacity_authority_from_committed_content()?;
-        }
-
-        if fs.store.pool().pending_device_removal_path()?.is_some() {
-            if !recovery_policy.allows_any_mutation() {
-                return Err(FileSystemError::CorruptState {
-                    reason: "read-only mount refuses pending device removal recovery",
-                });
-            }
-            let resumed = fs.resume_pending_mounted_device_removal()?.ok_or(
-                FileSystemError::CorruptState {
-                    reason: "pending device removal marker disappeared during mounted recovery",
-                },
-            )?;
-            if !resumed.complete || resumed.objects_failed > 0 {
-                return Err(FileSystemError::CorruptState {
-                    reason: "pending device removal evacuation remains incomplete",
-                });
-            }
-        }
-
-        if pending_device_removal_recovery {
-            fs.rebuild_capacity_authority_from_committed_content()?;
-        }
-
-        // Replay BLAKE3-verified namespace intent-log segments recorded by
-        // the mutation intent log (tidefs-intent-log). This complements the
-        // data-path intent log replay already performed by
-        // load_latest_committed_state. If no segments exist, replay is a no-op.
-        if recovery_policy.allows_replay() {
-            let intent_log_dir = root_path.join("intent_log");
-            let applied_txg = recovered_generation;
-            let vfs = crate::vfs_engine_impl::VfsLocalFileSystem::new(fs);
-            let mut replay_engine = tidefs_recovery_loop::replay::ReplayEngine::new(applied_txg);
-            match replay_engine.replay_intent_log(&intent_log_dir, &vfs) {
-                Ok(outcome) => {
-                    if let tidefs_recovery_loop::replay::ReplayOutcome::ReplayComplete {
-                        replayed,
-                        skipped,
-                    } = outcome
-                    {
-                        if replayed > 0 {
-                            eprintln!(
-                                "intent replay: replayed {replayed} namespace intent record(s), skipped {skipped}"
-                            );
-                        }
-                    }
-                }
-                Err(e) => {
-                    eprintln!(
-                        "warning: intent replay failed: {e}; continuing without namespace intent replay"
-                    );
-                }
-            }
-            fs = vfs.into_inner();
-        }
-
-        // Register the root dataset in the domain registry for clone-family
-        // space accounting. Each dataset gets its own domain; clones inherit
-        // their origin's domain via inherit_domain.
-        {
-            let root_domain = SpaceDomainId(1);
-            let counters = fs.filesystem.state.space_accounting.domain_counters();
-            match fs
-                .filesystem
-                .domain_registry
-                .create_domain(root_domain, counters)
-            {
-                Ok(()) => {
-                    fs.filesystem.state.space_accounting.set_domain(root_domain);
-                }
-                Err(e) => {
-                    eprintln!("warning: failed to create root space domain: {e:?}, using NONE");
-                    fs.filesystem
-                        .state
-                        .space_accounting
-                        .set_domain(SpaceDomainId::NONE);
-                }
-            }
-        }
-
-        // Build the background scheduler, register all services, and start
-        // the runtime thread. The runtime drives BackgroundOrphanReclamation
-        // and BackgroundScrubber under per-tick budget without blocking mount.
-        if recovery_policy.allows_any_mutation() {
-            let mut scheduler = BackgroundScheduler::new(ServiceBudget::DEFAULT_TICK);
-
-            let orphan_reclamation = BackgroundOrphanReclamation::new(
-                Arc::clone(&fs.orphan_index),
-                Arc::clone(&fs.pending_orphan_deletions),
-            );
-            scheduler.register(Box::new(orphan_reclamation));
-
-            // Online extent-map defragmentation runs at BestEffort priority
-            // (mapped from JobKind::Defrag). It never starves critical,
-            // latency-sensitive, or throughput-priority lanes.
+        let filesystem = FilesystemDatasetEngine {
+            #[cfg(feature = "quorum-write")]
+            quorum_store: None,
+            state,
+            allocator_policy,
+            extent_allocator,
+            root_authentication_key,
+            encryption_key: key_for_struct,
+            dedup_index: RefCell::new(DedupIndex::new()),
+            dedup_enabled: false,
+            inode_cache: RefCell::new(InodeCache::new(InodeCachePolicy::default())),
+            auto_commit: true,
+            uncommitted_mutation_count: 0,
+            max_uncommitted_mutations: DEFAULT_MAX_UNCOMMITTED_MUTATIONS,
+            in_transaction: false,
+            prepared_inode_reservation_end,
+            prepared_inode_live_floor: prepared_inode_reservation_end,
+            mutation_requires_reopen: false,
+            replicated_repair_retry_only: false,
+            pending_snapshot_root_rewrites: BTreeMap::new(),
+            mutation_delta: None,
+            mutation_recorded_commit_group_write: false,
+            domain_registry: SpaceDomainRegistry::new(),
+            state_before_transaction: None,
+            write_admission: LocalWriteAdmission::new(Default::default())?,
+            pending_permits: BTreeMap::new(),
+            dirty_set: DirtySet::default(),
+            intent_log,
+            ack_receipts: LocalAckReceiptLedger::new(),
+            intent_log_buffer: None,
+            commit_group: CommitGroupStateMachine::with_starting_commit_group(
+                CommitGroupConfig::default(),
+                TxnGroupId(generation),
+            ),
+            #[cfg(feature = "policy-observation")]
+            obligation_ledger: Box::new(ObligationLedger::new(
+                allocator_policy.content_capacity_bytes / content_chunk_size() as u64,
+            )),
+            #[cfg(feature = "policy-observation")]
+            budget_domain: BudgetDomain::new(
+                BudgetDomainId::from_str("default"),
+                "default".into(),
+                allocator_policy.content_capacity_bytes,
+                ReserveClass::Rebuild,
+                allocator_policy.content_capacity_bytes / 10,
+                allocator_policy.content_capacity_bytes / 5,
+            ),
+            auto_compaction_waste_threshold: DEFAULT_AUTO_COMPACTION_WASTE_THRESHOLD,
+            orphan_index: Arc::new(Mutex::new(orphan_index_inner)),
+            lifecycle,
             #[cfg(feature = "data-policy")]
-            if let Some(ref em_shared) = fs.extent_maps_shared {
-                let defrag_store = FilesystemExtentMapStore::new(Arc::clone(em_shared));
-                let defrag_svc = OnlineDefragService::new(
-                    JobId(200),
-                    Box::new(defrag_store),
-                    4096, // min_extent_size: 4 KiB
-                )
-                .with_stats_sink(Arc::clone(&online_defrag_stats));
-                let _ = scheduler.register_incremental_job("online-defrag", defrag_svc);
-            }
-
-            let scrub_interval_secs = options.background_scrub_interval_secs;
-            if scrub_interval_secs > 0 {
-                // Shared flag: background scrubber sets it when corruption is
-                // detected, and tick_background_services Duty 3 consumes it to
-                // trigger repair scheduling and dispatch.
-                let corruption_flag = Arc::new(AtomicBool::new(false));
-                fs.scrub_corruption_detected = Some(Arc::clone(&corruption_flag));
-                let scrubber = BackgroundScrubber::new(
-                    background_scrub_pool_config,
-                    background_scrub_pool_properties,
-                    options,
-                    root_authentication_key,
-                    DatasetId::from_bytes(fs.mounted_dataset_id),
-                    Duration::from_secs(scrub_interval_secs),
-                    corruption_flag,
-                );
-                scheduler.register(Box::new(scrubber));
-            }
-
-            fs.background_scheduler = Some(BackgroundSchedulerRuntime::start(
-                scheduler,
-                Duration::from_secs(1),
-            ));
-        }
-
-        // Mount-time repair is intentionally not run during open (#6317).
-        // Create/import/mount/remount recovery is committed-root selection
-        // plus intent-log replay under policy (load_latest_committed_state and
-        // CommitGroupRecovery) -- that is the single authority. Repair (scrub
-        // -> schedule -> dispatch) runs only
-        // through background services or explicit operator invocation, not
-        // as automatic mount-time mutation.
-        if recovery_policy.allows_repair_writeback() {
-            eprintln!(
-                "recovery: mount-time repair skipped; repair runs through background services only"
-            );
-        }
-        // Load persisted feature flags from the object store (Phase 3).
-        // A missing record means no features. A present non-current or
-        // unresolved record is corrupt and must not silently disable gates.
-        if let Some(bytes) = fs
-            .store
-            .pool()
-            .primary_store()
-            .get(fs.object_keyspace().feature_flags_roots())?
-        {
-            let roots = decode_feature_flags_root_record(&bytes)?;
-            if !roots.is_empty() {
-                fs.filesystem.feature_flags =
-                    tidefs_dataset_feature_flags::FeatureFlags::load(fs.store.pool(), &roots)
-                        .map_err(map_feature_flags_load_error)?;
-            }
-        }
-
-        // Gate mount: refuse if dataset features are incompatible with this
-        // tidefs version. Unknown incompat features are a hard gate; unknown
-        // ro_compat features force read-only but allow mount.
-        let supported = SupportedFeaturesV1::current();
-        match fs
-            .filesystem
-            .feature_flags
-            .check_upgrade_gate(supported.as_slice())
-        {
-            tidefs_dataset_feature_flags::MountCheckResult::Refused { .. } => {
-                return Err(FileSystemError::CorruptState {
-                    reason: "dataset feature flags refused mount: unknown incompat features",
-                });
-            }
-            tidefs_dataset_feature_flags::MountCheckResult::ReadOnly { .. } => {
-                eprintln!("warning: dataset mounted read-only due to unknown ro_compat features");
-            }
-            tidefs_dataset_feature_flags::MountCheckResult::ReadWrite => {}
-        }
-
-        #[cfg(not(feature = "data-policy"))]
-        {
-            if feature_flags_select_data_policy(&fs.filesystem.feature_flags) {
-                return Err(FileSystemError::Unsupported {
-                    operation: "mount filesystem with persisted data-policy feature flags",
-                    reason: "compression and dedup feature flags require the data-policy feature",
-                });
-            }
-            if properties_select_compression(fs.pool_properties()) {
-                return Err(FileSystemError::Unsupported {
-                    operation: "mount filesystem with persisted compression policy",
-                    reason: "compression properties require the data-policy feature",
-                });
-            }
-        }
-
-        #[cfg(feature = "data-policy")]
-        {
-            // Priority: lz4 > zstd > off. Only one algorithm is active at a
-            // time and governs mounted-filesystem content writes.
-            let (policy, source) = fs.resolve_effective_compression_policy()?;
-            fs.content_compression_policy = policy;
-            fs.compression_policy_source = source;
-            fs.filesystem.state.content_compression_policy = fs.content_compression_policy.clone();
-
-            // Resolve per-dataset dedup policy from persisted feature flags.
-            let dedup_name =
-                tidefs_types_dataset_feature_flags_core::FeatureName::from_str("org.tidefs:dedup")
-                    .expect("org.tidefs:dedup is a valid FeatureName");
-            if fs.filesystem.feature_flags.is_enabled(&dedup_name) {
-                fs.dedup_enabled = true;
-            }
-        }
-
-        // Gate mount: refuse if lifecycle forbids (DESTROYING, TOMBSTONE, or poisoned).
-        // This is the canonical mount-time lifecycle check that makes Phases 1-6
-        // of the dataset lifecycle state machine have runtime effect.
-        if let Err(_e) = fs.lifecycle.check_mount("") {
-            return Err(FileSystemError::CorruptState {
-                reason: "dataset lifecycle refused mount",
-            });
-        }
-        // Mount-time orphan cleanup: synchronously reconcile every orphan
-        // (nlink==0 after unclean shutdown) before accepting I/O. Exact
-        // content keys are queued through strict Pool authority and made
-        // durable before the cleanup root; no raw content scan participates.
-        // BackgroundOrphanReclamation handles incremental runtime orphans.
-        if recovery_policy.allows_any_mutation() {
-            fs.reconcile_zero_link_orphans();
-            let cleanup = fs.cleanup_orphans()?;
-            if !cleanup.is_idle() {
-                fs.do_commit()?;
-                fs.store.pool_mut().sync_all()?;
-            }
-        }
-
-        Ok(fs)
+            compression_policy_source: CompressionPolicySource::Default,
+            feature_flags: FeatureFlags::new(),
+            content_compression_policy: ContentCompressionPolicy::default(),
+            pending_orphan_deletions: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(feature = "data-policy")]
+            extent_maps_shared: Some(extent_maps_shared), // Arc::clone of state.extent_maps
+            #[cfg(feature = "data-policy")]
+            online_defrag_stats: Some(online_defrag_stats),
+            background_scheduler: None,
+            #[cfg(feature = "distributed-repair")]
+            scrub_repair_schedule: None,
+            scrub_corruption_detected: None,
+            reclaim_queue: Arc::new(Mutex::new(reclaim_queue_inner)),
+            deferred_rewrite_trims: Vec::new(),
+            total_reclaim_drains: 0,
+            total_reclaim_entries_drained: 0,
+            page_cache: RefCell::new(PageCache::with_default_page_size()),
+            dirty_page_tracker: RefCell::new(DirtyPageTracker::new()),
+            page_reclaim_stats: RefCell::new(page_cache::reclaim::ReclaimStats::default()),
+            writeback_range_tracker: Arc::new(Mutex::new(
+                crate::dirty_page_tracker::DirtyPageTracker::new(),
+            )),
+            lock_tracker: RefCell::new(LockTracker::new()),
+            dataset_mount_id,
+            write_buffers: BTreeMap::new(),
+            buffered_write_base_records: BTreeMap::new(),
+            authenticated_content_allocation_cache: AuthenticatedContentAllocationCache::default(),
+            write_buffer_config: WriteBufferConfig::default(),
+            pool_uuid,
+            fsync_stats: FsyncStats::default(),
+            sync_gate: SyncGate::with_durable_commit_group(CommitGroupId(recovered_generation)),
+            recovery_policy,
+            dataset_capacity,
+            mounted_dataset_id: *mounted_dataset_id.as_bytes(),
+            mounted_dataset_path: dataset_path.to_string(),
+            quota_hierarchy: None,
+            quota_parent_map: HashMap::new(),
+            #[cfg(feature = "replication-io")]
+            placement_epoch: None,
+            #[cfg(feature = "data-policy")]
+            cleanup_engine: None,
+        };
+        Ok((
+            filesystem,
+            recovered_generation,
+            pending_device_removal_recovery,
+        ))
     }
 
     pub fn open_with_capacity(
