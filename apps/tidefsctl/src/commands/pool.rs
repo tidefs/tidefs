@@ -1928,7 +1928,8 @@ fn handle_pool_destroy(
         live_args,
     );
 
-    match tidefs_pool_import::pool_destroy(&devices, zero_superblock) {
+    let lock_dir = PathBuf::from("/run/tidefs/import");
+    match tidefs_pool_import::pool_destroy(&devices, &lock_dir, zero_superblock) {
         Ok(()) => {
             if json {
                 let out = serde_json::json!({

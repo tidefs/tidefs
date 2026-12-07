@@ -14,6 +14,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use rustix::fs::{flock, FlockOperation};
 use serde::{Deserialize, Serialize};
 
 use tidefs_local_object_store::device_layout::decode_device_layout_v1;
@@ -344,11 +345,11 @@ impl PoolImportOwner {
 
     /// Export this owner's pool and release its import exclusion.
     pub fn export(self) -> Result<(), ImportError> {
-        if self.read_only {
-            release_import_lock(&self.lock_dir, &self.imported.config.pool_uuid)
-        } else {
-            pool_export(&self.device_paths, &self.lock_dir, false)
+        let pool_uuid = self.imported.config.pool_uuid;
+        if !self.read_only {
+            export_pool_labels(&self.device_paths, pool_uuid, false)?;
         }
+        release_import_lock(&self.lock_dir, &pool_uuid)
     }
 }
 
@@ -535,26 +536,107 @@ fn stale_import_lock_pid_at(lock_path: &Path) -> Result<Option<u32>, ImportError
             msg: format!("import lock owner PID {pid} is outside the Linux process-id range"),
         });
     }
-    if Path::new(&format!("/proc/{pid}")).exists() {
-        Ok(None)
-    } else {
-        Ok(Some(pid))
+    match Path::new(&format!("/proc/{pid}")).try_exists() {
+        Ok(true) => Ok(None),
+        Ok(false) => {
+            // Without a visible procfs, an absent path does not prove death.
+            fs::metadata("/proc/self")
+                .map_err(|error| import_lock_error(lock_path, "verify procfs is visible", error))?;
+            Ok(Some(pid))
+        }
+        Err(error) => Err(import_lock_error(
+            lock_path,
+            "check import lock owner",
+            error,
+        )),
     }
 }
 // ---------------------------------------------------------------------------
 // pool_export — public entry point
 // ---------------------------------------------------------------------------
 
-fn release_import_lock(lock_dir: &Path, pool_uuid: &[u8; 16]) -> Result<(), ImportError> {
-    let lock_path = lock_dir.join(hex_uuid(pool_uuid));
-    match fs::remove_file(&lock_path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(ImportError::Io {
-            device_path: Some(lock_path),
-            msg: format!("remove import lock: {err}"),
-        }),
+fn import_lock_error(path: &Path, operation: &str, error: impl std::fmt::Display) -> ImportError {
+    ImportError::Io {
+        device_path: Some(path.to_path_buf()),
+        msg: format!("{operation}: {error}"),
     }
+}
+
+/// Serialize short PID-record changes, not mounted I/O or label writes. Lock
+/// the directory inode (never replaced by releasing one Pool's PID record), so
+/// two processes checking a stale record cannot remove a new owner's record.
+fn lock_import_directory(lock_dir: &Path) -> Result<File, ImportError> {
+    fs::create_dir_all(lock_dir)
+        .map_err(|error| import_lock_error(lock_dir, "create import lock directory", error))?;
+    let directory = File::open(lock_dir)
+        .map_err(|error| import_lock_error(lock_dir, "open import lock directory", error))?;
+    flock(&directory, FlockOperation::LockExclusive)
+        .map_err(|error| import_lock_error(lock_dir, "lock import directory", error))?;
+    Ok(directory)
+}
+
+fn acquire_import_lock(lock_path: &Path, pool_uuid: [u8; 16]) -> Result<(), ImportError> {
+    let directory = lock_path.parent().expect("import lock path has a parent");
+    let _admission = lock_import_directory(directory)?;
+    if stale_import_lock_pid_at(lock_path)?.is_some() {
+        fs::remove_file(lock_path)
+            .map_err(|error| import_lock_error(lock_path, "remove stale import lock", error))?;
+    }
+    let mut record = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(lock_path)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                ImportError::AlreadyImported { pool_uuid }
+            } else {
+                import_lock_error(lock_path, "create import lock", error)
+            }
+        })?;
+    if let Err(error) = writeln!(record, "{}", std::process::id()) {
+        drop(record);
+        fs::remove_file(lock_path).map_err(|cleanup| {
+            import_lock_error(lock_path, "remove incomplete import lock", cleanup)
+        })?;
+        return Err(import_lock_error(
+            lock_path,
+            "write import lock owner PID",
+            error,
+        ));
+    }
+    Ok(())
+}
+
+fn release_import_lock(lock_dir: &Path, pool_uuid: &[u8; 16]) -> Result<(), ImportError> {
+    let _admission = lock_import_directory(lock_dir)?;
+    let lock_path = lock_dir.join(hex_uuid(pool_uuid));
+    fs::remove_file(&lock_path)
+        .map_err(|error| import_lock_error(&lock_path, "release import lock", error))
+}
+
+fn with_offline_pool_authority(
+    device_paths: &[PathBuf],
+    lock_dir: &Path,
+    operation: impl FnOnce([u8; 16]) -> Result<(), ImportError>,
+) -> Result<(), ImportError> {
+    let entries = tidefs_pool_scan::scan_labels(device_paths)
+        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
+        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
+    let pool_uuid = config.pool_uuid;
+    acquire_import_lock(&lock_dir.join(hex_uuid(&pool_uuid)), pool_uuid)?;
+    let result = operation(pool_uuid);
+    let release = release_import_lock(lock_dir, &pool_uuid);
+    result.and(release)
+}
+
+fn require_pool_identity(config: &PoolConfig, expected: [u8; 16]) -> Result<(), ImportError> {
+    if config.pool_uuid != expected {
+        return Err(ImportError::Assembly {
+            msg: format!("devices no longer identify Pool {}", hex_uuid(&expected)),
+        });
+    }
+    Ok(())
 }
 
 fn rollback_export_labels(devices: &mut [DeviceHandle], prior_labels: &[(u32, u64, Vec<u8>)]) {
@@ -586,19 +668,32 @@ struct ExportLabelUpdate {
 /// safe to move or re-import.
 ///
 /// When `force` is true, the export proceeds even if the labels already
-/// show Exported state (idempotent re-export).
+/// show Exported state (idempotent re-export). Neither mode can take over a
+/// live import; a mounted caller must close its carrier through its owner.
 pub fn pool_export(
     device_paths: &[PathBuf],
     lock_dir: &Path,
     force: bool,
 ) -> Result<(), ImportError> {
+    with_offline_pool_authority(device_paths, lock_dir, |pool_uuid| {
+        export_pool_labels(device_paths, pool_uuid, force)
+    })
+}
+
+fn export_pool_labels(
+    device_paths: &[PathBuf],
+    pool_uuid: [u8; 16],
+    force: bool,
+) -> Result<(), ImportError> {
     let label_offsets = tidefs_pool_scan::select_label_copy_offsets(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
-    // 1. Scan and assemble the pool config.
+    // Refresh label selection while holding authority for this exact Pool.
     let entries = tidefs_pool_scan::scan_labels(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
+
+    require_pool_identity(&config, pool_uuid)?;
 
     // 2. Open devices for read/write.
     let mut devices: Vec<DeviceHandle> = Vec::new();
@@ -714,8 +809,7 @@ pub fn pool_export(
         }
     }
 
-    // 5. Remove the import lock file only after durable label verification.
-    release_import_lock(lock_dir, &config.pool_uuid)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -727,13 +821,29 @@ pub fn pool_export(
 /// When `zero_superblock` is true, the label area on each device is also
 /// zeroed after the tombstone label is written, preventing accidental
 /// re-import.  After a successful destroy the pool cannot be imported again.
-pub fn pool_destroy(device_paths: &[PathBuf], zero_superblock: bool) -> Result<(), ImportError> {
+pub fn pool_destroy(
+    device_paths: &[PathBuf],
+    lock_dir: &Path,
+    zero_superblock: bool,
+) -> Result<(), ImportError> {
+    with_offline_pool_authority(device_paths, lock_dir, |pool_uuid| {
+        destroy_pool_labels(device_paths, pool_uuid, zero_superblock)
+    })
+}
+
+fn destroy_pool_labels(
+    device_paths: &[PathBuf],
+    pool_uuid: [u8; 16],
+    zero_superblock: bool,
+) -> Result<(), ImportError> {
     let label_offsets = tidefs_pool_scan::select_label_copy_offsets(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let entries = tidefs_pool_scan::scan_labels(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
+
+    require_pool_identity(&config, pool_uuid)?;
 
     let mut devices: Vec<PreparedDestroyDevice> = Vec::new();
     let leaves = collect_leaves(&config.device_tree);
@@ -2013,50 +2123,7 @@ impl PoolImport {
     /// cannot be opened exclusively, another importer has claimed this
     /// pool.
     fn acquire_import_lock(&self) -> Result<(), ImportError> {
-        // Ensure the lock directory exists.
-        if let Some(parent) = self.lock_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| ImportError::Io {
-                device_path: None,
-                msg: format!("create lock dir: {e}"),
-            })?;
-        }
-
-        // Try to create the lock file exclusively.
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&self.lock_path)
-        {
-            Ok(mut lock_file) => {
-                // Write current PID so stale-lock detection works across crashes.
-                let pid = std::process::id();
-                let _ = writeln!(lock_file, "{pid}");
-                Ok(())
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // Lock file exists. Check whether the owning process is still alive.
-                if self.is_lock_stale() {
-                    // Stale lock left by a crashed process: remove and retry.
-                    let _ = fs::remove_file(&self.lock_path);
-                    return self.acquire_import_lock();
-                }
-                Err(ImportError::AlreadyImported {
-                    pool_uuid: self.pool_config.pool_uuid,
-                })
-            }
-            Err(e) => Err(ImportError::Io {
-                device_path: Some(self.lock_path.clone()),
-                msg: format!("acquire lock: {e}"),
-            }),
-        }
-    }
-
-    /// Return true when the lock file exists but the owning process is dead.
-    fn is_lock_stale(&self) -> bool {
-        stale_import_lock_pid_at(&self.lock_path)
-            .ok()
-            .flatten()
-            .is_some()
+        acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid)
     }
 
     // ------------------------------------------------------------------
