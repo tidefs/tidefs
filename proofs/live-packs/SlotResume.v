@@ -26,3 +26,18 @@ Set Printing Width 1000000.
 Redirect "slot_resume" Eval vm_compute in (concat " && " (map nm checks)).
 Definition and_expr := concat " && " (map (fun c=>match c with Valid=>"valid"|Complete=>"complete" end) installation_checks).
 Redirect "slot_install" Eval vm_compute in and_expr.
+
+(* Below the guest ABI, only exact whole-operation NoSpace may offer a mark.
+   IOERR alone loses the distinction between space and integrity failure;
+   a pressure signal never changes the guest reply or replays its request. *)
+Inductive storage := Committed | OutOfSpace | OtherError.
+Definition pressure_cause r := match r with OutOfSpace=>true|_=>false end.
+Definition offer r mark := pressure_cause r && mark.
+Definition failed r := match r with Committed=>false|_=>true end.
+Theorem offer_exact r mark : offer r mark=true <-> r=OutOfSpace /\ mark=true.
+Proof. destruct r, mark; simpl; intuition discriminate. Qed.
+Theorem guest_error_is_not_a_reclaim_request : failed OutOfSpace=failed OtherError /\ offer OutOfSpace true <> offer OtherError true.
+Proof. split;discriminate || reflexivity. Qed.
+Definition cause_pattern r := match r with Committed=>"Ok(_)" | OutOfSpace=>"Err(Error::NoSpace)" | OtherError=>"Err(_)" end.
+Definition cause_rust := concat " | " (map cause_pattern (filter pressure_cause [Committed;OutOfSpace;OtherError])).
+Redirect "pressure_cause" Eval vm_compute in ("matches!(result, " ++ cause_rust ++ ")").

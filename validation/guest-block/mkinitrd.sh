@@ -2,12 +2,16 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 # Write to stdout; the optional uncompressed modules are in dependency order.
 set -eu
-[ "$#" -ge 1 ] || { echo "usage: $0 ARM64_STATIC_BUSYBOX [MODULE.ko ...] > initrd.gz" >&2; exit 2; }
+[ "$#" -ge 1 ] || { echo "usage: $0 STATIC_BUSYBOX [MODULE.ko ...] > initrd.gz" >&2; exit 2; }
 here=$(dirname "$0"); bb=$1; shift
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root/bin" "$root/sys" "$root/dev" "$root/mod"
 cp "$here/init" "$root/init"; cp "$bb" "$root/bin/busybox"
+if [ -n "${TIDEFS_TEST_GUEST_RECLAIM:-}" ]; then
+    cp "$TIDEFS_TEST_GUEST_RECLAIM" "$root/bin/reclaim"
+    chmod +x "$root/bin/reclaim"
+fi
 chmod +x "$root/init" "$root/bin/busybox"
 for cmd in sh mount sleep basename readlink sha256sum cat insmod; do ln -s busybox "$root/bin/$cmd"; done
 printf 'set -e\n' >"$root/load-virtio"

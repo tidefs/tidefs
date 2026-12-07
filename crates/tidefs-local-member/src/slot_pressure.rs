@@ -430,22 +430,73 @@ impl AttachedVolume {
         expectation: impl Into<RootExpectation>,
         admit: impl FnOnce(u64) -> Result<S, Error>,
     ) -> Result<(Owner, S, Option<ReclaimWorker>), Error> {
-        let (mut v, (geometry, worker)) = Self::open_using(
+        Self::open_scheduled_reserved(path, identity, id, expectation, admit, Ok)
+    }
+    pub fn open_scheduled_reserved<S, T>(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        expectation: impl Into<RootExpectation>,
+        admit: impl FnOnce(u64) -> Result<S, Error>,
+        reserve: impl FnOnce(S) -> Result<T, Error>,
+    ) -> Result<(Owner, T, Option<ReclaimWorker>), Error> {
+        Self::schedule_using(
             path,
             identity,
             id,
             expectation,
             |_| Ok(()),
+            admit,
+            reserve,
+            JoinedMember::new,
+        )
+    }
+    pub fn open_scheduled_reserved_with_file_port<S, T>(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        root: RootStamp,
+        port: Box<dyn crate::FileJoinPort>,
+        admit: impl FnOnce(u64) -> Result<S, Error>,
+        reserve: impl FnOnce(S) -> Result<T, Error>,
+    ) -> Result<(Owner, T, Option<ReclaimWorker>), Error> {
+        Self::schedule_using(
+            path,
+            identity,
+            id,
+            root.generation.get(),
+            |stamp| root.confirm_exact(stamp),
+            admit,
+            reserve,
+            |w| JoinedMember::with_port(w, port),
+        )
+    }
+    fn schedule_using<S, T>(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        expectation: impl Into<RootExpectation>,
+        check_root: impl FnOnce(RootStamp) -> Result<(), Error>,
+        admit: impl FnOnce(u64) -> Result<S, Error>,
+        reserve: impl FnOnce(S) -> Result<T, Error>,
+        join: impl FnOnce(crate::FreshMember) -> Result<JoinedMember, Error>,
+    ) -> Result<(Owner, T, Option<ReclaimWorker>), Error> {
+        let (mut v, (geometry, worker)) = Self::open_using(
+            path,
+            identity,
+            id,
+            expectation,
+            check_root,
             |n, f| Ok((admit(n)?, f)),
             |(g, f): (S, MemberFormat)| {
                 Ok((
-                    g,
+                    reserve(g)?,
                     f.supports_reuse()
                         .then(ReclaimWorker::reserve)
                         .transpose()?,
                 ))
             },
-            JoinedMember::new,
+            join,
         )?;
         if let Some(w) = &worker {
             w.arm(&mut v.owner);

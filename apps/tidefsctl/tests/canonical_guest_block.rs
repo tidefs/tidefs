@@ -76,7 +76,7 @@ fn expect_no_socket(
     );
 }
 #[test]
-#[ignore = "requires fresh ublk capture, QEMU, and the ARM64 virtio-blk driver probe in isolated Linux"]
+#[ignore = "requires fresh ublk capture, QEMU, and the virtio-blk driver probe in isolated Linux"]
 fn fresh_ublk_cut_reopens_on_the_guest_driver() {
     let input = |key| PathBuf::from(std::env::var_os(key).expect(key));
     let member = input("TIDEFS_TEST_CUT_IMAGE");
@@ -206,7 +206,7 @@ fn fresh_ublk_cut_reopens_on_the_guest_driver() {
 }
 
 #[test]
-#[ignore = "requires fresh ublk capture, QEMU, and disposable ARM64 guest kernel/initrd"]
+#[ignore = "requires fresh ublk capture, QEMU, and disposable guest kernel/initrd"]
 fn completed_guest_write_survives_backend_kill_without_guest_flush() {
     use std::os::unix::process::ExitStatusExt;
     use tidefs_local_member::ReadOnlyVolume;
@@ -358,35 +358,10 @@ fn completed_guest_write_survives_backend_kill_without_guest_flush() {
     let log = dir.path().join("serial.log");
     let stdout = fs::File::create(&log).unwrap();
     let stderr = stdout.try_clone().unwrap();
-    let mut qemu = Command::new("qemu-system-aarch64");
-    qemu.args(["-nodefaults", "-no-user-config", "-no-reboot"])
-        .args([
-            "-machine",
-            "virt,accel=tcg,memory-backend=ram",
-            "-cpu",
-            "max",
-            "-smp",
-            "1",
-            "-m",
-            "256M",
-        ])
-        .args(["-object", "memory-backend-memfd,id=ram,size=256M,share=on"])
-        .args([
-            "-display", "none", "-monitor", "none", "-serial", "stdio", "-nic", "none",
-        ])
-        .arg("-kernel")
-        .arg(input("TIDEFS_TEST_GUEST_KERNEL"))
-        .arg("-initrd")
-        .arg(input("TIDEFS_TEST_GUEST_INITRD"));
-    let cmdline=format!("console=ttyAMA0 rdinit=/init panic=-1 loglevel=3 tidefs_probe=cut-writer tidefs_serial={serial} tidefs_source={source}");
-    qemu.arg("-append")
-        .arg(cmdline)
-        .arg("-chardev")
-        .arg(format!("socket,id=tide,path={}", socket.display()))
-        .args([
-            "-device",
-            "vhost-user-blk-pci,chardev=tide,num-queues=1,queue-size=128,disable-legacy=on",
-        ]);
+    let mut qemu = guest_vmm(
+        &socket,
+        &format!("tidefs_probe=cut-writer tidefs_serial={serial} tidefs_source={source}"),
+    );
     let mut guest = Server(
         qemu.stdin(Stdio::null())
             .stdout(stdout)
@@ -518,3 +493,17 @@ fn completed_guest_write_survives_backend_kill_without_guest_flush() {
     println!("Pinned host ublk recovered guest generation {next} and reopened its own acknowledged generation {}",disk.stamp().generation);
     println!("Guest direct OUT acknowledged without a flush; killed writer and recovered generation {} SHA256 {digest}",recovered.generation);
 }
+
+fn guest_vmm(socket: &Path, cmdline: &str) -> Command {
+    let mut c = Command::new(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../validation/guest-block/run-vmm.sh"),
+    );
+    c.arg(std::env::var_os("TIDEFS_TEST_GUEST_KERNEL").expect("guest kernel"))
+        .arg(std::env::var_os("TIDEFS_TEST_GUEST_INITRD").expect("guest initrd"))
+        .arg(socket)
+        .arg(cmdline);
+    c
+}
+
+#[path = "canonical_guest_block/reclaim.rs"]
+mod reclaim;

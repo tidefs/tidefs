@@ -30,3 +30,4 @@ check existing_capture crates/tidefs-local-member/src/existing_capture.in
 check new_capture crates/tidefs-local-member/src/new_capture.in
 check capture_instance apps/tidefsctl/src/commands/capture_instance.in
 check capture_generation crates/tidefs-local-member/src/capture_generation.in
+check pressure_cause crates/tidefs-local-member/src/pressure_cause.in

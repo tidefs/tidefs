@@ -20,13 +20,7 @@ fi
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 rc=0
-timeout -k 5 90 qemu-system-aarch64 -nodefaults -no-user-config -no-reboot \
-    -machine virt,accel=tcg,memory-backend=ram -cpu max -smp 1 -m 256M \
-    -object memory-backend-memfd,id=ram,size=256M,share=on \
-    -display none -monitor none -serial stdio -nic none \
-    -kernel "$kernel" -initrd "$initrd" -append 'console=ttyAMA0 rdinit=/init panic=-1 loglevel=3' \
-    -chardev "socket,id=tide,path=$socket" \
-    -device vhost-user-blk-pci,chardev=tide,num-queues=1,queue-size=128,disable-legacy=on \
+timeout -k 5 90 "$(dirname "$0")/run-vmm.sh" "$kernel" "$initrd" "$socket" '' \
     >"$log" 2>&1 || rc=$?
 cat "$log"
 [ "$rc" = 0 ] || exit "$rc"
