@@ -132,6 +132,13 @@ traces request dispatch, the shared Pool lock, CPU work, member I/O and
 publication. It proposes bounded concurrent preparation and I/O without
 weakening durability. No concurrency implementation is claimed.
 
+**Taken — local FUSE independent execution (snajpagent):** isolate exact
+read work from the ordinary mount's serial request/owner path and add bounded
+parallel preparation of immutable file bytes where work is independent. The
+first gates are progress of an unrelated read with a blocked writer and exact
+mounted file bytes after ordered publication. This does not claim mmap
+semantics, cross-close grouping, Pool receipt admission, or raw allocator work.
+
 The pinned xfstests `generic/002` hard-link row passed on ext4 and an
 installed FUSE candidate, with the independent link observer. The FUSE
 `generic/001` copy chain on `b21d30ab` was interrupted by a 360 s timeout;
