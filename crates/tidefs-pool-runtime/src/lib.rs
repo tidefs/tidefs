@@ -1005,28 +1005,7 @@ impl PoolRuntime {
             self.stage_immutable_dependencies(&encoded_updates)?;
             self.publish_root(next)?;
         } else {
-            // With fixed-width member rows, preparing dependencies changes
-            // the frontiers, not the size of the canonical encoding.
-            next.member_next_records = self.pool.raw_member_next_records();
-            let len = encode_pool_root(&next).len();
-            let mut started = false;
-            let result = self.pool.put_canonical_root_with_dependencies(
-                &encoded_updates,
-                len,
-                &mut started,
-                |frontiers| {
-                    next.member_next_records = frontiers;
-                    encode_pool_root(&next)
-                },
-            );
-            if let Err(error) = result {
-                if !started {
-                    return Err(error.into());
-                }
-                self.publication_requires_reopen = true;
-                return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
-            }
-            self.finish_root_publication(next, len)?;
+            self.publish_root_with_required_dependencies(next, &encoded_updates)?;
         }
         self.pending_metadata = None;
         Ok(())
@@ -1396,12 +1375,32 @@ impl PoolRuntime {
             snapshot_generation,
             map_root: captured_root.map_root,
         };
-        self.publish_dataset_root(
-            current.dataset_id,
-            DatasetRootKind::Volume,
-            restored_root.generation,
-            &encode_volume_root(&restored_root),
-        )?;
+        let bytes = encode_volume_root(&restored_root);
+        if self.root.replicated_volume.is_none()
+            && self.external_mutation_deadline.is_none()
+            && self.pool.redundancy_policy() == (PoolRedundancyPolicy::Replicated { copies: 1 })
+            && !self.root.member_next_records.is_empty()
+        {
+            // The snapshot already retains the entire map. Only this fixed-size
+            // semantic root is required to publish the restore, not its payload.
+            let reference = make_dataset_root_ref(
+                current.dataset_id,
+                DatasetRootKind::Volume,
+                restored_root.generation,
+                &bytes,
+            );
+            let mut next = self.root.clone();
+            next.generation = next_generation(next.generation)?;
+            next.dataset_roots.insert(current.dataset_id, reference);
+            self.publish_root_with_required_dependencies(next, &[(reference.object_key, &bytes)])?;
+        } else {
+            self.publish_dataset_root(
+                current.dataset_id,
+                DatasetRootKind::Volume,
+                restored_root.generation,
+                &bytes,
+            )?;
+        }
 
         Ok(VolumeSnapshotRestoreResult {
             snapshot: volume_snapshot_summary(
@@ -2120,6 +2119,35 @@ impl PoolRuntime {
         // authority (for example the allocator's reclaim and pin records).
         self.pool.sync_all()?;
         Ok(())
+    }
+
+    fn publish_root_with_required_dependencies(
+        &mut self,
+        mut next: CanonicalPoolRoot,
+        entries: &[(ObjectKey, &[u8])],
+    ) -> Result<()> {
+        // With fixed-width member rows, preparing dependencies changes
+        // the frontiers, not the size of the canonical encoding.
+        next.member_next_records = self.pool.raw_member_next_records();
+        let len = encode_pool_root(&next).len();
+        let mut started = false;
+        let result = self.pool.put_canonical_root_with_dependencies(
+            entries,
+            len,
+            &mut started,
+            |frontiers| {
+                next.member_next_records = frontiers;
+                encode_pool_root(&next)
+            },
+        );
+        if let Err(error) = result {
+            if !started {
+                return Err(error.into());
+            }
+            self.publication_requires_reopen = true;
+            return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
+        }
+        self.finish_root_publication(next, len)
     }
 
     fn publish_root(&mut self, mut next: CanonicalPoolRoot) -> Result<()> {
@@ -5985,21 +6013,41 @@ mod tests {
     }
 
     #[test]
-    fn filesystem_root_publication_can_finish_inside_payload_reserve() {
+    fn volume_snapshot_rollback_can_finish_inside_payload_reserve() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
-        owner
-            .create_dataset_with_root(
-                "root",
-                ROOT_DATASET_ID,
-                DatasetType::Filesystem,
-                Vec::new(),
-                DatasetFlags::NONE,
-                SyncGuarantee::Local,
-                1,
-                b"previous",
-            )
-            .unwrap();
+        create_volume(&mut owner, "vol", 5);
+        let captured = [0x34; 4096];
+        let later = [0x21; 4096];
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 0, &captured).unwrap();
+        volume.flush(&mut owner).unwrap();
+        owner.create_volume_snapshot("vol@saved").unwrap();
+        // Snapshot creation also advances the source's semantic root.
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 0, &later).unwrap();
+        volume.flush(&mut owner).unwrap();
+
+        use_up_raw_payload_credit(&mut owner);
+        let mut owner = reopen(owner);
+        let mut before = owner.open_volume("vol").unwrap();
+        assert_eq!(before.read_blocks(&owner, 0, 1).unwrap(), later);
+        assert!(matches!(
+            before.write_blocks(&owner, 1, &later),
+            Err(PoolRuntimeError::PhysicalNoSpace { .. })
+        ));
+        let saved = owner.list_volume_snapshots().unwrap();
+        owner.restore_volume_snapshot("vol@saved").unwrap();
+        assert_eq!(before.read_blocks(&owner, 0, 1).unwrap(), later);
+        let owner = reopen(owner);
+        assert_eq!(owner.list_volume_snapshots().unwrap(), saved);
+        assert_eq!(
+            owner.open_volume("vol").unwrap().read_blocks(&owner, 0, 1).unwrap(),
+            captured,
+        );
+    }
+
+    fn use_up_raw_payload_credit(owner: &mut PoolRuntime) {
         owner.pool_mut().set_low_watermark_bytes(0);
         let filler = vec![0x5a; 1 << 20];
         let mut n = 0_u64;
@@ -6015,6 +6063,25 @@ mod tests {
             n += 1;
         }
         assert_eq!(owner.pool().raw_data_append_credit().unwrap(), Some(0));
+    }
+
+    #[test]
+    fn filesystem_root_publication_can_finish_inside_payload_reserve() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        owner
+            .create_dataset_with_root(
+                "root",
+                ROOT_DATASET_ID,
+                DatasetType::Filesystem,
+                Vec::new(),
+                DatasetFlags::NONE,
+                SyncGuarantee::Local,
+                1,
+                b"previous",
+            )
+            .unwrap();
+        use_up_raw_payload_credit(&mut owner);
         assert!(matches!(
             owner.ensure_physical_capacity(1),
             Err(PoolRuntimeError::PhysicalNoSpace { .. })
