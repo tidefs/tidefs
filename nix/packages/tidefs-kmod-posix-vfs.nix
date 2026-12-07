@@ -26,6 +26,10 @@ kernel.stdenv.mkDerivation {
       || rel == "kmod"
       || lib.hasPrefix "kmod/" rel
       || rel == "crates"
+      # The canonical mount includes shared Rust modules (and their
+      # generated .inc files) directly via #[path], outside the kmod crate.
+      || rel == "crates/tidefs-canonical-frame"
+      || lib.hasPrefix "crates/tidefs-canonical-frame/" rel
       || rel == "crates/tidefs-kmod-posix-vfs"
       || lib.hasPrefix "crates/tidefs-kmod-posix-vfs/" rel;
   };

@@ -516,6 +516,14 @@ now invokes the CLI and also checks `ENOENT` for an absent dataset. The
 same-source Ubuntu `7.0.0-44-generic` CLI and module passed; serial SHA-256:
 `7a9066eb24b470e315c59fe67478571fee30a94c2303f199e552462df029abed`.
 
+The Nix VFS derivation excluded the shared canonical crate, including the
+retained-graph parser and generated Rust fragments referenced by Kbuild.
+The corrected filtered source compiles on its own with the Ubuntu build
+toolchain. The module built from that Nix source input passed the same
+Linux CLI handoff (serial SHA-256
+`c77a88ef55b5f6b28c5edd1f4d7cf8114fd70cc64d55fcc43c7836726c673e33`).
+This checks source completeness, not a Nix kernel or package install.
+
 This fixes the read-only, append-only, filesystem-only handoff, not full M3.
 The current native profile refuses mixed volume catalogs, snapshots and
 other member profiles rather than skipping those graphs. Packaging both
