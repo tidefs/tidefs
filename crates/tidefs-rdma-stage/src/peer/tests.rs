@@ -255,21 +255,21 @@ fn exercise(native: bool, close_prepared: bool) {
             bus: bus.clone(),
         };
         let s = Setup::new(
-            idle(Role::Source),
+            || Ok(idle(Role::Source)),
             &a,
             &pair,
             Role::Source,
-            route(2).gid,
+            [route(1).gid, route(2).gid],
             &map,
             0,
         )
         .unwrap();
         let r = Setup::new(
-            idle(Role::Sink),
+            || Ok(idle(Role::Sink)),
             &b,
             &pair,
             Role::Sink,
-            route(1).gid,
+            [route(2).gid, route(1).gid],
             &map,
             0,
         )
@@ -390,25 +390,28 @@ fn exercise(native: bool, close_prepared: bool) {
             bus: bus.clone(),
         };
         let a = Setup::new(
-            idle(Role::Source),
+            || Ok(idle(Role::Source)),
             &a,
             &pair,
             Role::Source,
-            if case == "wrong-gid" {
-                [3; 16]
-            } else {
-                route(2).gid
-            },
+            [
+                route(1).gid,
+                if case == "wrong-gid" {
+                    [3; 16]
+                } else {
+                    route(2).gid
+                },
+            ],
             &map,
             0,
         )
         .unwrap();
         let sink = Setup::new(
-            idle(Role::Sink),
+            || Ok(idle(Role::Sink)),
             &b,
             &pair,
             Role::Sink,
-            route(1).gid,
+            [route(2).gid, route(1).gid],
             &map,
             0,
         )

@@ -269,31 +269,31 @@ struct Setup<'a, P> {
 }
 impl<'a, P: Idle> Setup<'a, P> {
     fn new(
-        port: P,
+        open: impl FnOnce() -> io::Result<P>,
         h: &'a Holder,
         pair: &ReadPair,
         role: Role,
-        gid: [u8; 16],
+        gids: [[u8; 16]; 2],
         map: &VolumeProjection<'_>,
         ordinal: u64,
     ) -> io::Result<Self> {
-        Self::with_frame(port, h, pair, role, gid, |serial| {
+        Self::with_frame(open, h, pair, role, gids, |serial| {
             FrameUse::begin(h, serial, map, ordinal)
         })
     }
     fn with_frame(
-        port: P,
+        open: impl FnOnce() -> io::Result<P>,
         h: &'a Holder,
         pair: &ReadPair,
         role: Role,
-        gid: [u8; 16],
+        gids: [[u8; 16]; 2],
         begin: impl FnOnce(NonZeroU64) -> Result<FrameUse<'a>, CacheReadError>,
     ) -> io::Result<Self> {
         let ((o, local), (_, remote)) = match role {
             Role::Source => (pair.source(), pair.sink()),
             Role::Sink => (pair.sink(), pair.source()),
         };
-        if h.principal() != (o.scope, local) {
+        if h.principal() != (o.scope, local) || !gids.iter().all(valid_unicast_gid) {
             return Err(denied());
         }
         let f = begin(o.serial).map_err(|e| fail(Error::Read(e)))?;
@@ -303,8 +303,11 @@ impl<'a, P: Idle> Setup<'a, P> {
         if v != o.view {
             return Err(denied());
         }
+        // No WR has been posted. Keep the idle pin across provider setup, but
+        // do not hold the holder lock while allocating the QP and registering memory.
+        let port = open()?;
         let route = port.route();
-        Route::decode(route.encode(), route.gid)?;
+        Route::decode(route.encode(), gids[0])?;
         Ok(Self {
             idle: port,
             pin,
@@ -312,7 +315,7 @@ impl<'a, P: Idle> Setup<'a, P> {
             role,
             local: local.clone(),
             remote: remote.clone(),
-            gid,
+            gid: gids[1],
         })
     }
     fn sink(
@@ -402,6 +405,9 @@ impl<'a, P: Idle> Setup<'a, P> {
 
 /// Both GIDs are trusted configuration, not discovered from the socket. The
 /// local choice must match the provider port; the peer cannot redirect it.
+/// Both constructors bind the local read grant and map-selected frame before
+/// reserving a provider slot. Setup pins the frame but does not authorize a
+/// later post: the lane checks the grant again at submission.
 #[cfg(feature = "verbs")]
 pub struct Endpoint<'a>(Setup<'a, crate::native::Native>);
 #[cfg(feature = "verbs")]
@@ -414,12 +420,14 @@ impl<'a> Endpoint<'a> {
         map: &VolumeProjection<'_>,
         ordinal: u64,
     ) -> io::Result<Self> {
-        let port = crate::native::Native::for_peer()?;
-        if port.route().gid != gids[0] {
-            return Err(denied());
-        }
         Ok(Self(Setup::new(
-            port, h, pair, role, gids[1], map, ordinal,
+            crate::native::Native::for_peer,
+            h,
+            pair,
+            role,
+            gids,
+            map,
+            ordinal,
         )?))
     }
     /// The receiver needs only a verified map; the sender must also have the
@@ -432,16 +440,12 @@ impl<'a> Endpoint<'a> {
         cache: &'a tidefs_delegation_rpc::VolumeCache,
         ordinal: u64,
     ) -> io::Result<Self> {
-        let port = crate::native::Native::for_peer()?;
-        if port.route().gid != gids[0] {
-            return Err(denied());
-        }
         Ok(Self(Setup::with_frame(
-            port,
+            crate::native::Native::for_peer,
             h,
             pair,
             role,
-            gids[1],
+            gids,
             |serial| FrameUse::begin_inline(h, serial, cache, ordinal),
         )?))
     }
