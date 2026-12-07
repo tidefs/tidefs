@@ -1,0 +1,31 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import List PeanoNat Bool Lia.
+Import ListNotations.
+
+(* Fixed roster indexed by slot. Leaf, domain (pool/dataset/root/config) and
+   RPC families are abstract identities with decidable equality. The peer
+   certificate comes from TLS, not from the untrusted envelope. *)
+Record call := Call { peer:nat; incarnation:nat; domain:nat; family:nat; term:nat; round:nat }.
+Definition accept (pins:list nat) (actual:nat) (r c:call) :=
+ nth_error pins (peer c) = Some actual /\ peer r = peer c /\ incarnation r = incarnation c /\
+ domain r = domain c /\ family r = S (family c) /\ term r = term c /\ round r = round c.
+Theorem reply_unique_context pins leaf r c d : accept pins leaf r c -> accept pins leaf r d -> c=d.
+Proof. unfold accept. destruct c,d; simpl. intuition congruence. Qed.
+Theorem distinct_targets_require_distinct_tls_peers (pins:list nat) l k r s c d :
+ NoDup pins -> accept pins l r c -> accept pins k s d -> peer c <> peer d -> l <> k.
+Proof. intros N [A _] [B _] P E. subst k. apply P. apply (proj1 (NoDup_nth_error pins) N).
+ - apply nth_error_Some; rewrite A; discriminate.
+ - now rewrite A, B.
+Qed.
+(* Optional partial match is qualified against the actual (term,index) IDs of
+   this append, never merely a reported numeric index. *)
+Definition logid := (nat*nat)%type.
+Definition partial (prev:option logid) (batch:list logid) (ack:option logid) :=
+ ack=prev \/ exists id, ack=Some id /\ In id batch.
+Theorem partial_cannot_advance_past_batch prev batch a limit :
+ (forall id, prev=Some id -> snd id<=limit) ->
+ (forall id, In id batch -> snd id<=limit) ->
+ partial prev batch (Some a) -> snd a<=limit.
+Proof. intros P B [H|(i & E & I)].
+ - exact (P a (eq_sym H)).
+ - injection E as E; subst i. exact (B a I). Qed.

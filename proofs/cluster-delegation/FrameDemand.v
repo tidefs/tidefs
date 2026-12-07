@@ -1,0 +1,53 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import PeanoNat Bool.
+Require Import Holder CachePublish.
+(* Local map and cache are distinct. A selector designates an ordinal, not a
+   self-authorizing digest. Context fields stand for injectively bound identities
+   after TLS peer authentication; cryptographic implementation is not modeled. *)
+Record demand_context := Demand { pair_id:nat; ord:nat; frame_id:nat }.
+Definition select_frame h g root view (local_map:nat->option nat) (cached:nat->bool)
+ (limit local_pair requested:nat) (c:demand_context) :=
+ match local_map requested with None=>None | Some f=>
+ if (requested <? limit) && (pair_id c =? local_pair) && (ord c =? requested) &&
+    (frame_id c =? f) && cached f && publishable h g root view then Some f else None end.
+Theorem demand_exact h g root view m cached limit p n c f :
+ select_frame h g root view m cached limit p n c=Some f <->
+ m n=Some f /\ n<limit /\ pair_id c=p /\ ord c=n /\ frame_id c=f /\
+ cached f=true /\ publishable h g root view=true.
+Proof. unfold select_frame. destruct (m n) as [v|]; [|intuition congruence].
+ destruct (_ && _) eqn:E.
+ - repeat rewrite andb_true_iff in E. rewrite Nat.ltb_lt,!Nat.eqb_eq in E.
+   split; [intros [= <-];tauto|intros [[= <-] _];reflexivity].
+ - split; [discriminate|]. intros [[= <-] [L [P [O [F [C G]]]]]].
+   apply Nat.ltb_lt in L. rewrite P,O,F,!Nat.eqb_refl,C,G,L in E. discriminate. Qed.
+Theorem recalled_demand_refused h closed g root view es m cache limit p n c : g<=closed ->
+ select_frame (run es (recall h closed)) g root view m cache limit p n c=None.
+Proof. intros L. unfold select_frame. destruct (m n); auto.
+ now rewrite (recalled_fill_cannot_publish h closed g root view es L),andb_false_r. Qed.
+
+(* The cold loader may claim success without installing a payload. Selection
+   reads the actual cache after that call. READY is independently validated;
+   submission under the holder lock observes the grant again. No provider
+   operation has happened for NotSubmitted. An attempted post with an unknown
+   result must retain its pin, as in StageDrain's Quarantined phase. *)
+Inductive submission := NotSubmitted | InFlight (frame:nat) | Uncertain (frame:nat).
+Definition submit_selected h g root view (ready accepted:bool) (chosen:option nat) :=
+ match chosen with None=>NotSubmitted | Some f=>
+ if ready && publishable h g root view then
+   if accepted then InFlight f else Uncertain f else NotSubmitted end.
+Theorem empty_load_cannot_post at_encode at_post g root view m actual limit p n ctx ready accepted f :
+ m n=Some f -> actual f=false ->
+ submit_selected at_post g root view ready accepted
+   (select_frame at_encode g root view m actual limit p n ctx)=NotSubmitted.
+Proof. intros M C. unfold select_frame. rewrite M,C,andb_false_r. reflexivity. Qed.
+Theorem recall_between_load_and_submit h closed g root view es chosen ready accepted : g<=closed ->
+ submit_selected (run es (recall h closed)) g root view ready accepted chosen=NotSubmitted.
+Proof. intros L. unfold submit_selected. destruct chosen; auto.
+ now rewrite (recalled_fill_cannot_publish h closed g root view es L),andb_false_r. Qed.
+Theorem uncertain_is_an_attempt h g root view ready selected f :
+ submit_selected h g root view ready false selected=Uncertain f <->
+ selected=Some f /\ ready=true /\ publishable h g root view=true.
+Proof. unfold submit_selected. destruct selected as [x|]; [|intuition congruence].
+ destruct (ready && publishable h g root view) eqn:E.
+ - apply andb_true_iff in E. split; [intros [= ->];tauto|intros [[= ->] _];reflexivity].
+ - split; [discriminate|]. intros [_ [R P]]. rewrite R,P in E. discriminate. Qed.

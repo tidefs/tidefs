@@ -1,0 +1,33 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import List PeanoNat Bool.
+Require Import Holder Reservations.
+Import ListNotations.
+
+(* One already queued writer. Cancellation/activation ends this interval. A
+   rejected, delayed or merely proposed release is NoEffect; only a committed
+   qualified release becomes DropRow. Recall doesn't remove a reservation. *)
+Inductive during_wait := NewReader | ActivateWriter | MarkRow (w g:nat) | DropRow (w g:nat) | NoEffect.
+Definition activate b writer := match rows b with
+ | [] => apply_command b (Acquire writer Write) | _ => b end.
+Definition waiting_step writer b e := match e with
+ | NewReader | NoEffect => b | ActivateWriter => activate b writer
+ | MarkRow w g => start_recall b w g | DropRow w g => returned b w g end.
+Definition holds b w g := exists r, In r (rows b) /\ owner r = w /\ serial (issued r) = g.
+Definition discards w g e := match e with DropRow k n => k = w /\ n = g | _ => False end.
+Lemma holding_blocks b w g writer : holds b w g -> activate b writer = b.
+Proof. intros (r & I & _). unfold activate. destruct (rows b); [contradiction|reflexivity]. Qed.
+Lemma hold_wait_step b w g writer e : holds b w g -> ~discards w g e -> holds (waiting_step writer b e) w g.
+Proof. intros P N. destruct e as [| |k n|k n|]; simpl; auto.
+ - now rewrite (holding_blocks b w g writer P).
+ - destruct P as (r & I & H & S). exists (mark k n r); split; [now apply in_map|].
+   unfold mark; destruct (exact k n r); auto.
+ - destruct P as (r & I & H & S). exists r; split; auto. simpl. apply filter_In; split; auto.
+   apply negb_true_iff. destruct (exact k n r) eqn:B; auto. unfold exact in B.
+   apply andb_true_iff in B as [O G]. apply Nat.eqb_eq in O,G. exfalso; apply N; split; congruence.
+Qed.
+Theorem writer_waits_for_each_committed_return b w g writer es : holds b w g ->
+ Forall (fun e => ~discards w g e) es ->
+ let after := fold_left (waiting_step writer) es b in holds after w g /\ activate after writer = after.
+Proof. intros P L. assert (holds (fold_left (waiting_step writer) es b) w g) as H.
+ { revert b P; induction L; simpl; auto using hold_wait_step. }
+ split; [exact H|exact (holding_blocks _ w g writer H)]. Qed.
