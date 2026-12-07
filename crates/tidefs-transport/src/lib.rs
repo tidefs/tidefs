@@ -254,7 +254,6 @@ pub mod correlation_frame;
 pub mod cross_session_scheduler;
 pub mod data_service_dispatch;
 pub mod dedup_filter;
-pub mod delivery_confirmation;
 pub mod dispatch;
 pub mod drain_protocol;
 pub mod envelope;
@@ -484,10 +483,6 @@ pub use data_service_dispatch::{
     DATA_SERVICE_LANE, DATA_SERVICE_MESSAGE_FAMILY,
 };
 pub use dedup_filter::{DedupFilter, DedupFilterConfig, DedupFilterStats, DeliveryVerdict};
-pub use delivery_confirmation::{
-    AcknowledgmentFrame, DeliveryConfirmationAdmissionError, DeliveryConfirmationEngine,
-    DeliveryOutcome, DeliverySequence, DeliveryTracker,
-};
 pub use dispatch::{DecodedMessage, MessageDispatch};
 pub use epoch_bridge::{EpochEventBridge, PeerStateDelta, TransportEpochSubscriber};
 pub use epoch_fence::{
