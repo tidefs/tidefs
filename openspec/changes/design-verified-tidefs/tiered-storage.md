@@ -53,6 +53,93 @@ The [product contract](../../../README.md#product-contract) names four target mo
 
 Host FUSE and ublk, and guest virtiofs and vhost-user-blk, can share a userspace driver; guest requests must retain their own completion and reset semantics. Native VFS and native block cannot claim a daemon-independent path if a userspace S3 client is needed to read the only copy: keep an online native placement, implement and validate a native path, or refuse that combination. In the [FPGA design](fpga-participant.md), the card and software check the same frame bytes. Neither a hash match nor an S3 response proves that a local storage write was made durable.
 
+## Cache residency for local and clustered Pools
+
+**Target, not implemented.** One Pool read path should be able to use RAM,
+local cache media, and nearby cache peers without choosing a different
+filesystem, block export, or durability contract. A local Pool uses the same
+read path with no network dependency. Do not copy every tier onto every node.
+
+### Change what a read binds before choosing a source
+
+- The ordinary filesystem's `MountedContentReadAuthority` selects the
+  current Pool placement receipt. `get_with_current_receipt` checks the
+  selected receipt and checks again after I/O. The ordinary named volume's
+  `PoolVolume::read_blocks` walks up to eight immutable radix-map nodes and
+  loads an entire 1 MiB chunk even for a 4 KiB read. The canonical member's
+  `read_bound_range` re-reads the catalog and checks map pages for a view it
+  already holds decoded. Adding a payload cache to each caller leaves this
+  work in place on hits.
+- Bind a read to an authenticated dataset view and pin it for the operation.
+  Resolve the range to immutable references in that view. Then schedule
+  reads or join in-flight reads by exact immutable reference. For ordinary
+  Pool content the authenticated reference must bind the expected identity,
+  digest and receipt as applicable; for canonical content use `FrameRef`
+  scoped to the Pool and encryption domain. A cached absence is valid only
+  beneath a verified parent in the pinned view. Never key by bare inode, LBA,
+  offset, or digest. Do not substitute a newer view for an explicit snapshot.
+- Bind the next view at the owner publication boundary, not by TTL. On
+  canonical delegation, reuse the exact map and frame checks in
+  `tidefs-delegation-rpc`, including publish-time grant and in-flight recall
+  checks; its per-volume FIFO is not the final residency policy. Scope remote
+  requests independently of the untrusted cache hint. A delayed or corrupt
+  reply cannot authorize publication. A relocation changes the source map;
+  it does not invalidate already verified identical bytes or release an
+  in-flight source pin early. Scrub, repair verification and cold recovery
+  must read and verify the authoritative placement, bypassing cache copies.
+
+### Different workloads need different admission and eviction
+
+| Resource | First policies to compare and what they should protect |
+|---|---|
+| Decoded metadata RAM | Byte-weighted ARC against a sharded CLOCK-family baseline. Keep tree roots and expensive nodes available under data pressure without pinning every snapshot's map. |
+| Demand-data RAM | Sharded segmented CLOCK/SLRU with a small probation region; compare with frequency-gated admission (TinyLFU), weighting variable-size objects by bytes and observed miss cost. Coalesce concurrent misses before allocating duplicate decode or transport buffers. |
+| Prefetch and one-pass reads | Separate, revocable credits and a small streaming window. Promote on demand, not on completion. Tune sequential ranges to actual source latency; coalesce verified adjacent frame reads in packs rather than making one signed GET per 4 KiB. |
+| Cache NVMe | Bounded immutable segments, per-frame verification, discardable restart index, and admission based on reuse, origin cost, and bytes written. Measure physical occupancy and write amplification. The current RAM-backed `L2ArcDevice` is not this device path. |
+| Peer RAM/NVMe | Prefer a small stable cohort per Pool and domain (rendezvous placement is a candidate). Use hints and measured route cost to choose local hit, peer, authoritative replica/EC read, or pack range. Skip a remote cache when its queue or tail exceeds the authoritative route; bound hedges, duplicates, and fill fan-out. Give hot data extra copies only within budget. The cache placement policy doesn't change the durable replica or EC set. |
+
+An NVMe device can hold a cache, authoritative hot allocations, or an intent
+log in explicitly separated space. Cache loss must not lose durability or
+require a peer. Dirty or pinned bytes, staged transport and cleaner output
+need their own accounting. A cache miss or denied admission cannot fail an
+otherwise readable request. Pinned bytes continue to count until completion;
+writeback pressure uses the existing Pool admission and checkpoint rules.
+
+### Per-dataset limits are part of admission
+
+Extend the local governor's dataset partitions, not a memory ceiling per
+FUSE daemon. For each tier enforce both a node-wide capacity and a dataset's
+node limit, with minimums/weights for reclaiming borrowed slack and separate
+limits for speculative I/O. Keep RAM metadata/data and in-flight usage
+visible, and distinguish SSD live entries from physically unreclaimed bytes.
+Charge a resident copy once to physical capacity. Charge each dataset that
+wants to retain it against its own allowance; an already resident copy may
+serve authorized demand within bounded transient credits without acquiring a
+retention right. Count each actual replica at its node and tier.
+
+For a hard cluster limit, the existing ordered Pool authority assigns
+disjoint byte budgets by `(dataset, tier, node incarnation)`. The sum of
+outstanding budgets may not exceed the limit. Nodes spend those budgets
+locally, not with one quorum RPC per cache admission. A new term alone does
+not return bytes: reassign only after explicit release with eviction/drain
+or a fencing and accounting rule that proves they no longer count. In
+particular, expiry alone cannot erase occupied flash on a disconnected
+node. If in doubt, keep the old budget reserved and bypass admission; do
+not take clean cache bookkeeping into the foreground commit quorum. Show
+assigned, used, pinned and unreconciled bytes separately in Pool status.
+
+The first carrier comparison is ordinary named ublk repeated small reads:
+separate map reloads, payload amplification and shared owner-lock wait before
+adding residency. Compare with an OpenZFS zvol under identical cache state
+and memory pressure. Then qualify the same authenticated read seam through
+ordinary FUSE and canonical cluster attachments. Beyond the single-node
+comparison, require a hot set that survives another dataset's cold scan,
+clone bursts that share fills, and a peer partition or cache-device loss
+during repack and read traffic. Compare clustered filesystem and block paths
+against corresponding Ceph workloads at matched durability, hardware and
+memory, including background recovery. Watch foreground tail latency, backend
+bytes, SSD writes and budget violations, not just cache hit rate.
+
 ## First decision and test
 
 Start with **one non-evicting copy and verified readback**, not a cloud disk. Write and sync through a real local carrier, copy packed frames to a named endpoint, read them back by committed identity, then unplug the endpoint and reopen the pool locally. Repeat with a lost finalization reply, a truncated or corrupt range response, and an overwrite during the move. None may produce a verified placement for the wrong bytes. Report resident bytes, verified remote bytes, pending/failed moves and last error separately in `tidefsctl`; do not add a bucket's nominal capacity to guaranteed free space. Compare request counts, transfer and retrieval costs, and cold-read latency for isolated 4 KiB reads and sequential reads at different pack sizes. Repeat the same tests on a second S3-like implementation before claiming portability; a missing capability must select a safe fallback or refuse the role.
