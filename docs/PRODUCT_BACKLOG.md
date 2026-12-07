@@ -683,7 +683,7 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 | #2729 | Avoid rescanning all receipts on a monotonic Pool generation reservation |
 | #2735 | **Taken — session nine:** archived canonical candidate passed the 1,024-block readback before and after the all-voter kernel restart with bounded fresh-majority transport and typed RPC deadlines. Verify on the integrated carrier. Own transport/readcheck failure diagnosis, not canonical Pool provisioning, voter journal format, or installed writer attachment. |
 | #2737 | Numeric `block detach` refuses a quorum-managed ublk slot. Linux tests verify exact I/O after refusal, clean handoff, and successful numeric detach after the same slot is reused for an ordinary device. |
-| #2743 | Resolve unknown outcomes after voter response loss before a client retries a write. |
+| #2743 | **Taken — session nine:** cut the authenticated write reply after commit on the 64 MiB Linux ublk candidate. Verify exact settlement on the same writer grant and no duplicate mutation after leader loss. This does not cover installed quorum attachment or canonical Pool apply. |
 | #2750 | `df35b30f`/`eb060ae1` stopped rewriting the committed voter prefix; bounded checkpoint, replay and physical reuse still need sustained overwrite coverage. |
 | #2756 | Attach usable canonical cluster volumes with bounded authenticated reads |
 
