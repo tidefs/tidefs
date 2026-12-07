@@ -85,6 +85,30 @@ range. Verify the admitted prefixes after sync and fresh import. Check both
 flush orders and release of an abandoned claim. A passing small-member test
 does not qualify near-full metadata progress, redundancy or sustained load.
 
+### Clustered block: durable recovery and write cost
+
+Candidate `fcfa7a5d` used a 64 MiB volume on five separate Linux guest
+kernels. The writer returned cleanly after 1,024 distinct direct, synchronous
+4 KiB writes. All three voter kernels were then killed without shutdown. A
+successor on a fresh kernel checked all 1,024 blocks after the voters reopened
+the same durable members. Separate runs verified cold reads over software RDMA
+(RXE), refusal without a payload when the peer link was cut, and a successor
+read after both readers returned. No physical RNIC was available. These are
+candidate results, not release acceptance.
+
+On Linux `7.0.0-44-generic`, installed release candidate `84553b40` and an
+OpenZFS three-way mirror each verified all 1,024 blocks in three alternating
+64 MiB tests. Both used the same host, ext4-backed local member files, direct
+4 KiB synchronous writes at queue depth one, and a final sync. TideFS used
+three voter processes and TLS over loopback; OpenZFS used a local zvol, not a
+distributed reference. Throughput was 0.144/0.137/0.133 MiB/s on TideFS and
+0.811/0.740/0.745 MiB/s on OpenZFS. Median-run p95 write latency was 39.2 ms
+versus 17.3 ms. This misses the OpenZFS target; it does not qualify higher
+queue depth. A separate diagnostic counted about three persistence calls per
+write on each voter. Reduce serial persistence work without acknowledging
+before quorum durability, then repeat the same test and qualify sustained
+overwrites through checkpoint and space reuse.
+
 ## Work carried forward
 
 Each row names a concrete concern to check against current `master` before doing it again. Some source branches already contain a candidate or part of the fix; no row asserts a current failure solely from historical reports.
@@ -159,15 +183,15 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 | Origin | Carry-forward work |
 | --- | --- |
 | #2710 | Run and reopen the clustered block quorum from tidefsctl |
-| #2713 | Do not return delegated block authority while Linux still has an opener |
+| #2713 | Opener-aware delegated stop landed in `d31538c7`; real ublk refused new I/O and held the successor until a separate opener closed. |
 | #2719 | Run the quorum-authorized RDMA frame source from tidefsctl |
-| #2724 | Keep the delegated ublk descriptor under TideFS custody |
+| #2724 | Managed descriptor custody landed in `098ef91e`/`89937a32`; real ublk recalled a partial client before the successor read exact data. |
 | #2728 | Switch clustered block attach to quorum and remove Pool-lease export |
 | #2729 | Avoid rescanning all receipts on a monotonic Pool generation reservation |
 | #2735 | Keep clustered reader startup and cold frame loads stable across voter route loss |
 | #2737 | Keep numeric block detach from deleting a quorum-managed ublk slot |
 | #2743 | Resolve unknown outcomes after voter response loss before a client retries a write. |
-| #2750 | Retain durable quorum behavior across checkpoint/compaction beyond the prototype entry ceiling. |
+| #2750 | `df35b30f`/`eb060ae1` stopped rewriting the committed voter prefix; bounded checkpoint, replay and physical reuse still need sustained overwrite coverage. |
 | #2756 | Attach usable canonical cluster volumes with bounded authenticated reads |
 
 ### Unreleased cutover and removal of unused paths
