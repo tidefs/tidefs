@@ -1355,6 +1355,16 @@ guest cuts, including 16-byte damage to the unreceipted payload, plus
 forced checkpoint rollback and all 48 Pool Runtime tests. FUSE-specific
 recovery coverage and the cost of the existing barriers remain open.
 
+**Taken — session six:** finish writable recovery through the ordinary FUSE
+mount after an unreceipted Pool-root replacement. With `3b4ddaba`, a disposable
+Linux guest was killed after the replacement payload's real `fdatasync` and
+before the receipt or consumer acknowledgement. A cold writable mount read
+both previously fsynced files exactly, but the first new file's `fsync`
+returned `EIO`. This is not a successful recovery. Keep the existing shared
+receipt selection; identify what refuses the next ordinary filesystem
+transaction and verify a new durable write, export and read-only reimport
+with the same cut. Do not take over general writeback or allocator reuse.
+
 **Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
 4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
 the same QA host and media, and verify exact data after reopen. Keep the
