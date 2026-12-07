@@ -342,7 +342,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         le(damaged_hash.as_bytes())
     );
     println!(
-        "Goal True. let ok := eval vm_compute in from_file in constr_eq ok true; exact I. Qed."
+        "From Coq Require Import Extraction ExtrOcamlBasic.\nExtraction \"file_history.ml\" from_file."
     );
     println!("Definition join_vector_complete := true.");
     Ok(())

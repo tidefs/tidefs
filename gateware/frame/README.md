@@ -682,7 +682,7 @@ separate obligations.
 
 ## Recheck
 
-Use Python 3, Icarus Verilog (`iverilog` and `vvp`), the repository's Rust toolchain, Coq 8.20.1 (`coqc` and `coqchk`), and
+Use Python 3, Icarus Verilog (`iverilog` and `vvp`), the repository's Rust toolchain, Coq 8.20.1 (`coqc` and `coqchk`), OCaml (`ocamlopt`), and
 Kôika `mit-plv/koika` at `8921e30434d9e351c49df84c9aa14e72b0456ad0`.
 `KOIKA_COQ_DIR` must contain `CircuitSemantics.vo`, `TypeInference.vo`,
 `Parsing.vo`, `Desugaring.vo`, `TypedSemantics.vo`,
@@ -698,6 +698,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$scratch/target}"
 cargo run --quiet --locked -p tidefs-canonical-frame --example circuit_vectors \
   > "$scratch/FrameVectors.v"
 # TMPDIR must be on a filesystem admitted by the local file member.
+# The runner raises the soft stack limit to 256 MiB for clock trace evaluation.
 gateware/frame/check.sh "$KOIKA_COQ_DIR" "$scratch/FrameVectors.v"
 ```
 
@@ -705,8 +706,11 @@ The generated examples compare the interpreted circuits with the production
 Rust verifier on completed hashes, including malformed frames with matching
 hashes. Pending-hash examples check that neither equality nor inequality
 is terminal success before the producer signals completion. The scheduled
-hash and verifier traces are executable build assertions, not serialized proofs of individual
-runs. The script rechecks the comparator examples and general theorem proof
-objects with `coqchk`. The lane reduction and decision theorems quantify over
+hash and verifier runs use a native executable extracted from the same Kôika
+interpreter. The runner requires all nine named frame histories and the file-backed
+receipt history to pass. Extraction
+and OCaml are trusted for these test results; the results are not proofs of
+individual histories. The script rechecks the comparator examples and general
+theorem proof objects separately with `coqchk`. The lane reduction and decision theorems quantify over
 all pin assignments; they do not prove that the Rust verifier and an entire
 FPGA participant refine one another.

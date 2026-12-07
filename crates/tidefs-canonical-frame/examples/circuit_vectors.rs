@@ -14,7 +14,7 @@ fn le(bytes: &[u8]) -> String {
     }
     s
 }
-fn emit(name: &str, reference: FrameRef, bytes: &[u8], done: bool) {
+fn emit(replays: &mut Vec<String>, name: &str, reference: FrameRef, bytes: &[u8], done: bool) {
     let code = match verify(&reference, bytes) {
         // A pending hash has no comparable value. Structural errors still win.
         Ok(_) | Err(FrameError::DigestMismatch) if !done => 6,
@@ -52,7 +52,7 @@ fn emit(name: &str, reference: FrameRef, bytes: &[u8], done: bool) {
     };
     if let Some(trace) = integrated {
         println!("Definition verify_{name} := {trace} {m} [{beats}] {code} {actual}.");
-        println!("Goal True. let ok := eval vm_compute in verify_{name} in constr_eq ok true; exact I. Qed.");
+        replays.push(format!("verify_{name}"));
     }
     let engine = match name {
         "payload_4032" => "reset_then_hash",
@@ -60,13 +60,11 @@ fn emit(name: &str, reference: FrameRef, bytes: &[u8], done: bool) {
         _ => return,
     };
     println!("Definition engine_{name} := {engine} {m} [{beats}] {actual} {code}%nat.");
-    // Build-time executable assertion, not a stored proof of a 700-cycle trace.
-    println!(
-        "Goal True. let ok := eval vm_compute in engine_{name} in constr_eq ok true; exact I. Qed."
-    );
+    replays.push(format!("engine_{name}"));
 }
 fn main() {
     println!("From Koika Require Import CircuitSemantics.\nRequire Import FrameReplay HashReplay VerifyReplay.\nImport ListNotations.\nOpen Scope N_scope.");
+    let mut replays = Vec::new();
     let key = FrameKey {
         kind: Kind::Data,
         object: ObjectId(*b"0123456789abcdef"),
@@ -83,7 +81,7 @@ fn main() {
             Kind::Data
         };
         let r = encode_into(FrameKey { kind, ..key }, &data[..n], &mut img).unwrap();
-        emit(&format!("payload_{n}"), r, &img, true);
+        emit(&mut replays, &format!("payload_{n}"), r, &img, true);
     }
     let r = encode_into(key, &data[..33], &mut img).unwrap();
     for (name, offset) in [
@@ -105,24 +103,37 @@ fn main() {
             digest: *blake3::hash(&bad).as_bytes(),
             ..r
         };
-        emit(&format!("bad_{name}"), matching, &bad, true);
+        emit(&mut replays, &format!("bad_{name}"), matching, &bad, true);
     }
     let mut corrupt = img;
     corrupt[96] ^= 0x80;
-    emit("last_payload_byte_changed", r, &corrupt, true);
+    emit(&mut replays, "last_payload_byte_changed", r, &corrupt, true);
     for i in [0, 31] {
         let mut wrong = r;
         wrong.digest[i] ^= 1;
-        emit(&format!("wrong_digest_{i}"), wrong, &img, true);
+        emit(
+            &mut replays,
+            &format!("wrong_digest_{i}"),
+            wrong,
+            &img,
+            true,
+        );
     }
-    emit("hash_not_finished", r, &img, false);
-    emit("hash_not_finished_wrong_digest", r, &corrupt, false);
-    emit("too_short", r, &img[..4095], true);
+    emit(&mut replays, "hash_not_finished", r, &img, false);
+    emit(
+        &mut replays,
+        "hash_not_finished_wrong_digest",
+        r,
+        &corrupt,
+        false,
+    );
+    emit(&mut replays, "too_short", r, &img[..4095], true);
     let mut long = img.to_vec();
     long.push(0);
-    emit("too_long", r, &long, true);
+    emit(&mut replays, "too_long", r, &long, true);
     for len in [4033, u32::MAX] {
         emit(
+            &mut replays,
             &format!("bad_expected_len_{len}"),
             FrameRef {
                 payload_len: len,
@@ -132,5 +143,12 @@ fn main() {
             true,
         );
     }
+    println!("From Coq Require Import Strings.String Extraction ExtrOcamlBasic ExtrOcamlString.");
+    println!("Definition scheduled_replays : list (string * bool) := [");
+    for (i, replay) in replays.iter().enumerate() {
+        let sep = if i + 1 == replays.len() { "" } else { ";" };
+        println!("  (\"{replay}\"%string, {replay}){sep}");
+    }
+    println!("].\nExtraction \"scheduled_replays.ml\" scheduled_replays.");
     println!("Definition frame_vectors_complete := true.");
 }
