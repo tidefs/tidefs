@@ -329,6 +329,10 @@ An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a 
 
 ### Unreleased cutover and removal of unused paths
 
+**Taken — cleanup agent:** Remove unused snapshot message helpers and
+request decoding from `apps/tidefsctl/src/commands/snapshot.rs`. Preserve the
+snapshot client's reply handling and the storage-node protocol code.
+
 Removed the local filesystem checksum wrapper and its unused alternate
 implementation. Content reads and scrub use the same object-store checksum
 directly; the checksum format and verification rules did not change.
