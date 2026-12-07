@@ -190,6 +190,67 @@ fn acknowledged_block_write_survives_server_loss_and_torn_takeover() {
     stop_export(srv);
 }
 
+#[test]
+#[ignore = "requires isolated Linux ublk with O_DIRECT and local TMPDIR"]
+fn canonical_direct_writes_use_the_existing_request_limit() {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+    use tidefs_local_member::ReadOnlyVolume;
+
+    assert_eq!(
+        std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
+        Ok("1")
+    );
+    const BLOCK: usize = 4096;
+    const LIMIT: usize = 128 * 1024;
+    #[repr(align(4096))]
+    struct Payload([u8; LIMIT + BLOCK]);
+
+    for (count, writes) in [(48 * 1024, 1), (LIMIT + BLOCK, 2)] {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member");
+        let mut pool =
+            LocalPool::create_new(&member, ID, 2 * LABEL_AREA_BYTES + 512 * 4096).unwrap();
+        let created = pool.create_volume(VOL, (2 * LIMIT) as u64).unwrap();
+        drop(pool);
+        let (srv, buffered, sys) = attach(&member, created.generation.get());
+        let disk = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW)
+            .open(Path::new("/dev").join(sys.file_name().unwrap()))
+            .unwrap();
+        let meta = disk.metadata().unwrap();
+        assert!(meta.file_type().is_block_device());
+        assert_eq!(meta.rdev(), buffered.metadata().unwrap().rdev());
+        assert_eq!(
+            fs::read_to_string(sys.join("queue/max_hw_sectors_kb"))
+                .unwrap()
+                .trim(),
+            "128"
+        );
+        let mut input = Payload([0; LIMIT + BLOCK]);
+        for (i, p) in input.0[..count].iter_mut().enumerate() {
+            *p = (1 + i % 251) as u8;
+        }
+        let previous_flushes = flushes(&sys);
+        assert_eq!(disk.write_at(&input.0[..count], 0).unwrap(), count);
+        disk.sync_all().unwrap();
+        assert!(flushes(&sys) > previous_flushes);
+        drop(disk);
+        drop(buffered);
+        stop_export(srv);
+        let reopened = ReadOnlyVolume::open(&member, ID, VOL, created.generation.get()).unwrap();
+        for (i, expected) in input.0[..count].chunks_exact(BLOCK).enumerate() {
+            assert_eq!(reopened.read((i * BLOCK) as u64, BLOCK).unwrap(), expected);
+        }
+        assert_eq!(
+            reopened.stamp().generation.get(),
+            created.generation.get() + 1 + writes,
+            "one takeover and {writes} publications for a {count}-byte direct write"
+        );
+    }
+}
+
 // RLIMIT_FSIZE allows a prefix of one real pwrite. Linux kills the CLI on
 // the following write; no timing race or publisher hook selects the cut.
 fn cut_descriptor_write(member: &Path, g: u64, limit: usize) {
