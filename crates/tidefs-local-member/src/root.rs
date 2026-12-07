@@ -8,7 +8,7 @@ use tidefs_canonical_frame::{
 
 #[path = "root_redo.rs"]
 mod redo;
-pub(super) use redo::Seal;
+pub(super) use redo::{read_repair, xor, Seal};
 
 type Sector = [u8; FRAME_BYTES];
 const CHECKSUM: usize = FRAME_BYTES - 32;
@@ -220,6 +220,11 @@ impl RetainedRoots {
         self.mirrors[(root.stamp.generation.get() % 2) as usize].map(|r| r.root) == Some(*root)
     }
     pub(super) fn held_tip(&self, held: RecoveredRoot) -> Result<(), Error> {
+        // Do not advance past a damaged retained frame. A shared read may
+        // reconstruct it, but only cold exclusive admission repairs it.
+        if self.redo.as_ref().is_some_and(|redo| !redo.clean_held()) {
+            return Err(Error::ReadbackMismatch);
+        }
         if include!("held_tip.inc") {
             Ok(())
         } else {
@@ -475,7 +480,7 @@ impl MemberReader {
     /// or graph is invented by either copy.
     pub(super) fn prepare_takeover(&self, scan: &RetainedRoots) -> Result<(), Error> {
         if let Some(redo) = &scan.redo {
-            return redo.repair(self).map(|_| ());
+            return redo.prepare(self);
         }
         let mut roots = scan.roots.iter().rev();
         let tip = roots.next().ok_or(Error::NoPublishedRoot)?;

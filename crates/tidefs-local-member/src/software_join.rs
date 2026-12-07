@@ -90,10 +90,32 @@ impl SoftwareBatch<'_> {
     }
 
     pub(crate) fn publish(mut self, roots: RootSet) -> Result<RootStamp, Error> {
-        // Publish only after all frame receipts are stable. Seeing a valid
-        // descriptor over a bad frame must indicate damage, not an aborted edit.
-        self.finish_with(File::sync_all)?;
-        self.pending.writer.publish_root(roots)
+        let writer = &self.pending.writer.session.writer;
+        if writer.member.layout.format != crate::MemberFormat::Replayable {
+            self.finish_with(File::sync_all)?;
+            return self.pending.writer.publish_root(roots);
+        }
+        let seal = writer.draft_root(roots)?;
+        let stamp = seal.stamp();
+        let reader = &writer.member;
+        // This is the only carried root leaf in a volume edit. Its bytes
+        // were authenticated by begin_edit and it may not overlap the batch.
+        reader.verify_frame(&roots.lifecycle)?;
+        let mut parity = [0; FRAME_BYTES];
+        let mut digests = [(0, [0; 32]); RECEIPT_SLOTS];
+        let slots = &self.pending.writer.session.slots;
+        for (dst, slot) in digests.iter_mut().zip(slots) {
+            let placement = slot.submitted.placement;
+            crate::root::xor(&mut parity, &slot.image);
+            *dst = (placement.offset, placement.frame.digest);
+        }
+        let encoded = seal.bind(&digests[..slots.len()], parity);
+        let backup = reader.layout.backup();
+        // persist_software_batch writes every new frame first, and publishes
+        // neither their Join receipts nor the head before this sync and readback.
+        self.finish_with(|file| encoded.write(file, backup))?;
+        self.pending.writer.session.writer.head = Some((stamp, roots));
+        Ok(stamp)
     }
 
     fn finish_with(&mut self, sync: impl FnOnce(&File) -> io::Result<()>) -> Result<(), Error> {
@@ -114,6 +136,16 @@ impl SoftwareBatch<'_> {
 }
 
 impl JoinedMember {
+    pub(crate) fn prepare_takeover(
+        &mut self,
+        scanned: &crate::root::RetainedRoots,
+    ) -> Result<(), Error> {
+        let member = &mut self.session.writer.member;
+        member.prepare_takeover(scanned)?;
+        member.replay_frames = false;
+        Ok(())
+    }
+
     pub(crate) fn incarnation(&self) -> NonZeroU64 {
         self.session.id
     }

@@ -478,6 +478,9 @@ pub struct MemberReader {
     file: File,
     identity: MemberIdentity,
     layout: Layout,
+    // Cold verification may reconstruct a damaged frame. An established
+    // writer verifies arena frames directly and fences on damage.
+    replay_frames: bool,
 }
 
 impl MemberReader {
@@ -534,6 +537,7 @@ impl MemberReader {
             identity: expected,
             layout,
             authority,
+            replay_frames: layout.format == MemberFormat::Replayable,
         })
     }
     /// Discover a candidate identity from matching canonical labels. This
@@ -617,7 +621,16 @@ impl MemberReader {
         bytes: &mut [u8; FRAME_BYTES],
     ) -> Result<(), Error> {
         self.file.read_exact_at(bytes, reference.offset)?;
-        verify(&reference.frame, bytes)?;
+        if let Err(damage) = verify(&reference.frame, bytes) {
+            if !self.replay_frames {
+                return Err(damage.into());
+            }
+            let Some(repaired) = root::read_repair(self, reference)? else {
+                return Err(damage.into());
+            };
+            verify(&reference.frame, &repaired)?;
+            *bytes = repaired;
+        }
         Ok(())
     }
 }
@@ -706,6 +719,7 @@ impl FreshMember {
                 file,
                 identity: id,
                 layout,
+                replay_frames: false,
             },
             next: LABEL_AREA_BYTES,
             recycled: Vec::new(),

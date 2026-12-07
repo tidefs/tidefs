@@ -740,7 +740,7 @@ impl PendingTakeover {
             owner_pid: std::process::id(),
         })?;
         // Neither reservation nor port refusal may repair a descriptor.
-        writer.reader().prepare_takeover(&scanned)?;
+        writer.prepare_takeover(&scanned)?;
         let mut roots = root.roots;
         if space.abandoned_prefix_bytes != 0 {
             let frontier = if allocator_slot.is_some() {
