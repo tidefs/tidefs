@@ -12362,7 +12362,7 @@ mod block_device_open_tests {
     }
 
     #[test]
-    fn raw_member_relocation_preserves_versions_with_a_missing_source() {
+    fn raw_member_checkpoint_covers_old_descriptors_and_deletes() {
         let dir = tempdir().unwrap();
         let image = create_blank_block_image(&dir);
         let disk = OpenOptions::new()
@@ -12377,78 +12377,86 @@ mod block_device_open_tests {
         options.sync_on_write = false;
         let open =
             || LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id);
-        let key = ObjectKey::from_name(b"file across raw relocation");
-        let padding = ObjectKey::from_name(b"seal a raw span for relocation");
-        let deleted = ObjectKey::from_name(b"tombstone in moved span");
+        let key = ObjectKey::from_name(b"file across checkpoint");
+        let padding = ObjectKey::from_name(b"seal a raw span before checkpoint");
+        let deleted = ObjectKey::from_name(b"deletion covered by checkpoint");
         let mut owner = open().unwrap();
         owner.put(key, b"old").unwrap();
         owner.put(deleted, b"deleted").unwrap();
+        let delete_offset = owner.current_offset;
         owner.delete(deleted).unwrap();
         let old = owner.location_of(key).unwrap();
         let lifetime = receipt_bound_physical_lifetime_id(key, old);
         owner
             .put(padding, &vec![0x51; raw_span::TARGET as usize])
             .unwrap();
-        let end = owner.current_offset;
         owner.sync_data().unwrap();
+        let old_descriptor = owner.current_offset - raw_span::ALIGN;
         let selector_start = raw_span::DATA_START - 2 * raw_span::ALIGN;
         let mut initial = vec![0; (2 * raw_span::ALIGN) as usize];
         disk.read_exact_at(&mut initial, selector_start).unwrap();
         owner.put(key, b"new").unwrap();
         owner.sync_data().unwrap();
-        let mut report = owner.compact_retaining(&[key], &[old]).unwrap();
-        assert_eq!(report.raw_checkpoint_bytes, end - raw_span::DATA_START);
+        let old_end = owner.current_offset;
+        // A damaged deletion must not be certified from the writer's
+        // in-memory index once the checkpoint skips that record.
+        let mut delete_header = [0; RECORD_HEADER_LEN];
+        disk.read_exact_at(&mut delete_header, delete_offset)
+            .unwrap();
+        disk.write_all_at(&[0; 8], delete_offset).unwrap();
+        disk.sync_all().unwrap();
+        assert!(owner.compact_retaining(&[key], &[old]).is_err());
+        let mut unchanged = initial.clone();
+        disk.read_exact_at(&mut unchanged, selector_start).unwrap();
+        assert_eq!(unchanged, initial);
+        disk.write_all_at(&delete_header, delete_offset).unwrap();
+        let report = owner.compact_retaining(&[key], &[old]).unwrap();
+        assert!(report.raw_checkpoint_bytes > 0);
         assert!(report.retired_segments.is_empty());
+        let cp_start = owner.current_offset;
+        let next_sequence = owner.next_sequence;
         let mut selected = initial.clone();
         disk.read_exact_at(&mut selected, selector_start).unwrap();
-        let mapped = owner.raw_span.unwrap().physical_offset(old.record_offset);
-        assert_ne!(mapped, old.record_offset);
-        assert_eq!(owner.get_at_location(old).unwrap(), b"old");
-        report = owner.compact_retaining(&[key], &[old]).unwrap();
-        assert_eq!(report.raw_checkpoint_bytes, 0);
+        let checkpoint_payload =
+            u64::from_le_bytes(selected[16..24].try_into().unwrap()) + raw_span::ALIGN;
+        assert_eq!(
+            owner
+                .compact_retaining(&[key], &[old])
+                .unwrap()
+                .raw_checkpoint_bytes,
+            0
+        );
         drop(owner);
 
-        // Emulate a cut before either selector write, then after exactly one.
-        let half = raw_span::ALIGN as usize;
+        // The prior selector still works before the first selector write.
         disk.write_all_at(&initial, selector_start).unwrap();
         disk.sync_all().unwrap();
         let predecessor = open().unwrap();
-        assert_eq!(
-            predecessor
-                .raw_span
-                .unwrap()
-                .physical_offset(old.record_offset),
-            old.record_offset
-        );
+        assert_eq!(predecessor.current_offset, old_end);
         assert_eq!(predecessor.get_at_location(old).unwrap(), b"old");
         drop(predecessor);
+
+        // One new selector wins; writable recovery repairs the older copy.
+        let half = raw_span::ALIGN as usize;
         disk.write_all_at(&selected[half..], selector_start + raw_span::ALIGN)
             .unwrap();
         disk.sync_all().unwrap();
         let mut recovered = open().unwrap();
-        assert_eq!(
-            recovered
-                .raw_span
-                .unwrap()
-                .physical_offset(old.record_offset),
-            mapped
-        );
-        assert_eq!(recovered.get_at_location(old).unwrap(), b"old");
-        recovered.sync_data().unwrap(); // repair the stale selector before a new append
+        assert_eq!(recovered.current_offset, cp_start);
+        assert_eq!(recovered.next_sequence, next_sequence);
+        recovered.sync_data().unwrap();
         let mut repaired = vec![0; selected.len()];
         disk.read_exact_at(&mut repaired, selector_start).unwrap();
         assert_eq!(repaired, selected);
         drop(recovered);
 
-        // Nothing in the recovered member's reads may use the former record
-        // bytes once both selectors agree, even with one selector later lost.
-        disk.write_all_at(
-            &vec![0; (end - raw_span::DATA_START) as usize],
-            raw_span::DATA_START,
-        )
-        .unwrap();
-        disk.write_all_at(&[0; 8], selector_start + raw_span::ALIGN)
-            .unwrap();
+        for offset in [
+            old_descriptor,
+            delete_offset,
+            selector_start + raw_span::ALIGN,
+        ] {
+            disk.write_all_at(&[0; 8], offset).unwrap();
+        }
         disk.sync_all().unwrap();
         let mut reopened = open().unwrap();
         assert_eq!(reopened.get_at_location(old).unwrap(), b"old");
@@ -12457,7 +12465,7 @@ mod block_device_open_tests {
         assert!(reopened
             .receipt_bound_physical_lifetimes
             .contains_key(&lifetime));
-        let later = ObjectKey::from_name(b"write after evacuation");
+        let later = ObjectKey::from_name(b"append after checkpoint");
         reopened
             .put(later, &vec![0x62; raw_span::TARGET as usize])
             .unwrap();
@@ -12469,6 +12477,15 @@ mod block_device_open_tests {
             reopened.get(later).unwrap().unwrap().len(),
             raw_span::TARGET as usize
         );
+        drop(reopened);
+        disk.write_all_at(&[0xff], checkpoint_payload).unwrap();
+        disk.sync_all().unwrap();
+        assert!(matches!(
+            open(),
+            Err(StoreError::InvalidOptions {
+                reason: "selected raw checkpoint digest differs"
+            })
+        ));
     }
 
     #[test]

@@ -132,14 +132,14 @@ impl Drop for Pool<'_> {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
-fn mounted_reopen_reads_from_the_selected_raw_relocation() {
+fn mounted_reopen_reads_from_the_selected_raw_checkpoint() {
     use std::os::unix::fs::FileExt;
     use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
     use tidefs_pool_runtime::PoolRuntime;
 
     let work = tempfile::tempdir().unwrap().keep();
     {
-        let mut pool = Pool::new(&work, "relocated");
+        let mut pool = Pool::new(&work, "inventory");
         assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
         pool.mount_again(&[]);
         let mut data = vec![0_u8; 1 << 20];
@@ -161,6 +161,19 @@ fn mounted_reopen_reads_from_the_selected_raw_relocation() {
         pool.export();
         assert!(pool.child.take().unwrap().wait().unwrap().success());
 
+        let raw = File::options()
+            .read(true)
+            .write(true)
+            .open(&pool.member)
+            .unwrap();
+        let mut prefix = vec![0; 1 << 20];
+        raw.read_exact_at(&mut prefix, 0).unwrap();
+        let old = prefix
+            .chunks_exact(4096)
+            .rfind(|block| &block[..8] == b"TFRAWSEL")
+            .unwrap();
+        let old_descriptor = u64::from_le_bytes(old[16..24].try_into().unwrap());
+        assert!(old_descriptor > 8 << 20, "workload must have sealed a span");
         let mut owner = PoolRuntime::open_block_devices(
             &work.join("maintenance"),
             std::slice::from_ref(&pool.member),
@@ -172,34 +185,20 @@ fn mounted_reopen_reads_from_the_selected_raw_relocation() {
         let protected = owner.canonical_root_object_keys().unwrap();
         let generation = owner.generation();
         let report = owner.pool_mut().compact_retaining(&protected, &[]).unwrap();
-        assert!((8 << 20..=16 << 20).contains(&report.relocated_raw_bytes));
+        assert!(report.raw_checkpoint_bytes > 0);
         assert!(report.retired_segments.is_empty());
         assert_eq!(owner.generation(), generation);
         drop(owner);
 
-        // Destroy only the old record bytes in this disposable member, not
-        // the descriptor that still publishes their logical range.
-        let raw = File::options()
-            .read(true)
-            .write(true)
-            .open(&pool.member)
-            .unwrap();
-        let mut prefix = vec![0; 1 << 20];
-        raw.read_exact_at(&mut prefix, 0).unwrap();
-        let second_selector = prefix
-            .chunks_exact(4096)
-            .rposition(|block| &block[..8] == b"TFRAWSEL")
-            .unwrap();
-        let source = (second_selector as u64 + 1) * 4096;
-        raw.write_all_at(&vec![0; report.relocated_raw_bytes as usize], source)
-            .unwrap();
+        // A selected checkpoint must not consult the superseded descriptor.
+        raw.write_all_at(&[0; 8], old_descriptor).unwrap();
         raw.sync_all().unwrap();
 
         pool.mount_again(&[]);
         for (path, expected) in &files {
             assert_eq!(fs::read(path).unwrap(), *expected, "{}", path.display());
         }
-        let later = pool.mount.join("after-relocation");
+        let later = pool.mount.join("after-checkpoint");
         fs::write(&later, b"new committed record stream").unwrap();
         File::open(&later).unwrap().sync_all().unwrap();
         File::open(&pool.mount).unwrap().sync_all().unwrap();
@@ -209,8 +208,8 @@ fn mounted_reopen_reads_from_the_selected_raw_relocation() {
         assert_eq!(fs::read(&files[0].0).unwrap(), files[0].1);
         pool.export();
         eprintln!(
-            "relocated {} raw bytes and recovered all 12 acknowledged MiB plus a later write",
-            report.relocated_raw_bytes
+            "recovered all 12 acknowledged MiB without the older descriptor ({} checkpoint bytes)",
+            report.raw_checkpoint_bytes
         );
     }
     fs::remove_dir_all(work).unwrap();
@@ -510,7 +509,10 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
     assert_eq!(created_nested["mountpoint"], nested_mount.to_str().unwrap());
     let listed = json(ctl().args(["dataset", "list", "--pool", &pool.name]));
     let rows = listed["items"].as_array().unwrap();
-    let fresh = rows.iter().find(|row| row["path"] == "root/abc/nested").unwrap();
+    let fresh = rows
+        .iter()
+        .find(|row| row["path"] == "root/abc/nested")
+        .unwrap();
     assert_eq!(fresh["used"], 0, "{fresh}");
     assert!(fresh["available"].as_u64().unwrap() > 0, "{fresh}");
     let nested_marker = nested_mount.join("nested.txt");
@@ -537,7 +539,13 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
         let listed = json(&mut command);
         let rows = listed["items"].as_array().unwrap();
         assert_eq!(rows.len(), 5, "{listed}");
-        for path in ["", "abc", "root/abc", "root/abc/grandchild", "root/abc/nested"] {
+        for path in [
+            "",
+            "abc",
+            "root/abc",
+            "root/abc/grandchild",
+            "root/abc/nested",
+        ] {
             let expected = if path.is_empty() {
                 pool.name.clone()
             } else {
@@ -555,7 +563,8 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
             "{listed}"
         );
         if !devices {
-            for (relative, mountpoint) in [("root/abc", &mount), ("root/abc/nested", &nested_mount)] {
+            for (relative, mountpoint) in [("root/abc", &mount), ("root/abc/nested", &nested_mount)]
+            {
                 let row = rows.iter().find(|row| row["path"] == relative).unwrap();
                 assert_eq!(row["mountpoint"], mountpoint.to_str().unwrap());
                 assert!(row["used"].as_u64().unwrap() > 0, "{row}");
@@ -568,8 +577,15 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
     let occupied = pool.mount.join("occupied");
     fs::create_dir(&occupied).unwrap();
     fs::write(occupied.join("keep"), b"ordinary data").unwrap();
-    let refused = ctl().args(["filesystem", "create", &format!("{}/occupied", pool.name)]).output().unwrap();
-    assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("empty directory"), "{refused:?}");
+    let refused = ctl()
+        .args(["filesystem", "create", &format!("{}/occupied", pool.name)])
+        .output()
+        .unwrap();
+    assert!(
+        !refused.status.success()
+            && String::from_utf8_lossy(&refused.stderr).contains("empty directory"),
+        "{refused:?}"
+    );
     assert_eq!(fs::read(occupied.join("keep")).unwrap(), b"ordinary data");
     let manual = work.path().join("manual");
     fs::create_dir(&manual).unwrap();

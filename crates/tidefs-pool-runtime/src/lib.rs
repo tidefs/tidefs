@@ -4641,7 +4641,12 @@ mod tests {
         let report = owner.pool_mut().compact_retaining(&protected, &[]).unwrap();
         assert!(report.retired_segments.is_empty());
         assert_eq!(report.copied_protected_objects, 0);
-        assert_eq!(owner.physical_capacity().unwrap(), before);
+        let after = owner.physical_capacity().unwrap();
+        assert_eq!(after.total_bytes, before.total_bytes);
+        assert_eq!(after.used_bytes, before.used_bytes);
+        assert_eq!(after.object_count, before.object_count);
+        assert!(report.raw_checkpoint_bytes > 0);
+        assert!(after.available_bytes + report.raw_checkpoint_bytes <= before.available_bytes);
         assert_eq!(
             owner
                 .open_volume("vol")
