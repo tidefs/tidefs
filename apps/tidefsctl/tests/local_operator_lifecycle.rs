@@ -132,6 +132,104 @@ impl Drop for Pool<'_> {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn administrative_mirror_member_survives_export_and_returns_online() {
+    use std::io::Write;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "member-maintenance");
+    let second = work.path().join("mirror.img");
+    File::create(&second).unwrap().set_len(256 << 20).unwrap();
+    success(
+        ctl()
+            .args(["pool", "create", &pool.name, "--file-devices", "--no-mount"])
+            .args(["--redundancy", "replicated=2", "--devices"])
+            .args([&pool.member, &second])
+            .output()
+            .unwrap(),
+    );
+    pool.mount_again_on(&[], &[&second]);
+    let durable_file = |mount: &Path, name: &str, data: &[u8]| {
+        let mut file = File::create(mount.join(name)).unwrap();
+        file.write_all(data).unwrap();
+        file.sync_all().unwrap();
+        File::open(mount).unwrap().sync_all().unwrap();
+    };
+    let old = [0x53; 8192];
+    let new = [0x4c; 8192];
+    durable_file(&pool.mount, "before", &old);
+    // Leave ordinary reclaim debt as well as a retained, acknowledged file.
+    durable_file(&pool.mount, "removed", &new);
+    fs::remove_file(pool.mount.join("removed")).unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+
+    let devices = json(ctl().args(["device", "status", &pool.name]));
+    let guid = devices["members"][0]["device_guid"].as_str().unwrap();
+    let survivor = devices["members"][1]["device_guid"].as_str().unwrap();
+    let status = |pool_name: &str, health: &str, member_state: &str| {
+        let report = json(ctl().args(["pool", "status", pool_name]));
+        assert_eq!(report["health"], health);
+        assert_eq!(report["members_present"], 2);
+        assert_eq!(report["members_missing"], 0);
+        let member = report["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|member| member["guid"] == guid)
+            .unwrap();
+        assert_eq!(member["presence"], "Present");
+        assert_eq!(member["operational_state"], member_state);
+        let text = String::from_utf8(success(
+            ctl().args(["pool", "status", pool_name]).output().unwrap(),
+        ))
+        .unwrap();
+        assert!(
+            text.lines().any(|line| {
+                line.contains(guid)
+                    && line.contains(" Present ")
+                    && line.ends_with(&format!("state={member_state}"))
+            }),
+            "{text}"
+        );
+    };
+    let result = json(ctl().args(["device", "offline", &pool.name, guid]));
+    assert_eq!(result["operational_state"], "Offline");
+    status(&pool.name, "Degraded", "Offline");
+    assert_eq!(fs::read(pool.mount.join("before")).unwrap(), old);
+    assert!(!ctl()
+        .args(["device", "offline", &pool.name, survivor])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(File::create(pool.mount.join("underwidth")).is_err());
+    pool.export();
+
+    pool.mount_again_on(&[], &[&second]);
+    status(&pool.name, "Degraded", "Offline");
+    assert_eq!(fs::read(pool.mount.join("before")).unwrap(), old);
+    let result = json(ctl().args(["device", "online", &pool.name, guid]));
+    assert_eq!(result["operational_state"], "Online");
+    assert!(result["verified_receipts"].as_u64().unwrap() > 0);
+    status(&pool.name, "Online", "Online");
+    durable_file(&pool.mount, "after", &new);
+    pool.export();
+
+    pool.mount_again_on(&["--read-only"], &[&second]);
+    status(&pool.name, "Online", "Online");
+    assert_eq!(fs::read(pool.mount.join("before")).unwrap(), old);
+    assert_eq!(fs::read(pool.mount.join("after")).unwrap(), new);
+    for absent in ["removed", "underwidth"] {
+        assert_eq!(
+            fs::metadata(pool.mount.join(absent)).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn units_are_global_and_live_human_reports_do_not_change_json() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "units");
