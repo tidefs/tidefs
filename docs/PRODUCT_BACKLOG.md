@@ -89,6 +89,12 @@ reference run, not a paired comparison or a power-cut check.
 
 ### Share the last free space across mounted datasets
 
+**Taken — session two:** reserve space for concurrent named volume writes in
+`tidefs-pool-runtime` and report that reservation through mounted FUSE free
+space. The acceptance check uses one Pool owner, two ublk attachments and
+both sync orders. This does not claim per-member reclaim or volume flush
+performance work.
+
 On `7da98386`, two ordinary named ublk volumes attached to the same FUSE
 owner accepted 56 MiB per volume of distinct direct writes on one 96 MiB
 member before either client called `fsync`. The first sync succeeded. The
