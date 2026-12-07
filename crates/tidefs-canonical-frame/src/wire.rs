@@ -3,19 +3,19 @@ pub const FRAME_BYTES: usize = 4096;
 pub const HEADER_BYTES: usize = 64;
 pub const MAX_PAYLOAD: usize = FRAME_BYTES - HEADER_BYTES;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Kind {
     Data,
     Metadata,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ObjectId(pub [u8; 16]);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct DatasetId(pub [u8; 16]);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct FrameKey {
     pub kind: Kind,
     pub object: ObjectId,

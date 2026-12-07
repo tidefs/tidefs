@@ -400,13 +400,12 @@ fn read_data<E: From<Error>>(
     include!("volume_range.inc")
 }
 
-type KeyTuple = ([u8; 16], [u8; 16], u64, u64, u8);
 #[derive(Default)]
 struct Retained {
     // Set by the shared volume walker for both catalogs and all captured maps.
     external: u16,
     places: BTreeMap<u64, FramePlacement>,
-    identities: BTreeMap<KeyTuple, ([u8; 32], u32)>,
+    identities: BTreeMap<FrameKey, ([u8; 32], u32)>,
 }
 struct Walk<'a> {
     reader: &'a MemberReader,
@@ -457,24 +456,15 @@ impl Walk<'_> {
     }
 
     fn logical(&mut self, p: FramePlacement) -> Result<(), Error> {
-        let k = p.frame.key;
-        let identity = (
-            k.dataset.0,
-            k.object.0,
-            k.version,
-            k.ordinal,
-            if k.kind == Kind::Data { 1 } else { 2 },
-        );
+        use std::collections::btree_map::Entry;
         let contents = (p.frame.digest, p.frame.payload_len);
-        if self
-            .retained
-            .identities
-            .insert(identity, contents)
-            .is_some_and(|prior| prior != contents)
-        {
-            return Err(Error::InvalidLeaf);
+        match self.retained.identities.entry(p.frame.key) {
+            Entry::Occupied(prior) => include!("logical_binding.inc"),
+            Entry::Vacant(slot) => {
+                slot.insert(contents);
+                Ok(())
+            }
         }
-        Ok(())
     }
     fn catalog(
         &mut self,

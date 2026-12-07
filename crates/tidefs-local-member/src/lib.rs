@@ -152,6 +152,11 @@ pub enum Error {
         generation: u64,
     },
     InvalidAllocation,
+    ConflictingFrameContents {
+        generation: NonZeroU64,
+        revision: u64,
+        offset: u64,
+    },
     ConflictingRetainedSlot {
         generation: NonZeroU64,
         offset: u64,
@@ -258,6 +263,8 @@ impl fmt::Display for Error {
             Self::Io(e) => write!(f, "member I/O: {e}"),
             Self::LiveDatasetDiscontinuity {dataset, previous, current} => write!(f,
                 "live dataset {:032x} disappeared or changed type between retained generations {previous} and {current}", u128::from_be_bytes(dataset.0)),
+            Self::ConflictingFrameContents { generation, revision, offset } => write!(f,
+                "generation {generation} has conflicting contents for frame revision {revision} at byte {offset}"),
             Self::ConflictingRetainedSlot { generation, offset } => write!(f,
                 "generation {generation} conflicts with the retained binding at byte {offset}"),
             Self::UnretainedPrefixSlot { generation, offset, previous } => write!(f,
