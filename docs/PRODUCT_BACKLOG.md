@@ -305,14 +305,15 @@ Each row names a concrete concern to check against current `master` before doing
 
 ### Local pool lifecycle, retention and jobs
 
-**Taken — dataset defrag delivery:** add `dataset defrag <dataset>` for a
-named mounted filesystem, using the exact live owner and existing extent-map
-operation. Preserve `defrag <path>` and the existing CLI families. Also expose
-`dataset create filesystem` and `dataset create volume` as CLI entrypoints to
-the same typed creation code, without changing its behavior or defaults. Add
-parser-only `fs`, `vol`, `ds`, `snap`, `ls`, and `mk` shortcuts without adding
-alternate dispatch or authorization. This claim does not cover dataset naming,
-mount lifetime, or physical relocation.
+`tidefsctl dataset defrag` routes a filesystem name to its exact writable
+mounted owner, including a child mounted alongside the root. It merges
+compatible extent-map entries, not physical blocks. The existing path-based
+command and CLI families are unchanged. `dataset create filesystem` and
+`dataset create volume` reuse typed creation; `fs`, `vol`, `ds`, `snap`,
+`ls`, and `mk` are parser aliases visible in help. Linux QA verified mounted
+root and child routing, refusals and byte preservation, offline typed
+creation, and shorthand consistency in default and full builds. This is not
+a physical relocation or performance result.
 
 Ordinary local filesystem rollback can now run after clean Pool export.
 On `15e3e04`, the installed CLI refused rollback while FUSE writeback was
