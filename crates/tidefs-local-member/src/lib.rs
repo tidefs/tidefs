@@ -152,6 +152,11 @@ pub enum Error {
         generation: u64,
     },
     InvalidAllocation,
+    InvalidAllocatorSuffix {
+        generation: NonZeroU64,
+        start: u64,
+        bytes: u64,
+    },
     InvalidVolume,
     VolumeTailAllocated,
     ResizeUnconfirmed {
@@ -244,6 +249,8 @@ impl fmt::Display for Error {
             Self::Io(e) => write!(f, "member I/O: {e}"),
             Self::LiveDatasetDiscontinuity {dataset, previous, current} => write!(f,
                 "live dataset {:032x} disappeared or changed type between retained generations {previous} and {current}", u128::from_be_bytes(dataset.0)),
+            Self::InvalidAllocatorSuffix { generation, start, bytes } => write!(f,
+                "generation {generation} has invalid allocator suffix at byte {start} with length {bytes}"),
             Self::InvalidRetirementHistory => f.write_str("inconsistent dataset retirement between retained catalog roots"),
             Self::UnsupportedRetirementRecord { dataset, kind, generation } => write!(f,
                 "{kind} {:032x} has a retirement record at generation {generation}; use pool status to inspect the retained catalog history", u128::from_be_bytes(dataset.0)),
@@ -375,6 +382,11 @@ impl Layout {
 
     fn backup(self) -> u64 {
         self.size - LABEL_AREA_BYTES
+    }
+
+    fn append_suffix_len(self, start: u64) -> Option<u64> {
+        let end = self.backup();
+        include!("append_suffix_len.inc")
     }
 
     fn contains_frame(self, offset: u64) -> bool {

@@ -194,11 +194,17 @@ fn encode_map(chunks: &BTreeMap<u64, FramePlacement>) -> Result<Vec<u8>, Error> 
     }
     Tree::Volume.encode(&rows)
 }
-fn encode_allocator(start: u64, end: u64) -> Result<Vec<u8>, Error> {
-    if start == end {
+fn encode_allocator(start: u64, layout: crate::Layout) -> Result<Vec<u8>, Error> {
+    let len = layout.append_suffix_len(start).ok_or_else(|| {
+        if start > layout.backup() {
+            Error::NoSpace
+        } else {
+            Error::InvalidAllocation
+        }
+    })?;
+    if len == 0 {
         return Tree::Free.encode(&[]);
     }
-    let len = end.checked_sub(start).ok_or(Error::NoSpace)?;
     let mut row = start.to_le_bytes().to_vec();
     row.extend_from_slice(&len.to_le_bytes());
     Tree::Free.encode(&row)
@@ -206,19 +212,22 @@ fn encode_allocator(start: u64, end: u64) -> Result<Vec<u8>, Error> {
 fn free_start(reader: &MemberReader, root: RecoveredRoot) -> Result<u64, Error> {
     let bytes = reader.read_frame(&root.roots.allocator)?;
     let mut rows = Tree::Free.rows(&bytes)?;
-    let end = reader.layout.backup();
     if let Some(row) = rows.next() {
         let start = u64_at(row, 0);
         let len = u64_at(row, 8);
-        if rows.next().is_some()
-            || !reader.layout.contains_frame(start)
-            || start.checked_add(len) != Some(end)
-        {
+        if rows.next().is_some() {
             return Err(Error::InvalidAllocation);
+        }
+        if !include!("allocator_span_matches.inc") {
+            return Err(Error::InvalidAllocatorSuffix {
+                generation: root.stamp.generation,
+                start,
+                bytes: len,
+            });
         }
         Ok(start)
     } else {
-        Ok(end)
+        Ok(reader.layout.backup())
     }
 }
 
@@ -725,7 +734,7 @@ impl PendingTakeover {
         let g = root.stamp.generation;
         let generation =
             takeover_generation(g, mutation_frames).ok_or(Error::RootGenerationExhausted)?;
-        let end = member.layout.backup();
+        let layout = member.layout;
         let (next, space) = append_frontier(&member, first_free)?;
         if !append_fits(space.post_takeover_append_bytes, mutation_frames) {
             return Err(Error::NoSpace);
@@ -746,7 +755,7 @@ impl PendingTakeover {
         writer.reader().prepare_takeover(&scanned)?;
         let mut roots = root.roots;
         if space.abandoned_prefix_bytes != 0 {
-            let free = encode_allocator(next + BLOCK, end)?;
+            let free = encode_allocator(next + BLOCK, layout)?;
             roots.allocator =
                 writer.persist_frame(PoolTree::Allocator.key(id.pool, generation), &free)?;
         }
@@ -1252,7 +1261,7 @@ impl LocalPool {
             } else {
                 0
             };
-        let free = encode_allocator(after, self.member.member.layout.backup())?;
+        let free = encode_allocator(after, self.member.member.layout)?;
         let allocator = self
             .member
             .persist_frame(PoolTree::Allocator.key(pool, g), &free)?;
@@ -1405,7 +1414,7 @@ impl LocalPool {
         }
         self.reserve_marked(updates.len() as u64 + 3, retained)?;
         let pool = self.member.member.identity.pool;
-        let end = self.member.member.layout.backup();
+        let layout = self.member.member.layout;
         let lifecycle = self.member.head.expect("initialized pool").1.lifecycle;
         if self.member.can_batch(updates.len() + 3) {
             let mut batch = self.member.software_batch(updates.len() + 3);
@@ -1418,7 +1427,7 @@ impl LocalPool {
                 PoolTree::Catalog.key(pool, g),
                 &encode_catalog(&edit.catalog)?,
             )?;
-            let free = encode_allocator(batch.allocator_frontier(), end)?;
+            let free = encode_allocator(batch.allocator_frontier(), layout)?;
             let allocator = batch.stage(PoolTree::Allocator.key(pool, g), &free)?;
             batch.finish()?;
             let stamp = self.member.publish_root(RootSet {
@@ -2180,8 +2189,11 @@ mod tests {
             let allocator = w
                 .persist_frame(
                     PoolTree::Allocator.key(id.pool, g),
-                    &encode_allocator(LABEL_AREA_BYTES + start * BLOCK, size - LABEL_AREA_BYTES)
-                        .unwrap(),
+                    &encode_allocator(
+                        LABEL_AREA_BYTES + start * BLOCK,
+                        crate::Layout::new(size).unwrap(),
+                    )
+                    .unwrap(),
                 )
                 .unwrap();
             let chunks = BTreeMap::from([(0, expected)]);
