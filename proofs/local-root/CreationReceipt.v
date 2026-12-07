@@ -45,3 +45,21 @@ Local Open Scope string_scope.
 Definition code := accept_with (fun a b=>a++" && "++b) (fun a b=>a++" == "++b) (fun a b=>a++" == "++b) "published" "view.stamp()" "observed" "Some(request)".
 Set Printing Width 1000.
 Redirect "creation-receipt" Eval vm_compute in code.
+
+(* The first stamp confirms writer takeover, not the requested dataset edit.
+   If publishing the edit returns an error, a successor can already be visible.
+   Its visibility is not an acknowledgment. A successful edit publication also
+   needs its own final readback before the command can return a receipt. *)
+Section ChangeProgress.
+Context {Stamp:Type}.
+Inductive publication := Failed (visible:option Stamp) | Published (stamp:Stamp).
+Inductive progress := TakeoverOnly (w:Stamp) | UnconfirmedChange (p:Stamp) | ConfirmedChange (p:Stamp).
+Definition complete_edit w publication (readback:bool) :=
+ match publication with Failed _=>TakeoverOnly w
+ | Published p=>if readback then ConfirmedChange p else UnconfirmedChange p end.
+Theorem failure_names_only_takeover w visible checked :
+ complete_edit w (Failed visible) checked=TakeoverOnly w.
+Proof. reflexivity. Qed.
+Theorem confirmed_change_exact w pub checked p : complete_edit w pub checked=ConfirmedChange p <-> pub=Published p /\ checked=true.
+Proof. destruct pub,checked;cbn;split;intros H;try discriminate;try congruence;intuition congruence. Qed.
+End ChangeProgress.

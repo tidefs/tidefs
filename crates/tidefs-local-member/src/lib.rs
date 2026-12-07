@@ -102,6 +102,12 @@ pub enum Error {
     InvalidJoinCompletion,
     JoinFailed(JoinStatus),
     ReadbackMismatch,
+    /// The caller obtained a verified writer, but its dataset edit did not return
+    /// a publication receipt. A newer root may already be visible on recovery.
+    DatasetChangeUnconfirmed {
+        takeover: RootStamp,
+        cause: Box<Error>,
+    },
     CreationUnconfirmed {
         published: RootStamp,
         cause: Box<Error>,
@@ -195,6 +201,9 @@ impl fmt::Display for Error {
                 "repair incomplete for inspected generation {} ({}); descriptor copies confirmed: {confirmed}; {cause}; run pool status before retrying",
                 inspected.generation, blake3::Hash::from_bytes(inspected.digest).to_hex()),
             Self::RootRotationInProgress { primary, backup } => write!(f,"member storage: RootRotationInProgress: {} root pair is mid-rotation (primary: generation {primary}, backup: generation {backup}); no descriptor copies repaired",if primary.get()%2==1 {"odd"} else {"even"}),
+            Self::DatasetChangeUnconfirmed { takeover, cause } => write!(f,
+                "writer takeover confirmed at generation {} ({}); dataset change not confirmed: {cause}; inspect the member before retrying",
+                takeover.generation, blake3::Hash::from_bytes(takeover.digest).to_hex()),
             Self::ResizeUnconfirmed { published,cause } => write!(f,"volume resize published generation {} ({}), but readback failed: {cause}; inspect the member before retrying",published.generation,blake3::Hash::from_bytes(published.digest).to_hex()),
             Self::CreationUnconfirmed { published, cause } => write!(f, "dataset creation published generation {} ({}), but readback failed: {cause}; inspect the member before retrying", published.generation, blake3::Hash::from_bytes(published.digest).to_hex()),
             other => write!(f, "member storage: {other:?}"),
@@ -205,9 +214,10 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(e) => Some(e),
-            Self::RepairUnconfirmed { cause, .. } | Self::CreationUnconfirmed { cause, .. } => {
-                Some(cause.as_ref())
-            }
+            Self::RepairUnconfirmed { cause, .. }
+            | Self::CreationUnconfirmed { cause, .. }
+            | Self::DatasetChangeUnconfirmed { cause, .. }
+            | Self::ResizeUnconfirmed { cause, .. } => Some(cause.as_ref()),
             _ => None,
         }
     }
