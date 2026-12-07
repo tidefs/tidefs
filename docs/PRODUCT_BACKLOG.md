@@ -493,6 +493,16 @@ Each row names a concrete concern to check against current `master` before doing
 
 ### Local pool lifecycle, retention and jobs
 
+**Taken — session two:** check the running build's redundancy support before
+ordinary local pool creation modifies any member. A `block-volume` CLI
+without `distributed-repair` accepted `erasure=3+1` on four blank 48 MiB
+members. Automatic creation changed all four members, then failed to mount;
+status reported an exported, online pool. With `--no-mount`, creation
+reported success but the same CLI refused to create the first volume because
+erasure support was absent. Test that an unsupported automatic mount refuses
+before formatting, including with `--zero`. Keep the separate exported-pool
+workflow explicit; this is not erasure data-path qualification.
+
 A local two-member mirror can export and reimport with one member
 administratively offline. On `b4f7fb1`, the installed CLI and Linux FUSE
 kept the excluded member `Present` and `Offline` in live status, refused
