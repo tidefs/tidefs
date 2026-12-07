@@ -230,6 +230,13 @@ in full on both sides, and retain the independent copy witness. This claim
 covers the local test and timing evidence, not writeback implementation or
 the separate OpenZFS comparison.
 
+The complete pinned `generic/001` row passed on installed FUSE candidate
+`8b6b7de2` and ext4 over Linux RAID1. Both independent copy witnesses matched.
+Both used two thick 1 GiB loop members on Linux `7.0.0-44-generic`. Elapsed
+runner time was 230.40 s on TideFS versus 7.69 s on ext4. The runner unmounted
+FUSE, so the wrapper could not verify its final drain and export. This was
+one diagnostic pair, not a matched durability or performance acceptance run.
+
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
 fresh empty test mount for each backend. Keep the archive and oracle outside
