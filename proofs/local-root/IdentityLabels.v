@@ -40,3 +40,26 @@ Proof.
  - intros ->; induction out as [|a rest IH]; cbn; [reflexivity|now rewrite IH].
 Qed.
 End Batch.
+
+(* The adapter can keep just the authenticated fields and digest, not a
+   second sector on its stack. This does not assume collision resistance:
+   equality covers the fields, the reserved bytes and the digest itself. *)
+Section SplitSector.
+Context {Fields Padding Digest : Type}.
+Variable reserved : Padding.
+Variable hash : Fields -> Padding -> Digest.
+Definition sector := (Fields * Padding * Digest)%type.
+Definition encoded f : sector := (f, reserved, hash f reserved).
+Definition body_is f (s:sector) := fst (fst s)=f /\ snd (fst s)=reserved.
+Definition primary_is f (s:sector) := body_is f s /\ snd s=hash (fst (fst s)) (snd (fst s)).
+Definition backup_is f (p b:sector) := body_is f b /\ snd b=snd p.
+Theorem split_pair_exact f p b :
+  primary_is f p /\ backup_is f p b <-> p=encoded f /\ b=encoded f.
+Proof.
+  destruct p as [[pf pp] pd], b as [[bf bp] bd].
+  unfold primary_is, backup_is, body_is, encoded; cbn.
+  split.
+  - intros [[(-> & ->) ->] [(-> & ->) ->]]. auto.
+  - intros [A B]. now inversion A; inversion B; subst.
+Qed.
+End SplitSector.

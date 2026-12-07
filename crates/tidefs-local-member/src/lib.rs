@@ -24,7 +24,6 @@ pub use pack::{PackDirectory, PackId, PackTarget, PackedFrame, Retirement as Pac
 pub use pack_service::{PackProgress, PackWorker};
 pub use pool::{PackBatch, PackReceipt, PackedVolume, VolumePackPlan};
 mod leaf;
-mod member_profile;
 mod mount_space;
 pub use mount_space::MountSpace;
 mod pool;
@@ -48,7 +47,9 @@ pub use receipt::{
     ResolvedJoin, SubmittedFrame, VerifyInput, VerifyOffer, WriteBinding,
 };
 pub use root::{PoolTree, RecoveredRoot, RootCopy, RootExpectation, RootPair, RootSet, RootStamp};
+pub use tidefs_canonical_frame::member_label::{MemberIdentity, LABEL_AREA_BYTES};
 pub use tidefs_canonical_frame::DatasetId;
+use tidefs_canonical_frame::member_label::{self, Profile};
 
 use std::fmt;
 use std::fs::{File, OpenOptions};
@@ -59,15 +60,7 @@ use std::path::Path;
 use tidefs_canonical_frame::{encode_into, verify, FrameError, FrameKey, FrameRef, FRAME_BYTES};
 
 const BLOCK: u64 = FRAME_BYTES as u64;
-pub const LABEL_AREA_BYTES: u64 = 1 << 20;
-const LABEL_DIGEST: usize = FRAME_BYTES - 32;
 const VIRGIN: NonZeroU64 = NonZeroU64::MIN;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct MemberIdentity {
-    pub pool: [u8; 16],
-    pub member: [u8; 16],
-}
 
 /// Exact sector count for Linux block exports with 4 KiB logical blocks.
 /// The end-of-device byte offset must fit in a signed 64-bit offset. This
@@ -362,7 +355,7 @@ struct Layout {
 
 impl Layout {
     fn new(size: u64) -> Result<Self, Error> {
-        if size < 2 * LABEL_AREA_BYTES + BLOCK || size > i64::MAX as u64 || size % BLOCK != 0 {
+        if !member_label::valid_capacity(size) {
             return Err(Error::InvalidCapacity);
         }
         Ok(Self {
@@ -418,21 +411,21 @@ impl Layout {
     }
 }
 
-// Identity sector v1. This is not a root slot or a topology vote. Remainder of
-// each 1 MiB label area is reserved for roots and topology transitions.
+fn label_hash(b: &[u8]) -> [u8; 32] {
+    *blake3::hash(b).as_bytes()
+}
+
 fn identity_label(id: MemberIdentity, layout: Layout) -> [u8; FRAME_BYTES] {
     let mut label = [0; FRAME_BYTES];
-    label[..8].copy_from_slice(b"TIDEMEM\0");
-    label[8..16].copy_from_slice(&member_profile::encode(
-        layout.format.supports_reuse(),
-        layout.pack_slots(),
-        layout.format == MemberFormat::Replayable,
-    ));
-    label[16..32].copy_from_slice(&id.pool);
-    label[32..48].copy_from_slice(&id.member);
-    label[48..56].copy_from_slice(&layout.size.to_le_bytes());
-    let digest = blake3::hash(&label[..LABEL_DIGEST]);
-    label[LABEL_DIGEST..].copy_from_slice(digest.as_bytes());
+    let profile = match layout.format {
+        MemberFormat::AppendOnly => Profile::AppendOnly,
+        MemberFormat::Reclaimable => Profile::Reclaimable,
+        MemberFormat::Replayable => Profile::Replayable,
+        MemberFormat::ExternalVolume | MemberFormat::PackBank => {
+            Profile::PackSlots(layout.pack_slots())
+        }
+    };
+    member_label::encode_into(id, layout.size, profile, &mut label, label_hash);
     label
 }
 
@@ -443,33 +436,23 @@ fn read_labels(
 ) -> Result<(MemberIdentity, Layout), Error> {
     let mut bytes = [0; FRAME_BYTES];
     file.read_exact_at(&mut bytes, 0)?;
-    let id = expected_id.unwrap_or_else(|| MemberIdentity {
-        pool: bytes[16..32].try_into().unwrap(),
-        member: bytes[32..48].try_into().unwrap(),
-    });
-    // Re-encode even during discovery: two identical sectors need not be
-    // valid labels, belong to this format, or describe the opened file size.
-    layout.format = match member_profile::decode(bytes[8..16].try_into().unwrap()) {
-        Some((false, 0, false)) => MemberFormat::AppendOnly,
-        Some((true, 0, false)) => MemberFormat::Reclaimable,
-        Some((true, 1, false)) => MemberFormat::ExternalVolume,
-        Some((true, 0, true)) => MemberFormat::Replayable,
-        Some((true, slots, false)) => {
+    let primary = member_label::check_primary(&bytes, layout.size, expected_id, label_hash)
+        .ok_or(Error::LabelMismatch { offset: 0 })?;
+    let offset = layout.backup();
+    file.read_exact_at(&mut bytes, offset)?;
+    let (id, profile) = primary
+        .confirm_backup(&bytes)
+        .ok_or(Error::LabelMismatch { offset })?;
+    layout.format = match profile {
+        Profile::AppendOnly => MemberFormat::AppendOnly,
+        Profile::Reclaimable => MemberFormat::Reclaimable,
+        Profile::Replayable => MemberFormat::Replayable,
+        Profile::PackSlots(1) => MemberFormat::ExternalVolume,
+        Profile::PackSlots(slots) => {
             layout.bank_slots = slots;
             MemberFormat::PackBank
         }
-        _ => return Err(Error::LabelMismatch { offset: 0 }),
     };
-    let expected = identity_label(id, layout);
-
-    if bytes != expected {
-        return Err(Error::LabelMismatch { offset: 0 });
-    }
-    let offset = layout.backup();
-    file.read_exact_at(&mut bytes, offset)?;
-    if bytes != expected {
-        return Err(Error::LabelMismatch { offset });
-    }
     Ok((id, layout))
 }
 

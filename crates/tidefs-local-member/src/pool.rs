@@ -1048,7 +1048,7 @@ impl LocalPool {
         size: u64,
         slots: u8,
     ) -> Result<Self, Error> {
-        if !(2..=crate::member_profile::MAX_SLOTS).contains(&slots) {
+        if !(2..=tidefs_canonical_frame::member_label::MAX_PACK_SLOTS).contains(&slots) {
             return Err(Error::InvalidCapacity);
         }
         let mut layout = super::Layout::new(size)?;

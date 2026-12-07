@@ -5,6 +5,7 @@
 //! Immutable storage frames, format 1. A verified frame is not a storage receipt.
 //! A reader must get the expected reference from an independently trusted manifest.
 
+pub mod member_label;
 mod pack_count;
 pub use pack_count::pack_frame_count;
 mod wire;
