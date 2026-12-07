@@ -18916,7 +18916,7 @@ mod orphan_index_integration_tests {
         assert_eq!(fs.reclaim_queue_depth(), persisted.len() - 1);
         fs.close_mounted().unwrap();
         drop(fs);
-        let mut fs = LocalFileSystem::open(root.path()).unwrap();
+        let fs = LocalFileSystem::open(root.path()).unwrap();
         assert!(fs.stat("/drop").is_err());
         assert_eq!(fs.read_file("/keep").unwrap(), vec![0x33; 4096]);
     }
@@ -18956,7 +18956,7 @@ mod orphan_index_integration_tests {
         ));
         assert!(fs.close_mounted().is_err());
         drop(fs);
-        let mut fs = LocalFileSystem::open(root.path()).unwrap();
+        let fs = LocalFileSystem::open(root.path()).unwrap();
         assert_eq!(fs.read_file("/keep").unwrap(), vec![0x33; 4096]);
     }
 
