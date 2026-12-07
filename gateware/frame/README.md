@@ -179,6 +179,8 @@ then `1` at `0x108`. A single control writer must serialize each sequence.
 A partial word, missing low/high pair, zero operation, or invalid trigger value
 cannot cancel a command. After a refused write, retry from the low word in
 the same live session. Reset and release discard staged aborts.
+`gateware/frame/rtl/check-abort-words.sh` checks the register history proof
+and compares its emitted module with the one wired into the Join dispatcher.
 
 A trigger is consumed once. It affects only a matching, already pending Join;
 a stale operation or a command with a held result gets no new completion.
