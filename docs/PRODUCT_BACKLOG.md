@@ -1564,6 +1564,12 @@ is `e02d1bfba2bc0011ddb91dbcb5119dea7ea1f936917bfa7a4c6bc8fb9a7ec2cc`.
 This covers reads after election, not availability during lost quorum or
 physical RNICs.
 
+**Taken — session nine:** run the 1,024-block all-voter KVM cut and exact RXE
+readback from one integrated clustered CLI revision with its own seed. Use
+that result to separate correctness and capacity from the remaining matched
+OpenZFS and package gates. No local FUSE, Pool write-path or journal tuning
+ownership in this run.
+
 ### Unreleased cutover and removal of unused paths
 
 Removed the unused segment cleaner pressure model. The design thresholds
