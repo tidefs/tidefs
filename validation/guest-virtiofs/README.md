@@ -2,6 +2,10 @@
 
 Run this opt-in test to check a mounted TideFS read through an ARM64 Linux guest. The test creates a disposable TideFS member in a private directory, serves it through a separate [`tidefs-virtiofs-worker` process](../../proofs/virtiofs-worker-handoff/README.md), and starts QEMU with no network or disk. The guest mounts `tidefs-ro` read-only and checks that opening `/mnt/absent` fails with `ENOENT`. On the same mount, it reads the six bytes in `/mnt/other`, then uses BusyBox `cat` to copy `/mnt/records` to the initramfs. It compares all 4,032 bytes against an independently generated binary file. A guest helper then seeks to an embedded NUL, reads it back, finds the hole at EOF, and checks for `ENXIO` when either seek starts at or beyond EOF. On `/mnt/other`, it reads one byte, calls `fsync` and `fdatasync` on the same descriptor, and checks that the next read returns the remaining five bytes. Before unmounting, the guest calls `listxattr` on `/mnt` and `/mnt/other`. It expects a size of zero and no change to the supplied name buffer. It then checks that `getxattr` returns `ENODATA` for `user.absent` on both paths, without writing a value.
 
+QEMU 8.2.2 requests `GET_FEATURES` again after enabling the second queue.
+The active worker returns the same device feature bits it offered during setup;
+the query does not change either queue or permit feature renegotiation.
+
 ## Run on a Linux host
 
 Use a trusted ARM64 kernel with initramfs, PL011 console, procfs, sysfs, devtmpfs, PCI and virtiofs support. Supply a matching ARM64 static BusyBox with `sh`, `mount`, `umount`, `insmod`, `awk`, `dd`, `cat`, `cmp` and `poweroff`. If the kernel uses modules, supply uncompressed `.ko` files for the PCI host, virtio PCI, FUSE, virtiofs and their dependencies in load order. The initramfs builder needs Python 3 with gzip support and a C compiler with static libc for ARM64 Linux. It uses `aarch64-linux-gnu-gcc` by default. To use another compiler, set `GUEST_CC` to its executable or to a wrapper script. On native ARM64 Linux with static libc installed, `GUEST_CC=cc` works.
