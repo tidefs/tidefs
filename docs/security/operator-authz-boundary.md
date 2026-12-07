@@ -42,9 +42,10 @@ product-grade.
 
 | Command | Class | Routing | Admission | Help | Summary |
 |---|---|---|---|---|---|
-| `pool create` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | create an exported pool from explicit byte-addressable devices |
+| `pool create` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | create a pool and mount its root, or leave it exported with --no-mount |
 | `pool scan` | `public-operator` | `offline-discovery-or-import-input` | `unguarded` | `visible` | scan explicit devices for pool labels |
-| `pool status` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | query the live owner by pool name, or scan explicit offline devices |
+| `pool list` | `public-operator` | `live-owner` | `unguarded` | `visible` | list discovered live userspace pools |
+| `pool status` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | query one or all live owners, or scan explicit offline devices |
 | `pool import` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | request owner-mediated import; explicit devices are import inputs |
 | `pool export` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | export through the live owner, or operate on exported explicit devices |
 | `pool destroy` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | destroy through the live owner, or operate on exported explicit devices |
@@ -52,7 +53,7 @@ product-grade.
 | `pool set` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | set pool properties through owner authority or explicit offline devices |
 | `pool list-props` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | list pool property definitions and effective values |
 | `pool scrub` | `public-operator` | `live-owner` | `unguarded` | `visible` | scan current mounted Pool-backed filesystem content through the live owner |
-| `pool repair` | `public-operator` | `live-owner` | `local-only` | `visible` | repair one receipt-authorized corrupt replica through the local mounted owner |
+| `pool repair` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | repair a replica through its owner or verified root copies on an offline canonical member |
 | `snapshot create` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | create snapshots through the live owner or explicit offline devices |
 | `snapshot list` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | list local snapshot catalog entries with kind, origin, hold, and generation metadata |
 | `snapshot clone create` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | create writable local volume clones from canonical volume snapshots; filesystem snapshot aliases are explicitly unsupported |
@@ -89,6 +90,7 @@ product-grade.
 | `block guest-writable` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | serve an exclusively owned canonical volume to a private local VMM socket |
 | `block reclaim` | `public-operator` | `live-owner` | `local-only` | `visible` | observe or control reclaim on an exact live canonical block attachment |
 | `block snapshot` | `public-operator` | `live-owner` | `local-only` | `visible` | capture a volume snapshot on an exact live canonical block attachment |
+| `block pack-move` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | inspect or queue a verified replica move directly on a native pack-backed disk |
 | `block detach` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | detach an existing ublk device by numeric id |
 | `block list` | `public-operator` | `no-live-pool-state` | `unguarded` | `visible` | list attached ublk devices |
 | `filesystem create` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | create mountable filesystems through owner authority or explicit devices |
@@ -133,7 +135,6 @@ product-grade.
 | `cluster placement exercise` | `development-diagnostic` | `development-exercise` | `unguarded` | `visible` | development diagnostic exercise for placement-map code |
 | `cluster heal exercise` | `development-diagnostic` | `development-exercise` | `unguarded` | `visible` | development diagnostic exercise for placement-heal code |
 | `cluster status` | `public-operator` | `live-owner` | `unguarded` | `visible` | query live cluster status through the live owner; fail closed when no live owner is reachable |
-| `pool list` | `removed-or-unsupported` | `removed` | `unguarded` | `hidden` | no authoritative pool registry exists; use pool scan --devices or pool status <pool> |
 | `directory-backed pool media` | `removed-or-unsupported` | `removed` | `unguarded` | `hidden` | directory object-store pool media is retired for operator pool commands |
 | `pool integrity-check --backing-dir` | `removed-or-unsupported` | `removed` | `unguarded` | `hidden` | directory object-store integrity scan mode is retired; use --devices or live owner |
 | `snapshot --backing-dir` | `removed-or-unsupported` | `removed` | `unguarded` | `hidden` | directory object-store snapshot mode is retired |
