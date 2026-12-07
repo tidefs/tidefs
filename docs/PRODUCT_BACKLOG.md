@@ -118,10 +118,21 @@ mounted regression reproduces the failure after 2,048 ordinary closes on
 the old build and recovers the exact acknowledged bytes and symlink twice
 after owner kill on the fix.
 
-A 16,384-file slice recovered all 17,314 paths after owner kill and clean
-reopen, but extraction plus explicit fsync took 102.32 s versus 2.90 s on
-comparable OpenZFS storage. Keep the 600-second full-unpack gate. The source
-archive performance acceptance remains open.
+The signed `7d019bed` build extracted the same 32,768-file slice, fsynced
+all files and directories, and survived immediate owner `SIGKILL`. Both
+read passes after fresh mount, and a third after clean export and reopen,
+matched all 34,582 paths, including 8 symlink targets and 239,782,833 file
+bytes. Extraction plus explicit fsync took 218.06 s versus 10.16 s on the
+same slice on comparable OpenZFS storage. OpenZFS was not cut at that
+boundary. Keep the 600-second full-unpack gate; these times do not justify
+a full retry or establish archive-scale parity.
+
+An earlier candidate verified the same bytes but timed out in the final
+clean export while the owner joined the FUSE receive thread. Retaining the
+mount in a separate private mount namespace can reproduce a receive wait
+after the mount disappears from the owner namespace; this does not establish
+the cause of the candidate stall. Keep Pool custody until the carrier drains.
+Capture mount identity, receive state and elapsed time if it recurs.
 
 The mounted filesystem now validates the successor manifest and changed
 metadata against the exact bytes supplied to the Pool batch. The Pool still
