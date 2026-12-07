@@ -57,6 +57,44 @@ static void file_case(const char *point, int write_mode)
     CHECK(close(dir) == 0);
 }
 
+static void ordinary_file_case(const char *point, const char *phase)
+{
+    static const char original[] = "first durable file contents";
+    static const char replacement[] = "not yet a durable overwrite";
+    static const char guard[] = "independently durable guard";
+    static const char next[] = "write after recovery";
+    int dir = open(point, O_RDONLY|O_DIRECTORY);
+    CHECK(dir >= 0);
+    if (strcmp(phase, "fuse-seed") == 0) {
+        create(dir, "live", original);
+        create(dir, "guard", guard);
+        CHECK(fsync(dir) == 0);
+    } else {
+        int cut = strcmp(phase, "fuse-cut") == 0;
+        int fd = openat(dir, "live", cut ? O_RDWR : O_RDONLY);
+        content(fd, original);
+        if (cut) {
+            CHECK(pwrite(fd, replacement, sizeof(replacement)-1, 0) == sizeof(replacement)-1);
+            CHECK(fsync(fd) == 0);
+        }
+        CHECK(close(fd) == 0);
+        fd = openat(dir, "guard", O_RDONLY);
+        content(fd, guard);
+        CHECK(close(fd) == 0);
+        if (strcmp(phase, "fuse-verify") == 0) {
+            create(dir, "after", next);
+            CHECK(fsync(dir) == 0);
+        } else if (strcmp(phase, "fuse-reopen") == 0) {
+            fd = openat(dir, "after", O_RDONLY);
+            content(fd, next);
+            CHECK(close(fd) == 0);
+        } else {
+            CHECK(cut);
+        }
+    }
+    CHECK(close(dir) == 0);
+}
+
 static void block_case(const char *dev, const char *stats, int write_mode)
 {
     _Alignas(FRAME) char expected[2*FRAME], data[2*FRAME];
@@ -127,7 +165,9 @@ int main(int argc, char **argv)
 {
     CHECK(argc >= 3);
     int record = strcmp(argv[1], "write") == 0;
-    if (strcmp(argv[1], "corrupt") == 0 && argc == 4)
+    if (strncmp(argv[1], "fuse-", 5) == 0 && argc == 3)
+        ordinary_file_case(argv[2], argv[1]);
+    else if (strcmp(argv[1], "corrupt") == 0 && argc == 4)
         deny_corruption(argv[2], argv[3]);
     else {
         CHECK(record || strcmp(argv[1], "verify") == 0);
