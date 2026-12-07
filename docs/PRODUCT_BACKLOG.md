@@ -75,7 +75,10 @@ boundaries so a burst of small closes does not require one device barrier per
 file. Keep dirty data visible and ordered, surface writeback failures, and
 preserve file/directory fsync and exact owner-cut recovery. This is the healthy
 filesystem write path, not shared admission, full-member export, named-volume
-flush, or physical reuse.
+flush, or physical reuse. This also covers live receipt-ceiling extension
+for placement batches: the existing single-object path already verifies all
+new marker copies under the same owner without rescanning the unchanged
+inventory. Keep full validation at import, recovery and topology transitions.
 
 Use a trusted, uncompressed Linux source tar (record its SHA-256), Python 3.11+
 with the [source-tree checker](../scripts/tidefs-source-tree-check.py), and a
