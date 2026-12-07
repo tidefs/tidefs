@@ -18,7 +18,7 @@ fn reference(k: FrameKey, body: &[u8], slot: u64) -> FramePlacement {
 // oracle uses neither the dirty paths nor the previous tree height to find them.
 fn rebuild(
     v: &mut Volume,
-    dirty: &RangeInclusive<u64>,
+    dirty: &[RangeInclusive<u64>],
     g: NonZeroU64,
     mut stage: impl FnMut(FrameKey, &[u8]) -> FramePlacement,
 ) {
@@ -30,7 +30,9 @@ fn rebuild(
         for h in 0..top.level {
             let occupied: BTreeSet<_> = v.chunks.keys().map(|&q| Node::containing(h, q)).collect();
             for n in occupied {
-                let intersects = n.base <= *dirty.end() && n.end() > *dirty.start();
+                let intersects = dirty
+                    .iter()
+                    .any(|r| n.base <= *r.end() && n.end() > *r.start());
                 let r = match v.pages.get(&n) {
                     Some(&p) if !intersects => p,
                     _ => {
@@ -72,23 +74,40 @@ fn dirty_paths_stage_the_same_bytes_and_reserve_the_same_slots_as_a_full_rebuild
         (1000, 30, true),
         (992, 31, false),
     ];
+    let mut steps: Vec<_> = edits.drain(..).map(|edit| vec![edit]).collect();
+    // One edit grows both the zero-base path and a distant sibling; the
+    // next drops the far path and changes disjoint low leaves in one commit.
+    steps.extend([
+        vec![(3, 42, true), (1 << 25, 4, true), (1000, 3, true)],
+        vec![(35, 3, false), (1 << 25, 4, false), (63, 1, true)],
+    ]);
     let mut state = 1907u64;
-    for _ in 0..144 {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-        let q = (state >> 20) % 1536;
-        edits.push((q, 1 + (state >> 48) % 33, state & 2 == 0));
-    }
-    for (i, (first, len, insert)) in edits.into_iter().enumerate() {
-        let g = NonZeroU64::new(i as u64 + 2).unwrap();
-        let dirty = first..=first + len - 1;
-        let mut added = Vec::new();
-        for q in dirty.clone() {
-            v.chunks.remove(&q);
-            if insert {
-                added.push(q);
-            }
+    for i in 0..144 {
+        let mut step = Vec::new();
+        for _ in 0..=i % 5 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let q = (state >> 20) % 1536;
+            step.push((q, 1 + (state >> 48) % 33, state & 2 == 0));
         }
-        let plan = MapEdit::plan(&v, added.iter().copied(), std::slice::from_ref(&dirty));
+        steps.push(step);
+    }
+    for (i, step) in steps.into_iter().enumerate() {
+        let g = NonZeroU64::new(i as u64 + 2).unwrap();
+        let mut dirty = Vec::new();
+        let mut added = BTreeSet::new();
+        for (first, len, insert) in step {
+            let range = first..=first + len - 1;
+            for q in range.clone() {
+                v.chunks.remove(&q);
+                if insert {
+                    added.insert(q);
+                } else {
+                    added.remove(&q);
+                }
+            }
+            dirty.push(range);
+        }
+        let plan = MapEdit::plan(&v, added.iter().copied(), &dirty);
         let reserved = plan.frames();
         for q in added {
             v.chunks
