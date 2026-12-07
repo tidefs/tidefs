@@ -282,15 +282,24 @@ fn frame_admission_precedes_provider_open() {
     );
     // Recall races setup after the frame is admitted. No provider work has
     // been posted, so a failed allocation must release this use without a CQE.
+    let begin = |grant| FrameUse::begin(&sink, grant, &map, 0);
+    assert!(
+        Setup::<Script>::with_frame(|| Ok(None), &sink, &pair, Role::Sink, gids, begin)
+            .unwrap()
+            .is_none()
+    );
+    // The provider may independently return EAGAIN. It must not be reduced
+    // to the no-slot outcome, even though both look like WouldBlock to a
+    // caller that requires an endpoint.
     let fail_open = || -> io::Result<Option<Script>> {
         assert!(
             sink.recall(&recall(b)).unwrap().is_none(),
             "opening without the frame pinned"
         );
-        Err(io::ErrorKind::WouldBlock.into())
+        Err(io::Error::from(io::ErrorKind::WouldBlock))
     };
     assert_eq!(
-        Setup::new(fail_open, &sink, &pair, Role::Sink, gids, &map, 0)
+        Setup::with_frame(fail_open, &sink, &pair, Role::Sink, gids, begin)
             .err()
             .unwrap()
             .kind(),
