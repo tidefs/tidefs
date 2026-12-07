@@ -1714,10 +1714,13 @@ the test descriptor only after this refusal. Console archive SHA-256:
 `6f0c410f6fc1485acf0a868b77dd99970dc1a38af0a94c8126b5282c068a2bb9`.
 This verifies refusal, not recovery of the retained reader grant.
 
-**Taken — session nine:** exercise an already-attached canonical RXE reader
-when only its source voter survives; the earlier minority test covers new
-attachment, not ongoing reads. This does not claim writer-reply recovery,
-ordinary volume work, or an administrative recovery path.
+On the same `00069985b` CLI, the `--minority-read` case first read one block
+over RXE, then killed both non-source voter kernels. The live reader's
+next, uncached 4 KiB read returned EIO without bytes or new RoCEv2 traffic;
+control packets still passed between reader and surviving voter. Neither
+read grant returned on the minority. Console archive SHA-256:
+`c6e0100293ea5497cb62f17ae3e957b0ff531a0f94e721fd928b0d229deed407`.
+This does not cover recovery of those grants or warm-cache reads in minority.
 
 ### Unreleased cutover and removal of unused paths
 

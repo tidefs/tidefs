@@ -123,3 +123,9 @@ The source must return through quorum, but the reader must refuse drain
 when Linux `TRY_STOP_DEV` times out on the retained opener. The writer must
 withdraw without serving a socket or device. The guest closes the test
 opener only after that refusal; the test does not recover the reader grant.
+
+With `--rxe-root`, add `--minority-read` to kill both non-source voters
+between two reads on one live device. The first read must be exact over RXE;
+the second must refuse a different, uncached block while the source voter
+is still reachable. No new RoCEv2 datagrams or committed returns are allowed
+in minority. The test stops the guest only after observing refusal.

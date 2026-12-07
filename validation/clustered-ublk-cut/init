@@ -72,7 +72,7 @@ create|reopen|source)
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
-write|probe|read|read-cut|read-leader-cut|read-handoff|read-drain|handoff|withdraw|drain-waiter)
+write|probe|read|read-cut|read-leader-cut|read-minority|read-handoff|read-drain|handoff|withdraw|drain-waiter)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     if [ "$mode" = probe ]; then
@@ -121,7 +121,7 @@ write|probe|read|read-cut|read-leader-cut|read-handoff|read-drain|handoff|withdr
         echo 'CUT-FAULT-ARM'
         IFS= read -r action </dev/ttyS0 || fail 'missing cold read command'
         [ "$action" = READ-COLD ] || fail 'invalid cold read command'
-        consumer refuse "$socket" "$count" || { cat /holder.log; fail 'cold read did not refuse'; }
+        consumer refuse "$socket" 1 || { cat /holder.log; fail 'cold read did not refuse'; }
         wait "$pid" || { cat /holder.log; fail 'unclean reader drain'; }
         cat /holder.log
         grep -q 'reader grant returned at committed index' /holder.log || fail 'unacknowledged sink return'
@@ -138,10 +138,21 @@ write|probe|read|read-cut|read-leader-cut|read-handoff|read-drain|handoff|withdr
         echo 'CUT-WRITER-BUSY'
         poweroff -f
     fi
-    if [ "$mode" = read-leader-cut ]; then
+    if [ "$mode" = read-leader-cut ] || [ "$mode" = read-minority ]; then
         consumer read-one "$socket" 1 || { cat /holder.log; fail 'pre-cut exact read'; }
         echo 'CUT-LEADER-ARM'
-        IFS= read -r action </dev/ttyS0 || fail 'missing post-election read command'
+        IFS= read -r action </dev/ttyS0 || fail 'missing post-cut read command'
+        if [ "$mode" = read-minority ]; then
+            [ "$action" = READ-IN-MINORITY ] || fail 'invalid minority read command'
+            consumer refuse "$socket" "$count" || { cat /holder.log; fail 'minority cold read did not refuse'; }
+            cat /holder.log
+            ! grep -q 'reader grant returned' /holder.log || fail 'reader returned without quorum'
+            echo 'CUT-MINORITY-REFUSED'
+            # The host collected the refusal, not a local poweroff as a fence.
+            IFS= read -r action </dev/ttyS0 || fail 'missing minority guest stop command'
+            [ "$action" = STOP-READER ] || fail 'invalid minority guest stop command'
+            poweroff -f
+        fi
         [ "$action" = READ-AFTER-ELECTION ] || fail 'invalid post-election read command'
         consumer read-one "$socket" "$count" || { cat /holder.log; fail 'post-election cold read'; }
     fi

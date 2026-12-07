@@ -86,7 +86,7 @@ int main(int argc, char **argv) {
     unsigned long count = strtoul(argv[3], &end, 10);
     if (!count || count > 1024 || *end) return 2;
     if (fault_read) {
-        if (request(path, 1, FIRST) != EIO) return 1;
+        if (request(path, 1, FIRST + count - 1) != EIO) return 1;
         puts("CUT-COLD-REFUSED");
         return 0;
     }
