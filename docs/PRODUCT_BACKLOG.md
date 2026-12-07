@@ -96,6 +96,14 @@ the same durable members. Separate runs verified cold reads over software RDMA
 read after both readers returned. No physical RNIC was available. These are
 candidate results, not release acceptance.
 
+The installed release build (`84553b40`) passed the same write and readback
+before the crash, but the successor received `EIO` on read 154 after all
+three voter kernels restarted. Offline inspection recovered ext4 on copies
+of all three disks and verified the committed journal and all 1,024 write
+operands, including that block. The failure is in serving the recovered
+volume, not a missing or damaged write operand on those members. Keep this
+gate closed until the read failure is explained, fixed, and retested.
+
 On Linux `7.0.0-44-generic`, installed release candidate `84553b40` and an
 OpenZFS three-way mirror each verified all 1,024 blocks in three alternating
 64 MiB tests. Both used the same host, ext4-backed local member files, direct
