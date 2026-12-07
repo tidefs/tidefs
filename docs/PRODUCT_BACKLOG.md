@@ -984,8 +984,19 @@ regression is required. On `4ede515`, a writable FUSE mount on a private
 before ENOSPC, while `statvfs` still reported 56,872,960 available bytes. The
 open file then returned ESTALE on `fstat`, and clean export refused with
 ENOSPC. With an `fsync` every 16 MiB, the first failure moved to `fsync` and
-export still refused. Keep this failure open until admission preserves the
-accepted prefix and the mount can publish, delete, reclaim and write again.
+export still refused.
+
+After `cabf3c3` added shared Pool reservations for dirty files, independent
+builds of `818e148` and `c6debc5` refused the next write after 257,687,552
+bytes, with 102,400 bytes available. The entire acknowledged prefix and EOF
+matched; file sync, unlink, and directory sync succeeded. A new 1 MiB file
+synced and read back, and a separate read-only reopen verified its exact
+bytes and the deleted name's absence. Both exports completed on each build.
+The 1% recovery check still failed: at 120 seconds both builds reported
+205,537,280 bytes available versus 259,510,272 initially. Keep that check
+open under the raw Pool space-reuse work below. This observation does not
+establish permanently lost space, a crash-recovery pass, or an upstream
+`generic/015` pass.
 
 The proof gate now compares extracted OCaml using token boundaries, so line
 wrapping no longer masks whether the downstream oracle checks run. The full
