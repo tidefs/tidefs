@@ -1499,8 +1499,8 @@ Pool format, or member allocation work in this slice.
 
 ### Unreleased cutover and removal of unused paths
 
-**Taken — cleanup agent:** Remove the unused post-heal placement model from
-`tidefs-partition-runtime`. Keep healing and placement convergence paths.
+Removed the unused post-heal placement model from `tidefs-partition-runtime`.
+Healing and placement convergence paths are unchanged.
 
 Removed the unused transport reorder buffer. The receive loop, flow control,
 and session framing are unchanged.

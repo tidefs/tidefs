@@ -23,8 +23,6 @@
 //! - [`partition_healing`]: C2 joint config creation, receipt frontier
 //!   exchange, divergence classification, and reconciliation strategy
 //!   selection.
-//! - [`post_heal_placement`]: Post-heal placement recomputation,
-//!   anti-entropy scan trigger, and replica rebuild coordination.
 //! - [`partition_runtime`]: The main `PartitionRuntime` service coordinating
 //!   all components in a long-running loop.
 //! - [`partition_audit`]: Records partition events for operator audit
@@ -48,7 +46,6 @@ pub mod partition_audit;
 pub mod partition_detector;
 pub mod partition_healing;
 pub mod partition_runtime;
-pub mod post_heal_placement;
 pub mod publication_gate;
 pub mod single_writer_fence;
 pub mod split_brain_guard;
@@ -59,7 +56,6 @@ pub use partition_audit::PartitionAuditRecorder;
 pub use partition_detector::PartitionDetector;
 pub use partition_healing::PartitionHealingProtocol;
 pub use partition_runtime::{PartitionRuntime, PartitionTickResult};
-pub use post_heal_placement::{PostHealPending, PostHealPlacementRecompute};
 pub use publication_gate::{PublicationGateResult, PublicationPipelineEpochGate};
 pub use single_writer_fence::SingleWriterFence;
 pub use split_brain_guard::SplitBrainGuard;
