@@ -388,7 +388,7 @@ fn scripted_protocols(
     TlsAcceptor::from(Arc::new(cfg))
 }
 #[tokio::test]
-async fn follower_disconnect_or_wrong_round_is_not_an_append_ack() {
+async fn follower_stream_reuses_only_complete_correlated_append_replies() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (roots, creds, _) = credentials();
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -417,59 +417,66 @@ async fn follower_disconnect_or_wrong_round_is_not_an_append_ack() {
         creds[0].key.clone_key(),
     )
     .unwrap();
-    let mut link = n.new_client(2, &BasicNode::default()).await;
-    let accept = scripted_service(roots, &creds[1], b"tidefs-voter/1");
-    // Same pinned follower, same complete Success byte. Authenticated EOF,
-    // correlation and exact framing must *all* hold to report success.
-    for (wrong_round, extra, clean) in [
-        (false, false, false),
-        (true, false, true),
-        (false, true, true),
-        (false, false, true),
-    ] {
-        let accept = accept.clone();
-        let listener = &l;
-        let scripted = async move {
-            let (s, _) = listener.accept().await.unwrap();
+    let accept = scripted_service(roots, &creds[1], b"tidefs-voter/2");
+    let scripted = async {
+        let mut previous = 0;
+        for (connections, fault) in [(1, 1), (1, 2), (1, 3), (2, 0)] {
+            let (s, _) = l.accept().await.unwrap();
             let mut tls = accept.accept(s).await.unwrap();
-            let mut req = vec![];
-            tls.read_to_end(&mut req).await.unwrap();
-            assert_eq!(&req[..4], b"TDRP");
-            assert_eq!(&req[8..10], &0x0203u16.to_le_bytes());
-            assert_eq!(req.len(), 84 + 48 + 17 + 1 + 1 + 1);
-            let mut reply = req[..132].to_vec();
-            reply[8] = 4;
-            reply[16..20].copy_from_slice(&49u32.to_le_bytes());
-            reply[36] = 2;
-            if wrong_round {
-                reply[60] ^= 1
+            for _ in 0..connections {
+                // Independent framing, including an explicit end marker.
+                let mut req = [0; 84 + 48 + 17 + 1 + 1 + 1 + 4];
+                tls.read_exact(&mut req).await.unwrap();
+                assert_eq!(&req[..4], b"TDRP");
+                assert_eq!(&req[8..10], &0x0203u16.to_le_bytes());
+                assert_eq!(&req[req.len() - 4..], b"TEND");
+                let round = u64::from_le_bytes(req[60..68].try_into().unwrap());
+                assert!(round > previous);
+                previous = round;
+                let mut reply = req[..132].to_vec();
+                reply[8] = 4;
+                reply[16..20].copy_from_slice(&49u32.to_le_bytes());
+                reply[36] = 2;
+                if fault == 2 {
+                    reply[60] ^= 1;
+                }
+                reply.push(0);
+                if fault == 3 {
+                    reply.push(0);
+                }
+                if fault != 1 {
+                    reply.extend(b"TEND");
+                }
+                tls.write_all(&reply).await.unwrap();
+                tls.flush().await.unwrap();
             }
-            reply.push(0);
-            if extra {
-                reply.push(0)
-            }
-            tls.write_all(&reply).await.unwrap();
-            tls.flush().await.unwrap();
-            if clean {
-                let _ = tls.shutdown().await;
-            } else {
-                tls.get_mut().0.shutdown().await.unwrap();
-            }
-        };
-        let (_, ack) = tokio::join!(
-            scripted,
-            link.append_entries(
-                AppendEntriesRequest {
-                    vote: Vote::new_committed(1, 1),
-                    prev_log_id: None,
-                    entries: vec![],
-                    leader_commit: None
-                },
-                RPCOption::new(Duration::from_secs(2))
-            )
-        );
-        assert_eq!(ack.is_ok(), clean && !wrong_round && !extra);
-    }
+            let _ = tls.shutdown().await;
+        }
+    };
+    let calls = async {
+        for ok in [false, false, false, true, true] {
+            // OpenRaft's linearizable barriers can create new Links. They
+            // must reuse the voter-level channel, not a particular Link.
+            let mut link = n.new_client(2, &BasicNode::default()).await;
+            let ack = link
+                .append_entries(
+                    AppendEntriesRequest {
+                        vote: Vote::new_committed(1, 1),
+                        prev_log_id: None,
+                        entries: vec![],
+                        leader_commit: None,
+                    },
+                    RPCOption::new(Duration::from_secs(2)),
+                )
+                .await;
+            assert_eq!(ack.is_ok(), ok);
+        }
+    };
+    timeout(Duration::from_secs(10), async {
+        tokio::join!(scripted, calls)
+    })
+    .await
+    .unwrap();
 }
 
 // Independent client encoder. Close the request normally, then abandon the

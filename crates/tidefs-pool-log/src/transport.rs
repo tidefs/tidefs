@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! One authenticated request and one correlated reply per TLS connection.
+//! Sequential, bounded voter frames over authenticated TLS connections.
 //! Addresses route packets; only the pinned leaf and locally enrolled voter
 //! incarnation identify the peer. Neither EOF nor TLS success is a Raft reply.
 pub(crate) mod wire;
@@ -16,7 +16,7 @@ use std::{
     num::NonZeroU64,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -24,9 +24,10 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::Semaphore,
     task::JoinSet,
-    time::timeout,
+    time::{timeout, Instant},
 };
 use tokio_rustls::{
+    client::TlsStream,
     rustls::{
         pki_types::{CertificateDer, PrivateKeyDer, ServerName},
         RootCertStore,
@@ -34,9 +35,24 @@ use tokio_rustls::{
     TlsAcceptor, TlsConnector,
 };
 use wire::{Sender, Stamp};
-pub const ALPN: &[u8] = b"tidefs-voter/1";
+// Different connection framing from the unreleased one-call transport.
+pub const ALPN: &[u8] = b"tidefs-voter/2";
 const CALL_LIMIT: Duration = Duration::from_secs(2);
 const INGRESS: usize = 24;
+// Cache for less than the server's idle deadline. Idle expiry grants no
+// authority; every RPC still needs a fresh authenticated correlated reply.
+const REUSE_IDLE: Duration = Duration::from_secs(1);
+#[derive(Clone, Copy)]
+enum Lane {
+    Heartbeat = 0,
+    Replication = 1,
+    Election = 2,
+}
+struct IdleConnection {
+    tls: TlsStream<TcpStream>,
+    returned: Instant,
+}
+type IdleSlot = Mutex<Option<IdleConnection>>;
 #[derive(Clone)]
 pub struct Peer {
     pub addr: SocketAddr,
@@ -51,7 +67,13 @@ struct Inner {
     accept: TlsAcceptor,
     connect: TlsConnector,
     round: AtomicU64,
-    egress: Semaphore,
+    // An unreachable peer may keep OpenRaft's probe task alive even after
+    // a different peer has answered the read. It must not consume the live
+    // peer's slots. Reserve elections and catch-up independently, too.
+    egress: [[Semaphore; 3]; 3],
+    // Shared by transient Raft Links for this peer. In-flight RPCs never
+    // queue behind a cache slot or reuse a stream before decoding the reply.
+    idle: [[IdleSlot; 2]; 3],
 }
 #[derive(Clone)]
 pub struct VoterNet(Arc<Inner>);
@@ -100,7 +122,10 @@ impl VoterNet {
             accept,
             connect,
             round: AtomicU64::new(1),
-            egress: Semaphore::new(12),
+            egress: std::array::from_fn(|_| {
+                [Semaphore::new(2), Semaphore::new(1), Semaphore::new(1)]
+            }),
+            idle: Default::default(),
         })))
     }
     /// Aborting this future also aborts its connection workers. An already
@@ -120,13 +145,15 @@ impl VoterNet {
             let net = self.clone();
             let v = v.clone();
             work.spawn(async move {
-                let _ = timeout(CALL_LIMIT, net.receive(tcp, &v)).await;
+                let _ = net.receive(tcp, &v).await;
             });
         }
     }
     async fn receive(&self, tcp: TcpStream, v: &Voter) -> io::Result<()> {
         tcp.set_nodelay(true)?;
-        let mut tls = self.0.accept.accept(tcp).await?;
+        let mut tls = timeout(CALL_LIMIT, self.0.accept.accept(tcp))
+            .await
+            .map_err(|_| io::ErrorKind::TimedOut)??;
         let conn = tls.get_ref().1;
         if conn.alpn_protocol() != Some(ALPN) {
             return Err(denied());
@@ -149,28 +176,40 @@ impl VoterNet {
             return Err(denied());
         }
         let d = &self.0.domain;
-        let (stamp, body) = wire::read(&mut tls, d, from, None).await?;
-        let result = match stamp.kind {
-            wire::VOTE => {
-                wire::vote_resp(&v.vote(from.id, wire::get_vote(&body, stamp.term)?).await?)
-            }
-            wire::APPEND => wire::app_resp(
-                v.append(from.id, wire::get_append(d, &body, stamp.term)?)
-                    .await?,
-            ),
-            _ => return Err(wire::bad()),
-        };
-        wire::write(
-            &mut tls,
-            d,
-            self.0.me,
-            Stamp {
-                kind: stamp.kind + 1,
-                ..stamp
-            },
-            &result,
-        )
-        .await
+        let mut previous_round = 0;
+        loop {
+            timeout(CALL_LIMIT, async {
+                let (stamp, body) = wire::read(&mut tls, d, from, None).await?;
+                if stamp.round <= previous_round {
+                    return Err(wire::bad());
+                }
+                previous_round = stamp.round;
+                let result = match stamp.kind {
+                    wire::VOTE => {
+                        wire::vote_resp(&v.vote(from.id, wire::get_vote(&body, stamp.term)?).await?)
+                    }
+                    wire::APPEND => wire::app_resp(
+                        v.append(from.id, wire::get_append(d, &body, stamp.term)?)
+                            .await?,
+                    ),
+                    _ => return Err(wire::bad()),
+                };
+                wire::write(
+                    &mut tls,
+                    d,
+                    self.0.me,
+                    Stamp {
+                        kind: stamp.kind + 1,
+                        ..stamp
+                    },
+                    &result,
+                )
+                .await?;
+                Ok::<_, io::Error>(())
+            })
+            .await
+            .map_err(|_| io::ErrorKind::TimedOut)??;
+        }
     }
 }
 pub struct Link {
@@ -187,37 +226,49 @@ impl RaftNetworkFactory<Types> for VoterNet {
     }
 }
 impl Link {
-    async fn call(
+    async fn call<T>(
         &self,
-        kind: u16,
-        term: u64,
+        stamp: (u16, u64),
+        lane: Lane,
         body: Vec<u8>,
         opt: RPCOption,
-    ) -> io::Result<Vec<u8>> {
+        decode: impl FnOnce(&[u8]) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let (kind, term) = stamp;
         let n = &self.net.0;
-        let p = &n.peers[peer_index(self.to)?];
+        let i = peer_index(self.to)?;
+        let p = &n.peers[i];
         if self.to == n.me.id {
             return Err(denied());
         }
-        let _credit = n
-            .egress
+        let _credit = n.egress[i][lane as usize]
             .try_acquire()
             .map_err(|_| io::ErrorKind::WouldBlock)?;
+        let slot = n.idle[i].get(lane as usize);
+        let take_idle = |slot: &IdleSlot| slot.lock().ok()?.take();
+        let idle = slot
+            .and_then(take_idle)
+            .filter(|s| s.returned.elapsed() < REUSE_IDLE);
         let round = n
             .round
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |r| r.checked_add(1))
             .map_err(|_| io::Error::other("RPC round exhausted"))?;
         let st = Stamp { kind, term, round };
         timeout(CALL_LIMIT.min(opt.hard_ttl()), async {
-            let tcp = TcpStream::connect(p.addr).await?;
-            tcp.set_nodelay(true)?;
-            let mut tls = n.connect.connect(p.name.clone(), tcp).await?;
-            let conn = tls.get_ref().1;
-            if conn.alpn_protocol() != Some(ALPN)
-                || conn.peer_certificates().and_then(|c| c.first()) != Some(&p.leaf)
-            {
-                return Err(denied());
-            }
+            let mut tls = if let Some(idle) = idle {
+                idle.tls
+            } else {
+                let tcp = TcpStream::connect(p.addr).await?;
+                tcp.set_nodelay(true)?;
+                let tls = n.connect.connect(p.name.clone(), tcp).await?;
+                let conn = tls.get_ref().1;
+                if conn.alpn_protocol() != Some(ALPN)
+                    || conn.peer_certificates().and_then(|c| c.first()) != Some(&p.leaf)
+                {
+                    return Err(denied());
+                }
+                tls
+            };
             wire::write(&mut tls, &n.domain, n.me, st, &body).await?;
             let (_, reply) = wire::read(
                 &mut tls,
@@ -229,7 +280,16 @@ impl Link {
                 Some(st),
             )
             .await?;
-            Ok(reply)
+            let result = decode(&reply)?;
+            if let Some(mut slot) = slot.and_then(|s| s.lock().ok()) {
+                *slot = Some(IdleConnection {
+                    tls,
+                    returned: Instant::now(),
+                });
+            }
+            // Errors, deadline or cancellation drop the checked-out stream.
+            // Do not replay a possibly submitted append inside the transport.
+            Ok(result)
         })
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
@@ -245,27 +305,37 @@ impl RaftNetwork<Types> for Link {
         opt: RPCOption,
     ) -> Result<AppendEntriesResponse<u64>, RPCError<u64, BasicNode, RaftError<u64>>> {
         let b = wire::append_req(&self.net.0.domain, &msg).map_err(failed)?;
-        let r = self
-            .call(wire::APPEND, msg.vote.leader_id.term, b, opt)
+        let lane = if msg.entries.is_empty() {
+            Lane::Heartbeat
+        } else {
+            Lane::Replication
+        };
+        Ok(self
+            .call(
+                (wire::APPEND, msg.vote.leader_id.term),
+                lane,
+                b,
+                opt,
+                |reply| wire::get_app_resp(reply, &msg),
+            )
             .await
-            .map_err(failed)?;
-        Ok(wire::get_app_resp(&r, &msg).map_err(failed)?)
+            .map_err(failed)?)
     }
     async fn vote(
         &mut self,
         msg: VoteRequest<u64>,
         opt: RPCOption,
     ) -> Result<VoteResponse<u64>, RPCError<u64, BasicNode, RaftError<u64>>> {
-        let r = self
+        Ok(self
             .call(
-                wire::VOTE,
-                msg.vote.leader_id.term,
+                (wire::VOTE, msg.vote.leader_id.term),
+                Lane::Election,
                 wire::vote_req(&msg),
                 opt,
+                wire::get_vote_resp,
             )
             .await
-            .map_err(failed)?;
-        Ok(wire::get_vote_resp(&r).map_err(failed)?)
+            .map_err(failed)?)
     }
     async fn install_snapshot(
         &mut self,

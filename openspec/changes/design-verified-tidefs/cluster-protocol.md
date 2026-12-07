@@ -110,7 +110,7 @@ majority can resume the waiting ticket. Restart does not return the read grant.
 
 [`VoterNet`](../../../crates/tidefs-pool-log/src/transport.rs) carries vote
 and append calls between the three fixed voters. Each side requires TLS 1.3
-and ALPN `tidefs-voter/1`. Configure one distinct leaf and incarnation per
+and ALPN `tidefs-voter/2`. Configure one distinct leaf and incarnation per
 voter, plus its socket address and expected TLS server name. A CA-valid
 certificate or a matching DNS name alone is insufficient. Addresses route
 the connection; the enrolled leaf identifies the voter. The read/write
@@ -118,16 +118,19 @@ holder credentials and the `tidefs-return/1` listener have no voter privileges.
 The deployment must provision the same roster on all three voters and keep
 private keys exclusive. This version does not implement key rotation.
 
-Each connection carries one request and one reply. The `TDRP` 1.0 envelope
-above uses types `0x0201/2` for vote/request-reply and `0x0203/4` for append.
-The sender ID is its u64 voter number followed by eight zero bytes. The rest
-of the envelope binds sender incarnation, call correlation, request term and
-fixed configuration 1. Every body starts with the 16-byte dataset and 32-byte
-provisioned root. A reply must name the expected sender and match the request's
-family, term and correlation on that same authenticated stream. Both sides
-finish their record with `close_notify`. A bare TCP FIN, missing reply or
-trailing byte cannot acknowledge replication. If the receiver already
-submitted an append, losing the reply need not undo that append.
+Each connection carries sequential length-delimited requests and replies with
+at most one call in flight. The `TDRP` 1.0 envelope uses types `0x0201/2` for
+vote/request-reply and `0x0203/4` for append. The sender ID is its u64 voter
+number followed by eight zero bytes. The rest of the envelope binds sender
+incarnation, call correlation, request term and fixed configuration 1. Each
+body starts with the 16-byte dataset and 32-byte provisioned root and is
+followed by the authenticated `TEND` frame terminator. The receiver checks
+both the exact body and the terminator. Each reply must name the expected
+sender and match the request's family, term and fresh correlation on that
+same authenticated stream. A missing terminator, EOF before a complete
+frame, or data inside a frame inconsistent with its codec cannot acknowledge
+replication. If an append was submitted before the connection failed,
+losing the reply need not undo that append.
 
 [The codec](../../../crates/tidefs-pool-log/src/transport/wire.rs) uses
 little-endian integers and explicit tags, not an OpenRaft object dump. A log
@@ -136,8 +139,22 @@ at most 16 consecutive entries with exact IDs: fixed genesis membership,
 blank barrier, or a length-prefixed `TDLG` or `TWRT` payload. A partial acknowledgement
 may match the supplied predecessor or one of these exact IDs, not an arbitrary
 index. Body length is checked before allocation (384 KiB cap). The listener
-bounds active calls and gives each a two-second deadline. One handshake per
-RPC is a correctness-first control path, not a bulk or performance profile.
+bounds open connections and limits both handshake and each successive
+receive/process/reply interval to two seconds. Each voter keeps at most one
+idle heartbeat stream and one idle replication stream per peer for reuse.
+A call does not wait for a busy stream or replay a failed request in the
+transport. A read barrier still requires fresh Raft replies from a majority;
+a live TLS connection alone says nothing about read authority. On each
+voter, at most four data and four control requests may be waiting or running
+a read check. Only one check probes the quorum at a time; each request needs
+its own completed check and applied log floor. The two admission budgets are
+independent and the common queue has a two-second total deadline. Each remote
+voter has two outgoing heartbeat credits and one each for log replication and
+election, independent of the other voters. A read may return after its first
+quorum while a probe to the other voter is still timing out; those probes must
+not consume credits for a reachable voter. Restart all
+unreleased voters on the same transport revision; there is no fallback to
+the earlier single-call ALPN.
 
 `cargo test --locked -p tidefs-pool-log --test socket_quorum` uses three real
 loopback listeners, separate voter files and distinct certificates. It stops

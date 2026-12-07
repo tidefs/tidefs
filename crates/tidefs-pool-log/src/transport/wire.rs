@@ -48,6 +48,10 @@ fn header(d: &Domain, from: Sender, s: Stamp, len: usize) -> io::Result<[u8; HEA
     h[76..].copy_from_slice(&1u64.to_le_bytes());
     Ok(h)
 }
+// The TLS stream stays open between frames. The terminator replaces
+// close_notify as the authenticated end of this exact length-delimited frame.
+const END: [u8; 4] = *b"TEND";
+
 pub(super) async fn write(
     stream: &mut (impl AsyncWrite + Unpin),
     d: &Domain,
@@ -60,8 +64,8 @@ pub(super) async fn write(
     stream.write_all(&d.dataset).await?;
     stream.write_all(&d.root).await?;
     stream.write_all(payload).await?;
-    stream.flush().await?;
-    stream.shutdown().await
+    stream.write_all(&END).await?;
+    stream.flush().await
 }
 pub(super) async fn read(
     stream: &mut (impl AsyncRead + Unpin),
@@ -92,7 +96,9 @@ pub(super) async fn read(
     }
     let mut b = vec![0; n - 48];
     stream.read_exact(&mut b).await?;
-    if stream.read(&mut [0]).await? != 0 {
+    let mut end = [0; END.len()];
+    stream.read_exact(&mut end).await?;
+    if end != END {
         return Err(bad());
     }
     Ok((st, b))
@@ -389,7 +395,25 @@ mod tests {
         .unwrap();
         let (_, ack) = read(&mut &bytes[..], &d, sender, Some(st)).await.unwrap();
         assert_eq!(ack, [0]);
-        for offset in [0, 4, 6, 8, 10, 12, 16, 20, 36, 44, 52, 60, 68, 76, 84, 100] {
+        for offset in [
+            0,
+            4,
+            6,
+            8,
+            10,
+            12,
+            16,
+            20,
+            36,
+            44,
+            52,
+            60,
+            68,
+            76,
+            84,
+            100,
+            bytes.len() - 1,
+        ] {
             let mut altered = bytes.clone();
             altered[offset] ^= 1;
             assert!(
@@ -397,11 +421,11 @@ mod tests {
                 "offset {offset}"
             );
         }
-        let mut trailing = bytes.clone();
-        trailing.push(0);
-        assert!(read(&mut &trailing[..], &d, sender, Some(st))
-            .await
-            .is_err());
+        for len in bytes.len() - END.len()..bytes.len() {
+            assert!(read(&mut &bytes[..len], &d, sender, Some(st))
+                .await
+                .is_err());
+        }
         let lid = |t, i| Id::new(CommittedLeaderId::new(t, 0), i);
         let req = AppendEntriesRequest::<Types> {
             vote: Vote::new_committed(9, 1),

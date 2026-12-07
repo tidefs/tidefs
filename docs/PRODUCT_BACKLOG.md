@@ -111,11 +111,10 @@ does not qualify near-full metadata progress, redundancy or sustained load.
 
 ### Clustered block: durable recovery and write cost
 
-**Taken — release integration agent:** fix the installed clustered ublk
-successor read quorum refusal after voter restart. Scope: authenticated
-voter transport and writer reads in `tidefs-pool-log`, and the
-durable-member restart/readback test. Keep the fresh majority barrier;
-this does not cover write persistence costs, local allocation, or RDMA.
+**Taken — release integration agent:** rerun the installed clustered ublk
+1,024-block successor readback after all voters restart. Scope: the installed
+voter and holder launch path and this recovery gate. Do not count the
+separate development carrier checks below as the installed workload.
 
 **Taken — session nine:** reduce durable clustered 4 KiB write cost in the
 voter journal and its canonical member storage. Preserve the committed prefix
@@ -142,9 +141,22 @@ heartbeat deadline. A separate candidate reused connections and split log
 traffic from control traffic. It still returned `EIO` on a healthy run.
 After restart, a trace of that candidate showed both control lanes refusing
 before sending the read's confirmation RPCs because their slots were full.
-Connection reuse alone does not fix recovery. Keep the fresh majority check
-and bound concurrent read checks so they can coexist with heartbeat and
-recall traffic. Retest against durable members before qualifying recovery.
+Connection reuse alone did not fix recovery. In the shorter real ublk
+handoff regression, confirmation tasks targeting a stopped voter exhausted
+shared credits and refused probes to the healthy follower. Credits are now
+per remote voter and traffic class, and each server bounds and serializes
+fresh majority checks. Healthy heartbeat and replication streams can be
+reused, but no prior confirmation authorizes a new read. Voter wire protocol
+`/2` requires a coordinated restart, not a rolling mixed-version upgrade.
+
+Three four-guest development runs each verified 256 direct reads of a
+committed 4 KiB block and adjacent hole on the original device after losing
+the leader and before the next write. All three verified write/flush and
+handoff, then refused a cold read from a lone voter. A separate disk-backed
+run stopped all three voters, reopened the same disks, refused a fresh
+queue with one voter and verified the committed block after restoring the
+majority. Neither check substitutes for the installed 64 MiB all-voter
+restart workload above.
 
 On Linux `7.0.0-44-generic`, installed release candidate `84553b40` and an
 OpenZFS three-way mirror each verified all 1,024 blocks in three alternating

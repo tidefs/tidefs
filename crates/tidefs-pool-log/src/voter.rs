@@ -6,8 +6,32 @@ use openraft::{
     BasicNode, Config, Raft, RaftMetrics, SnapshotPolicy,
 };
 use std::num::NonZeroU64 as Nz;
-use std::{collections::BTreeSet, io, path::Path, sync::Arc};
+use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 use tidefs_delegation_rpc::authority::Reservations;
+use tokio::{
+    sync::{Mutex, Semaphore},
+    time::timeout,
+};
+
+// A fresh read check fans out to both remote voters. Do not let a burst of
+// reads launch more probes than the transport can service alongside regular
+// replication and election heartbeats. Keep admission for control questions
+// (including recalls) distinct from admission for data reads.
+struct ReadChecks {
+    data: Semaphore,
+    control: Semaphore,
+    in_flight: Mutex<()>,
+}
+impl ReadChecks {
+    fn new() -> Self {
+        Self {
+            data: Semaphore::new(4),
+            control: Semaphore::new(4),
+            in_flight: Mutex::new(()),
+        }
+    }
+}
+const READ_CHECK_LIMIT: Duration = Duration::from_secs(2);
 
 // Cancellation can only happen during the consensus barrier. No buffers or
 // publication are handed to an asynchronous worker by this read path.
@@ -28,6 +52,7 @@ pub struct Voter {
     domain: Domain,
     core: Raft<Types>,
     applied: Machine,
+    read_checks: Arc<ReadChecks>,
 }
 impl Voter {
     pub async fn create(
@@ -79,6 +104,7 @@ impl Voter {
             domain,
             core,
             applied,
+            read_checks: Arc::new(ReadChecks::new()),
         })
     }
     /// Genesis once, from node 1 under operator custody. This is not a recovery path.
@@ -98,17 +124,36 @@ impl Voter {
         self.core.metrics().borrow().clone()
     }
     pub async fn barrier(&self) -> io::Result<()> {
+        self.run_read_check(&self.read_checks.control).await
+    }
+
+    async fn data_barrier(&self) -> io::Result<()> {
+        self.run_read_check(&self.read_checks.data).await
+    }
+
+    async fn run_read_check(&self, admission: &Semaphore) -> io::Result<()> {
         use openraft::error::{CheckIsLeaderError, RaftError};
-        self.core
-            .ensure_linearizable()
-            .await
-            .map(|_| ())
-            .map_err(|e| match &e {
-                RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(_)) => {
-                    io::Error::new(io::ErrorKind::WouldBlock, e)
-                }
-                _ => io::Error::other(e),
-            })
+        let _credit = admission
+            .try_acquire()
+            .map_err(|_| io::ErrorKind::WouldBlock)?;
+        timeout(READ_CHECK_LIMIT, async {
+            // Every admitted request issues its own check after it reaches
+            // the front. Neither a preceding result nor a live connection
+            // can stand in for a current majority and applied read floor.
+            let _flight = self.read_checks.in_flight.lock().await;
+            self.core
+                .ensure_linearizable()
+                .await
+                .map(|_| ())
+                .map_err(|e| match &e {
+                    RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(_)) => {
+                        io::Error::new(io::ErrorKind::WouldBlock, e)
+                    }
+                    _ => io::Error::other(e),
+                })
+        })
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)?
     }
     /// Take a linearizable lookup before dispatch; a delayed result is still
     /// only the exact old grant/recall, never a new right or proof of return.
@@ -198,7 +243,7 @@ impl Voter {
         at: u64,
         len: usize,
     ) -> io::Result<Vec<u8>> {
-        self.barrier().await?;
+        self.data_barrier().await?;
         self.applied.read_writer(scope, grant, leaf, root, at, len)
     }
     pub(crate) async fn peer_frames(
@@ -206,7 +251,7 @@ impl Voter {
         q: tidefs_delegation_rpc::InlineRange,
         leaf: &[u8],
     ) -> io::Result<(Vec<tidefs_canonical_frame::FrameRef>, Vec<u8>)> {
-        self.barrier().await?;
+        self.data_barrier().await?;
         self.applied.witness(q, leaf)
     }
     /// A mediated read: no unmanaged caller may observe a writer's current
@@ -234,7 +279,7 @@ impl Voter {
             .begin(grant, tidefs_delegation_rpc::Access::Read)
             .map_err(|e| io::Error::other(format!("holder read: {e:?}")))?;
         let mut held = LocalRead(Some(pin));
-        self.barrier().await?;
+        self.data_barrier().await?;
         let pin = held.0.as_ref().unwrap();
         let out = self
             .applied

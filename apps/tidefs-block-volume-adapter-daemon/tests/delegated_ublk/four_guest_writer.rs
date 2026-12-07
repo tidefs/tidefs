@@ -83,7 +83,35 @@ fn direct() {
                     );
                     assert_eq!(dst.0, expected);
                 }
-                println!("four guests: original descriptor read block 1 and the still-empty block 2 before the second write");
+                // Do not retry failed syscalls or fall back to a cache. The
+                // original device needs fresh writer read confirmations
+                // while this two-voter majority also does regular heartbeats.
+                let fd = &fd;
+                thread::scope(|scope| {
+                    for worker in 0..4 {
+                        scope.spawn(move || {
+                            let durable = pattern();
+                            let hole = [0; 4096];
+                            let mut got = Aligned([0x55; 4096]);
+                            for ordinal in 0..64 {
+                                let (at, expected) = if (worker + ordinal) % 2 == 0 {
+                                    (4096, &durable)
+                                } else {
+                                    (8192, &hole)
+                                };
+                                got.0.fill(0x55);
+                                assert_eq!(
+                                    fd.read_at(&mut got.0, at).unwrap_or_else(|e| {
+                                        panic!("post-stop read {worker}/{ordinal} at {at}: {e}")
+                                    }),
+                                    4096
+                                );
+                                assert_eq!(&got.0, expected);
+                            }
+                        });
+                    }
+                });
+                println!("four guests: 256 direct reads of the committed block and adjacent hole passed on the original device before the second write");
             }
         }
     }
