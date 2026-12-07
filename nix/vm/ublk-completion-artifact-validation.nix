@@ -302,7 +302,7 @@ create_pool_volumes() {
     fi
 
     echo "--- Create Pool and named volumes ---"
-    if ! tidefsctl pool create "$POOL_NAME" --devices "$POOL_DEVICE" >/tmp/tidefs-pool-create.log 2>&1; then
+    if ! tidefsctl pool create --no-mount "$POOL_NAME" --devices "$POOL_DEVICE" >/tmp/tidefs-pool-create.log 2>&1; then
         echo "FAIL: Pool create"
         cat /tmp/tidefs-pool-create.log 2>&1 || true
         poweroff -f

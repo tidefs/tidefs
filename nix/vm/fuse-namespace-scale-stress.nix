@@ -277,7 +277,7 @@ if [ "$FUSE_READY" -eq 1 ]; then
         fail "virtio_block_devices" "$DEV0/$DEV1 did not appear"
     fi
 
-    if [ "$DEVICES_READY" -eq 1 ] && /bin/tidefsctl pool create "$POOL_NAME" --devices "$DEV0" "$DEV1" --json > /tmp/pool_create.log 2>&1; then
+    if [ "$DEVICES_READY" -eq 1 ] && /bin/tidefsctl pool create --no-mount "$POOL_NAME" --devices "$DEV0" "$DEV1" --json > /tmp/pool_create.log 2>&1; then
         pass "pool_create"
         POOL_CREATED=1
     else

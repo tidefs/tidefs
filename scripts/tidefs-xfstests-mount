@@ -101,7 +101,7 @@ export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX
 
 if [ ! -f "$pool_device" ]; then
     truncate -s "$device_size_bytes" "$pool_device"
-    if ! "$tidefsctl_bin" pool create "$pool_name" --file-devices --devices "$pool_device" >>"$log_file" 2>&1; then
+    if ! "$tidefsctl_bin" pool create --no-mount "$pool_name" --file-devices --devices "$pool_device" >>"$log_file" 2>&1; then
         rm -f "$pool_device"
         tail -20 "$log_file" 2>/dev/null >&2 || true
         die "tidefsctl pool create failed"

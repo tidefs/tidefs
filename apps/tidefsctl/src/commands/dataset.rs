@@ -32,6 +32,13 @@ fn feature_available_in_current_build(feature: &FeatureName) -> bool {
     !is_data_policy || cfg!(feature = "data-policy")
 }
 
+/// Read-only inventory of filesystem and volume datasets.
+#[derive(Subcommand, Debug)]
+pub enum DatasetCommand {
+    /// List datasets across live pools, or in one specified pool
+    List(DatasetListArgs),
+}
+
 /// Subcommands for the Product Contract filesystem object.
 #[derive(Subcommand, Debug)]
 pub enum FilesystemCommand {
@@ -493,11 +500,18 @@ pub struct DatasetListPropsArgs {
     pub family: Option<String>,
 }
 
+/// Dispatch the read-only dataset inventory command.
+pub fn handle_dataset(cmd: DatasetCommand) {
+    match cmd {
+        DatasetCommand::List(args) => handle_list(args, None),
+    }
+}
+
 /// Dispatch a Product Contract filesystem command.
 pub fn handle_filesystem(cmd: FilesystemCommand) {
     match cmd {
         FilesystemCommand::Create(args) => handle_create(args.into(), DatasetTypeArg::Filesystem),
-        FilesystemCommand::List(args) => handle_list(args, DatasetTypeArg::Filesystem),
+        FilesystemCommand::List(args) => handle_list(args, Some(DatasetTypeArg::Filesystem)),
         FilesystemCommand::Destroy(args) => handle_destroy(args, DatasetTypeArg::Filesystem),
         FilesystemCommand::Rename(args) => handle_rename(args, DatasetTypeArg::Filesystem),
         FilesystemCommand::SetStrategy(args) => {
@@ -515,7 +529,7 @@ pub fn handle_filesystem(cmd: FilesystemCommand) {
 pub fn handle_volume(cmd: VolumeCommand) {
     match cmd {
         VolumeCommand::Create(args) => handle_create(args.into(), DatasetTypeArg::Volume),
-        VolumeCommand::List(args) => handle_list(args, DatasetTypeArg::Volume),
+        VolumeCommand::List(args) => handle_list(args, Some(DatasetTypeArg::Volume)),
         VolumeCommand::Resize(args) => handle_resize(args),
         VolumeCommand::Destroy(args) => handle_destroy(args, DatasetTypeArg::Volume),
         VolumeCommand::Rename(args) => handle_rename(args, DatasetTypeArg::Volume),
@@ -1371,19 +1385,16 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg) {
         }
     }
 }
-fn handle_list(args: DatasetListArgs, object_type: DatasetTypeArg) {
-    let command = object_type.command("list");
+fn handle_list(args: DatasetListArgs, object_type: Option<DatasetTypeArg>) {
+    let command = object_type.map_or("dataset list", |kind| kind.command("list"));
     let pool = list_pool_from_args(&args, command);
-
+    let live_args = super::live_owner::live_admin_args(
+        object_type.map(|kind| ("type", LivePoolAdminArg::String(kind.label().to_string()))),
+    );
     let Some(pool) = pool else {
-        print_dataset_rows(None, &[], args.json);
+        super::live_owner::report_inventory("dataset", "list", args.json, live_args);
         return;
     };
-
-    let live_args = super::live_owner::live_admin_args([(
-        "type",
-        LivePoolAdminArg::String(object_type.label().to_string()),
-    )]);
     let (catalog, capacity) = if let Some(devices) = args
         .devices
         .as_deref()
@@ -1408,7 +1419,7 @@ fn handle_list(args: DatasetListArgs, object_type: DatasetTypeArg) {
             "dataset", "list", &pool, args.json, live_args,
         )
     };
-    let rows = dataset_rows_from_catalog(&pool, &catalog, Some(object_type), capacity);
+    let rows = dataset_rows_from_catalog(&pool, &catalog, object_type, capacity);
     print_dataset_rows(Some(&pool), &rows, args.json);
 }
 
@@ -2874,7 +2885,7 @@ mod dataset_lifecycle_command_tests {
         let catalog = catalog_with(&[]);
 
         let err = require_create_admission(&catalog, "missing/child", "missing").unwrap_err();
-        assert!(err.contains("parent dataset 'missing'"));
+        assert!(err.contains("parent object 'missing'"));
     }
 
     #[test]

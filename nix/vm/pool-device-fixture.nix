@@ -231,7 +231,7 @@ DEV_ARGS=""
 for d in $DEV_PATHS; do DEV_ARGS="$DEV_ARGS --devices $d"; done
 
 if command -v tidefsctl >/dev/null 2>&1; then
-    COUT=$(tidefsctl pool create "$POOL_NAME" $DEV_ARGS --json 2>&1); RC=$?
+    COUT=$(tidefsctl pool create --no-mount "$POOL_NAME" $DEV_ARGS --json 2>&1); RC=$?
     echo "  exit=$RC"
     if [ "$RC" -eq 0 ]; then
         pass "pool_create"

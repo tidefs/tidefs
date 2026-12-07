@@ -269,7 +269,7 @@ POOL_UUID=""
 POOL_CREATED=0
 
 if command -v tidefsctl >/dev/null 2>&1; then
-    COUT=$(tidefsctl pool create "$POOL_NAME" --devices "$DEV0" "$DEV1" \
+    COUT=$(tidefsctl pool create --no-mount "$POOL_NAME" --devices "$DEV0" "$DEV1" \
         --redundancy replicated=2 --json 2>&1); RC=$?
     echo "  exit=$RC"
     echo "  $COUT"

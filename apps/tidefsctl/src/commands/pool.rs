@@ -13,7 +13,7 @@
 // [`tidefs_pool_import::create::PoolCreator::create_pool`] with
 // `RedundancyPolicy::replicated(1)` for the default initial command shape.  The
 // create path writes dual-copy pool labels and an initial committed root
-// (epoch 1), leaving the pool in `Exported` state ready for import.
+// (epoch 1), then imports and mounts its root filesystem unless --no-mount is set.
 //
 // Regular-file device creation is only available behind the `--file-devices`
 // development flag.  Without this flag only real block devices are accepted
@@ -32,9 +32,10 @@ use tidefs_vfs_engine::{LivePoolAdminArg, LivePoolAdminArgs};
 
 #[derive(Parser, Debug)]
 pub enum PoolCommand {
-    /// Create a new TideFS pool on block devices
+    /// Create a local pool and mount its root filesystem
     Create {
         /// Pool name (max 255 bytes UTF-8)
+        #[arg(value_parser = parse_pool_name)]
         pool_name: String,
 
         /// One or more block devices
@@ -58,6 +59,14 @@ pub enum PoolCommand {
         /// Output as JSON
         #[arg(long = "json")]
         json: bool,
+
+        /// Create an exported pool without starting a FUSE owner
+        #[arg(long, conflicts_with = "mountpoint")]
+        no_mount: bool,
+
+        /// Mount the root filesystem at this new directory instead of the default runtime path
+        #[arg(long, conflicts_with = "canonical_member")]
+        mountpoint: Option<PathBuf>,
 
         /// Allow regular files as pool devices (development only)
         #[arg(long = "file-devices", hide = true)]
@@ -91,17 +100,20 @@ pub enum PoolCommand {
         json: bool,
     },
 
-    /// Removed pool registry listing surface
-    #[command(hide = true)]
-    List,
+    /// List pools with a reachable userspace owner
+    List {
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
 
-    /// Show pool status
+    /// Show status for one pool or all live userspace pools
     Status {
-        /// Pool name
-        pool_name: String,
+        /// Pool name; omit to query all live userspace pools
+        pool_name: Option<String>,
 
-        /// Devices for offline label scan; omit to query the live pool owner
-        #[arg(short = 'd', long = "devices", num_args = 1..)]
+        /// Devices for an offline label scan of the named pool
+        #[arg(short = 'd', long = "devices", num_args = 1.., requires = "pool_name")]
         devices: Option<Vec<PathBuf>>,
 
         /// Inspect an offline canonical member file; pool name must be its 32-hex ID.
@@ -461,6 +473,8 @@ pub fn handle_pool(cmd: PoolCommand) {
             encryption_envelope,
             json,
             file_devices,
+            no_mount,
+            mountpoint,
             canonical_member,
             member_bytes,
             reclaimable,
@@ -487,6 +501,7 @@ pub fn handle_pool(cmd: PoolCommand) {
                     encryption_envelope,
                     json,
                     file_devices,
+                    (!no_mount).then_some(mountpoint.as_deref()),
                 )
             }
         }
@@ -515,6 +530,15 @@ pub fn handle_pool(cmd: PoolCommand) {
             check_append_space,
             json,
         } => {
+            let Some(pool_name) = pool_name else {
+                super::live_owner::report_inventory(
+                    "pool",
+                    "status",
+                    json,
+                    LivePoolAdminArgs::default(),
+                );
+                return;
+            };
             if let Some(member) = canonical_member {
                 if let Err(e) = canonical_status(
                     &pool_name,
@@ -548,7 +572,9 @@ pub fn handle_pool(cmd: PoolCommand) {
                 handle_pool_scan(devices, json)
             }
         }
-        PoolCommand::List => handle_removed_pool_list(),
+        PoolCommand::List { json } => {
+            super::live_owner::report_inventory("pool", "list", json, LivePoolAdminArgs::default());
+        }
         PoolCommand::Export {
             pool_name,
             devices,
@@ -779,6 +805,7 @@ fn handle_pool_create(
 
     json: bool,
     file_devices: bool,
+    automatic_mount: Option<Option<&std::path::Path>>,
 ) {
     // encryption is a pool-level feature; all other feature flags are
     // per-filesystem (set via `tidefsctl filesystem set-strategy`).
@@ -807,6 +834,19 @@ fn handle_pool_create(
         process::exit(1);
     }
 
+    if encrypt_pool && encryption_envelope.is_none() {
+        eprintln!("tidefsctl pool create: --feature-flags encryption requires --encryption-envelope <PATH>");
+        process::exit(1);
+    }
+    let root_auth_key = (encrypt_pool || automatic_mount.is_some())
+        .then(|| super::root_authentication_key_or_exit("pool create"));
+    let mut automatic_mount = automatic_mount.map(|path| {
+        super::auto_mount::AutoMount::prepare(path).unwrap_or_else(|err| {
+            eprintln!("tidefsctl pool create: {err}");
+            process::exit(1);
+        })
+    });
+
     // --- create the pool ---
     // When encryption is requested, generate the pool encryption key
     // upfront and pass it to the config. The key is obtained via the
@@ -821,7 +861,7 @@ fn handle_pool_create(
     let config = PoolCreateConfig {
         clustered: false,
         pool_name: pool_name.clone(),
-        pool_guid: None, // auto-generated from /dev/urandom
+        pool_guid: automatic_mount.as_ref().map(|mount| mount.uuid),
         redundancy: policy,
         encryption_key: encryption_key.clone(),
     };
@@ -830,6 +870,7 @@ fn handle_pool_create(
         Ok(outcome) => outcome,
         Err(err) => {
             eprintln!("tidefsctl: pool create failed: {err}");
+            drop(automatic_mount);
             process::exit(1);
         }
     };
@@ -840,7 +881,7 @@ fn handle_pool_create(
     if encrypt_pool {
         if let Some(ref env_path) = encryption_envelope {
             use tidefs_local_object_store::encrypt::PoolEncryptionKey;
-            let root_auth_key = super::root_authentication_key_or_exit("pool create");
+            let root_auth_key = root_auth_key.expect("checked encryption key before create");
             let pool_key =
                 PoolEncryptionKey::from_bytes(encryption_key.as_ref().unwrap().as_bytes())
                     .expect("StoreKey is always valid key length");
@@ -850,6 +891,7 @@ fn handle_pool_create(
                     "tidefsctl: pool created but failed to write encryption envelope to {}: {e}",
                     env_path.display()
                 );
+                drop(automatic_mount);
                 process::exit(1);
             }
             if !json {
@@ -862,13 +904,37 @@ fn handle_pool_create(
                         .unwrap_or("none")
                 );
             }
-        } else {
-            eprintln!(
-                "tidefsctl: --feature-flags encryption requires --encryption-envelope <PATH>"
-            );
-            process::exit(1);
         }
     }
+    let owner = match automatic_mount.as_mut() {
+        None => None,
+        Some(mount) => {
+            match mount.start(
+                &outcome.pool_name,
+                &devices,
+                encryption_envelope.as_deref().filter(|_| encrypt_pool),
+            ) {
+                Ok(pid) => Some((pid, mount.mountpoint.clone())),
+                Err(err) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({"ok": false, "created": true, "pool_name": outcome.pool_name, "pool_guid": hex_guid(&outcome.pool_guid), "error": err})
+                        );
+                    } else {
+                        eprintln!("tidefsctl pool create: pool '{}' was created, but did not mount: {err}", outcome.pool_name);
+                    }
+                    drop(automatic_mount);
+                    process::exit(1);
+                }
+            }
+        }
+    };
+    let state = if owner.is_some() {
+        "ACTIVE".to_owned()
+    } else {
+        outcome.state.to_string()
+    };
 
     // --- report ---
     if json {
@@ -877,7 +943,9 @@ fn handle_pool_create(
             "pool_guid": hex_guid(&outcome.pool_guid),
             "device_count": outcome.device_count,
             "redundancy_policy": outcome.redundancy.to_string(),
-            "state": outcome.state.to_string(),
+            "state": state,
+            "mountpoint": owner.as_ref().map(|(_, path)| path),
+            "owner_pid": owner.as_ref().map(|(pid, _)| pid),
             "committed_root_epoch": outcome.committed_root.epoch_number,
             "commit_group_id": outcome.committed_root.root.commit_group_id.0,
         });
@@ -887,7 +955,11 @@ fn handle_pool_create(
         println!("  pool GUID:       {}", hex_guid(&outcome.pool_guid));
         println!("  device count:    {}", outcome.device_count);
         println!("  redundancy:      {}", outcome.redundancy);
-        println!("  state:           {}", outcome.state);
+        println!("  state:           {state}");
+        if let Some((pid, path)) = owner {
+            println!("  mountpoint:      {}", path.display());
+            println!("  owner PID:       {pid}");
+        }
         println!("  epoch:           {}", outcome.committed_root.epoch_number);
         println!(
             "  commit group:    {}",
@@ -989,7 +1061,7 @@ fn validate_pool_create_device_paths(
 }
 
 /// Format a 16-byte GUID as a hex-encoded string with hyphens (UUID v4 style).
-fn hex_guid(bytes: &[u8; 16]) -> String {
+pub(super) fn hex_guid(bytes: &[u8; 16]) -> String {
     format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
         bytes[0],  bytes[1],  bytes[2],  bytes[3],
@@ -1253,14 +1325,6 @@ fn handle_pool_scan(devices: Vec<PathBuf>, json: bool) {
             entries.iter().filter(|e| e.has_tidefs_label).count()
         );
     }
-}
-
-fn handle_removed_pool_list() -> ! {
-    eprintln!(
-        "{}",
-        super::classification::removed_surface_error("pool list")
-    );
-    process::exit(1);
 }
 
 // ---------------------------------------------------------------------------
@@ -2381,18 +2445,6 @@ mod tests {
         assert!(
             matches!(parse("--canonical-edit",&hex),Ok(PoolCommand::Mount{canonical_edit:true,expected_root_digest:Some(d),..}) if *d.as_bytes()==[0xaa;32])
         );
-    }
-
-    #[test]
-    fn pool_list_is_hidden_removed_surface_with_clear_error() {
-        use clap::Parser;
-        let cmd = PoolCommand::try_parse_from(["pool", "list"]).expect("parse hidden removal");
-        assert!(matches!(cmd, PoolCommand::List));
-
-        let msg = super::super::classification::removed_surface_error("pool list");
-        assert!(msg.contains("removed or unsupported"));
-        assert!(msg.contains("no authoritative pool registry exists"));
-        assert!(msg.contains("pool scan --devices"));
     }
 
     #[test]

@@ -478,7 +478,7 @@
               machine.succeed(
                   f"mkdir -p {mount_dir} && truncate -s 268435456 {device} && "
                   f"TIDEFS_ROOT_AUTHENTICATION_KEY_HEX={auth} "
-                  f"tidefsctl pool create {pool} --file-devices --devices {device}"
+                  f"tidefsctl pool create --no-mount {pool} --file-devices --devices {device}"
               )
               record("pool_create", "pass")
               machine.succeed(
@@ -645,7 +645,7 @@ EOF
               machine.succeed(
                   f"truncate -s 1073741824 {device} && "
                   f"TIDEFS_ROOT_AUTHENTICATION_KEY_HEX={auth} "
-                  f"tidefsctl pool create {pool} --file-devices --devices {device}"
+                  f"tidefsctl pool create --no-mount {pool} --file-devices --devices {device}"
               )
               machine.succeed(
                   f"sh -c 'TIDEFS_ROOT_AUTHENTICATION_KEY_HEX={auth} "
@@ -978,7 +978,7 @@ EOF
               auth = "4141414141414141414141414141414141414141414141414141414141414141"
               machine.succeed(
                   f"TIDEFS_ROOT_AUTHENTICATION_KEY_HEX={auth} "
-                  "tidefsctl pool create xfstests_lock_pool --file-devices --devices /tmp/tidefs-store/device0.tidefs"
+                  "tidefsctl pool create --no-mount xfstests_lock_pool --file-devices --devices /tmp/tidefs-store/device0.tidefs"
               )
               machine.succeed(
                   f"sh -c 'TIDEFS_ROOT_AUTHENTICATION_KEY_HEX={auth} RUST_LOG=debug "
@@ -2159,7 +2159,7 @@ EOF
               record("device_files", "pass")
 
               create_out = machine.succeed(
-                  f"tidefsctl pool create testpool --devices {DEV0} {DEV1} "
+                  f"tidefsctl pool create --no-mount testpool --devices {DEV0} {DEV1} "
                   f"--redundancy mirror --file-devices --json"
               ).strip()
               record("pool_create_mirror", "pass", create_out[:500])

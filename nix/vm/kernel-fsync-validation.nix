@@ -308,7 +308,7 @@ INITEOF
 # ── Seed a configured TideFS pool member ─────────────────────────
 echo "--- Creating TideFS pool label and committed-root seed ---"
 if [ -b "$POOL_DEV" ] && command -v tidefsctl >/dev/null 2>&1; then
-  COUT=$(tidefsctl pool create "$POOL_NAME" --devices "$POOL_DEV" --json 2>&1)
+  COUT=$(tidefsctl pool create --no-mount "$POOL_NAME" --devices "$POOL_DEV" --json 2>&1)
   RC=$?
   echo "  tidefsctl pool create exit=$RC"
   if [ "$RC" -eq 0 ]; then

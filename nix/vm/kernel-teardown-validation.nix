@@ -382,7 +382,7 @@ else
 fi
 
 if command -v tidefsctl >/dev/null 2>&1; then
-  COUT=$(tidefsctl pool create "$POOL_NAME" --devices "$POOL_DEV" --json 2>&1); RC=$?
+  COUT=$(tidefsctl pool create --no-mount "$POOL_NAME" --devices "$POOL_DEV" --json 2>&1); RC=$?
   if [ "$RC" -eq 0 ]; then
     pass "configured_pool_member_created"
     SOUT=$(tidefsctl pool scan --devices "$POOL_DEV" 2>&1); SRC=$?

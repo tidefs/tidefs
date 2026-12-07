@@ -159,6 +159,20 @@ or smoke carrier. Ordinary development is selected by this contract, current
 source, and live issues and pull requests; publication claims do not select or
 block that work.
 
+On Linux, ordinary local `tidefsctl pool create <pool> --devices <dev>...`
+starts the FUSE owner and mounts the root filesystem before reporting success.
+It prints the mountpoint. Set `TIDEFS_ROOT_AUTHENTICATION_KEY_HEX` first and keep
+that same key for later mounts. To choose the mountpoint, pass `--mountpoint`
+with a new directory path whose parent already exists. Use `--no-mount` to
+create an exported pool for a separate kernel, block-volume, or manual mount
+workflow. `tidefsctl pool export <pool>` unmounts and stops the FUSE owner.
+
+Run `tidefsctl pool list`, `tidefsctl pool status`, or `tidefsctl dataset list`
+without a name to inspect live userspace pools on this host. `filesystem list`
+and `volume list` provide the corresponding typed views. Use `pool scan
+--devices` for offline device discovery rather than expecting exported pools in
+live inventory.
+
 The default `tidefsctl` build is this local pool, mount, device, filesystem,
 volume, snapshot, defrag, live-owner, and status carrier. Block-volume commands,
 cluster authority, remote snapshot transport, kernel/validation diagnostics,

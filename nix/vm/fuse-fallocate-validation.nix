@@ -393,7 +393,7 @@ EOF
     rm -rf "$TMPDIR"
     mkdir -p "$MNT"
     truncate -s 268435456 "$DEVICE"
-    "$TIDEFSCTL" pool create "$POOL" --file-devices --devices "$DEVICE"
+    "$TIDEFSCTL" pool create --no-mount "$POOL" --file-devices --devices "$DEVICE"
 
     # Check /dev/fuse
     if [ ! -e /dev/fuse ]; then

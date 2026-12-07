@@ -96,7 +96,7 @@ pkgs.writeShellScriptBin "tidefs-fuse-namespace-scale-stress-host" ''
   # Pool create
   echo "--- Pool create ---"
   T0=$(ns_time_ms)
-  if "$TIDEFSCTL" pool create "$POOL_NAME" --devices "$LOOP0" "$LOOP1" --json > "$WORK_DIR/pool_create.log" 2>&1; then
+  if "$TIDEFSCTL" pool create --no-mount "$POOL_NAME" --devices "$LOOP0" "$LOOP1" --json > "$WORK_DIR/pool_create.log" 2>&1; then
     T1=$(ns_time_ms); pass "pool_create" "$(elapsed_since "$T0")s"
     record_timing "pool_create" "$(elapsed_since "$T0")" 1 0 "op"
   else

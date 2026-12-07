@@ -242,8 +242,8 @@ POOL_NAME="demo_block_pool"
 POOL_CREATED=0
 
 if command -v tidefsctl >/dev/null 2>&1; then
-    CREATE_OUT=$(tidefsctl pool create "$POOL_NAME" --devices "$LOOP0" "$LOOP1" 2>&1); RC=$?
-    echo "  tidefsctl pool create $POOL_NAME --devices $LOOP0 $LOOP1"
+    CREATE_OUT=$(tidefsctl pool create --no-mount "$POOL_NAME" --devices "$LOOP0" "$LOOP1" 2>&1); RC=$?
+    echo "  tidefsctl pool create --no-mount $POOL_NAME --devices $LOOP0 $LOOP1"
     echo "  exit=$RC"
     echo "  output: $CREATE_OUT"
 
