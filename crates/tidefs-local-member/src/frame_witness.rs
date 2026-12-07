@@ -108,6 +108,41 @@ mod tests {
     }
 
     #[test]
+    fn remembered_image_cannot_mask_a_short_media_read_or_wrong_member() {
+        use crate::{Error, FreshMember, BLOCK};
+        use std::{fs::OpenOptions, io::ErrorKind};
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let (example, _) = image(0);
+        let mut writer =
+            FreshMember::create_new(&path, example.identity, 2 * LABEL_AREA_BYTES + 2 * BLOCK)
+                .unwrap();
+        let p = writer
+            .persist_frame(example.frame.key, b"original")
+            .unwrap();
+        writer.member.data_witnesses = Some(Witnesses::default());
+        let reader = writer.reader();
+        reader.verify_frame(&p).unwrap();
+        assert!(reader.data_witnesses.as_ref().unwrap().0.lock().unwrap()[0].is_some());
+        let mut wrong = p;
+        wrong.identity.member[0] ^= 1;
+        assert!(matches!(
+            reader.verify_frame(&wrong),
+            Err(Error::WrongMember)
+        ));
+        // Force a real short pread, not a corrupted frame or an injected error.
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(p.offset + BLOCK - 1)
+            .unwrap();
+        assert!(
+            matches!(reader.verify_frame(&p), Err(Error::Io(e)) if e.kind() == ErrorKind::UnexpectedEof)
+        );
+    }
+
+    #[test]
     fn colliding_reallocated_and_busy_slots_do_not_authorize_another_frame() {
         let hints = Witnesses::default();
         let (p, bytes) = image(1);
