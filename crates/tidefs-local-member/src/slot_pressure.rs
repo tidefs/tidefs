@@ -1,0 +1,345 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Scan the retained graph captured by the transaction that refused space.
+//! No second verification path, member descriptor, foreground payload or I/O.
+use super::*;
+use crate::MemberFormat;
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, SyncSender},
+        Arc, Mutex, OnceLock, TryLockError, Weak,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use tidefs_background_scheduler::{
+    BackgroundScheduler, BackgroundService, ServiceBudget, ServiceError, ServicePriority,
+    TickReport,
+};
+const TARGET: u16 = 64;
+const BUDGET: ServiceBudget = ServiceBudget {
+    max_items: 16,
+    max_bytes: 0,
+    max_ms: 2,
+};
+const INTERVAL: Duration = Duration::from_millis(5);
+type Owner = Arc<Mutex<AttachedVolume>>;
+#[derive(Copy, Clone, PartialEq, Eq)]
+struct Cut {
+    incarnation: NonZeroU64,
+    root: RootStamp,
+    end: u64,
+    opened: u64,
+}
+impl Cut {
+    fn current(p: &LocalPool) -> Result<Self, Error> {
+        p.member.require_writer()?;
+        let root = p.member.head.ok_or(Error::NoPublishedRoot)?.0;
+        Ok(Self {
+            incarnation: p.member.incarnation(),
+            root,
+            end: p.member.next,
+            opened: p.handles.pin_serial(),
+        })
+    }
+}
+pub(super) struct SlotScan {
+    cut: Cut,
+    retained: Retained,
+    pinned: BTreeSet<u64>,
+    cursor: u64,
+    slots: Vec<u64>,
+    target: u16,
+}
+impl SlotScan {
+    pub(super) fn capture(p: &LocalPool, retained: Retained, target: u16) -> Result<Self, Error> {
+        Ok(Self {
+            cut: Cut::current(p)?,
+            retained,
+            pinned: p.handles.pinned_offsets().collect(),
+            cursor: LABEL_AREA_BYTES,
+            slots: Vec::new(),
+            target,
+        })
+    }
+    pub(super) fn complete(&self) -> bool {
+        self.cursor == self.cut.end || self.slots.len() == usize::from(self.target)
+    }
+    pub(super) fn advance(&mut self) {
+        let s = &self.cursor;
+        let retained = &self.retained;
+        let pinned = &self.pinned;
+        if include!("eligible.in") {
+            self.slots.push(*s)
+        }
+        self.cursor += BLOCK;
+    }
+    fn valid(&self, p: &LocalPool) -> Result<bool, Error> {
+        let same = Cut::current(p)? == self.cut;
+        let unspent = p.member.spent_at != Some(self.cut.root);
+        let reusable = p.format().supports_reuse();
+        Ok(include!("slot_resume.in"))
+    }
+    pub(super) fn install(mut self, p: &mut LocalPool) -> Result<(), Error> {
+        let valid = self.valid(p)?;
+        let complete = self.complete();
+        if !include!("slot_install.in") {
+            return Err(Error::WriterFenced);
+        }
+        self.slots.reverse();
+        p.member.install_free_slots(self.slots)
+    }
+}
+pub(super) struct Pressure {
+    wake: Weak<SyncSender<()>>,
+    last: Option<Cut>,
+    pending: Option<SlotScan>,
+}
+impl LocalPool {
+    pub(super) fn request_reclaim(&mut self, retained: Retained) -> Result<(), Error> {
+        let cut = Cut::current(self)?;
+        let Some(link) = &self.pressure else {
+            return Ok(());
+        };
+        if link.last == Some(cut) || self.member.spent_at == Some(cut.root) {
+            return Ok(());
+        }
+        let Some(wake) = link.wake.upgrade() else {
+            return Ok(());
+        };
+        let scan = SlotScan::capture(self, retained, TARGET)?;
+        let link = self.pressure.as_mut().expect("same owner lock");
+        link.last = Some(cut);
+        link.pending = Some(scan);
+        // Mailbox contains only a wake; replacing stale work cannot drop a wake
+        // for its successor. A full mailbox already has an outstanding wake.
+        let _ = wake.try_send(());
+        Ok(())
+    }
+}
+struct Service {
+    owner: Weak<Mutex<AttachedVolume>>,
+    active: bool,
+}
+impl BackgroundService for Service {
+    fn name(&self) -> &'static str {
+        "canonical-volume-frame-reclaim"
+    }
+    fn priority(&self) -> ServicePriority {
+        ServicePriority::LatencySensitive
+    }
+    fn has_work(&self) -> bool {
+        self.active
+    }
+    fn tick(&mut self, b: &ServiceBudget) -> Result<TickReport, ServiceError> {
+        let mut r = TickReport::default();
+        self.active = false;
+        let Some(owner) = self.owner.upgrade() else {
+            return Ok(r);
+        };
+        let mut v = match owner.try_lock() {
+            Ok(v) => v,
+            Err(TryLockError::WouldBlock) => {
+                self.active = true;
+                r.has_more = true;
+                return Ok(r);
+            }
+            Err(TryLockError::Poisoned(_)) => {
+                return Err(ServiceError::Stopped {
+                    service: self.name(),
+                })
+            }
+        };
+        let p = &mut v.owner;
+        let Some(mut j) = p.pressure.as_mut().and_then(|l| l.pending.take()) else {
+            return Ok(r);
+        };
+        if !j.valid(p).unwrap_or(false) {
+            return Ok(r);
+        }
+        let start = Instant::now();
+        let limit = if b.max_items == 0 {
+            BUDGET.max_items
+        } else {
+            BUDGET.max_items.min(b.max_items)
+        };
+        while !j.complete()
+            && r.items_consumed < limit
+            && (b.max_ms == 0 || start.elapsed() < Duration::from_millis(b.max_ms))
+        {
+            j.advance();
+            r.items_consumed += 1;
+        }
+        r.processed = r.items_consumed;
+        if j.complete() {
+            j.install(p).map_err(|_| ServiceError::Stopped {
+                service: self.name(),
+            })?;
+        } else {
+            p.pressure.as_mut().unwrap().pending = Some(j);
+            self.active = true;
+            r.has_more = true;
+        }
+        Ok(r)
+    }
+}
+/// Lifetime of the pressure job. Drop cancels and joins; the worker never waits
+/// for the foreground mutex while being joined. No thread for format 1.
+pub struct ReclaimWorker {
+    wake: Option<Arc<SyncSender<()>>>,
+    owner: Arc<OnceLock<Weak<Mutex<AttachedVolume>>>>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+    pid: u32,
+}
+impl ReclaimWorker {
+    fn reserve() -> Result<Self, Error> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let owner: Arc<OnceLock<Weak<Mutex<AttachedVolume>>>> = Arc::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let binding = owner.clone();
+        let end = stop.clone();
+        let h = thread::Builder::new()
+            .name("tidefs-slot-reclaim".into())
+            .spawn(move || {
+                while rx.recv().is_ok() && !end.load(Ordering::Acquire) {
+                    let Some(w) = binding.get() else { break };
+                    let mut scheduler = BackgroundScheduler::new(BUDGET);
+                    scheduler.register(Box::new(Service {
+                        owner: w.clone(),
+                        active: true,
+                    }));
+                    while !end.load(Ordering::Acquire) && scheduler.any_work_pending() {
+                        scheduler.run_cycle();
+                        if scheduler.any_work_pending() {
+                            thread::park_timeout(INTERVAL)
+                        }
+                    }
+                }
+            })?;
+        Ok(Self {
+            wake: Some(Arc::new(tx)),
+            owner,
+            stop,
+            handle: Some(h),
+            pid: std::process::id(),
+        })
+    }
+}
+impl Drop for ReclaimWorker {
+    fn drop(&mut self) {
+        if self.pid == std::process::id() {
+            self.stop.store(true, Ordering::Release);
+            self.wake.take();
+            if let Some(h) = self.handle.take() {
+                h.thread().unpark();
+                let _ = h.join();
+            }
+        }
+    }
+}
+impl AttachedVolume {
+    /// Reserve the worker before repair/takeover. Bind it only after the actual
+    /// writer and its new root are confirmed. Does not open another member.
+    pub fn open_scheduled<S>(
+        path: &Path,
+        identity: MemberIdentity,
+        id: DatasetId,
+        expectation: impl Into<RootExpectation>,
+        admit: impl FnOnce(u64) -> Result<S, Error>,
+    ) -> Result<(Owner, S, Option<ReclaimWorker>), Error> {
+        let (mut v, (geometry, worker)) = Self::open_using(
+            path,
+            identity,
+            id,
+            expectation,
+            |_| Ok(()),
+            |n, f| Ok((admit(n)?, f)),
+            |(g, f): (S, MemberFormat)| {
+                Ok((
+                    g,
+                    f.supports_reuse()
+                        .then(ReclaimWorker::reserve)
+                        .transpose()?,
+                ))
+            },
+            JoinedMember::new,
+        )?;
+        if let Some(w) = &worker {
+            v.owner.pressure = Some(Pressure {
+                wake: Arc::downgrade(w.wake.as_ref().unwrap()),
+                pending: None,
+                last: None,
+            });
+        }
+        let owner = Arc::new(Mutex::new(v));
+        if let Some(w) = &worker {
+            assert!(w.owner.set(Arc::downgrade(&owner)).is_ok());
+        }
+        Ok((owner, geometry, worker))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn partial_scan_cannot_grant_after_a_smaller_foreground_write() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let id = MemberIdentity {
+            pool: [7; 16],
+            member: [8; 16],
+        };
+        let vol = DatasetId([4; 16]);
+        let mut p =
+            LocalPool::create_reclaimable(&path, id, 2 * LABEL_AREA_BYTES + 25 * BLOCK).unwrap();
+        p.create_volume(vol, BLOCK).unwrap();
+        drop(p);
+        let owner = Arc::new(Mutex::new(AttachedVolume::open(&path, id, vol, 0).unwrap()));
+        let (tx, rx) = mpsc::sync_channel(1);
+        let tx = Arc::new(tx);
+        let mut v = owner.lock().unwrap();
+        v.owner.pressure = Some(Pressure {
+            wake: Arc::downgrade(&tx),
+            last: None,
+            pending: None,
+        });
+        for i in 1..=4 {
+            v.write(0, &[i]).unwrap();
+        }
+        assert_eq!(v.owner.view().unwrap().remaining_append_bytes(), 3 * BLOCK);
+        for _ in 0..2 {
+            assert!(matches!(v.write(0, &[5]), Err(Error::NoSpace)));
+        }
+        rx.try_recv().unwrap();
+        assert!(rx.try_recv().is_err());
+        drop(v);
+        let mut service = Service {
+            owner: Arc::downgrade(&owner),
+            active: true,
+        };
+        let budget = ServiceBudget {
+            max_items: 1,
+            max_bytes: 0,
+            max_ms: 0,
+        };
+        let r = service.tick(&budget).unwrap();
+        assert!(r.has_more && r.items_consumed == 1);
+        let mut v = owner.lock().unwrap();
+        assert!(v.owner.member.recycled.is_empty());
+        v.write(0, &[4]).unwrap();
+        drop(v);
+        let r = service.tick(&budget).unwrap();
+        assert!(!r.has_more && r.items_consumed == 0);
+        let mut v = owner.lock().unwrap();
+        assert!(v.owner.member.recycled.is_empty());
+        assert!(matches!(v.write(0, &[5]), Err(Error::NoSpace)));
+        rx.try_recv().unwrap();
+        drop(v);
+        while service.tick(&budget).unwrap().has_more {}
+        let mut v = owner.lock().unwrap();
+        v.write(0, &[5]).unwrap();
+        assert_eq!(v.read(0, 1).unwrap(), [5]);
+    }
+}

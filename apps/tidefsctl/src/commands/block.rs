@@ -393,24 +393,30 @@ fn attach_canonical(
     } else {
         CanonicalVolumeBackend::open
     };
-    let mut backend = open(
-        path,
-        id(p)?,
-        id(member)?,
-        id(v)?,
-        tidefs_local_member::RootExpectation {
-            minimum_generation: canonical.minimum_generation.unwrap_or(0),
-            expected_digest: canonical.expected_root_digest.map(|d| *d.as_bytes()),
-        },
-    )
-    .map_err(|e| e.to_string())?;
+    let (pool_id, member_id, volume_id) = (id(p)?, id(member)?, id(v)?);
+    // Reserve the pressure worker under admission; it and any later pack worker
+    // must inherit the sigwait mask so process-wide TERM drains the device.
     let shutdown = Arc::new(AtomicBool::new(false));
     let signals = daemon::signal_shutdown::install_signal_shutdown_thread(
         "canonical block attach",
         Arc::clone(&shutdown),
     )?;
-    // The copy thread must inherit the sigwait mask. Otherwise process-wide
-    // SIGTERM may kill the server instead of draining the live export.
+    let mut backend = match open(
+        path,
+        pool_id,
+        member_id,
+        volume_id,
+        tidefs_local_member::RootExpectation {
+            minimum_generation: canonical.minimum_generation.unwrap_or(0),
+            expected_digest: canonical.expected_root_digest.map(|d| *d.as_bytes()),
+        },
+    ) {
+        Ok(b) => b,
+        Err(e) => {
+            signals.finish();
+            return Err(e.to_string());
+        }
+    };
     let worker = match pack
         .map(|(dir, target)| backend.start_pack_service(dir, target, canonical.pack_follow, mirror))
         .transpose()

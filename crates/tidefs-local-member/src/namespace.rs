@@ -365,6 +365,9 @@ pub(super) struct OpenFiles {
     pins: BTreeMap<u64, FramePlacement>,
 }
 impl OpenFiles {
+    pub(super) fn pin_serial(&self) -> u64 {
+        self.last
+    }
     pub(super) fn pinned_offsets(&self) -> impl Iterator<Item = u64> + '_ {
         self.pins.values().map(|p| p.offset)
     }
