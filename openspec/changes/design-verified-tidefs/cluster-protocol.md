@@ -828,6 +828,14 @@ posted, the sink must drain it before the owner confirms consumer shutdown.
 Neither a failed drain nor a failed confirmation permits a clean return. There is no voter payload
 fallback, automatic source replacement, or CLI attachment in this profile.
 
+After a positive pair lookup, the sink reserves its local verbs endpoint
+before dialing the source. If the sink's own slot counter is full, it neither
+dials nor posts a receive. The queue checks the verified cache again. A frame
+still missing fails this read with `EIO`, not the whole device. A later read
+must start from the grant gate and obtain a fresh pair for any remaining miss.
+Only the counter's refusal has this meaning: a socket or provider reporting
+`WouldBlock` is not evidence that no transfer was attempted.
+
 Two read-only devices on **one holder and grant** have separate lifetime
 pins. Confirming a clean close on either retires the shared serial, so its
 sibling stops even without a remote recall. Closing one device does not

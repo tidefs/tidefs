@@ -22,6 +22,16 @@ unsafe extern "C" {
 // Quarantine consumes budget until process exit. Device failure is not a way
 // to allocate more registered memory or unpin a grant by reconnecting.
 static ENDPOINTS: AtomicUsize = AtomicUsize::new(0);
+// Only refusal by our counter proves that no provider allocation was attempted.
+// A provider or socket can independently report WouldBlock.
+#[derive(Debug)]
+pub(super) struct EndpointBudgetFull;
+impl std::fmt::Display for EndpointBudgetFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("local verbs endpoint budget exhausted")
+    }
+}
+impl std::error::Error for EndpointBudgetFull {}
 pub(super) struct Native {
     raw: NonNull<c_void>,
     retained: bool,
@@ -33,7 +43,7 @@ impl Native {
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n < 16).then_some(n + 1)
             })
-            .map_err(|_| io::ErrorKind::WouldBlock)?;
+            .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, EndpointBudgetFull))?;
         let mut p = ptr::null_mut();
         let mut retained = 0;
         // SAFETY: two initialized, writable outputs; C owns the allocation on success.

@@ -151,6 +151,20 @@ impl<'a> DemandPeer<'a, '_> {
         let (rx, _) = self.start_fetch(socket, name, ordinal)?;
         rx.finish_into(None, Instant::now() + Duration::from_secs(3))
     }
+    /// Fill the cache if this sink can reserve a local endpoint. On budget
+    /// refusal, do not dial or post: the caller must check the verified cache
+    /// for the selected frame. Other failures, including dial errors, propagate.
+    pub fn fill_if_available(
+        &self,
+        dial: impl FnOnce() -> io::Result<TcpStream>,
+        name: ServerName<'static>,
+        ordinal: u64,
+    ) -> Result<(), ReceiveError<'a>> {
+        let Some((rx, _)) = self.try_start_fetch(dial, name, ordinal)? else {
+            return Ok(());
+        };
+        rx.finish_into(None, Instant::now() + Duration::from_secs(3))
+    }
     /// Return the posted receive and expected payload length. The caller must
     /// poll this same flight. Dropping it pending does not retire the holder pin.
     pub fn start_fetch(
@@ -159,23 +173,40 @@ impl<'a> DemandPeer<'a, '_> {
         name: ServerName<'static>,
         ordinal: u64,
     ) -> Result<(PeerFlight<'a>, usize), ReceiveError<'a>> {
+        self.try_start_fetch(|| Ok(socket), name, ordinal)?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock).into())
+    }
+    fn try_start_fetch(
+        &self,
+        dial: impl FnOnce() -> io::Result<TcpStream>,
+        name: ServerName<'static>,
+        ordinal: u64,
+    ) -> Result<Option<(PeerFlight<'a>, usize)>, ReceiveError<'a>> {
         self.check(Role::Sink)?;
         let req = selector(ordinal)?;
-        let mut ep = Endpoint::open_inline(
+        let mut ep = match Endpoint::open_inline(
             self.holder,
             self.pair,
             Role::Sink,
             self.gids,
             self.cache,
             ordinal,
-        )?
-        .0;
+        ) {
+            Ok(ep) => ep.0,
+            Err(e)
+                if e.get_ref()
+                    .is_some_and(|c| c.is::<crate::native::EndpointBudgetFull>()) =>
+            {
+                return Ok(None)
+            }
+            Err(e) => return Err(e.into()),
+        };
         let len = ep.pin.0.as_ref().unwrap().expected().payload_len as usize;
         ep.ctx = binding(ep.ctx, req);
-        let mut s = self.identity.client(socket, name, &self.pair.source().1)?;
+        let mut s = self.identity.client(dial()?, name, &self.pair.source().1)?;
         s.write(&req)?;
         s.allow_demand_control();
-        Ok((ep.sink_on(s)?, len))
+        Ok(Some((ep.sink_on(s)?, len)))
     }
 }
 #[cfg(test)]

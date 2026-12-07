@@ -99,7 +99,6 @@ impl FrameSink<'_> {
         let Some(pair) = pair else {
             return Ok(());
         };
-        let sock = TcpStream::connect_timeout(&self.source.addr, WAIT)?;
         DemandPeer {
             holder: self.holder,
             pair: &pair,
@@ -107,7 +106,11 @@ impl FrameSink<'_> {
             gids: self.source.gids,
             cache: self.cache,
         }
-        .fetch(sock, self.name.clone(), r.key.ordinal)
+        .fill_if_available(
+            || TcpStream::connect_timeout(&self.source.addr, WAIT),
+            self.name.clone(),
+            r.key.ordinal,
+        )
         .map_err(|e| {
             let (cause, drain) = e.into_parts();
             self.pending = drain;
